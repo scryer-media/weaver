@@ -52,7 +52,6 @@ fn page<T: Clone>(
     after: Option<RouterHash>,
     limit: usize,
 ) -> Page<T> {
-    assert_eq!(limit, PAGE);
     let mut iter = rows.range((after.map_or(Unbounded, Excluded), Unbounded));
     let rows = iter
         .by_ref()
@@ -101,6 +100,7 @@ impl RouterStore for Fake {
     ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
+            assert_eq!(limit, PAGE);
             db.router_pages += 1;
             Ok(page(&db.routers, after, limit))
         })
@@ -113,6 +113,7 @@ impl RouterStore for Fake {
     ) -> BoxFuture<'_, io::Result<Page<StoredHistory>>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
+            assert_eq!(limit, HISTORY_PAGE);
             db.history_pages += 1;
             Ok(page(&db.history, after, limit))
         })
@@ -405,6 +406,12 @@ async fn reset_fences_the_periodic_save_queued_behind_it() {
     assert_eq!(lab.db.0.lock().unwrap().saves, 0);
 }
 
+fn key(id: usize) -> RouterHash {
+    let mut hash = [0; 32];
+    hash[..8].copy_from_slice(&(id as u64).to_be_bytes());
+    RouterHash::new(hash)
+}
+
 #[tokio::test]
 async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() {
     let budget = Budget::configured(64).unwrap();
@@ -416,11 +423,6 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
         let peer = lab.peer();
         lab.dir.direct(peer).unwrap();
     }
-    let key = |id: usize| {
-        let mut hash = [0; 32];
-        hash[..8].copy_from_slice(&(id as u64).to_be_bytes());
-        RouterHash::new(hash)
-    };
     run.invalid.extend((0..MAX_PEERS).map(key));
     for i in 0..history::LIMIT {
         run.history.observe(key(i), UnixSeconds(NOW), None);
@@ -577,6 +579,34 @@ async fn clear_fences_the_old_ticket_and_preserves_the_other_dirty_class() {
 }
 
 #[tokio::test]
+async fn wind_down_checkpoints_late_edits_once_and_disarms_the_timer() {
+    let mut lab = Lab::new();
+    let mut run = lab.start(false).await.unwrap();
+    assert_eq!(run.idle_save_deadline(&lab.dir).unwrap(), None);
+    let first = lab.peer();
+    let hash = first.hash();
+    lab.dir.direct(first).unwrap();
+    lab.sim.advance(SAVE_INTERVAL);
+    let mut first = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(42))
+        .unwrap();
+    assert_eq!(run.idle_save_deadline(&lab.dir).unwrap(), None);
+    first.finish(&mut run, &mut lab.dir).await;
+    assert_eq!(
+        run.idle_save_deadline(&lab.dir).unwrap(),
+        Some(lab.env.now() + SAVE_INTERVAL)
+    );
+    lab.sim.advance(SAVE_INTERVAL);
+    let mut last = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    last.finish(&mut run, &mut lab.dir).await;
+    lab.sim.advance(SAVE_INTERVAL);
+    assert_eq!(run.idle_save_deadline(&lab.dir).unwrap(), None);
+    let db = lab.db.0.lock().unwrap();
+    assert_eq!(db.saves, 2);
+    assert!(db.history.contains_key(&hash));
+}
+
+#[tokio::test]
 async fn background_save_preserves_new_edits_and_retries_at_shutdown() {
     let mut lab = Lab::new();
     let mut run = lab.start(false).await.unwrap();
@@ -646,6 +676,21 @@ async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
     assert!(rows.routers.contains_key(&hash));
 }
 
+#[test]
+fn restore_rejects_oversized_pages_before_advancing_the_cursor() {
+    for (cap, size) in [(MAX_PEERS, PAGE), (history::LIMIT, HISTORY_PAGE)] {
+        let mut cursor = Cursor::new(cap, size);
+        let mut page = Page {
+            rows: (0..=size).map(key).collect(),
+            more: false,
+        };
+        assert!(matches!(cursor.advance(&page, |r| *r), Err(Error::Page)));
+        page.rows.pop();
+        cursor.advance(&page, |r| *r).unwrap();
+        assert_eq!(cursor.remaining, cap - size);
+    }
+}
+
 #[tokio::test]
 async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
     let mut lab = Lab::new();
@@ -656,6 +701,9 @@ async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
         lab.dir.direct(peer).unwrap();
         run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(1))
             .unwrap();
+    }
+    for i in PAGE..HISTORY_PAGE {
+        run.history.observe(key(i), UnixSeconds(NOW), Some(1));
     }
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     drop(run);
@@ -689,7 +737,7 @@ async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
         let db = lab.db.0.lock().unwrap();
         assert_eq!((db.router_pages, db.history_pages), (2, 2));
         assert_eq!(db.routers.len(), PAGE - 1);
-        assert_eq!(db.history.len(), PAGE);
+        assert_eq!(db.history.len(), HISTORY_PAGE);
     }
     run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(2))
         .unwrap();

@@ -123,6 +123,12 @@ async fn identity_durability_rollback_and_invalidation() {
 }
 
 #[tokio::test]
+#[ignore = "directory storage profile on the disposable PostgreSQL fixture"]
+async fn directory_storage_profile() {
+    with_store(async |s| storage::profile(&s).await).await;
+}
+
+#[tokio::test]
 async fn directory_checkpoint_order_and_cross_batch_rollback() {
     with_store(async |s| check_checkpoint(&s).await).await;
 }

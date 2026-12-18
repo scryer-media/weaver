@@ -23,7 +23,12 @@ impl Active<'_> {
         save: &mut Option<recovery::Save>,
     ) -> Result<Option<Address>> {
         loop {
+            let deadline = self.run.idle_save_deadline(&self.directory)?;
             tokio::select! {
+                _=wait(env.now(), deadline), if deadline.is_some() => {
+                    self.timer_woke();
+                    *save = self.run.start_save(&mut self.directory, env).unwrap_or_default();
+                }
                 _=input.caps.changed()=>check(&self.caps, self.generation)?,
                 Some(update)=input.changes.recv()=>self.apply_limits(update, env.now(), None, &input.status),
                 _=input.stop.changed()=>return Ok(None),

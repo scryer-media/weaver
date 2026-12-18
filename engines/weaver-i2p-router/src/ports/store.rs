@@ -11,9 +11,18 @@ use zeroize::Zeroizing;
 
 use super::{BoxFuture, net::RouteKey};
 
-/// Maximum rows per SQL upsert. The checkpoint reserves scratch space
+/// Maximum RouterInfo rows per SQL upsert. The checkpoint reserves scratch space
 /// for one statement's bindings inside the transaction.
 pub const CHECKPOINT_BATCH: usize = 64;
+
+/// Maximum history rows per SQL upsert, subject to the backend bind limit.
+pub const HISTORY_CHECKPOINT_BATCH: usize = 256;
+
+/// Maximum number of RouterInfo records per recovery read.
+pub const ROUTER_PAGE: usize = 64;
+
+/// The smaller history records fit a wider page in the same scratch space.
+pub const HISTORY_PAGE: usize = 256;
 
 /// The router's storage.
 ///

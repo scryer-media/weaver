@@ -71,6 +71,282 @@ impl Bootstrap for Files {
     }
 }
 
+fn zip_options(method: zip::CompressionMethod) -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default()
+        .compression_method(method)
+        .last_modified_time(zip::DateTime::from_date_and_time(2025, 1, 1, 0, 0, 0).unwrap())
+        .unix_permissions(0o600)
+}
+
+// Rebuild the signed fixture from stable record bytes and ZIP32 metadata
+// instead of embedding hundreds of kilobytes of archived records.
+fn full_archive() -> (FullArchive, [Signer; 1], Vec<Verified>) {
+    use crate::{ROUTER_INFO_MAX, tcp::record::I2P};
+    use std::io::{Cursor, Write};
+    use weaver_i2p_proto::record::LocalRouterInfo;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let options = zip_options(CompressionMethod::Stored);
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut expected = Vec::with_capacity(PER_FILE);
+    let mut buf = [0; ROUTER_INFO_MAX];
+    for id in 1..=PER_FILE {
+        let mut seed = [0; 32];
+        seed[..4].copy_from_slice(&(id as u32).to_be_bytes());
+        let wire = LocalRouterInfo {
+            padding: &[20; 32],
+            encryption_key: &[21; 32],
+            addresses: &[],
+            published_ms: NOW,
+            options: &[(b"caps", b"Xf"), (b"netId", b"77")],
+        }
+        .sign(&seed, &mut buf)
+        .unwrap();
+        let record = Verified::parse(Bytes::copy_from_slice(wire), NOW).unwrap();
+        let hash = I2P.encode(record.hash().as_bytes());
+        zip.start_file(format!("routerInfo-{hash}.dat"), options)
+            .unwrap();
+        zip.write_all(wire).unwrap();
+        expected.push(record);
+    }
+    let payload = zip.finish().unwrap().into_inner();
+    assert_eq!(check_zip(&payload).unwrap(), PER_FILE);
+    let mut file = STANDARD.decode(FIRST).unwrap();
+    file.truncate(63);
+    file[16..24].copy_from_slice(&(payload.len() as u64).to_be_bytes());
+    file.extend_from_slice(&payload);
+    // OpenSSL pkeyutl signed the raw SHA-512 digest using PKCS#1 v1.5
+    // with a disposable test key. Only the public material is retained.
+    let modulus = concat!(
+        "n6fC5R/fXXaLw3IvthltGfkquVYtXBemivADJZjrZfWOx9vev8CDlq0GoFxd00Z9xRxjmYFoazzBmYNv",
+        "Or65Pg3KI7Gc+ug9fCNdTCS+wn5w1qs6+zjjFsu9VCdlii0QsPT+FCjjAVCqdgkRA36Sksgt+sDOF9bR",
+        "CuanOn7brREahS4QV2/wi2n7HWO+mLsblfcGo6Ws81nx/Yc2UaKyT0J8P524EgJpavKXKgWS73ISUFWK",
+        "oNRYyssNv6Z+Irq0pan6IzNOrROroLZ49j0ueVkl0MOIogwcOUs/7UW1t+aXomsota5on3zT/XMzngly",
+        "815Lxt0XV8DOzF0lqJhpiwNc0dSNai66dgJSZA/lYxdBwkLLUWmO8ZwnN6dISKA8ZEf+fsfUbKt5wD9I",
+        "seu8b5A6n8RVkEIBHCMnXvu0xdq2h66hi9lUpmwMVxyjmhtbtA9a6UZDQk4k1m7g94LIOXLvmgMgW6n9",
+        "P61CK6XHu+wX0pRj8fkXNn/tOJHNfi8fZBzNLq6mBHdbJnefwW8q9EXniXmgX0kdteMAxRr2wK6/qg0I",
+        "jV0eppZpCc9WJCt08+Ah7ccoY5MqYH8XB+VK6PZUNszJ5+0ntWD1MKSYE5TYl1yXTS+UFZsx9klzuvAU",
+        "49Ucc0lin7mPsK8JIaxX+X6gzD77cvvfaGTHYju2FiM=",
+    );
+    let signature = concat!(
+        "kZ0QDViEO6X/CI3FgfOT4tehlKm/VVp0g62I9VhXLr2qZDbMm5fIVg9aYld1eWKadFJJrXaBXI3mg2Ci",
+        "ZpA0qRwX+HcHwn4ozSyz86+RgGmPkctu+eIwdb3fpqkqoZrTysCD2TOFDIsN8F5aiP/0hRc6HPI4L075",
+        "5THAtiWIQiYcULlZJ+waSPbCMb1s80qUg5/dOcvoMYWKgDw0RlrfKnCp5HLZjmCnCjNOuZ2WhporwfrM",
+        "KdJiwkSOlEaJY4wgr6304sjVqtUmx2Zgubcy/1OcniOMOHfhJVcZwoDMy+vNYMfEPZfLBgKXc8vTVyr7",
+        "TGmDDcqcrz5SkdHsdEi45ZdZSKsln5HV+zZ4kaePmDJKxQM7apWbMFzvZLPw71xLSJRFFBejrXasbaxK",
+        "Gg+16GGd5BC1HvxbmMeExxru72abTtizPHTUam+gR8tp68jq23gO11PhJ7EE2hQpof0TbOrrKk+TvvYI",
+        "0i2eGoxwcu0+YAGZRNj2oRhYt72HB4wasbwXg/loOcPZBSCWuBFAXW4nlivXbuSaTBqD55n8XHe1s2l+",
+        "t2FK2QQbCIFhLjEcha8+2l41VcTjZ8QSRcCtGmQ7XEptWKuJxmEoQM61673/qJ79CyeP7nJ/cwHSPawX",
+        "bx0deGEg8VMXlBBaw1jkjfnfPVruQT8KFoJCcKw1BEw=",
+    );
+    file.extend_from_slice(&STANDARD.decode(signature).unwrap());
+    let signer = Signer::new(
+        "fixture".into(),
+        STANDARD.decode(modulus).unwrap().try_into().unwrap(),
+    )
+    .unwrap();
+    (FullArchive(file.into()), [signer], expected)
+}
+
+struct FullArchive(Bytes);
+
+impl Bootstrap for FullArchive {
+    fn sources(&self) -> Vec<SourceId> {
+        vec![SourceId(1)]
+    }
+
+    fn fetch(
+        &self,
+        source: SourceId,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Routed<Bytes>, BootstrapError>> {
+        assert_eq!(source, SourceId(1));
+        assert!(self.0.len() <= limit);
+        Box::pin(async {
+            Ok(Routed {
+                generation: Generation(1),
+                value: self.0.clone(),
+            })
+        })
+    }
+}
+
+#[test]
+fn batched_reseed_rejects_partial_results_and_preserves_archive_order_on_retry() {
+    let (file, trusted, expected) = full_archive();
+    let begin = || archive::verify(&file.0, &trusted, NOW).unwrap();
+    let turns = expected.len().div_ceil(archive::VERIFY_BATCH);
+    assert!(turns > 1);
+    // The first turn also authenticates the envelope and checks the ZIP.
+    // Neither that prefix nor the nearly complete retry may be published.
+    for stop in [1, turns - 1] {
+        let mut partial = begin();
+        for _ in 1..stop {
+            assert!(partial.pending());
+            partial.advance();
+        }
+        assert!(partial.pending());
+        assert!(partial.finish().is_err());
+    }
+    let mut complete = begin();
+    for _ in 1..turns {
+        assert!(complete.pending());
+        complete.advance();
+    }
+    assert!(!complete.pending());
+    let records = complete.finish().unwrap();
+    assert_eq!(records.len(), expected.len());
+    for (actual, original) in records.iter().zip(expected) {
+        assert_eq!(actual.hash(), original.hash());
+        assert_eq!(actual.wire(), original.wire());
+    }
+}
+
+const SAMPLES: usize = 32;
+const WARMUP: usize = 2;
+
+fn percentiles(samples: &mut [u128]) -> (u128, u128) {
+    assert_eq!(samples.len(), SAMPLES);
+    samples.sort_unstable();
+    let percentile = |p: usize| samples[(SAMPLES * p).div_ceil(100) - 1];
+    (percentile(50), percentile(95))
+}
+
+#[test]
+#[ignore = "offline optimized ZIP framing, decompression and CRC profile"]
+fn full_reseed_zip_profile() {
+    use crate::{ROUTER_INFO_MAX, tcp::record::I2P};
+    use std::{
+        io::{Cursor, Write},
+        time::Instant,
+    };
+    use zip::{
+        CompressionMethod::{Deflated, Stored},
+        ZipWriter,
+    };
+
+    let (file, trusted, records) = full_archive();
+    let original = envelope(&file.0, &trusted, NOW / 1000).unwrap();
+    let expanded = records.iter().map(|r| r.wire().len()).sum::<usize>();
+    let framing = file.0.len() - original.len();
+    let stored_max = (MAX_RESEED_BYTES - file.0.len() + expanded) / PER_FILE;
+    // Use the original signed wires for the paired comparison. For ZIP-only
+    // size limits repeat each member's bytes to the indicated expanded size.
+    let repack = |method, size: Option<usize>| {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip_options(method);
+        for record in &records {
+            let hash = I2P.encode(record.hash().as_bytes());
+            zip.start_file(format!("routerInfo-{hash}.dat"), options)
+                .unwrap();
+            let wire = record.wire();
+            let mut remaining = size.unwrap_or(wire.len());
+            while remaining > 0 {
+                let n = remaining.min(wire.len());
+                zip.write_all(&wire[..n]).unwrap();
+                remaining -= n;
+            }
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    for (name, input, bytes) in [
+        ("stored", original.to_vec(), expanded),
+        ("deflated", repack(Deflated, None), expanded),
+        (
+            "stored_max",
+            repack(Stored, Some(stored_max)),
+            PER_FILE * stored_max,
+        ),
+        (
+            "deflated_max",
+            repack(Deflated, Some(ROUTER_INFO_MAX)),
+            PER_FILE * ROUTER_INFO_MAX,
+        ),
+    ] {
+        assert!(framing + input.len() <= MAX_RESEED_BYTES);
+        let mut samples = Vec::with_capacity(SAMPLES);
+        for iteration in 0..WARMUP + SAMPLES {
+            let start = Instant::now();
+            let count = check_zip(std::hint::black_box(&input)).unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(count, PER_FILE);
+            if iteration >= WARMUP {
+                samples.push(elapsed.as_nanos());
+            }
+        }
+        let (p50, p95) = percentiles(&mut samples);
+        eprintln!(
+            "records={PER_FILE} samples={SAMPLES} case={name} zip_bytes={} expanded_bytes={bytes} metric=check_zip_ns p50={p50} p95={p95}",
+            input.len()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "offline optimized worker latency under maximum reseed pressure"]
+async fn full_reseed_worker_profile() {
+    use std::time::Instant;
+
+    const PROBES: usize = 64;
+    let (file, trusted, _) = full_archive();
+    let net = net();
+    let budget = Budget::configured(64).unwrap();
+    let workers = Workers::with_threads(budget.clone(), 1).unwrap();
+    let mut timings = std::collections::BTreeMap::<_, Vec<u128>>::new();
+    let probe = async || {
+        let start = Instant::now();
+        let ran = workers
+            .run_wait(Generation(1), 0, Instant::now)
+            .await
+            .unwrap()
+            .value;
+        (ran.duration_since(start), Instant::now())
+    };
+    for iteration in 0..WARMUP + SAMPLES {
+        let (idle, _) = probe().await;
+        let start = Instant::now();
+        // Submit the reseed first. Keep one ordinary job outstanding at a
+        // time, counting only replies observed before the fetch completes.
+        let ((batch, end), samples) = tokio::join!(
+            biased;
+            async {
+                let batch = fetch(&net, &file, &trusted, &workers, &budget, NOW).await.unwrap();
+                (batch, Instant::now())
+            },
+            async {
+                let mut samples = Vec::with_capacity(PROBES);
+                for _ in 0..PROBES {
+                    samples.push(probe().await);
+                }
+                samples
+            },
+        );
+        assert_eq!(batch.value.len(), PER_FILE);
+        assert!(batch.value.failures.is_empty());
+        if iteration < WARMUP {
+            continue;
+        }
+        let elapsed = end.duration_since(start);
+        let longest = samples.iter().map(|(delay, _)| *delay).max().unwrap();
+        let completed = samples.iter().filter(|(_, at)| *at < end).count();
+        for (name, value) in [
+            ("fetch_ns", elapsed.as_nanos()),
+            ("idle_wait_ns", idle.as_nanos()),
+            ("first_wait_ns", samples[0].0.as_nanos()),
+            ("peak_wait_ns", longest.as_nanos()),
+            ("probe_replies_before_fetch", completed as u128),
+        ] {
+            timings.entry(name).or_default().push(value);
+        }
+    }
+    for (name, mut samples) in timings {
+        let (p50, p95) = percentiles(&mut samples);
+        eprintln!(
+            "records={PER_FILE} samples={SAMPLES} probes={PROBES} metric={name} p50={p50} p95={p95}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn signed_records_from_two_distinct_sources_and_one_failure() {
     let budget = Budget::new(64).unwrap();

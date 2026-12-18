@@ -32,8 +32,8 @@ use std::{
 };
 use tokio::sync::Mutex;
 use weaver_i2p_router::{
-    BoxFuture, Delta, HistoryBytes, Identity, IdentityError, Page, Prune, RouterHash,
-    RouterInfoBytes, RouterStore, StoredHistory, StoredRouter, UnixSeconds,
+    BoxFuture, Delta, HISTORY_CHECKPOINT_BATCH, HistoryBytes, Identity, IdentityError, Page, Prune,
+    RouterHash, RouterInfoBytes, RouterStore, StoredHistory, StoredRouter, UnixSeconds,
 };
 
 pub struct SqlRouterStore {
@@ -65,10 +65,14 @@ fn seconds(time: UnixSeconds) -> io::Result<i64> {
 }
 
 fn page_size(limit: usize) -> io::Result<usize> {
+    bounded_page_size(limit, 64)
+}
+
+fn bounded_page_size(limit: usize, maximum: usize) -> io::Result<usize> {
     if limit == 0 {
         return Err(invalid());
     }
-    Ok(limit.min(64))
+    Ok(limit.min(maximum))
 }
 
 impl SqlRouterStore {
@@ -176,7 +180,7 @@ impl RouterStore for SqlRouterStore {
             {
                 return Ok(());
             }
-            self.save_delta(delta).await
+            self.save_delta::<HISTORY_CHECKPOINT_BATCH>(delta).await
         })
     }
 

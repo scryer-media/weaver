@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::persistence::sql_runtime::max_rows_for_tx;
-use weaver_i2p_router::CHECKPOINT_BATCH;
+use weaver_i2p_router::{CHECKPOINT_BATCH, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE, ROUTER_PAGE};
 
 const PRUNE_BATCH: usize = 1000;
 // Sixteen hash-only binds fit inside one maximum-size RouterInfo's
@@ -16,6 +16,7 @@ pub(super) struct Table {
     age: &'static str,
     blob: &'static str,
     cap: usize,
+    page_size: usize,
 }
 
 pub(super) const INFO: Table = Table {
@@ -23,12 +24,14 @@ pub(super) const INFO: Table = Table {
     age: "published_at",
     blob: "info",
     cap: 5000,
+    page_size: ROUTER_PAGE,
 };
 pub(super) const HISTORY: Table = Table {
     name: "i2p_router_history",
     age: "last_used_at",
     blob: "history",
     cap: 2600,
+    page_size: HISTORY_PAGE,
 };
 
 impl Table {
@@ -39,7 +42,7 @@ impl Table {
         limit: usize,
         decode: impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> io::Result<T>,
     ) -> io::Result<Page<T>> {
-        let limit = page_size(limit)?;
+        let limit = bounded_page_size(limit, self.page_size)?;
         let mut args = Vec::with_capacity(2);
         let filter = if let Some(hash) = after {
             args.push(Arg::Bytes(hash.as_bytes().to_vec()));
@@ -105,6 +108,7 @@ impl Table {
         self,
         tx: &mut SqlTx<'_>,
         rows: &[T],
+        batch_size: usize,
         fields: impl Fn(&T) -> (RouterHash, UnixSeconds, u32, &[u8]) + Send,
     ) -> SqlResult<()> {
         if rows.len() > self.cap {
@@ -119,7 +123,7 @@ impl Table {
         let mut seen = std::collections::HashSet::with_capacity(rows.len());
         // Binding copies the wire bytes. Bound each statement independently
         // of the backend bind limit, but keep the whole checkpoint atomic.
-        for batch in rows.chunks(CHECKPOINT_BATCH.min(max_rows_for_tx(tx, 4))) {
+        for batch in rows.chunks(batch_size.min(max_rows_for_tx(tx, 4))) {
             let mut args = Vec::with_capacity(batch.len() * 4);
             for item in batch {
                 let (hash, date, version, bytes) = fields(item);
@@ -250,14 +254,18 @@ impl SqlRouterStore {
             .await
     }
 
-    pub(super) async fn save_delta(&self, delta: Delta) -> io::Result<()> {
+    pub(super) async fn save_delta<const HISTORY_BATCH: usize>(
+        &self,
+        delta: Delta,
+    ) -> io::Result<()> {
+        const { assert!(HISTORY_BATCH > 0 && HISTORY_BATCH <= HISTORY_CHECKPOINT_BATCH) }
         let delta = Arc::new(delta);
         Sql::run_in_transaction(&self.db, "i2p_save_directory", move |tx| {
             let delta = delta.clone();
             Box::pin(async move {
                 INFO.remove(tx, &delta.routers_removed).await?;
                 HISTORY.remove(tx, &delta.history_removed).await?;
-                INFO.upsert(tx, &delta.routers, |row| {
+                INFO.upsert(tx, &delta.routers, CHECKPOINT_BATCH, |row| {
                     (
                         row.hash,
                         row.published_at,
@@ -267,7 +275,7 @@ impl SqlRouterStore {
                 })
                 .await?;
                 HISTORY
-                    .upsert(tx, &delta.history, |row| {
+                    .upsert(tx, &delta.history, HISTORY_BATCH, |row| {
                         (
                             row.hash,
                             row.last_used_at,

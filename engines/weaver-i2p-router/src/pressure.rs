@@ -339,6 +339,137 @@ async fn cold_start_and_reseed_with_maximum_indices_and_pending_addresses() {
     exercise(0).await;
 }
 
+/// One fresh simulated router per observation. Only the measurements use
+/// real time. Completion and correctness depend on replies and stored rows.
+#[tokio::test]
+#[ignore = "offline optimized lifecycle and shared-worker latency profile"]
+async fn router_lifecycle_profile() {
+    use crate::address::loopback::Network;
+    use std::time::Instant;
+
+    const WARMUP: usize = 4;
+    const SAMPLES: usize = 128;
+    let mut timings = std::collections::BTreeMap::<_, Vec<Duration>>::new();
+    let signers = [signer()];
+    for iteration in 0..WARMUP + SAMPLES {
+        let mut record = |phase: &'static str, elapsed: Duration| {
+            if iteration >= WARMUP {
+                timings.entry(phase).or_default().push(elapsed);
+            }
+        };
+        let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+        let mut env = sim.env(75);
+        let net = Arc::new(Dual::new(&sim));
+        let store = Arc::new(Fake::default());
+        let settings = Settings {
+            memory_mib: 64,
+            workers: 1,
+            addresses: 4,
+            ipv6: true,
+            ..Default::default()
+        };
+        let demand = Demand {
+            downloading: 1,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let mut configured =
+            Configured::new(net, Arc::new(Files(&[1])), store.clone(), settings).unwrap();
+        let budget = configured.budget();
+        let mut active = configured
+            .activate(&mut env, demand, false)
+            .await
+            .unwrap()
+            .unwrap();
+        record("cold_start", start.elapsed());
+
+        let start = Instant::now();
+        let seed = active.seed(&env, &signers).await.unwrap();
+        record("reseed", start.elapsed());
+        assert!(matches!(seed, Seed::Imported { added: 1, .. }));
+        sim.advance(Duration::from_secs(600));
+        let start = Instant::now();
+        active.save_due(&env).await.unwrap();
+        record("checkpoint", start.elapsed());
+        let saved = store
+            .load_routers(None, crate::recovery::PAGE)
+            .await
+            .unwrap();
+        assert_eq!(saved.rows.len(), 1);
+        assert!(!saved.more);
+
+        let workers = active.workers();
+        let generation = active.generation();
+        let network = Network::with_workers(budget.clone(), workers.clone());
+        let handle = network.handle();
+        let mut owners = Vec::new();
+        for _ in 0..settings.addresses {
+            owners.push(handle.open_address(Default::default()).await.unwrap());
+        }
+        let renew = async || {
+            let start = Instant::now();
+            futures::future::join_all(
+                owners
+                    .iter()
+                    .map(|owner| network.renew(owner.local().unwrap().1)),
+            )
+            .await;
+            start.elapsed()
+        };
+        // Timestamp the same no-op at submission, on the FIFO worker, and
+        // on return to the driver task. This separates queue/admission delay
+        // from the cost of resuming the caller without instrumenting either.
+        let probe = async || {
+            let start = Instant::now();
+            let ran = workers
+                .run_wait(generation, 0, Instant::now)
+                .await
+                .unwrap()
+                .value;
+            (ran.duration_since(start), ran.elapsed())
+        };
+        let (queue, resume) = probe().await;
+        record("worker_idle", queue);
+        record("resume_idle", resume);
+        network.advance_wall(300);
+        record("renew_four", renew().await);
+        network.advance_wall(300);
+        // Poll the in-memory reseed first so its verification is submitted
+        // ahead of the probe. Never assume how quickly the worker takes it.
+        let (seed, (queue, resume), renewed) = tokio::join!(
+            biased;
+            active.seed(&env, &signers),
+            probe(),
+            renew(),
+        );
+        assert!(matches!(seed.unwrap(), Seed::Imported { added: 0, .. }));
+        record("worker_after_reseed_submit", queue);
+        record("resume_during_reseed", resume);
+        record("renew_four_with_reseed", renewed);
+        network.stop_forwarding().await;
+        for owner in &owners {
+            owner.closed().await;
+        }
+        drop((owners, handle, network));
+        probe().await;
+        assert!(matches!(
+            active.shutdown(&env).await.unwrap(),
+            Shutdown::Stopped
+        ));
+        assert_eq!(check(&budget.snapshot()), 0);
+    }
+    for (phase, mut samples) in timings {
+        assert_eq!(samples.len(), SAMPLES);
+        samples.sort_unstable();
+        let percentile = |p: usize| samples[(SAMPLES * p).div_ceil(100) - 1].as_nanos();
+        eprintln!(
+            "phase={phase} samples={SAMPLES} p50_ns={} p95_ns={}",
+            percentile(50),
+            percentile(95)
+        );
+    }
+}
+
 // Keep several streams on the same ratchet, on two independent pairs
 // of destinations. Only the floodfill and tunnel delivery are simulated.
 #[tokio::test]

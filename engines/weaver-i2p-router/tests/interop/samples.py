@@ -29,33 +29,80 @@ awk -v hz="$(getconf CLK_TCK)" '
 """
 linux = r"""
 cd "/proc/$pid/task"
+if test -r /proc/sys/kernel/sched_schedstats; then
+    printf 'schedstats %s\n' "$(cat /proc/sys/kernel/sched_schedstats)"
+fi
 awk '
-    FILENAME == "/proc/uptime" {print "uptime", $1}
-    FILENAME ~ /\/schedstat$/ {print "cpu_ns", $1; print "csw", $3; print "thread", FILENAME}
-    $1 == "voluntary_ctxt_switches:" {print "voluntary_csw", $2}
-    $1 == "se.statistics.nr_wakeups" || $1 == "se.nr_wakeups" {print "wakeups", $3}
+    FILENAME == "/proc/uptime" {print "uptime", $1; next}
+    FNR == 1 {split(FILENAME, path, "/"); tid = path[1]}
+    # Include start time (field 22) to distinguish reused thread ids.
+    FILENAME ~ /\/stat$/ {sub(/^.*\) /, ""); print "thread", tid ":" $20; next}
+    FILENAME ~ /\/schedstat$/ {print "cpu_ns", $1; print "csw", $3; print "task", tid}
+    $1 == "voluntary_ctxt_switches:" {print "voluntary_csw:" tid, $2}
+    $1 == "se.statistics.nr_wakeups" || $1 == "se.nr_wakeups" {print "wakeups:" tid, $3}
     $1 == "VmRSS:" {print "rss_kib", $2}
-' /proc/uptime */schedstat */status */sched
+' /proc/uptime */stat */schedstat */status */sched
 """
 
 
 def linux_sample(output):
     counters = {}
     threads = set()
+    tasks = set()
+    enabled = False
+    per_thread = {"wakeups": {}, "voluntary_csw": {}}
     for line in output.decode().splitlines():
         key, value = line.split()
-        if key == "thread":
+        name, _, tid = key.partition(":")
+        if name in per_thread:
+            if not tid or tid in per_thread[name]:
+                raise ValueError(f"Invalid thread identifier for {name}")
+            per_thread[name][tid] = int(value)
+        elif key == "schedstats":
+            enabled = value == "1"
+        elif key == "thread":
             threads.add(value)
+        elif key == "task":
+            tasks.add(value)
         elif key == "uptime":
             counters[key] = float(value)
         elif key == "rss_kib":
             counters[key] = int(value)
         else:
             counters[key] = counters.get(key, 0) + int(value)
+    if tasks != {thread.split(":")[0] for thread in threads}:
+        raise ValueError("Thread set changed while sampling")
+    for name, values in per_thread.items():
+        if name == "wakeups" and not values:
+            continue
+        if values.keys() != tasks:
+            raise ValueError(f"Incomplete thread coverage for {name}")
+        # Some kernels expose the fields even when collection is off.
+        if name == "wakeups" and not enabled:
+            name = "unverified_wakeups"
+        for tid, value in values.items():
+            counters[f"{name}:{tid}"] = value
     return threads, counters
 
 
-def check_idle(delta, elapsed):
+def sample_delta(first, last):
+    ids, before = first
+    current, after = last
+    if ids != current or before.keys() != after.keys():
+        raise ValueError("Thread set or available counters changed during measurement")
+    delta = {}
+    for key, value in after.items():
+        if key == "rss_kib":
+            continue
+        name = key.partition(":")[0]
+        change = value - before[key]
+        if change < 0:
+            raise ValueError(f"Counter reset during measurement: {name}")
+        delta[name] = delta.get(name, 0) + change
+    return delta
+
+
+def check_idle(delta, elapsed, *, require_schedstats=False):
     """Apply the one-per-second limit to complete non-WireGuard runs."""
     if elapsed <= 0:
         raise ValueError("Empty idle sample")
@@ -65,12 +112,16 @@ def check_idle(delta, elapsed):
         # These overlap. Neither is a total count of scheduler wakeups.
         counters = ("interrupt_wakeups", "package_idle_wakeups")
     else:
-        # Some Linux kernels omit schedstats. Report the proxy explicitly.
+        # Keep both regression checks if disabled schedstats still return data.
         counters = ("voluntary_csw",)
+        if "unverified_wakeups" in delta:
+            counters += ("unverified_wakeups",)
     for name in counters:
         value = delta.get(name)
         if value is None or not 0 <= value <= elapsed:
             raise ValueError(f"Idle {name} outside budget ({value} over {elapsed:.3f} s)")
+    if require_schedstats and "wakeups" not in counters:
+        raise ValueError("Idle scheduler wakeups unverified: need enabled Linux schedstats for every thread")
     return counters
 
 

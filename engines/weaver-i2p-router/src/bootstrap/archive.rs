@@ -34,24 +34,54 @@ pub fn envelope<'a>(
     Err(Failure::Envelope(su3::Error::WrongSigner))
 }
 
-pub(super) fn verify(
-    file: &[u8],
-    signers: &[Signer],
+pub(super) const VERIFY_BATCH: usize = 8;
+
+// Keep the authenticated wires and their directory reservation together
+// across FIFO turns. Only verified records can leave this module.
+pub(super) struct Import {
+    pending: std::vec::IntoIter<(RouterHash, Bytes)>,
+    verified: Vec<Verified>,
     now_ms: u64,
-) -> Result<Vec<Verified>, Failure> {
+}
+
+pub(super) fn verify(file: &[u8], signers: &[Signer], now_ms: u64) -> Result<Import, Failure> {
     let payload = envelope(file, signers, now_ms / 1000)?;
-    let mut records = Vec::with_capacity(PER_FILE);
+    let mut pending = Vec::with_capacity(PER_FILE);
     visit(payload, |expected, wire| {
-        if let Ok(record) = Verified::parse(Bytes::copy_from_slice(wire), now_ms)
-            && record.hash() == expected
-        {
-            records.push(record);
-        }
+        pending.push((expected, Bytes::copy_from_slice(wire)));
     })?;
-    if records.is_empty() {
-        return Err(Failure::Empty);
+    let mut import = Import {
+        verified: Vec::with_capacity(pending.len()),
+        pending: pending.into_iter(),
+        now_ms,
+    };
+    import.advance();
+    Ok(import)
+}
+
+impl Import {
+    // Share even a single verification thread with renewals, handshakes
+    // and streaming control without yielding after every signature.
+    pub(super) fn advance(&mut self) {
+        for (expected, wire) in self.pending.by_ref().take(VERIFY_BATCH) {
+            if let Ok(record) = Verified::parse(wire, self.now_ms)
+                && record.hash() == expected
+            {
+                self.verified.push(record);
+            }
+        }
     }
-    Ok(records)
+
+    pub(super) fn pending(&self) -> bool {
+        self.pending.len() != 0
+    }
+
+    pub(super) fn finish(self) -> Result<Vec<Verified>, Failure> {
+        if self.pending() || self.verified.is_empty() {
+            return Err(Failure::Empty);
+        }
+        Ok(self.verified)
+    }
 }
 
 /// Check ZIP framing and member integrity in isolation. This returns only

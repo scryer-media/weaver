@@ -6,6 +6,7 @@
 Count all process CPU including upkeep. Linux voluntary switches are
 only a proxy when scheduler wakeup statistics aren't available. Darwin
 interrupt and package-idle wakeups are separate, narrower counters.
+Set WEAVER_I2P_REQUIRE_SCHEDSTATS=1 to reject proxy-only lifecycle runs.
 """
 
 import os
@@ -13,7 +14,7 @@ import sys
 import time
 
 import lab
-from samples import check_idle, hop, host
+from samples import check_idle, hop, host, sample_delta
 
 messages = int(sys.argv[1]) if len(sys.argv) > 1 else 0
 endpoint = sys.argv[2] if messages else "i2pd"
@@ -25,20 +26,25 @@ identities = {peer: lab.owned(peer)[0] for peer in peers}
 
 
 def report(name, first, last, elapsed, messages):
-    ids, before = first
-    current, after = last
-    if ids != current or before.keys() != after.keys():
-        sys.exit(f"{name} thread set or available counters changed during measurement")
-    delta = {k: v - before[k] for k, v in after.items() if k != "rss_kib"}
+    try:
+        delta = sample_delta(first, last)
+    except ValueError as error:
+        sys.exit(f"{name} {error}")
     # Timestamp inside the guest, excluding Podman command latency.
     elapsed = delta.pop("uptime", elapsed)
+    if elapsed <= 0:
+        sys.exit(f"{name} empty sample")
     cpu = delta.pop("cpu_ns")
-    print(f"{name} sample_s={elapsed:.6f} rss_kib={after['rss_kib']} cpu_ns={cpu}",
+    print(f"{name} sample_s={elapsed:.6f} rss_kib={last[1]['rss_kib']} cpu_ns={cpu}",
           f"cpu_us_per_verified={cpu / (1000 * messages):.3f}" if messages else
           " ".join(f"{k}={v} {k}_per_s={v / elapsed:.3f}" for k, v in delta.items()),
           file=sys.stderr)
     if name == "weaver" and not messages and os.environ.get("WEAVER_I2P_IDLE_LIFECYCLE") == "1":
-        print("idle_limit=1/s checked=" + ",".join(check_idle(delta, elapsed)), file=sys.stderr)
+        strict = os.environ.get("WEAVER_I2P_REQUIRE_SCHEDSTATS") == "1"
+        checked = check_idle(delta, elapsed, require_schedstats=strict)
+        label = ("idle_limit=1/s scheduler_wakeups=verified" if "wakeups" in checked else
+                 "idle_proxy_limit=1/s scheduler_wakeups=unverified")
+        print(label, "checked=" + ",".join(checked), file=sys.stderr)
 
 
 if messages and sys.stdin.buffer.read(1) != b"+":

@@ -21,8 +21,8 @@ use tokio::sync::{Mutex, watch};
 use weaver_i2p_proto::{noise::X25519, routing::MAX_PEERS};
 
 use crate::{
-    Capabilities, Env, Family, Generation, Identity, IdentityError, Page, Prune, ROUTER_INFO_MAX,
-    RouterHash, RouterStore, UnixSeconds,
+    Capabilities, Env, Family, Generation, HISTORY_PAGE, Identity, IdentityError, Page, Prune,
+    ROUTER_INFO_MAX, RouterHash, RouterStore, UnixSeconds,
     budget::{Budget, Charge, Class},
     directory::{self, Directory, MAX_AGE_SECS, Verified},
     worker::Workers,
@@ -66,9 +66,21 @@ pub(crate) fn test_identity(
 pub(crate) mod tests;
 pub use history::Profile;
 
-pub(crate) const PAGE: usize = 64;
+pub(crate) use crate::ROUTER_PAGE as PAGE;
 const SAVE_INTERVAL: Duration = Duration::from_secs(600);
 const PAGE_BYTES: usize = PAGE * (ROUTER_INFO_MAX + 256);
+// The store may fetch one extra row to detect the next page.
+const _: () = assert!((HISTORY_PAGE + 1) * (crate::HistoryBytes::LIMIT + 256) <= PAGE_BYTES);
+
+// Bound the largest statement at the RouterInfo rate even for a mixed
+// checkpoint. Smaller deltas reserve only their own row count.
+const fn binding_bytes(bytes: usize) -> usize {
+    4 * (bytes + 32) + 512
+}
+const _: () = assert!(
+    crate::HISTORY_CHECKPOINT_BATCH * binding_bytes(crate::HistoryBytes::LIMIT)
+        <= crate::CHECKPOINT_BATCH * binding_bytes(ROUTER_INFO_MAX)
+);
 
 // At most one snapshot can be outstanding. A lost commit response can
 // require deleting both the prior generation and the speculative one.
@@ -85,7 +97,7 @@ const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize, sql: bool
     } else {
         crate::CHECKPOINT_BATCH
     };
-    snapshot + writes * 80 + rows * (4 * (ROUTER_INFO_MAX + 32) + 512)
+    snapshot + writes * 80 + rows * binding_bytes(ROUTER_INFO_MAX)
 }
 pub(crate) const CHECKPOINT_BYTES: usize = checkpoint_bytes(
     MAX_PEERS + history::LIMIT,
@@ -408,9 +420,13 @@ impl Running {
             }
         }
         let _page = self.shared.budget.charge(Class::Control, PAGE_BYTES)?;
-        let mut cursor = Cursor::new(MAX_PEERS);
+        let mut cursor = Cursor::new(MAX_PEERS, PAGE);
         loop {
-            let page = self.shared.store.load_routers(cursor.after, PAGE).await?;
+            let page = self
+                .shared
+                .store
+                .load_routers(cursor.after, cursor.page_size)
+                .await?;
             self.check()?;
             cursor.advance(&page, |row| row.hash)?;
             if page.rows.is_empty() {
@@ -451,9 +467,13 @@ impl Running {
                 break;
             }
         }
-        let mut cursor = Cursor::new(history::LIMIT);
+        let mut cursor = Cursor::new(history::LIMIT, HISTORY_PAGE);
         loop {
-            let page = self.shared.store.load_history(cursor.after, PAGE).await?;
+            let page = self
+                .shared
+                .store
+                .load_history(cursor.after, cursor.page_size)
+                .await?;
             self.check()?;
             cursor.advance(&page, |row| row.hash)?;
             for row in page.rows {
@@ -506,6 +526,16 @@ impl Running {
 
     pub(crate) fn next_save(&self) -> Instant {
         self.last_save + SAVE_INTERVAL
+    }
+
+    /// Wind-down can race a checkpoint. After it finishes, save any newer
+    /// edits at the ordinary deadline, then leave a clean router asleep.
+    pub(crate) fn idle_save_deadline(&self, dir: &Directory) -> Result<Option<Instant>> {
+        self.check()?;
+        let dirty = !self.invalid.is_empty()
+            || dir.change_counts() != (0, 0)
+            || self.history.change_counts() != (0, 0);
+        Ok((dirty && self.pending.is_none()).then(|| self.next_save()))
     }
 
     pub async fn save_due(&mut self, dir: &mut Directory, env: &impl Env) -> Result<()> {
@@ -709,19 +739,23 @@ impl Drop for Pending {
 struct Cursor {
     after: Option<RouterHash>,
     remaining: usize,
+    page_size: usize,
 }
 
 impl Cursor {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, page_size: usize) -> Self {
         Self {
             after: None,
             remaining: limit,
+            page_size,
         }
     }
 
     fn advance<T>(&mut self, page: &Page<T>, hash: impl Fn(&T) -> RouterHash) -> Result<()> {
         let len = page.rows.len();
-        if len > PAGE || len > self.remaining || (page.more && (len == 0 || len == self.remaining))
+        if len > self.page_size
+            || len > self.remaining
+            || (page.more && (len == 0 || len == self.remaining))
         {
             return Err(Error::Page);
         }

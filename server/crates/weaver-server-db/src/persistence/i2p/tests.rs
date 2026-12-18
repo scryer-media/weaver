@@ -44,6 +44,7 @@ const POSTGRES: &str = concat!(
 
 mod names;
 mod postgres;
+mod storage;
 
 async fn store() -> SqlRouterStore {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -372,8 +373,19 @@ async fn check_pruning(s: &SqlRouterStore) -> Prune {
 }
 
 #[tokio::test]
+#[ignore = "offline SQLite directory storage profile"]
+async fn directory_storage_profile() {
+    storage::profile(&store().await).await;
+}
+
+#[tokio::test]
 async fn directory_checkpoint_order_and_cross_batch_rollback() {
     check_checkpoint(&store().await).await;
+}
+
+fn history_batch(s: &SqlRouterStore) -> usize {
+    use crate::persistence::sql_runtime::max_rows_for_engine;
+    HISTORY_CHECKPOINT_BATCH.min(max_rows_for_engine(s.db.engine(), 4))
 }
 
 async fn check_checkpoint(s: &SqlRouterStore) {
@@ -395,6 +407,7 @@ async fn check_checkpoint(s: &SqlRouterStore) {
     older.history[0].last_used_at = UnixSeconds(99);
     s.save(older.clone()).await.unwrap();
     let last = 2 * CHECKPOINT_BATCH;
+    let history_last = 2 * history_batch(s);
     let mut delta = Delta {
         routers: (0..=last)
             .map(|n| StoredRouter {
@@ -402,7 +415,12 @@ async fn check_checkpoint(s: &SqlRouterStore) {
                 ..router(n as u32, 101)
             })
             .collect(),
-        history: (0..=last).map(|n| history(n as u32, 101)).collect(),
+        history: (0..=history_last)
+            .map(|n| StoredHistory {
+                history: HistoryBytes::new(vec![n as u8; HistoryBytes::LIMIT].into()).unwrap(),
+                ..history(n as u32, 101)
+            })
+            .collect(),
         history_removed: vec![hash(1)],
         ..Delta::default()
     };
@@ -413,11 +431,11 @@ async fn check_checkpoint(s: &SqlRouterStore) {
     assert_eq!(s.load_routers(None, 2).await.unwrap().rows, newer.routers);
     assert_eq!(s.load_history(None, 2).await.unwrap().rows, newer.history);
     delta.routers[last].hash = hash(last as u32);
-    delta.history[last].hash = hash(0);
+    delta.history[history_last].hash = hash(0);
     assert!(s.save(delta.clone()).await.is_err());
     assert_eq!(s.load_routers(None, 2).await.unwrap().rows, newer.routers);
     assert_eq!(s.load_history(None, 2).await.unwrap().rows, newer.history);
-    delta.history[last].hash = hash(last as u32);
+    delta.history[history_last].hash = hash(history_last as u32);
     // An explicitly rejected future-dated row is removed before replacement.
     older.routers_removed.push(hash(1));
     older.history_removed.push(hash(1));
@@ -429,10 +447,11 @@ async fn check_checkpoint(s: &SqlRouterStore) {
     // Read across the boundary into the final one-row statement.
     let after = Some(hash((last - 2) as u32));
     let routers = s.load_routers(after, 3).await.unwrap();
+    let after = Some(hash((history_last - 2) as u32));
     let history = s.load_history(after, 3).await.unwrap();
     assert!(!routers.more && !history.more);
     assert_eq!(routers.rows, delta.routers[last - 1..]);
-    assert_eq!(history.rows, delta.history[last - 1..]);
+    assert_eq!(history.rows, delta.history[history_last - 1..]);
 }
 
 #[tokio::test]
@@ -447,6 +466,15 @@ async fn check_directory(s: &SqlRouterStore) {
     })
     .await
     .unwrap();
+    assert!(s.load_history(None, 0).await.is_err());
+    let first = s.load_history(None, usize::MAX).await.unwrap();
+    assert!(first.more);
+    assert_eq!(
+        first.rows,
+        (0..256).map(|n| history(n, 50)).collect::<Vec<_>>()
+    );
+    let next = s.load_history(Some(first.rows[255].hash), 1).await.unwrap();
+    assert_eq!(next.rows, vec![history(256, 50)]);
     assert!(
         s.save(Delta {
             history: vec![history(32_999, 51)],

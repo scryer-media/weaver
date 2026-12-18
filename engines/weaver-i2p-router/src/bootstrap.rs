@@ -163,7 +163,14 @@ pub(crate) async fn fetch(
         _charge: charge,
     };
     let mut positions = HashMap::with_capacity(goal);
-    let trusted = std::sync::Arc::<[Signer]>::from(signers);
+    let pass = Pass {
+        port,
+        generation,
+        trusted: signers.into(),
+        now_ms,
+        workers,
+        budget,
+    };
     let mut productive = HashMap::new();
     let per_group = if single { goal } else { goal / 2 };
     for source in sources {
@@ -172,36 +179,15 @@ pub(crate) async fn fetch(
         if remaining == 0 {
             continue;
         }
-        let attempt = async {
-            let download = budget.reseed(Class::Control, MAX_RESEED_BYTES)?;
-            let file = match port.fetch(source, MAX_RESEED_BYTES).await {
-                Err(error) => return Ok(Err(Failure::Fetch(error))),
-                Ok(file) if file.generation != generation => return Err(Error::Route),
-                Ok(file) => file.value,
-            };
-            if file.len() > MAX_RESEED_BYTES {
-                return Ok(Err(Failure::Limit));
-            }
-            let trusted = trusted.clone();
-            let staging = budget.reseed(Class::Directory, PER_FILE * RECORD_BYTES)?;
-            let scratch = budget.reseed(Class::Control, WORK_BYTES)?;
-            let result = workers
-                .run_reserved(generation, scratch, move || {
-                    let _download = download;
-                    archive::verify(&file, &trusted, now_ms).map(|rows| (rows, staging))
-                })
-                .await?;
-            Ok(result.value)
-        };
         let result = tokio::select! {
             biased;
             _ = caps.wait_for(changed) => return Err(Error::Route),
-            result = attempt => result?,
+            result = pass.load(source) => result?,
         };
         if changed(&caps.borrow()) || caps.has_changed().is_err() {
             return Err(Error::Route);
         }
-        let (rows, _staging) = match result {
+        let staged = match result {
             Ok(ok) => ok,
             Err(error) => {
                 batch.failures.push((source, error));
@@ -211,7 +197,7 @@ pub(crate) async fn fetch(
         let before = batch.len();
         // Several accepted URLs may be served by the same operator.
         let limit = (before + remaining).min(goal);
-        merge(&mut batch.records, &mut positions, rows, limit);
+        merge(&mut batch.records, &mut positions, staged.rows, limit);
         if batch.len() == before {
             batch.failures.push((source, Failure::Duplicate));
         } else {
@@ -232,6 +218,72 @@ pub(crate) async fn fetch(
         generation,
         value: batch,
     })
+}
+
+struct Pass<'a> {
+    port: &'a dyn Bootstrap,
+    generation: crate::Generation,
+    trusted: std::sync::Arc<[Signer]>,
+    now_ms: u64,
+    workers: &'a Workers,
+    budget: &'a Budget,
+}
+
+struct Staged {
+    rows: Vec<Verified>,
+    _charge: Charge,
+}
+
+impl Pass<'_> {
+    // A source failure leaves the rest of the pass usable. A failed
+    // reservation, worker or route invalidates the entire pass.
+    async fn load(&self, source: SourceId) -> Result<Result<Staged, Failure>, Error> {
+        let Self {
+            generation,
+            now_ms,
+            workers,
+            budget,
+            ..
+        } = *self;
+        let download = budget.reseed(Class::Control, MAX_RESEED_BYTES)?;
+        let file = match self.port.fetch(source, MAX_RESEED_BYTES).await {
+            Err(error) => return Ok(Err(Failure::Fetch(error))),
+            Ok(file) if file.generation != generation => return Err(Error::Route),
+            Ok(file) => file.value,
+        };
+        if file.len() > MAX_RESEED_BYTES {
+            return Ok(Err(Failure::Limit));
+        }
+        let trusted = self.trusted.clone();
+        let staging = budget.reseed(Class::Directory, PER_FILE * RECORD_BYTES)?;
+        let scratch = budget.reseed(Class::Control, WORK_BYTES)?;
+        let result = workers
+            .run_reserved(generation, scratch, move || {
+                let _download = download;
+                archive::verify(&file, &trusted, now_ms).map(|import| (import, staging))
+            })
+            .await?;
+        let (mut import, mut staging) = match result.value {
+            Ok(pair) => pair,
+            Err(error) => return Ok(Err(error)),
+        };
+        while import.pending() {
+            // The preceding worker has already returned its scratch.
+            // Keep the reseed independent of general worker waiters.
+            let scratch = budget.reseed(Class::Control, WORK_BYTES)?;
+            (import, staging) = workers
+                .run_reserved(generation, scratch, move || {
+                    import.advance();
+                    (import, staging)
+                })
+                .await?
+                .value;
+        }
+        Ok(import.finish().map(|rows| Staged {
+            rows,
+            _charge: staging,
+        }))
+    }
 }
 
 fn merge(

@@ -92,6 +92,18 @@ fn idle_lifecycle(mtu: Option<u16>) {
                 sampler.stdout.take().unwrap().read_u8().await.unwrap(),
                 b'+'
             );
+            // Both snapshots run on the sole Tokio worker. Every park
+            // between them has returned, including spurious returns.
+            // This excludes verifier threads and is separate from the
+            // process scheduler counters collected by the sampler.
+            let runtime = tokio::runtime::Handle::current();
+            assert!(matches!(
+                runtime.runtime_flavor(),
+                tokio::runtime::RuntimeFlavor::CurrentThread
+            ));
+            let metrics = runtime.metrics();
+            let initial_wakes = status.borrow().maintenance_wakeups;
+            let baseline = metrics.worker_park_count(0);
             let now = Instant::now();
             let end = status
                 .wait_for(|s| s.state == crate::driver::State::Idle)
@@ -99,18 +111,25 @@ fn idle_lifecycle(mtu: Option<u16>) {
                 .unwrap()
                 .clone();
             let elapsed = now.elapsed().as_secs_f64();
+            let parks = metrics.worker_park_count(0) - baseline;
             sampler.stdin.take().unwrap().write_all(b"+").await.unwrap();
-            assert!(sampler.wait().await.unwrap().success());
-            let wakes = end.maintenance_wakeups - start.maintenance_wakeups;
+            let result = sampler.wait().await.unwrap();
+            let wakes = end.maintenance_wakeups - initial_wakes;
             eprintln!(
-                "full idle lifecycle seconds={elapsed:.3} maintenance={wakes} renewals={} rejected={} expired={}",
+                "full idle lifecycle seconds={elapsed:.3} tokio_parks={parks} tokio_parks_per_s={:.6} maintenance={wakes} renewals={} rejected={} expired={}",
+                parks as f64 / elapsed,
                 end.builds.success - start.builds.success,
                 end.builds.rejected,
                 end.builds.timeout
             );
+            assert!(result.success());
             assert_eq!(end.tcp_links + end.udp_links, 0);
             assert_eq!(end.builds.inbound + end.builds.outbound, 0);
             assert!((wakes as f64) < elapsed);
+            assert!(
+                parks > 0 && parks as f64 <= elapsed,
+                "expected 0 < Tokio parks/s <= 1"
+            );
             drop(handle);
         },
     );
