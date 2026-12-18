@@ -19,6 +19,8 @@ impl Transport {
 
     pub(super) fn outstanding(&self, pending: &Pending, now: Instant) -> bool {
         match pending {
+            Pending::Stream(until) => *until > now,
+            Pending::Probe(hash, serial) => self.resolver.outstanding(*hash, *serial, now),
             Pending::Lookup(tag) => self
                 .lookups
                 .get(tag)
@@ -260,6 +262,7 @@ impl Transport {
             };
             self.counts.directory.queued(wire.len());
             let packet = Outgoing {
+                pending,
                 via,
                 owner,
                 first: gateway.router,
@@ -270,7 +273,7 @@ impl Transport {
             if first_packet.is_none() {
                 first_packet = Some(packet);
             } else {
-                self.parallel.push_back(Extra { pending, packet });
+                self.parallel.push_back(packet);
             }
             attempt.tried.push(router);
             if tags.len() + tokens.len() == PARALLEL {

@@ -15,7 +15,7 @@ use std::net::IpAddr;
 use weaver_i2p_proto::routing::MAX_PEERS;
 
 const HOPS: usize = 8;
-const TIERS: usize = 4;
+const TIERS: usize = 5;
 
 /// Prefer successful, responsive peers. Cold peers remain available for
 /// bootstrap, ahead of peers with more failures than successes. Random
@@ -50,6 +50,54 @@ pub fn choose<'a>(
     budget: &Budget,
     profile: impl Fn(RouterHash) -> Option<Profile>,
 ) -> Result<Vec<&'a Verified>> {
+    choose_avoiding(dir, local, count, env, budget, profile, &[])
+}
+
+/// A single inbound hop is also the return link to a hidden router. Only
+/// consider authenticated neighbors, without dialing a published gateway.
+pub(crate) fn one_hop_inbound<'a>(
+    dir: &'a Directory,
+    local: RouterHash,
+    env: &mut impl Env,
+    linked: impl Iterator<Item = RouterHash>,
+    opposite: &[RouterHash],
+) -> Result<Vec<&'a Verified>> {
+    let now = wall(env)?;
+    let mut choice = None;
+    let mut allow_shared = true;
+    let mut seen = 0;
+    for hash in linked.take(128) {
+        if hash == local || opposite.first() == Some(&hash) {
+            continue;
+        }
+        let Some(peer) = dir.get(&hash) else { continue };
+        let shared = opposite.contains(&hash);
+        if shared && !allow_shared || !eligible(peer, now) {
+            continue;
+        }
+        if allow_shared && !shared {
+            allow_shared = false;
+            seen = 0;
+        }
+        seen += 1;
+        if index(env, seen) == 0 {
+            choice = Some(peer);
+        }
+    }
+    choice.map(|peer| vec![peer]).ok_or(Error::Path)
+}
+
+/// Try hops on the opposite path only after exhausting other candidates.
+/// Its first hop can never be our first hop, even in a small network.
+pub(crate) fn choose_avoiding<'a>(
+    dir: &'a Directory,
+    local: RouterHash,
+    count: usize,
+    env: &mut impl Env,
+    budget: &Budget,
+    profile: impl Fn(RouterHash) -> Option<Profile>,
+    opposite: &[RouterHash],
+) -> Result<Vec<&'a Verified>> {
     if !(1..=HOPS).contains(&count) || count > dir.len() || dir.len() > MAX_PEERS {
         return Err(Error::Path);
     }
@@ -71,7 +119,12 @@ pub fn choose<'a>(
         };
         let peer = dir.at(i);
         if peer.hash() != local {
-            tiers[tier(profile(peer.hash()))].push(peer);
+            let rank = if opposite.contains(&peer.hash()) {
+                TIERS - 1
+            } else {
+                tier(profile(peer.hash()))
+            };
+            tiers[rank].push(peer);
         }
     }
     let mut path = Vec::with_capacity(count);
@@ -79,12 +132,18 @@ pub fn choose<'a>(
     for mut candidates in tiers {
         for _ in 0..candidates.len() {
             let peer = candidates.swap_remove(index(env, candidates.len()));
+            if count == 1 && opposite.first() == Some(&peer.hash()) {
+                continue;
+            }
             if eligible(peer, now) && used.admit(peer) {
                 path.push(peer);
                 if path.len() == count {
                     // Speed tier must not reliably identify the first hop.
                     for last in (1..count).rev() {
                         path.swap(last, index(env, last + 1));
+                    }
+                    if opposite.first() == Some(&path[0].hash()) {
+                        path.swap(0, 1 + index(env, count - 1));
                     }
                     return Ok(path);
                 }
@@ -245,6 +304,47 @@ mod tests {
         assert!(networks.admit(&a));
         assert!(!networks.admit(&b));
         assert!(networks.admit(&e));
+    }
+
+    #[test]
+    fn single_inbound_hop_needs_a_return_link_distinct_from_the_carrier() {
+        let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+        let first = peer(1, &["192.0.2.1"], b"", b"XR");
+        let second = peer(2, &["198.51.100.1"], b"", b"XR");
+        let third = peer(3, &["203.0.113.1"], b"", b"XR");
+        let other = third.hash();
+        let opposite = [first.hash(), second.hash()];
+        for record in [first, second, third] {
+            dir.direct(record).unwrap();
+        }
+        let mut env = env();
+        let mut pick = |links: &[RouterHash]| {
+            one_hop_inbound(&dir, LOCAL, &mut env, links.iter().copied(), &opposite)
+                .map(|path| path[0].hash())
+        };
+        assert!(matches!(pick(&[opposite[0]]), Err(Error::Path)));
+        assert_eq!(pick(&opposite).unwrap(), opposite[1]);
+        assert_eq!(pick(&[opposite[1], other]).unwrap(), other);
+        assert_eq!(pick(&[other, opposite[1]]).unwrap(), other);
+    }
+
+    #[test]
+    fn prefers_disjoint_paths_and_never_reuses_the_opposite_first_hop() {
+        let budget = Budget::new(64).unwrap();
+        let mut dir = Directory::new(budget.clone()).unwrap();
+        let first = peer(1, &["192.0.2.1"], b"", b"XR");
+        let opposite = [first.hash()];
+        dir.direct(first).unwrap();
+        let mut env = env();
+        let mut pick = |dir: &Directory, count| {
+            choose_avoiding(dir, LOCAL, count, &mut env, &budget, |_| None, &opposite)
+                .map(|peers| peers.into_iter().map(Verified::hash).collect::<Vec<_>>())
+        };
+        assert!(matches!(pick(&dir, 1), Err(Error::Path)));
+        dir.direct(peer(2, &["198.51.100.1"], b"", b"XR")).unwrap();
+        assert_ne!(pick(&dir, 2).unwrap()[0], opposite[0]);
+        dir.direct(peer(3, &["203.0.113.1"], b"", b"XR")).unwrap();
+        assert!(!pick(&dir, 2).unwrap().contains(&opposite[0]));
     }
 
     #[test]

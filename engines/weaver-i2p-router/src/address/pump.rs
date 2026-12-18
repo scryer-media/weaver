@@ -358,8 +358,13 @@ impl<E: Env + Sync> Pump<E> {
             Input::Leases(leases) => {
                 let record = self
                     .work(move |crypto, _, now| {
-                        crypto.publish(&leases, now)?;
-                        Ok(crypto.local.clone())
+                        // Each lease update owes the transport one completion.
+                        // A rejected renewal leaves the prior signed record and
+                        // active streams intact. Never republish the old bytes.
+                        Ok(match crypto.publish(&leases, now) {
+                            Ok(()) => crypto.local.clone(),
+                            Err(_) => Bytes::new(),
+                        })
                     })
                     .await?;
                 self.output

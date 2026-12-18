@@ -185,13 +185,9 @@ impl Router {
         }
         run.restore(&mut directory, env).await?;
         check(&caps, generation)?;
-        if policy.is_some()
-            && self.settings.is_some()
+        let needs_sources = self.settings.is_some()
             && directory.len() < MIN_KNOWN
-            && self.port.sources().is_empty()
-        {
-            return Err(bootstrap::Error::NoSources.into());
-        }
+            && self.port.sources().is_empty();
         let tcp = Tcp::with_workers(
             self.net.clone(),
             key,
@@ -218,7 +214,7 @@ impl Router {
             .forget_permits(2000 - usize::from(udp_links) / 2);
         let relay =
             crate::relay::Relay::new(&tcp, run.encryption_key()?, policy, limits, env.now())?;
-        let (listener, incoming_udp) = if let Some(p) = policy {
+        let (listener, incoming_udp) = if let Some(p) = policy.filter(|_| !needs_sources) {
             let listener = tcp.listen().await?.listener;
             let mut udp =
                 crate::udp::Hub::open(&tcp, p.family, udp_links, hidden.clone(), run.udp_keys()?)

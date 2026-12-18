@@ -471,6 +471,84 @@ async fn retries_use_fresh_credentials_and_skip_the_return_gateway() {
 }
 
 #[tokio::test]
+async fn a_burst_spans_turns_and_retains_charges_across_a_path_gap() {
+    let mut f = Fixture::new().await;
+    let (tx, rx) = mpsc::channel(5);
+    let _pump_output = std::mem::replace(&mut f.addr.port.out, rx);
+    let baseline = f.addr.budget.used(Class::Links);
+    for id in 1..=5 {
+        let mut msg = message(MessageType::DeliveryStatus, &[0; 12]);
+        msg.id = id;
+        let packet = crate::address::sessions::Delivery {
+            peer: DestHash::new([0; 32]),
+            gateway: Lease {
+                gateway: RouterHash::new([45; 32]),
+                tunnel: 77,
+                expires: NOW + 30,
+            },
+            wire: msg.encode(Header::Standard, 4096).unwrap().into(),
+        };
+        let charge = f
+            .addr
+            .budget
+            .charge(Class::Links, packet.wire.len())
+            .unwrap();
+        tx.try_send(Out::Packet(packet, charge)).unwrap();
+    }
+    for id in 1..=4 {
+        let sent = f.next().unwrap();
+        assert_eq!(
+            Message::parse(Header::Standard, &sent.wire, 4096)
+                .unwrap()
+                .id,
+            id
+        );
+    }
+    assert!(
+        f.addr
+            .poll_ready(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+    );
+    f.pool.remove(f.outbound);
+    assert!(matches!(
+        f.addr.try_next(&f.pool, &mut f.dir, &mut f.env),
+        Err(Error::Unreachable)
+    ));
+    let owner = f.addr.owner();
+    let via = Hop::new(32).establish(&mut f.pool, &mut f.env, owner, Some(f.inbound));
+    f.addr
+        .attach(&f.pool, &f.env, &[f.inbound], &[via])
+        .unwrap();
+    let mut queued = f.next().unwrap();
+    assert_eq!(
+        Message::parse(Header::Standard, &queued.wire, 4096)
+            .unwrap()
+            .id,
+        5
+    );
+    assert!(queued.current(&f.addr, f.env.now()));
+    assert_eq!(
+        f.addr.budget.used(Class::Links),
+        baseline + queued.wire.len()
+    );
+    f.pool.remove(via);
+    let replacement = Hop::new(32).establish(&mut f.pool, &mut f.env, owner, Some(f.inbound));
+    f.addr
+        .attach(&f.pool, &f.env, &[f.inbound], &[replacement])
+        .unwrap();
+    queued
+        .route(&f.addr, &f.pool, f.env.now(), |_| true)
+        .unwrap();
+    assert!(queued.via == replacement);
+    assert!(queued.packets(&f.pool, f.env.now()).is_ok());
+    f.sim.advance(Duration::from_secs(30));
+    assert!(!queued.current(&f.addr, f.env.now()));
+    drop(queued);
+    assert_eq!(f.addr.budget.used(Class::Links), baseline);
+    assert!(f.next().is_none());
+}
+
+#[tokio::test]
 async fn sticky_outbound_fails_over_and_address_expires_with_its_paths() {
     let mut f = Fixture::new().await;
     let fallback = Hop::new(32).establish(&mut f.pool, &mut f.env, f.addr.owner(), Some(f.inbound));

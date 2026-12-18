@@ -91,7 +91,9 @@ impl History {
         let entry = self.entries.entry(hash).or_insert_with(|| Entry {
             profile: Profile::default(),
             used: now,
-            persisted: self.removed.remove(&hash),
+            // Keep any tombstone until save. A rejected record may
+            // carry a future date that would suppress this replacement.
+            persisted: false,
         });
         self.oldest.remove(&(entry.used, hash));
         entry.used = now;
@@ -142,5 +144,56 @@ impl History {
         }
         self.dirty.clear();
         self.removed.clear();
+    }
+
+    pub fn retry(&mut self, written: Vec<RouterHash>, removed: Vec<RouterHash>) {
+        // Retry with the latest observation, never the stale snapshot. The
+        // store applies deletes before upserts, including for a replacement.
+        self.dirty
+            .extend(written.into_iter().filter(|h| self.entries.contains_key(h)));
+        self.removed.extend(removed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_preserves_newer_observations_and_rejected_record_deletions() {
+        let mut history = History::default();
+        let hash = RouterHash::new([1; 32]);
+        let expired = RouterHash::new([2; 32]);
+        let now = UnixSeconds(100);
+        history.restore(
+            StoredHistory {
+                hash,
+                last_used_at: UnixSeconds(999),
+                format_version: FORMAT,
+                history: Profile::default().encode(),
+            },
+            now,
+        );
+        history.observe(hash, now, Some(1));
+        history.observe(expired, now, None);
+        let mut first = Delta::default();
+        history.changes(&mut first);
+        assert_eq!(first.history_removed, [hash]);
+        history.saved();
+        history.observe(hash, UnixSeconds(101), Some(2));
+        history.expire(UnixSeconds(101 + AGE));
+        history.retry(vec![hash, expired], first.history_removed);
+        let mut retried = Delta::default();
+        history.changes(&mut retried);
+        assert_eq!(retried.history_removed, [hash, expired]);
+        assert_eq!(retried.history.len(), 1);
+        assert_eq!(retried.history[0].hash, hash);
+        assert_eq!(retried.history[0].last_used_at, UnixSeconds(101));
+        assert_eq!(
+            Profile::decode(&retried.history[0].history)
+                .unwrap()
+                .successes,
+            2
+        );
     }
 }

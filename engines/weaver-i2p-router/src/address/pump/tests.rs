@@ -84,6 +84,23 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn rejected_renewal_preserves_address_and_accepts_the_next_lease() {
+    let mut f = Fixture::new().await;
+    let previous = f.pump.crypto.as_ref().unwrap().local.clone();
+    f.pump.event(Input::Leases(Vec::new())).await.unwrap();
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Store(record)) if record.is_empty()));
+    assert_eq!(f.pump.crypto.as_ref().unwrap().local, previous);
+    f.pump
+        .event(Input::Leases(lease(NOW + 500).to_vec()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(f.port.out.try_recv(), Ok(Out::Store(record)) if !record.is_empty() && record != previous)
+    );
+    assert!(f._handle.local().is_ok());
+}
+
+#[tokio::test]
 async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
     let mut f = Fixture::new().await;
     let peer = DestHash::new([4; 32]);

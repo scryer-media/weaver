@@ -277,3 +277,89 @@ fn only_verified_refusals_count_as_rejections() {
     assert_eq!(pool.snapshot().rejected, 1);
     assert_eq!(pool.snapshot().success, 1);
 }
+
+#[test]
+fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(82);
+    let (gateway, mut last) = Peer::fixture();
+    let (_, mut carrier) = Peer::fixture();
+    carrier.hash = RouterHash::new([17; 32]);
+    let layer = || Layer::new(&[1; 32], &[2; 32]).unwrap();
+    for scope in [Owner::Router, ADDRESS] {
+        let mut pool = pool();
+        let outbound = id(20);
+        pool.install(
+            outbound,
+            Path {
+                owner: scope,
+                gateway: Gateway {
+                    router: carrier.hash,
+                    tunnel: id(21),
+                },
+                hops: vec![carrier.hash],
+                inbound: false,
+                until: env.now() + LIFETIME,
+                layers: vec![layer()],
+                _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
+            },
+        );
+        let route = BuildRoute::Inbound(outbound);
+        assert!(matches!(
+            pool.build_routed(
+                &mut env,
+                ADDRESS,
+                &[&gateway],
+                BuildRoute::Bootstrap,
+                &mut last
+            ),
+            Err(Error::Scope)
+        ));
+        assert!(matches!(
+            pool.build_routed(&mut env, ADDRESS, &[&gateway], route, &mut last),
+            Err(Error::Path)
+        ));
+        if scope == ADDRESS {
+            assert!(matches!(
+                pool.build_routed(&mut env, Owner::Router, &[&gateway], route, &mut carrier),
+                Err(Error::Scope)
+            ));
+        }
+        let pending = pool
+            .build_routed(&mut env, ADDRESS, &[&gateway], route, &mut carrier)
+            .unwrap();
+        let packet = msg(&carrier.wire);
+        assert_eq!(packet.kind, MessageType::TunnelData);
+        assert_eq!(&packet.payload[..4], &21u32.to_be_bytes());
+        let mut body = <[u8; 1024]>::try_from(&packet.payload[4..]).unwrap();
+        layer().encrypt(&mut body).unwrap();
+        let Some(Fragment::First {
+            delivery: Delivery::Router(to),
+            id: None,
+            data,
+        }) = tunnel::parse(&body).unwrap().next()
+        else {
+            panic!("expected a router delivery")
+        };
+        assert_eq!(to, gateway.hash());
+        let request = Message::parse(Header::Standard, data, 2048).unwrap();
+        assert_eq!(request.kind, MessageType::Garlic);
+        last.wire = request.encode(Header::Short, 2048).unwrap();
+        let reply = last.reply(0);
+        pool.remove(outbound);
+        assert!(matches!(
+            pool.finish(&env, &carrier, None, &msg(&reply)),
+            Err(Error::Scope)
+        ));
+        assert!(matches!(
+            pool.finish(&env, &last, Some(outbound), &msg(&reply)),
+            Err(Error::Scope)
+        ));
+        assert!(pool.pending(pending));
+        assert!(pool.finish(&env, &last, None, &msg(&reply)).unwrap() == pending);
+        assert_eq!(
+            pool.gateway(pending, ADDRESS, env.now()).unwrap().router,
+            gateway.hash()
+        );
+    }
+}

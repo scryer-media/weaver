@@ -7,6 +7,14 @@ use weaver_i2p_proto::build::participate::{Forward, Request};
 pub(super) const STARTS: usize = 64;
 const PER_PEER: usize = 8;
 
+pub(crate) struct Checked {
+    from: RouterHash,
+    request: Request,
+    expires: u64,
+}
+
+pub(crate) type Job = crate::BoxFuture<'static, Result<Box<Checked>>>;
+
 impl Relay {
     /// The previous hop comes only from the authenticated transport.
     /// Pause for a worker before reserving a tunnel ID, so cancellation
@@ -28,6 +36,18 @@ impl Relay {
         message: &Message<'_>,
         via_tunnel: bool,
     ) -> Result<bool> {
+        let checked = self.prepare(env, pool, link, message, via_tunnel)?.await?;
+        self.finish(env, pool, *checked)
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        env: &impl Env,
+        pool: &mut Pool,
+        link: &impl Transport,
+        message: &Message<'_>,
+        via_tunnel: bool,
+    ) -> Result<Job> {
         let now = env.now();
         self.tick(pool, now);
         let route = &self.shared.route;
@@ -62,16 +82,46 @@ impl Relay {
         let bytes = message
             .encode(Header::Short, 4352)
             .map_err(|_| Error::Invalid)?;
-        let result = route
-            .guard(self.workers.run(route.generation, 16384, move || {
-                let message = Message::parse(Header::Short, &bytes, 4352)
-                    .map_err(|_| tcp::Error::Signature)?;
-                Ok(Request::open(&message, local, &secret, ms))
+        let workers = self.workers.clone();
+        let shared = self.shared.clone();
+        let expires = message.expiration_ms;
+        Ok(Box::pin(async move {
+            let route = &shared.route;
+            let result = route
+                .guard(workers.run(route.generation, 16384, move || {
+                    let message = Message::parse(Header::Short, &bytes, 4352)
+                        .map_err(|_| tcp::Error::Signature)?;
+                    Ok(Request::open(&message, local, &secret, ms))
+                }))
+                .await?;
+            let request = route.take(result)?.map_err(|_| Error::Invalid)?;
+            if via_tunnel && request.role() != Role::Gateway {
+                return Err(Error::Peer);
+            }
+            Ok(Box::new(Checked {
+                from,
+                request,
+                expires,
             }))
-            .await?;
-        let request = route.take(result)?.map_err(|_| Error::Invalid)?;
-        if via_tunnel && request.role() != Role::Gateway {
-            return Err(Error::Peer);
+        }))
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        env: &mut impl Env,
+        pool: &mut Pool,
+        checked: Checked,
+    ) -> Result<bool> {
+        let Checked {
+            from,
+            request,
+            expires,
+        } = checked;
+        let local = self.local;
+        let route = &self.shared.route;
+        route.check()?;
+        if i2np::expired(expires, tcp::wall(env)?) {
+            return Err(Error::Invalid);
         }
         let next = request.next();
         if next == local && request.role() != Role::Endpoint

@@ -10,7 +10,7 @@ use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use weaver_i2p_router::driver::{Diagnostics, Reason, State};
 use weaver_i2p_router::{
     Family, Generation, RouteKey,
@@ -68,7 +68,8 @@ pub(super) struct Route {
 
 #[derive(Clone)]
 pub(super) struct Registry {
-    changed: Arc<tokio::sync::Notify>,
+    changed: Arc<Notify>,
+    retry: Arc<Notify>,
     watcher: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     relay: Arc<Mutex<Option<Arc<Instance>>>>,
     store: Store,
@@ -81,6 +82,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             changed: Default::default(),
+            retry: Default::default(),
             watcher: Default::default(),
             relay: Default::default(),
             store: Default::default(),
@@ -98,15 +100,18 @@ struct Instance {
     sessions: Mutex<std::collections::HashSet<String>>,
     route: Route,
     gate: Arc<Semaphore>,
-    running: OnceCell<Running>,
+    starting: tokio::sync::Mutex<()>,
+    running: Mutex<Option<Running>>,
+    retry: Arc<Notify>,
     stopped: AtomicBool,
 }
 struct Running {
-    control: Mutex<Option<Control>>,
-    handle: weaver_i2p_router::address::RouterHandle,
+    control: Option<Control>,
+    relay: bool,
+    lifetime: watch::Sender<()>,
     names: Arc<Mutex<names::Names>>,
     sockets: Arc<router::Sockets>,
-    permit: Mutex<Option<OwnedSemaphorePermit>>,
+    _permit: OwnedSemaphorePermit,
 }
 impl Drop for Running {
     fn drop(&mut self) {
@@ -115,9 +120,6 @@ impl Drop for Running {
 }
 fn unavailable() -> TunnelError {
     TunnelError::Engine("built-in I2P route unavailable".into())
-}
-fn storage<E>(_: E) -> TunnelError {
-    TunnelError::Engine("built-in I2P settings or storage unavailable".into())
 }
 
 impl Registry {
@@ -135,7 +137,9 @@ impl Registry {
     pub fn watch(&self, runtime: &Arc<super::NetworkRuntime>) {
         let weak = Arc::downgrade(runtime);
         let signal = Arc::downgrade(&self.changed);
+        let retry = self.retry.clone();
         let task = runtime.handle.spawn(async move {
+            let mut failures = 0u32;
             loop {
                 let Some(changed) = signal.upgrade() else {
                     break;
@@ -143,7 +147,19 @@ impl Registry {
                 let Some(runtime) = weak.upgrade() else { break };
                 runtime.start_relay().await;
                 drop(runtime);
-                changed.notified().await;
+                tokio::select! {
+                    _ = changed.notified() => failures = 0,
+                    _ = retry.notified() => {
+                        failures = failures.saturating_add(1);
+                        let delay = weaver_tunnel::pipe::cooldown_from(
+                            weaver_tunnel::i2p::SESSION_RETRY_FIRST, failures,
+                        );
+                        tokio::select! {
+                            _ = changed.notified() => failures = 0,
+                            _ = tokio::time::sleep(delay) => {}
+                        }
+                    }
+                }
             }
         });
         *self.watcher.lock().expect("I2P watcher") = Some(task.abort_handle());
@@ -158,7 +174,7 @@ impl Registry {
         routes.retain(|_, r| r.strong_count() != 0);
         let session = route.session.clone();
         let instance = if let Some(instance) = routes.get(&route.key).and_then(Weak::upgrade) {
-            if probing && instance.running.get().is_none() {
+            if probing && !instance.live() {
                 return Err(RouteError::Refused(
                     NetworkRefusal::ProxyI2pBuiltinUnavailable,
                 ));
@@ -178,7 +194,9 @@ impl Registry {
                 sockets: Default::default(),
                 sessions: Default::default(),
                 gate: self.gate.clone(),
-                running: OnceCell::new(),
+                starting: Default::default(),
+                running: Default::default(),
+                retry: self.retry.clone(),
                 stopped: AtomicBool::new(false),
             });
             routes.insert(key, Arc::downgrade(&instance));
@@ -194,7 +212,9 @@ impl Registry {
         Ok(Arc::new(Provider(Arc::new(Session {
             instance,
             options,
-            leg: OnceCell::new(),
+            probing,
+            leg: Default::default(),
+            last_generation: AtomicU64::new(0),
             state: watch::Sender::new(SessionState::Down),
             closed: AtomicBool::new(false),
         }))))
@@ -203,6 +223,7 @@ impl Registry {
         &self,
         next: &super::Configuration,
         sessions: &mut HashMap<String, Arc<dyn Dialer>>,
+        handle: &tokio::runtime::Handle,
     ) {
         let mut routes = self.routes.lock().expect("router routes");
         if routes.is_empty() {
@@ -224,10 +245,6 @@ impl Registry {
                 }
             }
         }
-        self.relay
-            .lock()
-            .expect("relay")
-            .take_if(|instance| !keep.contains(&instance.route.key));
         routes.retain(|key, weak| {
             let Some(instance) = weak.upgrade() else {
                 return false;
@@ -241,41 +258,118 @@ impl Registry {
             if let Some(net) = instance.sockets.lock().expect("router sockets").upgrade() {
                 net.revoke()
             }
-            if let Some(run) = instance.running.get() {
-                run.permit.lock().expect("router gate").take();
-            }
+            // Revocation ends the driver. Let its exit release the writer
+            // permit, never overlap an outstanding commit on the old path.
             for session in keys.drain() {
                 sessions.remove(&session);
             }
+            drop(keys);
+            handle.spawn(async move { instance.shutdown().await });
             false
         });
+        self.relay
+            .lock()
+            .expect("relay")
+            .take_if(|instance| !keep.contains(&instance.route.key));
     }
-    pub async fn shutdown(&self) {
+    pub async fn shutdown_runtime(&self) {
+        let _guard = self.edits.lock().await;
+        self.unwatch();
+        self.shutdown().await;
+    }
+
+    async fn shutdown(&self) {
+        // Leave the entries visible to reconcile during relay drain. A
+        // concurrent route edit must still revoke the old sockets at once.
         let instances: Vec<_> = self
             .routes
             .lock()
             .expect("router routes")
-            .drain()
-            .filter_map(|(_, r)| r.upgrade())
+            .values()
+            .filter_map(Weak::upgrade)
             .collect();
         self.relay.lock().expect("relay").take();
-        for instance in instances {
+        for instance in &instances {
             instance.stopped.store(true, Ordering::Release);
-            if let Some(run) = instance.running.get() {
-                let control = run.control.lock().expect("router control").take();
-                if let Some(control) = control {
-                    let _ = control.shutdown().await;
-                }
-                run.sockets.revoke();
-                run.permit.lock().expect("router gate").take();
-            } else if let Some(net) = instance.sockets.lock().expect("router sockets").upgrade() {
-                net.revoke()
-            }
         }
+        for instance in instances {
+            instance.shutdown().await;
+        }
+        self.routes
+            .lock()
+            .expect("router routes")
+            .retain(|_, weak| {
+                weak.upgrade()
+                    .is_some_and(|r| !r.stopped.load(Ordering::Acquire))
+            });
     }
 }
 
 impl Instance {
+    async fn shutdown(&self) {
+        let _start = self.starting.lock().await;
+        let run = self.running.lock().expect("router run").take();
+        if let Some(mut run) = run
+            && let Some(control) = run.control.take()
+        {
+            let _ = control.shutdown().await;
+        }
+    }
+
+    // Both the next demand and the exit watcher can notice a dead run.
+    // Inspect and remove it together so a late watcher cannot retire a
+    // healthy replacement. Dropping Running revokes its sockets and permit.
+    fn live(&self) -> bool {
+        let mut slot = self.running.lock().expect("router run");
+        let Some(control) = slot.as_ref().and_then(|r| r.control.as_ref()) else {
+            return false;
+        };
+        if !control.is_finished() {
+            return true;
+        }
+        let state = control.diagnostics().borrow().state;
+        *self.state.lock().expect("router state") = match state {
+            State::Blocked(_) | State::RouteDown => state,
+            _ => State::Degraded,
+        };
+        if slot.take().is_some_and(|run| run.relay) && !self.stopped.load(Ordering::Acquire) {
+            self.retry.notify_one();
+        }
+        false
+    }
+
+    async fn ensure(self: &Arc<Self>, probing: bool) -> Result<(), TunnelError> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        if self.live() {
+            return Ok(());
+        }
+        if probing {
+            return Err(unavailable());
+        }
+        let _start = self.starting.lock().await;
+        if self.live() {
+            return Ok(());
+        }
+        let run = self.start().await?;
+        let mut status = run.control.as_ref().expect("new router").diagnostics();
+        *self.running.lock().expect("router run") = Some(run);
+        let instance = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while status.changed().await.is_ok() {}
+            if let Some(instance) = instance.upgrade() {
+                instance.live();
+            }
+        });
+        Ok(())
+    }
+
+    fn blocked(&self, reason: Reason) -> TunnelError {
+        *self.state.lock().expect("router state") = State::Blocked(reason);
+        unavailable()
+    }
+
     async fn start(&self) -> Result<Running, TunnelError> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(unavailable());
@@ -287,20 +381,23 @@ impl Instance {
             .try_acquire_owned()
             .map_err(|_| unavailable())?;
         let r = &self.route;
-        *self.state.lock().expect("router state") = State::Blocked(Reason::Storage);
+        *self.state.lock().expect("router state") = State::Connecting;
+        let storage = |_| self.blocked(Reason::Storage);
         let store = storage_handle(&self.store, &r.db).map_err(storage)?;
         let settings = store.settings().await.map_err(storage)?;
         if settings
             .dns_profile_id
             .is_some_and(|id| id != i64::from(r.dns))
         {
-            return Err(unavailable());
+            return Err(self.blocked(Reason::InvalidSources));
         }
         let mut config = settings.router;
         let cap = |rate: Option<u64>| -> Result<Option<u32>, TunnelError> {
             rate.map(|bytes| {
                 let kib = (bytes / 1024).min(10_000_000) as u32;
-                (kib >= 5).then_some(kib).ok_or_else(unavailable)
+                (kib >= 5)
+                    .then_some(kib)
+                    .ok_or_else(|| self.blocked(Reason::NoTransport))
             })
             .transpose()
         };
@@ -308,8 +405,8 @@ impl Instance {
             let db = r.db.clone();
             let global = tokio::task::spawn_blocking(move || db.network_bandwidth())
                 .await
-                .map_err(storage)?
-                .map_err(storage)?;
+                .map_err(|_| self.blocked(Reason::Storage))?
+                .map_err(|_| self.blocked(Reason::Storage))?;
             if settings.inherit_inbound {
                 config.limits.inbound_kib =
                     cap(global.download_bps.into_iter().chain(r.rates.0).min())?
@@ -327,7 +424,7 @@ impl Instance {
             &settings,
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|_| self.blocked(Reason::NoTransport))?;
         let accepted = store.bootstrap().await.map_err(storage)?;
         if settings.dns_profile_id.is_none()
             && accepted
@@ -335,26 +432,28 @@ impl Instance {
                 .iter()
                 .any(|s| s.kind == weaver_server_db::persistence::i2p::SourceKind::Https)
         {
-            *self.state.lock().expect("router state") = State::Blocked(Reason::InvalidSources);
-            return Err(unavailable());
+            return Err(self.blocked(Reason::InvalidSources));
         }
         let signers = accepted
             .signers
             .iter()
             .map(|s| s.trusted())
             .collect::<Result<Vec<_>, _>>()
-            .map_err(storage)?;
+            .map_err(|_| self.blocked(Reason::InvalidSources))?;
         let bootstrap = sockets
             .bootstrap(r.names.clone(), accepted.sources)
-            .map_err(storage)?;
+            .map_err(|_| self.blocked(Reason::InvalidSources))?;
         let configured = Configured::new(sockets.clone(), bootstrap, store.clone(), config)
-            .map_err(|_| unavailable())?;
+            .map_err(|e| {
+                *self.state.lock().expect("router state") = State::failure(&e);
+                unavailable()
+            })?;
         let mut cursor = None;
         let mut entries = Vec::new();
         loop {
             let page = store.names(cursor.as_deref(), 128).await.map_err(storage)?;
             if entries.len() + page.rows.len() > 1000 {
-                return Err(unavailable());
+                return Err(self.blocked(Reason::Storage));
             }
             cursor = page.rows.last().map(|row| row.name.clone());
             entries.extend(page.rows);
@@ -373,26 +472,26 @@ impl Instance {
                 *self.state.lock().expect("router state") = State::failure(&e);
                 TunnelError::Engine(e.to_string())
             })?;
-        let handle = control.handle().clone();
-        let mut names = handle.names().map_err(storage)?;
+        let mut names = control
+            .handle()
+            .names()
+            .map_err(|_| self.blocked(Reason::Storage))?;
         for entry in entries {
             names
                 .set(
                     &entry.name,
-                    names::destination(&entry.address).map_err(storage)?,
+                    names::destination(&entry.address)
+                        .map_err(|_| self.blocked(Reason::Storage))?,
                 )
-                .map_err(storage)?;
-        }
-        if self.stopped.load(Ordering::Acquire) {
-            sockets.revoke();
-            return Err(unavailable());
+                .map_err(|_| self.blocked(Reason::Storage))?;
         }
         Ok(Running {
-            control: Mutex::new(Some(control)),
-            handle,
+            control: Some(control),
+            relay: config.relay.is_some(),
+            lifetime: watch::Sender::new(()),
             names: Arc::new(Mutex::new(names)),
             sockets,
-            permit: Mutex::new(Some(permit)),
+            _permit: permit,
         })
     }
 }
@@ -402,44 +501,108 @@ struct Provider(Arc<Session>);
 struct Session {
     instance: Arc<Instance>,
     options: I2pSessionOptions,
-    leg: OnceCell<BuiltInLeg>,
+    probing: bool,
+    leg: Mutex<Option<Binding>>,
+    last_generation: AtomicU64,
     state: watch::Sender<SessionState>,
     closed: AtomicBool,
 }
 
+struct Binding {
+    run: Weak<router::Sockets>,
+    leg: BuiltInLeg,
+    offset: u64,
+}
+
+impl Session {
+    fn current(&self) -> Option<BuiltInLeg> {
+        self.leg
+            .lock()
+            .expect("router leg")
+            .as_ref()
+            .map(|b| b.leg.clone())
+    }
+
+    // Old subscriptions can still report Down after a replacement is Up.
+    // Serialize forwarding with replacement, and keep generations monotone.
+    fn publish(&self, changes: &mut watch::Receiver<SessionState>) {
+        let slot = self.leg.lock().expect("router leg");
+        let Some(binding) = slot.as_ref() else { return };
+        if !changes.same_channel(&binding.leg.session_state()) {
+            return;
+        }
+        let mut state = changes.borrow_and_update().clone();
+        if let SessionState::Up(local) = &mut state {
+            local.generation += binding.offset;
+            self.last_generation
+                .store(local.generation, Ordering::Relaxed);
+        }
+        self.state.send_replace(state);
+    }
+}
+
 impl Provider {
-    async fn leg(&self) -> Result<&BuiltInLeg, TunnelError> {
+    async fn leg(&self) -> Result<BuiltInLeg, TunnelError> {
         let session = &*self.0;
         let instance = &session.instance;
+        if session.closed.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        instance.ensure(session.probing).await?;
+        let running = instance.running.lock().expect("router run");
+        let run = running.as_ref().ok_or_else(unavailable)?;
+        let control = run.control.as_ref().ok_or_else(unavailable)?;
+        // The driver waits for a source change without accepting addresses.
+        // Do not enqueue a request that cannot complete in this generation.
+        if control.diagnostics().borrow().state == State::Blocked(Reason::NeedsSources) {
+            return Err(unavailable());
+        }
+        let mut slot = session.leg.lock().expect("router leg");
         if session.closed.load(Ordering::Acquire) || instance.stopped.load(Ordering::Acquire) {
             return Err(unavailable());
         }
-        session
-            .leg
-            .get_or_try_init(|| async {
-                let run = instance
-                    .running
-                    .get_or_try_init(|| instance.start())
-                    .await?;
-                if session.closed.load(Ordering::Acquire) {
-                    return Err(unavailable());
+        let token = Arc::downgrade(&run.sockets);
+        if let Some(binding) = slot.as_ref()
+            && binding.run.ptr_eq(&token)
+        {
+            return Ok(binding.leg.clone());
+        }
+        let leg =
+            BuiltInLeg::with_names(control.handle().clone(), session.options, run.names.clone());
+        let mut changes = leg.session_state();
+        *slot = Some(Binding {
+            run: token,
+            leg: leg.clone(),
+            offset: session.last_generation.load(Ordering::Relaxed),
+        });
+        session.state.send_replace(SessionState::Down);
+        let weak = Arc::downgrade(&self.0);
+        let mut lifetime = run.lifetime.subscribe();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = lifetime.changed() => break,
+                    changed = changes.changed() => if changed.is_err() { return },
                 }
-                let leg = BuiltInLeg::with_names(
-                    run.handle.clone(),
-                    session.options.clone(),
-                    run.names.clone(),
-                );
-                let mut changes = leg.session_state();
-                let state = session.state.clone();
-                tokio::spawn(async move {
-                    while changes.changed().await.is_ok() {
-                        state.send_replace(changes.borrow_and_update().clone());
-                    }
-                    state.send_replace(SessionState::Down);
-                });
-                Ok(leg)
-            })
-            .await
+                let Some(session) = weak.upgrade() else {
+                    return;
+                };
+                session.publish(&mut changes);
+            }
+            // Release the old destination and name table even if this
+            // session has no further demand. A replacement owns its own watch.
+            if let Some(session) = weak.upgrade() {
+                let mut slot = session.leg.lock().expect("router leg");
+                if slot
+                    .as_ref()
+                    .is_some_and(|b| changes.same_channel(&b.leg.session_state()))
+                {
+                    slot.take();
+                    session.state.send_replace(SessionState::Down);
+                }
+            }
+        });
+        Ok(leg)
     }
 }
 
@@ -452,7 +615,7 @@ impl TunnelProvider for Provider {
         Some(Arc::new(self.clone()))
     }
     fn unready(&self) -> Option<TunnelError> {
-        self.0.leg.get().and_then(TunnelProvider::unready)
+        self.0.current().and_then(|leg| leg.unready())
     }
     fn describe(&self) -> String {
         "built-in I2P".into()
@@ -460,9 +623,7 @@ impl TunnelProvider for Provider {
     async fn prepare(&self) -> Result<(), TunnelError> {
         let leg = self.leg().await?;
         let result = leg.prepare().await;
-        self.0
-            .state
-            .send_replace(leg.session_state().borrow().clone());
+        self.0.publish(&mut leg.session_state());
         result
     }
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
@@ -472,15 +633,16 @@ impl TunnelProvider for Provider {
         self.retire_unused().await;
     }
     async fn retire_unused(&self) -> bool {
-        match self.0.leg.get() {
+        match self.0.current() {
             Some(leg) => leg.retire_unused().await,
             None => true,
         }
     }
     async fn shutdown(&self) {
         self.0.closed.store(true, Ordering::Release);
-        if let Some(leg) = self.0.leg.get() {
-            leg.shutdown().await
+        let binding = self.0.leg.lock().expect("router leg").take();
+        if let Some(binding) = binding {
+            binding.leg.shutdown().await
         }
         self.0.state.send_replace(SessionState::Down);
     }
@@ -497,7 +659,7 @@ impl I2pLeg for Provider {
         self.leg().await.map_err(egress)?.connect_hash(hash).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
-        I2pLeg::listen(self.leg().await?).await
+        I2pLeg::listen(&self.leg().await?).await
     }
 }
 fn egress(error: TunnelError) -> DialError {
@@ -505,6 +667,25 @@ fn egress(error: TunnelError) -> DialError {
 }
 
 impl super::NetworkRuntime {
+    /// Simulate loss of the live transport without editing the saved route.
+    #[cfg(feature = "test-support")]
+    pub async fn interrupt_i2p_transport(&self) {
+        let key = self.i2p_route_key().unwrap();
+        let instance = self.embedded.routes.lock().unwrap()[&key]
+            .upgrade()
+            .unwrap();
+        instance
+            .running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .sockets
+            .revoke();
+        // The exit watcher returns the permit when this generation ends.
+        drop(self.embedded.gate.acquire().await.unwrap());
+    }
+
     pub fn i2p_store(&self) -> std::io::Result<Arc<SqlRouterStore>> {
         storage_handle(&self.embedded.store, &self.db)
     }
@@ -525,25 +706,27 @@ impl super::NetworkRuntime {
             .values()
             .filter_map(Weak::upgrade)
         {
-            if let Some(run) = instance.running.get()
-                && let Some(control) = run.control.lock().expect("router control").as_ref()
+            if let Some(run) = instance.running.lock().expect("router run").as_ref()
+                && let Some(control) = run.control.as_ref()
             {
                 let snapshot = control.diagnostics().borrow().clone();
                 return (snapshot.state, Some(snapshot));
             }
-            if let blocked @ State::Blocked(_) = *instance.state.lock().expect("router state") {
-                state = blocked
+            let observed = *instance.state.lock().expect("router state");
+            if observed != State::Idle {
+                state = observed;
             }
         }
         (state, None)
     }
     async fn stop_i2p(&self) {
         self.embedded.epoch.fetch_add(1, Ordering::AcqRel);
+        self.embedded.shutdown().await;
         self.sessions
             .lock()
             .expect("network sessions")
             .retain(|key, _| !key.contains(":built-in:"));
-        self.embedded.shutdown().await;
+        self.embedded.changed();
     }
     pub async fn restart_i2p(&self) {
         let _guard = self.embedded.edits.lock().await;
@@ -583,6 +766,7 @@ impl super::NetworkRuntime {
         let _guard = self.embedded.edits.lock().await;
         let Ok(store) = self.i2p_store() else { return };
         let Ok(settings) = store.settings().await else {
+            self.embedded.retry.notify_one();
             return;
         };
         if settings.router.relay.is_none() || self.validate_i2p_settings(&settings).is_err() {
@@ -591,7 +775,16 @@ impl super::NetworkRuntime {
         let Some(instance) = self.saved_relay(key) else {
             return;
         };
-        let _ = instance.running.get_or_try_init(|| instance.start()).await;
+        if instance.ensure(false).await.is_err()
+            && !matches!(
+                *instance.state.lock().expect("router state"),
+                State::Blocked(
+                    Reason::InvalidSources | Reason::NeedsSources | Reason::UnreadableIdentity
+                )
+            )
+        {
+            self.embedded.retry.notify_one();
+        }
     }
     fn saved_relay(&self, key: RouteKey) -> Option<Arc<Instance>> {
         let blocked = self.quota_blocked_egresses();

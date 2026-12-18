@@ -26,7 +26,11 @@ use std::{future::poll_fn, net::SocketAddr, sync::Arc, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("SSU2 route or socket unavailable")]
+    #[error("SSU2 socket I/O failed")]
+    Socket,
+    #[error("SSU2 datagram send failed")]
+    Send,
+    #[error("SSU2 route unavailable")]
     Route,
     #[error("unsupported SSU2 address")]
     Address,
@@ -116,6 +120,8 @@ enum Ready {
 pub struct Socket {
     _slot: tokio::sync::OwnedSemaphorePermit,
     socket: Option<Box<dyn Datagrams>>,
+    net: Arc<dyn crate::RouterNet>,
+    failures: u8,
     shared: Arc<Shared>,
     limit: Limit,
     buffers: Box<[[u8; MAX]]>,
@@ -152,6 +158,8 @@ impl Socket {
         Ok(Some(Self {
             _slot: slot,
             socket: Some(socket),
+            net: tcp.net.clone(),
+            failures: 0,
             shared,
             limit,
             buffers: vec![[0; MAX]; BATCH].into_boxed_slice(),
@@ -231,7 +239,17 @@ impl Socket {
         batch: &[Outgoing<'_>],
         receive: bool,
     ) -> Result<Ready> {
-        let socket = self.socket.as_ref().ok_or(Error::Route)?;
+        if self.socket.is_none() {
+            let route = &self.shared.route;
+            route.check().map_err(|_| Error::Route)?;
+            let bound = route
+                .guard(async { Ok(self.net.udp(self.limit.family).await?) })
+                .await
+                .map_err(|_| Error::Socket)?
+                .ok_or(Error::Socket)?;
+            self.socket = Some(route.take(bound).map_err(|_| Error::Route)?);
+        }
+        let socket = self.socket.as_ref().ok_or(Error::Socket)?;
         if (batch.is_empty() && !receive)
             || batch.len() > BATCH
             || batch.iter().any(|d| {
@@ -265,7 +283,7 @@ impl Socket {
                             meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
                             Ok(Ok(n))
                         }
-                        _ => Err(tcp::Error::Closed),
+                        _ => Err(tcp::Error::Address),
                     })
                 })
                 .await?;
@@ -295,9 +313,23 @@ impl Socket {
                 }
             })
             .await;
-        result.map_err(|_| {
-            self.socket = None;
-            Error::Route
+        if result.is_ok() {
+            self.failures = 0;
+        }
+        result.map_err(|error| {
+            if self.shared.route.check().is_err() {
+                self.socket = None;
+                Error::Route
+            } else if matches!(error, tcp::Error::Address) {
+                Error::Send
+            } else {
+                self.failures += 1;
+                if self.failures >= 3 {
+                    self.socket = None;
+                    self.failures = 0;
+                }
+                Error::Socket
+            }
         })
     }
 }

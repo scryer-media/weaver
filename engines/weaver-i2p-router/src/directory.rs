@@ -332,6 +332,15 @@ impl Directory {
         }
         self.0.removed.clear();
     }
+    pub(crate) fn retry(&mut self, written: Vec<RouterHash>, removed: Vec<RouterHash>) {
+        let rows = &self.0.rows;
+        self.0
+            .dirty
+            .extend(written.into_iter().filter(|h| rows.contains_key(h)));
+        self.0
+            .removed
+            .extend(removed.into_iter().filter(|h| !rows.contains_key(h)));
+    }
     pub(crate) fn clear(&mut self) {
         self.0.rows.clear();
         self.0.oldest.clear();

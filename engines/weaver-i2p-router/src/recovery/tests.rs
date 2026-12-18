@@ -108,17 +108,17 @@ impl RouterStore for Fake {
                 return Err(io::ErrorKind::StorageFull.into());
             }
             db.saves += 1;
-            for row in delta.routers {
-                db.routers.insert(row.hash, row);
-            }
             for hash in delta.routers_removed {
                 db.routers.remove(&hash);
             }
-            for row in delta.history {
-                db.history.insert(row.hash, row);
+            for row in delta.routers {
+                db.routers.insert(row.hash, row);
             }
             for hash in delta.history_removed {
                 db.history.remove(&hash);
+            }
+            for row in delta.history {
+                db.history.insert(row.hash, row);
             }
             Ok(())
         })
@@ -368,6 +368,34 @@ async fn reset_fences_the_periodic_save_queued_behind_it() {
     let _new = reset.await.unwrap();
     assert!(matches!(save.await, Err(Error::Stale)));
     assert_eq!(lab.db.0.lock().unwrap().saves, 0);
+}
+
+#[tokio::test]
+async fn background_save_preserves_new_edits_and_retries_at_shutdown() {
+    let mut lab = Lab::new();
+    let mut run = lab.start(false).await.unwrap();
+    let first = lab.peer();
+    let last = lab.peer();
+    let hashes = [first.hash(), last.hash()];
+    lab.dir.direct(first).unwrap();
+    let gate = run.shared.clone();
+    let held = gate.writer.lock().await;
+    let mut batch = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    lab.dir.direct(last).unwrap();
+    assert_eq!(lab.dir.changes().routers[0].hash, hashes[1]);
+    drop(held);
+    batch.finish(&mut run, &mut lab.dir).await;
+    assert_eq!(lab.dir.changes().routers[0].hash, hashes[1]);
+    lab.db.0.lock().unwrap().fail_save = true;
+    let batch = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    batch.drain(&mut run, &mut lab.dir).await;
+    lab.db.0.lock().unwrap().fail_save = false;
+    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    let db = lab.db.0.lock().unwrap();
+    assert_eq!(db.saves, 2);
+    for h in hashes {
+        assert!(db.routers.contains_key(&h));
+    }
 }
 
 #[tokio::test]

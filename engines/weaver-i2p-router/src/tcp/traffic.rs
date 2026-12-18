@@ -4,7 +4,7 @@
 //! Shape actual socket bytes, including the handshake, tags and length fields.
 //! The driver polls all links on one task. A pending syscall spends no credit.
 
-use super::{Env, Error, Result, Stream};
+use super::{Env, Error, Result};
 use std::{
     future::poll_fn,
     pin::Pin,
@@ -102,18 +102,28 @@ impl Meter {
         }
     }
 
-    pub async fn read(&self, env: &impl Env, stream: &mut Stream, buf: &mut [u8]) -> Result<usize> {
+    pub async fn read(
+        &self,
+        env: &impl Env,
+        stream: &mut (impl tokio::io::AsyncRead + Unpin),
+        buf: &mut [u8],
+    ) -> Result<usize> {
         self.transfer(env, |cx| {
             let mut read = ReadBuf::new(buf);
-            Pin::new(&mut **stream)
+            Pin::new(&mut *stream)
                 .poll_read(cx, &mut read)
                 .map_ok(|_| read.filled().len())
         })
         .await
     }
 
-    pub async fn write(&self, env: &impl Env, stream: &mut Stream, buf: &[u8]) -> Result<usize> {
-        self.transfer(env, |cx| Pin::new(&mut **stream).poll_write(cx, buf))
+    pub async fn write(
+        &self,
+        env: &impl Env,
+        stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+        buf: &[u8],
+    ) -> Result<usize> {
+        self.transfer(env, |cx| Pin::new(&mut *stream).poll_write(cx, buf))
             .await
     }
 }

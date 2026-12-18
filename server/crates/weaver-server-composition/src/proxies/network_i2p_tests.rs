@@ -402,6 +402,102 @@ async fn a_test_of_an_i2p_proxy_brings_its_session_up() {
     runtime.shutdown().await;
 }
 
+// A file with no records and a TCP-only underlay keep the driver local.
+// No tunnel can form, so wait for address creation to begin, then cancel it.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
+    use i2p_fixture::{Reason, RouterStore, SourceId, State};
+    use weaver_server_db::persistence::{
+        encryption::EncryptionKey,
+        i2p::{Bootstrap, Settings, Source, SourceKind},
+    };
+    use weaver_tunnel::i2p::SessionState;
+
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    let runtime = NetworkRuntime::new(db, tokio::runtime::Handle::current()).unwrap();
+    let mut config = runtime.configuration.read().unwrap().clone();
+    let mut profile = i2p_at(0);
+    profile.host.clear();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    config.profiles.insert(I2P, profile);
+    config.profiles.insert(SOCKS, proxy());
+    let consumer = Consumer::Torrent(SCOPE).key();
+    config.consumers.insert(consumer.clone());
+    let mut policy = torrent_route(Rung::Chain {
+        ids: vec![SOCKS, I2P],
+    });
+    policy.dns_profile_id = Some(SYSTEM_DNS_PROFILE_ID);
+    config.policies.insert(consumer, policy);
+    config
+        .egresses
+        .get_mut(&SYSTEM_EGRESS_ID)
+        .unwrap()
+        .download_bps = Some(1024);
+    runtime.apply_configuration(config).unwrap();
+    let store = runtime.i2p_store().unwrap();
+    let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    let mut settings = Settings {
+        dns_profile_id: Some(i64::from(LISTED_DNS)),
+        ..Default::default()
+    };
+    store.save_settings(&settings).await.unwrap();
+    assert!(handle.listen().await.is_err());
+    assert_eq!(
+        runtime.i2p_diagnostics().0,
+        State::Blocked(Reason::InvalidSources)
+    );
+    settings.dns_profile_id = None;
+    store.save_settings(&settings).await.unwrap();
+    assert!(handle.listen().await.is_err());
+    assert_eq!(
+        runtime.i2p_diagnostics().0,
+        State::Blocked(Reason::NoTransport)
+    );
+    settings.inherit_inbound = false;
+    store.save_settings(&settings).await.unwrap();
+    assert!(handle.listen().await.is_err());
+    assert_eq!(
+        runtime.i2p_diagnostics().0,
+        State::Blocked(Reason::NeedsSources)
+    );
+    runtime.interrupt_i2p_transport().await;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    store
+        .replace_bootstrap(&Bootstrap {
+            sources: vec![Source {
+                id: SourceId(1),
+                kind: SourceKind::File,
+                location: file.path().to_str().unwrap().into(),
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let opening = || async {
+        let mut state = handle.session_state();
+        tokio::select! {
+            result = state.wait_for(|s| *s == SessionState::Creating) => drop(result.unwrap()),
+            _ = handle.listen() => panic!("session ended before creation"),
+        }
+        state.wait_for(|s| *s == SessionState::Down).await.unwrap();
+    };
+    opening().await;
+    let before = store.load_identity().await.unwrap().unwrap();
+    assert!(before.last_shutdown_at.is_none());
+    runtime.interrupt_i2p_transport().await;
+    assert!(runtime.i2p_diagnostics().1.is_none());
+    opening().await;
+    assert!(runtime.i2p_diagnostics().1.is_some());
+    runtime.shutdown().await;
+    let after = store.load_identity().await.unwrap().unwrap();
+    assert!(after.last_shutdown_at.is_some());
+    assert!(after.keys == before.keys);
+}
+
 // Without accepted sources a built-in leg fails closed. A draft cannot
 // start a second router with the installed identity.
 #[tokio::test]

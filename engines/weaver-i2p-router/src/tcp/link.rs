@@ -8,7 +8,7 @@ use ntcp2::Secrets;
 struct Pending {
     body: Vec<u8>,
     offset: usize,
-    _charge: Charge,
+    _charges: Vec<Charge>,
 }
 
 #[derive(Default)]
@@ -23,7 +23,7 @@ impl Read {
     async fn fill(
         &mut self,
         io: &Shared,
-        stream: &mut Stream,
+        stream: &mut tokio::io::ReadHalf<Stream>,
         env: &impl Env,
         rx: &mut frame::Receiver,
     ) -> Result<()> {
@@ -61,7 +61,7 @@ impl Read {
 pub struct Link {
     live: Option<crate::driver::metrics::Live>,
     io: Arc<Shared>,
-    stream: Option<Stream>,
+    stream: Option<(tokio::io::ReadHalf<Stream>, tokio::io::WriteHalf<Stream>)>,
     peer: RouterHash,
     tx: frame::Sender,
     rx: frame::Receiver,
@@ -86,7 +86,7 @@ impl Link {
         Ok(Self {
             live: Some(io.metrics.tcp.open()),
             io,
-            stream: Some(stream),
+            stream: Some(tokio::io::split(stream)),
             peer,
             tx: frame::Sender::new(&keys.send_key, &keys.send_sip)?,
             rx: frame::Receiver::new(&keys.recv_key, &keys.recv_sip)?,
@@ -112,13 +112,13 @@ impl Link {
     /// Queuing never waits or borrows the caller's blocks after returning.
     /// On Busy flush the existing frame before trying again.
     pub fn queue(&mut self, blocks: &[Block<'_>]) -> Result<()> {
-        self.queue_reserved(blocks, None)
+        self.queue_reserved(blocks, Vec::new())
     }
 
     pub(crate) fn queue_reserved(
         &mut self,
         blocks: &[Block<'_>],
-        reservation: Option<Charge>,
+        mut charges: Vec<Charge>,
     ) -> Result<()> {
         self.io.route.check()?;
         if self.stream.is_none() {
@@ -128,42 +128,55 @@ impl Link {
             return Err(Error::Busy);
         }
         let len = frame::wire_len(blocks)? + 2;
-        let charge = match reservation {
-            Some(held) => held,
-            None => self.io.budget.charge(Class::Links, len)?,
-        };
+        if charges.is_empty() {
+            charges.push(self.io.budget.charge(Class::Links, len)?);
+        }
         let mut body = Vec::with_capacity(len);
         self.tx.seal_prefixed(blocks, &mut body)?;
         self.write = Some(Pending {
             body,
             offset: 0,
-            _charge: charge,
+            _charges: charges,
         });
         Ok(())
     }
 
     pub async fn flush(&mut self, env: &impl Env) -> Result<()> {
-        use tokio::io::AsyncWriteExt;
-        let stream = self.stream.as_mut().ok_or(Error::Closed)?;
+        let (_, stream) = self.stream.as_mut().ok_or(Error::Closed)?;
         let result = self
             .io
             .route
-            .guard(async {
-                if let Some(p) = &mut self.write {
-                    while p.offset < p.body.len() {
-                        let buf = &p.body[p.offset..];
-                        p.offset += self.io.output.write(env, stream, buf).await?;
-                    }
-                    stream.flush().await?;
-                    self.write = None;
-                }
-                Ok(())
-            })
+            .guard(Self::send(&self.io, stream, &mut self.write, env))
             .await;
         if result.is_err() {
             self.close()
         }
         result
+    }
+
+    async fn send(
+        io: &Shared,
+        stream: &mut tokio::io::WriteHalf<Stream>,
+        pending: &mut Option<Pending>,
+        env: &impl Env,
+    ) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        if let Some(p) = pending {
+            while p.offset < p.body.len() {
+                p.offset += io.output.write(env, stream, &p.body[p.offset..]).await?;
+            }
+            stream.flush().await?;
+            *pending = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn writing(&self) -> bool {
+        self.write.is_some()
+    }
+
+    pub(crate) fn discard(&self, bytes: usize) {
+        self.io.metrics.discard(bytes)
     }
 
     /// Process authenticated blocks in place and return the buffer credit
@@ -173,17 +186,36 @@ impl Link {
         env: &impl Env,
         handle: impl FnOnce(Blocks<'_>) -> T,
     ) -> Result<T> {
-        let stream = self.stream.as_mut().ok_or(Error::Closed)?;
+        self.progress(env, false, handle)
+            .await?
+            .ok_or(Error::Closed)
+    }
+
+    /// A write completion returns None. When a read wins, the next poll
+    /// resumes the pending write with its original deadline and offset.
+    pub(crate) async fn progress<T>(
+        &mut self,
+        env: &impl Env,
+        duplex: bool,
+        handle: impl FnOnce(Blocks<'_>) -> T,
+    ) -> Result<Option<T>> {
+        let (stream, writer) = self.stream.as_mut().ok_or(Error::Closed)?;
         let result = self
             .io
             .route
             .guard(async {
-                self.read.fill(&self.io, stream, env, &mut self.rx).await?;
+                tokio::select! {
+                    read = self.read.fill(&self.io, stream, env, &mut self.rx) => read?,
+                    sent = Self::send(&self.io, writer, &mut self.write, env), if duplex && self.write.is_some() => {
+                        sent?;
+                        return Ok(None);
+                    }
+                }
                 let (mut body, _charge) =
                     std::mem::take(&mut self.read).body.ok_or(Error::Closed)?;
                 let blocks = self.rx.open(&mut body)?;
                 self.io.route.check()?;
-                Ok(handle(blocks))
+                Ok(Some(handle(blocks)))
             })
             .await;
         if result.is_err() {

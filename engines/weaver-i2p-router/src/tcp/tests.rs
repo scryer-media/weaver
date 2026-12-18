@@ -286,6 +286,33 @@ async fn handshake_records_and_revocation() {
         })
         .await
         .unwrap();
+    // Each peer has more to flush than the entire 16 KiB simulated pipe.
+    // Neither can finish its write unless the other drains a partial frame.
+    async fn exchange_large(link: &mut Link, env: &impl Env, tag: u8) {
+        let data = vec![tag; 32 * 1024];
+        link.queue(&[Block::I2np(&data)]).unwrap();
+        loop {
+            if link
+                .progress(env, true, |mut blocks| {
+                    let Some(Block::I2np(bytes)) = blocks.next() else {
+                        panic!("missing frame")
+                    };
+                    assert_eq!(bytes.len(), data.len());
+                    assert!(bytes.iter().all(|&byte| byte == (tag ^ 1)));
+                })
+                .await
+                .unwrap()
+                .is_some()
+            {
+                link.flush(env).await.unwrap();
+                break;
+            }
+        }
+    }
+    tokio::join!(
+        exchange_large(&mut out, &env, 0),
+        exchange_large(&mut inbound, &env, 1)
+    );
     assert_eq!(client.sent_bytes(), server.accepted_bytes());
     assert_eq!(server.sent_bytes(), client.accepted_bytes());
     assert_eq!(client.shared.metrics.tcp.count(), 1);

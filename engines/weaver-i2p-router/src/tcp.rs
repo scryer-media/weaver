@@ -166,6 +166,7 @@ pub struct Tcp {
     slots: Arc<Semaphore>,
     inbound: Arc<Semaphore>,
     opening: Arc<Semaphore>,
+    pub(crate) opening_limit: usize,
     admission: Mutex<Admission>,
     _control: Charge,
 }
@@ -329,7 +330,8 @@ impl Tcp {
             workers,
             slots: Arc::new(Semaphore::new(usize::from(limits.links))),
             inbound: Arc::new(Semaphore::new(usize::from(limits.links) / 2)),
-            opening: Arc::new(Semaphore::new(8)),
+            opening: Arc::new(Semaphore::new((usize::from(limits.links) / 2).clamp(1, 64))),
+            opening_limit: (usize::from(limits.links) / 2).clamp(1, 64),
             admission: Mutex::new(Admission::default()),
             _control: control,
         })
@@ -341,6 +343,20 @@ impl Tcp {
 
     pub(crate) fn refresh(&self, signed: Bytes) {
         self.local.send_replace(signed);
+    }
+
+    pub(crate) fn next_accept(&self, now: Instant) -> Instant {
+        let Ok(admission) = self.admission.lock() else {
+            return now + Duration::from_secs(1);
+        };
+        [
+            (PER_SECOND / 2, &admission.inbound),
+            (PER_SECOND, &admission.starts),
+        ]
+        .into_iter()
+        .filter(|(limit, starts)| starts.len() >= *limit)
+        .filter_map(|(_, starts)| starts.front().map(|at| *at + Duration::from_secs(1)))
+        .fold(now, Instant::max)
     }
 
     pub fn accepted_bytes(&self) -> u64 {

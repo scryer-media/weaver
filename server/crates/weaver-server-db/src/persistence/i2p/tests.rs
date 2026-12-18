@@ -234,8 +234,21 @@ async fn check_directory(s: &SqlRouterStore) {
     })
     .await
     .unwrap();
+    assert!(
+        s.save(Delta {
+            history: vec![history(32_999, 51)],
+            ..Delta::default()
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        s.load_history(None, 1).await.unwrap().rows,
+        vec![history(0, 50)]
+    );
     s.save(Delta {
         history: vec![history(32_999, 51)],
+        history_removed: vec![hash(0)],
         ..Delta::default()
     })
     .await
@@ -267,11 +280,18 @@ async fn check_directory(s: &SqlRouterStore) {
     .await
     .unwrap();
     assert!(s.load_history(None, 1).await.unwrap().rows.is_empty());
-    let change = Delta {
+    let mut change = Delta {
         history: vec![history(1, 1)],
         routers: vec![router(5000, 2)],
         ..Delta::default()
     };
+    assert!(s.save(change.clone()).await.is_err());
+    assert!(s.load_history(None, 1).await.unwrap().rows.is_empty());
+    assert_eq!(
+        s.load_routers(None, 1).await.unwrap().rows,
+        vec![router(0, 1)]
+    );
+    change.routers_removed.push(hash(0));
     s.save(change.clone()).await.unwrap();
     assert_eq!(
         s.load_routers(None, 1).await.unwrap().rows,

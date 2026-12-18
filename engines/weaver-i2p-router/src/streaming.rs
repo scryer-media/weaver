@@ -542,17 +542,24 @@ impl Streams {
             let (from, to) = (flow.from, flow.to);
             let rto = flow.tx.rto.as_secs() as u8;
             let message = if signed {
-                self.signed(peer, from, to, out.packet, rto).await?
+                self.signed(peer, from, to, out.packet, rto).await
             } else {
                 let charge = match out.charge {
                     Some(charge) => charge,
                     None => Arc::new(self.budget.wait(Class::Control, 1280).await?),
                 };
-                Outbound {
-                    peer,
-                    data: self.local.encode(&out.packet, peer, from, to, rto)?,
-                    _charge: charge,
-                }
+                self.local
+                    .encode(&out.packet, peer, from, to, rto)
+                    .map(|data| Outbound {
+                        peer,
+                        data,
+                        _charge: charge,
+                    })
+                    .map_err(Error::Packet)
+            };
+            let Ok(message) = message else {
+                self.remove(id, Some(ErrorKind::InvalidData));
+                continue;
             };
             self.flows
                 .get_mut(&id)
@@ -560,7 +567,7 @@ impl Streams {
                 .commit(kind, message.clone(), now, close);
             return Ok(Some(message));
         }
-        if let Some(reply) = self.rejects.front() {
+        while let Some(reply) = self.rejects.front() {
             let packet = Packet {
                 send_id: reply.remote,
                 reset: true,
@@ -569,9 +576,11 @@ impl Streams {
             };
             let message = self
                 .signed(reply.peer, reply.from, reply.to, packet, 0)
-                .await?;
+                .await;
             self.rejects.pop_front();
-            return Ok(Some(message));
+            if let Ok(message) = message {
+                return Ok(Some(message));
+            }
         }
         Ok(None)
     }

@@ -94,6 +94,31 @@ impl Pair {
     }
 }
 
+#[tokio::test]
+async fn invalid_outbound_packet_retires_only_its_stream() {
+    let mut pair = Pair::new();
+    let (mut broken, _peer) = pair.connect().await;
+    let id = *pair.a.flows.keys().next().unwrap();
+    let (mut sender, mut recipient) = pair.connect().await;
+    broken.write_all(b"bad").await.unwrap();
+    pair.a.flows[&id]
+        .mail
+        .lock()
+        .outgoing
+        .front_mut()
+        .unwrap()
+        .bytes = Bytes::from(vec![0; MTU + 1]);
+    sender.write_all(b"ok").await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    assert_eq!(
+        broken.read_u8().await.unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    let mut data = [0; 2];
+    recipient.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data, b"ok");
+}
+
 #[test]
 fn burst_loss_recovers_all_holes_and_backs_off_once() {
     let pair = Pair::new();

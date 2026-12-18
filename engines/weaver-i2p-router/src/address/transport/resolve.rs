@@ -55,6 +55,12 @@ pub(super) struct Resolver {
 }
 
 impl Resolver {
+    pub(super) fn outstanding(&self, hash: RouterHash, serial: u64, now: Instant) -> bool {
+        self.pending
+            .get(&hash)
+            .is_some_and(|p| p.serial == serial && p.until > now)
+    }
+
     pub(super) fn suggest(&mut self, source: RouterHash, target: RouterHash, expires: Instant) {
         if source != target
             && self.queued.len() + self.pending.len() < MAX_PROBES
@@ -334,6 +340,7 @@ impl Transport {
                     .start(&self.budget, path, hint, draw(env), now, now_ms)?;
                 self.counts.directory.queued(wire.len());
                 Ok(Outgoing {
+                    pending: Pending::Probe(hint.target, self.resolver.serial),
                     via,
                     owner,
                     first,

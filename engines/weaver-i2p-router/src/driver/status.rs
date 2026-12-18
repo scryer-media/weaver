@@ -96,6 +96,9 @@ impl Active<'_> {
     /// The owner waits on this deadline alongside sockets, address queues
     /// and the capability watch. There is no short polling interval.
     pub fn next_maintenance(&self) -> Option<Instant> {
+        self.maintenance_deadline(true)
+    }
+    pub(super) fn maintenance_deadline(&self, include_save: bool) -> Option<Instant> {
         if check(&self.caps, self.generation).is_err() || self.relay.stopped() {
             return None;
         }
@@ -103,7 +106,7 @@ impl Active<'_> {
             self.tunnels.next_expiry(),
             self.relay.next_deadline(),
             (!self.relay.draining()).then_some(self.retry.at).flatten(),
-            Some(self.run.next_save()),
+            include_save.then(|| self.run.next_save()),
         ]
         .into_iter()
         .flatten()

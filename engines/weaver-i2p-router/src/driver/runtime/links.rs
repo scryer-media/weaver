@@ -15,6 +15,8 @@ struct Queues {
     budget: Budget,
     _charge: Charge,
 }
+type Session = (Family, u64);
+type Ready = Arc<Mutex<VecDeque<Session>>>;
 #[derive(Clone)]
 pub(super) struct Port {
     peer: RouterHash,
@@ -23,7 +25,7 @@ pub(super) struct Port {
     queues: Arc<Mutex<Queues>>,
     wake: Arc<Notify>,
     pub udp: Option<(Family, u64)>,
-    ready: Option<Arc<Mutex<VecDeque<RouterHash>>>>,
+    ready: Option<Ready>,
 }
 fn lane(p: Priority) -> usize {
     match p {
@@ -33,7 +35,11 @@ fn lane(p: Priority) -> usize {
     }
 }
 impl Port {
-    fn new(active: &Active<'_>, peer: RouterHash, udp: Option<(Family, u64)>) -> Result<Self> {
+    pub(super) fn new(
+        active: &Active<'_>,
+        peer: RouterHash,
+        udp: Option<(Family, u64)>,
+    ) -> Result<Self> {
         let budget = active.owner.budget.clone();
         let charge = budget.charge(Class::Links, 1024)?;
         Ok(Self {
@@ -62,6 +68,15 @@ impl Port {
             .lock()
             .is_ok_and(|q| q.lanes[lane(priority)].len() < [16, 96, 32][lane(priority)])
     }
+    #[cfg(test)]
+    pub(super) fn empty(&self) -> bool {
+        self.queues
+            .lock()
+            .unwrap()
+            .lanes
+            .iter()
+            .all(VecDeque::is_empty)
+    }
     fn pop(&self) -> Option<(usize, Frame)> {
         let mut q = self.queues.lock().ok()?;
         q.lanes
@@ -72,6 +87,14 @@ impl Port {
 }
 impl tunnels::sealed::Authenticated for Port {}
 impl Transport for Port {
+    fn enqueue_tunneled(
+        &mut self,
+        env: &mut impl Env,
+        packets: &mut tunnels::Packets<'_>,
+    ) -> std::result::Result<(), tunnels::Error> {
+        self.batch(env, packets).map_err(|_| tunnels::Error::Full)
+    }
+
     fn generation(&self) -> Generation {
         self.generation
     }
@@ -93,12 +116,13 @@ impl Transport for Port {
             .budget
             .charge(Class::Links, wire.capacity() + 128 + encoded)?;
         if let Some(ready) = &self.ready
+            && let Some(session) = self.udp
             && !q.scheduled
         {
             ready
                 .lock()
                 .map_err(|_| tunnels::Error::Full)?
-                .push_back(self.peer);
+                .push_back(session);
             q.scheduled = true;
         }
         q.lanes[i].push_back(Frame {
@@ -111,6 +135,7 @@ impl Transport for Port {
 }
 
 pub(super) enum Event {
+    Build(Option<Box<crate::relay::Checked>>),
     Open(
         Option<RouterHash>,
         Box<std::result::Result<Link, tcp::Error>>,
@@ -130,6 +155,7 @@ pub(super) struct Socket {
     port: Port,
     last: Instant,
     ping: Instant,
+    write_deadline: Option<Instant>,
 }
 
 impl Socket {
@@ -141,13 +167,19 @@ impl Socket {
             .map_err(|_| Error::Route)?
             .budget
             .clone();
-        let deadline = self.last + Duration::from_secs(180);
         loop {
+            let deadline = self.last + Duration::from_secs(180);
+            let writing = self.link.writing();
+            let wake = self.write_deadline.unwrap_or(self.ping).min(deadline);
+            if writing && env.now() >= wake {
+                return Err(tcp::Error::Expired.into());
+            }
             if env.now() >= deadline {
                 return Err(tcp::Error::Expired.into());
             }
+            let mut discarded = 0;
             tokio::select! {
-                result=self.link.receive(env,|blocks|{
+                result=self.link.progress(env,true,|blocks|{
                     let mut items=Vec::new();
                     for block in blocks {
                         let (bytes,record)=match block{
@@ -156,22 +188,46 @@ impl Socket {
                             Block::Termination{..}=>return Err(Error::Link(tcp::Error::Closed)),
                             _=>continue,
                         };
-                        let Ok(charge)=budget.charge(Class::Links,bytes.len()+96) else {break};
+                        let Ok(charge)=budget.charge(Class::Links,bytes.len()+96) else {
+                            discarded += bytes.len();
+                            continue;
+                        };
                         let wire=Bytes::copy_from_slice(bytes);
                         items.push(if record {Input::Record(wire,charge)} else {Input::Data(wire,charge)});
                     }
                     Ok(items)
                 })=>{
-                    let items=result??;
+                    if discarded > 0 { self.link.discard(discarded); }
+                    let Some(items)=result? else {
+                        self.write_deadline=None;
+                        return Ok(Vec::new());
+                    };
+                    let items=items?;
                     if !items.is_empty(){self.last=env.now();}
                     return Ok(items)
                 }
-                _=self.port.wake.notified()=>{},
-                _=wait(env.now(),Some(self.ping.min(deadline)))=>{}
+                _=self.port.wake.notified(),if !writing=>{},
+                _=wait(env.now(),Some(wake))=>{if writing {return Err(tcp::Error::Expired.into());}}
             }
             if let Some((_, frame)) = self.port.pop() {
-                self.link
-                    .queue_reserved(&[Block::I2np(&frame.bytes)], Some(frame._charge))?;
+                let mut size = frame.bytes.len() + 3;
+                let mut bytes = vec![frame.bytes];
+                let mut charges = vec![frame._charge];
+                while bytes.len() < 16 {
+                    let Some((lane, frame)) = self.port.pop() else {
+                        break;
+                    };
+                    size += frame.bytes.len() + 3;
+                    if size > 32768 {
+                        self.port.queues.lock().map_err(|_| Error::Route)?.lanes[lane]
+                            .push_front(frame);
+                        break;
+                    }
+                    bytes.push(frame.bytes);
+                    charges.push(frame._charge);
+                }
+                let blocks: Vec<_> = bytes.iter().map(|b| Block::I2np(b)).collect();
+                self.link.queue_reserved(&blocks, charges)?;
                 self.last = env.now();
                 self.port.wake.notify_one();
             } else if env.now() >= self.ping {
@@ -189,10 +245,7 @@ impl Socket {
                 continue;
             }
             self.ping = env.now() + Duration::from_secs(75);
-            tokio::time::timeout(Duration::from_secs(30), self.link.flush(env))
-                .await
-                .map_err(|_| tcp::Error::Expired)??;
-            return Ok(Vec::new());
+            self.write_deadline = Some(env.now() + Duration::from_secs(30));
         }
     }
 }
@@ -203,11 +256,14 @@ pub(super) struct Links {
     pub jobs: FuturesUnordered<crate::BoxFuture<'static, Event>>,
     pub connecting: HashMap<RouterHash, Instant>,
     pub pending: HashMap<(Family, u64), RouterHash>,
-    pub active_udp: HashMap<(Family, u64), RouterHash>,
-    ready: Arc<Mutex<VecDeque<RouterHash>>>,
+    udp: HashMap<Session, (Port, usize)>,
+    by_peer: HashMap<(Family, RouterHash), u64>,
+    sessions: [Vec<u64>; 2],
+    ready: Ready,
     pub attempts: HashMap<RouterHash, (Instant, u8)>,
     pub inbound: usize,
     pub checks: usize,
+    pub builds: usize,
     pub fallback: VecDeque<RouterHash>,
 }
 
@@ -240,6 +296,7 @@ impl Links {
     }
     pub fn verify(&mut self, a: &Active<'_>, peer: RouterHash, wire: Bytes, ms: u64) {
         if self.checks >= 8 {
+            a.tcp.shared.metrics.discard(wire.len());
             return;
         }
         self.checks += 1;
@@ -275,6 +332,7 @@ impl Links {
                 port,
                 last,
                 ping: last + Duration::from_secs(75),
+                write_deadline: None,
             }),
             env,
         );
@@ -326,59 +384,105 @@ impl Links {
         id: u64,
         hash: RouterHash,
     ) -> Result<()> {
-        self.active_udp.insert((family, id), hash);
-        if !self.ports.contains_key(&hash) {
-            let mut port = Port::new(a, hash, Some((family, id)))?;
-            port.ready = Some(self.ready.clone());
-            self.ports.insert(hash, port);
-        }
+        let mut port = Port::new(a, hash, Some((family, id)))?;
+        port.ready = Some(self.ready.clone());
+        let sessions = &mut self.sessions[usize::from(family == Family::V6)];
+        self.udp
+            .insert((family, id), (port.clone(), sessions.len()));
+        sessions.push(id);
+        self.by_peer.insert((family, hash), id);
+        self.ports.entry(hash).or_insert(port);
         Ok(())
+    }
+    pub fn other(&self, family: Family, id: u64, sample: u32) -> Option<RouterHash> {
+        let sessions = &self.sessions[usize::from(family == Family::V6)];
+        let skip = self.udp.get(&(family, id))?.1;
+        if sessions.len() < 2 {
+            return None;
+        }
+        let index = ((u64::from(sample) * (sessions.len() - 1) as u64) >> 32) as usize;
+        let other = sessions[index + usize::from(index >= skip)];
+        Some(self.udp[&(family, other)].0.peer)
+    }
+    pub fn udp_port(&self, session: Session) -> Option<Port> {
+        self.udp.get(&session).map(|(port, _)| port.clone())
+    }
+    pub fn writable(&self, session: Session) {
+        if self.udp.contains_key(&session)
+            && let Ok(mut ready) = self.ready.lock()
+        {
+            ready.push_back(session);
+        }
+    }
+    pub fn closed(&mut self, hash: RouterHash, session: Option<Session>) {
+        if !self
+            .ports
+            .get(&hash)
+            .is_some_and(|port| port.udp == session)
+        {
+            return;
+        }
+        self.ports.remove(&hash);
+        for family in [Family::V4, Family::V6] {
+            if let Some(id) = self.by_peer.get(&(family, hash))
+                && let Some(port) = self.udp_port((family, *id))
+            {
+                self.ports.insert(hash, port);
+                break;
+            }
+        }
+    }
+    pub fn ended(&mut self, family: Family, id: u64) -> Option<RouterHash> {
+        let (port, index) = self.udp.remove(&(family, id))?;
+        let sessions = &mut self.sessions[usize::from(family == Family::V6)];
+        sessions.swap_remove(index);
+        if let Some(&moved) = sessions.get(index) {
+            self.udp.get_mut(&(family, moved)).unwrap().1 = index;
+        }
+        self.by_peer.remove(&(family, port.peer));
+        self.closed(port.peer, Some((family, id)));
+        Some(port.peer)
     }
     pub fn drain(
         &self,
         env: &impl Env,
         hubs: &mut [Option<network::Network>; 2],
+        turn: &mut Turn,
     ) -> Option<Instant> {
         let mut ready = self.ready.lock().ok()?;
-        let mut blocked = Vec::new();
-        for _ in 0..64 {
-            let Some(peer) = ready.pop_front() else { break };
-            let Some(port) = self.ports.get(&peer) else {
-                continue;
+        while turn.left > 0 && env.now() < turn.until {
+            let Some((family, id)) = ready.pop_front() else {
+                break;
             };
-            let Some((family, id)) = port.udp else {
+            turn.left -= 1;
+            let Some((port, _)) = self.udp.get(&(family, id)) else {
                 continue;
             };
             let Some(net) = &mut hubs[usize::from(family == Family::V6)] else {
                 continue;
             };
             let Ok(link) = net.hub.writable(id) else {
-                blocked.push(peer);
                 continue;
             };
             let Some((i, frame)) = port.pop() else {
                 port.queues.lock().ok()?.scheduled = false;
                 continue;
             };
-            if link.queue(env, frame.bytes.clone()).is_err() {
-                port.queues.lock().ok()?.lanes[i].push_front(frame);
-                blocked.push(peer);
-                continue;
+            match link.queue(env, frame.bytes.clone()) {
+                Ok(()) => {}
+                Err(udp::Error::Data(udp::data::Error::Full)) => {
+                    port.queues.lock().ok()?.lanes[i].push_front(frame);
+                    net.hub.wait_writable(id);
+                    continue;
+                }
+                Err(_) => net.hub.discard(frame.bytes.len()),
             }
             let mut q = port.queues.lock().ok()?;
             q.scheduled = q.lanes.iter().any(|q| !q.is_empty());
             if q.scheduled {
-                ready.push_back(peer)
+                ready.push_back((family, id))
             }
         }
-        let immediate = !ready.is_empty();
-        ready.extend(blocked);
-        (!ready.is_empty()).then(|| {
-            if immediate {
-                env.now()
-            } else {
-                env.now() + Duration::from_millis(50)
-            }
-        })
+        (!ready.is_empty()).then(|| env.now())
     }
 }

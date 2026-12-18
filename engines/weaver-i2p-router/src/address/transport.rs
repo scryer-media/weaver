@@ -180,11 +180,8 @@ struct Publication {
 enum Pending {
     Lookup([u8; 8]),
     Store(u32),
-}
-
-struct Extra {
-    pending: Pending,
-    packet: Outgoing,
+    Probe(RouterHash, u64),
+    Stream(Instant),
 }
 
 pub struct Transport {
@@ -202,7 +199,7 @@ pub struct Transport {
     workers: Arc<Workers>,
     resolver: Resolver,
     serial: u64,
-    parallel: VecDeque<Extra>,
+    parallel: VecDeque<Outgoing>,
     paths_until: Option<Instant>,
     published: Option<Publication>,
     acknowledged: bool,
@@ -213,6 +210,7 @@ pub struct Transport {
 }
 
 pub struct Outgoing {
+    pending: Pending,
     via: TunnelId,
     owner: Owner,
     first: RouterHash,
@@ -222,6 +220,48 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        // Directory work already has a deadline on the address.
+        match self.pending {
+            Pending::Stream(until) => Some(until),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn current(&self, addr: &Transport, now: Instant) -> bool {
+        self.owner == addr.owner() && addr.outstanding(&self.pending, now)
+    }
+
+    /// Preserve the sticky path when possible. Never move a RouterInfo
+    /// probe, whose request is bound to both of its original tunnel IDs.
+    pub(crate) fn route(
+        &mut self,
+        addr: &Transport,
+        pool: &Pool,
+        now: Instant,
+        available: impl Fn(RouterHash) -> bool,
+    ) -> Result<()> {
+        if self.owner != addr.owner() {
+            return Err(Error::Unreachable);
+        }
+        let mut fallback = None;
+        for id in std::iter::once(self.via).chain(addr.outbound.iter().copied()) {
+            if id != self.via && matches!(self.pending, Pending::Probe(..)) {
+                continue;
+            }
+            let Ok((gateway, _, _)) = pool.details(id, self.owner, false, now) else {
+                continue;
+            };
+            fallback.get_or_insert((id, gateway.router));
+            if available(gateway.router) {
+                fallback = Some((id, gateway.router));
+                break;
+            }
+        }
+        (self.via, self.first) = fallback.ok_or(Error::Unreachable)?;
+        Ok(())
+    }
+
     pub(crate) fn via(&self) -> TunnelId {
         self.via
     }
@@ -460,9 +500,9 @@ impl Transport {
         let now = env.now();
         let owner = self.owner();
         self.complete(env)?;
-        while let Some(extra) = self.parallel.pop_front() {
-            if self.outstanding(&extra.pending, now) {
-                return Ok(Some(extra.packet));
+        while let Some(packet) = self.parallel.pop_front() {
+            if packet.current(self, now) {
+                return Ok(Some(packet));
             }
         }
         if let Some(packet) = self.probe(pool, dir, env)? {
@@ -479,9 +519,10 @@ impl Transport {
                     Err(mpsc::error::TryRecvError::Disconnected) => return Err(Error::Down),
                 },
             };
-            if matches!(item, Out::Store(_)) {
+            if let Out::Store(record) = &item {
                 self.stores_due = self.stores_due.saturating_sub(1);
-                if self.stores_due != 0 {
+                // A failed signature completes the request but has no wire data.
+                if self.stores_due != 0 || record.is_empty() {
                     return Ok(None);
                 }
             }
@@ -490,7 +531,10 @@ impl Transport {
         let usable = |id| pool.details(id, owner, false, now).is_ok();
         if let Out::Packet(packet, charge) = attempt.item {
             let seed = u32::from_be_bytes(*packet.peer.as_bytes().first_chunk().unwrap());
-            let via = choose(&self.outbound, seed, usable)?;
+            let Ok(via) = choose(&self.outbound, seed, usable) else {
+                self.queued = Some(Out::Packet(packet, charge));
+                return Err(Error::Unreachable);
+            };
             let (gateway, _, _) = pool
                 .details(via, owner, false, now)
                 .map_err(|_| Error::Unreachable)?;
@@ -499,7 +543,13 @@ impl Transport {
                 id: packet.gateway.tunnel,
             };
             self.counts.streams.queued(packet.wire.len());
+            let lease = u64::from(packet.gateway.expires) * 1000;
+            let expiry = Message::parse(Header::Standard, &packet.wire, 65535)
+                .map_or(0, |msg| msg.expiration_ms.min(lease));
+            let wall = crate::tcp::wall(env).unwrap_or(u64::MAX);
+            let until = now + Duration::from_millis(expiry.saturating_sub(wall));
             return Ok(Some(Outgoing {
+                pending: Pending::Stream(until),
                 via,
                 owner,
                 first: gateway.router,

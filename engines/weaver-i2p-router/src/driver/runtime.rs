@@ -44,6 +44,10 @@ pub struct Control {
 }
 
 impl Control {
+    pub fn is_finished(&self) -> bool {
+        self.task.is_finished() || self.diagnostics.has_changed().is_err()
+    }
+
     pub fn handle(&self) -> &address::RouterHandle {
         &self.handle
     }
@@ -76,7 +80,7 @@ impl Configured {
                 .await?
                 .ok_or(Error::Settings)?;
             if active.known() < MIN_KNOWN && active.owner.port.sources().is_empty() {
-                return Err(bootstrap::Error::NoSources.into());
+                active.progress.blocked = Some(Reason::NeedsSources);
             }
             let count = active.owner.settings.unwrap_or_default().addresses;
             let (handle, requests) = active
@@ -125,7 +129,38 @@ async fn wait(now: Instant, at: Option<Instant>) {
     }
 }
 
+/// Debit each authenticated message, path batch, relay send and outer event.
+/// The cursor stays in the current iterator across a cooperative yield.
+struct Turn {
+    until: Instant,
+    left: usize,
+}
+
+impl Turn {
+    fn new(now: Instant) -> Self {
+        Self {
+            until: now + Duration::from_millis(2),
+            left: 64,
+        }
+    }
+    async fn spend(&mut self, env: &impl Env, n: usize) {
+        if self.left < n || env.now() >= self.until {
+            tokio::task::yield_now().await;
+            *self = Self::new(env.now());
+        }
+        self.left = self.left.saturating_sub(n);
+    }
+}
+
 struct StateLoop {
+    opening: FuturesUnordered<network::Opening>,
+    bind_at: [Option<Instant>; 2],
+    turn: Turn,
+    last_timer: Option<Instant>,
+    publication: Option<
+        crate::BoxFuture<'static, std::result::Result<recovery::Publication, recovery::Error>>,
+    >,
+    signed: Option<recovery::Publication>,
     links: Links,
     owners: HashMap<Owner, Paths>,
     lookups: HashMap<RouterHash, (lookup::Direct, Instant)>,
@@ -140,6 +175,12 @@ impl StateLoop {
     fn new(now: Instant) -> Self {
         Self {
             links: Links::default(),
+            opening: FuturesUnordered::new(),
+            bind_at: [Some(now); 2],
+            turn: Turn::new(now),
+            last_timer: None,
+            publication: None,
+            signed: None,
             owners: HashMap::from([(Owner::Router, Paths::new(None, now))]),
             lookups: HashMap::new(),
             wanted: VecDeque::new(),
@@ -147,6 +188,12 @@ impl StateLoop {
             seeding: false,
             idle: Some(now),
             report: now,
+        }
+    }
+    fn timer(&self, due: Option<Instant>) -> Option<Instant> {
+        match (self.idle, self.last_timer) {
+            (Some(_), Some(last)) => due.map(|at| at.max(last + Duration::from_secs(1))),
+            _ => due,
         }
     }
     fn connected(&mut self, a: &mut Active<'_>, peer: RouterHash, env: &impl Env) -> Result<()> {
@@ -240,7 +287,37 @@ impl StateLoop {
         self.want(target);
         Ok(())
     }
-    async fn receive(
+    fn build(
+        &mut self,
+        a: &mut Active<'_>,
+        env: &impl Env,
+        port: &Port,
+        msg: &Message<'_>,
+        gateway: bool,
+    ) {
+        if self.links.builds < 16
+            && let Ok(job) = a.relay.prepare(env, &mut a.tunnels, port, msg, gateway)
+        {
+            self.links.builds += 1;
+            self.links
+                .jobs
+                .push(Box::pin(async move { Event::Build(job.await.ok()) }));
+        } else {
+            a.tcp.shared.metrics.discard(msg.payload.len());
+        }
+    }
+
+    fn forward(&mut self, a: &mut Active<'_>, env: &mut impl Env, port: &Port, msg: &Message<'_>) {
+        if let Ok(builds) = a.relay.forward_data(env, port, msg) {
+            for wire in builds {
+                if let Ok(nested) = Message::parse(Header::Short, &wire, 4352) {
+                    self.build(a, env, port, &nested, true);
+                }
+            }
+        }
+    }
+
+    fn receive(
         &mut self,
         a: &mut Active<'_>,
         env: &mut impl Env,
@@ -255,6 +332,9 @@ impl StateLoop {
             return Ok(());
         }
         match msg.kind {
+            // Plan 190 §4.7. Directory contents, even a negative answer,
+            // must never be observable through a peer's lookup.
+            MessageType::DatabaseLookup => {}
             MessageType::DatabaseStore | MessageType::DatabaseSearchReply => {
                 let Some(key) = msg.payload.first_chunk::<32>() else {
                     return Ok(());
@@ -273,12 +353,13 @@ impl StateLoop {
                     }));
                 }
             }
+            MessageType::Garlic => self.build(a, env, port, &msg, true),
             MessageType::ShortTunnelBuild => {
                 if matches!(
                     a.tunnels.finish(env, port, None, &msg),
                     Err(tunnels::Error::Unknown)
                 ) {
-                    let _ = a.relay.request(env, &mut a.tunnels, port, &msg).await;
+                    self.build(a, env, port, &msg, false);
                 }
             }
             MessageType::TunnelData => {
@@ -294,10 +375,12 @@ impl StateLoop {
                         && let Ok(bytes) = item.encode(Header::Standard, 65535)
                     {
                         items.push((owner, id, bytes, charge))
+                    } else {
+                        a.tcp.shared.metrics.discard(item.payload.len());
                     }
                 });
                 if matches!(received, Err(tunnels::Error::Unknown)) {
-                    let _ = a.relay.forward(env, &mut a.tunnels, port, &msg).await;
+                    self.forward(a, env, port, &msg);
                 }
                 for (owner, id, bytes, _charge) in items {
                     let Ok(item) = Message::parse(Header::Standard, &bytes, 65535) else {
@@ -319,7 +402,7 @@ impl StateLoop {
                 }
             }
             MessageType::TunnelGateway => {
-                let _ = a.relay.forward(env, &mut a.tunnels, port, &msg).await;
+                self.forward(a, env, port, &msg);
             }
             MessageType::DeliveryStatus => {
                 let _ = a.relay.acknowledge(env, port, &msg);
@@ -362,14 +445,16 @@ impl StateLoop {
                 }
             }
             Event::Closed(hash) => {
-                self.links.ports.remove(&hash);
+                self.links.closed(hash, None);
             }
             Event::Read(peer, socket, items) => {
                 if let Some(port) = self.links.ports.get(&peer).cloned() {
                     for item in items {
+                        self.turn.spend(env, 1).await;
+                        check(&a.caps, a.generation)?;
                         match item {
                             links::Input::Data(wire, _credit) => {
-                                self.receive(a, env, &port, &wire).await?
+                                self.receive(a, env, &port, &wire)?
                             }
                             links::Input::Record(wire, _credit) => {
                                 self.links.verify(a, peer, wire, ms)
@@ -377,6 +462,12 @@ impl StateLoop {
                         }
                     }
                     self.links.resume(socket, env.clone());
+                }
+            }
+            Event::Build(checked) => {
+                self.links.builds -= 1;
+                if let Some(checked) = checked {
+                    let _ = a.relay.finish(env, &mut a.tunnels, *checked);
                 }
             }
             Event::Verified(ri) => {
@@ -407,10 +498,8 @@ impl StateLoop {
             }
             Event::Seed(result) => {
                 self.seeding = false;
-                if let Err(error) = a.import_seed(env, result) {
-                    if State::failure(&error) == State::RouteDown {
-                        return Err(error);
-                    }
+                if a.import_seed(env, result).is_err() {
+                    check(&a.caps, a.generation)?;
                     if a.retry.at.is_none() {
                         a.retry.failed(env.now())
                     }
@@ -446,7 +535,7 @@ impl StateLoop {
         }))
     }
 
-    async fn dial<E: Env + Sync + Clone>(
+    fn dial<E: Env + Sync + Clone>(
         &mut self,
         a: &Active<'_>,
         env: &mut E,
@@ -480,11 +569,11 @@ impl StateLoop {
             self.links.connecting.insert(peer, now);
             if !tcp_only {
                 for net in hubs.iter_mut().flatten() {
-                    if let Ok(id) = net.hub.connect(env, ri, None).await {
+                    if let Ok(id) = net.hub.start_connect(env, ri, None) {
                         self.links.pending.insert((net.hub.family(), id), peer);
                         continue 'peers;
                     }
-                    if net.introduce(a, env, ri, self).await {
+                    if net.introduce(a, env, ri, self) {
                         continue 'peers;
                     }
                 }
@@ -504,6 +593,29 @@ impl StateLoop {
 }
 
 impl Active<'_> {
+    // Accepted sources and signers are immutable for this generation.
+    // Editing either replaces the generation through the server registry.
+    async fn blocked(
+        &mut self,
+        mut stop: watch::Receiver<bool>,
+        status: &watch::Sender<Diagnostics>,
+    ) -> Result<()> {
+        self.listener = None;
+        self.incoming_udp = None;
+        self.tcp.shared.route.retire();
+        self.progress.blocked = Some(Reason::NeedsSources);
+        self.retry.at = None;
+        status.send_replace(self.diagnostics(Owner::Router));
+        let mut caps = self.caps.clone();
+        loop {
+            check(&self.caps, self.generation)?;
+            tokio::select! {
+                _ = stop.changed() => return Ok(()),
+                _ = caps.changed() => {}
+            }
+        }
+    }
+
     pub(crate) async fn drive<E: Env + Clone + Sync>(
         &mut self,
         env: &mut E,
@@ -514,24 +626,58 @@ impl Active<'_> {
     ) -> Result<()> {
         let signers = Arc::new(signers);
         let mut state = StateLoop::new(env.now());
-        let mut hubs = [
-            network::Network::open(self, Family::V4, env.now()).await?,
-            network::Network::open(self, Family::V6, env.now()).await?,
-        ];
         let mut caps = self.caps.clone();
+        let no_sources = self.owner.settings.is_some() && self.owner.port.sources().is_empty();
+        if no_sources && self.known() < MIN_KNOWN {
+            return self.blocked(stop, status).await;
+        }
+        let mut hubs = [None, None];
         let mut stopping = false;
+        let mut save: Option<recovery::Save> = None;
+        let mut accept_at = env.now();
+        let inbound_limit = self.tcp.opening_limit;
         loop {
+            state.turn.spend(env, 1).await;
             check(&self.caps, self.generation)?;
             let now = env.now();
             let ms = tcp::wall(env)?;
-            self.tunnels.expire(now);
-            self.relay.tick(&mut self.tunnels, now);
+            if !stopping {
+                for (i, family) in [Family::V4, Family::V6].into_iter().enumerate() {
+                    if !state.bind_at[i].is_some_and(|at| at <= now) {
+                        continue;
+                    }
+                    state.bind_at[i] = None;
+                    match network::Network::open(self, family, now) {
+                        Ok(Some(mut job)) => match futures::FutureExt::now_or_never(&mut job) {
+                            Some((_, Some(net))) => hubs[i] = Some(net),
+                            Some((_, None)) => {
+                                state.bind_at[i] = Some(now + Duration::from_secs(5))
+                            }
+                            None => state.opening.push(job),
+                        },
+                        Ok(None) => {}
+                        Err(_) => state.bind_at[i] = Some(now + Duration::from_secs(5)),
+                    }
+                }
+            }
+            let maintenance = self
+                .maintenance_deadline(save.is_none())
+                .is_some_and(|at| at <= now);
+            if maintenance {
+                self.tunnels.expire(now);
+                self.relay.tick(&mut self.tunnels, now);
+            }
             if stopping && self.relay.stopped() {
+                if let Some(batch) = save.take() {
+                    batch.drain(&mut self.run, &mut self.directory).await;
+                }
                 return Ok(());
             }
-            if now >= self.run.next_save() {
-                self.directory.expire(ms);
-                self.save_due(env).await?;
+            if !stopping && save.is_none() && now >= self.run.next_save() {
+                save = self
+                    .run
+                    .start_save(&mut self.directory, env)
+                    .unwrap_or_default();
             }
             let mut dial = Vec::new();
             if !stopping {
@@ -550,25 +696,33 @@ impl Active<'_> {
                         }
                         drop(hubs);
                         drop(state);
-                        self.save_due(env).await?;
                         status.send_modify(|s| {
                             s.state = State::Idle;
                             s.tcp_links = 0;
                             s.udp_links = 0
                         });
-                        let addr = tokio::select! {
-                            _=caps.changed()=>return Err(Error::Route),
-                            _=stop.changed()=>return Ok(()),
-                            open=requests.next(env.clone())=>open.map_err(|_|Error::Route)?,
+                        let addr = loop {
+                            tokio::select! {
+                                _=caps.changed()=>check(&self.caps, self.generation)?,
+                                _=stop.changed()=>{
+                                    if let Some(batch) = save.take() {
+                                        batch.drain(&mut self.run, &mut self.directory).await;
+                                    }
+                                    return Ok(())
+                                },
+                                _=async {save.as_mut().unwrap().finish(&mut self.run, &mut self.directory).await},if save.is_some()=>save=None,
+                                open=requests.next(env.clone())=>match open {
+                                    Ok(addr)=>break addr,
+                                    Err(address::Error::Down)=>return Err(Error::Route),
+                                    Err(_)=>{}
+                                },
+                            }
                         };
                         state = StateLoop::new(env.now());
                         state
                             .owners
                             .insert(addr.owner(), Paths::new(Some(addr), env.now()));
-                        hubs = [
-                            network::Network::open(self, Family::V4, env.now()).await?,
-                            network::Network::open(self, Family::V6, env.now()).await?,
-                        ];
+                        hubs = [None, None];
                         continue;
                     }
                     idle >= Duration::from_secs(240)
@@ -580,8 +734,13 @@ impl Active<'_> {
                     && !state.seeding
                     && self.retry.at.is_none_or(|at| at <= now)
                 {
-                    if self.owner.settings.is_some() && self.owner.port.sources().is_empty() {
-                        return Err(bootstrap::Error::NoSources.into());
+                    if no_sources {
+                        drop(state);
+                        drop(hubs);
+                        if let Some(batch) = save.take() {
+                            batch.drain(&mut self.run, &mut self.directory).await;
+                        }
+                        return self.blocked(stop, status).await;
                     }
                     state.seed(self, ms, &signers)
                 } else if self.known() >= MIN_KNOWN {
@@ -589,13 +748,20 @@ impl Active<'_> {
                     self.progress.blocked = None
                 }
                 state.explore(self, env, &mut dial)?;
+                let exploratory = state
+                    .owners
+                    .get(&Owner::Router)
+                    .and_then(Paths::exploratory);
                 for paths in state.owners.values_mut() {
-                    paths.update(self, &state.links, env, &mut dial, quiet)?;
+                    state.turn.spend(env, 4).await;
+                    if maintenance || paths.needs_update(&self.tunnels, now) {
+                        paths.update(self, &state.links, env, &mut dial, quiet, exploratory)?;
+                    }
                     paths.output(self, &state.links, env, &mut dial);
                 }
                 for net in hubs.iter_mut().flatten() {
                     if net.deadline().is_some_and(|at| at <= now) {
-                        let _ = net.tick(self, env).await;
+                        let _ = net.tick(self, env);
                     }
                 }
                 if let Some(relay) = self.owner.settings.and_then(|s| s.relay)
@@ -609,11 +775,28 @@ impl Active<'_> {
                         net.hub.refresh(self.hidden.clone());
                     }
                     self.reachable = net.reachable(now);
-                    if self.relay.publication_due(now)
-                        && self.publish_due(env).await.is_ok()
+                    if let Some(record) = state.signed.take()
                         && self.reachable
+                        && self.run.install_publication(&record).is_ok()
                     {
-                        net.hub.refresh(self.run.local());
+                        self.tcp.refresh(record.signed.clone());
+                        net.hub.refresh(record.signed);
+                        if let Ok(peers) = self.directory.closest(
+                            self.tcp.hash().as_bytes(),
+                            UnixSeconds(ms / 1000),
+                            3,
+                        ) {
+                            let _ = self.relay.publish_compressed(env, record.gzip, &peers);
+                        }
+                    }
+                    if self.relay.publication_due(now) {
+                        self.relay.retry_publication(now);
+                        if self.reachable
+                            && state.publication.is_none()
+                            && let Some(tier) = self.tier
+                        {
+                            state.publication = self.run.publication(env, tier).ok();
+                        }
                     }
                 }
             }
@@ -632,6 +815,7 @@ impl Active<'_> {
                     break;
                 };
                 let mut port = state.links.ports[&peer].for_class(priority);
+                state.turn.spend(env, 1).await;
                 if !self
                     .relay
                     .send_lane(env, &mut port, Some(priority))
@@ -640,8 +824,8 @@ impl Active<'_> {
                     break;
                 }
             }
-            state.dial(self, env, &mut hubs, dial).await;
-            let retry = state.links.drain(env, &mut hubs);
+            state.dial(self, env, &mut hubs, dial);
+            let retry = state.links.drain(env, &mut hubs, &mut state.turn);
             if state.report <= now {
                 let mut report = self.diagnostics(Owner::Router);
                 if !stopping
@@ -655,28 +839,51 @@ impl Active<'_> {
                 status.send_replace(report);
                 state.report = now + Duration::from_secs(1);
             }
-            let mut deadline = self.next_maintenance().into_iter().chain(retry).min();
+            let mut deadline = self.maintenance_deadline(save.is_none() && !stopping);
             if !stopping {
                 deadline = deadline
                     .into_iter()
                     .chain([state.explore])
+                    .chain(state.bind_at.into_iter().flatten())
                     .chain(state.owners.values().map(Paths::deadline))
                     .chain(hubs.iter().flatten().filter_map(network::Network::deadline))
                     .min();
             }
+            if !stopping {
+                deadline = state.timer(deadline);
+            }
+            let deadline = deadline.into_iter().chain(retry).min();
             let [v4, v6] = &mut hubs;
             let listener = self.listener.clone();
+            if listener.is_some() {
+                accept_at = accept_at.max(self.tcp.next_accept(now));
+            }
             tokio::select! {
+                Some((family,net))=state.opening.next(),if !state.opening.is_empty() && !stopping=>{
+                    let i=usize::from(family==Family::V6);
+                    if net.is_none(){state.bind_at[i]=Some(env.now()+Duration::from_secs(5));}
+                    hubs[i]=net;
+                }
+                result = async {state.publication.as_mut().unwrap().await}, if state.publication.is_some() && !stopping => {
+                    state.publication = None;
+                    state.signed = result.ok();
+                }
+                _=async {save.as_mut().unwrap().finish(&mut self.run, &mut self.directory).await},if save.is_some()=>save=None,
                 _=caps.changed()=>{check(&self.caps,self.generation)?;}
                 _=stop.changed(),if !stopping=>{
                     stopping=true;
                     state.owners.clear();
                     self.retry.at=None;
-                    if self.begin_stop(env){return Ok(())}
+                    self.begin_stop(env);
                 }
-                result=async{listener.unwrap().accept().await},if self.listener.is_some()&&!stopping&&state.links.inbound<8=>{
-                    let (stream,addr)=result.map_err(|_|Error::Route)?;
-                    state.links.accept(self.tcp.clone(),stream,addr,env.clone());
+                result=async{
+                    if accept_at > now {wait(env.now(), Some(accept_at)).await;}
+                    listener.unwrap().accept().await
+                },if self.listener.is_some()&&!stopping&&state.links.inbound<inbound_limit=>{
+                    match result {
+                        Ok((stream,addr))=>state.links.accept(self.tcp.clone(),stream,addr,env.clone()),
+                        Err(_)=>accept_at=env.now()+Duration::from_secs(1),
+                    }
                 }
                 open=requests.next(env.clone()),if !stopping=>match open {
                     Ok(addr)=>{state.owners.insert(addr.owner(),Paths::new(Some(addr),env.now()));}
@@ -689,9 +896,10 @@ impl Active<'_> {
                     ready
                 }),if !stopping=>{}
                 Some(event)=state.links.jobs.next(),if !state.links.jobs.is_empty()=>state.event(self,env,event).await?,
-                event=network::next(v4,env.clone())=>{let _=v4.as_mut().unwrap().event(self,&mut state,env,event?).await;}
-                event=network::next(v6,env.clone())=>{let _=v6.as_mut().unwrap().event(self,&mut state,env,event?).await;}
+                event=network::next(v4,env.clone())=>{v4.as_mut().unwrap().handle(self,&mut state,env,event).await;}
+                event=network::next(v6,env.clone())=>{v6.as_mut().unwrap().handle(self,&mut state,env,event).await;}
                 _=wait(now,deadline)=>{
+                    state.last_timer = Some(env.now());
                     self.progress.wakeups = self.progress.wakeups.saturating_add(1);
                 }
             }

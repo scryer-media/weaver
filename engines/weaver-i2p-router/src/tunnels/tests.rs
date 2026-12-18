@@ -147,7 +147,7 @@ fn scope_cancellation_and_ten_minute_lifetime() {
                     router: RouterHash::new([2; 32]),
                     tunnel,
                 },
-                last: RouterHash::new([3; 32]),
+                hops: vec![RouterHash::new([2; 32]), RouterHash::new([3; 32])],
                 inbound: true,
                 until,
                 layers: vec![],

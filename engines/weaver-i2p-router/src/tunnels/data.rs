@@ -58,7 +58,7 @@ impl Pool {
         let (id, body) = packet.split_first_chunk_mut::<4>().unwrap();
         let id = TunnelId(NonZeroU32::new(u32::from_be_bytes(*id)).ok_or(Error::Unknown)?);
         let path = self.active.get_mut(&id).ok_or(Error::Unknown)?;
-        if !path.inbound || path.last != link.peer() {
+        if !path.inbound || path.hops.last() != Some(&link.peer()) {
             return Err(Error::Scope);
         }
         let now = env.now();

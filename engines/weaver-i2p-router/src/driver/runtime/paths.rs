@@ -45,6 +45,10 @@ impl Paths {
             probes: probes::Probes::new(now),
         }
     }
+    pub fn exploratory(&self) -> Option<TunnelId> {
+        self.live[0].last()?;
+        self.live[1].last().copied()
+    }
     pub fn remove(&mut self, pool: &mut tunnels::Pool) {
         for id in self
             .live
@@ -60,7 +64,11 @@ impl Paths {
         let Some(address) = self.address.as_mut() else {
             return Poll::Pending;
         };
-        if self.queued.is_some() || self.live.iter().any(Vec::is_empty) || self.retry.is_some() {
+        if self.dirty
+            || self.queued.is_some()
+            || self.live.iter().any(Vec::is_empty)
+            || self.retry.is_some()
+        {
             return address.poll_pump(cx);
         }
         address.poll_ready(cx)
@@ -71,7 +79,13 @@ impl Paths {
             .and_then(Address::deadline)
             .into_iter()
             .chain(self.retry)
+            .chain(self.queued.as_ref().and_then(Outgoing::deadline))
             .fold(self.due.min(self.probes.deadline()), Instant::min)
+    }
+    pub fn needs_update(&self, pool: &tunnels::Pool, now: Instant) -> bool {
+        self.due <= now
+            || self.probes.deadline() <= now
+            || self.builds.iter().any(|build| !pool.pending(build.id))
     }
     pub fn wake(&mut self, now: Instant) {
         if self.selected.is_some() {
@@ -85,6 +99,7 @@ impl Paths {
         env: &mut impl Env,
         requests: &mut Vec<RouterHash>,
         quiet: bool,
+        exploratory: Option<TunnelId>,
     ) -> Result<()> {
         let now = env.now();
         let seconds = UnixSeconds(tcp::wall(env)? / 1000);
@@ -180,8 +195,38 @@ impl Paths {
             };
             return Ok(());
         }
+        use tunnels::BuildRoute;
+        // Build the first address inbound over an exploratory outbound.
+        // A missing carrier never authorizes a direct address build.
+        let (route, opposite) = if inbound {
+            let own = self.live[1].last().copied().map(|id| (self.owner, id));
+            if let Some((scope, id)) = own.or_else(|| exploratory.map(|id| (Owner::Router, id))) {
+                let Ok(hops) = a.tunnels.participants(id, scope, false, now) else {
+                    return Ok(());
+                };
+                (BuildRoute::Inbound(id), hops)
+            } else if self.owner == Owner::Router
+                && self.live[0].is_empty()
+                && self.builds.is_empty()
+            {
+                (BuildRoute::Bootstrap, &[][..])
+            } else {
+                return Ok(());
+            }
+        } else {
+            let id = *self.live[0].last().unwrap();
+            let hops = a.tunnels.participants(id, self.owner, true, now)?;
+            (BuildRoute::Outbound(id), hops)
+        };
         if self.selected.as_ref().is_some_and(|p| {
-            p.expires <= now || p.inbound != inbound || p.hops.iter().any(|&h| links.banned(h, now))
+            p.expires <= now
+                || p.inbound != inbound
+                || p.hops.first() == opposite.first()
+                || (inbound
+                    && p.hops.len() == 1
+                    && !opposite.is_empty()
+                    && !links.ports.contains_key(&p.hops[0]))
+                || p.hops.iter().any(|&h| links.banned(h, now))
         }) {
             self.selected = None;
         }
@@ -194,14 +239,31 @@ impl Paths {
                 shape.length
             };
             let count = min + ((random(env) % u32::from(shape.length + delta - min + 1)) as u8);
-            let Ok(peers) = tunnels::select::choose(
-                &a.directory,
-                a.hash(),
-                count.into(),
-                env,
-                &a.owner.budget,
-                |h| a.run.profile(&h, seconds),
-            ) else {
+            let candidates = if inbound && count == 1 && !opposite.is_empty() {
+                tunnels::select::one_hop_inbound(
+                    &a.directory,
+                    a.hash(),
+                    env,
+                    links
+                        .ports
+                        .keys()
+                        .take(128)
+                        .copied()
+                        .filter(|h| !links.banned(*h, now)),
+                    opposite,
+                )
+            } else {
+                tunnels::select::choose_avoiding(
+                    &a.directory,
+                    a.hash(),
+                    count.into(),
+                    env,
+                    &a.owner.budget,
+                    |h| a.run.profile(&h, seconds),
+                    opposite,
+                )
+            };
+            let Ok(peers) = candidates else {
                 return Ok(());
             };
             if peers.iter().any(|p| links.banned(p.hash(), now)) {
@@ -216,14 +278,19 @@ impl Paths {
         let pick = self.selected.as_ref().unwrap();
         let first = pick.hops[0];
         let last = *pick.hops.last().unwrap();
-        if !links.ports.contains_key(&first) {
-            requests.push(first)
+        let next = if inbound {
+            opposite.first().copied().unwrap_or(first)
+        } else {
+            first
+        };
+        if !links.ports.contains_key(&next) {
+            requests.push(next)
         }
-        if inbound && !links.ports.contains_key(&last) {
+        if inbound && last != first && !links.ports.contains_key(&last) {
             requests.push(last);
             return Ok(());
         }
-        let Some(mut link) = links.ports.get(&first).cloned() else {
+        let Some(mut link) = links.ports.get(&next).cloned() else {
             return Ok(());
         };
         let selection = self.selected.take().unwrap();
@@ -235,12 +302,10 @@ impl Paths {
         else {
             return Ok(());
         };
-        let via = if inbound {
-            None
-        } else {
-            self.live[0].last().copied()
-        };
-        if let Ok(id) = a.tunnels.build(env, self.owner, &peers, via, &mut link) {
+        if let Ok(id) = a
+            .tunnels
+            .build_routed(env, self.owner, &peers, route, &mut link)
+        {
             self.builds.push(Build {
                 id,
                 inbound,
@@ -264,17 +329,28 @@ impl Paths {
         };
         let now = env.now();
         let _ = addr.expire(now);
-        if self.live.iter().any(Vec::is_empty) {
-            self.retry = None;
+        if self
+            .queued
+            .as_ref()
+            .is_some_and(|packet| !packet.current(addr, now))
+        {
+            a.tunnels.discard_output();
             self.queued = None;
+            self.retry = None;
+        }
+        if self.dirty || self.live.iter().any(Vec::is_empty) {
+            // Keep the charged message until a replacement path is attached
+            // or the message expires. Path maintenance supplies the wakeup.
+            self.retry = None;
             return;
         }
         if self.retry.is_some_and(|at| at > now) {
             return;
         }
         self.retry = None;
+        // poll_ready keeps the next item on the address after this turn.
         for _ in 0..4 {
-            let packet = match self.queued.take() {
+            let mut packet = match self.queued.take() {
                 Some(p) => p,
                 None => match addr.try_next(&a.tunnels, &mut a.directory, env) {
                     Ok(Some(p)) => p,
@@ -285,16 +361,28 @@ impl Paths {
                     }
                 },
             };
+            if !packet.current(addr, now)
+                || packet
+                    .route(addr, &a.tunnels, now, |peer| {
+                        links
+                            .ports
+                            .get(&peer)
+                            .is_some_and(|p| p.available(Priority::Own))
+                    })
+                    .is_err()
+            {
+                a.tunnels.discard_output();
+                continue;
+            }
             let first = packet.first_hop();
             let Some(link) = links.ports.get(&first) else {
-                if packet.packets(&a.tunnels, now).is_ok() {
-                    requests.push(first);
-                    self.queued = Some(packet);
-                    self.retry = Some(now + Duration::from_secs(1));
-                }
+                requests.push(first);
+                self.queued = Some(packet);
+                self.retry = Some(now + Duration::from_secs(1));
                 return;
             };
             let Ok(mut packets) = packet.packets(&a.tunnels, now) else {
+                a.tunnels.discard_output();
                 continue;
             };
             if link.batch(env, &mut packets).is_err() {

@@ -3,6 +3,13 @@
 
 #[path = "network_embedded.rs"]
 mod embedded;
+#[cfg(feature = "test-support")]
+pub mod i2p_fixture {
+    pub use weaver_i2p_router::{
+        RouterStore, SourceId,
+        driver::{Reason, State},
+    };
+}
 #[path = "network_router.rs"]
 pub mod router;
 
@@ -846,6 +853,9 @@ impl NetworkRuntime {
                 let blocked = runtime.quota_blocked_egresses();
                 if blocked != published {
                     runtime.refresh_health();
+                    if published.difference(&blocked).next().is_some() {
+                        runtime.embedded.changed();
+                    }
                     published = blocked;
                 }
             }
@@ -2042,8 +2052,11 @@ impl NetworkRuntime {
         // Everything below commits already validated objects; preparation above never
         // changes live membership, allocations, sessions, or revocation state.
         if !self.probing {
-            self.embedded
-                .reconcile(&next, staging.sessions.get_mut().expect("staged sessions"));
+            self.embedded.reconcile(
+                &next,
+                staging.sessions.get_mut().expect("staged sessions"),
+                &self.handle,
+            );
         }
         let prior_revisions: HashMap<PoolKey, u64> = self
             .pools
@@ -2223,14 +2236,16 @@ impl NetworkRuntime {
             .retain(|key, _| sessions.contains_key(key));
     }
     pub async fn shutdown(&self) {
-        if !self.probing {
-            self.embedded.unwatch();
-        }
         if let Some(task) = self.poll.lock().expect("network health task").take() {
             task.abort();
         }
         if let Some(task) = self.quota_watch.lock().expect("network quota task").take() {
             task.abort();
+        }
+        if !self.probing {
+            // A clean stop needs the old route until relay drain and the
+            // final checkpoint finish. Route edits still revoke immediately.
+            self.embedded.shutdown_runtime().await;
         }
         for route in self.live_routes() {
             for leg in route.legs.read().expect("route legs").iter() {
@@ -2256,9 +2271,6 @@ impl NetworkRuntime {
             .collect();
         for session in sessions {
             session.shutdown().await;
-        }
-        if !self.probing {
-            self.embedded.shutdown().await;
         }
     }
 }

@@ -3,6 +3,7 @@
 
 //! A single generation's transit tunnels and outgoing messages.
 mod build;
+pub(crate) use build::Checked;
 mod data;
 mod queue;
 #[cfg(test)]
@@ -353,6 +354,18 @@ impl Relay {
         link: &impl Transport,
         message: &Message<'_>,
     ) -> Result<()> {
+        for wire in self.forward_data(env, link, message)? {
+            let nested = Message::parse(Header::Short, &wire, 4352).map_err(|_| Error::Invalid)?;
+            self.build(env, pool, link, &nested, true).await?;
+        }
+        Ok(())
+    }
+    pub(crate) fn forward_data(
+        &mut self,
+        env: &mut impl Env,
+        link: &impl Transport,
+        message: &Message<'_>,
+    ) -> Result<Vec<Bytes>> {
         self.shared.route.check()?;
         if link.generation() != self.shared.route.generation {
             return Err(Error::Route);
@@ -361,14 +374,10 @@ impl Relay {
         let n = message.payload.len() + Header::Short.size();
         if !self.input.admit(now, n + 64) {
             self.stats.dropped += 1;
-            return Ok(());
+            return Ok(Vec::new());
         }
         self.stats.received += n as u64;
-        for wire in self.process(env, link.peer(), message)? {
-            let nested = Message::parse(Header::Short, &wire, 4352).map_err(|_| Error::Invalid)?;
-            self.build(env, pool, link, &nested, true).await?;
-        }
-        Ok(())
+        self.process(env, link.peer(), message)
     }
     fn process(
         &mut self,
@@ -490,6 +499,19 @@ impl Relay {
             }))
             .await?;
         let gzip = route.take(compressed)?;
+        self.publish_compressed(env, gzip, targets)
+    }
+
+    pub(crate) fn publish_compressed(
+        &mut self,
+        env: &mut impl Env,
+        gzip: Vec<u8>,
+        targets: &[RouterHash],
+    ) -> Result<usize> {
+        self.shared.route.check()?;
+        if self.draining() {
+            return Err(Error::Stopped);
+        }
         let now = env.now();
         let ms = tcp::wall(env)?;
         let mut queued = 0;

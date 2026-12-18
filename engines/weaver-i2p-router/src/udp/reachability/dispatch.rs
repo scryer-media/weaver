@@ -11,10 +11,38 @@ use crate::{
     tcp,
     udp::{BATCH, Error, Hub, Result},
 };
+use bytes::Bytes;
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType},
     ssu2::packet::{self, Block},
 };
+
+fn raw(data: &[u8]) -> Block<'_> {
+    Block::RouterInfo {
+        flags: 0,
+        fragment: 1,
+        data,
+    }
+}
+
+impl Action {
+    pub(crate) const MAX_BATCH: usize = BATCH;
+
+    // RelayIntro and PeerTest only forward the authenticated sender's
+    // record. Prepare at most one copy per controller turn, on its worker.
+    pub(crate) fn prepare_record(actions: &[Self], wire: Bytes) -> Option<(Bytes, Vec<u8>)> {
+        if actions.len() > BATCH
+            || !actions.iter().any(|action| {
+                matches!(action, Self::Control { record: Some(_), block, .. }
+                if raw(&wire).wire_len() + block.wire_len() > 1200)
+            })
+        {
+            return None;
+        }
+        let gzip = packet::gzip_record(&wire).ok()?;
+        Some((wire, gzip))
+    }
+}
 
 impl Hub {
     /// Discard a retired controller's work even if another generation has
@@ -26,12 +54,66 @@ impl Hub {
         directory: &Directory,
         actions: Vec<Action>,
     ) -> Result<Option<Status>> {
+        self.check_dispatch(generation, actions.len())?;
+        let mut status = None;
+        for action in actions {
+            let gzip = if let Action::Control {
+                to,
+                block,
+                record: Some(hash),
+            } = &action
+            {
+                let id = self.id(*to).ok_or(Error::Handshake)?;
+                let room = self.link(id)?.limit().bytes() - 32;
+                let wire = directory.get(hash).ok_or(Error::Address)?.wire().clone();
+                if raw(&wire).wire_len() + block.wire_len() > room {
+                    Some(
+                        self.worker(move || {
+                            let gzip = packet::gzip_record(&wire).map_err(|_| Error::Packet)?;
+                            Ok((wire, gzip))
+                        })
+                        .await?,
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            status = self
+                .dispatch_prepared(
+                    env,
+                    generation,
+                    directory,
+                    std::iter::once(action),
+                    gzip.as_ref(),
+                )?
+                .or(status);
+        }
+        Ok(status)
+    }
+
+    fn check_dispatch(&self, generation: Generation, count: usize) -> Result<()> {
         if generation != self.generation() {
             return Err(Error::Route);
         }
-        if actions.len() > BATCH {
+        if count > BATCH {
             return Err(Error::Full);
         }
+        self.check_route()
+    }
+
+    /// The driver already owns a completed controller job. Never wait for
+    /// another worker while draining its ordered actions.
+    pub(crate) fn dispatch_prepared(
+        &mut self,
+        env: &mut impl Env,
+        generation: Generation,
+        directory: &Directory,
+        actions: impl ExactSizeIterator<Item = Action>,
+        gzip: Option<&(Bytes, Vec<u8>)>,
+    ) -> Result<Option<Status>> {
+        self.check_dispatch(generation, actions.len())?;
         let mut status = None;
         for action in actions {
             self.check_route()?;
@@ -48,7 +130,7 @@ impl Hub {
                             return Err(Error::Packet);
                         }
                         let peer = directory.get(&hash).ok_or(Error::Address)?;
-                        self.forward_record(env, id, peer, block).await?;
+                        self.forward_record(env, id, peer, block, gzip)?;
                     } else {
                         self.control(env, id, &[block])?;
                     }
@@ -57,7 +139,7 @@ impl Hub {
                 Action::Probe { to, packet } => self.probe(to, packet.into())?,
                 Action::Connect { target, to, token } => {
                     let peer = directory.get(&target).ok_or(Error::Address)?;
-                    self.connect(env, peer, Some((to, token))).await?;
+                    self.start_connect(env, peer, Some((to, token)))?;
                 }
                 Action::Status(state) => status = Some(state),
             }
@@ -66,31 +148,28 @@ impl Hub {
         Ok(status)
     }
 
-    async fn forward_record(
+    fn forward_record(
         &mut self,
         env: &mut impl Env,
         id: u64,
         peer: &crate::directory::Verified,
         block: Block<'_>,
+        gzip: Option<&(Bytes, Vec<u8>)>,
     ) -> Result<()> {
         // The negotiated limit includes the short header and Poly1305 tag.
         let room = self.link(id)?.limit().bytes() - 32;
-        let raw = Block::RouterInfo {
-            flags: 0,
-            fragment: 1,
-            data: peer.wire(),
-        };
+        let raw = raw(peer.wire());
         if raw.wire_len() + block.wire_len() <= room {
             return self.control(env, id, &[raw, block]);
         }
-        let wire = peer.wire().clone();
-        let gzip = self
-            .worker(move || packet::gzip_record(&wire).map_err(|_| Error::Packet))
-            .await?;
+        // A newer signed record may have arrived while this job ran.
+        let (_, gzip) = gzip
+            .filter(|(wire, _)| wire == peer.wire())
+            .ok_or(Error::Packet)?;
         let compressed = Block::RouterInfo {
             flags: 2,
             fragment: 1,
-            data: &gzip,
+            data: gzip,
         };
         let record = if compressed.wire_len() < raw.wire_len() {
             compressed
@@ -100,7 +179,7 @@ impl Hub {
         if record.wire_len() <= room {
             return finish(record, block, room, |blocks| self.control(env, id, blocks));
         }
-        let message = store(env, peer.hash(), &gzip)?;
+        let message = store(env, peer.hash(), gzip)?;
         send_store(&message, block, room, |blocks| {
             self.control(env, id, blocks)
         })

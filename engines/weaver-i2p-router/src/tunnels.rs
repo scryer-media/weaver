@@ -84,6 +84,15 @@ pub trait Transport: sealed::Authenticated {
     fn generation(&self) -> Generation;
     fn peer(&self) -> RouterHash;
     fn enqueue(&mut self, env: &impl Env, wire: Vec<u8>) -> Result<()>;
+    fn enqueue_tunneled(&mut self, env: &mut impl Env, packets: &mut Packets<'_>) -> Result<()>
+    where
+        Self: Sized,
+    {
+        while !packets.is_empty() {
+            packets.queue_next(env, self)?;
+        }
+        Ok(())
+    }
 }
 impl sealed::Authenticated for Link {}
 impl Transport for Link {
@@ -129,6 +138,17 @@ pub enum Owner {
     Address(DestHash),
 }
 
+/// The carrier of an inbound request is independent of the return path
+/// of an outbound request. Only the latter authenticates a tunneled reply.
+#[derive(Clone, Copy)]
+pub(crate) enum BuildRoute {
+    Bootstrap,
+    Inbound(TunnelId),
+    Outbound(TunnelId),
+    #[cfg(test)]
+    Fixture,
+}
+
 #[derive(Clone, Copy)]
 pub struct Gateway {
     pub router: RouterHash,
@@ -138,7 +158,7 @@ pub struct Gateway {
 struct Path {
     owner: Owner,
     gateway: Gateway,
-    last: RouterHash,
+    hops: Vec<RouterHash>,
     inbound: bool,
     until: Instant,
     layers: Vec<Layer>,
@@ -211,6 +231,7 @@ pub struct Pool {
     timers: BTreeSet<(Instant, TunnelId)>,
     _indices: Charge,
     fragments: reassembly::Reassembly,
+    dropped_output: u64,
 }
 
 fn wall(env: &impl Env) -> Result<u64> {
@@ -264,6 +285,7 @@ impl Pool {
             timers: BTreeSet::new(),
             _indices: indices,
             fragments: Default::default(),
+            dropped_output: 0,
         })
     }
 
@@ -311,7 +333,10 @@ impl Pool {
     }
 
     pub fn dropped_messages(&self) -> u64 {
-        self.fragments.dropped
+        self.fragments.dropped.saturating_add(self.dropped_output)
+    }
+    pub(crate) fn discard_output(&mut self) {
+        self.dropped_output = self.dropped_output.saturating_add(1);
     }
     pub fn next_expiry(&self) -> Option<Instant> {
         self.timers
@@ -398,6 +423,16 @@ impl Pool {
         Ok(self.path(id, owner, true, now)?.gateway)
     }
 
+    pub(crate) fn participants(
+        &self,
+        id: TunnelId,
+        owner: Owner,
+        inbound: bool,
+        now: Instant,
+    ) -> Result<&[RouterHash]> {
+        Ok(&self.path(id, owner, inbound, now)?.hops)
+    }
+
     pub(crate) fn details(
         &self,
         id: TunnelId,
@@ -409,9 +444,9 @@ impl Pool {
         Ok((path.gateway, path.until, path.layers.len()))
     }
 
-    /// Supply hops in forwarding order. An outbound build returns via a
-    /// live inbound path belonging to this same owner.
-    pub fn build(
+    // Single-link fixtures establish their tunnels without a router driver.
+    #[cfg(test)]
+    pub(crate) fn build(
         &mut self,
         env: &mut impl Env,
         owner: Owner,
@@ -419,8 +454,20 @@ impl Pool {
         via: Option<TunnelId>,
         link: &mut impl Transport,
     ) -> Result<TunnelId> {
+        let route = via.map_or(BuildRoute::Fixture, BuildRoute::Outbound);
+        self.build_routed(env, owner, peers, route, link)
+    }
+
+    pub(crate) fn build_routed(
+        &mut self,
+        env: &mut impl Env,
+        owner: Owner,
+        peers: &[&Verified],
+        route: BuildRoute,
+        link: &mut impl Transport,
+    ) -> Result<TunnelId> {
         self.stats.attempted = self.stats.attempted.saturating_add(1);
-        let result = self.start(env, owner, peers, via, link);
+        let result = self.start(env, owner, peers, route, link);
         if result.is_err() {
             self.stats.other_errors = self.stats.other_errors.saturating_add(1);
         }
@@ -432,7 +479,7 @@ impl Pool {
         env: &mut impl Env,
         owner: Owner,
         peers: &[&Verified],
-        via: Option<TunnelId>,
+        route: BuildRoute,
         link: &mut impl Transport,
     ) -> Result<TunnelId> {
         let now = env.now();
@@ -444,13 +491,29 @@ impl Pool {
         {
             return Err(Error::Full);
         }
-        if peers.is_empty()
-            || peers.len() > 8
-            || peers[0].hash() != link.peer()
-            || !select::diverse(peers)
-        {
+        if !select::diverse(peers) {
             return Err(Error::Path);
         }
+        let carrier = match route {
+            BuildRoute::Bootstrap
+                if owner != Owner::Router
+                    || self.owners.get(&owner).is_some_and(|d| d.outbound > 0) =>
+            {
+                return Err(Error::Scope);
+            }
+            BuildRoute::Inbound(id) => {
+                let path = self.active.get(&id).ok_or(Error::Unknown)?;
+                if path.owner != owner && path.owner != Owner::Router || path.inbound {
+                    return Err(Error::Scope);
+                }
+                if path.gateway.router != link.peer() || link.peer() == peers[0].hash() {
+                    return Err(Error::Path);
+                }
+                Some((path.owner, id))
+            }
+            _ if link.peer() != peers[0].hash() => return Err(Error::Path),
+            _ => None,
+        };
         let work = self.budget.charge(Class::Control, 32768)?;
         let state = self.budget.charge(
             Class::Control,
@@ -475,6 +538,10 @@ impl Pool {
                 && !self.pending.contains_key(&t)
                 && !self.transit.contains(&t)
         })?);
+        let via = match route {
+            BuildRoute::Outbound(id) => Some(id),
+            _ => None,
+        };
         let direction = match via {
             Some(tunnel) => {
                 let reply = self.gateway(tunnel, owner, now)?;
@@ -510,9 +577,28 @@ impl Pool {
             expiration_ms: ms.checked_add(60_000).ok_or(Error::Clock)?,
             payload: &payload,
         };
-        let wire = message
-            .encode(Header::Short, 2048)
-            .map_err(|_| Error::Message)?;
+        let wire = if let Some((_, id)) = carrier {
+            // Only the gateway may inspect the build. When it is also
+            // the outbound endpoint, deliver the short build locally.
+            if self.active[&id].hops.last() == Some(&hops[0].hash) {
+                message.encode(Header::Standard, 2048)
+            } else {
+                let mut secret = Zeroizing::new([0; 32]);
+                env.fill(&mut secret[..]);
+                let body = build::wrap_inbound(&message, &hops[0].public_key, &secret, ms / 1000)
+                    .map_err(Error::Build)?;
+                Message {
+                    kind: MessageType::Garlic,
+                    id: random(env, |_| true)?.get(),
+                    expiration_ms: message.expiration_ms,
+                    payload: &body,
+                }
+                .encode(Header::Standard, 2048)
+            }
+        } else {
+            message.encode(Header::Short, 2048)
+        }
+        .map_err(|_| Error::Message)?;
         let gateway = Gateway {
             router: hops[0].hash,
             tunnel: TunnelId(NonZeroU32::new(hops[0].receive_id).unwrap()),
@@ -520,7 +606,7 @@ impl Pool {
         let path = Path {
             owner,
             gateway,
-            last: hops.last().unwrap().hash,
+            hops: hops.iter().map(|hop| hop.hash).collect(),
             inbound: via.is_none(),
             until: now.checked_add(LIFETIME).ok_or(Error::Clock)?,
             layers: Vec::new(),
@@ -528,7 +614,13 @@ impl Pool {
         };
         let expires = now.checked_add(BUILD_LIMIT).ok_or(Error::Clock)?;
         let bytes = wire.len();
-        link.enqueue(env, wire)?;
+        if let Some((scope, outbound)) = carrier {
+            let delivery = Delivery::Router(gateway.router);
+            let mut packets = self.packets(scope, outbound, now, delivery, &wire)?;
+            link.enqueue_tunneled(env, &mut packets)?;
+        } else {
+            link.enqueue(env, wire)?;
+        }
         self.upkeep.queued(bytes);
         self.timers.insert((expires, id));
         if let Some(t) = tag {
@@ -580,11 +672,11 @@ impl Pool {
             return Err(Error::Scope);
         }
         let now = env.now();
-        let last = match via {
-            None => pending.path.last,
-            Some(back) => self.path(back, pending.path.owner, true, now)?.last,
+        let response = match via {
+            None => &pending.path,
+            Some(back) => self.path(back, pending.path.owner, true, now)?,
         };
-        if link.peer() != last {
+        if response.hops.last() != Some(&link.peer()) {
             return Err(Error::Scope);
         }
         // Only a scoped reply that consumes a pending entry can complete

@@ -2,11 +2,22 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use aws_lc_rs::hmac;
 use std::{collections::HashSet, net::IpAddr, pin::Pin};
 
 const SECOND: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(15);
 const TOKEN_TTL: Duration = Duration::from_secs(30);
+const PER_SECOND: usize = 16;
+const PER_IP: usize = 4;
+const FRESH_IPS: usize = 4;
+const PREFIX_SLOTS: usize = 2;
+const REPLAY_SECONDS: usize = 242;
+const REPLAY_CAP: usize = 4096;
+// The timestamp admits up to 120 seconds of skew in either direction.
+// Each sliding second contributes at most 16 keys, so all 3,872 fit,
+// with no eviction of an unexpired key even at continuous saturation.
+const _: () = assert!(PER_SECOND * REPLAY_SECONDS <= REPLAY_CAP);
 
 fn worker_error(error: tcp::Error) -> Error {
     match error {
@@ -53,12 +64,42 @@ pub(super) struct Admission {
     replay: VecDeque<(Instant, [u8; 32])>,
     rate: Rate,
     challenges: Rate,
+    shares: Shares,
     retries: Rate,
     pub(super) probes: Rate,
 }
 
 #[derive(Default)]
 pub(super) struct Rate(VecDeque<(Instant, IpAddr)>);
+
+// The last two challenge slots are independent, one use per sliding
+// second. Rotate the assignment so a fixed set of early arrivals cannot
+// reliably claim both. Ports and IPv6 interface IDs cannot pick a slot.
+#[derive(Default)]
+struct Shares {
+    key: Option<(Instant, hmac::Key)>,
+    until: [Option<Instant>; PREFIX_SLOTS],
+}
+
+impl Shares {
+    fn claim(&mut self, env: &mut impl Env, ip: IpAddr, now: Instant) -> bool {
+        if self.key.as_ref().is_none_or(|(end, _)| *end <= now) {
+            let secret = Zeroizing::new(random::<32>(env));
+            self.key = Some((now + SECOND, hmac::Key::new(hmac::HMAC_SHA256, &*secret)));
+        }
+        let (_, key) = self.key.as_ref().unwrap();
+        let tag = match ip {
+            IpAddr::V4(v4) => hmac::sign(key, &v4.octets()[..3]),
+            IpAddr::V6(v6) => hmac::sign(key, &v6.octets()[..8]),
+        };
+        let slot = &mut self.until[usize::from(tag.as_ref()[0]) % PREFIX_SLOTS];
+        if slot.is_some_and(|until| until > now) {
+            return false;
+        }
+        *slot = Some(now + SECOND);
+        true
+    }
+}
 
 impl Admission {
     pub(super) fn granted(&self, from: SocketAddr, now: Instant) -> bool {
@@ -70,27 +111,54 @@ impl Admission {
 
 impl Rate {
     pub(super) fn allow(&mut self, from: SocketAddr, now: Instant) -> bool {
+        self.admit(from, now, |_, _, _| true)
+    }
+
+    fn admit(
+        &mut self,
+        from: SocketAddr,
+        now: Instant,
+        eligible: impl FnOnce(IpAddr, usize, usize) -> bool,
+    ) -> bool {
         while self.0.front().is_some_and(|&(t, _)| t <= now) {
             self.0.pop_front();
         }
-        if self.0.len() >= 16 || self.0.iter().filter(|(_, ip)| *ip == from.ip()).count() >= 4 {
+        if self.0.len() >= PER_SECOND {
             return false;
         }
-        self.0.push_back((now + SECOND, from.ip()));
+        let ip = from.ip().to_canonical();
+        let used = self.0.iter().filter(|(_, seen)| *seen == ip).count();
+        if used >= PER_IP || !eligible(ip, used, self.0.len()) {
+            return false;
+        }
+        self.0.push_back((now + SECOND, ip));
         true
     }
 }
 
 impl Admission {
-    fn remember(&mut self, x: [u8; 32], now: Instant) -> Result<()> {
+    fn challenge(&mut self, env: &mut impl Env, from: SocketAddr, now: Instant) -> bool {
+        self.challenges.admit(from, now, |ip, used, total| {
+            if total >= PER_SECOND - FRESH_IPS && used != 0 {
+                return false;
+            }
+            total < PER_SECOND - PREFIX_SLOTS || self.shares.claim(env, ip, now)
+        })
+    }
+
+    fn remember(&mut self, from: SocketAddr, x: [u8; 32], now: Instant) -> Result<()> {
+        if !self.rate.allow(from, now) {
+            return Err(Error::Full);
+        }
         while self.replay.front().is_some_and(|(t, _)| *t <= now) {
             let (_, key) = self.replay.pop_front().unwrap();
             self.seen.remove(&key);
         }
-        if self.replay.len() >= 4096 || !self.seen.insert(x) {
+        if self.replay.len() >= REPLAY_CAP || !self.seen.insert(x) {
             return Err(Error::Handshake);
         }
-        self.replay.push_back((now + Duration::from_secs(242), x));
+        self.replay
+            .push_back((now + Duration::from_secs(REPLAY_SECONDS as u64), x));
         Ok(())
     }
 }
@@ -150,7 +218,12 @@ impl Core {
             _total: total,
             inbound,
         };
-        Ok((self.shared.budget.handshake(32 * 1024,slot.inbound.is_some())?, slot))
+        Ok((
+            self.shared
+                .budget
+                .handshake(32 * 1024, slot.inbound.is_some())?,
+            slot,
+        ))
     }
     fn schedule(&mut self, addr: SocketAddr, f: Flight) {
         self.inbound_flights += usize::from(f._charge.1.inbound.is_some());
@@ -268,6 +341,15 @@ impl Hub {
     }
 
     pub async fn connect(
+        &mut self,
+        env: &mut impl Env,
+        peer: &Verified,
+        introduced: Option<(SocketAddr, u64)>,
+    ) -> Result<u64> {
+        self.start_connect(env, peer, introduced)
+    }
+
+    pub(crate) fn start_connect(
         &mut self,
         env: &mut impl Env,
         peer: &Verified,
@@ -647,11 +729,17 @@ impl Hub {
             if initial.ephemeral().is_none() {
                 initial.token_request(u64::from(sec))?;
             }
-            if !self.core.admission.challenges.allow(addr, now) {
-                return Err(Error::Full);
+            // A Retry has a 32-byte long header and a 16-byte tag.
+            // Do not issue tokens or reflect more bytes than arrived.
+            if wire.len() < 48 + body.len() {
+                return Err(Error::Packet);
             }
             let challenge = Some((ids, initial.token()));
-            let token = match cache.into_iter().find(|x| x.2 == challenge) {
+            let cached = cache.into_iter().find(|x| x.2 == challenge);
+            if !self.core.admission.challenge(env, addr, now) {
+                return Err(Error::Full);
+            }
+            let token = match cached {
                 Some((t, _, _)) => t,
                 None => {
                     let t = u64::from_be_bytes(random(env));
@@ -664,10 +752,7 @@ impl Hub {
             return Ok(());
         };
         let charge = self.core.capacity(ids.local, addr, true)?;
-        if !self.core.admission.rate.allow(addr, now) {
-            return Err(Error::Full);
-        }
-        self.core.admission.remember(x, now)?;
+        self.core.admission.remember(addr, x, now)?;
         if let Some(tokens) = self.core.admission.tokens.get_mut(&addr) {
             tokens.retain(|entry| entry.0 != token);
         }
@@ -697,6 +782,102 @@ impl Hub {
     }
 }
 
+#[cfg(test)]
+impl Hub {
+    /// Stop after admission, before polling the verification job.
+    pub(in crate::udp) async fn admit_one(&mut self, env: &mut impl Env, source: SocketAddr) {
+        let mut packet = None;
+        self.socket
+            .receive(env, |addr, wire| {
+                assert_eq!(addr, source);
+                assert!(packet.replace(Bytes::copy_from_slice(wire)).is_none());
+                true
+            })
+            .await
+            .unwrap();
+        self.process(env, source, packet.unwrap()).unwrap();
+        assert!(self.jobs.contains_key(&source));
+    }
+}
+
 fn seconds(env: &impl Env) -> Result<u32> {
     (wall(env)? / 1000).try_into().map_err(|_| Error::Expired)
+}
+
+#[test]
+fn rotating_challenge_shares_admit_a_late_network_under_sustained_pressure() {
+    let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(7);
+    let start = env.now();
+    let mut admission = Admission::default();
+    let sender = |network| SocketAddr::from(([192, 0, network, 1], 14000));
+    let mut admitted = 0;
+    for epoch in 0..128 {
+        let now = start + Duration::from_secs(epoch);
+        for network in 1..=16 {
+            admission.challenge(&mut env, sender(network), now);
+        }
+        if admission.challenge(&mut env, sender(17), now) {
+            admitted += 1;
+        }
+        assert!((15..=PER_SECOND).contains(&admission.challenges.0.len()));
+        assert!(!admission.challenge(&mut env, sender(1), now));
+    }
+    assert!(admitted > 0 && admitted < 128);
+}
+
+#[test]
+fn challenge_shares_group_prefixes_until_the_window_expires() {
+    let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(3);
+    let start = env.now();
+    for family in [Family::V4, Family::V6] {
+        let source = |host: u8| match family {
+            Family::V4 => SocketAddr::from(([192, 0, 2, host], 14000)),
+            Family::V6 => {
+                SocketAddr::from(([0x2001, 0xdb8, 1, 2, 3, 0, 0, u16::from(host)], 14000))
+            }
+        };
+        let mut a = Admission::default();
+        for host in 1..=15 {
+            assert!(a.challenge(&mut env, source(host), start));
+        }
+        assert!(!a.challenge(&mut env, source(16), start + Duration::from_millis(999)));
+        assert!(a.challenge(&mut env, source(16), start + SECOND));
+    }
+}
+
+#[test]
+fn sustained_admission_never_evicts_a_live_replay_key_or_fills_the_cache() {
+    let start = crate::sim::Simulation::new(std::time::UNIX_EPOCH)
+        .env(1)
+        .now();
+    let source = |i: usize| SocketAddr::from(([192, 0, 2, 1 + i as u8], 14000));
+    let key = |i: usize| {
+        let mut x = [0; 32];
+        x[..4].copy_from_slice(&(i as u32).to_be_bytes());
+        x
+    };
+    let mut a = Admission::default();
+    for second in 0..2 * REPLAY_SECONDS {
+        let now = start + Duration::from_secs(second as u64);
+        for i in 0..PER_SECOND {
+            a.remember(source(i), key(second * PER_SECOND + i), now)
+                .unwrap();
+        }
+        assert!(matches!(
+            a.remember(source(PER_SECOND), key(0), now),
+            Err(Error::Full)
+        ));
+        let windows = (second + 1).min(REPLAY_SECONDS);
+        assert_eq!(a.seen.len(), windows * PER_SECOND);
+        assert_eq!(a.replay.len(), a.seen.len());
+        assert!(a.seen.contains(&key((second + 1 - windows) * PER_SECOND)));
+    }
+    let now = start + Duration::from_secs(2 * REPLAY_SECONDS as u64);
+    let last = key(2 * REPLAY_SECONDS * PER_SECOND - 1);
+    assert!(matches!(
+        a.remember(source(1), last, now),
+        Err(Error::Handshake)
+    ));
+    a.remember(source(1), key(REPLAY_SECONDS * PER_SECOND), now)
+        .unwrap();
 }

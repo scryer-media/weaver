@@ -49,6 +49,8 @@ fn caps(host: u8, max: u16, inbound: bool) -> FamilyCaps {
 
 #[derive(Default)]
 struct Fault {
+    fail_send: AtomicBool,
+    fail_recv: AtomicBool,
     inject: AtomicBool,
     rebind: AtomicBool,
     size: AtomicUsize,
@@ -84,6 +86,9 @@ struct FaultSocket(Box<dyn Datagrams>, Arc<Fault>);
 
 impl Datagrams for FaultSocket {
     fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
+        if self.1.fail_send.swap(false, Ordering::Relaxed) {
+            return Poll::Ready(Err(io::ErrorKind::NetworkUnreachable.into()));
+        }
         if self.1.rebind.load(Ordering::Relaxed) {
             let mut mapped = batch.to_vec();
             for item in &mut mapped {
@@ -119,6 +124,9 @@ impl Datagrams for FaultSocket {
         into: &mut [&mut [u8]],
         received: &mut [Received],
     ) -> Poll<io::Result<usize>> {
+        if self.1.fail_recv.swap(false, Ordering::Relaxed) {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+        }
         let poll = self.0.poll_recv(cx, into, received);
         if let Poll::Ready(Ok(n)) = poll
             && self.1.rebind.load(Ordering::Relaxed)
@@ -397,6 +405,35 @@ async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traf
 }
 
 #[tokio::test]
+async fn transient_datagram_errors_keep_the_route_and_repeated_failures_rebind_on_it() {
+    let sim = world();
+    let a = Node::new(&sim, 1, 1280, false).await;
+    let b = Node::new(&sim, 2, 1280, false).await;
+    let mut tx = Socket::open(&a.tcp, Family::V4).await.unwrap().unwrap();
+    let mut rx = Socket::open(&b.tcp, Family::V4).await.unwrap().unwrap();
+    let packet = Outgoing {
+        to: address(2),
+        payload: &[1; 40],
+    };
+    a.net.fault.fail_send.store(true, Ordering::Relaxed);
+    assert!(matches!(tx.send(&a.env, &[packet]).await, Err(Error::Send)));
+    assert_eq!(a.tcp.sent_bytes(), 0);
+    for index in 1..=3 {
+        b.net.fault.fail_recv.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            rx.receive(&b.env, |_, _| true).await,
+            Err(Error::Socket)
+        ));
+        assert_eq!(rx.socket.is_some(), index < 3);
+    }
+    let (read, write) = tokio::join!(biased; rx.receive(&b.env,|from,bytes|from==address(1) && bytes==packet.payload),tx.send(&a.env,std::slice::from_ref(&packet)));
+    assert_eq!(write.unwrap(), 1);
+    assert_eq!(read.unwrap(), 1);
+    assert_eq!(a.tcp.sent_bytes(), 40);
+    assert_eq!(b.tcp.accepted_bytes(), 40);
+}
+
+#[tokio::test]
 async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revocation() {
     let sim = world();
     let a = Node::new(&sim, 1, 1280, false).await;
@@ -487,6 +524,66 @@ fn mtu_and_negotiation_boundaries_include_the_correct_headers() {
 }
 
 #[tokio::test]
+async fn repeated_challenges_leave_room_for_a_new_source_without_amplification() {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    let sim = world();
+    let mut listener = Node::new(&sim, 2, 1360, true).await.open().await;
+    listener.hub.allow_incoming(true);
+    let target = record::endpoint(
+        &listener.info,
+        Limit::route(Family::V4, 1360).unwrap(),
+        None,
+    )
+    .unwrap();
+    let request = |n, padding: &[u8]| {
+        let body =
+            packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(padding)]).unwrap();
+        hs::token_request(
+            &target.target,
+            hs::Ids {
+                local: 2,
+                remote: 3,
+            },
+            n,
+            &body,
+        )
+        .unwrap()
+    };
+    let mut short = Node::new(&sim, 7, 1360, false).await.open().await;
+    short.hub.probe(address(2), request(1, &[]).into()).unwrap();
+    short.hub.flush(&short.env).await.unwrap();
+    let mut sources = Vec::new();
+    for host in 3..=6 {
+        let mut peer = Node::new(&sim, host, 1360, false).await.open().await;
+        for n in 1..=4 {
+            peer.hub
+                .probe(address(2), request(n, &[0; 32]).into())
+                .unwrap();
+        }
+        peer.hub.flush(&peer.env).await.unwrap();
+        sources.push(peer);
+    }
+    let mut fresh = Node::new(&sim, 1, 1360, false).await.open().await;
+    let id = fresh
+        .hub
+        .connect(&mut fresh.env, &listener.info, None)
+        .await
+        .unwrap();
+    let ((opened, _), (_, peer)) =
+        tokio::try_join!(fresh.connected(), listener.connected()).unwrap();
+    assert_eq!(opened, id);
+    assert_eq!(peer.unwrap().hash(), fresh.info.hash());
+    assert_eq!(short.net.net.queued().udp, 0);
+    assert_eq!(
+        sources
+            .iter()
+            .map(|p| p.net.net.queued().udp)
+            .sum::<usize>(),
+        13
+    );
+}
+
+#[tokio::test]
 async fn malformed_packets_and_an_abandoned_challenge_do_not_exclude_a_fresh_dial() {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};
     let sim = world();
@@ -533,23 +630,21 @@ async fn cancelled_queued_verification_resumes_while_established_links_make_prog
         .unwrap();
     let budget = b.hub.link(receiver).unwrap().shared.budget.clone();
     let class = Class::Control;
-    // Admit the flight, then hold the worker at its memory reservation.
+    // Admission now preserves control headroom. Take it only once the
+    // introduced request owns its slot and the worker has yet to run.
+    c.hub.flush(&c.env).await.unwrap();
+    b.hub.admit_one(&mut b.env, address(3)).await;
+    // Wait for any previous worker's scratch charge to be released.
+    // Only this eight-slot hub and the new inbound flight stay charged.
+    let reserved = 512 * 1024 + 8 * 256 + 32 * 1024;
     let pressure = budget
-        .charge(class, budget.limit(class) - budget.used(class) - 32768)
+        .wait(class, budget.limit(class) - reserved)
+        .await
         .unwrap();
     {
-        let mut outbound = std::pin::pin!(c.hub.next(&mut c.env));
         let mut inbound = std::pin::pin!(b.hub.next(&mut b.env));
-        poll_fn(|cx| {
-            assert!(outbound.as_mut().poll(cx).is_pending());
-            assert!(inbound.as_mut().poll(cx).is_pending());
-            if budget.used(class) == budget.limit(class) {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(inbound.as_mut().poll(&mut cx).is_pending());
     }
     assert_eq!(budget.used(class), budget.limit(class));
     assert!(matches!(

@@ -138,15 +138,16 @@ impl Table {
             );
             tx.execute(&query, &args).await?;
         }
-        // A missed checkpoint may also have lost tombstones. Retain the
-        // newest records even if this delta contains only insertions.
-        let removed = self.expired_count(tx, UnixSeconds(0), self.cap).await?;
-        if removed > rows.len() {
+        // The owner evicts in memory and sends the exact tombstones.
+        // Choosing a second victim here could acknowledge a row we just
+        // dropped. Roll the whole delta back if its removals were incomplete.
+        let held = tx
+            .fetch_optional(&format!("SELECT COUNT(*) AS held FROM {name}"), &[])
+            .await?
+            .ok_or_else(invalid)?
+            .i64("held")?;
+        if held > self.cap as i64 {
             return Err(invalid().into());
-        }
-        for offset in (0..removed).step_by(BATCH) {
-            self.remove_oldest(tx, (removed - offset).min(BATCH))
-                .await?;
         }
         Ok(())
     }

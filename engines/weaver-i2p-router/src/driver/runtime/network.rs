@@ -5,13 +5,24 @@ use super::*;
 use udp::reachability::{Action, Controller, Peer, RelayTarget, Session, Status};
 use weaver_i2p_proto::ssu2::packet;
 
-type Completed = (Controller, Vec<Action>, Option<Verified>);
+pub(super) type Opening = crate::BoxFuture<'static, (Family, Option<Network>)>;
+
+#[derive(Default)]
+struct Reply {
+    actions: Vec<Action>,
+    record: Option<Verified>,
+    compressed: Option<(Bytes, Vec<u8>)>,
+    session: Option<u64>,
+}
+
+pub(super) struct Completed(Controller, Reply);
 pub(super) enum Next {
     Incoming(udp::Event),
     Done(Box<Completed>),
 }
 
 pub(super) struct Network {
+    introduction: Option<RouterHash>,
     pub hub: udp::Hub,
     family: Family,
     limit: udp::Limit,
@@ -20,6 +31,7 @@ pub(super) struct Network {
     deferred: VecDeque<(udp::Event, Charge)>,
     disconnected: Vec<RouterHash>,
     next_test: Instant,
+    resume: Option<Instant>,
     via: Option<u64>,
     verified_until: Option<Instant>,
 }
@@ -27,6 +39,10 @@ pub(super) async fn next(net: &mut Option<Network>, mut env: impl Env) -> Result
     let Some(net) = net else {
         return pending().await;
     };
+    if let Some(at) = net.resume {
+        wait(env.now(), Some(at)).await;
+        net.resume = None;
+    }
     if let Some(job) = net.work.as_mut() {
         tokio::select! {
             done=job=>{net.work=None;Ok(Next::Done(done?))}
@@ -39,7 +55,35 @@ pub(super) async fn next(net: &mut Option<Network>, mut env: impl Env) -> Result
     }
 }
 impl Network {
-    pub async fn open(a: &mut Active<'_>, family: Family, now: Instant) -> Result<Option<Self>> {
+    pub async fn handle<E: Env + Clone + Sync>(
+        &mut self,
+        a: &mut Active<'_>,
+        state: &mut StateLoop,
+        env: &mut E,
+        event: Result<Next>,
+    ) {
+        match event {
+            Ok(event) => {
+                let _ = self.event(a, state, env, event).await;
+            }
+            Err(_) => {
+                if self.controller.is_none() && self.work.is_none() {
+                    if let Some(peer) = self.introduction.take()
+                        && state.links.connecting.remove(&peer).is_some()
+                    {
+                        state.links.fallback.push_back(peer);
+                    }
+                    self.verified_until = None;
+                    self.disconnected.clear();
+                    self.controller = a.reachability(self.family).ok();
+                }
+                // Only the route watch can retire the whole generation.
+                self.resume = Some(env.now() + Duration::from_secs(1));
+            }
+        }
+    }
+
+    pub fn open(a: &mut Active<'_>, family: Family, now: Instant) -> Result<Option<Opening>> {
         let caps = a.caps.borrow().family(family).cloned();
         let Some(limit) = caps
             .as_ref()
@@ -48,33 +92,43 @@ impl Network {
         else {
             return Ok(None);
         };
-        let count = a.owner.settings.unwrap_or_default().udp_links;
-        let mut hub = if a
-            .incoming_udp
-            .as_ref()
-            .is_some_and(|h| h.family() == family)
-        {
-            a.incoming_udp.take().unwrap()
-        } else {
-            let Some(hub) = a.udp(family, count).await? else {
-                return Ok(None);
-            };
-            hub
-        };
-        hub.allow_probes(true);
+        let settings = a.owner.settings.unwrap_or_default();
+        let tcp = a.tcp.clone();
+        let keys = a.run.udp_keys()?;
+        let hidden = a.hidden.clone();
         let controller = Some(a.reachability(family)?);
-        Ok(Some(Self {
-            hub,
-            controller,
-            limit,
-            family,
-            next_test: now,
-            via: None,
-            verified_until: None,
-            work: None,
-            deferred: VecDeque::new(),
-            disconnected: Vec::new(),
-        }))
+        let bound = a.incoming_udp.take_if(|h| h.family() == family);
+        Ok(Some(Box::pin(async move {
+            let hub = match bound {
+                Some(hub) => Some(hub),
+                None => udp::Hub::open(&tcp, family, settings.udp_links, hidden, keys)
+                    .await
+                    .ok()
+                    .flatten(),
+            };
+            let Some(mut hub) = hub else {
+                return (family, None);
+            };
+            hub.allow_incoming(settings.relay.is_some_and(|r| r.family == family));
+            hub.allow_probes(true);
+            (
+                family,
+                Some(Self {
+                    introduction: None,
+                    hub,
+                    controller,
+                    limit,
+                    family,
+                    next_test: now,
+                    resume: None,
+                    via: None,
+                    verified_until: None,
+                    work: None,
+                    deferred: VecDeque::new(),
+                    disconnected: Vec::new(),
+                }),
+            )
+        })))
     }
     fn session(&self, dir: &Directory, id: u64) -> Option<Session> {
         let link = self.hub.link(id).ok()?;
@@ -96,11 +150,12 @@ impl Network {
     pub fn reachable(&self, now: Instant) -> bool {
         self.verified_until.is_some_and(|at| now < at)
     }
-    pub async fn tick(&mut self, a: &Active<'_>, env: &mut impl Env) -> Result<()> {
-        let Some(mut ctl) = self.controller.take() else {
+    pub fn tick(&mut self, a: &Active<'_>, env: &mut (impl Env + Clone)) -> Result<()> {
+        if self.controller.is_none() {
             return Ok(());
-        };
-        let mut actions = ctl.tick(env, a.generation).unwrap_or_default();
+        }
+        check(&a.caps, a.generation)?;
+        let mut test = None;
         if !self.reachable(env.now()) {
             self.verified_until = None
         }
@@ -117,48 +172,63 @@ impl Network {
                     .family(self.family)
                     .and_then(|f| f.inbound)
                     .map(|e| e.0);
-                if saved.is_some_and(|endpoint| endpoint != observed) {
+                let mismatch = saved.is_some_and(|endpoint| endpoint != observed);
+                if mismatch {
                     self.verified_until = None;
-                } else if let Ok(test) = ctl.begin_test(env, a.generation, session, observed) {
-                    actions.extend(test)
                 }
-                if ctl.introducers(env.now()).count() < 3
-                    && let Ok(action) = ctl.request_tag(env, a.generation, session)
-                {
-                    actions.push(action)
-                }
+                test = Some((id, session, observed, mismatch));
             } else {
                 self.via = None
             }
         }
-        if ctl.status() != Status::Reachable {
-            self.verified_until = None;
-        }
-        self.controller = Some(ctl);
-        self.dispatch(a, env, actions).await
+        let mut clock = env.clone();
+        self.control(a, move |ctl, generation| {
+            let mut reply = Reply {
+                actions: ctl.tick(&mut clock, generation).unwrap_or_default(),
+                ..Reply::default()
+            };
+            if let Some((id, session, observed, mismatch)) = test {
+                reply.session = Some(id);
+                if !mismatch
+                    && let Ok(actions) = ctl.begin_test(&mut clock, generation, session, observed)
+                {
+                    reply.actions.extend(actions);
+                }
+                if ctl.introducers(clock.now()).count() < 3
+                    && let Ok(action) = ctl.request_tag(&clock, generation, session)
+                {
+                    reply.actions.push(action);
+                }
+            }
+            reply
+        });
+        Ok(())
     }
-    async fn dispatch(
-        &mut self,
-        a: &Active<'_>,
-        env: &mut impl Env,
-        actions: Vec<Action>,
-    ) -> Result<()> {
-        if !actions.is_empty()
-            && let Some(status) = self
-                .hub
-                .dispatch(env, a.generation, &a.directory, actions)
-                .await?
-        {
+    fn dispatch(&mut self, a: &mut Active<'_>, env: &mut impl Env, reply: Reply) -> Result<()> {
+        check(&a.caps, a.generation)?;
+        if let Some(id) = reply.session {
+            self.hub.link(id)?;
+        }
+        if let Some(ri) = reply.record {
+            let _ = a.directory.direct(ri);
+        }
+        if let Some(status) = self.hub.dispatch_prepared(
+            env,
+            a.generation,
+            &a.directory,
+            reply.actions.into_iter(),
+            reply.compressed.as_ref(),
+        )? {
             self.verified_until =
                 (status == Status::Reachable).then(|| env.now() + Duration::from_secs(360));
         }
         Ok(())
     }
 
-    pub async fn introduce(
+    pub fn introduce(
         &mut self,
         a: &Active<'_>,
-        env: &mut impl Env,
+        env: &mut (impl Env + Clone),
         remote: &Verified,
         state: &mut StateLoop,
     ) -> bool {
@@ -167,6 +237,7 @@ impl Network {
             return false;
         };
         let mut missing = None;
+        let mut candidates = Vec::new();
         for target in targets {
             let Some(id) = self.hub.id(target.via.router) else {
                 let via = target.via.router;
@@ -185,19 +256,33 @@ impl Network {
             let Some(observed) = self.hub.link(id).ok().and_then(udp::Link::observed) else {
                 continue;
             };
-            if let Some(ctl) = &mut self.controller
-                && let Ok(actions) = ctl.begin_relay(env, a.generation, session, target, observed)
-                && self.dispatch(a, env, actions).await.is_ok()
-            {
-                return true;
-            }
+            candidates.push((id, session, target, observed));
+        }
+        if self.controller.is_some() && !candidates.is_empty() {
+            let mut clock = env.clone();
+            let hash = remote.hash();
+            self.introduction = Some(hash);
+            self.control(a, move |ctl, generation| {
+                let mut reply = Reply::default();
+                for (id, session, target, observed) in candidates {
+                    if let Ok(actions) =
+                        ctl.begin_relay(&mut clock, generation, session, target, observed)
+                    {
+                        reply.session = Some(id);
+                        reply.actions = actions;
+                        break;
+                    }
+                }
+                reply
+            });
+            return true;
         }
         // Make one direct SSU2 introduction link at a time. An
         // introducer's own referral list is never followed recursively.
         if state.links.connecting.len() < 12
             && let Some(via) = missing
             && let Some(record) = a.directory.get(&via)
-            && let Ok(id) = self.hub.connect(env, record, None).await
+            && let Ok(id) = self.hub.start_connect(env, record, None)
         {
             state.links.connecting.insert(via, env.now());
             state.links.pending.insert((self.family, id), via);
@@ -213,18 +298,24 @@ impl Network {
     ) -> Result<()> {
         let event = match event {
             Next::Done(done) => {
-                let (mut ctl, actions, record) = *done;
+                let Completed(mut ctl, reply) = *done;
                 for hash in self.disconnected.drain(..) {
                     ctl.disconnect(hash)
-                }
-                if let Some(ri) = record {
-                    let _ = a.directory.direct(ri);
                 }
                 if ctl.status() != Status::Reachable {
                     self.verified_until = None;
                 }
                 self.controller = Some(ctl);
-                return self.dispatch(a, env, actions).await;
+                let target = self.introduction.take();
+                let empty = reply.actions.is_empty();
+                let result = self.dispatch(a, env, reply);
+                if let Some(hash) = target
+                    && (empty || result.is_err())
+                    && state.links.connecting.remove(&hash).is_some()
+                {
+                    state.links.fallback.push_back(hash);
+                }
+                return result;
             }
             Next::Incoming(event) => event,
         };
@@ -235,19 +326,29 @@ impl Network {
                 && let Ok(charge) = a.owner.budget.charge(Class::Links, 2048)
             {
                 self.deferred.push_back((event, charge));
+            } else {
+                self.hub.discard(match event {
+                    udp::Event::Control { payload, .. } => payload.len(),
+                    udp::Event::Probe { wire, .. } => wire.len(),
+                    _ => unreachable!(),
+                });
             }
             return Ok(());
         }
         let family = self.family;
         match event {
+            udp::Event::Writable { id } => state.links.writable((family, id)),
             udp::Event::Connected { id, inbound } => {
                 let hash = self.hub.link(id)?.peer();
                 if let Some(ri) = inbound {
                     let _ = a.directory.direct(ri);
                 }
+                if let Err(error) = state.links.install_udp(a, family, id, hash) {
+                    self.hub.reject(id);
+                    return Err(error);
+                }
                 state.links.pending.remove(&(family, id));
                 state.connected(a, hash, env)?;
-                state.links.install_udp(a, family, id, hash)?;
                 if self.hub.link(id)?.observed().is_some() {
                     self.via = Some(id)
                 }
@@ -257,15 +358,7 @@ impl Network {
                     state.links.connecting.remove(&peer);
                     state.links.fallback.push_back(peer);
                 }
-                if let Some(peer) = state.links.active_udp.remove(&(family, id)) {
-                    if state
-                        .links
-                        .ports
-                        .get(&peer)
-                        .is_some_and(|p| p.udp == Some((family, id)))
-                    {
-                        state.links.ports.remove(&peer);
-                    }
+                if let Some(peer) = state.links.ended(family, id) {
                     if let Some(ctl) = &mut self.controller {
                         ctl.disconnect(peer)
                     } else if self.disconnected.len() < 4000 {
@@ -277,21 +370,21 @@ impl Network {
                 }
             }
             udp::Event::Messages { id, batch } => {
-                let peer = self.hub.link(id)?.peer();
-                if let Some(port) = state.links.ports.get(&peer).cloned() {
+                if let Some(port) = state.links.udp_port((family, id)) {
                     for input in batch {
-                        state.receive(a, env, &port, &input.bytes).await?
+                        state.turn.spend(env, 1).await;
+                        check(&a.caps, a.generation)?;
+                        state.receive(a, env, &port, &input.bytes)?
                     }
                 }
             }
             udp::Event::Probe { from, wire } => {
                 let mut clock = env.clone();
-                self.control(a, move |c, g| {
-                    (
-                        c.probe(&mut clock, g, from, &mut wire.to_vec())
-                            .unwrap_or_default(),
-                        None,
-                    )
+                self.control(a, move |c, g| Reply {
+                    actions: c
+                        .probe(&mut clock, g, from, &mut wire.to_vec())
+                        .unwrap_or_default(),
+                    ..Reply::default()
                 });
             }
             udp::Event::Control { id, payload } => {
@@ -299,15 +392,21 @@ impl Network {
                     return Ok(());
                 };
                 let local = self.hub.link(id)?.observed();
+                let wire = a
+                    .directory
+                    .get(&session.peer.hash)
+                    .ok_or(Error::Unknown)?
+                    .wire()
+                    .clone();
                 let mut clock = env.clone();
                 let mut others = HashMap::new();
+                let mut helper = None;
                 for block in packet::blocks(&payload).unwrap_or_default() {
                     let hash = match block {
                         packet::Block::RelayIntro { initiator, .. } => Some(initiator),
                         packet::Block::PeerTest(p) if p.message == 1 => {
-                            state.links.active_udp.iter().find_map(|(&(f, i), &hash)| {
-                                (f == family && i != id).then_some(hash)
-                            })
+                            helper = state.links.other(family, id, random(env));
+                            helper
                         }
                         packet::Block::PeerTest(p) => p.router,
                         _ => None,
@@ -323,41 +422,49 @@ impl Network {
                 let ms = tcp::wall(env)?;
                 self.control(a, move |c, g| {
                     let mut actions = Vec::new();
-                    let record = packet::blocks(&payload)
-                        .unwrap_or_default()
-                        .into_iter()
+                    let blocks = packet::blocks(&payload).unwrap_or_default();
+                    let record = blocks
+                        .iter()
+                        .copied()
                         .find(|block| matches!(block, packet::Block::RouterInfo { .. }))
                         .and_then(|block| udp::forwarded(block, ms).ok())
                         .filter(|ri| {
-                            packet::blocks(&payload)
-                                .unwrap_or_default()
-                                .into_iter()
-                                .any(|block| match block {
-                                    packet::Block::PeerTest(p) => p.router == Some(ri.hash()),
-                                    packet::Block::RelayIntro { initiator, .. } => {
-                                        initiator == ri.hash()
-                                    }
-                                    _ => false,
-                                })
+                            blocks.iter().copied().any(|block| match block {
+                                packet::Block::PeerTest(p) => p.router == Some(ri.hash()),
+                                packet::Block::RelayIntro { initiator, .. } => {
+                                    initiator == ri.hash()
+                                }
+                                _ => false,
+                            })
                         });
                     if let Some(ri) = record.as_ref()
                         && let Ok(peer) = Peer::from_verified(ri, limit, None)
                     {
                         others.insert(ri.hash(), peer);
                     }
-                    for block in packet::blocks(&payload).unwrap_or_default() {
+                    for block in blocks {
                         let other = match block {
                             packet::Block::RelayIntro { initiator, .. } => others.get(&initiator),
-                            packet::Block::PeerTest(p) if p.message == 1 => others.values().next(),
+                            packet::Block::PeerTest(p) if p.message == 1 => {
+                                helper.and_then(|h| others.get(&h))
+                            }
                             packet::Block::PeerTest(p) => p.router.and_then(|h| others.get(&h)),
                             _ => None,
                         }
                         .copied();
                         if let Ok(reply) = c.session(&mut clock, g, session, block, other, local) {
+                            if actions.len() + reply.len() > Action::MAX_BATCH {
+                                return Reply::default();
+                            }
                             actions.extend(reply)
                         }
                     }
-                    (actions, record)
+                    Reply {
+                        compressed: Action::prepare_record(&actions, wire),
+                        actions,
+                        record,
+                        session: Some(id),
+                    }
                 });
             }
         }
@@ -366,7 +473,7 @@ impl Network {
     fn control(
         &mut self,
         a: &Active<'_>,
-        op: impl FnOnce(&mut Controller, Generation) -> (Vec<Action>, Option<Verified>) + Send + 'static,
+        op: impl FnOnce(&mut Controller, Generation) -> Reply + Send + 'static,
     ) {
         let Some(mut c) = self.controller.take() else {
             return;
@@ -374,14 +481,14 @@ impl Network {
         let generation = a.generation;
         let tcp = a.tcp.clone();
         self.work = Some(Box::pin(async move {
-            let done = tcp
-                .workers
-                .run_wait(generation, 32768, move || {
-                    let (actions, record) = op(&mut c, generation);
-                    Ok(Box::new((c, actions, record)))
-                })
+            let route = &tcp.shared.route;
+            let done = route
+                .guard(tcp.workers.run_wait(generation, 32768, move || {
+                    let reply = op(&mut c, generation);
+                    Ok(Box::new(Completed(c, reply)))
+                }))
                 .await?;
-            Ok(tcp.shared.route.take(done)?)
+            Ok(route.take(done)?)
         }));
     }
 }

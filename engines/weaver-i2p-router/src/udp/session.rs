@@ -34,6 +34,7 @@ fn packet_error(_: packet::Error) -> Error {
 }
 
 pub enum Event {
+    Writable { id: u64 },
     Connected { id: u64, inbound: Option<Verified> },
     Messages { id: u64, batch: Vec<data::Inbound> },
     Control { id: u64, payload: Bytes },
@@ -243,6 +244,7 @@ struct Core {
     links: HashMap<u64, Link>,
     peers: HashMap<RouterHash, u64>,
     ready: BTreeSet<u64>,
+    blocked: BTreeSet<u64>,
     timers: BTreeSet<(Instant, u64)>,
     flights: HashMap<SocketAddr, Flight>,
     pending: HashMap<u64, SocketAddr>,
@@ -296,6 +298,7 @@ impl Hub {
             links: HashMap::new(),
             peers: HashMap::new(),
             ready: BTreeSet::new(),
+            blocked: BTreeSet::new(),
             timers: BTreeSet::new(),
             flights: HashMap::new(),
             pending: HashMap::new(),
@@ -348,6 +351,15 @@ impl Hub {
     }
     pub fn allow_probes(&mut self, enabled: bool) {
         self.core.probes = enabled
+    }
+    pub(crate) fn wait_writable(&mut self, id: u64) {
+        self.core.blocked.insert(id);
+    }
+    pub(crate) fn discard(&self, bytes: usize) {
+        self.core.shared.metrics.discard(bytes);
+    }
+    pub(crate) fn reject(&mut self, id: u64) {
+        self.core.remove(id, Error::Full);
     }
     pub fn next_deadline(&self) -> Option<Instant> {
         self.core
@@ -485,7 +497,15 @@ impl Hub {
                     self.complete(env, addr, done)?;
                     continue;
                 }
-                io = self.socket.drive(env, &batch, read), if read || !batch.is_empty() => io?,
+                io = self.socket.drive(env, &batch, read), if read || !batch.is_empty() => match io {
+                    Err(Error::Send) => {
+                        if let Some((_, packet)) = self.core.out.pop_front() {
+                            self.discard(packet.len());
+                        }
+                        return Err(Error::Send);
+                    }
+                    other => other?,
+                },
                 _ = std::future::ready(()), if !read => {
                     if let Some(event) = self.core.event() { return Ok(event); }
                     continue;
@@ -558,6 +578,7 @@ impl Core {
     fn remove(&mut self, id: u64, reason: Error) {
         if let Some(link) = self.links.remove(&id) {
             self.peers.remove(&link.peer());
+            self.blocked.remove(&id);
             self.ready.remove(&id);
             if let Some(due) = link.due {
                 self.timers.remove(&(due, id));
@@ -597,6 +618,9 @@ impl Core {
         link.confirmed = None;
         link.validate_path(env, from, &msg.blocks, now);
         link.idle = now + IDLE;
+        if self.blocked.remove(&id) {
+            self.events.push_back(Event::Writable { id });
+        }
         self.ready.insert(id);
         if !batch.is_empty() {
             self.events.push_back(Event::Messages { id, batch });
@@ -655,6 +679,9 @@ impl Core {
                 break;
             }
             self.timers.pop_first();
+            if self.blocked.remove(&id) {
+                self.events.push_back(Event::Writable { id });
+            }
             self.ready.insert(id);
         }
         while self.out.len() < BATCH {

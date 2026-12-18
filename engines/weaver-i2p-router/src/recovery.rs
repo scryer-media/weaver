@@ -265,23 +265,48 @@ impl Running {
         identity::encryption_key(&self.identity)
     }
 
-    pub(crate) async fn publishable(&mut self, env: &impl Env, tier: u8) -> Result<Bytes> {
+    pub(crate) fn publication(
+        &self,
+        env: &impl Env,
+        tier: u8,
+    ) -> Result<crate::BoxFuture<'static, Result<Publication>>> {
         self.check()?;
         let id = self.identity.clone();
         let caps = self.caps.borrow().clone();
         let ms = wall(env)?;
-        let signed = self
-            .shared
-            .workers
-            .run(self.generation, 8192, move || {
-                Ok(identity::reachable(&id, ms, &caps, tier))
-            })
-            .await
-            .map_err(|_| Error::Worker)?
-            .value?;
+        let workers = self.shared.workers.clone();
+        let generation = self.generation;
+        Ok(Box::pin(async move {
+            let result = workers
+                .run(generation, 65536, move || {
+                    let signed = identity::reachable(&id, ms, &caps, tier)
+                        .map_err(|_| crate::tcp::Error::Signature)?;
+                    let gzip = weaver_i2p_proto::ssu2::packet::gzip_record(&signed)
+                        .map_err(|_| crate::tcp::Error::Signature)?;
+                    Ok(Publication { signed, gzip, caps })
+                })
+                .await
+                .map_err(|_| Error::Worker)?;
+            if result.generation != generation {
+                return Err(Error::Stale);
+            }
+            Ok(result.value)
+        }))
+    }
+
+    pub(crate) fn install_publication(&mut self, record: &Publication) -> Result<()> {
         self.check()?;
-        self.local = signed.clone();
-        Ok(signed)
+        if record.caps != *self.caps.borrow() {
+            return Err(Error::Stale);
+        }
+        self.local = record.signed.clone();
+        Ok(())
+    }
+
+    pub(crate) async fn publishable(&mut self, env: &impl Env, tier: u8) -> Result<Bytes> {
+        let record = self.publication(env, tier)?.await?;
+        self.install_publication(&record)?;
+        Ok(record.signed)
     }
 
     pub(crate) fn udp_keys(&self) -> Result<(X25519, [u8; 32])> {
@@ -478,9 +503,7 @@ impl Running {
         Ok(())
     }
 
-    // Called only under the writer gate. Exclusive access keeps newer edits
-    // out of the set acknowledged by this particular save.
-    async fn save(&mut self, dir: &mut Directory, ms: u64) -> Result<()> {
+    fn snapshot(&mut self, dir: &mut Directory, ms: u64) -> Result<(crate::Delta, Charge)> {
         dir.expire(ms);
         self.history.expire(UnixSeconds(ms / 1000));
         // Delta rows share router wire bytes with the directory.
@@ -489,10 +512,67 @@ impl Running {
             .budget
             .charge(Class::Control, MAX_PEERS * 192 + history::LIMIT * 192)?;
         let mut delta = dir.changes();
-        delta
-            .routers_removed
-            .extend(self.invalid.iter().filter(|h| !dir.contains(h)));
+        delta.routers_removed.extend(&self.invalid);
         self.history.changes(&mut delta);
+        Ok((delta, _charge))
+    }
+
+    /// Rotate the dirty sets before handing the batch to the writer. Later
+    /// edits and evictions belong to the next batch even if this one fails.
+    pub(crate) fn start_save(
+        &mut self,
+        dir: &mut Directory,
+        env: &impl Env,
+    ) -> Result<Option<Save>> {
+        self.check()?;
+        self.last_save = env.now();
+        let (delta, charge) = self.snapshot(dir, wall(env)?)?;
+        if delta.is_empty() {
+            return Ok(None);
+        }
+        let routers = delta.routers.iter().map(|r| r.hash).collect();
+        let removed = delta.routers_removed.clone();
+        let history = delta.history.iter().map(|r| r.hash).collect();
+        let forgotten = delta.history_removed.clone();
+        let shared = self.shared.clone();
+        let revision = self.revision;
+        let caps = self.caps.clone();
+        let generation = self.generation;
+        dir.saved();
+        self.history.saved();
+        let (stop, mut stopping) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            // Retry the same bounded batch. Never accumulate more tombstones
+            // from speculative saves while the database is unavailable.
+            loop {
+                let result = {
+                    let _writer = shared.writer.lock().await;
+                    check(&caps, generation)?;
+                    if shared.revision.load(Ordering::Acquire) != revision {
+                        return Err(Error::Stale);
+                    }
+                    shared.store.save(delta.clone()).await
+                };
+                let Err(error) = result else { return Ok(()) };
+                tokio::select! {
+                    _ = stopping.changed() => return Err(error.into()),
+                    _ = tokio::time::sleep(SAVE_INTERVAL) => {}
+                }
+            }
+        });
+        Ok(Some(Save {
+            stop,
+            task,
+            routers,
+            removed,
+            history,
+            forgotten,
+            _charge: charge,
+        }))
+    }
+
+    async fn save(&mut self, dir: &mut Directory, ms: u64) -> Result<()> {
+        let (delta, _charge) = self.snapshot(dir, ms)?;
         if !delta.is_empty() {
             self.shared.store.save(delta).await?;
             self.check()?;
@@ -501,6 +581,50 @@ impl Running {
             self.invalid.clear();
         }
         Ok(())
+    }
+}
+
+pub(crate) struct Publication {
+    pub signed: Bytes,
+    pub gzip: Vec<u8>,
+    caps: Capabilities,
+}
+
+pub(crate) struct Save {
+    stop: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<Result<()>>,
+    routers: Vec<RouterHash>,
+    removed: Vec<RouterHash>,
+    history: Vec<RouterHash>,
+    forgotten: Vec<RouterHash>,
+    _charge: Charge,
+}
+
+impl Save {
+    pub(crate) async fn drain(mut self, run: &mut Running, dir: &mut Directory) {
+        self.stop.send_replace(true);
+        self.finish(run, dir).await;
+    }
+
+    pub(crate) async fn finish(&mut self, run: &mut Running, dir: &mut Directory) {
+        if matches!((&mut self.task).await, Ok(Ok(()))) {
+            run.invalid.clear();
+        } else {
+            dir.retry(
+                std::mem::take(&mut self.routers),
+                std::mem::take(&mut self.removed),
+            );
+            run.history.retry(
+                std::mem::take(&mut self.history),
+                std::mem::take(&mut self.forgotten),
+            );
+        }
+    }
+}
+
+impl Drop for Save {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
