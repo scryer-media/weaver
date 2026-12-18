@@ -11,7 +11,7 @@ pub(super) type Stream = tokio_tungstenite::WebSocketStream<reqwest::Upgraded>;
 fn http_url(mut url: Url, secure: bool) -> anyhow::Result<Url> {
     let scheme = match url.scheme() {
         "wss" | "https" => "https",
-        "ws" | "http" if !secure => "http",
+        "ws" | "http" if !secure && crate::rtc::plaintext_allowed(url.host_str()) => "http",
         _ => anyhow::bail!("tracker upgrade scheme refused"),
     };
     url.set_scheme(scheme)
@@ -127,6 +127,18 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plaintext_websocket_requires_consent_even_on_redirect() {
+        for target in ["ws://tracker.example/a", "http://tracker.example/a"] {
+            assert_eq!(
+                http_url(target.parse().unwrap(), false).is_ok(),
+                std::env::var_os("WEAVER_ALLOW_PLAINTEXT_WS").is_some_and(|v| v == "1")
+            );
+        }
+        assert!(http_url("ws://127.0.0.1/announce".parse().unwrap(), false).is_ok());
+        assert!(http_url("ws://127.0.0.1/announce".parse().unwrap(), true).is_err());
+    }
+
     #[test]
     fn redirects_stay_on_the_approved_transport() {
         for target in [

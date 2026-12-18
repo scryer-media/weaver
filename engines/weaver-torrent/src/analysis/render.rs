@@ -311,7 +311,7 @@ fn endpoints(out: &mut Text, label: &str, endpoints: &[Endpoint], webrtc: Option
             let _ = write!(line, ":{port}");
         }
         let _ = write!(line, "  {}", endpoint.host_kind.as_str());
-        if webrtc.is_some_and(|enabled| !endpoint.scheme.available(enabled)) {
+        if webrtc.is_some_and(|enabled| !endpoint.available(enabled)) {
             line.push_str("  not announced to");
         }
         out.line(line);

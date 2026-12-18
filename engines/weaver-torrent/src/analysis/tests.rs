@@ -423,12 +423,25 @@ fn a_private_torrent_without_trackers_is_flagged() {
 }
 
 #[test]
+fn plaintext_websocket_analysis_matches_transport_policy() {
+    let report = analyze_magnet_link(
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=ws://tracker.example.org",
+        NOW,
+    )
+    .unwrap()
+    .with_webrtc(true);
+    let blocked = !std::env::var_os("WEAVER_ALLOW_PLAINTEXT_WS").is_some_and(|v| v == "1");
+    assert_eq!(report.red_flags.contains(&RedFlag::NoTrackers), blocked);
+    assert_eq!(report.to_text().contains("not announced to"), blocked);
+}
+
+#[test]
 fn rtc_analysis_follows_the_effective_switch() {
     let mut v1 = V1::new(&[("a.mkv", 20_000)]);
     v1.private = true;
     v1.tiers = vec![vec!["wss://tracker.example.org/announce".to_owned()]];
     let link =
-        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=ws://tracker.example.org";
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=wss://tracker.example.org";
     for report in [v1.report(), analyze_magnet_link(link, NOW).unwrap()] {
         assert!(report.to_text().contains("not announced to"));
         let enabled = report.with_webrtc(true);

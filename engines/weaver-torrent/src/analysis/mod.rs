@@ -422,10 +422,6 @@ impl Scheme {
     pub fn announces(self) -> bool {
         crate::tracker::announces_over(self.as_str())
     }
-
-    fn available(self, webrtc: bool) -> bool {
-        self.announces() || (webrtc && matches!(self, Self::Ws | Self::Wss))
-    }
 }
 
 // What a tracker's or web seed's host is.
@@ -476,6 +472,14 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    fn available(&self, webrtc: bool) -> bool {
+        match self.scheme {
+            Scheme::Ws => webrtc && crate::rtc::plaintext_allowed(self.host.as_deref()),
+            Scheme::Wss => webrtc,
+            other => other.announces(),
+        }
+    }
+
     // A tracker or web seed by its URL as written; `tier` is its place in
     // the announce list.
     pub fn of(tier: u32, url: &[u8]) -> Self {
@@ -1132,7 +1136,7 @@ fn tracker_flags(trackers: &Trackers, flags: &mut Vec<RedFlag>) {
     let announcing = trackers
         .trackers
         .iter()
-        .filter(|tracker| tracker.scheme.available(trackers.webrtc))
+        .filter(|tracker| tracker.available(trackers.webrtc))
         .count();
     match (trackers.private, announcing) {
         (Some(true), 0) => flags.push(RedFlag::PrivateWithoutTrackers),

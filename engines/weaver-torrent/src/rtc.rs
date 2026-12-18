@@ -41,12 +41,30 @@ pub(crate) struct Offer {
     pub checked: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// Signalling carries the torrent hash, candidates and ICE credentials.
+/// Only literal loopback can qualify without operator consent. The tracker
+/// address and redirect checks still apply to every destination.
+pub(crate) fn plaintext_allowed(host: Option<&str>) -> bool {
+    static REMOTE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("WEAVER_ALLOW_PLAINTEXT_WS").is_some_and(|v| v == "1")
+    });
+    *REMOTE
+        || host.is_some_and(|host| {
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.to_canonical().is_loopback())
+        })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Unavailable {
     #[error("torrent moved to another route")]
     Moved,
     #[error("WebRTC disabled")]
     Disabled,
+    #[error("Plaintext WebSocket disabled. Use wss:// or set WEAVER_ALLOW_PLAINTEXT_WS=1")]
+    Plaintext,
     #[error("WebRTC certificate creation failed")]
     Identity,
     #[error("waiting for a UDP socket on this route")]
