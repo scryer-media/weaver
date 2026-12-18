@@ -54,16 +54,27 @@ pub(super) struct Book {
 
 impl Book {
     fn remove(&mut self, user: &str) -> Option<Pending> {
+        // Shrink geometrically so a route that once held the whole shared
+        // budget cannot keep its peak table sizes after returning its grants.
+        fn trim<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+            if map.capacity() > 4 * map.len() {
+                map.shrink_to_fit();
+            }
+        }
         let offer = self.users.remove(user)?;
+        trim(&mut self.users);
         self.deadlines.remove(&(offer.until, user.to_owned()));
         let trackers = self.hashes.get_mut(&offer.hash)?;
         let ids = trackers.get_mut(&offer.tracker)?;
         ids.remove(&offer.id);
         if ids.is_empty() {
             trackers.remove(&offer.tracker);
-        }
-        if trackers.is_empty() {
-            self.hashes.remove(&offer.hash);
+            if trackers.is_empty() {
+                self.hashes.remove(&offer.hash);
+                trim(&mut self.hashes);
+            } else {
+                trim(trackers);
+            }
         }
         Some(offer)
     }
@@ -104,6 +115,42 @@ impl Book {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn retired_offers_release_indexes_and_charge_long_tracker_urls() {
+    let signal = Signalling {
+        budget: Arc::default(),
+        ..Signalling::default()
+    };
+    let cert = Identity::generate(1_800_000_000).unwrap();
+    let cap = signal.budget.maximum(Class::Signalling);
+    let tracker = Url::parse(&format!("wss://tracker.invalid/{}", "x".repeat(2048))).unwrap();
+    let hash = Id20::new([1; 20]);
+    for invalidate in [true, false] {
+        let one = signal.offers(hash, &tracker, &cert, 1).unwrap();
+        assert_eq!(one.len(), 1);
+        assert!(
+            signal
+                .budget
+                .reserve(Class::Signalling, cap - tracker.as_str().len() + 1)
+                .is_none()
+        );
+        for id in 2..=64 {
+            signal
+                .offers(Id20::new([id; 20]), &tracker, &cert, 10)
+                .unwrap();
+        }
+        if invalidate {
+            signal.invalidate();
+        } else {
+            let mut book = signal.book.lock();
+            book.expire(Instant::now() + Duration::from_secs(120));
+        }
+        let book = signal.book.lock();
+        assert_eq!((book.users.capacity(), book.hashes.capacity()), (0, 0));
+        assert!(signal.budget.reserve(Class::Signalling, cap).is_some());
+    }
+}
+
 fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
     let mut bytes = [0; N];
     aws_lc_rs::rand::fill(&mut bytes)
@@ -118,8 +165,8 @@ impl Signalling {
 
     pub(super) fn invalidate(&self) {
         let mut book = self.book.lock();
-        book.hashes.clear();
-        book.users.clear();
+        book.hashes = HashMap::new();
+        book.users = HashMap::new();
         book.deadlines.clear();
     }
 
@@ -159,7 +206,12 @@ impl Signalling {
         if count == 0 {
             return Ok(offers);
         }
-        let tracker = Arc::new(tracker.clone());
+        // Allow 1 KiB for the pending entry, indexes, one candidate and a
+        // short URL. Any one offer can become the last owner of the URL.
+        let bytes = 1024
+            + tracker.as_str().len().saturating_sub(128)
+            + addresses.len().saturating_sub(1) * size_of::<weaver_webrtc::sdp::Candidate>();
+        let mut shared_url = None;
         let until = now + Duration::from_secs(120);
         for _ in 0..count {
             let Some(slot) = self.budget.reserve(Class::Offer, 1) else {
@@ -167,10 +219,11 @@ impl Signalling {
             };
             let Some(space) =
                 self.budget
-                    .reserve_with_headroom(Class::Signalling, 1024, SOCKET_SPACE)
+                    .reserve_with_headroom(Class::Signalling, bytes, SOCKET_SPACE)
             else {
                 break;
             };
+            let tracker = shared_url.get_or_insert_with(|| Arc::new(tracker.clone()));
             let id = Id20::new(random()?);
             let description = Description::local(random()?, cert.fingerprint(), None, addresses);
             let user = description.ufrag().to_owned();
@@ -195,7 +248,7 @@ impl Signalling {
                     hash,
                     tracker: tracker.clone(),
                     id,
-                    sent: SentOffer::new(description.clone()),
+                    sent: SentOffer::new(description.clone()).with_headroom(SOCKET_SPACE),
                     certificate: cert.clone(),
                     _slot: slot,
                     _space: space,
