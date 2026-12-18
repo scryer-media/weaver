@@ -3,11 +3,13 @@
 
 // A member's articles hashed as they are decoded rule its extents: a clean
 // download is ruled with no read of the member, a damaged or lost article
-// costs a read of its own extents only, a lost one none, and bytes said
-// again otherwise are ruled as they now are.
+// costs a read of its own extents only, a lost one none, bytes said
+// again otherwise are ruled as they now are, bytes fed with no hash are
+// read back, and a restart reads back only what was not ruled.
 
+use par3_rs::evidence::ExtentVerdict;
 use weaver_graph::recovery::{RepairOutcome, Segment};
-use weaver_graph::{Budget, ByteRange, MemberId, ObjectId, Recovery};
+use weaver_graph::{Budget, ByteRange, Delivery, MemberId, Object, ObjectId, Provenance, Recovery};
 
 use super::super::Par3;
 use crate::testing::{Job, par3_set, payload};
@@ -198,4 +200,158 @@ fn hashed_rulings_match_the_readback() {
     let read = ruled(false);
     assert_eq!(hashed, read);
     assert_eq!(hashed.2, body);
+}
+
+// An article fed again with no hash after it is forgotten: the extent it
+// touches, ruled intact before, is read back at the ruling, and only it.
+#[test]
+fn bytes_fed_again_with_no_hash_are_read_back() {
+    let (body, files) = set("forgotten", 36);
+    let mut job = job(&files);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    download(&mut job, member, &body, &[], true);
+    let id = super::super::hashing::set_id(&job.object.front_sets()[0]);
+    let all = job.object.hashers.ruled(member, &id, 0).expect("ruled");
+    assert!(all.iter().all(|verdict| verdict == ExtentVerdict::Intact));
+    let mut changed = body.clone();
+    changed[100] ^= 0x01;
+    job.store.members.insert(member, changed.clone());
+    let article = &changed[..ARTICLE];
+    job.object.feed(
+        member,
+        &[Segment {
+            range: ByteRange::at(0, ARTICLE as u64),
+            crc32: crate::grid::crc32(article),
+            verified: true,
+        }],
+    );
+    let ruled = job.object.hashers.ruled(member, &id, 0).expect("ruled");
+    assert_eq!(ruled.get(0), Some(ExtentVerdict::Unknown));
+    assert!(
+        ruled
+            .iter()
+            .skip(1)
+            .all(|verdict| verdict == ExtentVerdict::Intact)
+    );
+    let outcome = job.object.repair(&mut job.store, Budget::default());
+    assert!(
+        matches!(outcome, RepairOutcome::Repaired { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(job.store.members[&member], body);
+}
+
+// An article decoded in several pieces is taken piece by piece in order;
+// a piece that does not start where what is owed a hash starts is refused.
+#[test]
+fn an_article_hashed_in_pieces_is_taken_in_order() {
+    let (body, files) = set("pieces", 37);
+    let pieced = |in_order: bool| {
+        let mut job = job(&files);
+        let member = job.member("member.bin", &body);
+        bind(&mut job);
+        let hashing = job.object.hashing(member).expect("hashed");
+        let bytes = &body[..2_048];
+        let mut pieces: Vec<_> = [0..1_000, 1_000..2_048]
+            .into_iter()
+            .map(|range| {
+                let hashed = hashing.hash(range.start as u64, &bytes[range.clone()]);
+                (ByteRange::new(range.start as u64, range.end as u64), hashed)
+            })
+            .collect();
+        job.object.feed(
+            member,
+            &[Segment {
+                range: ByteRange::new(0, 2_048),
+                crc32: crate::grid::crc32(bytes),
+                verified: true,
+            }],
+        );
+        if !in_order {
+            pieces.reverse();
+        }
+        for (range, hashed) in pieces {
+            job.object.hashed(member, range, hashed);
+        }
+        let id = super::super::hashing::set_id(&job.object.front_sets()[0]);
+        let ruled = job.object.hashers.ruled(member, &id, 0);
+        ruled.map(|ruled| ruled.iter().take(2).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        pieced(true),
+        Some(vec![ExtentVerdict::Intact, ExtentVerdict::Intact])
+    );
+    // The second piece first is refused. The first is taken and completes
+    // no extent, and what the second brought is forgotten at the ruling.
+    assert_eq!(
+        pieced(false),
+        Some(vec![ExtentVerdict::Unknown, ExtentVerdict::Unknown])
+    );
+}
+
+// A checkpoint keeps what was ruled: the restored object reads back only
+// the extents no hash ruled, and writes the same rulings again.
+#[test]
+fn a_restart_reads_back_only_the_unruled_extents() {
+    let (body, files) = set("restart", 38);
+    let mut job = job(&files);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    // The fifth article, 2800..3500, passed its CRC but was never hashed:
+    // extents 2 and 3, 2048..4096, stay unknown.
+    for (index, article) in body.chunks(ARTICLE).enumerate() {
+        let offset = (index * ARTICLE) as u64;
+        let range = ByteRange::at(offset, article.len() as u64);
+        job.object.feed(
+            member,
+            &[Segment {
+                range,
+                crc32: crate::grid::crc32(article),
+                verified: true,
+            }],
+        );
+        if index != 4 {
+            let hashing = job.object.hashing(member).expect("hashed");
+            job.object
+                .hashed(member, range, hashing.hash(offset, article));
+        }
+    }
+    let facts = job.object.facts();
+    job.object = super::super::facts::par3(&facts).expect("restores");
+    // The restored object reads its sets from the volumes again.
+    for (&volume, bytes) in &job.store.volumes {
+        job.object.deliver(
+            Delivery {
+                volume,
+                offset: 0,
+                bytes: &weaver_graph::Evidenced::from(bytes.to_vec()),
+                provenance: Provenance::Fresh,
+            },
+            &mut |_, _| false,
+            &mut Vec::new(),
+        );
+        job.object.volume_closed(volume, &mut Vec::new());
+    }
+    bind(&mut job);
+    assert_eq!(job.object.facts(), facts);
+    let outcome = job.object.repair(&mut job.store, Budget::default());
+    assert_eq!(outcome, RepairOutcome::Clean);
+    assert_eq!(job.store.read_bytes, 2 * BLOCK);
+}
+
+// A bind with nothing changed weighs no path.
+#[test]
+fn a_bind_that_moved_nothing_weighs_nothing() {
+    let (body, files) = set("unchanged", 39);
+    let mut job = job(&files);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    assert!(job.object.hashing(member).is_some());
+    let weighed = job.object.hashers.weighed;
+    let version = job.object.hashing_version();
+    bind(&mut job);
+    bind(&mut job);
+    assert_eq!(job.object.hashers.weighed, weighed);
+    assert_eq!(job.object.hashing_version(), version);
 }

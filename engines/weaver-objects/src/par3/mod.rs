@@ -533,6 +533,8 @@ pub struct Par3 {
     // The bound members' extents checked as their articles are decoded.
     // Not kept across a restart.
     hashers: hashing::Hashers,
+    // Bound paths whose member changed since the hashers last took them.
+    hashing_paths: BTreeSet<String>,
 }
 
 // A read that found every set settled: each readable volume as `repaired`
@@ -588,6 +590,7 @@ impl Par3 {
             scans: volumes::Scans::default(),
             quiet: None,
             hashers: hashing::Hashers::default(),
+            hashing_paths: BTreeSet::new(),
         }
     }
 
@@ -596,6 +599,17 @@ impl Par3 {
     // What it covered before, when that changed.
     fn set_bound(&mut self, bound: BTreeMap<String, MemberId>) -> Option<BTreeSet<MemberId>> {
         let covered: BTreeSet<MemberId> = bound.values().copied().collect();
+        // The paths whose member changed, for the hashers.
+        for (path, member) in &bound {
+            if self.bound.get(path) != Some(member) {
+                self.hashing_paths.insert(path.clone());
+            }
+        }
+        for path in self.bound.keys() {
+            if !bound.contains_key(path) {
+                self.hashing_paths.insert(path.clone());
+            }
+        }
         self.bound = bound;
         if covered != self.covered {
             self.covered_changes += 1;
@@ -1397,7 +1411,8 @@ impl Recovery for Par3 {
             }
         }
         self.count_refused(&sets);
-        self.hashers.bind(&self.bound, &sets);
+        let changed = std::mem::take(&mut self.hashing_paths);
+        self.hashers.bind(&self.bound, changed, &sets);
     }
 
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {
@@ -1466,6 +1481,7 @@ impl Recovery for Par3 {
     // A damaged or lost article so names its own blocks without a read of
     // the rest of the member.
     fn feed_proven(&mut self, member: MemberId, segments: &[Segment]) {
+        self.hashers.fed(member, segments);
         self.input.offer_all(member, crate::grid::WHOLE, segments);
     }
 
