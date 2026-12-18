@@ -1721,6 +1721,11 @@ async fn a_torrent_set_to_super_seed_super_seeds_once_it_becomes_a_seed() {
         .on_received_message(Message::HaveNone)
         .await
         .unwrap();
+    // The clock stands from before the idle peer comes, whose time
+    // uninterested runs from its connection, however long the download
+    // below takes.
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
     let (idle_peer, mut idle_rx) = h.new_peer("127.0.0.3:6883");
     assert_eq!(opened_with(&idle_peer), Shown::Bitfield(vec![0x80]));
     (&idle_peer)
@@ -1749,8 +1754,6 @@ async fn a_torrent_set_to_super_seed_super_seeds_once_it_becomes_a_seed() {
         );
     }
 
-    tokio::time::pause();
-    let start = tokio::time::Instant::now();
     let peer = &peer;
     peer.on_received_message(Message::Interested).await.unwrap();
     assert_eq!(next_sent(&mut rx).await, Sent::Unchoke);

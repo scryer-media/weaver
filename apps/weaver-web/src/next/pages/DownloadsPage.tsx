@@ -451,9 +451,9 @@ export function DownloadsPage() {
   const [droppedFiles, setDroppedFiles] = useState<readonly File[] | null>(
     null,
   );
-  // A link the Android app handed over, for the dialog's link field.
+  // A link the Android or desktop app handed over, for the dialog's link field.
   const [handedLink, setHandedLink] = useState<string | null>(null);
-  // What the Android app hands over opens the Add dialog, one dialog's worth at
+  // What the Android or desktop app hands over opens the Add dialog, one dialog's worth at
   // a time; anything more waits until it closes. The person still confirms.
   const handedOver = useSyncExternalStore(
     subscribeAndroidOpen,

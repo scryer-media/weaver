@@ -573,10 +573,12 @@ async fn the_daily_refresh_contacts_nothing_without_an_account() {
     let f = fixture();
     assert_eq!(f.service.refresh_due().await, None);
     assert_eq!(f.canned.fetches(), 0);
-    let account = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    // Taken before the link stamps its check time, so the day counts from
+    // no earlier than this.
     let before = tokio::time::Instant::now();
+    let account = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
     let next = f.service.refresh_due().await.expect("an account is linked");
-    assert!(next >= before + REFRESH_INTERVAL - Duration::from_secs(1));
+    assert!(next >= before + REFRESH_INTERVAL);
     assert_eq!(f.canned.fetches(), 1);
     f.service.unlink(account.id).await.unwrap();
     assert_eq!(f.service.refresh_due().await, None);

@@ -1234,14 +1234,33 @@ const UDP_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// `settings_pack::min_announce_interval`).
 const MIN_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(300);
 
-/// How long a request to `tracker` may take: [`COMPLETION_TIMEOUT`], four
-/// times over for a tracker on I2P (libtorrent 2.0.15
-/// `http_connection::get`, src/http_connection.cpp:298-300: "i2p is
-/// sloooooow").
-fn completion_timeout(tracker: &Url) -> Duration {
+/// How long a session's announces may take: how long a tracker may go
+/// without sending a byte, and how long an announce may take from start to
+/// finish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrackerTimeouts {
+    /// libtorrent `settings_pack::tracker_receive_timeout`.
+    pub(crate) receive: Duration,
+    /// libtorrent `settings_pack::tracker_completion_timeout`.
+    pub(crate) completion: Duration,
+}
+
+impl Default for TrackerTimeouts {
+    fn default() -> Self {
+        Self {
+            receive: tracker_comms_http::RECEIVE_TIMEOUT,
+            completion: COMPLETION_TIMEOUT,
+        }
+    }
+}
+
+/// How long a request to `tracker` may take: `completion`, four times over
+/// for a tracker on I2P (libtorrent 2.0.15 `http_connection::get`,
+/// src/http_connection.cpp:298-300: "i2p is sloooooow").
+fn completion_timeout(tracker: &Url, completion: Duration) -> Duration {
     match protocol::on_i2p(tracker) {
-        true => COMPLETION_TIMEOUT * 4,
-        false => COMPLETION_TIMEOUT,
+        true => completion * 4,
+        false => completion,
     }
 }
 
@@ -3095,7 +3114,7 @@ impl TrackerComms {
         let asked = Instant::now();
         let ports = self.announce_port.lock().clone();
         let result = within_completion_timeout(
-            completion_timeout(tracker.url()),
+            completion_timeout(tracker.url(), self.status.0.protocols.timeouts().completion),
             protocol.announce(AnnounceAsk {
                 tracker,
                 info_hash: self.info_hash,
@@ -3132,6 +3151,8 @@ struct HttpTracker {
     allow_idna: bool,
     /// What the session's peer transports add to each announce.
     contributions: AnnounceContributions,
+    /// How long a tracker may go without sending a byte.
+    receive: Duration,
 }
 
 impl TrackerProtocol for HttpTracker {
@@ -3158,6 +3179,7 @@ impl HttpTracker {
             announces: net.http_announces.clone(),
             allow_idna: net.allow_idna,
             contributions: net.contributions.clone(),
+            receive: net.timeouts.receive,
         }
     }
 
@@ -3258,6 +3280,7 @@ impl HttpTracker {
                     &identity.user_agent,
                     identity.shape,
                     self.allow_idna,
+                    self.receive,
                 )
             }))
             .await;

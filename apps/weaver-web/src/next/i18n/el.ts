@@ -886,6 +886,10 @@ export const nextEl: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Το Weaver αναζητά νέα έκδοση κάθε έξι ώρες.",
   "next.general.checkNow": "Έλεγχος τώρα",
+  "next.general.defaultApp": "Προεπιλεγμένη εφαρμογή για αρχεία .nzb",
+  "next.general.defaultAppTorrents":
+    "Προεπιλεγμένη εφαρμογή για .nzb, .torrent και συνδέσμους magnet",
+  "next.general.makeDefault": "Ορισμός ως προεπιλογή",
   "next.general.checking": "Έλεγχος…",
   "next.general.updateFound": "Η v{{version}} είναι διαθέσιμη",
   "next.general.upToDate": "Ενημερωμένο · τελευταίος έλεγχος {{time}}",

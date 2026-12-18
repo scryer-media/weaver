@@ -866,6 +866,10 @@ export const nextJa: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver は 6 時間ごとに新しいリリースを確認します。",
   "next.general.checkNow": "今すぐ確認",
+  "next.general.defaultApp": ".nzb ファイルの既定のアプリ",
+  "next.general.defaultAppTorrents":
+    ".nzb、.torrent、magnet リンクの既定のアプリ",
+  "next.general.makeDefault": "既定にする",
   "next.general.checking": "確認中…",
   "next.general.updateFound": "v{{version}} が利用可能です",
   "next.general.upToDate": "最新です · 最終確認 {{time}}",

@@ -553,8 +553,8 @@ fn moved_by_a_public_tracker(endpoint: Option<IpAddr>, addrs: &[IpAddr]) -> bool
 /// one whose name was resolved at the network's exit, moves the GET to
 /// public addresses only,
 /// as a tracker that came with the torrent is held, whoever named the
-/// first. The answer fails when the tracker sends nothing for
-/// [`RECEIVE_TIMEOUT`], the status is not a success, or the body passes
+/// first. The answer fails when the tracker sends nothing for `receive`
+/// ([`RECEIVE_TIMEOUT`] by default), the status is not a success, or the body passes
 /// [`MAX_RESPONSE_LENGTH`]. The bounds are the engine's own, so they hold
 /// whatever client is used. `shape` places the URL's own query and names
 /// the headers set.
@@ -570,6 +570,7 @@ pub(crate) async fn get(
     user_agent: &str,
     shape: &AnnounceShape,
     allow_idna: bool,
+    receive: Duration,
 ) -> anyhow::Result<Answer> {
     let mut url = tracker.clone();
     if tracker.query().is_some_and(has_tracker_query) {
@@ -591,9 +592,9 @@ pub(crate) async fn get(
         let request = client
             .get(url.clone())
             .headers(shape.headers(&url, user_agent)?);
-        let response = tokio::time::timeout(RECEIVE_TIMEOUT, request.send())
+        let response = tokio::time::timeout(receive, request.send())
             .await
-            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {RECEIVE_TIMEOUT:?}"))??;
+            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {receive:?}"))??;
         if !response.status().is_redirection() || redirects == MAX_REDIRECTS {
             break (client, response);
         }
@@ -630,7 +631,7 @@ pub(crate) async fn get(
         Ok(response.chunk().await?.map(|chunk| (chunk, response)))
     });
     Ok(Answer {
-        body: read_body(chunks).await?,
+        body: read_body(chunks, receive).await?,
         from,
     })
 }
@@ -642,18 +643,19 @@ pub(crate) struct Answer {
     pub(crate) from: Option<IpAddr>,
 }
 
-/// Collects a body from `chunks` within [`RECEIVE_TIMEOUT`] per chunk and
+/// Collects a body from `chunks` within `receive` per chunk and
 /// [`MAX_RESPONSE_LENGTH`] in all (libtorrent `timeout_handler`'s read
 /// timeout, `http_connection::on_read`'s size limit).
 async fn read_body(
     chunks: impl futures::Stream<Item = anyhow::Result<bytes::Bytes>>,
+    receive: Duration,
 ) -> anyhow::Result<Vec<u8>> {
     let mut chunks = std::pin::pin!(chunks);
     let mut body = Vec::new();
     loop {
-        let chunk = tokio::time::timeout(RECEIVE_TIMEOUT, chunks.next())
+        let chunk = tokio::time::timeout(receive, chunks.next())
             .await
-            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {RECEIVE_TIMEOUT:?}"))?;
+            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {receive:?}"))?;
         let Some(chunk) = chunk.transpose()? else {
             return Ok(body);
         };
@@ -1194,6 +1196,7 @@ mod tests {
             user_agent,
             shape,
             false,
+            RECEIVE_TIMEOUT,
         )
         .await
         .unwrap();
@@ -1580,18 +1583,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_answer_is_read_up_to_the_length_cap_and_refused_past_it() {
         let half = MAX_RESPONSE_LENGTH / 2;
-        let body = read_body(trickle(
-            vec![vec![b'a'; half], vec![b'b'; half]],
-            Duration::ZERO,
-        ))
+        let body = read_body(
+            trickle(vec![vec![b'a'; half], vec![b'b'; half]], Duration::ZERO),
+            RECEIVE_TIMEOUT,
+        )
         .await
         .unwrap();
         assert_eq!(body.len(), MAX_RESPONSE_LENGTH);
 
-        let e = read_body(trickle(
-            vec![vec![b'a'; half], vec![b'b'; half], vec![b'c']],
-            Duration::ZERO,
-        ))
+        let e = read_body(
+            trickle(
+                vec![vec![b'a'; half], vec![b'b'; half], vec![b'c']],
+                Duration::ZERO,
+            ),
+            RECEIVE_TIMEOUT,
+        )
         .await
         .unwrap_err();
         assert!(format!("{e:#}").contains("longer than"), "{e:#}");
@@ -1600,15 +1606,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_tracker_may_pause_between_bytes_up_to_the_receive_timeout() {
         let gap = RECEIVE_TIMEOUT - Duration::from_secs(1);
-        let body = read_body(trickle(vec![b"d".to_vec(), b"e".to_vec()], gap))
-            .await
-            .unwrap();
+        let body = read_body(
+            trickle(vec![b"d".to_vec(), b"e".to_vec()], gap),
+            RECEIVE_TIMEOUT,
+        )
+        .await
+        .unwrap();
         assert_eq!(body, b"de");
 
         // Silent for the whole receive timeout: refused, whatever came before.
         let silent = futures::stream::iter([Ok(bytes::Bytes::from_static(b"d"))])
             .chain(futures::stream::pending());
-        let e = read_body(silent).await.unwrap_err();
+        let e = read_body(silent, RECEIVE_TIMEOUT).await.unwrap_err();
         assert!(format!("{e:#}").contains("sent nothing"), "{e:#}");
     }
 
@@ -1656,6 +1665,7 @@ mod tests {
             "Weaver",
             &AnnounceShape::WEAVER,
             allow_idna,
+            RECEIVE_TIMEOUT,
         )
         .await
     }

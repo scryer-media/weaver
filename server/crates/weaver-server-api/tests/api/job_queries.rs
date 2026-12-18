@@ -7,7 +7,7 @@ use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use tokio::time::{Duration, sleep};
+use tokio_stream::{Stream, StreamExt};
 use weaver_server_core::{CLIENT_REQUEST_ID_ATTRIBUTE_KEY, JobHistoryRow};
 
 fn sample_history_row(job_id: u64, name: &str, status: &str, completed_at: i64) -> JobHistoryRow {
@@ -1188,6 +1188,47 @@ fn assert_file_delete_forbidden(response: &async_graphql::Response) {
     );
 }
 
+/// The queue's events from now on. A history record's `ITEM_REMOVED` is
+/// sent once its record, and its files when they go too, are deleted: by
+/// the background delete worker after each batch, and by a direct delete
+/// before it answers.
+async fn queue_events_from_now(h: &TestHarness) -> impl Stream<Item = async_graphql::Response> {
+    let cursor = h
+        .execute_as(
+            "query { latestQueueCursor }",
+            weaver_server_core::auth::CallerScope::Read,
+        )
+        .await;
+    assert_no_errors(&cursor);
+    let cursor = response_data(&cursor)["latestQueueCursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.schema.execute_stream(
+        async_graphql::Request::new(format!(
+            r#"subscription {{ queueEvents(after: "{cursor}") {{ kind itemId }} }}"#
+        ))
+        .data(weaver_server_core::auth::CallerScope::Read),
+    )
+}
+
+/// Waits, with no deadline, until `events` has told of every id of `ids`
+/// removed.
+async fn removed(events: &mut (impl Stream<Item = async_graphql::Response> + Unpin), ids: &[u64]) {
+    let mut left = ids
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    while !left.is_empty() {
+        let response = events.next().await.expect("the queue's events stay open");
+        assert_no_errors(&response);
+        let event = &response_data(&response)["queueEvents"];
+        if event["kind"] == "ITEM_REMOVED" {
+            left.remove(&event["itemId"].as_u64().unwrap());
+        }
+    }
+}
+
 fn file_delete_mutations() -> [(&'static str, &'static str); 6] {
     [
         (
@@ -1284,6 +1325,7 @@ async fn control_scope_deletes_completed_files_through_every_history_mutation() 
             h.insert_history_row(&row);
         }
 
+        let mut events = std::pin::pin!(queue_events_from_now(&h).await);
         let response = h
             .execute_as(mutation, weaver_server_core::auth::CallerScope::Control)
             .await;
@@ -1295,15 +1337,7 @@ async fn control_scope_deletes_completed_files_through_every_history_mutation() 
         } else {
             &[1, 2]
         };
-        for _ in 0..40 {
-            if deleted_ids.iter().all(|id| {
-                h.db.get_job_history(*id).unwrap().is_none()
-                    && !output_root.path().join(format!("job-{id}")).exists()
-            }) {
-                break;
-            }
-            sleep(Duration::from_millis(25)).await;
-        }
+        removed(&mut events, deleted_ids).await;
         for id in deleted_ids {
             assert!(h.db.get_job_history(*id).unwrap().is_none(), "{name}: {id}");
             assert!(
@@ -1385,6 +1419,7 @@ async fn authorized_durable_file_delete_removes_completed_output() {
     row.output_dir = Some(output_dir.to_string_lossy().to_string());
     h.insert_history_row(&row);
 
+    let mut events = std::pin::pin!(queue_events_from_now(&h).await);
     let response = h
         .execute(
             "mutation { acceptHistoryDelete(input: { mode: IDS, ids: [1], deleteFiles: true }) { operationId } }",
@@ -1392,14 +1427,11 @@ async fn authorized_durable_file_delete_removes_completed_output() {
         .await;
     assert_no_errors(&response);
 
-    for _ in 0..20 {
-        if h.db.get_job_history(1).unwrap().is_none() && !output_dir.exists() {
-            return;
-        }
-        sleep(Duration::from_millis(25)).await;
-    }
-
-    panic!("authorized durable delete did not remove the history row and output directory");
+    removed(&mut events, &[1]).await;
+    assert!(
+        h.db.get_job_history(1).unwrap().is_none() && !output_dir.exists(),
+        "authorized durable delete did not remove the history row and output directory"
+    );
 }
 
 #[tokio::test]
@@ -1614,6 +1646,7 @@ async fn accept_history_delete_queues_background_operation() {
         1_700_000_012,
     ));
 
+    let mut events = std::pin::pin!(queue_events_from_now(&h).await);
     let resp = h
         .execute(
             r#"mutation {
@@ -1634,46 +1667,53 @@ async fn accept_history_delete_queues_background_operation() {
     assert_eq!(acceptance["totalTargets"].as_u64().unwrap(), 2);
     let operation_id = acceptance["operationId"].as_u64().unwrap();
 
-    let mut completion_seen = false;
-    for _ in 0..20 {
-        let query_resp = h
-            .execute(
-                r#"{
-                  historyDeleteOperations(activeOnly: false) {
-                    id
-                    state
-                    totalTargets
-                    completedTargets
-                    failedTargets
-                  }
-                  first: historyItem(id: 11) { id }
-                  second: historyItem(id: 12) { id }
-                }"#,
-            )
-            .await;
-        assert_no_errors(&query_resp);
-        let query_data = response_data(&query_resp);
-        let operations = query_data["historyDeleteOperations"].as_array().unwrap();
-        if let Some(operation) = operations
-            .iter()
-            .find(|entry| entry["id"].as_u64() == Some(operation_id))
-        {
-            assert_eq!(operation["totalTargets"].as_u64().unwrap(), 2);
-            if operation["state"].as_str() == Some("COMPLETED")
-                && query_data["first"].is_null()
-                && query_data["second"].is_null()
-            {
-                completion_seen = true;
-                break;
-            }
-        }
-        sleep(Duration::from_millis(25)).await;
-    }
+    // The operation is finished after its last record's removal is told.
+    // The one worker runs one operation at a time, to its end, so a second
+    // operation accepted once the first is under way ends after it: its
+    // removal marks the first one finished.
+    removed(&mut events, &[11, 12]).await;
+    h.insert_history_row(&sample_history_row(
+        13,
+        "batch.after",
+        "complete",
+        1_700_000_013,
+    ));
+    let after = h
+        .execute("mutation { acceptHistoryDelete(input: { mode: IDS, ids: [13], deleteFiles: false }) { operationId } }")
+        .await;
+    assert_no_errors(&after);
+    removed(&mut events, &[13]).await;
 
-    assert!(
-        completion_seen,
+    let query_resp = h
+        .execute(
+            r#"{
+              historyDeleteOperations(activeOnly: false) {
+                id
+                state
+                totalTargets
+                completedTargets
+                failedTargets
+              }
+              first: historyItem(id: 11) { id }
+              second: historyItem(id: 12) { id }
+            }"#,
+        )
+        .await;
+    assert_no_errors(&query_resp);
+    let query_data = response_data(&query_resp);
+    let operations = query_data["historyDeleteOperations"].as_array().unwrap();
+    let operation = operations
+        .iter()
+        .find(|entry| entry["id"].as_u64() == Some(operation_id))
+        .expect("the background delete operation is listed");
+    assert_eq!(operation["totalTargets"].as_u64().unwrap(), 2);
+    assert_eq!(
+        operation["state"].as_str(),
+        Some("COMPLETED"),
         "expected background delete operation to complete"
     );
+    assert!(query_data["first"].is_null());
+    assert!(query_data["second"].is_null());
 }
 
 #[tokio::test]

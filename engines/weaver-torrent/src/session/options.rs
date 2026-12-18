@@ -630,6 +630,17 @@ pub struct SessionOptions {
     /// Defaults to [`StoppedAnnounces::DEFAULT_TIMEOUT`].
     pub tracker_stopped_timeout: Option<Duration>,
 
+    /// How long an HTTP tracker may go without sending a byte of its answer
+    /// before the announce fails (libtorrent
+    /// `settings_pack::tracker_receive_timeout`). Defaults to 10 seconds.
+    pub tracker_receive_timeout: Option<Duration>,
+
+    /// How long an announce, to a tracker of any protocol, may take from
+    /// start to finish before it fails, four times over for a tracker on
+    /// I2P (libtorrent `settings_pack::tracker_completion_timeout`).
+    /// Defaults to 30 seconds.
+    pub tracker_completion_timeout: Option<Duration>,
+
     /// Enable fastresume, to restore state quickly after restart.
     pub fastresume: bool,
 
@@ -828,6 +839,8 @@ impl SessionOptions {
             bind_device_name: None,
             disable_trackers: false,
             tracker_stopped_timeout: None,
+            tracker_receive_timeout: None,
+            tracker_completion_timeout: None,
             fastresume: false,
             persistence: None,
             identity: None,

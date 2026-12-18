@@ -3,23 +3,19 @@
 
 use super::*;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
-use std::io::Write as _;
 use std::path::Path;
 
-fn touch_until_after(path: &Path, older_than: SystemTime) -> SystemTime {
-    for _ in 0..100 {
-        std::thread::sleep(Duration::from_millis(10));
-        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-        file.write_all(b"x").unwrap();
-        drop(file);
-
-        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
-        if modified > older_than {
-            return modified;
-        }
-    }
-
-    panic!("failed to advance file mtime for {}", path.display());
+// Sets `path`'s modified time a second past `older_than`, and returns it as
+// the filesystem reads it back: later than `older_than` on any timestamp
+// resolution.
+fn modified_after(path: &Path, older_than: SystemTime) -> SystemTime {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(older_than + Duration::from_secs(1))
+        .unwrap();
+    drop(file);
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    assert!(modified > older_than, "{} kept its mtime", path.display());
+    modified
 }
 
 // Direct unpack stages outside the conventional tree, so nothing in the job
@@ -95,7 +91,7 @@ fn staging_cleanup_preserves_old_dir_with_recent_child_file() {
     std::fs::write(&child, b"initial").unwrap();
 
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
-    let child_modified = touch_until_after(&child, root_modified);
+    let child_modified = modified_after(&child, root_modified);
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
     let ttl = child_modified.duration_since(root_modified).unwrap();
 
@@ -116,7 +112,7 @@ fn staging_cleanup_preserves_old_dir_with_recent_nested_child() {
     std::fs::write(&child, b"initial").unwrap();
 
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
-    let child_modified = touch_until_after(&child, root_modified);
+    let child_modified = modified_after(&child, root_modified);
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
     let ttl = child_modified.duration_since(root_modified).unwrap();
 

@@ -22,6 +22,7 @@ import {
   setSystemEgressQuota,
   systemEgressQuotaUsage,
 } from "./support/network-flow";
+import { waitTerminal } from "./support/downloads";
 
 type QuotaSnapshot = {
   enabled: boolean;
@@ -357,13 +358,10 @@ async function exerciseManualResetAndPeriodWindows(
     quota("DAILY", dailyServerLimit),
     { maxDownloadSpeed: 0, connections: 1, priority: 0 },
   );
-  await runProbe(request, "manual-reset", 48 * 1024, ["nntp"]);
-  await expect
-    .poll(async () => (await readServerQuota(request, primary.id)).usedBytes, {
-      timeout: 20_000,
-      intervals: [100, 250, 500],
-    })
-    .toBeGreaterThan(0);
+  // A probe's bytes are charged when its article's body is read, before its
+  // job ends: once the job is over, its charge is whole.
+  await waitTerminal(request, await runProbe(request, "manual-reset", 48 * 1024, ["nntp"]));
+  expect((await readServerQuota(request, primary.id)).usedBytes).toBeGreaterThan(0);
   const egressUsedBeforeReset = (await systemEgressQuotaUsage(request)).down.usedBytes;
   expect(egressUsedBeforeReset).toBeGreaterThan(0);
   const lifetimeBeforeReset = (await readServerQuota(request, primary.id)).lifetimeBytes;
@@ -407,22 +405,32 @@ async function exerciseManualResetAndPeriodWindows(
     priority: 0,
   });
   await resetServerQuota(request, primary.id);
-  await runProbe(request, "one-time", 32 * 1024, ["nntp"]);
-  await expect
-    .poll(async () => (await readServerQuota(request, primary.id)).usedBytes, {
-      timeout: 20_000,
-      intervals: [100, 250, 500],
-    })
-    .toBeGreaterThan(0);
+  await waitTerminal(request, await runProbe(request, "one-time", 32 * 1024, ["nntp"]));
   const oneTime = await readServerQuota(request, primary.id);
+  expect(oneTime.usedBytes).toBeGreaterThan(0);
   expect(oneTime).toMatchObject({
     period: "ONE_TIME",
     windowStartsAtEpochMs: null,
     windowEndsAtEpochMs: null,
   });
+  // A one-time quota has no window to roll. That the clock's move was seen
+  // is read from the System egress: a daily allowance, turned on for this
+  // check, rolls in the same pass over every quota that would roll the
+  // server's.
+  await configureSystemEgressQuota(request, true, egressLimit);
   setClock("2032-01-03T12:00:00Z");
-  await new Promise((resolve) => setTimeout(resolve, 750));
+  const nextDay = Date.parse("2032-01-03T00:00:00Z");
+  await expect
+    .poll(
+      async () => ((await systemEgressQuotaUsage(request)).periodStartEpochMs ?? 0) >= nextDay,
+      { message: "the System egress's daily window rolls to 2032-01-03", timeout: 0 },
+    )
+    .toBe(true);
   expect((await readServerQuota(request, primary.id)).usedBytes).toBe(oneTime.usedBytes);
+  await configureSystemEgressQuota(request, false, 0);
+  await expect
+    .poll(async () => await readDownloadBlock(request), { timeout: 0 })
+    .toMatchObject({ kind: "NONE", egressId: null, egressName: null });
 
   await exerciseResettingServerPeriod(
     request,
@@ -465,14 +473,9 @@ async function exerciseResettingServerPeriod(
     priority: 0,
   });
   await resetServerQuota(request, serverId);
-  await runProbe(request, label, 32 * 1024, ["nntp"]);
-  await expect
-    .poll(async () => (await readServerQuota(request, serverId)).usedBytes, {
-      timeout: 20_000,
-      intervals: [100, 250, 500],
-    })
-    .toBeGreaterThan(0);
+  await waitTerminal(request, await runProbe(request, label, 32 * 1024, ["nntp"]));
   const before = await readServerQuota(request, serverId);
+  expect(before.usedBytes).toBeGreaterThan(0);
   expect(before.period).toBe(period);
   expect(before.windowStartsAtEpochMs).not.toBeNull();
   expect(before.windowEndsAtEpochMs).not.toBeNull();
@@ -480,7 +483,8 @@ async function exerciseResettingServerPeriod(
   setClock(afterBoundary);
   await expect
     .poll(async () => await readServerQuota(request, serverId), {
-      timeout: 15_000,
+      message: `server ${serverId}'s ${label} window rolls over`,
+      timeout: 0,
       intervals: [100, 250, 500],
     })
     .toMatchObject({
@@ -865,14 +869,17 @@ async function runProbe(
   label: string,
   bytes: number,
   hosts: string[],
-): Promise<void> {
+): Promise<number> {
   const messageId = `weaver-quota-${label}@e2e.invalid`;
   for (const host of hosts) {
     await postProbeArticle(messageId, bytes, host);
   }
-  expect(
-    await submitProbeNzb(request, `weaver-quota-${label}`, [{ messageId, bytes }]),
-  ).toMatchObject({ accepted: true });
+  const submission = await submitProbeNzb(request, `weaver-quota-${label}`, [
+    { messageId, bytes },
+  ]);
+  expect(submission).toMatchObject({ accepted: true });
+  expect(submission.jobId).not.toBeNull();
+  return submission.jobId!;
 }
 
 async function runMirroredProbe(

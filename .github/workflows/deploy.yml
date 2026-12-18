@@ -1694,9 +1694,7 @@ jobs:
         with:
           name: ${{ env.WEB_ARTIFACT_NAME }}
           path: apps/weaver-web/dist
-      - name: Set target CPU flags
-        run: |
-          printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "x86_64-apple-darwin" --lane portable)" >> "$GITHUB_ENV"
+      # Intel portable uses rustc's default CPU. The xtask portable lane is ARM-only on macOS.
       - name: Build release binary
         run: |
           export CMAKE_C_COMPILER="clang"
@@ -1739,33 +1737,15 @@ jobs:
             --weaver target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver \
             --tray target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver-tray \
             --output dist/app
-      - name: Codesign binary
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+      - name: Sign and notarize macOS artifacts
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v')
         env:
-          CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
-        run: |
-          KEYCHAIN="build.keychain-db"
-          KEYCHAIN_PASS="ci-ephemeral"
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security set-keychain-settings -lut 900 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          echo -n "$CERT_P12" | base64 --decode > /tmp/cert.p12
-          security import /tmp/cert.p12 -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --force target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver
-          codesign --verify --verbose target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver
-          # The bundle carries its own copies, made before the signature above,
-          # so each executable is signed where it will actually be shipped and
-          # the bundle is sealed around them last. Hardened runtime and a secure
-          # timestamp are preconditions for notarization; they cost nothing when
-          # the image ships unnotarized.
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app/Contents/MacOS/weaver
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app/Contents/MacOS/weaver-tray
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app
-          codesign --verify --deep --verbose dist/app/Weaver.app
-          rm /tmp/cert.p12
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: python3 packaging/macos/sign-macos.py target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver weaver-darwin-x86_64.dmg
       - name: Package tarball
         run: |
           mkdir -p dist/package
@@ -1811,54 +1791,9 @@ jobs:
           trap 'rm -rf "$staging"' EXIT
           tar -xzf weaver-darwin-x86_64.app.tar.gz -C "$staging"
           codesign --verify --deep --strict "$staging/Weaver.app"
-      # Built from dist/app as it stands, so on a tag build the image wraps the
-      # already-signed bundle. Re-signing anything after this point would break
-      # the seal the image carries.
-      - name: Build disk image
-        run: |
-          set -euo pipefail
-          packaging/macos/build-dmg.sh \
-            --app dist/app/Weaver.app \
-            --output weaver-darwin-x86_64.dmg
-      - name: Codesign disk image
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        run: |
-          set -euo pipefail
-          security unlock-keychain -p "ci-ephemeral" build.keychain-db
-          codesign --sign "Scryer Media Signing" --timestamp --force weaver-darwin-x86_64.dmg
-          codesign --verify --verbose weaver-darwin-x86_64.dmg
-      # Optional lane. It needs an App Store Connect API key published as
-      # APPLE_NOTARY_KEY (base64 of the .p8), APPLE_NOTARY_KEY_ID and
-      # APPLE_NOTARY_ISSUER. Without them the release still ships a signed but
-      # unnotarized image, which Gatekeeper opens after a one-time
-      # right-click -> Open.
-      - name: Notarize disk image
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        env:
-          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
-        run: |
-          set -euo pipefail
-          # The secrets context is not readable from a step `if:`, so the
-          # absent-secret no-op has to be decided here.
-          if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
-            echo "notary key not configured; shipping the image unnotarized"
-            exit 0
-          fi
-          key_file="$(mktemp)"
-          trap 'rm -f "$key_file"' EXIT
-          printf '%s' "$NOTARY_KEY" | base64 --decode > "$key_file"
-          xcrun notarytool submit weaver-darwin-x86_64.dmg \
-            --key "$key_file" \
-            --key-id "$NOTARY_KEY_ID" \
-            --issuer "$NOTARY_ISSUER" \
-            --wait
-          xcrun stapler staple weaver-darwin-x86_64.dmg
-          xcrun stapler validate weaver-darwin-x86_64.dmg
-      - name: Remove signing keychain
-        if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        run: security delete-keychain build.keychain-db || true
+      - name: Build disk image without Apple credentials
+        if: github.event_name != 'push'
+        run: packaging/macos/build-dmg.sh --app dist/app/Weaver.app --output weaver-darwin-x86_64.dmg
       # Mounting is the only check that sees what a user sees: the layout is
       # baked into a .DS_Store the build wrote, not into any file list. The
       # bundle inside is x86_64, so nothing here executes it.
@@ -2035,33 +1970,15 @@ jobs:
             --weaver target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver \
             --tray target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver-tray \
             --output dist/app
-      - name: Codesign binary
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+      - name: Sign and notarize macOS artifacts
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v')
         env:
-          CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
-        run: |
-          KEYCHAIN="build.keychain-db"
-          KEYCHAIN_PASS="ci-ephemeral"
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security set-keychain-settings -lut 900 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          echo -n "$CERT_P12" | base64 --decode > /tmp/cert.p12
-          security import /tmp/cert.p12 -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --force target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver
-          codesign --verify --verbose target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver
-          # The bundle carries its own copies, made before the signature above,
-          # so each executable is signed where it will actually be shipped and
-          # the bundle is sealed around them last. Hardened runtime and a secure
-          # timestamp are preconditions for notarization; they cost nothing when
-          # the image ships unnotarized.
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app/Contents/MacOS/weaver
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app/Contents/MacOS/weaver-tray
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app
-          codesign --verify --deep --verbose dist/app/Weaver.app
-          rm /tmp/cert.p12
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: python3 packaging/macos/sign-macos.py target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver weaver-darwin-arm64.dmg
       - name: Package tarball
         run: |
           mkdir -p dist/package
@@ -2107,54 +2024,9 @@ jobs:
           trap 'rm -rf "$staging"' EXIT
           tar -xzf weaver-darwin-arm64.app.tar.gz -C "$staging"
           codesign --verify --deep --strict "$staging/Weaver.app"
-      # Built from dist/app as it stands, so on a tag build the image wraps the
-      # already-signed bundle. Re-signing anything after this point would break
-      # the seal the image carries.
-      - name: Build disk image
-        run: |
-          set -euo pipefail
-          packaging/macos/build-dmg.sh \
-            --app dist/app/Weaver.app \
-            --output weaver-darwin-arm64.dmg
-      - name: Codesign disk image
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        run: |
-          set -euo pipefail
-          security unlock-keychain -p "ci-ephemeral" build.keychain-db
-          codesign --sign "Scryer Media Signing" --timestamp --force weaver-darwin-arm64.dmg
-          codesign --verify --verbose weaver-darwin-arm64.dmg
-      # Optional lane. It needs an App Store Connect API key published as
-      # APPLE_NOTARY_KEY (base64 of the .p8), APPLE_NOTARY_KEY_ID and
-      # APPLE_NOTARY_ISSUER. Without them the release still ships a signed but
-      # unnotarized image, which Gatekeeper opens after a one-time
-      # right-click -> Open.
-      - name: Notarize disk image
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        env:
-          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
-        run: |
-          set -euo pipefail
-          # The secrets context is not readable from a step `if:`, so the
-          # absent-secret no-op has to be decided here.
-          if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
-            echo "notary key not configured; shipping the image unnotarized"
-            exit 0
-          fi
-          key_file="$(mktemp)"
-          trap 'rm -f "$key_file"' EXIT
-          printf '%s' "$NOTARY_KEY" | base64 --decode > "$key_file"
-          xcrun notarytool submit weaver-darwin-arm64.dmg \
-            --key "$key_file" \
-            --key-id "$NOTARY_KEY_ID" \
-            --issuer "$NOTARY_ISSUER" \
-            --wait
-          xcrun stapler staple weaver-darwin-arm64.dmg
-          xcrun stapler validate weaver-darwin-arm64.dmg
-      - name: Remove signing keychain
-        if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        run: security delete-keychain build.keychain-db || true
+      - name: Build disk image without Apple credentials
+        if: github.event_name != 'push'
+        run: packaging/macos/build-dmg.sh --app dist/app/Weaver.app --output weaver-darwin-arm64.dmg
       # Mounting is the only check that sees what a user sees: the layout is
       # baked into a .DS_Store the build wrote, not into any file list.
       - name: Validate disk image

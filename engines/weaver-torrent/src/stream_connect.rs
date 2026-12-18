@@ -1390,6 +1390,20 @@ mod tests {
         tokio::sync::mpsc::UnboundedReceiver<SocketAddr>,
         Arc<tokio::sync::Semaphore>,
     ) {
+        watched_within(order, tcp, Duration::from_millis(50)).await
+    }
+
+    /// [`watched`], its uTP connect giving up after one SYN unanswered for
+    /// `connect_timeout`.
+    async fn watched_within(
+        order: DialOrder,
+        tcp: bool,
+        connect_timeout: Duration,
+    ) -> (
+        StreamConnector,
+        tokio::sync::mpsc::UnboundedReceiver<SocketAddr>,
+        Arc<tokio::sync::Semaphore>,
+    ) {
         let (tx, made) = tokio::sync::mpsc::unbounded_channel();
         let through = Arc::new(tokio::sync::Semaphore::new(0));
         let sockets: Arc<dyn SocketFactory> = Arc::new(Watched {
@@ -1399,7 +1413,7 @@ mod tests {
         });
         let opts = weaver_utp::SocketOpts {
             syn_resends: std::num::NonZeroUsize::new(1),
-            connect_timeout: Some(Duration::from_millis(50)),
+            connect_timeout: Some(connect_timeout),
             ..Default::default()
         };
         let utp_socket = crate::listen::bind_utp(
@@ -1442,10 +1456,13 @@ mod tests {
     }
 
     // uTP first, to a peer that takes both: its uTP socket takes the SYN
-    // and the connection, and its TCP listener sees no connect at all.
+    // and the connection, and its TCP listener sees no connect at all. The
+    // connect waits as long as the peer takes to answer: a slow runner
+    // never turns it into a TCP dial.
     #[tokio::test]
     async fn utp_first_reaches_a_peer_over_utp_and_never_dials_tcp() {
-        let (connector, mut made, _through) = watched(DialOrder::UtpFirst, true).await;
+        let (connector, mut made, _through) =
+            watched_within(DialOrder::UtpFirst, true, Duration::from_secs(24 * 3600)).await;
         let (listener, theirs) = peer(true).await;
         let theirs = theirs.unwrap();
         let addr = listener.local_addr().unwrap();

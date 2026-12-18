@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAppearance,
@@ -41,14 +41,20 @@ use objc2_app_kit::{
     NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDistributedNotificationCenter, NSEdgeInsets, NSNotification,
-    NSObjectProtocol, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSTimer, NSURL, NSURLRequest,
+    NSArray, NSBundle, NSData, NSDistributedNotificationCenter, NSEdgeInsets, NSError,
+    NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSTimer,
+    NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
     WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKOpenPanelParameters, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWindowFeatures,
 };
 
+use super::open_files::{
+    self, OpenTarget, OpenedItem, PageMessage, PendingOpens, open_message_json, parse_page_message,
+};
 use super::shared::{
     self, DEFAULT_PORT, POPOVER_WIDTH, PopoverContent, SERVER_READY_TIMEOUT, SMOKE_SUCCESS_LINE,
     SMOKE_TIMEOUT, ServerSupervisor, SupervisedServer,
@@ -134,24 +140,32 @@ const POPOVER_CLOSE_GRACE: f64 = 0.25;
 // only its siblings; the value is contractual.
 const MODAL_RESPONSE_OK: NSModalResponse = 1;
 
+#[derive(Debug, PartialEq, Eq)]
 enum LaunchMode {
     Interactive,
     WebviewSmoke,
+    PrintVersion,
 }
 
 pub(super) fn run() -> Result<(), String> {
-    match launch_mode()? {
+    match launch_mode(std::env::args_os().skip(1))? {
         LaunchMode::WebviewSmoke => run_webview_smoke(),
         LaunchMode::Interactive => run_interactive(),
+        LaunchMode::PrintVersion => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
     }
 }
 
-fn launch_mode() -> Result<LaunchMode, String> {
+// Files and links reach the running app through `application:openURLs:`, not
+// through arguments, so `--open` and a bare path are refused like any other
+// unknown argument.
+fn launch_mode(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<LaunchMode, String> {
     let mut mode = LaunchMode::Interactive;
-    for argument in std::env::args_os().skip(1) {
+    for argument in arguments {
         if argument == "--version" || argument == "-V" {
-            println!("{}", env!("CARGO_PKG_VERSION"));
-            std::process::exit(0);
+            return Ok(LaunchMode::PrintVersion);
         } else if argument == "--webview-smoke" {
             mode = LaunchMode::WebviewSmoke;
         } else if argument
@@ -288,6 +302,14 @@ struct DelegateState {
     // Set once the app URL has been loaded, so a later show does not throw
     // the user back to the splash.
     showing_app: Cell<bool>,
+    // Set once launching has finished; files opened before then wait for the
+    // window launching opens.
+    launched: Cell<bool>,
+    // Set while the loaded page has said it can take files and links, and
+    // cleared by every navigation.
+    page_ready: Cell<bool>,
+    // Files and links waiting for the page.
+    pending_opens: RefCell<PendingOpens>,
     origin: String,
     url: String,
 }
@@ -351,6 +373,13 @@ define_class!(
         fn menu_quit_weaver(&self, _sender: Option<&AnyObject>) {
             self.ivars().quit_confirmed.set(true);
             NSApplication::sharedApplication(self.mtm()).terminate(None);
+        }
+
+        // Sent from the completion handler of a default-app change, which
+        // may run on any thread.
+        #[unsafe(method(reportDefaultAppFailure:))]
+        fn report_default_app_failure(&self, message: &NSString) {
+            show_error_on_main_thread(self.mtm(), "Weaver", &message.to_string());
         }
 
         // The distributed notification a second invocation posts.
@@ -459,7 +488,46 @@ define_class!(
             self.install_status_item();
             self.observe_open_notifications();
             self.begin_supervision_polling();
+            self.ivars().launched.set(true);
             self.report(self.open_weaver());
+        }
+
+        // Files and `magnet:` links Finder, a browser or `open` hand the app,
+        // at launch or while it runs.
+        #[unsafe(method(application:openURLs:))]
+        fn application_open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
+            let mut refusals = Vec::new();
+            for url in urls.iter() {
+                let target = if url.isFileURL() {
+                    url.to_file_path()
+                        .filter(|path| open_files::has_open_extension(path))
+                        .map(OpenTarget::File)
+                } else {
+                    url.absoluteString()
+                        .map(|text| text.to_string())
+                        .filter(|text| open_files::is_magnet_link(text))
+                        .map(OpenTarget::Magnet)
+                };
+                let Some(target) = target else {
+                    refusals.push(open_files::refusal_message(
+                        "this item",
+                        &open_files::OpenRefusal::NotSupported,
+                    ));
+                    continue;
+                };
+                let queued = open_files::open_target(&target)
+                    .and_then(|item| self.ivars().pending_opens.borrow_mut().push(item));
+                if let Err(refusal) = queued {
+                    refusals.push(open_files::refusal_message(&target.label(), &refusal));
+                }
+            }
+            if !refusals.is_empty() {
+                show_error_on_main_thread(self.mtm(), "Weaver", &refusals.join("\n"));
+            }
+            if self.ivars().launched.get() && !self.ivars().pending_opens.borrow().is_empty() {
+                self.report(self.open_weaver());
+                self.deliver_pending_opens();
+            }
         }
 
         // The wrapper is a menu-bar app first: quitting is what the status
@@ -541,6 +609,16 @@ define_class!(
     }
 
     unsafe impl WKNavigationDelegate for WeaverDelegate {
+        // A new document has no listener yet; it says when it has one.
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn did_start_provisional_navigation(
+            &self,
+            _web_view: &WKWebView,
+            _navigation: Option<&WKNavigation>,
+        ) {
+            self.ivars().page_ready.set(false);
+        }
+
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_policy_for_navigation_action(
             &self,
@@ -558,6 +636,44 @@ define_class!(
                 return;
             }
             decision_handler.call((WKNavigationActionPolicy::Allow,));
+        }
+    }
+
+    unsafe impl WKScriptMessageHandler for WeaverDelegate {
+        // What the page posts through `window.weaverDesktop`. Only the app's
+        // own document in the main frame is heard.
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive_script_message(
+            &self,
+            _controller: &WKUserContentController,
+            message: &WKScriptMessage,
+        ) {
+            // SAFETY: These are the message's own properties, read on the
+            // thread WebKit called us on.
+            let (frame, body) = unsafe { (message.frameInfo(), message.body()) };
+            // SAFETY: As above.
+            let url = unsafe { frame.isMainFrame().then(|| frame.request().URL()) }.flatten();
+            let from_app = url.is_some_and(|url| {
+                    url.absoluteString().is_some_and(|url| {
+                        shared::http_origin(&url.to_string())
+                            .is_some_and(|origin| origin.eq_ignore_ascii_case(&self.ivars().origin))
+                    })
+                });
+            if !from_app {
+                return;
+            }
+            let Some(text) = body.downcast_ref::<NSString>() else {
+                return;
+            };
+            match parse_page_message(&text.to_string()) {
+                Some(PageMessage::Ready) => {
+                    self.ivars().page_ready.set(true);
+                    self.deliver_pending_opens();
+                }
+                Some(PageMessage::MakeDefaultUsenet) => self.make_default_app(false),
+                Some(PageMessage::MakeDefaultAll) => self.make_default_app(true),
+                None => {}
+            }
         }
     }
 
@@ -645,6 +761,9 @@ impl WeaverDelegate {
             queue_answered: Cell::new(false),
             quit_confirmed: Cell::new(false),
             showing_app: Cell::new(false),
+            launched: Cell::new(false),
+            page_ready: Cell::new(false),
+            pending_opens: RefCell::new(PendingOpens::default()),
             origin: shared::app_origin(port),
             url: shared::app_url(port),
         });
@@ -826,6 +945,7 @@ impl WeaverDelegate {
         window.setBackgroundColor(Some(&theme_background_color(mtm)));
 
         let webview = build_webview(mtm, frame);
+        self.install_page_bridge(&webview);
         // SAFETY: Both delegates are this object, which outlives the webview
         // it is attached to, and both are weak references WebKit only calls on
         // the main thread.
@@ -1197,6 +1317,7 @@ impl WeaverDelegate {
     }
 
     fn load_app(&self) {
+        self.ivars().page_ready.set(false);
         self.show_setup_code_if_needed();
         let Some(url) = NSURL::URLWithString(&NSString::from_str(&self.ivars().url)) else {
             self.load_html(&startup_failure_html());
@@ -1212,6 +1333,7 @@ impl WeaverDelegate {
     }
 
     fn load_html(&self, html: &str) {
+        self.ivars().page_ready.set(false);
         if let Some(webview) = self.ivars().webview.borrow().as_ref() {
             // SAFETY: The webview belongs to this delegate and is used only on
             // the main thread.
@@ -1244,6 +1366,155 @@ impl WeaverDelegate {
             return false;
         };
         shared::opens_in_external_browser(&self.ivars().origin, &url.to_string())
+    }
+
+    // Gives the app's pages `window.weaverDesktop`, and listens to what they
+    // post through it.
+    fn install_page_bridge(&self, webview: &WKWebView) {
+        let mtm = self.mtm();
+        // SAFETY: The controller is the webview's own; the handler is this
+        // object, which outlives the webview, and WebKit calls it only on the
+        // main thread.
+        unsafe {
+            let controller = webview.configuration().userContentController();
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(PAGE_BRIDGE_SCRIPT),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+            );
+            controller.addUserScript(&script);
+            controller.addScriptMessageHandler_name(
+                ProtocolObject::from_ref(self),
+                &NSString::from_str(PAGE_BRIDGE_HANDLER),
+            );
+        }
+    }
+
+    // Hands every waiting file and link to the page, once it is ready. An
+    // item the page did not take goes back to wait for its next ready.
+    fn deliver_pending_opens(&self) {
+        if !self.ivars().page_ready.get() {
+            return;
+        }
+        let Some(webview) = self.ivars().webview.borrow().clone() else {
+            return;
+        };
+        let items = self.ivars().pending_opens.borrow_mut().take_all();
+        for item in items {
+            let script = page_receive_script(&item);
+            let this = self.retain();
+            let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+                // SAFETY: WebKit passes a valid object or nil for each.
+                let taken = error.is_null()
+                    && unsafe { result.as_ref() }
+                        .and_then(|result| result.downcast_ref::<NSString>())
+                        .is_some_and(|answer| answer.to_string() == PAGE_TOOK_ITEM);
+                if !taken {
+                    this.ivars().page_ready.set(false);
+                    this.requeue(item.clone());
+                }
+            });
+            // SAFETY: The webview belongs to this delegate and is used only on
+            // the main thread; WebKit calls the handler there too.
+            unsafe {
+                webview.evaluateJavaScript_completionHandler(
+                    &NSString::from_str(&script),
+                    Some(&handler),
+                );
+            }
+        }
+    }
+
+    fn requeue(&self, item: OpenedItem) {
+        let label = item.label();
+        if let Err(refusal) = self.ivars().pending_opens.borrow_mut().push(item) {
+            show_error_on_main_thread(
+                self.mtm(),
+                "Weaver",
+                &open_files::refusal_message(&label, &refusal),
+            );
+        }
+    }
+
+    // Asks macOS to open `.nzb` files with this app, and `.torrent` files and
+    // `magnet:` links too when `torrents` is set. macOS may ask the user to
+    // confirm each change.
+    fn make_default_app(&self, torrents: bool) {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let application = NSBundle::mainBundle().bundleURL();
+        let mut types = vec![(NZB_CONTENT_TYPE, ".nzb files")];
+        if torrents {
+            types.push((TORRENT_CONTENT_TYPE, ".torrent files"));
+        }
+        for (identifier, label) in types {
+            // `UTType` is looked up at run time: its bindings would add a
+            // crate for one call.
+            let content_type: Option<Retained<AnyObject>> = AnyClass::get(c"UTType").and_then(
+                // SAFETY: `+[UTType typeWithIdentifier:]` takes a string and
+                // returns a type or nil.
+                |class| unsafe {
+                    msg_send![class, typeWithIdentifier: &*NSString::from_str(identifier)]
+                },
+            );
+            let Some(content_type) = content_type else {
+                show_error_on_main_thread(
+                    self.mtm(),
+                    "Weaver",
+                    &format!("Weaver could not be made the default app for {label}."),
+                );
+                continue;
+            };
+            let handler = self.default_app_handler(label);
+            // SAFETY: `setDefaultApplicationAtURL:toOpenContentType:
+            // completionHandler:` takes an app URL, a `UTType` and a block
+            // taking an `NSError` or nil, which is what is passed.
+            unsafe {
+                let _: () = msg_send![
+                    &*workspace,
+                    setDefaultApplicationAtURL: &*application,
+                    toOpenContentType: &*content_type,
+                    completionHandler: &*handler
+                ];
+            }
+        }
+        if torrents {
+            let handler = self.default_app_handler("magnet links");
+            workspace.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
+                &application,
+                &NSString::from_str("magnet"),
+                Some(&handler),
+            );
+        }
+    }
+
+    // The completion handler of a default-app change. It may run on any
+    // thread, so a failure is shown from the main thread.
+    fn default_app_handler(&self, label: &'static str) -> RcBlock<dyn Fn(*mut NSError)> {
+        // The delegate lives for the whole run: `run_interactive` holds it
+        // until `NSApplication::run` returns, which ends the process.
+        let delegate = self as *const Self as usize;
+        RcBlock::new(move |error: *mut NSError| {
+            // SAFETY: AppKit passes a valid error or nil.
+            let Some(error) = (unsafe { error.as_ref() }) else {
+                return;
+            };
+            let message = NSString::from_str(&format!(
+                "Weaver could not be made the default app for {label}: {}",
+                error.localizedDescription()
+            ));
+            // SAFETY: `performSelectorOnMainThread:withObject:waitUntilDone:`
+            // may be sent from any thread, the delegate outlives the call, and
+            // the selector takes the one string passed.
+            unsafe {
+                let _: () = msg_send![
+                    delegate as *const AnyObject,
+                    performSelectorOnMainThread: sel!(reportDefaultAppFailure:),
+                    withObject: &*message,
+                    waitUntilDone: false
+                ];
+            }
+        })
     }
 
     fn report(&self, result: Result<(), String>) {
@@ -1449,6 +1720,46 @@ fn appearance_is_dark(appearance: &NSAppearance) -> bool {
             .bestMatchFromAppearancesWithNames(&names)
             .is_some_and(|name| name.isEqualToString(NSAppearanceNameDarkAqua))
     }
+}
+
+// The type identifiers Info.plist declares for `.nzb` and `.torrent` files.
+const NZB_CONTENT_TYPE: &str = "org.newzbin.nzb";
+const TORRENT_CONTENT_TYPE: &str = "org.bittorrent.torrent";
+
+// The message handler the page posts to.
+const PAGE_BRIDGE_HANDLER: &str = "weaverDesktop";
+
+// What the page's `receive` answers when a listener took the item.
+const PAGE_TOOK_ITEM: &str = "taken";
+
+// `window.weaverDesktop`, defined before any of the page's own scripts run.
+// `receive` is how the wrapper hands the page a message, and answers whether
+// the page was listening.
+const PAGE_BRIDGE_SCRIPT: &str = r#"(() => {
+  const handler = window.webkit?.messageHandlers?.weaverDesktop;
+  if (!handler || window.weaverDesktop) return;
+  const listeners = [];
+  Object.defineProperty(window, "weaverDesktop", {
+    value: Object.freeze({
+      platform: "macos",
+      postMessage(message) {
+        handler.postMessage(String(message));
+      },
+      addEventListener(type, listener) {
+        if (type === "message" && typeof listener === "function") listeners.push(listener);
+      },
+      receive(data) {
+        for (const listener of listeners) listener({ data });
+        return listeners.length > 0 ? "taken" : "";
+      },
+    }),
+  });
+})();"#;
+
+// The script that hands one item to the page.
+fn page_receive_script(item: &OpenedItem) -> String {
+    let message = serde_json::Value::String(open_message_json(item)).to_string();
+    format!("window.weaverDesktop.receive({message})")
 }
 
 fn build_webview(mtm: MainThreadMarker, frame: NSRect) -> Retained<WKWebView> {
@@ -1703,7 +2014,52 @@ const WATCHDOG_INTERVAL: f64 = 1.0;
 mod tests {
     use std::time::Duration;
 
-    use super::{SMOKE_TIMEOUT, document_html, splash_html, startup_failure_html};
+    use std::ffi::OsString;
+
+    use super::{
+        LaunchMode, OpenedItem, PAGE_BRIDGE_HANDLER, PAGE_BRIDGE_SCRIPT, PAGE_TOOK_ITEM,
+        SMOKE_TIMEOUT, document_html, launch_mode, page_receive_script, splash_html,
+        startup_failure_html,
+    };
+
+    fn mode(arguments: &[&str]) -> Result<LaunchMode, String> {
+        launch_mode(arguments.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn launch_arguments_are_known_or_refused() {
+        assert_eq!(mode(&[]), Ok(LaunchMode::Interactive));
+        assert_eq!(mode(&["-psn_0_12345"]), Ok(LaunchMode::Interactive));
+        assert_eq!(mode(&["--webview-smoke"]), Ok(LaunchMode::WebviewSmoke));
+        assert_eq!(mode(&["--version"]), Ok(LaunchMode::PrintVersion));
+        // Files and links arrive through the app delegate, never as arguments.
+        assert!(mode(&["--open", "/tmp/Show.nzb"]).is_err());
+        assert!(mode(&["/tmp/Show.nzb"]).is_err());
+        assert!(mode(&["magnet:?xt=urn:btih:abc"]).is_err());
+    }
+
+    #[test]
+    fn the_page_bridge_answers_as_the_wrapper_expects() {
+        assert!(PAGE_BRIDGE_SCRIPT.contains(&format!("messageHandlers?.{PAGE_BRIDGE_HANDLER}")));
+        assert!(PAGE_BRIDGE_SCRIPT.contains(&format!("\"{PAGE_TOOK_ITEM}\"")));
+    }
+
+    #[test]
+    fn an_item_reaches_the_page_as_one_quoted_string() {
+        let script = page_receive_script(&OpenedItem::Magnet(
+            "magnet:?xt=urn:btih:abc&dn=\"</script>".to_string(),
+        ));
+        let argument = script
+            .strip_prefix("window.weaverDesktop.receive(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap();
+        let text: String = serde_json::from_str(argument).unwrap();
+        let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            message["items"][0]["uri"],
+            "magnet:?xt=urn:btih:abc&dn=\"</script>"
+        );
+    }
 
     #[test]
     fn the_inline_pages_reference_no_external_assets() {

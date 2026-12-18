@@ -1676,16 +1676,31 @@ mod golden {
             r = rx.wait_for(|a| a.iter().all(|a| a.last.is_some())) => { r.unwrap(); }
         }
         drop(peers);
+        // Every datagram up to the `stopped` announce (event 3, at bytes
+        // 80..84), as the tracker reads them, with no deadline: the
+        // `stopped` bound cannot decide what was heard.
+        let mut datagrams = Vec::new();
+        loop {
+            let datagram = heard.recv().await.expect("the tracker serves on");
+            let stopped_announce = datagram.len() >= 84 && datagram[80..84] == 3u32.to_be_bytes();
+            datagrams.push(datagram);
+            if stopped_announce {
+                break;
+            }
+        }
         stopped.wait_idle().await;
         serve.abort();
         token.cancel();
+        while let Ok(datagram) = heard.try_recv() {
+            datagrams.push(datagram);
+        }
 
         let mut connect = Vec::new();
         connect.extend_from_slice(&CONNECTION_ID_MAGIC.to_be_bytes());
         connect.extend_from_slice(&ACTION_CONNECT.to_be_bytes());
         connect.extend_from_slice(&[0; 4]); // transaction id, masked
         let mut announces = Vec::new();
-        while let Ok(mut datagram) = heard.try_recv() {
+        for mut datagram in datagrams {
             datagram[12..16].fill(0);
             if datagram.len() == 16 {
                 assert_eq!(datagram, connect);

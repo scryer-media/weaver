@@ -42,30 +42,32 @@ async fn assert_answers_ping(dht: &Dht) {
         .await
         .unwrap();
     let mut buf = [0u8; 1024];
-    let len = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match client.recv_from(&mut buf).await {
-                Ok((len, addr)) if addr == dht.listen_addr() => return len,
-                _ => continue,
-            }
+    // The answer, with no deadline: the test runner bounds the test.
+    let len = loop {
+        match client.recv_from(&mut buf).await {
+            Ok((len, addr)) if addr == dht.listen_addr() => break len,
+            _ => continue,
         }
-    })
-    .await
-    .expect("the DHT stopped answering");
+    };
     let response = bprotocol::deserialize_message::<ByteBufOwned>(&buf[..len]).unwrap();
     assert!(matches!(response.kind, MessageKind::Response(_)));
 }
 
-// On Windows, an ICMP port unreachable that comes back for an earlier send_to makes the next
-// recv_from on the same UDP socket fail with WSAECONNRESET (os error 10054).
+// The DHT answers a ping after its bootstrap query went to a port nothing
+// listens on. Where the platform reports the ICMP port unreachable that
+// comes back on the socket (Windows: the next recv_from fails with
+// WSAECONNRESET, os error 10054), the receive loop outlives it.
 #[tokio::test]
 async fn test_dht_answers_after_icmp_port_unreachable() {
     // Nothing listens on this port once the socket is dropped.
     let closed = crate::test_support::loopback_udp().await.bind_addr();
     let dht = start_dht(closed).await;
 
-    // Let the bootstrap query reach the closed port and the ICMP error come back.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The socket has taken the bootstrap query to the closed port.
+    dht.sent_to()
+        .wait_for(|sent| sent.contains_key(&closed))
+        .await
+        .unwrap();
     assert_answers_ping(&dht).await;
 }
 

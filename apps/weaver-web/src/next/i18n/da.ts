@@ -858,6 +858,10 @@ export const nextDa: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver søger efter en ny udgivelse hver sjette time.",
   "next.general.checkNow": "Søg nu",
+  "next.general.defaultApp": "Standardapp til .nzb-filer",
+  "next.general.defaultAppTorrents":
+    "Standardapp til .nzb, .torrent og magnet-links",
+  "next.general.makeDefault": "Gør til standard",
   "next.general.checking": "Søger…",
   "next.general.updateFound": "v{{version}} er tilgængelig",
   "next.general.upToDate": "Opdateret · sidst kontrolleret {{time}}",

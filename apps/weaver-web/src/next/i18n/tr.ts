@@ -861,6 +861,10 @@ export const nextTr: LocaleDictionary = {
   "next.general.checkForUpdates": "Güncellemeleri denetle",
   "next.general.checkForUpdatesHelp": "Weaver altı saatte bir yeni sürüm arar.",
   "next.general.checkNow": "Şimdi denetle",
+  "next.general.defaultApp": ".nzb dosyaları için varsayılan uygulama",
+  "next.general.defaultAppTorrents":
+    ".nzb, .torrent ve magnet bağlantıları için varsayılan uygulama",
+  "next.general.makeDefault": "Varsayılan yap",
   "next.general.checking": "Denetleniyor…",
   "next.general.updateFound": "v{{version}} kullanılabilir",
   "next.general.upToDate": "Güncel · son denetim {{time}}",

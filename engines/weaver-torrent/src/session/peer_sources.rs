@@ -587,6 +587,7 @@ impl Session {
                 .with_resolver(naming.resolver.clone()),
             http_announces: self.http_announces.clone(),
             allow_idna: self.allow_idna,
+            timeouts: self.tracker_timeouts,
             contributions: AnnounceContributions::new(
                 self.connector
                     .i2p()
