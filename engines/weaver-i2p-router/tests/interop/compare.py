@@ -21,25 +21,70 @@ def command(pipe, action):
     code = ("import sys, types\npeer = sys.modules['peer'] = types.ModuleType('peer')\n"
             f"exec({support!r}, peer.__dict__)\n"
             + (lab.HERE / "compare_sidecar.py").read_text())
-    return ["podman", "exec", "-i", pipe, "python3", "-B", "-u", "-c", code, action]
+    args = ["podman", "exec", "-i", pipe, "python3", "-B", "-u", "-c", code, action]
+    if action == "transit":
+        args.extend([lab.HOPS["east"], lab.router_key((lab.STATE / "java.dat").read_bytes())])
+    elif action == "east":
+        args.append(lab.HOPS["east"])
+    return args
+
+
+def java_drops(identity):
+    # Count each dispatcher decision once. RED warnings also describe these
+    # drops. Never export raw logs or mistake absent tracing for zero loss.
+    script = r"""
+    set -eu
+    cd /tmp/interop
+    grep -qx 'logger.dropDuplicates=false' logger.config
+    grep -qx 'logger.record.net.i2p.router.tunnel.TunnelDispatcher=INFO' logger.config
+    test ! -f logs/log-1.txt
+    awk '
+      /Joining as (participant|OBEP|IBGW)/ { active++ }
+      /Drop .*part\. msg\./ {
+        if (/per-tunnel/) tunnel++; else shared++
+        if (/ IBGW /) gateway++
+        if (/ OBEP /) endpoint++
+        if (/ PARTICIPANT /) participant++
+      }
+      END {
+        if (!active || gateway+endpoint+participant != tunnel+shared) exit 1
+        print tunnel+0,shared+0,gateway+0,endpoint+0,participant+0
+      }' logs/log-0.txt
+    """
+    return tuple(map(int, lab.podman("exec", "--user", "i2p", identity,
+                                     "sh", "-c", script).split()))
 
 
 def measure(role, identity):
-    sample = host if role == "weaver" else lambda: hop("i2pd", identity)
+    sample = host if role == "weaver" else lambda: hop(role, identity)
+    java = lab.owned("java")[0] if os.getenv("WEAVER_I2P_TRACE_DROPS") == "1" else None
     require(exact(sys.stdin.buffer, 1) == b"+", "missing warmup completion")
+    if java:
+        before = java_drops(java)
+    load_start = os.getloadavg()[0]
     threads, first = sample()
     start = time.monotonic()
     print("+", end="", flush=True)
     verified = int.from_bytes(exact(sys.stdin.buffer, 8), "big")
     elapsed = time.monotonic() - start
     current, last = sample()
+    load_end = os.getloadavg()[0]
+    if java:
+        after = java_drops(java)
+        delta = [b - a for a, b in zip(before, after, strict=True)]
+        require(len(delta) == 5 and min(delta) >= 0, "invalid Java drop counters")
+        fields = ("per_tunnel", "shared", "gateway", "endpoint", "participant")
+        print(f"origin={role} java_router_drops " + " ".join(
+            f"{key}={value}" for key, value in zip(fields, delta, strict=True)), file=sys.stderr)
     require(current == threads and first.keys() == last.keys(), "unstable sampling counters")
     if "uptime" in first:
         elapsed = last["uptime"] - first["uptime"]
     cpu = last["cpu_ns"] - first["cpu_ns"]
     require(cpu >= 0 and 0 < verified <= 2**31, "invalid sample or verified byte count")
     print(f"origin={role} sample_s={elapsed:.6f} rss_kib_before={first['rss_kib']} "
-          f"rss_kib_after={last['rss_kib']} cpu_ns={cpu} cpu_ns_per_verified_byte={cpu / verified:.3f}",
+          f"rss_kib_after={last['rss_kib']} cpu_ns={cpu} cpu_ns_per_verified_byte={cpu / verified:.3f} "
+          f"cpu_seconds_per_verified_GB={cpu / verified:.3f} "
+          f"host_load1_start={load_start:.2f} host_load1_end={load_end:.2f}",
           file=sys.stderr)
 
 
@@ -76,14 +121,15 @@ def checked(action):
     # sampler later, when the next lab configuration may already be on disk.
     # The sampler only needs the existing network and its own endpoint.
     lab.check_network()
-    if action in ("check", "receiver", "smoke"):
+    if action in ("check", "receiver", "transit", "east", "smoke"):
         peers = ("i2pd", "java", *lab.HOPS)
         for name in peers:
             if not (lab.STATE / f"{name}.dat").is_file():
                 sys.exit(f"Missing public record for {name}. Check the up-multi lab topology.")
         required = ("pipe", *peers)
     else:
-        required = {"origin": ("pipe", "i2pd"), "i2pd": ("i2pd",), "weaver": ()}[action]
+        required = {"origin": ("pipe", "i2pd"), "java-origin": ("pipe", "java"),
+                    "i2pd": ("i2pd",), "java": ("java",), "weaver": ()}[action]
     identities = {}
     for name in required:
         if not (lab.STATE / f"{name}.id").is_file():
@@ -93,15 +139,16 @@ def checked(action):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ("check", "receiver", "origin", "i2pd", "weaver", "smoke"):
-        sys.exit("Expected check, receiver, origin, i2pd, weaver or smoke")
+    sessions = ("origin", "java-origin", "receiver", "transit", "east")
+    if len(sys.argv) != 2 or sys.argv[1] not in (*sessions, "check", "i2pd", "java", "weaver", "smoke"):
+        sys.exit("Invalid comparison action")
     action = sys.argv[1]
     ids = checked(action)
     if action == "check":
         print("Verified the private fixture IDs and public records")
     elif action == "smoke":
         smoke(ids["pipe"])
-    elif action in ("origin", "receiver"):
+    elif action in sessions:
         os.execvp("podman", command(ids["pipe"], action))
     else:
-        measure(action, ids.get("i2pd"))
+        measure(action, ids.get(action))

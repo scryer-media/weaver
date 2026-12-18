@@ -15,11 +15,13 @@ from peer import PEERS, destination, exact, line, read_commands, request, requir
 WAVE = 4 * 8192
 
 
-def session(control, hops):
+def session(control, hops, relay=None):
     handle = b"ID=compare" + secrets.token_hex(8).encode("ascii")
     options = [b"SESSION CREATE STYLE=STREAM", handle,
                b"DESTINATION=TRANSIENT SIGNATURE_TYPE=7",
                b"i2cp.dontPublishLeaseSet=false i2cp.leaseSetType=3 i2cp.leaseSetEncType=6,4"]
+    if relay:
+        options.append(b"explicitPeers=" + relay.encode("ascii"))
     for prefix in (b"inbound.", b"outbound."):
         options.extend(prefix + field for field in (
             b"length=" + str(hops).encode("ascii"), b"lengthVariance=0", b"quantity=1",
@@ -33,12 +35,38 @@ def count(raw):
     return int(raw)
 
 
+def shared_echo(host, handle, waves):
+    # Only one pending SAM accept per destination. Start the next accept
+    # after this one has a peer, then echo all three independently.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def echo(stream):
+        with closing(stream):
+            for _ in range(waves):
+                stream.write(exact(stream, WAVE))
+                stream.flush()
+            require(exact(stream, 1) == b"+", "missing shared echo acknowledgement")
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        tasks = []
+        for _ in range(3):
+            stream = sam(host)
+            request(stream, b"STREAM ACCEPT " + handle + b" SILENT=false", b"STREAM STATUS")
+            print("+", end="", flush=True)
+            destination(line(stream).split(b" ")[0])
+            tasks.append(workers.submit(echo, stream))
+        for task in tasks:
+            task.result()
+
+
 def receiver():
     commands = queue.Queue(maxsize=1)
     threading.Thread(target=read_commands, args=(commands,), daemon=True).start()
-    host = PEERS["java"]
+    # A separate destination forces forwarding through the Java hop.
+    transit = sys.argv[1] == "transit"
+    host = PEERS["java"] if sys.argv[1] == "receiver" else sys.argv[2]
     with closing(sam(host)) as control:
-        handle = session(control, 0)
+        handle = session(control, 1, sys.argv[3]) if transit else session(control, 0)
         remote = request(control, b"NAMING LOOKUP NAME=ME", b"NAMING REPLY")[b"VALUE"]
         destination(remote)
         print(remote.decode("ascii"), flush=True)
@@ -46,6 +74,10 @@ def receiver():
             command = commands.get()
             if command == b"QUIT\n":
                 return
+            if command.startswith(b"SHARED "):
+                shared_echo(host, handle, count(command[7:].strip()))
+                print("+", end="", flush=True)
+                continue
             renewal = command == b"RENEW\n"
             waves = 65536 if renewal else count(command.strip())
             with closing(sam(host)) as stream:
@@ -71,7 +103,7 @@ def receiver():
 
 
 def origin():
-    host = PEERS["i2pd"]
+    host = PEERS["java" if sys.argv[1] == "java-origin" else "i2pd"]
     remote = line(sys.stdin.buffer)
     destination(remote)
     waves = count(line(sys.stdin.buffer))
@@ -83,8 +115,14 @@ def origin():
         for _ in range(waves):
             stream.write(exact(sys.stdin.buffer, WAVE))
             stream.flush()
-            sys.stdout.buffer.write(exact(stream, WAVE))
-            sys.stdout.buffer.flush()
+            # Expose each arrival to the host measuring echo stalls.
+            remaining = WAVE
+            while remaining:
+                chunk = stream.read1(remaining)
+                require(chunk, "short reference echo")
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                remaining -= len(chunk)
         require(exact(sys.stdin.buffer, 1) == b"+", "missing client acknowledgment")
         stream.write(b"+")
         stream.flush()
@@ -97,6 +135,7 @@ with open("/proc/net/route", encoding="ascii") as routes:
 require(len(rows) == 1 and rows[0][1:3] == ["00004C0A", "00000000"]
         and rows[0][7] == "0000FCFF", "expected only the isolated multi-hop lab route")
 try:
-    {"receiver": receiver, "origin": origin}[sys.argv[1]]()
+    {"receiver": receiver, "transit": receiver, "east": receiver,
+     "origin": origin, "java-origin": origin}[sys.argv[1]]()
 except KeyboardInterrupt:
     pass

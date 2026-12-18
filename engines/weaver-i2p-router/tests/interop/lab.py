@@ -7,6 +7,8 @@ Run lab.py up, then the ignored interop test, then lab.py down. Use lab.py
 refresh before rerunning with a new RouterInfo from the same running peers.
 The test controls a transient peer through lab.py peer java or lab.py peer i2pd.
 Use up-udp to also enable SSU2 and udp [java|i2pd] for framed datagrams.
+Set WEAVER_I2P_TRACE_DROPS=1 for both up-multi and the origin comparison
+to count stock Java transit drops during each measured echo interval.
 """
 
 import base64
@@ -187,6 +189,17 @@ def up(udp=False, multi=False, load=False):
     java, _ = owned("java")
     daemon = I2PD
     router = JAVA
+    if multi and not load and os.getenv("WEAVER_I2P_TRACE_DROPS") == "1":
+        router = """set -eu
+mkdir -p /tmp/interop
+(umask 077; cat > /tmp/interop/logger.config <<EOF
+logger.dropDuplicates=false
+logger.dropOnOverflow=false
+logger.flushInterval=0
+logger.record.net.i2p.router.tunnel.TunnelDispatcher=INFO
+EOF
+)
+""" + router
     if load:
         # Explicitly provision a separate high-capacity lab. Normal up-multi
         # retains the stock reference limits for congestion measurements.
@@ -251,14 +264,18 @@ i2np.udp.ipv6=false""")
     refresh(udp=udp)
 
 
-def seed(source, target, user):
-    identity, _ = owned(target)
-    info = (STATE / f"{source}.dat").read_bytes()
+def router_key(info):
     cert_end = 387 + int.from_bytes(info[385:387], "big")
     if not 387 <= cert_end < len(info) <= 3072:
         sys.exit("Invalid seed identity")
     digest = hashlib.sha256(info[:cert_end]).digest()
-    key = base64.b64encode(digest, altchars=b"-~").decode("ascii")
+    return base64.b64encode(digest, altchars=b"-~").decode("ascii")
+
+
+def seed(source, target, user):
+    identity, _ = owned(target)
+    info = (STATE / f"{source}.dat").read_bytes()
+    key = router_key(info)
     subdir = f"/tmp/interop/netDb/r{key[0]}"
     subprocess.run(["podman", "exec", "-i", "--user", user, identity, "sh", "-ec",
                     'mkdir -p "$1"; cat > "$1/routerInfo-$2.dat"', "seed", subdir, key],
@@ -338,24 +355,44 @@ def down():
         path.unlink()
 
 
+def await_publication(names, target):
+    from contextlib import ExitStack
+    from queue import SimpleQueue
+    from threading import Thread
+
+    def observe(stream):
+        for row in stream:
+            if row.rstrip().endswith(b"NetDb: LeaseSet2 updated: " + target):
+                result.put(True)
+                return
+        result.put(False)
+
+    result = SimpleQueue()
+    with ExitStack() as stack:
+        for name in names:
+            identity, _ = owned(name)
+            log = stack.enter_context(subprocess.Popen(
+                ["podman", "exec", identity, "tail", "-n", "+1", "-f", "/tmp/interop/router.log"],
+                stdout=subprocess.PIPE))
+            reader = Thread(target=observe, args=(log.stdout,), daemon=True)
+            reader.start()
+            stack.callback(reader.join)
+            stack.callback(log.terminate)
+        if not result.get():
+            sys.exit("router log closed before publication")
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["published"]:
+    if sys.argv[1:] in (["published"], ["published-multi"]):
         # SAM READY precedes publication. Wait for this exact public
         # destination's signed record at the other floodfill.
         check_network()
-        identity, _ = owned("i2pd")
         target = sys.stdin.buffer.readline(54).strip()
         if not re.fullmatch(rb"[a-z2-7]{52}", target):
             sys.exit("invalid test destination")
-        with subprocess.Popen(["podman", "exec", identity, "tail", "-n", "+1",
-                               "-f", "/tmp/interop/router.log"], stdout=subprocess.PIPE) as log:
-            try:
-                for row in log.stdout:
-                    if row.rstrip().endswith(b"NetDb: LeaseSet2 updated: " + target):
-                        sys.exit(0)
-                sys.exit("router log closed before publication")
-            finally:
-                log.terminate()
+        names = ("i2pd", *HOPS) if sys.argv[1] == "published-multi" else ("i2pd",)
+        await_publication(names, target)
+        sys.exit(0)
     if (len(sys.argv) == 3 and sys.argv[1] in ("peer", "udp")
             and (sys.argv[2] in ("java", "i2pd") or sys.argv[1] == "udp" and sys.argv[2] in HOPS)):
         check_network()
