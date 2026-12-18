@@ -4,11 +4,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use weaver_i2p_proto::frame::{Receiver, decode_confirmed, wire_len};
+use weaver_i2p_proto::frame::{Receiver, wire_len};
 use weaver_i2p_proto::noise::ChaChaPoly;
 
 fuzz_target!(|data: &[u8]| {
-    let _ = decode_confirmed(data);
     let Ok(len) = u16::try_from(data.len().saturating_add(16)) else {
         return;
     };

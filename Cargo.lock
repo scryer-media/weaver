@@ -6749,6 +6749,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-i2p-interop"
+version = "0.18.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "bytes",
+ "data-encoding",
+ "futures",
+ "hex",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "weaver-i2p-proto",
+ "weaver-i2p-router",
+ "weaver-server-db",
+ "weaver-server-net-runtime",
+ "weaver-server-torrents",
+ "weaver-torrent",
+ "weaver-tunnel",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "weaver-i2p-proto"
 version = "0.18.0"
 dependencies = [

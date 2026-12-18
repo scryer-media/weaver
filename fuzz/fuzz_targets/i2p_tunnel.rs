@@ -4,11 +4,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use weaver_i2p_proto::tunnel::{Delivery, Fragment, pack, parse, validate_fragments};
+use weaver_i2p_proto::tunnel::{Delivery, Fragment, pack, parse};
 
 fuzz_target!(|data: &[u8]| {
-    // Exercise the instruction parser even for inputs without a checksum.
-    let _ = validate_fragments(data);
     if let Ok(body) = data.try_into() {
         let _ = parse(body);
     }

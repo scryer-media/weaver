@@ -14,6 +14,8 @@ on:
       - "server/crates/**/i2p*/**"
       - "server/crates/**/i2p*.rs"
       - "server/crates/**/network_*rs"
+      - "server/crates/**/network_router/**"
+      - "server/app/weaver/src/http/metrics/i2p*"
       - "apps/weaver-web/**/I2p*"
 permissions:
   contents: read
@@ -21,7 +23,7 @@ permissions:
 jobs:
   router-checks:
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 120 || 60 }}
     env:
       LAB: engines/weaver-i2p-router/tests/interop/lab.py
     steps:
@@ -33,6 +35,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y nasm
+          # seed.py uses the runner's OpenSSL CLI for a disposable lab key.
+          openssl version
           cargo fetch --locked
       - name: Prepare digest-pinned lab images
         run: |
@@ -46,16 +50,47 @@ jobs:
         run: python3 ci/i2p-dependencies.py
       - name: Run offline tests before starting the private network
         run: |
-          cargo test --frozen -p weaver-tunnel --lib i2p::built_in
+          python3 -B engines/weaver-i2p-router/tests/interop/test_samples.py
+          cargo test --frozen -p weaver-tunnel --lib -- i2p::built_in i2p::contract_tests::
           cargo test --frozen --no-fail-fast -p weaver-i2p-router -p weaver-i2p-proto --features weaver-i2p-router/test-support --lib
+          cargo test --frozen -p weaver-server-net-runtime --lib -- router::packets:: router::tests:: router::bootstrap::tests::
+      - name: Check torrent demand with loopback I2P destinations
+        run: |
+          cargo test --frozen -p weaver-i2p-interop --features test-support --test private_engine demand::
       - name: Verify relay builds from each reference router on network 77
         run: cargo test --frozen -p weaver-i2p-router --features test-support --lib tcp::tests::relay::private_relay -- --ignored --exact --nocapture
+      - name: Clean up an interrupted relay fixture
+        if: always()
+        run: |
+          owner=target/i2p-interop/relay/owner
+          if [[ -f "$owner" ]]; then
+            RELAY_RUN="$(<"$owner")" python3 -B engines/weaver-i2p-router/tests/interop/relay.py down
+          fi
       - name: Run Java and i2pd multi-hop TCP and NAT tests on network 77
         run: |
           python3 -B "$LAB" up-multi
           cargo test --frozen -p weaver-i2p-router --features test-support --lib tcp::tests::torrent::multi:: -- --ignored --test-threads=1 --nocapture
-      - name: Tear down owned fixtures
+      - name: Tear down the stock network
         if: always()
+        run: python3 -B "$LAB" down
+      - name: Verify complete torrent jobs on a fresh high-capacity network 77
         run: |
-          python3 -B engines/weaver-i2p-router/tests/interop/relay.py down
-          python3 -B "$LAB" down
+          python3 -B "$LAB" up-load
+          python3 -B engines/weaver-i2p-router/tests/interop/seed.py
+          cargo test --frozen -p weaver-i2p-interop --features test-support --test private_engine private_jobs -- --ignored --exact --nocapture
+      - name: Verify continued delivery across two default tunnel renewals
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo test --frozen -p weaver-i2p-interop --features test-support --test private_engine compare::private_default_renewal -- --ignored --exact --nocapture
+      - name: Compare equal verified payloads to the same Java destination
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo test --frozen -p weaver-i2p-interop --features test-support --test private_engine compare::private_origin_comparison -- --ignored --exact --nocapture
+      - name: Measure TCP and UDP through complete idle wind-down
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          for case in private_idle_lifecycle private_idle_lifecycle_udp; do
+            (cd "$(dirname "$LAB")" && python3 -B -c 'import lab; lab.refresh(("i2pd", "java", *lab.HOPS), True)')
+            cargo test --frozen -p weaver-i2p-router --features test-support --lib "tcp::tests::torrent::$case" -- --ignored --exact --nocapture
+          done
+      - name: Tear down the high-capacity network
+        if: always()
+        run: python3 -B "$LAB" down

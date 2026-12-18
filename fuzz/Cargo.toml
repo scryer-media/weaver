@@ -48,6 +48,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "i2p_name"
+path = "fuzz_targets/i2p_name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ntcp2_confirmed"
+path = "fuzz_targets/i2p_ntcp2_confirmed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "i2p_frame"
 path = "fuzz_targets/i2p_frame.rs"
 test = false
@@ -64,6 +78,13 @@ bench = false
 [[bin]]
 name = "i2p_lease"
 path = "fuzz_targets/i2p_lease.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_lease_store"
+path = "fuzz_targets/i2p_lease_store.rs"
 test = false
 doc = false
 bench = false
@@ -90,6 +111,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "i2p_tunnel_fragments"
+path = "fuzz_targets/i2p_tunnel_fragments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "i2p_ntcp2"
 path = "fuzz_targets/i2p_ntcp2.rs"
 test = false
@@ -99,6 +127,27 @@ bench = false
 [[bin]]
 name = "i2p_ssu2_handshake"
 path = "fuzz_targets/i2p_ssu2_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_ack"
+path = "fuzz_targets/i2p_ssu2_ack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_blocks"
+path = "fuzz_targets/i2p_ssu2_blocks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_probe"
+path = "fuzz_targets/i2p_ssu2_probe.rs"
 test = false
 doc = false
 bench = false
