@@ -177,7 +177,9 @@ impl Socket {
         if let Err(mpsc::error::TrySendError::Full(_)) =
             peer.tx.try_send((buf.to_vec(), self.outside))
         {
-            return Err(io::ErrorKind::OutOfMemory.into());
+            // A transient full receive queue models UDP backpressure.
+            // The driver can recover the dropped datagram through SCTP.
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(buf.len())
     }
@@ -479,6 +481,29 @@ impl Wire {
             release: tokio::sync::Semaphore::new(0),
         })
     }
+}
+
+#[tokio::test]
+async fn full_bridge_queue_is_transient_datagram_backpressure() {
+    let wire = Wire::new(None);
+    let local = IpAddr::from([11, 0, 0, 1]);
+    let route = Route {
+        local,
+        public: local,
+        mapping: None,
+        wire: wire.clone(),
+    };
+    let socket = route.bind_udp(SocketAddr::new(local, 6881)).await.unwrap();
+    let remote = SocketAddr::from(([11, 0, 0, 2], 6881));
+    let (tx, mut rx) = mpsc::channel(1);
+    wire.ports
+        .lock()
+        .insert(remote, Binding { tx, contacts: None });
+    let send = || socket.send_to(&[23], remote);
+    assert_eq!(send().await.unwrap(), 1);
+    assert_eq!(send().await.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(rx.recv().await.unwrap().0, [23]);
+    assert_eq!(send().await.unwrap(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
