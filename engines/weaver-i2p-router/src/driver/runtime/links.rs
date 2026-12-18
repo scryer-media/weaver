@@ -17,8 +17,48 @@ struct Frame {
 struct Queues {
     scheduled: bool,
     lanes: [VecDeque<Frame>; 3],
+    storage: [Option<Charge>; 3],
     budget: Budget,
     _charge: Charge,
+}
+impl Queues {
+    fn new(budget: Budget) -> Result<Self> {
+        Ok(Self {
+            scheduled: false,
+            lanes: Default::default(),
+            storage: Default::default(),
+            _charge: budget.charge(Class::Links, 1024)?,
+            budget,
+        })
+    }
+
+    fn reserve(
+        &mut self,
+        priority: Priority,
+        bytes: usize,
+    ) -> std::result::Result<Charge, tunnels::Error> {
+        let i = priority.link_lane();
+        let lane = &mut self.lanes[i];
+        if lane.len() >= priority.link_capacity() {
+            return Err(tunnels::Error::Full);
+        }
+        let class = if priority == Priority::Transit {
+            Class::Relay
+        } else {
+            Class::Links
+        };
+        let frame = self.budget.charge(class, bytes)?;
+        if lane.len() == lane.capacity() {
+            // Growth can hold both allocations. The backing survives dequeue
+            // and batch rollback, so its reservation belongs to the lane.
+            let target = (2 * lane.len()).clamp(4, priority.link_capacity());
+            let storage = self.budget.charge(class, target * size_of::<Frame>())?;
+            lane.try_reserve_exact(target - lane.len())
+                .map_err(|_| tunnels::Error::Full)?;
+            self.storage[i] = Some(storage);
+        }
+        Ok(frame)
+    }
 }
 type Session = (Family, u64);
 type Ready = Arc<Mutex<VecDeque<Session>>>;
@@ -55,8 +95,7 @@ impl Port {
         peer: RouterHash,
         udp: Option<(Family, u64)>,
     ) -> Result<Self> {
-        let budget = active.owner.budget.clone();
-        let charge = budget.charge(Class::Links, 1024)?;
+        let queues = Queues::new(active.owner.budget.clone())?;
         Ok(Self {
             peer,
             generation: active.generation,
@@ -64,12 +103,7 @@ impl Port {
             udp,
             ready: None,
             wake: Arc::default(),
-            queues: Arc::new(Mutex::new(Queues {
-                scheduled: false,
-                lanes: Default::default(),
-                budget,
-                _charge: charge,
-            })),
+            queues: Arc::new(Mutex::new(queues)),
         })
     }
     pub(super) fn for_class(&self, priority: Priority) -> Self {
@@ -174,22 +208,26 @@ impl Transport for Port {
         self.peer
     }
     fn enqueue(&mut self, _: &impl Env, wire: Vec<u8>) -> std::result::Result<(), tunnels::Error> {
+        self.push(wire.capacity(), wire.into())
+    }
+    fn enqueue_shared(
+        &mut self,
+        _: &impl Env,
+        wire: &Bytes,
+    ) -> std::result::Result<(), tunnels::Error> {
+        self.push(wire.len(), wire.clone())
+    }
+}
+impl Port {
+    fn push(&self, capacity: usize, wire: Bytes) -> std::result::Result<(), tunnels::Error> {
         let mut q = self.locked().map_err(|_| tunnels::Error::Full)?;
         let i = self.priority.link_lane();
-        if q.lanes[i].len() >= self.priority.link_capacity() {
-            return Err(tunnels::Error::Full);
-        }
         let encoded = if self.udp.is_none() {
             wire.len() + 32
         } else {
             0
         };
-        let class = if self.priority == Priority::Transit {
-            Class::Relay
-        } else {
-            Class::Links
-        };
-        let charge = q.budget.charge(class, wire.capacity() + 128 + encoded)?;
+        let charge = q.reserve(self.priority, capacity + 128 + encoded)?;
         if let Some(ready) = &self.ready
             && let Some(session) = self.udp
             && !q.scheduled
@@ -201,7 +239,7 @@ impl Transport for Port {
             q.scheduled = true;
         }
         q.lanes[i].push_back(Frame {
-            bytes: wire.into(),
+            bytes: wire,
             _charge: charge,
         });
         self.wake.notify_one();
@@ -217,7 +255,7 @@ pub(super) enum Event {
     ),
     Read(RouterHash, Box<Socket>, Option<Input>),
     Closed(RouterHash),
-    Verified(usize, Option<Verified>),
+    Verified(usize, Option<(Verified, Charge)>),
     Lookup(RouterHash, usize, Option<lookup::Checked<lookup::Direct>>),
     Seed(std::result::Result<crate::Routed<bootstrap::Batch>, bootstrap::Error>),
 }
@@ -286,6 +324,31 @@ impl Socket {
     }
 }
 
+/// Retain the high-water reservation while the backing buckets survive.
+/// Include the previous half-size table during a rehash, since the two
+/// session maps and their vectors can grow on different insertions.
+#[derive(Default)]
+struct Index {
+    buckets: usize,
+    storage: Option<Charge>,
+}
+impl Index {
+    fn reserve<T>(&mut self, budget: &Budget, count: usize) -> Result<()> {
+        if count > self.buckets / 8 * 7 {
+            let buckets = (count * 8).div_ceil(7).max(8).next_power_of_two();
+            let delta = buckets - self.buckets;
+            let bytes = (delta + delta / 2) * (size_of::<T>() + 1);
+            if let Some(storage) = &mut self.storage {
+                storage.merge(budget.charge(Class::Links, bytes)?)?;
+            } else {
+                self.storage = Some(budget.charge(Class::Links, bytes + 128)?);
+            }
+            self.buckets = buckets;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Links {
     pub ports: HashMap<RouterHash, Port>,
@@ -297,6 +360,9 @@ pub(super) struct Links {
     sessions: [Vec<u64>; 2],
     ready: Ready,
     pub attempts: HashMap<RouterHash, (Instant, u8)>,
+    port_index: Index,
+    session_index: Index,
+    attempt_index: Index,
     pub inbound: usize,
     pub checks: usize,
     pub builds: usize,
@@ -340,7 +406,7 @@ impl Links {
         {
             return;
         }
-        if self.checks >= 8 {
+        if self.checks >= 8 || bytes > crate::ROUTER_INFO_MAX {
             directory.discarded(bytes);
             a.tcp.shared.metrics.discard(wire.len());
             return;
@@ -350,6 +416,11 @@ impl Links {
             a.tcp.shared.metrics.discard(wire.len());
             return;
         };
+        let Ok(proof) = a.owner.budget.charge(Class::Control, bytes + 32) else {
+            directory.discarded(bytes);
+            a.tcp.shared.metrics.discard(bytes);
+            return;
+        };
         let wire = Bytes::copy_from_slice(wire);
         self.checks += 1;
         let tcp = a.tcp.clone();
@@ -357,7 +428,10 @@ impl Links {
             let value = tcp
                 .workers
                 .run_reserved(tcp.shared.route.generation, scratch, move || {
-                    Verified::parse(wire, ms).ok().filter(|v| v.hash() == peer)
+                    Verified::parse(wire, ms)
+                        .ok()
+                        .filter(|v| v.hash() == peer)
+                        .map(|v| (v, proof))
                 })
                 .await;
             let verified = value.ok().and_then(|v| tcp.shared.route.take(v).ok()?);
@@ -374,12 +448,14 @@ impl Links {
         if self.ports.contains_key(&peer) {
             return Ok(());
         }
-        if let Some(record) = link.confirmed_record.take()
+        if let Some((record, _charge)) = link.confirmed_record.take()
             && crate::directory::fresh(record.published_ms(), tcp::wall(&env)?)
         {
             let _ = a.directory.direct(record);
         }
         let port = Port::new(a, peer, None)?;
+        self.port_index
+            .reserve::<(RouterHash, Port)>(&a.owner.budget, self.ports.len() + 1)?;
         self.ports.insert(peer, port.clone());
         let last = env.now();
         self.resume(
@@ -395,12 +471,20 @@ impl Links {
         );
         Ok(())
     }
-    pub fn failed(&mut self, peer: RouterHash, now: Instant) {
+    pub fn failed(&mut self, budget: &Budget, peer: RouterHash, now: Instant) {
         if self.attempts.len() >= 4096 {
             self.attempts.retain(|_, (until, _)| *until > now);
             if self.attempts.len() >= 4096 {
                 return;
             }
+        }
+        if !self.attempts.contains_key(&peer)
+            && self
+                .attempt_index
+                .reserve::<(RouterHash, (Instant, u8))>(budget, self.attempts.len() + 1)
+                .is_err()
+        {
+            return;
         }
         let entry = self.attempts.entry(peer).or_insert((now, 0));
         entry.1 = entry.1.saturating_add(1).min(8);
@@ -443,6 +527,18 @@ impl Links {
         hash: RouterHash,
     ) -> Result<()> {
         let mut port = Port::new(a, hash, Some((family, id)))?;
+        self.port_index
+            .reserve::<(RouterHash, Port)>(&a.owner.budget, self.ports.len() + 1)?;
+        // Both session maps, two family vectors, and the ready queue.
+        type Slot = (
+            (Session, (Port, usize)),
+            ((Family, RouterHash), u64),
+            [u64; 2],
+            Session,
+            u8,
+        );
+        self.session_index
+            .reserve::<Slot>(&a.owner.budget, self.udp.len() + 1)?;
         port.ready = Some(self.ready.clone());
         let sessions = &mut self.sessions[usize::from(family == Family::V6)];
         self.udp
@@ -563,4 +659,72 @@ impl Links {
         }
         (!ready.is_empty()).then(|| env.now())
     }
+}
+
+#[test]
+fn link_indices_grow_on_demand_and_release_with_the_driver() {
+    let budget = Budget::new(64).unwrap();
+    let mut links = Links::default();
+    let class = Class::Links;
+    let now = Instant::now();
+    assert_eq!(budget.used(class), 0);
+    for id in 1..=7 {
+        links.failed(&budget, RouterHash::new([id; 32]), now);
+    }
+    let retained = budget.used(class);
+    assert!(retained > 0);
+    let pressure = budget
+        .charge(class, budget.general_limit(class) - retained)
+        .unwrap();
+    let peer = RouterHash::new([8; 32]);
+    links.failed(&budget, peer, now);
+    assert_eq!(links.attempts.len(), 7);
+    drop(pressure);
+    links.failed(&budget, peer, now);
+    assert!(links.banned(peer, now));
+    let peak = budget.used(class);
+    assert!(peak > retained);
+    links.attempts.clear();
+    assert_eq!(budget.used(class), peak);
+    drop(links);
+    assert_eq!(budget.used(class), 0);
+}
+
+#[test]
+fn link_growth_charges_both_allocations_and_retains_storage_after_drain() {
+    let budget = Budget::new(64).unwrap();
+    let mut queues = Queues::new(budget.clone()).unwrap();
+    for (priority, class) in [
+        (Priority::Own, Class::Links),
+        (Priority::Transit, Class::Relay),
+    ] {
+        let i = priority.link_lane();
+        let base = budget.used(class);
+        for _ in 0..4 {
+            let charge = queues.reserve(priority, 128).unwrap();
+            queues.lanes[i].push_back(Frame {
+                bytes: Bytes::new(),
+                _charge: charge,
+            });
+        }
+        let before = budget.used(class);
+        let slot = size_of::<Frame>();
+        let pressure = budget
+            .charge(
+                class,
+                budget.general_limit(class) - before - 128 - 8 * slot + 1,
+            )
+            .unwrap();
+        assert!(queues.reserve(priority, 128).is_err());
+        assert_eq!(queues.lanes[i].capacity(), 4);
+        drop(pressure);
+        assert_eq!(budget.used(class), before);
+        drop(queues.reserve(priority, 128).unwrap());
+        queues.lanes[i].clear();
+        assert_eq!(queues.lanes[i].capacity(), 8);
+        assert_eq!(budget.used(class), base + 8 * slot);
+    }
+    drop(queues);
+    assert_eq!(budget.used(Class::Links), 0);
+    assert_eq!(budget.used(Class::Relay), 0);
 }

@@ -123,6 +123,11 @@ async fn identity_durability_rollback_and_invalidation() {
 }
 
 #[tokio::test]
+async fn directory_checkpoint_order_and_cross_batch_rollback() {
+    with_store(async |s| check_checkpoint(&s).await).await;
+}
+
+#[tokio::test]
 async fn directory_batches_rollback_invalidation_and_pruning() {
     with_store(async |s| {
         check_directory(&s).await;

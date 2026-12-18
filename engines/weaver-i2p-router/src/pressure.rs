@@ -7,7 +7,7 @@
 
 use crate::{
     AddressSource, BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Listener, MayOpen,
-    RouteKey, Routed, RouterNet, Stream,
+    RouteKey, Routed, RouterNet, RouterStore, Stream,
     bootstrap::tests::{Files, NOW, signer},
     budget::{Budget, Class, Error, Snapshot},
     driver::{Configured, Demand, Seed, Settings, Shutdown},
@@ -16,7 +16,6 @@ use crate::{
     streaming::Streams,
     tcp::Limits,
     udp::data::{self, Data},
-    worker::Workers,
 };
 use bytes::Bytes;
 use std::{
@@ -150,6 +149,10 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
     // Exercise both per-peer admission and the shared hub's oldest-first
     // eviction. One peer alone is capped well below the reassembly pool.
     const PEERS: usize = 8;
+    // Fill the independent destination queue while admitting link frames.
+    let _queued_packets = budget
+        .address_packet(crate::budget::ADDRESS_PACKETS)
+        .unwrap();
     let fragments = data::Fragments::shared(budget).unwrap();
     let _scratch = budget
         .charge(Class::Control, packet::MAX_PACKET + 128)
@@ -336,6 +339,126 @@ async fn cold_start_and_reseed_with_maximum_indices_and_pending_addresses() {
     exercise(0).await;
 }
 
+// Keep several streams on the same ratchet, on two independent pairs
+// of destinations. Only the floodfill and tunnel delivery are simulated.
+#[tokio::test]
+async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool() {
+    use crate::address::loopback::Network;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(75);
+    let net = Arc::new(Dual::new(&sim));
+    let store = Arc::new(Fake::default());
+    let mut configured = Configured::new(
+        net,
+        Arc::new(Files(&[1])),
+        store.clone(),
+        Settings {
+            memory_mib: 64,
+            addresses: 4,
+            workers: 1,
+            ipv6: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let budget = configured.budget();
+    let mut active = configured
+        .activate(
+            &mut env,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let full = budget
+        .charge(Class::Sessions, budget.general_limit(Class::Sessions))
+        .unwrap();
+    assert!(budget.charge(Class::Sessions, 1).is_err());
+    let workers = active.workers();
+    let network = Network::with_workers(budget.clone(), workers.clone());
+    let handle = network.handle();
+    let mut owners = Vec::new();
+    let mut channels = Vec::new();
+    for _ in 0..2 {
+        let a = handle.open_address(Default::default()).await.unwrap();
+        let b = handle.open_address(Default::default()).await.unwrap();
+        let mut listener = b.listen().await.unwrap();
+        for port in 80..84 {
+            let tx = a.connect_hash(b.local().unwrap().1, port).await.unwrap();
+            let (remote, rx) = listener.accept().await.unwrap();
+            assert_eq!(remote, a.local().unwrap().1);
+            channels.push((tx, rx));
+        }
+        owners.extend([a, b]);
+    }
+    assert_eq!(budget.used(Class::Sessions), budget.limit(Class::Sessions));
+    for cycle in 0..4 {
+        for (index, (tx, rx)) in channels.iter_mut().enumerate() {
+            let packet = [cycle * 16 + index as u8; 512];
+            let mut read = [0; 512];
+            tx.write_all(&packet).await.unwrap();
+            rx.read_exact(&mut read).await.unwrap();
+            assert_eq!(packet, read);
+            rx.write_all(&packet).await.unwrap();
+            tx.read_exact(&mut read).await.unwrap();
+            assert_eq!(packet, read);
+        }
+        // Cross the first LeaseSet's expiry with live streams. Keep the
+        // packet clock independent of the simulated wall-clock steps.
+        network.advance_wall(300);
+        sim.advance(Duration::from_secs(300));
+        let renew = futures::future::join_all(
+            owners
+                .iter()
+                .map(|owner| network.renew(owner.local().unwrap().1)),
+        );
+        let signers = [signer()];
+        let ((), seed) = tokio::join!(
+            async {
+                renew.await;
+            },
+            active.seed(&env, &signers)
+        );
+        assert!(matches!(seed.unwrap(), Seed::Imported { .. }));
+        active.save_due(&env).await.unwrap();
+        check(&budget.snapshot());
+    }
+    let saved = store
+        .load_routers(None, crate::recovery::PAGE)
+        .await
+        .unwrap();
+    assert_eq!(saved.rows.len(), 1);
+    assert!(!saved.more);
+    eprintln!(
+        "shared_streams={} active={:?}",
+        channels.len(),
+        budget.snapshot()
+    );
+    network.stop_forwarding().await;
+    for owner in &owners {
+        owner.closed().await;
+    }
+    drop((channels, owners, handle, network, full));
+    // With one worker, a FIFO fence follows even a cancelled pump's
+    // result disposal. Address closure alone can precede that release.
+    workers
+        .run_wait(active.generation(), 0, || ())
+        .await
+        .unwrap();
+    assert!(matches!(
+        active.shutdown(&env).await.unwrap(),
+        Shutdown::Stopped
+    ));
+    for usage in budget.snapshot().classes {
+        assert_eq!(usage.used, 0, "{usage:?}");
+    }
+}
+
 async fn exercise(rounds: u32) {
     #[cfg(target_os = "android")]
     assert_eq!(Settings::default().memory_mib, 64);
@@ -432,7 +555,7 @@ async fn exercise(rounds: u32) {
         Bytes::copy_from_slice(&local),
         [3; 32].into(),
         budget.clone(),
-        Arc::new(Workers::new(budget.clone()).unwrap()),
+        active.workers(),
         active.generation(),
         256,
     )

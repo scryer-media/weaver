@@ -282,7 +282,7 @@ impl Queues {
             let len = item.bytes.len();
             if lane == TRANSIT {
                 if !self.output.admit(now, len + 64)
-                    || link.enqueue(env, item.bytes.to_vec()).is_err()
+                    || link.enqueue_shared(env, &item.bytes).is_err()
                 {
                     self.transit.discarded(len);
                     stats.dropped += 1;
@@ -290,7 +290,7 @@ impl Queues {
                     stats.sent += len as u64;
                 }
             } else {
-                link.enqueue(env, item.bytes.to_vec())
+                link.enqueue_shared(env, &item.bytes)
                     .map_err(|_| Error::Full)?;
             }
             q.remove(peer, id);

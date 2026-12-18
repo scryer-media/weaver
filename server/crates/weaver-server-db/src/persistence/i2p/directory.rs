@@ -3,8 +3,12 @@
 
 use super::*;
 use crate::persistence::sql_runtime::max_rows_for_tx;
+use weaver_i2p_router::CHECKPOINT_BATCH;
 
-const BATCH: usize = 1000;
+const PRUNE_BATCH: usize = 1000;
+// Sixteen hash-only binds fit inside one maximum-size RouterInfo's
+// statement allowance, including parameter storage and query text.
+const DELETE_BATCH: usize = 16 * CHECKPOINT_BATCH;
 
 #[derive(Clone, Copy)]
 pub(super) struct Table {
@@ -80,7 +84,7 @@ impl Table {
     }
 
     async fn remove(self, tx: &mut SqlTx<'_>, hashes: &[RouterHash]) -> SqlResult<()> {
-        for batch in hashes.chunks(max_rows_for_tx(tx, 1)) {
+        for batch in hashes.chunks(DELETE_BATCH.min(max_rows_for_tx(tx, 1))) {
             let binds = std::iter::repeat_n("{}", batch.len())
                 .collect::<Vec<_>>()
                 .join(",");
@@ -115,7 +119,7 @@ impl Table {
         let mut seen = std::collections::HashSet::with_capacity(rows.len());
         // Binding copies the wire bytes. Bound each statement independently
         // of the backend bind limit, but keep the whole checkpoint atomic.
-        for batch in rows.chunks(BATCH.min(max_rows_for_tx(tx, 4))) {
+        for batch in rows.chunks(CHECKPOINT_BATCH.min(max_rows_for_tx(tx, 4))) {
             let mut args = Vec::with_capacity(batch.len() * 4);
             for item in batch {
                 let (hash, date, version, bytes) = fields(item);
@@ -282,7 +286,7 @@ impl SqlRouterStore {
     pub(super) async fn prune_batch(&self, p: Prune) -> io::Result<bool> {
         Sql::run_in_transaction(&self.db, "i2p_prune_directory", move |tx| {
             Box::pin(async move {
-                let mut remaining = BATCH;
+                let mut remaining = PRUNE_BATCH;
                 let more = INFO
                     .prune(tx, p.routers_before, p.routers_kept, &mut remaining)
                     .await?;
@@ -303,7 +307,7 @@ impl SqlRouterStore {
         self.writer.generation.fetch_add(1, Ordering::AcqRel);
         while Sql::run_in_transaction(&self.db, "i2p_clear_directory", move |tx| {
             Box::pin(async move {
-                let mut remaining = BATCH;
+                let mut remaining = PRUNE_BATCH;
                 table.prune(tx, UnixSeconds(0), 0, &mut remaining).await
             })
         })

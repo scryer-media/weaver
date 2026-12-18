@@ -373,7 +373,12 @@ async fn check_pruning(s: &SqlRouterStore) -> Prune {
 
 #[tokio::test]
 async fn directory_checkpoint_order_and_cross_batch_rollback() {
-    let s = store().await;
+    check_checkpoint(&store().await).await;
+}
+
+async fn check_checkpoint(s: &SqlRouterStore) {
+    use weaver_i2p_router::{CHECKPOINT_BATCH, ROUTER_INFO_MAX};
+
     let original = Delta {
         routers: vec![router(1, 100)],
         history: vec![history(1, 100)],
@@ -389,25 +394,45 @@ async fn directory_checkpoint_order_and_cross_batch_rollback() {
     older.routers[0].published_at = UnixSeconds(99);
     older.history[0].last_used_at = UnixSeconds(99);
     s.save(older.clone()).await.unwrap();
-    let mut duplicate: Vec<_> = (0..1001).map(|n| router(n, 101)).collect();
-    duplicate.push(router(0, 102));
-    assert!(
-        s.save(Delta {
-            history_removed: vec![hash(1)],
-            routers: duplicate,
-            ..Delta::default()
-        })
-        .await
-        .is_err()
-    );
+    let last = 2 * CHECKPOINT_BATCH;
+    let mut delta = Delta {
+        routers: (0..=last)
+            .map(|n| StoredRouter {
+                info: RouterInfoBytes::new(vec![n as u8; ROUTER_INFO_MAX].into()).unwrap(),
+                ..router(n as u32, 101)
+            })
+            .collect(),
+        history: (0..=last).map(|n| history(n as u32, 101)).collect(),
+        history_removed: vec![hash(1)],
+        ..Delta::default()
+    };
+    // The third statement duplicates the first key. Both completed chunks
+    // and the preceding removal must roll back together.
+    delta.routers[last].hash = hash(0);
+    assert!(s.save(delta.clone()).await.is_err());
     assert_eq!(s.load_routers(None, 2).await.unwrap().rows, newer.routers);
     assert_eq!(s.load_history(None, 2).await.unwrap().rows, newer.history);
+    delta.routers[last].hash = hash(last as u32);
+    delta.history[last].hash = hash(0);
+    assert!(s.save(delta.clone()).await.is_err());
+    assert_eq!(s.load_routers(None, 2).await.unwrap().rows, newer.routers);
+    assert_eq!(s.load_history(None, 2).await.unwrap().rows, newer.history);
+    delta.history[last].hash = hash(last as u32);
     // An explicitly rejected future-dated row is removed before replacement.
     older.routers_removed.push(hash(1));
     older.history_removed.push(hash(1));
     s.save(older.clone()).await.unwrap();
     assert_eq!(s.load_routers(None, 2).await.unwrap().rows, older.routers);
     assert_eq!(s.load_history(None, 2).await.unwrap().rows, older.history);
+
+    s.save(delta.clone()).await.unwrap();
+    // Read across the boundary into the final one-row statement.
+    let after = Some(hash((last - 2) as u32));
+    let routers = s.load_routers(after, 3).await.unwrap();
+    let history = s.load_history(after, 3).await.unwrap();
+    assert!(!routers.more && !history.more);
+    assert_eq!(routers.rows, delta.routers[last - 1..]);
+    assert_eq!(history.rows, delta.history[last - 1..]);
 }
 
 #[tokio::test]

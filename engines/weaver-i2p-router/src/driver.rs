@@ -410,6 +410,11 @@ impl<'a> Active<'a> {
         self.known() < MIN_KNOWN || !self.directory.has_direct_floodfill()
     }
     #[cfg(test)]
+    pub(crate) fn workers(&self) -> Arc<Workers> {
+        self.owner.workers.clone()
+    }
+
+    #[cfg(test)]
     pub fn generation(&self) -> Generation {
         self.generation
     }

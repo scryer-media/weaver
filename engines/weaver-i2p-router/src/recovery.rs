@@ -66,19 +66,32 @@ pub(crate) fn test_identity(
 pub(crate) mod tests;
 pub use history::Profile;
 
-const PAGE: usize = 64;
+pub(crate) const PAGE: usize = 64;
 const SAVE_INTERVAL: Duration = Duration::from_secs(600);
 const PAGE_BYTES: usize = PAGE * (ROUTER_INFO_MAX + 256);
 
 // At most one snapshot can be outstanding. A lost commit response can
 // require deleting both the prior generation and the speculative one.
-const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize) -> usize {
-    512 + writes * 240 + deletes * 96 + slots * (ROUTER_INFO_MAX + 32)
+const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize, sql: bool) -> usize {
+    // Two row vectors, retry keys, pinned directory wires and encoded history.
+    let snapshot = 512 + writes * 240 + deletes * 96 + slots * (ROUTER_INFO_MAX + 32);
+    if !sql {
+        return snapshot;
+    }
+    // One live deduplication set and one bounded statement, including
+    // argument storage, encoded binds, driver copies and query text.
+    let rows = if writes + deletes < crate::CHECKPOINT_BATCH {
+        writes + deletes
+    } else {
+        crate::CHECKPOINT_BATCH
+    };
+    snapshot + writes * 80 + rows * (4 * (ROUTER_INFO_MAX + 32) + 512)
 }
 pub(crate) const CHECKPOINT_BYTES: usize = checkpoint_bytes(
     MAX_PEERS + history::LIMIT,
     2 * (MAX_PEERS + history::LIMIT),
     crate::driver::MIN_KNOWN,
+    true,
 );
 
 #[derive(Clone, Copy)]
@@ -536,12 +549,13 @@ impl Running {
         // Two row vectors plus retry keys and encoded profiles. Allow for
         // replacements of every slot-backed wire during the transaction.
         let budget = &self.shared.budget;
-        let slots = if budget.has_reseed_reserve() {
+        let configured = budget.has_reseed_reserve();
+        let slots = if configured {
             routers.min(crate::driver::MIN_KNOWN)
         } else {
             0
         };
-        let charge = budget.checkpoint(checkpoint_bytes(writes, deletes, slots))?;
+        let charge = budget.checkpoint(checkpoint_bytes(writes, deletes, slots, configured))?;
         let mut delta = dir.changes();
         delta.routers_removed.extend(&self.invalid);
         self.history.changes(&mut delta);

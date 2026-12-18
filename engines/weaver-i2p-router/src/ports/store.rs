@@ -11,6 +11,10 @@ use zeroize::Zeroizing;
 
 use super::{BoxFuture, net::RouteKey};
 
+/// Maximum rows per SQL upsert. The checkpoint reserves scratch space
+/// for one statement's bindings inside the transaction.
+pub const CHECKPOINT_BATCH: usize = 64;
+
 /// The router's storage.
 ///
 /// Only the router directory is stored. What was learned through an

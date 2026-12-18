@@ -190,10 +190,13 @@ enum Pending {
 /// socket's reads while allowing its writer and the other links to run.
 #[derive(Default)]
 pub(crate) struct Backlog {
-    packets: VecDeque<(mpsc::Sender<Input>, Input, Charge)>,
+    packets: VecDeque<(mpsc::Sender<Input>, Input)>,
+    slots: Option<Charge>,
 }
 
 impl Backlog {
+    const SLOT_BYTES: usize = PENDING * size_of::<(mpsc::Sender<Input>, Input)>();
+
     pub(crate) fn is_empty(&self) -> bool {
         self.packets.is_empty()
     }
@@ -202,24 +205,31 @@ impl Backlog {
         if self.packets.len() >= PENDING {
             return Err(Error::Busy);
         }
-        let charge = budget
-            .charge(Class::Reassembly, 256)
-            .map_err(|_| Error::Busy)?;
-        self.packets.push_back((sender.clone(), input, charge));
+        // An interrupted drain retains every allocated slot even when
+        // only the last payload is still waiting for its address.
+        if self.slots.is_none() {
+            self.slots = Some(
+                budget
+                    .charge(Class::Reassembly, Self::SLOT_BYTES)
+                    .map_err(|_| Error::Busy)?,
+            );
+            self.packets = VecDeque::with_capacity(PENDING);
+        }
+        self.packets.push_back((sender.clone(), input));
         Ok(())
     }
 
     pub(crate) async fn drain(&mut self) {
-        while let Some((sender, _, _)) = self.packets.front() {
+        while let Some((sender, _)) = self.packets.front() {
             // Cancellation can interrupt the wait, never the transfer.
             let slot = sender.clone().reserve_owned().await;
-            if let Some((_, input, _)) = self.packets.pop_front()
+            if let Some((_, input)) = self.packets.pop_front()
                 && let Ok(slot) = slot
             {
                 slot.send(input);
             }
         }
-        self.packets = VecDeque::new();
+        *self = Self::default();
     }
 }
 

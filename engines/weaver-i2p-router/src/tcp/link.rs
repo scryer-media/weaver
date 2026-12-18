@@ -69,7 +69,7 @@ pub struct Link {
     write: Option<Pending>,
     _slot: OwnedSemaphorePermit,
     pub(super) inbound: Option<OwnedSemaphorePermit>,
-    pub(crate) confirmed_record: Option<crate::directory::Verified>,
+    pub(crate) confirmed_record: Option<(crate::directory::Verified, Charge)>,
     _state: Charge,
 }
 

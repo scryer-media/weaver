@@ -96,7 +96,7 @@ impl Lab {
             _tcp: tcp,
         }
     }
-    async fn request(&mut self, id: u32, accepted: bool) {
+    fn make_request(&mut self, id: u32) -> (Request, Vec<u8>) {
         let mut rng = [0; build::ENTROPY_LEN];
         self.env.fill(&mut rng);
         let hop = Hop {
@@ -104,7 +104,7 @@ impl Lab {
             receive_id: id,
             public_key: self.relay.key.public_key().unwrap(),
         };
-        let (request, payload) = Request::create(
+        Request::create(
             &[hop],
             Direction::Inbound {
                 local: self.link.peer(),
@@ -115,7 +115,10 @@ impl Lab {
             4,
             &rng,
         )
-        .unwrap();
+        .unwrap()
+    }
+    async fn request(&mut self, id: u32, accepted: bool) {
+        let (request, payload) = self.make_request(id);
         let msg = Message {
             kind: MessageType::ShortTunnelBuild,
             id: 221,
@@ -148,6 +151,54 @@ impl Lab {
             ))
         }
     }
+}
+
+#[tokio::test]
+async fn build_memory_follows_queued_and_checked_work_and_preserves_retries() {
+    let mut l = Lab::new(None).await;
+    let (_, payload) = l.make_request(27);
+    let msg = Message {
+        kind: MessageType::ShortTunnelBuild,
+        id: 221,
+        expiration_ms: NOW * 1000 + 60_000,
+        payload: &payload,
+    };
+    let budget = l.relay.shared.budget.clone();
+    let class = Class::Control;
+    let base = budget.used(class);
+    let queued = l
+        .relay
+        .prepare(&l.env, &mut l.pool, &l.link, &msg, false)
+        .unwrap();
+    let waiting = budget.used(class);
+    assert!(waiting >= base + payload.len());
+    drop(queued);
+    assert_eq!(budget.used(class), base);
+    let checked = l
+        .relay
+        .prepare(&l.env, &mut l.pool, &l.link, &msg, false)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(budget.used(class), waiting);
+    let pressure = budget
+        .charge(class, budget.general_limit(class) - waiting)
+        .unwrap();
+    assert!(matches!(
+        l.relay.finish(&mut l.env, &mut l.pool, *checked),
+        Err(Error::Budget(_))
+    ));
+    drop(pressure);
+    assert_eq!(budget.used(class), base);
+    // No replay key was burned when reply scratch was unavailable.
+    assert!(
+        !l.relay
+            .request(&mut l.env, &mut l.pool, &l.link, &msg)
+            .await
+            .unwrap()
+    );
+    assert!(l.relay.send(&l.env, &mut l.link).unwrap());
+    assert_eq!(budget.used(class), base);
 }
 
 #[tokio::test]

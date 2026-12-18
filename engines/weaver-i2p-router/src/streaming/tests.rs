@@ -953,10 +953,65 @@ async fn slow_reader_stalls_sender_and_releasing_a_slot_wakes_the_driver() {
 }
 
 #[tokio::test]
+async fn a_missing_packet_can_unlock_the_receive_window_at_the_stream_limit() {
+    let mut pair = Pair::with_budget(Budget::configured(64).unwrap());
+    let (mut left, mut right) = pair.connect().await;
+    let peer = pair.a.local.hash();
+    left.write_all(&[1, 2]).await.unwrap();
+    let first = pair.a.output(&pair.env).await.unwrap().unwrap();
+    left.write_u8(3).await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    left.write_u8(4).await.unwrap();
+    let last = pair.a.output(&pair.env).await.unwrap().unwrap();
+    assert!(once(right.read_u8()).is_pending());
+    let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
+    let _held = pair.budget.charge(Class::Streams, free).unwrap();
+
+    pair.b.input(&mut pair.env, peer, first.data).await.unwrap();
+    assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(1))));
+    // A partial read cannot release the stream's reserved packet.
+    assert!(matches!(
+        pair.b.input(&mut pair.env, peer, last.data.clone()).await,
+        Err(Error::Budget(_))
+    ));
+    assert_eq!(
+        pair.b.flows.values().next().unwrap().rx.ack(false).0,
+        Some(2)
+    );
+    assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(2))));
+    pair.b.input(&mut pair.env, peer, last.data).await.unwrap();
+    assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(3))));
+    assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(4))));
+}
+
+#[tokio::test]
+async fn flushing_a_cancelled_write_releases_its_granted_permit() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
+    let _held = pair
+        .budget
+        .charge(Class::Streams, free - window::send_bytes())
+        .unwrap();
+    let last = pair
+        .budget
+        .charge(Class::Streams, window::send_bytes())
+        .unwrap();
+    assert!(once(left.write(b"x")).is_pending());
+    drop(last);
+    assert!(once(right.write(b"y")).is_pending());
+    assert!(matches!(once(left.flush()), Poll::Ready(Ok(()))));
+    assert!(matches!(once(right.write(b"y")), Poll::Ready(Ok(1))));
+}
+
+#[tokio::test]
 async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() {
     for writer_waiting in [false, true] {
         let mut pair = Pair::new();
         let (mut left, mut right) = pair.connect().await;
+        // Keep the reserved receive slot occupied by an unread prefix.
+        right.write_u8(0).await.unwrap();
+        assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
         left.write_u8(1).await.unwrap();
         assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
         right.write_u8(2).await.unwrap();
@@ -974,13 +1029,14 @@ async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() 
             // The queued writer owns the released permit. The reverse
             // payload remains unacknowledged until its retransmission.
             assert!(matches!(result, Err(Error::Budget(_))));
-            assert_eq!(flow.rx.ack(false).0, Some(0));
+            assert_eq!(flow.rx.ack(false).0, Some(1));
             assert!(matches!(once(left.write(b"x")), Poll::Ready(Ok(1))));
             drop(pressure);
             pair.a.input(&mut pair.env, peer, reply.data).await.unwrap();
         } else {
             result.unwrap();
         }
+        assert!(matches!(once(left.read_u8()), Poll::Ready(Ok(0))));
         assert!(matches!(once(left.read_u8()), Poll::Ready(Ok(2))));
     }
 }

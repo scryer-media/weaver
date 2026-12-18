@@ -329,6 +329,8 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
     assert_eq!(b.hub.link(right).unwrap().remote(), address(1));
 
     let before = b.hub.discarded_bytes();
+    let budget = b.hub.link(right).unwrap().shared.budget.clone();
+    let pending_ack = budget.used(Class::Links);
     a.net.fault.inject.store(true, Ordering::Relaxed);
     let request = message(&a.env, 1);
     a.hub
@@ -338,6 +340,8 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
         .unwrap();
     a.hub.flush(&a.env).await.unwrap();
     b.message(right, &request).await;
+    // The saved final handshake packet is no longer needed.
+    assert!(budget.used(Class::Links) < pending_ack);
     assert!(a.hub.link(left).unwrap().shared.metrics.framing().1 > framing);
     let size = a.net.fault.size.load(Ordering::Relaxed);
     assert!(size > 40);

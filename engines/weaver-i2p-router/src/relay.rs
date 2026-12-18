@@ -20,7 +20,7 @@ use bytes::Bytes;
 pub use queue::Priority;
 use queue::{Bucket, Queues};
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant},
@@ -93,6 +93,8 @@ pub struct Counters {
 
 const LIFE: Duration = Duration::from_secs(600);
 const REFRESH: Duration = Duration::from_secs(39 * 60);
+const MAX_TUNNELS: u16 = 25_000;
+const TRANSIT_BYTES: usize = 1536 + size_of::<data::Hop>();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -114,7 +116,7 @@ impl Default for Options {
 impl Options {
     pub(crate) fn validate(self) -> Result<()> {
         if !(10..=90).contains(&self.share_percent)
-            || self.max_tunnels > 25000
+            || self.max_tunnels > MAX_TUNNELS
             || self.stop_after > LIFE
         {
             return Err(Error::Limits);
@@ -177,12 +179,14 @@ pub struct Relay {
     key: Arc<X25519>,
     policy: Option<Options>,
     available: u32,
-    table: HashMap<u32, Transit>,
+    table: HashMap<u32, Box<Transit>>,
     expiry: BTreeSet<(Instant, u32)>,
-    previous: HashMap<RouterHash, usize>,
+    previous: BTreeMap<RouterHash, usize>,
     duplicate: data::replay::Filter,
     starts: VecDeque<(Instant, RouterHash)>,
-    starting: HashMap<RouterHash, usize>,
+    starting: BTreeMap<RouterHash, usize>,
+    _control: Charge,
+    _index: Option<Charge>,
     data: Option<data::Data>,
     input: Bucket,
     queues: Queues,
@@ -224,6 +228,20 @@ impl Relay {
             },
             build::STARTS as u64,
         )?;
+        // The start limiter and empty roots of peer and deadline trees
+        // survive a drain. Only the enabled relay keeps a transit index.
+        let control = budget.charge(Class::Control, build::STARTS * 160 + 8192)?;
+        let index = if policy.is_some() {
+            // Account for spare buckets and rehashing even after a live
+            // limit increase. The much larger cipher state drops on expiry.
+            let slots = (budget.limit(Class::Relay) / TRANSIT_BYTES).min(usize::from(MAX_TUNNELS));
+            Some(budget.charge(
+                Class::Relay,
+                slots * 4 * (size_of::<(u32, Box<Transit>)>() + 1) + 128,
+            )?)
+        } else {
+            None
+        };
         let outbound = policy.and_then(|p| p.share(limits.outbound_kib));
         shared.transit.apply(now, outbound);
         let queues = Queues::new(
@@ -240,10 +258,12 @@ impl Relay {
             available: policy.map_or(0, |p| p.available(limits)),
             table: HashMap::new(),
             expiry: BTreeSet::new(),
-            previous: HashMap::new(),
+            previous: BTreeMap::new(),
             duplicate,
             starts: VecDeque::new(),
-            starting: HashMap::new(),
+            starting: BTreeMap::new(),
+            _control: control,
+            _index: index,
             data,
             input: Bucket::new(now, policy.and_then(|p| p.share(limits.inbound_kib))),
             queues,
@@ -543,7 +563,7 @@ impl Relay {
     }
 }
 
-fn decrement(counts: &mut HashMap<RouterHash, usize>, peer: RouterHash) {
+fn decrement(counts: &mut BTreeMap<RouterHash, usize>, peer: RouterHash) {
     if let Some(count) = counts.get_mut(&peer) {
         *count -= 1;
         if *count == 0 {

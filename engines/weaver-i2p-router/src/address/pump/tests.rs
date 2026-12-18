@@ -30,8 +30,11 @@ fn lease(expires: u32) -> [Lease; 1] {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_budget(Budget::new(64).unwrap()).await
+    }
+
+    async fn with_budget(budget: Budget) -> Self {
         let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
-        let budget = Budget::new(64).unwrap();
         let (_caps, rx) = watch::channel(Capabilities {
             generation: Generation(3),
             route: Some(RouteKey([1; 32])),
@@ -88,6 +91,15 @@ impl Fixture {
             .unwrap();
         rx
     }
+}
+
+#[tokio::test]
+async fn driver_queues_keep_their_reservation_after_the_pump_exits() {
+    let f = Fixture::new().await;
+    drop(f.pump);
+    let retained = f.budget.used(Class::Control);
+    drop(f.port);
+    assert_eq!(retained - f.budget.used(Class::Control), PUMP_BYTES);
 }
 
 #[tokio::test]
@@ -221,7 +233,7 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
 async fn batching_preserves_seeded_packet_order_and_link_charges() {
     let mut reference = Vec::new();
     for batch in [false, true] {
-        let mut f = Fixture::new().await;
+        let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
         let mut dials = Vec::new();
         let mut items = Vec::new();
         let mut expected = Vec::new();
@@ -242,7 +254,8 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
             dials.push(f.dial(keys.hash).await);
             let item = f.pump.next_stream().await.unwrap().unwrap();
             let peer = keys.hash;
-            let mut receiver = Crypto::new(keys, f.budget.clone()).unwrap();
+            // Remote endpoints own their own packet reserves.
+            let mut receiver = Crypto::new(keys, Budget::configured(64).unwrap()).unwrap();
             // Mix established sessions and new handshakes in the same batch.
             if seed < 313 {
                 receiver.publish(&lease(NOW + 600), NOW).unwrap();
@@ -257,6 +270,10 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
             expected.push((peer, item.0.data.clone(), receiver));
             items.push(item);
         }
+        // Filling the link frame pool must leave room for both forms of
+        // sealed output. Neither can consume the frame pool's last slot.
+        let frames = f.budget.general_limit(Class::Links) - f.budget.used(Class::Links);
+        let _full = f.budget.charge(Class::Links, frames).unwrap();
         let before = f.budget.used(Class::Links);
         if batch {
             f.pump.send_batch(items).await.unwrap();
@@ -383,7 +400,10 @@ async fn expired_dispatch_coalesces_lookup_without_replaying_the_old_segment() {
     assert!(f.port.out.try_recv().is_err());
     let now = NOW + 60;
     let wire = keys.sign(&lease(now + 600), now).unwrap();
-    let charge = f.budget.charge(Class::Directory, 2304).unwrap();
+    let charge = f
+        .budget
+        .charge(Class::Directory, records::PEER_BYTES)
+        .unwrap();
     let checked = Validated::verify(keys.hash, &wire, now, charge).unwrap();
     f.pump
         .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))
@@ -417,7 +437,10 @@ async fn expired_lease_refreshes_once_and_deferred_send_survives_control_pressur
     assert!(f.port.out.try_recv().is_err());
     let now = NOW + 60;
     let wire = keys.sign(&lease(now + 600), now).unwrap();
-    let charge = f.budget.charge(Class::Directory, 2304).unwrap();
+    let charge = f
+        .budget
+        .charge(Class::Directory, records::PEER_BYTES)
+        .unwrap();
     let checked = Validated::verify(keys.hash, &wire, now, charge).unwrap();
     let hold = f
         .budget

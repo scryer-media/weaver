@@ -85,6 +85,10 @@ pub trait Transport: sealed::Authenticated {
     fn generation(&self) -> Generation;
     fn peer(&self) -> RouterHash;
     fn enqueue(&mut self, env: &impl Env, wire: Vec<u8>) -> Result<()>;
+    /// A retryable relay item remains owned by the queue until admission.
+    fn enqueue_shared(&mut self, env: &impl Env, wire: &bytes::Bytes) -> Result<()> {
+        self.enqueue(env, wire.to_vec())
+    }
     fn enqueue_tunneled(&mut self, env: &mut impl Env, packets: &mut Packets<'_>) -> Result<()>
     where
         Self: Sized,
@@ -106,6 +110,9 @@ impl Transport for Link {
     fn enqueue(&mut self, _: &impl Env, wire: Vec<u8>) -> Result<()> {
         Ok(self.queue(&[Block::I2np(&wire)])?)
     }
+    fn enqueue_shared(&mut self, _: &impl Env, wire: &bytes::Bytes) -> Result<()> {
+        Ok(self.queue(&[Block::I2np(wire)])?)
+    }
 }
 impl sealed::Authenticated for crate::udp::Link {}
 impl Transport for crate::udp::Link {
@@ -117,6 +124,9 @@ impl Transport for crate::udp::Link {
     }
     fn enqueue(&mut self, env: &impl Env, wire: Vec<u8>) -> Result<()> {
         Ok(self.queue(env, wire.into())?)
+    }
+    fn enqueue_shared(&mut self, env: &impl Env, wire: &bytes::Bytes) -> Result<()> {
+        Ok(self.queue(env, wire.clone())?)
     }
 }
 

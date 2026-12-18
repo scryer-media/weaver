@@ -125,6 +125,8 @@ async fn previous_hop_cap_is_released_on_expiry_and_does_not_block_another_peer(
         ..Default::default()
     };
     let mut l = Lab::new(Some(policy)).await;
+    let budget = l.relay.shared.budget.clone();
+    let base = budget.used(Class::Relay);
     for id in 1..=4 {
         l.request(id, true).await;
     }
@@ -137,8 +139,10 @@ async fn previous_hop_cap_is_released_on_expiry_and_does_not_block_another_peer(
     assert_eq!(l.relay.previous[&PEER], 4);
     assert_eq!(l.relay.previous[&OTHER], 1);
     assert_eq!(l.relay.active(), 5);
+    assert_eq!(budget.used(Class::Relay), base + 5 * TRANSIT_BYTES);
     l.sim.advance(LIFE);
     l.relay.tick(&mut l.pool, l.env.now());
     assert!(l.relay.previous.is_empty());
     assert_eq!(l.relay.active(), 0);
+    assert_eq!(budget.used(Class::Relay), base);
 }

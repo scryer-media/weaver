@@ -46,6 +46,8 @@ enum LeaseState {
 
 pub(super) struct Port {
     pub owner: DestHash,
+    // The driver can still own queued output after the pump has exited.
+    _charge: Arc<Charge>,
     pub outbound: watch::Sender<Arc<[crate::tunnels::TunnelId]>>,
     leases: watch::Sender<LeaseState>,
     revision: u64,
@@ -79,6 +81,10 @@ impl Port {
 type Segment = (Outbound, Option<Dispatch>);
 type Segments = std::vec::IntoIter<Segment>;
 const CRYPTO_SCRATCH: usize = crate::budget::WORKER_SCRATCH;
+// Pump mailboxes and one blocked seal, lookup retry metadata, and the
+// driver's retained per-hop FIFO slots. Wire bytes have separate permits.
+pub(super) const PUMP_BYTES: usize =
+    64 * 1024 + PENDING * (2048 + FIFO_SLACK * size_of::<transport::Outgoing>());
 
 struct Sealed {
     ready: Vec<Out>,
@@ -119,7 +125,7 @@ pub(super) struct Pump<E> {
     output: mpsc::Sender<Out>,
     input: mpsc::Receiver<Input>,
     buffered: VecDeque<Input>,
-    _charge: Charge,
+    _charge: Arc<Charge>,
 }
 
 struct Dial {
@@ -153,7 +159,7 @@ impl<E: Env + Sync> Pump<E> {
         handle.route.check()?;
         let generation = handle.route.generation;
         let budget = handle.budget.clone();
-        let Ok(charge) = budget.charge(Class::Control, 65536) else {
+        let Ok(charge) = budget.charge(Class::Control, PUMP_BYTES) else {
             let _ = open.reply.send(Err(Error::Busy));
             return Err(Error::Busy);
         };
@@ -190,6 +196,7 @@ impl<E: Env + Sync> Pump<E> {
         let (paths, outbound) = watch::channel(Arc::from([]));
         let (listening, _status) = watch::channel(false);
         let owner = crypto.keys.hash;
+        let charge = Arc::new(charge);
         Ok((
             Self {
                 route: handle.route.clone(),
@@ -216,10 +223,11 @@ impl<E: Env + Sync> Pump<E> {
                 output,
                 input: rx,
                 buffered: VecDeque::new(),
-                _charge: charge,
+                _charge: charge.clone(),
             },
             Port {
                 owner,
+                _charge: charge,
                 outbound: paths,
                 leases,
                 revision: 0,
@@ -478,7 +486,7 @@ impl<E: Env + Sync> Pump<E> {
             .as_ref()
             .unwrap()
             .budget
-            .wait(Class::Links, packet.wire.len())
+            .wait_address_packet(packet.wire.len())
             .await
             .map_err(|_| Error::Busy)?;
         self.output
@@ -539,7 +547,7 @@ impl<E: Env + Sync> Pump<E> {
                 Err(Error::Down) => return Err(Error::Down),
                 Err(_) => continue,
             };
-            let Ok(charge) = crypto.budget.charge(Class::Links, packet.wire.len()) else {
+            let Ok(charge) = crypto.budget.address_packet(packet.wire.len()) else {
                 blocked = Some(packet);
                 break;
             };

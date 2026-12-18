@@ -20,7 +20,7 @@ fn sealed_frame_owns_every_reservation_until_dropped() {
             .is_err()
     );
     assert_eq!(budget.used(Class::Relay), 0);
-    let remaining = budget.limit(Class::Links) - 16 * 1024;
+    let remaining = budget.general_limit(Class::Links) - 16 * 1024;
     let rest = budget.charge(Class::Links, remaining).unwrap();
     assert!(budget.charge(Class::Links, 1).is_err());
     drop(frame);
@@ -85,6 +85,12 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
             }
             assert!(futures::poll!(&mut waiting).is_pending());
         }
+        reserved.push(budget.address_packet(ADDRESS_PACKETS).unwrap());
+        let bytes = crate::address::DESTINATION_RESERVE;
+        for _ in 0..(mib / 64 * 4).min(64) {
+            reserved.push(budget.destination(bytes).unwrap());
+        }
+        assert!(budget.destination(bytes).is_err());
         let mut total = 0u64;
         for usage in budget.snapshot().classes {
             assert_eq!(usage.used, usage.limit);
@@ -103,6 +109,49 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
                 .all(|usage| usage.used == 0)
         );
     }
+}
+
+#[tokio::test]
+async fn a_stalled_destination_cannot_take_another_destinations_last_packet() {
+    let budget = Budget::configured(64).unwrap();
+    let a = budget.clone().for_destination().unwrap();
+    let b = budget.clone().for_destination().unwrap();
+    let shared = a.address_packet(ADDRESS_PACKETS).unwrap();
+    let held = a.address_packet(16 * 1024).unwrap();
+    let mut queued = std::pin::pin!(a.wait_address_packet(1));
+    assert!(futures::poll!(&mut queued).is_pending());
+    let packet = b.wait_address_packet(8192).await.unwrap();
+    drop(b);
+    assert_eq!(budget.used(Class::Links), ADDRESS_PACKETS + 32 * 1024);
+    drop(packet);
+    assert_eq!(budget.used(Class::Links), ADDRESS_PACKETS + 16 * 1024);
+    drop(held);
+    drop(queued.await.unwrap());
+    drop(shared);
+}
+
+#[tokio::test]
+async fn sealed_address_packets_leave_space_for_their_next_link_frame() {
+    let budget = Budget::configured(64).unwrap();
+    let queued = budget.address_packet(ADDRESS_PACKETS).unwrap();
+    assert!(budget.address_packet(1).is_err());
+    assert!(
+        budget
+            .wait_address_packet(ADDRESS_PACKETS + 1)
+            .await
+            .is_err()
+    );
+    let mut next = std::pin::pin!(budget.wait_address_packet(128));
+    assert!(futures::poll!(&mut next).is_pending());
+    let frame = budget
+        .charge(Class::Links, budget.general_limit(Class::Links))
+        .unwrap();
+    assert_eq!(budget.used(Class::Links), budget.limit(Class::Links));
+    drop(queued);
+    let packet = next.await.unwrap();
+    assert!(budget.charge(Class::Links, 1).is_err());
+    drop((frame, packet));
+    assert_eq!(budget.used(Class::Links), 0);
 }
 
 #[tokio::test]

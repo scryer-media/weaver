@@ -53,8 +53,8 @@ pub use ports::{
         Listener, MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
     },
     store::{
-        Delta, HistoryBytes, Identity, IdentityError, Page, Prune, RouterInfoBytes, RouterStore,
-        StoredHistory, StoredRouter, TooLong, UnixSeconds,
+        CHECKPOINT_BATCH, Delta, HistoryBytes, Identity, IdentityError, Page, Prune,
+        RouterInfoBytes, RouterStore, StoredHistory, StoredRouter, TooLong, UnixSeconds,
     },
 };
 pub use weaver_i2p_proto::{DestHash, ROUTER_INFO_MAX, RouterHash};

@@ -147,7 +147,8 @@ pub struct Streams {
     generation: Generation,
     limit: usize,
     listener: Option<u16>,
-    flows: HashMap<u32, Flow>,
+    // Retired flows release their charge even when the map retains its buckets.
+    flows: HashMap<u32, Box<Flow>>,
     per_peer: HashMap<DestHash, usize>,
     unreported: HashSet<u32>,
     completed: VecDeque<u32>,
@@ -285,7 +286,7 @@ impl Streams {
         let handle = flow.mail.handle();
         self.unreported.insert(id);
         *self.per_peer.entry(flow.peer).or_default() += 1;
-        self.flows.insert(id, flow);
+        self.flows.insert(id, Box::new(flow));
         self.ready.push(id);
         Ok((id, handle))
     }
@@ -321,6 +322,7 @@ impl Streams {
                 .then_some(id)
             })
             .ok_or(Error::Full)?;
+        const { assert!(size_of::<Flow>() <= 2048) };
         let charge = self
             .budget
             .charge(Class::Streams, WINDOW * 2 * size_of::<usize>() + 2048)?;
@@ -336,7 +338,7 @@ impl Streams {
             retired: Arc::default(),
             tx: SendWindow::new(),
             lane: pacing::Lane::default(),
-            rx: Receive::new(),
+            rx: Receive::new(&self.budget)?,
             ack: None,
             unacked: 0,
             timer: None,
@@ -479,7 +481,7 @@ impl Streams {
             self.backlog.insert((now, id));
             self.incoming.insert((peer, remote), id);
             *self.per_peer.entry(peer).or_default() += 1;
-            self.flows.insert(id, flow);
+            self.flows.insert(id, Box::new(flow));
             self.ready.push(id);
         }
         Ok(())

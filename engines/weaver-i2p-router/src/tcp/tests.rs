@@ -270,10 +270,12 @@ async fn handshake_records_and_revocation() {
     let mut inbound = inbound.unwrap();
     assert_eq!(out.peer(), server.hash());
     assert_eq!(inbound.peer(), client.hash());
-    assert_eq!(
-        inbound.confirmed_record.as_ref().unwrap().hash(),
-        client.hash()
-    );
+    let used = server.shared.budget.used(Class::Links);
+    let (confirmed, charge) = inbound.confirmed_record.take().unwrap();
+    assert_eq!(confirmed.hash(), client.hash());
+    let bytes = confirmed.wire().len() + 32;
+    drop((confirmed, charge));
+    assert_eq!(server.shared.budget.used(Class::Links), used - bytes);
     out.receive(&env, |mut blocks| {
         assert!(matches!(blocks.next(),Some(Block::RouterInfo{record,..}) if record == remote))
     })

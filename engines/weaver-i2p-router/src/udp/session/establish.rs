@@ -682,7 +682,10 @@ impl Hub {
                 let mut link = self.make_link(peer, ids, confirmed.secrets, false, now)?;
                 let blocks = packet::blocks(&confirmed.payload).map_err(packet_error)?;
                 let batch = link.data.input(0, true, &blocks, now, wall(env)?)?;
-                link.confirmed = Some(wire);
+                // The flight is released at installation. Keep the replay
+                // datagram charged until authenticated traffic confirms ACK.
+                let retained = link.shared.budget.charge(Class::Links, wire.len() + 32)?;
+                link.confirmed = Some((wire, retained));
                 link.slot = Some(f._charge.1);
                 self.core.install(link, Some(ri))?;
                 self.core

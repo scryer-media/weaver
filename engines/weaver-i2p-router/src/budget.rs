@@ -58,6 +58,9 @@ const fn memory_ceiling(permits: u64) -> u32 {
 
 /// Enough to seal one address batch even if its packets hold all general control bytes.
 pub(crate) const WORKER_SCRATCH: usize = 128 * 1024;
+// A destination keeps the sealed packet until the next link accepts its
+// own frame. Neither side may consume the other's last credit.
+pub(crate) const ADDRESS_PACKETS: usize = 1024 * 1024;
 
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.
@@ -82,11 +85,14 @@ impl Snapshot {
 }
 
 struct Pool {
+    // A private subpool keeps its parent reservation until the last
+    // packet leaves the driver, even if its destination has closed.
+    _backing: Option<Charge>,
     limit: usize,
     general: usize,
     permits: Arc<Semaphore>,
     reseed: Option<Arc<Semaphore>>,
-    // Control reserves worker scratch. Directory reserves direct lookups.
+    // Worker scratch, address packets, direct lookups or new destinations.
     progress: Option<Arc<Semaphore>>,
     checkpoint: Option<Arc<Semaphore>>,
     issued: AtomicUsize,
@@ -95,6 +101,22 @@ struct Pool {
 }
 
 impl Pool {
+    fn new(limit: usize, reseed: usize, progress: usize, checkpoint: usize) -> Self {
+        let general = limit - reseed - progress - checkpoint;
+        Self {
+            _backing: None,
+            limit,
+            general,
+            permits: Arc::new(Semaphore::new(general)),
+            reseed: (reseed != 0).then(|| Arc::new(Semaphore::new(reseed))),
+            progress: (progress != 0).then(|| Arc::new(Semaphore::new(progress))),
+            checkpoint: (checkpoint != 0).then(|| Arc::new(Semaphore::new(checkpoint))),
+            issued: AtomicUsize::new(0),
+            high_water: AtomicUsize::new(0),
+            refusals: AtomicU64::new(0),
+        }
+    }
+
     fn issued(self: &Arc<Self>, permit: OwnedSemaphorePermit) -> Charge {
         let bytes = permit.num_permits();
         let used = self.issued.fetch_add(bytes, Relaxed) + bytes;
@@ -114,6 +136,7 @@ impl Pool {
 #[derive(Clone)]
 pub struct Budget {
     pools: [Arc<Pool>; Class::ALL.len()],
+    local_packets: Option<Arc<Pool>>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -199,11 +222,19 @@ impl Budget {
             return Err(Error::InvalidLimit);
         }
         Ok(Self {
+            local_packets: None,
             pools: std::array::from_fn(|i| {
                 let limit = limits[i];
                 let progress = match Class::ALL[i] {
                     Class::Control if reserve[i] != 0 => WORKER_SCRATCH,
+                    Class::Links if reserve[Class::Control as usize] != 0 => ADDRESS_PACKETS,
                     Class::Directory if reserve[i] != 0 => crate::directory::lookup::DIRECT_BYTES,
+                    // A busy destination can open additional ratchets only from
+                    // the shared remainder. Protect the first ratchet and base
+                    // state of four destinations per 64 MiB (up to 64).
+                    Class::Sessions if reserve[Class::Control as usize] != 0 => {
+                        (mib as usize / 64 * 4).min(64) * crate::address::DESTINATION_RESERVE
+                    }
                     _ => 0,
                 };
                 let checkpoint = if Class::ALL[i] == Class::Control && reserve[i] != 0 {
@@ -211,18 +242,7 @@ impl Budget {
                 } else {
                     0
                 };
-                let general = limit - reserve[i] - progress - checkpoint;
-                Arc::new(Pool {
-                    limit,
-                    general,
-                    permits: Arc::new(Semaphore::new(general)),
-                    reseed: (reserve[i] != 0).then(|| Arc::new(Semaphore::new(reserve[i]))),
-                    progress: (progress != 0).then(|| Arc::new(Semaphore::new(progress))),
-                    checkpoint: (checkpoint != 0).then(|| Arc::new(Semaphore::new(checkpoint))),
-                    issued: AtomicUsize::new(0),
-                    high_water: AtomicUsize::new(0),
-                    refusals: AtomicU64::new(0),
-                })
+                Arc::new(Pool::new(limit, reserve[i], progress, checkpoint))
             }),
         })
     }
@@ -321,15 +341,72 @@ impl Budget {
         }
     }
 
+    /// A destination without a path can pin its whole queue. Give each
+    /// admitted destination room for a maximum garlic packet of its own.
+    pub(crate) fn for_destination(mut self) -> Result<Self, Error> {
+        if self.pools[Class::Links as usize].progress.is_some() {
+            const LOCAL: usize = 16 * 1024;
+            let mut pool = Pool::new(LOCAL, 0, 0, 0);
+            pool._backing = Some(self.charge(Class::Links, LOCAL)?);
+            self.local_packets = Some(Arc::new(pool));
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn address_packet(&self, bytes: usize) -> Result<Charge, Error> {
+        let pool = &self.pools[Class::Links as usize];
+        let Some(queue) = &pool.progress else {
+            return self.charge(Class::Links, bytes);
+        };
+        let count = u32::try_from(bytes).map_err(|_| pool.refused(Class::Links))?;
+        if let Ok(permit) = queue.clone().try_acquire_many_owned(count) {
+            return Ok(pool.issued(permit));
+        }
+        if let Some(local) = &self.local_packets
+            && let Ok(permit) = local.permits.clone().try_acquire_many_owned(count)
+        {
+            return Ok(local.issued(permit));
+        }
+        Err(pool.refused(Class::Links))
+    }
+
+    pub(crate) async fn wait_address_packet(&self, bytes: usize) -> Result<Charge, Error> {
+        let pool = &self.pools[Class::Links as usize];
+        let Some(queue) = &pool.progress else {
+            return self.wait(Class::Links, bytes).await;
+        };
+        if bytes > ADDRESS_PACKETS {
+            return Err(pool.refused(Class::Links));
+        }
+        let shared = queue.clone().acquire_many_owned(bytes as u32);
+        if let Some(local) = &self.local_packets && bytes <= local.limit {
+            tokio::select! {
+                biased;
+                p = shared => p.map(|p| pool.issued(p)),
+                p = local.permits.clone().acquire_many_owned(bytes as u32) => p.map(|p| local.issued(p)),
+            }
+        } else {
+            shared.await.map(|p| pool.issued(p))
+        }.map_err(|_| pool.refused(Class::Links))
+    }
+
     pub(crate) fn direct_lookup(&self, bytes: usize) -> Result<Charge, Error> {
-        let pool = &self.pools[Class::Directory as usize];
+        self.progress(Class::Directory, bytes)
+    }
+
+    pub(crate) fn destination(&self, bytes: usize) -> Result<Charge, Error> {
+        self.progress(Class::Sessions, bytes)
+    }
+
+    fn progress(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
+        let pool = &self.pools[class as usize];
         if let Some(permits) = &pool.progress
             && let Ok(count) = u32::try_from(bytes)
             && let Ok(permit) = permits.clone().try_acquire_many_owned(count)
         {
             return Ok(pool.issued(permit));
         }
-        self.charge(Class::Directory, bytes)
+        self.charge(class, bytes)
     }
 
     pub(crate) fn reseed(&self, class: Class, bytes: usize) -> Result<Charge, Error> {

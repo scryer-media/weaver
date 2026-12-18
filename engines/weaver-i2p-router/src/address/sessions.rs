@@ -27,10 +27,18 @@ use weaver_i2p_proto::{
     },
 };
 
-const MAX_SESSIONS: usize = 256;
+// A tag stores the stable timer slot, one byte for up to 256 owners.
+const MAX_SESSIONS: usize = u8::MAX as usize + 1;
 const PER_PEER: usize = 4;
 type Slot = (DestHash, u64);
-const SESSION_RESERVE: usize = ratchet::SESSION_BYTES + ratchet::MAX_TAGS * 128;
+// A tag and owner use nine bytes plus a hash table control byte. Allow for
+// table growth and up to twice the live set before shrinking, plus 4 KiB
+// per session for peer indices, update queues and expiry records.
+const SESSION_RESERVE: usize = ratchet::SESSION_BYTES + ratchet::MAX_TAGS * 48 + 4096;
+// The first ratchet is part of destination admission. All further ratchets
+// compete for the shared session budget, independent of address count.
+pub(crate) const DESTINATION_RESERVE: usize =
+    192 * 1024 + super::records::CACHE_INDICES + SESSION_RESERVE;
 
 pub(super) struct Crypto {
     pub keys: Keys,
@@ -41,7 +49,10 @@ pub(super) struct Crypto {
     alternate: [Option<Bytes>; 2],
     revision: u64,
     pub(super) budget: Budget,
-    tags: HashMap<[u8; 8], Slot>,
+    tags: HashMap<[u8; 8], u8>,
+    owners: Box<[Option<Slot>]>,
+    extra: Vec<Charge>,
+    peak: usize,
     peers: HashMap<Slot, State>,
     by_peer: HashMap<DestHash, VecDeque<Slot>>,
     timers: crate::timers::Timers<u32, Slot>,
@@ -64,7 +75,6 @@ struct State {
     used: u64,
     pending: VecDeque<((u16, u16), u64)>,
     update_due: Option<u32>,
-    _charge: Charge,
 }
 
 enum Phase {
@@ -127,7 +137,7 @@ impl From<lease::Error> for Error {
 impl Crypto {
     pub fn new(keys: Keys, budget: Budget) -> Result<Self> {
         let charge = budget
-            .charge(Class::Sessions, 192 * 1024 + super::records::CACHE_INDICES)
+            .destination(DESTINATION_RESERVE)
             .map_err(|_| Error::Busy)?;
         Ok(Self {
             keys,
@@ -137,8 +147,11 @@ impl Crypto {
             leases: Vec::new(),
             alternate: [None, None],
             revision: 0,
-            budget,
+            budget: budget.for_destination().map_err(|_| Error::Busy)?,
             tags: HashMap::new(),
+            owners: vec![None; MAX_SESSIONS].into_boxed_slice(),
+            extra: Vec::new(),
+            peak: 0,
             peers: HashMap::new(),
             timers: crate::timers::Timers::new(MAX_SESSIONS),
             recent: Replay::default(),
@@ -148,7 +161,6 @@ impl Crypto {
             updates: BTreeSet::new(),
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
-
             _charge: charge,
         })
     }
@@ -206,6 +218,25 @@ impl Crypto {
     }
 
     fn remove(&mut self, peer: Slot) {
+        if !self.unlink(peer) {
+            return;
+        }
+        let _released = self.extra.pop();
+        // Hash tables retain their allocation on removal. Shrink on each
+        // halving so an idle address cannot keep a full index uncharged.
+        if self.peers.len() * 2 <= self.peak {
+            self.peak = self.peers.len();
+            self.tags.shrink_to_fit();
+            self.peers.shrink_to_fit();
+            self.by_peer.shrink_to_fit();
+            self.previous.shrink_to_fit();
+            self.extra.shrink_to_fit();
+        }
+    }
+
+    // Replacing a chain reuses its reservation without releasing it to a
+    // competing address between eviction and installation.
+    fn unlink(&mut self, peer: Slot) -> bool {
         if let Some((at, _)) = self.previous.remove(&peer) {
             self.retirement.remove(&(at, peer));
         }
@@ -220,24 +251,29 @@ impl Crypto {
                 self.by_peer.remove(&peer.0);
             }
             self.timers.release(state.timer);
+            let owner = state.timer.expect("admitted session") as u8;
+            self.owners[usize::from(owner)] = None;
+            let mut forget = |tag| {
+                // A collision in a key update must leave the other owner intact.
+                if let std::collections::hash_map::Entry::Occupied(entry) = self.tags.entry(tag)
+                    && *entry.get() == owner
+                {
+                    entry.remove();
+                }
+            };
             match state.phase {
-                Phase::Opening(init) => {
-                    for tag in init.tags() {
-                        self.tags.remove(&tag);
-                    }
-                }
-                Phase::Active(active) => {
-                    for tag in active.tags() {
-                        self.tags.remove(&tag);
-                    }
-                }
+                Phase::Opening(init) => init.tags().for_each(&mut forget),
+                Phase::Active(active) => active.tags().for_each(&mut forget),
                 Phase::Answering(_) => {}
             }
+            return true;
         }
+        false
     }
 
     pub fn deadline(&self) -> Option<u32> {
         [
+            self.cache.deadline(),
             self.timers.first().map(|v| v.0),
             self.retirement.first().map(|v| v.0),
             self.updates.first().map(|v| v.0),
@@ -248,6 +284,7 @@ impl Crypto {
     }
 
     pub fn expire(&mut self, now: u32) {
+        self.cache.expire(now);
         while let Some(peer) = self.timers.fire(now) {
             self.remove(peer);
         }
@@ -285,7 +322,7 @@ impl Crypto {
         }
         // Concurrent handshakes have independent reply tags. Keep the
         // prior chains for reordering instead of replacing a peer's keys.
-        if let Some(slots) = self.by_peer.get(&peer)
+        let victim = if let Some(slots) = self.by_peer.get(&peer)
             && slots.len() == PER_PEER
         {
             let victim = slots
@@ -294,32 +331,36 @@ impl Crypto {
                 .copied()
                 .find(|id| local || !self.peers[id].local)
                 .ok_or(Error::Busy)?;
-            self.remove(victim);
-        }
-        // Reserve the active session up front. A valid reply must never
-        // need to evict another session to complete its own handshake.
-        let charge = loop {
-            if self.peers.len() < MAX_SESSIONS
-                && let Ok(charge) = self.budget.charge(Class::Sessions, SESSION_RESERVE)
-            {
-                break charge;
-            }
+            Some(victim)
+        } else if self.peers.is_empty() {
+            None
+        } else if self.peers.len() < MAX_SESSIONS
+            && let Ok(charge) = self.budget.charge(Class::Sessions, SESSION_RESERVE)
+        {
+            self.extra.push(charge);
+            None
+        } else {
             let ((protected, _), victim) = self.lru.first().ok_or(Error::Busy)?;
             if !local && protected {
                 return Err(Error::Busy);
             }
-            self.remove(victim);
+            Some(victim)
         };
+        if let Some(victim) = victim {
+            self.unlink(victim);
+        }
         self.tick = self.tick.wrapping_add(1);
         let slot = (peer, self.tick);
+        let mut timer = None;
+        self.timers.set(&mut timer, now.saturating_add(60), slot);
+        let owner = timer.expect("admitted session") as u8;
+        self.owners[usize::from(owner)] = Some(slot);
         if let Phase::Opening(init) = &phase {
             for tag in init.tags() {
-                self.tags.insert(tag, slot);
+                self.tags.insert(tag, owner);
             }
         }
-        let mut timer = None;
         let mut recency = None;
-        self.timers.set(&mut timer, now.saturating_add(60), slot);
         self.lru.set(&mut recency, (local, self.tick), slot);
         self.peers.insert(
             slot,
@@ -333,9 +374,10 @@ impl Crypto {
                 used: self.tick,
                 pending: VecDeque::new(),
                 update_due: None,
-                _charge: charge,
             },
         );
+        self.peak = self.peak.max(self.peers.len());
+        debug_assert_eq!(self.extra.len() + 1, self.peers.len());
         self.prefer(slot);
         Ok(slot)
     }
@@ -351,8 +393,9 @@ impl Crypto {
                 self.tags.remove(&tag);
             }
         }
+        let owner = state.timer.expect("admitted session") as u8;
         for tag in session.tags() {
-            self.tags.insert(tag, slot);
+            self.tags.insert(tag, owner);
         }
         state.phase = Phase::Active(Box::new(session));
         self.update(slot, Some(now))?;
@@ -365,24 +408,24 @@ impl Crypto {
         let Phase::Active(session) = &mut state.phase else {
             return Err(Error::Unreachable);
         };
+        let owner = state.timer.expect("admitted session") as u8;
         let mut conflict = false;
         for change in session.changes() {
             match change {
                 TagChange::Add(tag) => {
-                    if self.tags.get(&tag).is_some_and(|p| *p != peer) {
+                    if *self.tags.entry(tag).or_insert(owner) != owner {
                         conflict = true;
                         break;
                     }
-                    self.tags.insert(tag, peer);
                 }
                 TagChange::Remove(tag) => {
                     self.tags.remove(&tag);
                 }
-                TagChange::Reset => self.tags.retain(|_, p| *p != peer),
+                TagChange::Reset => self.tags.retain(|_, p| *p != owner),
             }
         }
         if conflict {
-            self.tags.retain(|_, p| *p != peer);
+            self.tags.retain(|_, p| *p != owner);
             self.remove(peer);
             return Err(Error::Unreachable);
         }
@@ -634,7 +677,10 @@ impl Crypto {
             return Err(Error::Unreachable);
         }
         let tag = *wire.first_chunk::<8>().ok_or(Error::Unreachable)?;
-        let known = self.tags.get(&tag).copied();
+        let known = self
+            .tags
+            .get(&tag)
+            .and_then(|&i| self.owners[usize::from(i)]);
         let mut opening = None;
         let plain = if let Some(peer) = known {
             self.tagged(peer, tag, wire, now)?
@@ -793,8 +839,11 @@ mod tests {
     const NOW: u32 = 1800000000;
 
     fn party(env: &mut impl Env, n: u8) -> Crypto {
-        let mut crypto =
-            Crypto::new(Keys::generate(env).unwrap(), Budget::new(64).unwrap()).unwrap();
+        party_on(env, n, Budget::new(64).unwrap())
+    }
+
+    fn party_on(env: &mut impl Env, n: u8, budget: Budget) -> Crypto {
+        let mut crypto = Crypto::new(Keys::generate(env).unwrap(), budget).unwrap();
         crypto
             .publish(
                 &[Lease {
@@ -928,6 +977,82 @@ mod tests {
     }
 
     #[test]
+    fn idle_lease_schedules_its_own_expiry_without_a_lookup_or_ratchet() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(76);
+        let mut local = party(&mut env, 1);
+        let remote = party(&mut env, 2);
+        know(&mut local, &remote);
+        assert!(local.peers.is_empty());
+        assert_eq!(local.deadline(), Some(NOW + 600));
+        local.expire(NOW + 599);
+        assert!(!local.cache.leases(remote.keys.hash).is_empty());
+        local.expire(NOW + 600);
+        assert_eq!(local.deadline(), None);
+        assert!(local.cache.leases(remote.keys.hash).is_empty());
+        assert_eq!(local.budget.used(Class::Directory), 0);
+    }
+
+    fn establish(env: &mut impl Env, local: &mut Crypto, remote: &mut Crypto) {
+        know(local, remote);
+        let open = local.send(env, remote.keys.hash, None, NOW).unwrap();
+        assert!(remote.receive(parse(&open), NOW).unwrap().reply);
+        let reply = remote.send(env, local.keys.hash, None, NOW).unwrap();
+        local.receive(parse(&reply), NOW).unwrap();
+        assert!(local.can_seal_inline(remote.keys.hash, NOW));
+    }
+
+    #[test]
+    fn busy_address_leaves_other_destinations_a_first_ratchet_and_releases_idle_indices() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(42);
+        let budget = Budget::configured(64).unwrap();
+        let mut busy = party_on(&mut env, 1, budget.clone());
+        let extra = budget.general_limit(Class::Sessions) / SESSION_RESERVE;
+        let mut remote = party(&mut env, 2);
+        establish(&mut env, &mut busy, &mut remote);
+        for _ in 0..extra {
+            let mut other = party(&mut env, 3);
+            establish(&mut env, &mut busy, &mut other);
+        }
+        assert_eq!(busy.peers.len(), extra + 1);
+        assert_eq!(
+            budget.used(Class::Sessions),
+            DESTINATION_RESERVE + extra * SESSION_RESERVE
+        );
+        assert!(budget.charge(Class::Sessions, SESSION_RESERVE).is_err());
+        let mut others = [4, 5, 6].map(|n| party_on(&mut env, n, budget.clone()));
+        for local in &mut others {
+            establish(&mut env, local, &mut remote);
+        }
+        assert_eq!(
+            budget.used(Class::Sessions),
+            4 * DESTINATION_RESERVE + extra * SESSION_RESERVE
+        );
+        // Exercise the same remote through four independent tag spaces.
+        for local in others.iter_mut().chain(std::iter::once(&mut busy)) {
+            let packet = local
+                .send(&mut env, remote.keys.hash, Some(b"\0\0\0\x03one"), NOW + 1)
+                .unwrap();
+            let got = remote.receive(parse(&packet), NOW + 1).unwrap();
+            assert_eq!(got.peer, local.keys.hash);
+            assert_eq!(got.data[0].as_ref(), b"\0\0\0\x03one");
+        }
+        let peak = busy.tags.capacity();
+        busy.expire(NOW + 600);
+        assert_eq!(busy.peers.len(), 1);
+        assert!(busy.primary(remote.keys.hash).is_some());
+        assert!(busy.tags.capacity() < peak);
+        assert_eq!(budget.used(Class::Sessions), 4 * DESTINATION_RESERVE);
+        busy.expire(NOW + 601);
+        assert_eq!(busy.deadline(), None);
+        assert_eq!(busy.tags.capacity(), 0);
+        assert_eq!(busy.peers.capacity(), 0);
+        assert_eq!(busy.by_peer.capacity(), 0);
+        assert!(busy.owners.iter().all(Option::is_none));
+        drop((busy, others));
+        assert_eq!(budget.used(Class::Sessions), 0);
+    }
+
+    #[test]
     fn crossed_opens_and_early_second_send_keep_independent_reply_tags() {
         let mut env = Simulation::new(UNIX_EPOCH).env(221);
         let mut a = party(&mut env, 1);
@@ -1031,9 +1156,7 @@ mod tests {
             .budget
             .charge(
                 Class::Sessions,
-                a.budget.limit(Class::Sessions)
-                    - a.budget.used(Class::Sessions)
-                    - 2 * SESSION_RESERVE,
+                a.budget.limit(Class::Sessions) - a.budget.used(Class::Sessions) - SESSION_RESERVE,
             )
             .unwrap();
         a.send(&mut env, b.keys.hash, None, NOW).unwrap();

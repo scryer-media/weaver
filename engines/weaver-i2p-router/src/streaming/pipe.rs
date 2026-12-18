@@ -17,15 +17,14 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::Notify,
 };
-use weaver_i2p_proto::streaming::MTU;
 
+use super::window::send_bytes;
 use crate::{
     BoxFuture, Stream,
     budget::{Budget, Charge, Class, Error},
 };
 
 pub(super) const CHUNKS: usize = 32;
-pub(super) const PACKET_BYTES: usize = MTU + 224;
 
 pub(super) struct Chunk {
     pub bytes: Bytes,
@@ -254,7 +253,7 @@ impl AsyncWrite for Handle {
         std::task::ready!(io.writable(cx))?;
         let future = io.wait.get_or_insert_with(|| {
             let budget = self.mail.budget.clone();
-            Box::pin(async move { budget.wait(Class::Streams, PACKET_BYTES).await })
+            Box::pin(async move { budget.wait(Class::Streams, send_bytes()).await })
         });
         let charge = match future.as_mut().poll(cx) {
             Poll::Pending => {
@@ -277,6 +276,8 @@ impl AsyncWrite for Handle {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut io = self.mail.lock();
+        // A cancelled write may already own permits in its pending waiter.
+        io.wait = None;
         if let Some(error) = io.error {
             return Poll::Ready(Err(error.into()));
         }

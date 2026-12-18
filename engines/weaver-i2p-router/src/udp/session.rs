@@ -65,7 +65,7 @@ pub struct Link {
     observed: Option<SocketAddr>,
     // Only remember the final authenticated handshake datagram while
     // the first ACK may still need repeating.
-    confirmed: Option<Bytes>,
+    confirmed: Option<(Bytes, Charge)>,
     timer: Option<u32>,
     ready: Option<u32>,
     blocked: bool,
@@ -657,7 +657,12 @@ impl Core {
         let Some(link) = self.links.get_mut(&id) else {
             return false;
         };
-        if link.remote() == from && link.confirmed.as_deref() == Some(wire) {
+        if link.remote() == from
+            && link
+                .confirmed
+                .as_ref()
+                .is_some_and(|(saved, _)| saved.as_ref() == wire)
+        {
             link.data.confirmed(now);
             self.ready.insert(&mut link.ready, id);
             return true;

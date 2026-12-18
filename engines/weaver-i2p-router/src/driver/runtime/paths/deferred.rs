@@ -15,6 +15,17 @@ struct Lane<T> {
     packets: VecDeque<T>,
 }
 
+impl<T> Lane<T> {
+    fn trim(&mut self) {
+        // A succession of full lanes must not leave every first hop
+        // retaining the capacity of the entire address queue.
+        let len = self.packets.len();
+        if self.packets.capacity() > crate::address::FIFO_SLACK * len {
+            self.packets.shrink_to(2 * len);
+        }
+    }
+}
+
 pub(super) struct Deferred<T> {
     lanes: HashMap<RouterHash, Lane<T>>,
     deadlines: BTreeSet<(Instant, RouterHash)>,
@@ -97,6 +108,8 @@ impl<T> Deferred<T> {
         if lane.packets.is_empty() {
             self.lanes.remove(&peer);
             self.deadlines.pop_first();
+        } else {
+            lane.trim();
         }
         self.len -= 1;
         Some((peer, item))
@@ -111,9 +124,31 @@ impl<T> Deferred<T> {
                 self.deadlines.remove(&(lane.retry, *peer));
                 return false;
             }
+            lane.trim();
             true
         });
     }
+}
+
+#[test]
+fn rotating_full_lanes_retains_only_the_reserved_fifo_slots() {
+    let now = Instant::now();
+    let mut q = Deferred::default();
+    for index in 0..CAPACITY {
+        let peer = RouterHash::new([index as u8; 32]);
+        q.retry(peer, true, now);
+        while !q.full() {
+            assert!(q.append(peer, false).is_none());
+        }
+        q.retain(|keep| *keep);
+        let slots: usize = q.lanes.values().map(|lane| lane.packets.capacity()).sum();
+        assert!(slots <= crate::address::FIFO_SLACK * q.len);
+    }
+    assert!(q.full());
+    for _ in 0..CAPACITY {
+        assert!(q.next(now).unwrap().1);
+    }
+    assert!(q.next(now).is_none());
 }
 
 #[test]

@@ -104,7 +104,7 @@ pub(super) struct Peer {
     recency: Option<u32>,
     deadline: Option<u32>,
     pub local: bool,
-    _charge: Charge,
+    charge: Charge,
 }
 
 impl Peer {
@@ -138,7 +138,7 @@ impl Peer {
             recency: None,
             deadline: None,
             local,
-            _charge: charge,
+            charge,
         }
     }
 
@@ -155,9 +155,12 @@ impl Peer {
 
 const CAPACITY: usize = 512;
 pub(super) const CACHE_INDICES: usize = 64 * 1024;
+// Public destination, up to eight keys, sixteen leases and table backing.
+pub(super) const PEER_BYTES: usize = 2304;
 
 pub(super) struct Cache {
     rows: HashMap<DestHash, Peer>,
+    peak: usize,
     order: Timers<(bool, u64), DestHash>,
     expiry: Timers<u32, DestHash>,
     tick: u64,
@@ -167,6 +170,7 @@ impl Default for Cache {
     fn default() -> Self {
         Self {
             rows: HashMap::new(),
+            peak: 0,
             order: Timers::new(CAPACITY),
             expiry: Timers::new(CAPACITY),
             tick: 0,
@@ -175,10 +179,26 @@ impl Default for Cache {
 }
 
 impl Cache {
-    fn remove(&mut self, hash: DestHash) {
-        if let Some(peer) = self.rows.remove(&hash) {
-            self.order.release(peer.recency);
-            self.expiry.release(peer.deadline);
+    fn remove(&mut self, hash: DestHash) -> Option<Charge> {
+        let peer = self.rows.remove(&hash)?;
+        self.order.release(peer.recency);
+        self.expiry.release(peer.deadline);
+        Some(peer.charge)
+    }
+
+    pub fn deadline(&self) -> Option<u32> {
+        self.expiry.first().map(|(at, _)| at)
+    }
+
+    pub fn expire(&mut self, now: u32) {
+        while let Some(key) = self.expiry.fire(now) {
+            drop(self.remove(key));
+        }
+        // Reclaim the backing once a third of the cache has expired, even
+        // if those expiries were spread over many different deadlines.
+        if self.peak != 0 && self.rows.len() * 3 <= self.peak * 2 {
+            self.rows.shrink_to_fit();
+            self.peak = self.rows.len();
         }
     }
 
@@ -189,9 +209,7 @@ impl Cache {
     }
 
     pub fn get(&mut self, hash: DestHash, now: u32) -> Option<&Peer> {
-        while let Some(key) = self.expiry.fire(now) {
-            self.remove(key);
-        }
+        self.expire(now);
         let peer = self.rows.get_mut(&hash)?;
         self.order.cancel(peer.recency);
         self.tick = self.tick.wrapping_add(1);
@@ -222,11 +240,11 @@ impl Cache {
             self.protect(expected);
             return Ok(dest);
         }
-        self.remove(expected);
+        drop(self.remove(expected));
         if self.rows.len() >= CAPACITY
             && let Some((_, oldest)) = self.order.first()
         {
-            self.remove(oldest);
+            drop(self.remove(oldest));
         }
         let destination = record.peer.destination.clone();
         self.install(expected, record.peer);
@@ -261,20 +279,22 @@ impl Cache {
                 return Ok(());
             }
         }
-        self.remove(hash);
-        let charge = loop {
-            if self.rows.len() < CAPACITY
-                && let Ok(charge) = budget.charge(Class::Directory, 2304)
-            {
-                break charge;
-            }
+        // Reuse the charge across a renewal or replacement. A competing
+        // destination cannot take the released space in between.
+        let charge = if let Some(charge) = self.remove(hash) {
+            charge
+        } else if self.rows.len() < CAPACITY
+            && let Ok(charge) = budget.charge(Class::Directory, PEER_BYTES)
+        {
+            charge
+        } else {
             let Some(((protected, _), oldest)) = self.order.first() else {
                 return Err(Error::Busy);
             };
             if protected && !local {
                 return Err(Error::Busy);
             }
-            self.remove(oldest);
+            self.remove(oldest).ok_or(Error::Busy)?
         };
         self.install(hash, Peer::from_record(record, expires, local, charge));
         Ok(())
@@ -287,6 +307,7 @@ impl Cache {
             .set(&mut peer.recency, (peer.local, peer.used), hash);
         self.expiry.set(&mut peer.deadline, peer.expires, hash);
         self.rows.insert(hash, peer);
+        self.peak = self.peak.max(self.rows.len());
     }
 }
 
@@ -319,7 +340,7 @@ fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
             DestHash::new(key)
         };
         for i in 0..CAPACITY as u32 {
-            let charge = budget.charge(Class::Directory, 2304).unwrap();
+            let charge = budget.charge(Class::Directory, PEER_BYTES).unwrap();
             let end = now + 1 + i % 29;
             let local = i % 5 == 0;
             cache.install(hash(i), Peer::from_record(&record, end, local, charge));
@@ -337,14 +358,27 @@ fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
             order.insert((local, cache.tick, key));
             assert!(cache.order.first() == order.first().map(|&(l, t, h)| ((l, t), h)));
         }
-        while let Some((at, key)) = expiry.pop_first() {
+        let full = cache.rows.capacity();
+        while let Some(&(at, key)) = expiry.first() {
             assert!(cache.expiry.first() == Some((at, key)));
-            let row = &cache.rows[&key];
-            assert!(order.remove(&(row.local, row.used, key)));
-            cache.remove(key);
+            while let Some(&(due, key)) = expiry.first()
+                && due == at
+            {
+                expiry.pop_first();
+                let row = &cache.rows[&key];
+                assert!(order.remove(&(row.local, row.used, key)));
+            }
+            cache.expire(at);
+            assert_eq!(cache.rows.len(), expiry.len());
+            assert_eq!(budget.used(Class::Directory), expiry.len() * PEER_BYTES);
+            if expiry.len() <= CAPACITY / 4 {
+                assert!(cache.rows.capacity() < full);
+            }
             assert!(cache.order.first() == order.first().map(|&(l, t, h)| ((l, t), h)));
         }
         assert!(cache.rows.is_empty());
+        assert_eq!(cache.rows.capacity(), 0);
+        assert_eq!(cache.deadline(), None);
         assert_eq!(budget.used(Class::Directory), 0);
     }
 }

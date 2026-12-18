@@ -54,6 +54,10 @@ async fn congested_address_retains_joined_frames_across_cancelled_drains() {
             Input::Lookup(..) => assert_eq!(i, 0),
             Input::Packet(bytes, _) => assert_eq!(bytes.as_ptr(), wire.as_ptr()),
         }
+        assert_eq!(
+            budget.used(Class::Reassembly),
+            (PENDING - i) * wire.len() + Backlog::SLOT_BYTES
+        );
     }
     backlog.drain().await;
     assert!(backlog.is_empty());
@@ -113,7 +117,7 @@ async fn cancelling_a_worker_wait_keeps_the_request_and_retrying_a_failed_lookup
     let held = budget
         .charge(
             Class::Control,
-            budget.limit(Class::Control) - budget.used(Class::Control) - 65536,
+            budget.limit(Class::Control) - budget.used(Class::Control) - pump::PUMP_BYTES,
         )
         .unwrap();
     let mut first = Box::pin(requests.next(sim.env(32)));

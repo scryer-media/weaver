@@ -12,13 +12,16 @@ use super::{
 use crate::{Env, RouteKey, RouterHash, worker::Workers};
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use weaver_i2p_proto::lease::Lease;
 
 const NOW: u32 = 1_800_000_000;
-struct Clock(Instant);
+struct Clock(Instant, Arc<AtomicU32>);
 
 impl Env for Clock {
     fn now(&self) -> Instant {
@@ -26,7 +29,7 @@ impl Env for Clock {
     }
 
     fn wall(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(u64::from(NOW))
+        UNIX_EPOCH + Duration::from_secs(u64::from(self.1.load(Ordering::Relaxed)))
     }
 
     fn fill(&mut self, bytes: &mut [u8]) {
@@ -45,9 +48,11 @@ struct Member {
     input: mpsc::Sender<Input>,
     record: Bytes,
     listening: watch::Receiver<bool>,
+    renew: mpsc::Sender<oneshot::Sender<()>>,
 }
 
 struct Control {
+    wall: Arc<AtomicU32>,
     workers: Arc<Workers>,
     budget: Budget,
     held: watch::Sender<bool>,
@@ -60,17 +65,28 @@ struct Control {
 impl Control {
     async fn forward(self: Arc<Self>, mut port: Port, mut end: watch::Receiver<u64>, id: u32) {
         let hash = port.owner;
-        let lease = Lease {
+        let mut lease = Lease {
             gateway: RouterHash::new(*hash.as_bytes()),
             tunnel: id,
-            expires: NOW + 600,
+            expires: self.wall.load(Ordering::Relaxed) + 600,
         };
+        let (renew, mut renewals) = mpsc::channel::<oneshot::Sender<()>>(1);
+        let mut pending = None;
         if port.renew(vec![lease]).is_err() {
             return;
         }
         loop {
             let item = tokio::select! {
                 _=end.changed()=>break,
+                Some(reply) = renewals.recv(), if pending.is_none() => {
+                    lease.tunnel += 100;
+                    lease.expires = self.wall.load(Ordering::Relaxed) + 600;
+                    if port.renew(vec![lease]).is_err() {
+                        break;
+                    }
+                    pending = Some(reply);
+                    continue;
+                }
                 value=port.out.recv()=>value,
             };
             match item {
@@ -82,10 +98,14 @@ impl Control {
                             record,
                             input: port.input.clone(),
                             listening: port.listening.clone(),
+                            renew: renew.clone(),
                         },
                     );
                     if port.published().is_err() {
                         break;
+                    }
+                    if let Some(reply) = pending.take() {
+                        let _ = reply.send(());
                     }
                 }
                 Some(Out::Lookup(peer)) => {
@@ -99,12 +119,13 @@ impl Control {
                         .ok_or(Error::Unreachable);
                     let found = if let Ok(wire) = found {
                         let budget = self.budget.clone();
+                        let now = self.wall.load(Ordering::Relaxed);
                         self.workers
                             .run_wait(Generation(1), 16384, move || {
                                 let charge = budget
-                                    .charge(Class::Directory, 2304)
+                                    .charge(Class::Directory, records::PEER_BYTES)
                                     .map_err(|_| Error::Busy)?;
-                                records::Validated::verify(peer, &wire, NOW, charge).map(Box::new)
+                                records::Validated::verify(peer, &wire, now, charge).map(Box::new)
                             })
                             .await
                             .unwrap()
@@ -137,17 +158,22 @@ impl Default for Network {
 
 impl Network {
     pub fn new() -> Self {
+        let budget = Budget::new(64).unwrap();
+        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
+        Self::with_workers(budget, workers)
+    }
+
+    pub(crate) fn with_workers(budget: Budget, workers: Arc<Workers>) -> Self {
         let (route, caps) = watch::channel(Capabilities {
             generation: Generation(1),
             route: Some(RouteKey([7; 32])),
             ipv4: None,
             ipv6: None,
         });
-        let budget = Budget::new(64).unwrap();
-        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
         let (handle, mut requests) =
             RouterHandle::bind(budget.clone(), caps, Generation(1), 8).unwrap();
         let control = Arc::new(Control {
+            wall: Arc::new(AtomicU32::new(NOW)),
             budget,
             workers: workers.clone(),
             held: watch::Sender::new(false),
@@ -171,8 +197,14 @@ impl Network {
                 }
                 sequence += 1;
                 let end = state.end.subscribe();
-                let Ok((pump, port)) =
-                    Pump::start(open, Clock(now), &sender, workers.clone(), Arc::default()).await
+                let Ok((pump, port)) = Pump::start(
+                    open,
+                    Clock(now, state.wall.clone()),
+                    &sender,
+                    workers.clone(),
+                    Arc::default(),
+                )
+                .await
                 else {
                     continue;
                 };
@@ -206,6 +238,24 @@ impl Network {
             .clone();
         listening.wait_for(|v| *v == open).await.unwrap();
     }
+    #[cfg(test)]
+    pub(crate) fn advance_wall(&self, seconds: u32) {
+        self.control.wall.fetch_add(seconds, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn stop_forwarding(&self) {
+        self.end_sessions();
+        self.control.end.closed().await;
+    }
+
+    pub async fn renew(&self, hash: DestHash) {
+        let renew = self.control.members.lock().unwrap()[&hash].renew.clone();
+        let (reply, published) = oneshot::channel();
+        renew.send(reply).await.unwrap();
+        published.await.unwrap();
+    }
+
     pub fn end_sessions(&self) {
         self.control.end.send_modify(|n| *n += 1);
     }

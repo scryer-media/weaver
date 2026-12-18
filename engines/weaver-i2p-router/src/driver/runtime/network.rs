@@ -6,6 +6,8 @@ use udp::reachability::{Action, Controller, Peer, RelayTarget, Session, Status};
 use weaver_i2p_proto::ssu2::packet;
 
 pub(super) type Opening = crate::BoxFuture<'static, (Family, Option<Network>)>;
+const DEFERRED: usize = 16;
+const DISCONNECTED: usize = 4000;
 
 #[derive(Default)]
 struct Reply {
@@ -30,6 +32,7 @@ pub(super) struct Network {
     work: Option<crate::BoxFuture<'static, Result<Box<Completed>>>>,
     deferred: VecDeque<(udp::Event, Charge)>,
     disconnected: Vec<RouterHash>,
+    _pending: Charge,
     next_test: Instant,
     resume: Option<Instant>,
     via: Option<u64>,
@@ -124,6 +127,14 @@ impl Network {
             let Some(mut hub) = hub else {
                 return (family, None);
             };
+            // Disconnect notifications must still fit while the controller
+            // is on a worker and the packet pool is exhausted. Both backing
+            // allocations remain after draining a turn.
+            let bytes = DISCONNECTED.next_power_of_two() * size_of::<RouterHash>()
+                + DEFERRED * size_of::<(udp::Event, Charge)>();
+            let Ok(pending) = tcp.shared.budget.charge(Class::Links, bytes) else {
+                return (family, None);
+            };
             hub.allow_incoming(settings.relay.is_some_and(|r| r.family == family));
             hub.allow_probes(true);
             (
@@ -141,6 +152,7 @@ impl Network {
                     work: None,
                     deferred: VecDeque::new(),
                     disconnected: Vec::new(),
+                    _pending: pending,
                 }),
             )
         })))
@@ -350,7 +362,7 @@ impl Network {
         if self.work.is_some()
             && matches!(event, udp::Event::Control { .. } | udp::Event::Probe { .. })
         {
-            if self.deferred.len() < 16
+            if self.deferred.len() < DEFERRED
                 && let Ok(charge) = a.owner.budget.charge(Class::Links, 2048)
             {
                 self.deferred.push_back((event, charge));
@@ -389,7 +401,7 @@ impl Network {
                 if let Some(peer) = state.links.ended(family, id) {
                     if let Some(ctl) = &mut self.controller {
                         ctl.disconnect(peer)
-                    } else if self.disconnected.len() < 4000 {
+                    } else if self.disconnected.len() < DISCONNECTED {
                         self.disconnected.push(peer)
                     }
                 }

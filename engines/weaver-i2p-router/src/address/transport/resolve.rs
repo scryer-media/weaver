@@ -261,7 +261,7 @@ impl Resolver {
         }
         let (workers, generation, budget, input) = transport;
         let charge = budget
-            .charge(Class::Directory, 2304)
+            .charge(Class::Directory, super::super::records::PEER_BYTES)
             .map_err(|_| Error::Busy)?;
         let scratch = budget
             .charge(Class::Directory, record.len())

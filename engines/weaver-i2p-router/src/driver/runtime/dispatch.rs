@@ -229,7 +229,7 @@ impl StateLoop {
                                 err,
                                 tcp::Error::Busy | tcp::Error::Budget(_) | tcp::Error::Worker
                             ) {
-                                self.links.failed(peer, env.now());
+                                self.links.failed(&a.owner.budget, peer, env.now());
                                 a.run
                                     .observe(&a.directory, peer, UnixSeconds(ms / 1000), None)?;
                             }
@@ -269,7 +269,7 @@ impl StateLoop {
             }
             Event::Verified(bytes, ri) => {
                 self.links.checks -= 1;
-                if ri.is_none_or(|record| a.directory.direct(record).is_err()) {
+                if ri.is_none_or(|(record, _charge)| a.directory.direct(record).is_err()) {
                     a.tcp.shared.metrics.direct_directory.discarded(bytes);
                 }
             }

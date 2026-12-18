@@ -318,7 +318,12 @@ impl Accepted<'_> {
                 self.slot,
             )?;
             link.inbound = Some(self.inbound);
-            link.confirmed_record = Some(signed);
+            // Handshake scratch ends before the driver can admit the record.
+            let record = tcp
+                .shared
+                .budget
+                .charge(Class::Links, signed.wire().len() + 32)?;
+            link.confirmed_record = Some((signed, record));
             link.queue(&[frame::Block::RouterInfo {
                 flood: false,
                 record: &tcp.local.borrow(),

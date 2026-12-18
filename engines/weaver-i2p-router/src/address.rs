@@ -15,6 +15,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 pub(crate) const PENDING: usize = 32;
+pub(crate) const FIFO_SLACK: usize = 4;
 const ACCEPT: usize = 16;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(90);
@@ -22,6 +23,7 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(90);
 mod pump;
 mod records;
 mod sessions;
+pub(crate) use sessions::DESTINATION_RESERVE;
 pub(crate) mod transport;
 
 #[cfg(feature = "test-support")]

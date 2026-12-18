@@ -11,6 +11,7 @@ pub(crate) struct Checked {
     from: RouterHash,
     request: Request,
     expires: u64,
+    memory: Charge,
 }
 
 pub(crate) type Job = crate::BoxFuture<'static, Result<Box<Checked>>>;
@@ -74,6 +75,12 @@ impl Relay {
         {
             return Err(Error::Full);
         }
+        // The wire can wait before the worker runs, and its parsed payload
+        // can wait again after worker scratch is released.
+        let memory = self
+            .shared
+            .budget
+            .handshake(4352 + size_of::<Checked>() + 512, true)?;
         self.starts.push_back((now + Duration::from_secs(1), from));
         *self.starting.entry(from).or_default() += 1;
         let local = self.local;
@@ -87,14 +94,14 @@ impl Relay {
         let expires = message.expiration_ms;
         Ok(Box::pin(async move {
             let route = &shared.route;
-            let request = route
+            let (request, memory) = route
                 .guard_job(workers.run(route.generation, 16384, move || {
                     let message = Message::parse(Header::Short, &bytes, 4352)
                         .map_err(|_| tcp::Error::Signature)?;
-                    Ok::<_, tcp::Error>(Request::open(&message, local, &secret, ms))
+                    Ok::<_, tcp::Error>((Request::open(&message, local, &secret, ms), memory))
                 }))
-                .await??
-                .map_err(|_| Error::Invalid)?;
+                .await??;
+            let request = request.map_err(|_| Error::Invalid)?;
             if via_tunnel && request.role() != Role::Gateway {
                 return Err(Error::Peer);
             }
@@ -102,6 +109,7 @@ impl Relay {
                 from,
                 request,
                 expires,
+                memory,
             }))
         }))
     }
@@ -116,6 +124,7 @@ impl Relay {
             from,
             request,
             expires,
+            memory: _memory,
         } = checked;
         let local = self.local;
         let route = &self.shared.route;
@@ -130,6 +139,9 @@ impl Relay {
             return Err(Error::Peer);
         }
         let now = env.now();
+        // The inner message, gateway body and outer wire can coexist with
+        // the forwarded payload. Refuse before consuming the replay key.
+        let _scratch = self.shared.budget.charge(Class::Control, 3 * 4352 + 512)?;
         let token = request.duplicate_key();
         // Both positive and negative replies consume a key. Admission must
         // never produce a different answer to the same build after expiry.
@@ -149,10 +161,7 @@ impl Relay {
             && request.supported()
             && bandwidth.minimum.unwrap_or(0) <= self.available
             && !self.queues.congested()
-            && let Ok(state) = self
-                .shared
-                .budget
-                .charge(Class::Relay, 1536 + std::mem::size_of::<data::Hop>())
+            && let Ok(state) = self.shared.budget.charge(Class::Relay, TRANSIT_BYTES)
             && pool.reserve_transit(local, route.generation, id)
         {
             permit = Some(state);
@@ -189,7 +198,7 @@ impl Relay {
             }
             if let Some(state) = state {
                 self.expiry.insert((state.until, id));
-                self.table.insert(id, state);
+                self.table.insert(id, Box::new(state));
                 *self.previous.entry(from).or_default() += 1;
                 self.stats.accepted += 1;
             } else {

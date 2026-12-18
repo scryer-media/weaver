@@ -18,7 +18,7 @@ use super::{
     Error, Outbound, Result,
     pipe::{CHUNKS, Chunk, Mail},
 };
-use crate::budget::{Budget, Class};
+use crate::budget::{Budget, Charge, Class};
 
 pub(super) const WINDOW: usize = 512;
 
@@ -35,8 +35,12 @@ struct Segment {
     close: bool,
 }
 
+// Include the shared charge and allocation headers for it and the payload.
+const RECEIVE_OVERHEAD: usize = size_of::<Segment>() + size_of::<Charge>() + 64;
+
 pub(super) struct Receive {
     slots: Vec<Option<Box<Segment>>>,
+    progress: Arc<Charge>,
     bitmap: [u64; WINDOW / 64],
     next: u32,
     highest: u32,
@@ -45,15 +49,17 @@ pub(super) struct Receive {
 }
 
 impl Receive {
-    pub fn new() -> Self {
-        Self {
+    pub fn new(budget: &Budget) -> Result<Self> {
+        let progress = budget.charge(Class::Streams, super::wire::MAX_PACKET + RECEIVE_OVERHEAD)?;
+        Ok(Self {
             slots: ring(),
+            progress: Arc::new(progress),
             bitmap: [0; WINDOW / 64],
             next: 0,
             highest: 0,
             closed: false,
             blocked: false,
-        }
+        })
     }
 
     fn held(&self, seq: u32) -> bool {
@@ -72,11 +78,19 @@ impl Receive {
             return Err(Error::Sequence);
         }
         let i = slot(seq);
-        let charge = budget.charge(Class::Streams, packet.payload.len() + 128)?;
+        // Out-of-order packets or two full send windows can otherwise
+        // consume the last byte needed to make either side readable.
+        // Only the receiver creates references. A partially read chunk
+        // keeps its slot until the application releases its final byte.
+        let charge = if seq == self.next && Arc::strong_count(&self.progress) == 1 {
+            self.progress.clone()
+        } else {
+            Arc::new(budget.charge(Class::Streams, packet.payload.len() + RECEIVE_OVERHEAD)?)
+        };
         self.slots[i] = Some(Box::new(Segment {
             chunk: Chunk {
                 bytes: packet.payload.clone(),
-                charge: Arc::new(charge),
+                charge,
             },
             close: packet.close,
         }));
@@ -166,6 +180,13 @@ struct Order {
 struct Links {
     prev: Option<u32>,
     next: Option<u32>,
+}
+
+// The write permit moves from a mailbox chunk to the encoded send window.
+// The repair cancellation flag, shared charge and Bytes can all outlive
+// the allocating stream while local dispatch is pending.
+pub(super) fn send_bytes() -> usize {
+    super::wire::data_size(super::MTU, true) + size_of::<Sent>() + size_of::<Charge>() + 96
 }
 
 struct Sent {
