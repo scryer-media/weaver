@@ -10,6 +10,8 @@ installed. Chrome requests the branded channel and never falls back.
 For --webtorrent use a cached image with Python 3.10+, Node and WebTorrent
 3.x importable from its working directory. Its WebRTC implementation must
 support IPv4 loopback. The only tracker and STUN server are local fixtures.
+For --anacrolix ELF use a Python 3.10+ image and the Linux test executable
+built from native/anacrolix.go.
 For the independent 1 GiB echo use --chromium --echo and the binary built
 by cargo test --locked --offline -p weaver-webrtc --test offline_echo --no-run.
 To use a native peer instead, replace --chromium with --echo-peer ELF and
@@ -92,6 +94,7 @@ def main():
     for browser in ("chromium", "firefox", "chrome"):
         client_kind.add_argument("--" + browser, action="store_const", const=browser, dest="browser")
     client_kind.add_argument("--echo-peer", type=Path)
+    client_kind.add_argument("--anacrolix", type=Path)
     client_kind.add_argument("--webtorrent", action="store_true")
     parser.add_argument("--echo", action="store_true")
     parser.add_argument("--matrix", action="store_true")
@@ -100,12 +103,15 @@ def main():
     parser.add_argument("--relay", action="store_true")
     parser.add_argument("--size", type=int)
     args = parser.parse_args()
-    if args.echo_peer:
-        if not args.echo or not args.echo_peer.is_file():
-            parser.error("--echo-peer requires --echo and a Linux executable")
-        with args.echo_peer.open("rb") as executable:
+    if args.echo_peer and not args.echo:
+        parser.error("--echo-peer requires --echo")
+    native = args.echo_peer or args.anacrolix
+    if native:
+        if not native.is_file() or ":" in str(native.resolve()):
+            parser.error("expected a mountable Linux executable")
+        with native.open("rb") as executable:
             if executable.read(4) != b"\x7fELF":
-                parser.error("--echo-peer needs a Linux executable")
+                parser.error("expected a Linux executable")
     if args.echo and (not (args.browser or args.echo_peer) or args.seed or args.size is not None):
         parser.error("--echo requires a browser or --echo-peer and a fixed size without --seed")
     if args.size is None:
@@ -130,7 +136,8 @@ def main():
 
 def transfer(args):
     torrent_client = "webtorrent" if args.webtorrent else "qbittorrent-nox"
-    client_name = args.browser or (args.echo_peer.name if args.echo_peer else torrent_client)
+    native = args.echo_peer or args.anacrolix
+    client_name = args.browser or (native.name if native else torrent_client)
     print(f"{client_name} echo={args.echo} seed={args.seed} offer={args.offer} relay={args.relay}", flush=True)
     env = dict(os.environ, RTC_SEED=str(int(args.seed)), RTC_OFFER=str(int(args.offer)),
                RTC_RELAY=str(int(args.relay)), RTC_SIZE=str(args.size))
@@ -152,10 +159,14 @@ def transfer(args):
                    "--entrypoint=python3", args.image, "-Bu", "/suite/echo.py"]
     else:
         adapter = Path(__file__).with_name("qbittorrent.py").read_text()
+        if args.anacrolix:
+            client += ["-v", f"{args.anacrolix.resolve()}:/peer:ro"]
         client += ["--user=1000:1000", "--env=HOME=/tmp", "--entrypoint=python3",
                    args.image, "-u", "-c", adapter]
         if args.webtorrent:
             client += ["--webtorrent", Path(__file__).with_name("webtorrent.mjs").read_text()]
+        if args.anacrolix:
+            client.append("--anacrolix")
     pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     with subprocess.Popen(test, env=env, **pipes) as peer:
         for line in peer.stdout:

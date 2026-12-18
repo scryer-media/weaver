@@ -10,6 +10,24 @@ import qbittorrent
 
 
 class RunnerTests(unittest.TestCase):
+    def test_anacrolix_is_mounted_read_only_in_the_isolated_tracker(self):
+        import tempfile
+
+        with tempfile.NamedTemporaryFile() as exe:
+            exe.write(b"\x7fELF")
+            exe.flush()
+            argv = ["peer.py", "binary", "image", "--anacrolix", exe.name]
+            rust = MagicMock()
+            rust.__enter__.return_value.stdout = io.BytesIO(b"READY\n")
+            with patch.object(sys, "argv", argv), patch("peer.subprocess.Popen", side_effect=[rust, OSError]) as run:
+                with self.assertRaises(OSError):
+                    peer.main()
+                command = run.call_args.args[0]
+                self.assertIn("--network=none", command)
+                self.assertIn("--pull=never", command)
+                self.assertIn(f"{peer.Path(exe.name).resolve()}:/peer:ro", command)
+                self.assertIn("--anacrolix", command)
+
     def test_node_uses_the_offline_tracker_container(self):
         argv = ["peer.py", "binary", "image", "--webtorrent"]
         rust = MagicMock()

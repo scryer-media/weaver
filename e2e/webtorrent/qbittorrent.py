@@ -143,8 +143,11 @@ async def main():
     reader = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
     cfg = json.loads(await frame(reader))
+    anacrolix = sys.argv[1:2] == ["--anacrolix"]
     if sys.argv[1:2] == ["--webtorrent"]:
         command = ["node", "--input-type=module", "-e", sys.argv[2]]
+    elif anacrolix:
+        command = ["/peer"]
     else:
         command = qbittorrent_command(cfg["seed"])
     done = loop.create_future()
@@ -219,12 +222,25 @@ async def main():
     torrent = Path("/tmp/test.torrent")
     torrent.write_bytes(bytes.fromhex(cfg["torrent"]))
     null = asyncio.subprocess.DEVNULL
-    process = await asyncio.create_subprocess_exec(*command, str(torrent), stdout=null, stderr=null, stdin=null)
+    process = await asyncio.create_subprocess_exec(
+        *command, str(torrent), stdout=asyncio.subprocess.PIPE if anacrolix else null,
+        stderr=None if anacrolix else null, stdin=null,
+    )
+    # The Go peer signals piece verification directly. Its WebSocket
+    # tracker does not send a completed event for this transfer.
+    complete = None
     try:
         exited = asyncio.create_task(process.wait())
-        await asyncio.wait([exited, done], return_when=asyncio.FIRST_COMPLETED)
+        waiting = [exited, done]
+        if anacrolix and cfg["seed"]:
+            complete = asyncio.create_task(process.stdout.readline())
+            waiting.append(complete)
+        await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
         if exited.done():
             raise RuntimeError(f"{command[0]} exited early with {exited.result()}")
+        if not done.done():
+            assert complete.result() == b"COMPLETE\n"
+            done.set_result("completed")
         result = done.result()
         assert relay.target and result == ("completed" if cfg["seed"] else "verified")
         if cfg["seed"]:
@@ -236,6 +252,8 @@ async def main():
         emit(b"VERIFIED")
     finally:
         server.close()
+        if complete:
+            complete.cancel()
         if pump:
             pump.cancel()
         if process.returncode is None:
