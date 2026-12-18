@@ -7,6 +7,7 @@ qbittorrent-nox with WebTorrent support. Roles describe the Weaver side.
 Use --seed --relay to include the TCP-only upstream. For --chromium,
 --firefox or --chrome use a cached image with Playwright and that browser
 installed. Chrome requests the branded channel and never falls back.
+Firefox needs unshare, ip and user namespaces for its loopback-only route.
 For --webtorrent use a cached image with Python 3.10+, Node and WebTorrent
 3.x importable from its working directory. Its WebRTC implementation must
 support IPv4 loopback. The only tracker and STUN server are local fixtures.
@@ -149,7 +150,21 @@ def transfer(args):
               "--cap-drop=all", "--security-opt=no-new-privileges", "--no-healthcheck", "-i"]
     if args.browser:
         adapter = Path(__file__).with_name("chromium.cjs").read_text()
-        client += ["--shm-size=256m", "--entrypoint=node", args.image, "-e", adapter, args.browser]
+        client.append("--shm-size=256m")
+        if args.browser == "firefox":
+            # Firefox's sandbox needs chroot. ICE requires a default route
+            # even when gathering only loopback. Keep that route inside a
+            # nested user and network namespace with no external interfaces.
+            client += [
+                "--user=1000:1000", "--cap-add=SYS_CHROOT", "--entrypoint=unshare",
+                args.image, "-Urn", "sh", "-ec",
+                'HOME=$(mktemp -d); export HOME; ip link set lo up; '
+                'ip route add default dev lo src 127.0.0.1; exec node "$@"',
+                "node",
+            ]
+        else:
+            client += ["--entrypoint=node", args.image]
+        client += ["-e", adapter, args.browser]
     elif args.echo_peer:
         here = Path(__file__).resolve().parent
         client += ["--read-only", "--user=1000:1000",
