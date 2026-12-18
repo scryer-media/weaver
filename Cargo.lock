@@ -821,6 +821,8 @@ dependencies = [
 [[package]]
 name = "blake3-scryer-media"
 version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1277752d7e8a5679199164e29068a4cd90b7e70c4e9a2688d25fa8faf7c9ded"
 dependencies = [
  "blake3",
  "rayon",
@@ -2508,6 +2510,8 @@ dependencies = [
 [[package]]
 name = "hostmem-scryer-media"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35d73364978bc2f7871f6a85c8dd19c3a25dbb3ebf5c2e2ce4d330c6a5eb7bb9"
 dependencies = [
  "libc",
 ]
@@ -3810,6 +3814,8 @@ dependencies = [
 [[package]]
 name = "par2-rs"
 version = "0.15.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3bea9aae1ce3a6c7f3553baabb79fd48fc658c6e6099a791ba04a458b2f6961"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -3829,6 +3835,8 @@ dependencies = [
 [[package]]
 name = "par3-rs"
 version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a56f9496ef2580678e6e812a5e84481c7cdecfe4e6be38228b019b4b2a9eb01c"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -4477,6 +4485,8 @@ dependencies = [
 [[package]]
 name = "reedsolomon-rs"
 version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "189996b630c5c9ee71eec3bc9518809973f062f51a4a0a7acee699cb0014c71d"
 dependencies = [
  "memmap2",
  "rayon",

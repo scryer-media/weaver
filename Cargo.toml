@@ -466,11 +466,3 @@ lto = false
 # repository: the e2e harness's Weaver image build refuses such a manifest, and
 # any build without that exact checkout cannot compile the workspace. When a
 # rarpar change is needed, publish it and bump the requirement here instead.
-
-# Development only: the unpublished par2-rs 0.15.4, par3-rs 0.9.3 and
-# blake3-scryer-media 0.1.2. Removed before release.
-[patch.crates-io]
-par2-rs = { path = "../../../rarpar/.worktrees/blake3-index-any-set/crates/par2-rs" }
-par3-rs = { path = "../../../rarpar/.worktrees/blake3-index-any-set/crates/par3-rs" }
-blake3-scryer-media = { path = "../../../rarpar/.worktrees/blake3-index-any-set/crates/blake3-scryer-media" }
-reedsolomon-rs = { path = "../../../rarpar/.worktrees/blake3-index-any-set/crates/reedsolomon-rs" }
