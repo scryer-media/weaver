@@ -104,6 +104,16 @@ fn exercise_driver(client: &str, mtu: Option<u16>) {
 }
 
 fn with_driver<F: Future<Output = ()>>(mtu: Option<u16>, run_case: impl FnOnce(RouterHandle) -> F) {
+    observe_driver(mtu, crate::udp::fixture::Carrier::WireGuard, |handle, _| {
+        run_case(handle)
+    })
+}
+
+pub(super) fn observe_driver<F: Future<Output = ()>>(
+    mtu: Option<u16>,
+    carrier: crate::udp::fixture::Carrier,
+    run_case: impl FnOnce(RouterHandle, watch::Receiver<driver::Diagnostics>) -> F,
+) {
     let routers = [
         ("java", 77, 3),
         ("i2pd", 77, 2),
@@ -136,7 +146,7 @@ fn with_driver<F: Future<Output = ()>>(mtu: Option<u16>, run_case: impl FnOnce(R
                         .kill_on_drop(true)
                         .spawn()
                         .unwrap();
-                    let (net, stats) = crate::udp::fixture::route(endpoint, child, limit)
+                    let (net, stats) = crate::udp::fixture::via(endpoint, child, limit, carrier)
                         .await
                         .unwrap();
                     counters.push(stats);
@@ -198,7 +208,7 @@ fn with_driver<F: Future<Output = ()>>(mtu: Option<u16>, run_case: impl FnOnce(R
             tokio::select! {
                 done=&mut run=>panic!("driver ended: {done:?}"),
                 _=report=>panic!("diagnostics ended"),
-                _=run_case(handle)=>{}
+                _=run_case(handle,status.subscribe())=>{}
             }
             stop.send_replace(true);
             run.await.unwrap();

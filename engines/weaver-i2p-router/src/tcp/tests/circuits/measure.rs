@@ -65,6 +65,12 @@ fn sampler() -> Command {
     cmd
 }
 
+#[tokio::test]
+#[ignore = "manual idle measurement with up-multi on isolated network 77"]
+async fn private_idle_empty() {
+    idle(pipe::peer("i2pd").0).await
+}
+
 pub(super) async fn idle(net: Arc<dyn RouterNet>) {
     // Run the actual event loop before opening the benchmark link.
     // Empty directory, no accepted seed sources and no address requests.

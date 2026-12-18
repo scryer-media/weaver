@@ -127,7 +127,10 @@ if messages:
 else:
     # Check the process and thread set throughout an idle series without
     # waking the host driver or generating any traffic on the test network.
-    for _ in range(48):
+    samples = int(os.environ.get("WEAVER_I2P_IDLE_SAMPLES", "192"))
+    if not 1 <= samples <= 4096:
+        sys.exit("Expected 1 to 4096 idle samples")
+    for _ in range(samples):
         if hop(endpoint)[0] != first[endpoint][0]:
             sys.exit("i2pd thread set changed during idle measurement")
 last_host = host()

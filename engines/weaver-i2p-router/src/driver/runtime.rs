@@ -171,6 +171,9 @@ struct StateLoop {
     report: Instant,
 }
 
+const REDUCE_PATHS: Duration = Duration::from_secs(4 * 60);
+const CLOSE_PATHS: Duration = Duration::from_secs(21 * 60);
+
 impl StateLoop {
     fn new(now: Instant) -> Self {
         Self {
@@ -195,6 +198,43 @@ impl StateLoop {
             (Some(_), Some(last)) => due.map(|at| at.max(last + Duration::from_secs(1))),
             _ => due,
         }
+    }
+    fn resume_demand(&mut self, now: Instant, known: usize) {
+        if self.idle.take().is_some() {
+            if known < MIN_KNOWN || !self.wanted.is_empty() {
+                self.explore = self.explore.min(now + Duration::from_secs(3));
+            }
+            if let Some(router) = self.owners.get_mut(&Owner::Router) {
+                router.refresh(now);
+            }
+        }
+    }
+    fn parked(&self, known: usize) -> bool {
+        self.idle.is_some()
+            && known == 0
+            && self.lookups.is_empty()
+            && self.owners.get(&Owner::Router).is_some_and(Paths::empty)
+    }
+    fn path_deadline(&self, known: usize, now: Instant) -> Option<Instant> {
+        // There is nothing to select or probe until a bootstrap, record
+        // or address event arrives. Seed backoff, saves and route changes
+        // have independent wakeups.
+        if self.parked(known) {
+            return self.idle.map(|start| start + CLOSE_PATHS);
+        }
+        let transition = self.idle.map(|start| {
+            if now < start + REDUCE_PATHS {
+                start + REDUCE_PATHS
+            } else {
+                start + CLOSE_PATHS
+            }
+        });
+        self.owners
+            .values()
+            .map(Paths::deadline)
+            .chain([self.explore])
+            .chain(transition)
+            .min()
     }
     fn connected(&mut self, a: &mut Active<'_>, peer: RouterHash, env: &impl Env) -> Result<()> {
         let now = env.now();
@@ -242,12 +282,10 @@ impl StateLoop {
             let _ = a.directory.cancel_lookup(request);
             false
         });
-        self.explore = now
-            + Duration::from_secs(if a.known() < MIN_KNOWN || !self.wanted.is_empty() {
-                3
-            } else {
-                45
-            });
+        // A sparse directory is urgent only while serving demand. Keep
+        // idle exploration on the normal cadence even below the target.
+        let urgent = self.idle.is_none() && (a.known() < MIN_KNOWN || !self.wanted.is_empty());
+        self.explore = now + Duration::from_secs(if urgent { 3 } else { 45 });
         if self.lookups.len() >= 16 || a.known() == 0 {
             return Ok(());
         }
@@ -688,9 +726,9 @@ impl Active<'_> {
                     }
                     keep
                 });
-                let quiet = if self.tier.is_none() && state.owners.len() == 1 {
+                let idle_for = if self.tier.is_none() && state.owners.len() == 1 {
                     let idle = now.saturating_duration_since(*state.idle.get_or_insert(now));
-                    if idle >= Duration::from_secs(1260) {
+                    if idle >= CLOSE_PATHS {
                         for paths in state.owners.values_mut() {
                             paths.remove(&mut self.tunnels)
                         }
@@ -725,10 +763,10 @@ impl Active<'_> {
                         hubs = [None, None];
                         continue;
                     }
-                    idle >= Duration::from_secs(240)
+                    Some(idle)
                 } else {
-                    state.idle = None;
-                    false
+                    state.resume_demand(now, self.known());
+                    None
                 };
                 if self.known() < MIN_KNOWN
                     && !state.seeding
@@ -747,17 +785,26 @@ impl Active<'_> {
                     self.retry.at = None;
                     self.progress.blocked = None
                 }
-                state.explore(self, env, &mut dial)?;
-                let exploratory = state
-                    .owners
-                    .get(&Owner::Router)
-                    .and_then(Paths::exploratory);
-                for paths in state.owners.values_mut() {
-                    state.turn.spend(env, 4).await;
-                    if maintenance || paths.needs_update(&self.tunnels, now) {
-                        paths.update(self, &state.links, env, &mut dial, quiet, exploratory)?;
+                if !state.parked(self.known()) {
+                    state.explore(self, env, &mut dial)?;
+                    let exploratory = state
+                        .owners
+                        .get(&Owner::Router)
+                        .and_then(Paths::exploratory);
+                    for paths in state.owners.values_mut() {
+                        state.turn.spend(env, 4).await;
+                        if maintenance || paths.needs_update(&self.tunnels, now, idle_for) {
+                            paths.update(
+                                self,
+                                &state.links,
+                                env,
+                                &mut dial,
+                                idle_for,
+                                exploratory,
+                            )?;
+                        }
+                        paths.output(self, &state.links, env, &mut dial);
                     }
-                    paths.output(self, &state.links, env, &mut dial);
                 }
                 for net in hubs.iter_mut().flatten() {
                     if net.deadline().is_some_and(|at| at <= now) {
@@ -843,9 +890,8 @@ impl Active<'_> {
             if !stopping {
                 deadline = deadline
                     .into_iter()
-                    .chain([state.explore])
+                    .chain(state.path_deadline(self.known(), now))
                     .chain(state.bind_at.into_iter().flatten())
-                    .chain(state.owners.values().map(Paths::deadline))
                     .chain(hubs.iter().flatten().filter_map(network::Network::deadline))
                     .min();
             }

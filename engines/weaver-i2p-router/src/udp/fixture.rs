@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Manual SSU2 interop. One pinned lab address is mapped through an actual
-//! WireGuard pair. Only after the first client transmission may the far end
-//! return traffic from the framed sidecar. No host route or resolver is used.
+//! Manual SSU2 interop. NAT tests map a pinned lab address through a
+//! WireGuard pair. Idle measurements also exercise the sidecar alone.
+//! Both accept replies only after sending. No host route or resolver is used.
 
 mod link;
 
@@ -59,12 +59,27 @@ impl Counters {
 /// Spawn the caller's child with kill_on_drop and both pipes enabled.
 pub(crate) async fn route(
     remote: SocketAddr,
+    child: Child,
+    payload: u16,
+) -> io::Result<(Arc<dyn RouterNet>, Counters)> {
+    via(remote, child, payload, Carrier::WireGuard).await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Carrier {
+    WireGuard,
+    Sidecar,
+}
+
+pub(crate) async fn via(
+    remote: SocketAddr,
     mut child: Child,
     payload: u16,
+    carrier: Carrier,
 ) -> io::Result<(Arc<dyn RouterNet>, Counters)> {
     let input = child.stdin.take().ok_or(io::ErrorKind::InvalidInput)?;
     let output = child.stdout.take().ok_or(io::ErrorKind::InvalidInput)?;
-    carry(remote, payload, input, output, Some(child)).await
+    carry(remote, payload, input, output, Some(child), carrier).await
 }
 
 async fn carry(
@@ -73,6 +88,7 @@ async fn carry(
     input: impl AsyncWrite + Unpin + Send + 'static,
     output: impl AsyncRead + Unpin + Send + 'static,
     child: Option<Child>,
+    carrier: Carrier,
 ) -> io::Result<(Arc<dyn RouterNet>, Counters)> {
     if !matches!(remote.ip(), IpAddr::V4(ip) if matches!(ip.octets(),[10,77,190,2 | 3]|[10,78,190,5]|[10,79,190,6]))
         || remote.port() == 0
@@ -80,7 +96,10 @@ async fn carry(
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let wg = link::open(payload).await?;
+    let wg = match carrier {
+        Carrier::WireGuard => Some(link::open(payload).await?),
+        Carrier::Sidecar => None,
+    };
     let caps = watch::Sender::new(Capabilities {
         generation: GENERATION,
         route: Some(RouteKey([7; 32])),
@@ -98,13 +117,15 @@ async fn carry(
     let task = tokio::spawn(async move {
         let _child = child;
         let mut bridge = Bridge {
-            wg,
             from_router,
             to_router,
             stats,
             max: usize::from(payload),
         };
-        let _ = bridge.run(input, output).await;
+        let _ = match wg {
+            Some(wg) => bridge.run(wg, input, output).await,
+            None => bridge.sidecar(input, output).await,
+        };
         revoke.send_replace(Capabilities {
             generation: Generation(2),
             route: None,
@@ -130,7 +151,6 @@ async fn carry(
 }
 
 struct Bridge {
-    wg: link::Link,
     from_router: mpsc::Receiver<Vec<u8>>,
     to_router: mpsc::Sender<Vec<u8>>,
     stats: Counters,
@@ -138,13 +158,53 @@ struct Bridge {
 }
 
 impl Bridge {
-    async fn run(
+    // Isolate SSU2's idle cost from the two WireGuard engines per peer.
+    // This still uses the same pinned private-network pipe and MTU.
+    async fn sidecar(
         &mut self,
         mut input: impl AsyncWrite + Unpin,
         mut output: impl AsyncRead + Unpin,
     ) -> io::Result<()> {
+        let stats = &self.stats.0;
+        let send = async {
+            while let Some(packet) = self.from_router.recv().await {
+                stats.sent.fetch_add(1, Ordering::Release);
+                stats.largest.fetch_max(packet.len(), Ordering::Relaxed);
+                input.write_u16(packet.len() as u16).await?;
+                input.write_all(&packet).await?;
+                input.flush().await?;
+            }
+            Ok(())
+        };
+        let receive = async {
+            let mut buf = [0; MAX];
+            loop {
+                let n = usize::from(output.read_u16().await?);
+                if !(1..=MAX).contains(&n) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                output.read_exact(&mut buf[..n]).await?;
+                if n <= self.max && stats.sent.load(Ordering::Acquire) > 0 {
+                    stats.received.fetch_add(1, Ordering::Relaxed);
+                    stats.largest.fetch_max(n, Ordering::Relaxed);
+                    self.to_router
+                        .send(buf[..n].to_vec())
+                        .await
+                        .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                }
+            }
+        };
+        tokio::select! { r = send => r, r = receive => r }
+    }
+
+    async fn run(
+        &mut self,
+        wg: link::Link,
+        mut input: impl AsyncWrite + Unpin,
+        mut output: impl AsyncRead + Unpin,
+    ) -> io::Result<()> {
         let mapped = AtomicBool::new(false);
-        let wg = &self.wg;
+        let wg = &wg;
         let stats = &self.stats.0;
         let outward = async {
             while let Some(packet) = self.from_router.recv().await {
@@ -301,12 +361,31 @@ impl Datagrams for Adapter {
 }
 
 #[tokio::test]
+#[ignore = "manual carrier-only control with up-multi on isolated network 77"]
+async fn private_idle_wireguard_only() {
+    let mut pairs = Vec::new();
+    for _ in 0..4 {
+        pairs.push(link::open(1360).await.unwrap());
+    }
+    let sample = tokio::process::Command::new("python3")
+        .args(["-B", "tests/interop/measure.py"])
+        .kill_on_drop(true)
+        .status()
+        .await
+        .unwrap();
+    assert!(sample.success());
+    drop(pairs);
+}
+
+#[tokio::test]
 async fn mtu_and_source_survive_both_wireguard_directions() {
     use std::future::poll_fn;
     let addr = SocketAddr::from((Ipv4Addr::new(10, 77, 190, 2), 19777));
     let (tunnel, mut sidecar) = tokio::io::duplex(1280);
     let (output, input) = tokio::io::split(tunnel);
-    let (net, stats) = carry(addr, 1280, input, output, None).await.unwrap();
+    let (net, stats) = carry(addr, 1280, input, output, None, Carrier::WireGuard)
+        .await
+        .unwrap();
     let mut caps = net.capabilities();
     assert!(caps.borrow().ipv4.as_ref().unwrap().inbound.is_none());
     let udp = net.udp(Family::V4).await.unwrap().unwrap().value;

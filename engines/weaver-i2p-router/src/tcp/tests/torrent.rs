@@ -36,6 +36,61 @@ mod path;
 use crate::tunnels::Transport;
 
 #[test]
+#[ignore = "manual idle measurement with up-multi on isolated network 77"]
+fn private_idle_tcp() {
+    measure_idle(None, crate::udp::fixture::Carrier::Sidecar)
+}
+
+#[test]
+#[ignore = "manual idle measurement with up-multi on isolated network 77"]
+fn private_idle_udp() {
+    measure_idle(Some(1360), crate::udp::fixture::Carrier::Sidecar)
+}
+
+#[test]
+#[ignore = "manual idle measurement with up-multi on isolated network 77"]
+fn private_idle_wireguard() {
+    measure_idle(Some(1360), crate::udp::fixture::Carrier::WireGuard)
+}
+
+fn measure_idle(mtu: Option<u16>, carrier: crate::udp::fixture::Carrier) {
+    multi::observe_driver(mtu, carrier, |handle, mut status| async move {
+        // Require live paths both ways. The idle pool can shrink to one
+        // per direction before four builds have ever succeeded.
+        let before = status
+            .wait_for(|s| s.builds.inbound > 0 && s.builds.outbound > 0 && s.builds.pending == 0)
+            .await
+            .unwrap()
+            .clone();
+        let start = Instant::now();
+        let sample = Command::new("python3")
+            .args(["-B", "tests/interop/measure.py"])
+            .kill_on_drop(true)
+            .status()
+            .await
+            .unwrap();
+        assert!(sample.success());
+        let last = status.borrow();
+        assert!(last.builds.inbound > 0 && last.builds.outbound > 0);
+        assert!(if mtu.is_some() {
+            last.udp_links > 0
+        } else {
+            last.tcp_links > 0
+        });
+        eprintln!(
+            "linked idle paths in/out {}/{} to {}/{} maintenance wakeups={} over {:.6} s",
+            before.builds.inbound,
+            before.builds.outbound,
+            last.builds.inbound,
+            last.builds.outbound,
+            last.maintenance_wakeups - before.maintenance_wakeups,
+            start.elapsed().as_secs_f64()
+        );
+        drop(handle);
+    });
+}
+
+#[test]
 #[ignore = "requires up-udp on the isolated lab"]
 fn private_udp_i2pd() {
     exercise("i2pd", "java", Some(1360))

@@ -214,6 +214,67 @@ async fn driver_yields_by_time_and_work_and_coalesces_idle_maintenance() {
 }
 
 #[tokio::test]
+async fn idle_paths_park_until_a_record_or_demand_arrives() {
+    let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    assert_eq!(state.path_deadline(0, now), Some(now + CLOSE_PATHS));
+    assert_eq!(state.path_deadline(1, now), Some(now));
+
+    // A nonempty but unusable directory should not schedule a fast
+    // exploration or a two-second build retry without demand.
+    let hidden = Verified::parse(active.hidden.clone(), tcp::wall(&clock).unwrap()).unwrap();
+    active.directory().bootstrap(hidden).unwrap();
+    let mut dial = Vec::new();
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    state
+        .owners
+        .get_mut(&Owner::Router)
+        .unwrap()
+        .update(
+            &mut active,
+            &state.links,
+            &mut clock,
+            &mut dial,
+            Some(Duration::ZERO),
+            None,
+        )
+        .unwrap();
+    assert!(dial.is_empty());
+    assert_eq!(state.explore, now + Duration::from_secs(45));
+    assert_eq!(
+        state.path_deadline(1, now),
+        Some(now + Duration::from_secs(15))
+    );
+
+    state.resume_demand(now, 1);
+    assert_eq!(state.path_deadline(1, now), Some(now));
+    assert_eq!(state.explore, now + Duration::from_secs(3));
+    state
+        .owners
+        .get_mut(&Owner::Router)
+        .unwrap()
+        .update(&mut active, &state.links, &mut clock, &mut dial, None, None)
+        .unwrap();
+    assert_eq!(
+        state.path_deadline(1, now),
+        Some(now + Duration::from_secs(2))
+    );
+}
+
+#[tokio::test]
 async fn independent_session_lifetimes_and_no_directory_oracle() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
     let mut a = configured

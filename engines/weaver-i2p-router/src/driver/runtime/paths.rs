@@ -45,6 +45,12 @@ impl Paths {
             probes: probes::Probes::new(now),
         }
     }
+    pub fn empty(&self) -> bool {
+        self.builds.is_empty() && self.live.iter().all(Vec::is_empty)
+    }
+    pub fn refresh(&mut self, now: Instant) {
+        self.due = now;
+    }
     pub fn exploratory(&self) -> Option<TunnelId> {
         self.live[0].last()?;
         self.live[1].last().copied()
@@ -82,8 +88,14 @@ impl Paths {
             .chain(self.queued.as_ref().and_then(Outgoing::deadline))
             .fold(self.due.min(self.probes.deadline()), Instant::min)
     }
-    pub fn needs_update(&self, pool: &tunnels::Pool, now: Instant) -> bool {
+    pub fn needs_update(
+        &self,
+        pool: &tunnels::Pool,
+        now: Instant,
+        idle_for: Option<Duration>,
+    ) -> bool {
         self.due <= now
+            || (idle_for >= Some(REDUCE_PATHS) && self.live.iter().any(|paths| paths.len() > 1))
             || self.probes.deadline() <= now
             || self.builds.iter().any(|build| !pool.pending(build.id))
     }
@@ -98,15 +110,18 @@ impl Paths {
         links: &Links,
         env: &mut impl Env,
         requests: &mut Vec<RouterHash>,
-        quiet: bool,
+        idle_for: Option<Duration>,
         exploratory: Option<TunnelId>,
     ) -> Result<()> {
         let now = env.now();
+        // An unusable directory must not keep the idle driver selecting
+        // paths every two seconds. Demand and link arrivals wake it early.
+        let retry = Duration::from_secs(if idle_for.is_some() { 15 } else { 2 });
         let seconds = UnixSeconds(tcp::wall(env)? / 1000);
         let options = self.address.as_ref().map_or_else(
             || {
                 let shape = address::Shape {
-                    quantity: if quiet { 1 } else { 2 },
+                    quantity: if idle_for >= Some(REDUCE_PATHS) { 1 } else { 2 },
                     length: 2,
                     variance: 0,
                 };
@@ -137,7 +152,7 @@ impl Paths {
                 self.dirty = true;
                 self.due = now;
             } else {
-                self.due = now + Duration::from_secs(2)
+                self.due = now + retry
             }
         }
         if self
@@ -184,7 +199,7 @@ impl Paths {
         if self.due > now {
             return Ok(());
         }
-        self.due = now + Duration::from_secs(2);
+        self.due = now + retry;
         let inbound = needs[0]
             && (self.live[0].is_empty() || !needs[1] || self.live[0].len() <= self.live[1].len());
         if !(inbound || needs[1] && !self.live[0].is_empty()) || self.builds.len() >= 3 {
