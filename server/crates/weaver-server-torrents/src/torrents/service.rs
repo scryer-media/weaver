@@ -397,7 +397,8 @@ impl TorrentService {
         crashed: weaver_server_base::runtime::panic_trap::CrashMarks,
     ) -> Result<Self, String> {
         let routes = NetworkRoutes::new(Arc::clone(proxies), ROUTE_TIMEOUT);
-        let sessions = Sessions::new(Arc::new(routes), SessionEnv::of(config), db.clone());
+        let mut sessions = Sessions::new(Arc::new(routes), SessionEnv::of(config), db.clone());
+        sessions.webrtc_plan = Some(pipeline.tuner.profile_tuning().memory_plan.webrtc);
         // An e2e run may move the wall clock on by an offset; otherwise the
         // system clock.
         let clock: Arc<dyn Clock> = match weaver_server_base::e2e_clock::torrent_clock() {

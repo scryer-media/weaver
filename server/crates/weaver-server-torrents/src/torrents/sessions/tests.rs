@@ -25,6 +25,35 @@ use crate::proxies::{RouteLeg, TorrentScope};
 use crate::torrents::identity::IDENTITY;
 use crate::torrents::net::NoDatagrams;
 
+#[tokio::test]
+async fn webrtc_ports_remain_reserved_through_wind_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = Arc::new(FakeRoutes::default());
+    let sessions = Sessions::new(
+        routes.clone(),
+        env(dir.path()),
+        Database::open_in_memory().unwrap(),
+    );
+    let reserved = || routes.webrtc_ports.load(Ordering::SeqCst);
+    let mut config = any_port();
+    config.enabled = true;
+    config.webrtc = true;
+    sessions.set_config(config.clone());
+    assert!(reserved());
+    config.enabled = false;
+    sessions.set_config(config.clone());
+    assert!(reserved(), "sessions are still winding down");
+    sessions.turn(false).await;
+    assert!(!reserved());
+    // Restore a saved wind-down with intake still disabled.
+    sessions.turn(true).await;
+    assert!(reserved());
+    config.webrtc = false;
+    sessions.set_config(config);
+    assert!(!reserved());
+    sessions.turn(false).await;
+}
+
 // A profile saved again behind the same proxy, under a route's open
 // session, revokes the leg the session opened on. The route's key names the
 // proxy, not its settings, so it stands; the session no longer reads open,

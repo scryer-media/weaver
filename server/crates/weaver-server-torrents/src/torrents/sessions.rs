@@ -356,6 +356,8 @@ impl OpenLeg {
 /// Where routes come from.
 #[async_trait::async_trait]
 pub trait Routes: Send + Sync {
+    /// Set aside extra WebRTC ports where routes use a shared tunnel.
+    fn reserve_webrtc_ports(&self, _enabled: bool) {}
     fn plan(&self, scope: TorrentScope) -> RoutePlan;
     /// Why `plan`'s leg may carry nothing now, when it may not: its egress
     /// is down, gone, or out of quota. A route plans down for the same.
@@ -516,6 +518,10 @@ impl NetworkRoutes {
 
 #[async_trait::async_trait]
 impl Routes for NetworkRoutes {
+    fn reserve_webrtc_ports(&self, enabled: bool) {
+        self.network().reserve_webrtc_ports(enabled);
+    }
+
     fn plan(&self, scope: TorrentScope) -> RoutePlan {
         // The runtime holds every saved policy, loaded when it is built and
         // again on every reload after a save.
@@ -1186,6 +1192,7 @@ pub struct Sessions {
     // with the first session: the process has one descriptor limit and
     // one disk however many routes it runs.
     shared_limits: std::sync::OnceLock<SharedLimits>,
+    pub(super) webrtc_plan: Option<weaver_server_base::runtime::memory_plan::WebRtcPlan>,
 }
 
 impl Sessions {
@@ -1207,6 +1214,7 @@ impl Sessions {
             trackers_changed: weaver_torrent::TrackersChanged::default(),
             egress_limits_applied: tokio::sync::watch::Sender::new(0),
             shared_limits: std::sync::OnceLock::new(),
+            webrtc_plan: None,
         }
     }
 
@@ -1283,6 +1291,10 @@ impl Sessions {
     /// `outdated` until it opens again.
     pub fn set_config(&self, config: TorrentConfig) {
         let mut configured = self.configured();
+        // After initial configuration the intake switch can turn off
+        // while existing sessions still run through a wind-down.
+        let active = config.enabled || (configured.given != 0 && self.on());
+        self.routes.reserve_webrtc_ports(active && config.webrtc);
         configured.torrent = config;
         configured.given += 1;
         let given = configured.given;
@@ -1395,11 +1407,18 @@ impl Sessions {
             let mut slots = self.slots.lock().await;
             self.on.store(on, Ordering::Release);
             if on {
+                // A saved wind-down can resume while intake is disabled.
+                let configured = self.configured();
+                self.routes.reserve_webrtc_ports(configured.torrent.webrtc);
                 return;
             }
             self.close_all(std::mem::take(&mut *slots));
         }
         self.closing.all_stopped().await;
+        let _configured = self.configured();
+        if !self.on() {
+            self.routes.reserve_webrtc_ports(false);
+        }
     }
 
     // Close every session of `slots` off the open path: each stops with no
@@ -1790,11 +1809,20 @@ impl Sessions {
         options.shared_limits = Some(
             self.shared_limits
                 .get_or_init(|| {
-                    SharedLimits::new(
+                    let shared = SharedLimits::new(
                         session_limits(&torrent),
                         options.connections_slack,
                         options.concurrent_init_limit.unwrap_or(1),
-                    )
+                    );
+                    match self.webrtc_plan {
+                        Some(plan) => shared.with_webrtc_budget(
+                            plan.packets,
+                            plan.window,
+                            plan.handshakes,
+                            plan.signalling,
+                        ),
+                        None => shared,
+                    }
                 })
                 .clone(),
         );
