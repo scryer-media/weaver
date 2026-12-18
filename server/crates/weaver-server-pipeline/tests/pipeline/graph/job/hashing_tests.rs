@@ -258,7 +258,7 @@ fn an_article_decoded_in_batches_rules_its_slices() {
                 hashed: Default::default(),
             };
             hash_decoded(&snapshot, &mut result);
-            let mut hashed = result.hashed;
+            let mut hashed = result.hashed.expect("hashed");
             assert_eq!(hashed.results.len(), 2);
             if !in_order {
                 hashed.results.reverse();
@@ -271,7 +271,7 @@ fn an_article_decoded_in_batches_rules_its_slices() {
                 crc32: par2_rs::checksum::crc32(bytes),
                 verified: true,
             }];
-            job.intake_hashed(article, hashed, &mut RepairSlots::default(), 0)
+            job.intake_hashed(article, Some(hashed), &mut RepairSlots::default(), 0)
                 .unwrap();
         }
         // A member whose every slice is ruled hashes nothing more.

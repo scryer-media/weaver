@@ -754,7 +754,7 @@ impl Pipeline {
                                 // Bytes held for the part before them are
                                 // placed later, not fresh: nothing they
                                 // were hashed as goes with them.
-                                hashed: ArticleHashes::default(),
+                                hashed: None,
                             },
                             source,
                         );
@@ -938,14 +938,11 @@ impl Pipeline {
                 &yenc_name,
                 // What was hashed of the bytes goes with them only when they
                 // are placed, intact, where they were hashed.
-                if !retain_damage
-                    && hashed.offset == file_offset
-                    && hashed.len == decoded_len as u64
-                {
-                    hashed
-                } else {
-                    ArticleHashes::default()
-                },
+                hashed.filter(|hashed| {
+                    !retain_damage
+                        && hashed.offset == file_offset
+                        && hashed.len == decoded_len as u64
+                }),
             );
             // The write of it found the disk full: the job is held, and the
             // article is fetched and counted once the job runs on.

@@ -1662,7 +1662,7 @@ impl GraphJob {
     pub fn intake_hashed(
         &mut self,
         decoded: Decoded,
-        hashed: crate::pipeline::ArticleHashes,
+        hashed: Option<Box<crate::pipeline::ArticleHashes>>,
         slots: &mut RepairSlots,
         limit: usize,
     ) -> Result<bool, GraphError> {
@@ -1764,13 +1764,13 @@ impl GraphJob {
     // whose repair slots are shared lends after, holding them only for
     // that. True when the root took the article.
     pub fn take_in(&mut self, decoded: Decoded, limit: usize) -> Result<bool, GraphError> {
-        self.take_in_hashed(decoded, crate::pipeline::ArticleHashes::default(), limit)
+        self.take_in_hashed(decoded, None, limit)
     }
 
     pub fn take_in_hashed(
         &mut self,
         decoded: Decoded,
-        hashed: crate::pipeline::ArticleHashes,
+        hashed: Option<Box<crate::pipeline::ArticleHashes>>,
         limit: usize,
     ) -> Result<bool, GraphError> {
         let volume = decoded.volume;

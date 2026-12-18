@@ -29,7 +29,8 @@ fn send_hashed(
     bytes: &[u8],
     provenance: Provenance,
 ) {
-    job.writer.hashed_arrival(member, hashed);
+    job.writer
+        .hashed_arrival(member, (!hashed.is_empty()).then(|| Box::new(hashed)));
     job.send(member, at, bytes, provenance);
     job.writer.hashed_arrival_done();
 }

@@ -2164,7 +2164,7 @@ impl Pipeline {
             Some(declared_end),
             vec![segment],
             &filename,
-            crate::pipeline::ArticleHashes::default(),
+            None,
         );
         if self.held_for_full_disk(job_id) {
             return;

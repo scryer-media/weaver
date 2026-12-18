@@ -85,7 +85,7 @@ impl Arrival {
 // decoder hashed it.
 struct HashedArrival {
     member: MemberId,
-    hashes: crate::pipeline::ArticleHashes,
+    hashes: Box<crate::pipeline::ArticleHashes>,
 }
 
 // What a write places, carried with it down the tree. New bytes reach the
@@ -824,10 +824,14 @@ impl NamespaceWriter {
     // the set is fed those bytes, fresh, at the offset they were hashed at
     // (`NamespaceWriter::feed`). Whatever no such feed takes is dropped at
     // `hashed_arrival_done`.
-    pub fn hashed_arrival(&mut self, member: MemberId, hashes: crate::pipeline::ArticleHashes) {
+    pub fn hashed_arrival(
+        &mut self,
+        member: MemberId,
+        hashes: Option<Box<crate::pipeline::ArticleHashes>>,
+    ) {
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        HASHED_ARRIVALS.with(|count| count.set(count.get() + usize::from(!hashes.is_empty())));
-        self.hashed = (!hashes.is_empty()).then_some(HashedArrival { member, hashes });
+        HASHED_ARRIVALS.with(|count| count.set(count.get() + usize::from(hashes.is_some())));
+        self.hashed = hashes.map(|hashes| HashedArrival { member, hashes });
     }
 
     pub fn hashed_arrival_done(&mut self) {

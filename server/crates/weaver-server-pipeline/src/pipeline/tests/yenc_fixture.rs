@@ -151,7 +151,7 @@ pub async fn deliver_hashed(
         None,
         false,
     );
-    result.hashed = hashed;
+    result.hashed = (!hashed.is_empty()).then(|| Box::new(hashed));
     let source = SegmentSource {
         servers: PoolServers::stamped(
             pipeline.pool_generation,

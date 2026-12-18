@@ -109,11 +109,13 @@ pub fn hash_decoded(snapshot: &HashingSnapshot, result: &mut DecodeResult) {
         }
         at += bytes.len() as u64;
     });
-    result.hashed = ArticleHashes {
-        offset,
-        len,
-        results,
-    };
+    result.hashed = (!results.is_empty()).then(|| {
+        Box::new(ArticleHashes {
+            offset,
+            len,
+            results,
+        })
+    });
 }
 
 #[cfg(test)]
@@ -162,7 +164,7 @@ mod tests {
             yenc_name: String::new(),
             checkpoint_plan: weaver_yenc::CheckpointPlan::None,
             segments: Vec::new(),
-            hashed: ArticleHashes::default(),
+            hashed: None,
         }
     }
 
@@ -184,8 +186,9 @@ mod tests {
         let mut result = article(2, Some(101), b"bytes");
         hash_decoded(&snapshot, &mut result);
         assert_eq!(counting.0.load(Ordering::Relaxed), 1);
-        assert_eq!((result.hashed.offset, result.hashed.len), (100, 5));
-        let (set, member, range, made) = result.hashed.results.pop().expect("one hash");
+        let hashed = result.hashed.as_mut().expect("hashed");
+        assert_eq!((hashed.offset, hashed.len), (100, 5));
+        let (set, member, range, made) = hashed.results.pop().expect("one hash");
         assert_eq!(
             (set, member, range),
             (NodeId(9), MemberId(2), ByteRange::at(100, 5))
@@ -208,7 +211,7 @@ mod tests {
             let mut result = article(2, Some(1), b"bytes");
             case(&mut result);
             hash_decoded(&snapshot, &mut result);
-            assert!(result.hashed.is_empty());
+            assert!(result.hashed.is_none());
         }
         let mut uu = article(2, Some(1), b"bytes");
         uu.encoding = SegmentEncoding::Uu(UuSegmentFacts {
@@ -216,7 +219,7 @@ mod tests {
             ended: false,
         });
         hash_decoded(&snapshot, &mut uu);
-        assert!(uu.hashed.is_empty());
+        assert!(uu.hashed.is_none());
         assert_eq!(counting.0.load(Ordering::Relaxed), 0);
     }
 
@@ -225,6 +228,6 @@ mod tests {
         let snapshot = HashingSnapshot::default();
         let mut result = article(0, Some(1), b"bytes");
         hash_decoded(&snapshot, &mut result);
-        assert!(result.hashed.is_empty());
+        assert!(result.hashed.is_none());
     }
 }

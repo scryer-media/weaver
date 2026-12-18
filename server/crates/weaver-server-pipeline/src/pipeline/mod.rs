@@ -1402,8 +1402,9 @@ pub struct DecodeResult {
     // their fold, so they add evidence without changing any verdict.
     pub segments: Vec<weaver_yenc::Segment>,
     // What the recovery sets over the file made of the bytes as decoded,
-    // when any wanted them (`hash_decoded`).
-    pub hashed: ArticleHashes,
+    // when any made anything of them (`hash_decoded`). Boxed, and `None`
+    // with no allocation for an article nothing hashed.
+    pub hashed: Option<Box<ArticleHashes>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -219,7 +219,7 @@ impl Pipeline {
         declared_end: Option<u64>,
         segments: Vec<weaver_yenc::Segment>,
         header_name: &str,
-        hashed: crate::pipeline::ArticleHashes,
+        hashed: Option<Box<crate::pipeline::ArticleHashes>>,
     ) -> bool {
         let job_id = segment_id.file_id.job_id;
         let limit = self.graph_job_slot_limit(job_id);
