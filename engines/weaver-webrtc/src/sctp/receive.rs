@@ -281,21 +281,42 @@ impl Receiver {
         None
     }
 
-    // Count a run starting at the next logical bit, crossing both word and
-    // TSN wrap boundaries. At most 64 words plus the encoded gap blocks.
-    fn run(&self, offset: usize, mut length: usize, present: bool) -> usize {
-        let mut n = 0;
-        while length > 0 {
-            let i = self.cumulative.plus(offset + n).0 as usize % MAX_PIECES;
-            let word = self.occupied[i / 64];
-            let bits = if present { !word } else { word };
-            let take = (64 - i % 64).min(length);
-            let same = ((bits >> (i % 64)).trailing_zeros() as usize).min(take);
-            n += same;
-            if same < take {
-                break;
+    // A gap block is a run of received TSNs. Offsets start at one, so zero
+    // means no block is open. Return the first free byte after the blocks.
+    fn write_gaps(&self, out: &mut [u8]) -> usize {
+        let last = self.ahead.len();
+        let mut n = 28;
+        let mut offset = 1;
+        let mut start = 0;
+        while offset <= last && n + 4 <= out.len() {
+            let i = self.cumulative.plus(offset).0 as usize % MAX_PIECES;
+            let take = (64 - i % 64).min(last + 1 - offset);
+            let bits = self.occupied[i / 64] >> (i % 64);
+            // XOR each bit with its predecessor, carrying an open block
+            // across words. Visit only transitions within the receive window.
+            let previous = (bits << 1) | u64::from(start != 0);
+            let mut edges = (bits ^ previous) & (u64::MAX >> (64 - take));
+            while edges != 0 {
+                let point = offset + edges.trailing_zeros() as usize;
+                if start == 0 {
+                    start = point;
+                } else {
+                    put16(out, n, start as u16);
+                    put16(out, n + 2, (point - 1) as u16);
+                    n += 4;
+                    if n + 4 > out.len() {
+                        return n;
+                    }
+                    start = 0;
+                }
+                edges &= edges - 1;
             }
-            length -= take;
+            offset += take;
+        }
+        if start != 0 {
+            put16(out, n, start as u16);
+            put16(out, n + 2, last as u16);
+            n += 4;
         }
         n
     }
@@ -303,19 +324,7 @@ impl Receiver {
     pub fn sack(&mut self, out: &mut [u8], header: Header) -> usize {
         put32(out, 16, self.cumulative.0);
         put32(out, 20, self.advertise() as u32);
-        let mut offset = 1;
-        let mut n = 28;
-        while offset <= self.ahead.len() && n + 4 <= out.len() {
-            offset += self.run(offset, self.ahead.len() + 1 - offset, false);
-            if offset > self.ahead.len() {
-                break;
-            }
-            let len = self.run(offset, self.ahead.len() + 1 - offset, true);
-            put16(out, n, offset as u16);
-            put16(out, n + 2, (offset + len - 1) as u16);
-            offset += len;
-            n += 4;
-        }
+        let mut n = self.write_gaps(out);
         put16(out, 24, ((n - 28) / 4) as u16);
         put16(out, 26, 0);
         if let Some(duplicate) = self.duplicate.take()
@@ -328,5 +337,57 @@ impl Receiver {
         self.deadline = None;
         self.update = false;
         header.finish(out, SACK, 0, n - 16)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sack_matches_scalar_ranges_across_word_and_tsn_wrap() {
+        let header = Header {
+            source: 5000,
+            destination: 5000,
+            tag: 123,
+            zero: true,
+        };
+        let mut seed = 701u32;
+        for alignment in [0, 1, 31, 62, 63] {
+            for span in [0, 2, 4, 63, 64, 65, 128, 512, MAX_PIECES - 1, MAX_PIECES] {
+                for percent in [1, 50, 95, 100] {
+                    let mut rx = Receiver::new();
+                    rx.cumulative = Tsn(u32::MAX - alignment);
+                    rx.ahead.resize_with(span, || None);
+                    let mut ranges: Vec<(u16, u16)> = Vec::new();
+                    for offset in 2..=span {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        if offset != span && seed % 100 >= percent {
+                            continue;
+                        }
+                        let i = rx.cumulative.plus(offset).0 as usize % MAX_PIECES;
+                        rx.occupied[i / 64] |= 1 << (i % 64);
+                        let point = offset as u16;
+                        if let Some((_, end)) = ranges.last_mut()
+                            && *end + 1 == point
+                        {
+                            *end = point;
+                        } else {
+                            ranges.push((point, point));
+                        }
+                    }
+                    for limit in [28, 32, 39, 80, MTU] {
+                        let mut out = [0; MTU];
+                        let n = rx.sack(&mut out[..limit], header);
+                        let count = ranges.len().min((limit - 28) / 4);
+                        assert_eq!(n, 28 + 4 * count);
+                        assert_eq!(u16_at(&out, 24) as usize, count);
+                        for (block, &range) in out[28..n].chunks_exact(4).zip(&ranges) {
+                            assert_eq!((u16_at(block, 0), u16_at(block, 2)), range);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
