@@ -446,7 +446,7 @@ impl Port {
                     break;
                 }
                 let Some(port) = weak.upgrade() else { break };
-                if !port.dispatch(packet, &signal, &session) {
+                if !port.dispatch(packet, &signal, &session).await {
                     port.gate.metrics.drop_packet()
                 }
             }
@@ -470,8 +470,7 @@ impl Port {
     // traffic class. Treat backpressure as datagram loss, so neither a
     // peer timer nor the entire dispatch loop waits for writability.
     pub fn send(&self, bytes: &[u8], addr: SocketAddr) -> io::Result<()> {
-        use futures::FutureExt;
-        match self.socket.send_to(bytes, addr).now_or_never() {
+        match try_send(self.socket.send_to(bytes, addr)) {
             Some(Ok(n)) if n == bytes.len() => return Ok(()),
             Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => return Err(e),
             _ => self.gate.metrics.drop_packet(),
@@ -486,7 +485,7 @@ impl Port {
         Ok(())
     }
 
-    fn dispatch(&self, p: Packet, signal: &Signalling, session: &Weak<Session>) -> bool {
+    async fn dispatch(&self, p: Packet, signal: &Signalling, session: &Weak<Session>) -> bool {
         let from = p.from;
         if p.bytes[0] == 1 && self.sources.receive(from, &p.bytes) {
             return true;
@@ -509,7 +508,7 @@ impl Port {
                 let depth = capacity - target.tx.capacity();
                 sample.peer.fetch_max((depth + 1).min(capacity), Relaxed);
             }
-            return target.tx.try_send(p).is_ok();
+            return enqueue(&target.tx, p).await;
         }
         let Some(user) = user else { return false };
         let Some(hash) = signal.early_hash(user) else {
@@ -530,15 +529,33 @@ impl Port {
     }
 }
 
+async fn enqueue(tx: &mpsc::Sender<Packet>, packet: Packet) -> bool {
+    // The dispatcher and the peer share a driver thread. One dispatch
+    // turn can fill the peer's entire queue before the peer runs. Give it
+    // one turn, but never await capacity on behalf of a stalled peer.
+    if tx.capacity() == 0 {
+        tokio::task::yield_now().await;
+    }
+    tx.try_send(packet).is_ok()
+}
+
+// Each datagram has already spent a driver packet permit. Poll once
+// without Tokio's additional cooperative yield, which a nonblocking
+// sender would mistake for socket backpressure and discard the packet.
+fn try_send<F: Future>(send: F) -> Option<F::Output> {
+    use futures::FutureExt;
+    tokio::task::unconstrained(send).now_or_never()
+}
+
 fn unsent(
     socket: &dyn DatagramSocket,
     bytes: &[u8],
     parts: &[(usize, SocketAddr)],
 ) -> io::Result<usize> {
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    match socket.poll_send_many(&mut cx, bytes, parts) {
-        Poll::Ready(Ok(n)) => Ok(parts.len().saturating_sub(n)),
-        Poll::Ready(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
+    let send = std::future::poll_fn(|cx| socket.poll_send_many(cx, bytes, parts));
+    match try_send(send) {
+        Some(Ok(n)) => Ok(parts.len().saturating_sub(n)),
+        Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
         _ => Ok(parts.len()),
     }
 }
@@ -546,6 +563,59 @@ fn unsent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn writable_socket_survives_task_budget_exhaustion() {
+        let socket = crate::test_support::loopback_udp().await;
+        let sink = crate::test_support::loopback_udp().await;
+        let addr = sink.bind_addr();
+        socket.send_to(&[1], addr).await.unwrap();
+        let mut buf = [0; 2];
+        sink.recv_from(&mut buf).await.unwrap();
+        let (single, unsent_count) = tokio::spawn(async move {
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::consume_budget().await;
+            }
+            let single = try_send(socket.send_to(&[2], addr));
+            let batch = unsent(&*socket, &[2, 3], &[(2, addr)]).unwrap();
+            (single, batch)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(single, Some(Ok(1))));
+        assert_eq!(unsent_count, 0);
+        let mut received = Vec::new();
+        for _ in 0..2 {
+            let (len, _) = sink.recv_from(&mut buf).await.unwrap();
+            received.push(buf[..len].to_vec());
+        }
+        received.sort();
+        assert_eq!(received, [vec![2], vec![2, 3]]);
+    }
+
+    #[tokio::test]
+    async fn full_peer_gets_one_turn_before_loss_without_blocking_dispatch() {
+        let from = SocketAddr::from(([11, 0, 1, 1], 5001));
+        let (gate, mut input) = known_ingress(from);
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut batches = Batches::default();
+        let mut packet = |i| {
+            gate.take(&mut batches, &[23, i], &[], from);
+            input.try_recv().unwrap()
+        };
+        assert!(enqueue(&tx, packet(1)).await);
+        let next = enqueue(&tx, packet(2));
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        assert_eq!(rx.try_recv().unwrap().bytes[1], 1);
+        assert!(next.await);
+        let blocked = enqueue(&tx, packet(3));
+        tokio::pin!(blocked);
+        assert!(futures::poll!(&mut blocked).is_pending());
+        assert_eq!(futures::poll!(&mut blocked), Poll::Ready(false));
+        assert_eq!(rx.try_recv().unwrap().bytes[1], 2);
+        assert!(rx.is_empty());
+    }
 
     #[test]
     fn partial_batch_and_pending_socket_count_only_unsent_datagrams() {
