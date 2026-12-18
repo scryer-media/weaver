@@ -2499,6 +2499,12 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.advanced": "고급",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "WebSocket 트래커를 통해 WebTorrent 피어에 연결합니다.",
+  "next.torrents.stunServer": "STUN 서버",
+  "next.torrents.stunServerHelp":
+    "호스트:포트를 입력하세요. 비워 두면 STUN이 꺼집니다. 서버는 경로의 공인 IP 주소를 볼 수 있습니다.",
   "next.torrents.preferDownloading": "다운로드 중 우선",
   "next.torrents.preferSeeding": "시딩 중 우선",
   "next.torrents.connectionsLimit": "전역 최대 연결",
@@ -2791,6 +2797,7 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.trackerUrl": "트래커 URL",
   "next.torrent.trackerSource": "출처",
   "next.torrent.trackerStatus": "상태",
+  "next.torrent.trackerInterval": "간격",
   "next.torrent.trackerLeeches": "리치",
   "next.torrent.trackerMessage": "메시지",
   "next.torrent.reannounce": "다시 알리기",

@@ -2650,6 +2650,12 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.advanced": "Avansat",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Conectează-te la parteneri WebTorrent prin trackere WebSocket.",
+  "next.torrents.stunServer": "Server STUN",
+  "next.torrents.stunServerHelp":
+    "Introdu gazdă:port sau lasă câmpul gol pentru a dezactiva STUN. Serverul vede adresa IP publică a rutei.",
   "next.torrents.preferDownloading": "Preferat la descărcare",
   "next.torrents.preferSeeding": "Preferat la partajare",
   "next.torrents.connectionsLimit": "Conexiuni globale",
@@ -2956,6 +2962,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.trackerUrl": "URL de tracker",
   "next.torrent.trackerSource": "Sursă",
   "next.torrent.trackerStatus": "Stare",
+  "next.torrent.trackerInterval": "Interval",
   "next.torrent.trackerLeeches": "Leecheri",
   "next.torrent.trackerMessage": "Mesaj",
   "next.torrent.reannounce": "Reanunță",

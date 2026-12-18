@@ -2630,6 +2630,12 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.advanced": "Για προχωρημένους",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Σύνδεση με ομότιμους WebTorrent μέσω ιχνηλατών WebSocket.",
+  "next.torrents.stunServer": "Διακομιστής STUN",
+  "next.torrents.stunServerHelp":
+    "Εισαγάγετε όνομα:θύρα ή αφήστε το πεδίο κενό για να απενεργοποιήσετε το STUN. Ο διακομιστής βλέπει τη δημόσια διεύθυνση IP της διαδρομής.",
   "next.torrents.preferDownloading": "Προτίμηση κατά τη λήψη",
   "next.torrents.preferSeeding": "Προτίμηση κατά το seeding",
   "next.torrents.connectionsLimit": "Συνολικές συνδέσεις",
@@ -2940,6 +2946,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrent.trackerUrl": "URL tracker",
   "next.torrent.trackerSource": "Πηγή",
   "next.torrent.trackerStatus": "Κατάσταση",
+  "next.torrent.trackerInterval": "Διάστημα",
   "next.torrent.trackerLeeches": "Leech",
   "next.torrent.trackerMessage": "Μήνυμα",
   "next.torrent.reannounce": "Νέα ανακοίνωση",

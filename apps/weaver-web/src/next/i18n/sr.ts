@@ -2578,6 +2578,12 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.advanced": "Напредно",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Повежи се са WebTorrent вршњацима преко WebSocket трекера.",
+  "next.torrents.stunServer": "STUN сервер",
+  "next.torrents.stunServerHelp":
+    "Унесите хост:порт или оставите поље празно да бисте искључили STUN. Сервер види јавну IP адресу руте.",
   "next.torrents.preferDownloading": "Пожељно током преузимања",
   "next.torrents.preferSeeding": "Пожељно током донирања",
   "next.torrents.connectionsLimit": "Глобалне везе",
@@ -2878,6 +2884,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrent.trackerUrl": "URL трекера",
   "next.torrent.trackerSource": "Извор",
   "next.torrent.trackerStatus": "Статус",
+  "next.torrent.trackerInterval": "Интервал",
   "next.torrent.trackerLeeches": "Преузимаоци",
   "next.torrent.trackerMessage": "Порука",
   "next.torrent.reannounce": "Објави поново",
