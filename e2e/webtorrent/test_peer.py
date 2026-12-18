@@ -48,6 +48,19 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_binding_replies_have_a_separate_rolling_peak(self):
+        traffic = peer.Traffic()
+        header = b"\0\0\x21\x12\xa4\x42" + bytes(12)
+        with patch("peer.time.monotonic_ns", return_value=0) as clock:
+            traffic.record(b"\x00\x01" + header)
+            traffic.record(b"\x01\x01" + header)
+            traffic.record(b"\x01\x11" + header)
+            traffic.record(b"\x01\x01" + bytes(18))
+            traffic.record(b"\x01\x01" + header[:-1])
+            clock.return_value = 1_000_000_000
+            traffic.record(b"\x01\x01" + header)
+        self.assertEqual((traffic.peak_checks, traffic.peak_replies), (1, 2))
+
     def test_idle_window_requires_consent_but_no_further_payload(self):
         pair = linux_pair.Pair(MagicMock(), "idle", 100)
         pair.write = MagicMock()

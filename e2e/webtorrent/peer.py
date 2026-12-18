@@ -41,7 +41,9 @@ class Traffic:
     handshake_datagrams: int = 0
     largest_datagram: int = 0
     peak_checks: int = 0
+    peak_replies: int = 0
     requests: deque = field(default_factory=lambda: deque(maxlen=101), repr=False)
+    replies: deque = field(default_factory=lambda: deque(maxlen=101), repr=False)
 
     def record(self, data):
         # Observe only outer packet types. Never retain SDP or packet bodies.
@@ -49,12 +51,21 @@ class Traffic:
             self.largest_datagram = max(self.largest_datagram, len(data))
             if data[0] in (20, 22):
                 self.handshake_datagrams += 1
-        elif data.startswith(b"\x00\x01") and data[4:8] == b"\x21\x12\xa4\x42":
+        elif len(data) >= 20 and data[4:8] == b"\x21\x12\xa4\x42":
+            if data[:2] == b"\x00\x01":
+                window = self.requests
+            elif data[:2] in (b"\x01\x01", b"\x01\x11"):
+                # Includes invalid and duplicate replies. This bounds how many
+                # could have reached authentication, without retaining IDs.
+                window = self.replies
+            else:
+                return
             now = time.monotonic_ns()
-            while self.requests and self.requests[0] <= now - 1_000_000_000:
-                self.requests.popleft()
-            self.requests.append(now)
+            while window and window[0] <= now - 1_000_000_000:
+                window.popleft()
+            window.append(now)
             self.peak_checks = max(self.peak_checks, len(self.requests))
+            self.peak_replies = max(self.peak_replies, len(self.replies))
 
 
 def forward(source, target, traffic):
