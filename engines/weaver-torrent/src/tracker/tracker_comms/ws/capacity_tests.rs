@@ -538,6 +538,15 @@ async fn no_udp_waits_without_failing_and_wakes_on_return() {
 
 #[tokio::test]
 async fn offers_fit_the_torrents_remaining_peer_slots() {
+    check_offer_room(false).await;
+}
+
+#[tokio::test]
+async fn queued_announce_rechecks_room_after_upgrade() {
+    check_offer_room(true).await;
+}
+
+async fn check_offer_room(fill_during_upgrade: bool) {
     let (listener, mut url) = http_listener().await;
     url.set_scheme("ws").unwrap();
     let dir = tempfile::TempDir::new().unwrap();
@@ -569,10 +578,19 @@ async fn offers_fit_the_torrents_remaining_peer_slots() {
     handle.wait_until_initialized().await.unwrap();
     let _reserved = handle.live().unwrap().reserve_rtc().unwrap();
     handle.add_trackers(op(vec![vec![url]]));
-    let mut stream = handshake(&listener).await;
+    let (conn, request) = super::super::tests::read_request(&listener).await;
+    // The announce already entered the socket queue with one slot free.
+    let _last = fill_during_upgrade.then(|| handle.live().unwrap().reserve_rtc().unwrap());
+    let mut stream = super::tests::finish_upgrade(conn, &request).await;
     let sent = message(&mut stream).await;
-    assert_eq!(sent["numwant"], 1);
-    assert_eq!(sent["offers"].as_array().unwrap().len(), 1);
+    assert_eq!(sent["event"], "started");
+    if fill_during_upgrade {
+        assert_eq!(sent["numwant"], 0);
+        assert!(sent.get("offers").is_none());
+    } else {
+        assert_eq!(sent["numwant"], 1);
+        assert_eq!(sent["offers"].as_array().unwrap().len(), 1);
+    }
     stream.send(answer(&sent)).await.unwrap();
     handle
         .tracker_status()

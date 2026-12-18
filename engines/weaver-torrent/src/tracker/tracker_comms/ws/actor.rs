@@ -103,6 +103,15 @@ impl Actor {
             .protocols
             .rtc()
             .context("endpoint unavailable")?;
+        // A queued announce has no reservation. Other setups can consume
+        // the last slot during the upgrade or while we wait for a send turn.
+        let wanted = req
+            .wanted
+            .min(endpoint.ready()?)
+            .min(owner.stats.peers_wanted());
+        if wanted == 0 {
+            return wire::encode(req, &[]);
+        }
         let offers = {
             let list = owner.list.lock();
             let active = owner.status.0.signalling.active.lock();
@@ -110,7 +119,7 @@ impl Actor {
                 list.announcing && active.permits(&self.socket.key),
                 "registration ended"
             );
-            endpoint.offers(req.hash, &self.socket.key.url, req.wanted)?
+            endpoint.offers(req.hash, &self.socket.key.url, wanted)?
         };
         let encoded = wire::encode(req, &offers);
         let used = encoded.as_ref().map_or(0, |(_, used)| *used);

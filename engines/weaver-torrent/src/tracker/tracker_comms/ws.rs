@@ -190,10 +190,7 @@ impl WsProtocol {
                 endpoint.ready()?;
                 0
             }
-            _ => endpoint
-                .ready()?
-                .min(10)
-                .min(ask.owner.stats.peers_wanted()),
+            _ => endpoint.ready()?.min(10),
         };
         let ctx = endpoint.trackers();
         let route = upgrade::Route {

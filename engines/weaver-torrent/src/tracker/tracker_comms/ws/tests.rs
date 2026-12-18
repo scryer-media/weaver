@@ -47,7 +47,14 @@ pub(crate) async fn handshake(
 async fn handshake_request(
     listener: &tokio::net::TcpListener,
 ) -> (WebSocketStream<tokio::net::TcpStream>, String) {
-    let (mut conn, request) = read_request(listener).await;
+    let (conn, request) = read_request(listener).await;
+    (finish_upgrade(conn, &request).await, request)
+}
+
+pub(super) async fn finish_upgrade(
+    mut conn: tokio::net::TcpStream,
+    request: &str,
+) -> WebSocketStream<tokio::net::TcpStream> {
     assert!(request.starts_with("GET /announce HTTP/1.1"));
     let nonce = request
         .lines()
@@ -61,10 +68,7 @@ async fn handshake_request(
         format!("{nonce}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
     ));
     conn.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes()).await.unwrap();
-    (
-        WebSocketStream::from_raw_socket(conn, Role::Server, None).await,
-        request,
-    )
+    WebSocketStream::from_raw_socket(conn, Role::Server, None).await
 }
 
 #[tokio::test]
