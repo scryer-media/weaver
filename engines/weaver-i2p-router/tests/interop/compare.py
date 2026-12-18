@@ -26,13 +26,13 @@ def command(pipe, action):
         args.extend([lab.HOPS["east"], lab.router_key((lab.STATE / "java.dat").read_bytes())])
     elif action == "east":
         args.append(lab.HOPS["east"])
-    elif action in ("matched-origin", "shared-origin"):
+    elif action in ("matched-origin", "shared-origin", "linux-origin"):
         args.append(",".join(lab.router_key((lab.STATE / f"{name}.dat").read_bytes())
                              for name in ("west", "north")))
     return args
 
 
-def java_drops(identity):
+def java_drops(identity, *, sizes=False):
     # Count each dispatcher decision once. RED warnings also describe these
     # drops. Never export raw logs or mistake absent tracing for zero loss.
     script = r"""
@@ -48,14 +48,21 @@ def java_drops(identity):
         if (/ IBGW /) gateway++
         if (/ OBEP /) endpoint++
         if (/ PARTICIPANT /) participant++
+        for (i=1; i<=NF-2; i++) {
+          if ($(i+2) ~ /^[0-9]+$/ && $(i+2) <= 512) {
+            if ($i == "IBGW") short_gateway++
+            if ($i == "OBEP") short_endpoint++
+          }
+        }
       }
       END {
         if (!active || gateway+endpoint+participant != tunnel+shared) exit 1
-        print tunnel+0,shared+0,gateway+0,endpoint+0,participant+0
+        print tunnel+0,shared+0,gateway+0,endpoint+0,participant+0,short_gateway+0,short_endpoint+0
       }' logs/log-0.txt
     """
-    return tuple(map(int, lab.podman("exec", "--user", "i2p", identity,
-                                     "sh", "-c", script).split()))
+    counters = tuple(map(int, lab.podman("exec", "--user", "i2p", identity,
+                                        "sh", "-c", script).split()))
+    return counters if sizes else counters[:5]
 
 
 def missing_outbound(identity):

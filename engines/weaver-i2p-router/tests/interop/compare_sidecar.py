@@ -122,8 +122,14 @@ def shared_origin():
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import ExitStack
     import hashlib
+    import socket
     import time
 
+    role, width, measured = "i2pd", 3, 8
+    if sys.argv[1] == "linux-origin":
+        role, width, measured = sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+        require(role in ("i2pd", "weaver") and width in (1, 3)
+                and 1 <= measured <= 65532, "invalid comparison shape")
     host = PEERS["i2pd"]
     remote = line(sys.stdin.buffer)
     destination(remote)
@@ -150,17 +156,33 @@ def shared_origin():
         return time.monotonic() - began, gap
 
     with ExitStack() as stack:
-        control = stack.enter_context(closing(sam(host)))
-        handle = session(control, 2, sys.argv[2])
+        if role == "weaver":
+            listener = stack.enter_context(socket.socket())
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("10.77.190.4", 17656))
+            listener.listen(1)
+            print("+", end="", flush=True)
+        else:
+            control = stack.enter_context(closing(sam(host)))
+            handle = session(control, 2, sys.argv[2])
         streams = []
-        for _ in range(3):
+        for _ in range(width):
             require(exact(sys.stdin.buffer, 1) == b"+", "missing receiver accept")
-            stream = stack.enter_context(closing(sam(host)))
-            request(stream, b"STREAM CONNECT " + handle + b" SILENT=false DESTINATION=" + remote,
-                    b"STREAM STATUS")
+            if role == "weaver":
+                sock, addr = listener.accept()
+                with sock:
+                    require(addr[0] == "10.77.190.8", "unexpected private endpoint")
+                    stream = stack.enter_context(sock.makefile("rwb", buffering=8192))
+                stream.write(b"+")
+                stream.flush()
+                require(exact(stream, 1) == b"+", "missing Weaver stream")
+            else:
+                stream = stack.enter_context(closing(sam(host)))
+                request(stream, b"STREAM CONNECT " + handle + b" SILENT=false DESTINATION=" + remote,
+                        b"STREAM STATUS")
             streams.append(stream)
-        with ThreadPoolExecutor(max_workers=3) as workers:
-            for start, count in ((0, 4), (4, 8)):
+        with ThreadPoolExecutor(max_workers=width) as workers:
+            for start, count in ((0, 4), (4, measured)):
                 if start:
                     print("+", end="", flush=True)
                     require(exact(sys.stdin.buffer, 1) == b"+", "missing sampler start")
@@ -170,7 +192,7 @@ def shared_origin():
                 elapsed = time.monotonic() - began
                 if start:
                     verified = WAVE * count * len(streams)
-                    print(f"origin=i2pd shared streams=3 quantity=1 verified_bytes={verified} "
+                    print(f"origin={role} shared streams={width} quantity=1 verified_bytes={verified} "
                           f"goodput_KiB_s={verified / 1024 / elapsed:.3f} "
                           f"per_stream_elapsed_gap_s={results}", file=sys.stderr)
                     sys.stdout.buffer.write(verified.to_bytes(8, "big"))
@@ -217,7 +239,7 @@ require(len(rows) == 1 and rows[0][1:3] == ["00004C0A", "00000000"]
         and rows[0][7] == "0000FCFF", "expected only the isolated multi-hop lab route")
 try:
     {"receiver": receiver, "transit": receiver, "east": receiver,
-     "shared-origin": shared_origin,
+     "shared-origin": shared_origin, "linux-origin": shared_origin,
      "origin": origin, "java-origin": origin, "matched-origin": origin}[sys.argv[1]]()
 except KeyboardInterrupt:
     pass

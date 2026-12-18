@@ -168,6 +168,18 @@ pub(crate) fn observe_peers<F: Future<Output = ()>>(
     run_case: impl FnOnce(RouterHandle, watch::Receiver<driver::Diagnostics>) -> F,
 ) {
     let routers: Vec<_> = fixtures().filter(|(name, ..)| include(name)).collect();
+    observe_routes(routers, mtu, carrier, run_case)
+}
+
+#[cfg(target_os = "linux")]
+mod native;
+
+fn observe_routes<F: Future<Output = ()>>(
+    routers: Vec<Fixture>,
+    mtu: Option<u16>,
+    carrier: crate::udp::fixture::Carrier,
+    run_case: impl FnOnce(RouterHandle, watch::Receiver<driver::Diagnostics>) -> F,
+) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
