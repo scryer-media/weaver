@@ -5,7 +5,7 @@
 //! reserves replay and transit capacity, and forwards the result. Both
 //! accepting and refusing consume the request and hide our slot.
 
-mod options;
+pub(super) mod options;
 mod records;
 pub use options::Bandwidth;
 use records::{Layout, Onion};
@@ -230,13 +230,10 @@ impl Request {
         let accept =
             code == 0 && self.supported && self.bandwidth.minimum.unwrap_or(0) <= available_kbps;
         let mut reply = Zeroizing::new(Vec::with_capacity(self.onion.width()));
-        reply.extend_from_slice(&[0, 0]);
         if accept && let Some(offer) = self.bandwidth.offer(available_kbps).filter(|&v| v > 0) {
-            let value = offer.to_string();
-            reply[1] = (value.len() + 5) as u8;
-            reply.extend_from_slice(&[1, b'b', b'=', value.len() as u8]);
-            reply.extend_from_slice(value.as_bytes());
-            reply.push(b';');
+            options::encode(&mut reply, &[(b'b', offer)]);
+        } else {
+            options::encode(&mut reply, &[]);
         }
         self.onion.seal(
             &self.pending,

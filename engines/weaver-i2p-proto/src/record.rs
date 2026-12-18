@@ -168,7 +168,7 @@ impl<'a> Mapping<'a> {
         Self::parse(input.take(len.into())?)
     }
 
-    fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+    pub(crate) fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
         let mut pairs = Reader(bytes);
         let mut previous = None;
         while !pairs.0.is_empty() {

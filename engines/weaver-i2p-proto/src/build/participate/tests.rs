@@ -111,6 +111,79 @@ fn mixed_roles_recover_the_creators_keys_through_cover_and_both_wrappers() {
 }
 
 #[test]
+fn randomized_demand_uses_only_authenticated_positive_grants_and_honors_refusals() {
+    let hops = [hop(1), hop(2), hop(3)];
+    let direction = Direction::Outbound {
+        gateway: CREATOR,
+        tunnel_id: 55,
+    };
+    for (rate, capacity, expected) in [
+        (7000, [Some(80); 3], Ok(None)),
+        (50_000, [None; 3], Ok(None)),
+        (50_000, [Some(60), None, Some(55)], Ok(Some(55))),
+        (
+            50_000,
+            [Some(60), Some(1), Some(55)],
+            Err(Error::Rejected { hop: 1, code: 30 }),
+        ),
+    ] {
+        let (creator, mut wire) = build::Request::create_with_bandwidth(
+            &hops,
+            direction,
+            SECS,
+            REPLY,
+            4,
+            &entropy(),
+            rate,
+        )
+        .unwrap();
+        let mut kind = MessageType::ShortTunnelBuild;
+        let mut id = 7;
+        let mut previous = None;
+        for (i, h) in hops.iter().enumerate() {
+            let mut request =
+                Request::open(&message(kind, id, &wire), h.hash, &key(i as u8 + 1), NOW).unwrap();
+            let options = request.bandwidth();
+            if rate > 7000 {
+                assert!((30..=50).contains(&options.minimum.unwrap()));
+                assert!((70..90).contains(&options.requested.unwrap()));
+                assert!(options.limit.is_none());
+                assert!(previous != Some(options));
+                previous = Some(options);
+            } else {
+                assert!(options == Bandwidth::default());
+            }
+            if capacity[i].is_none() {
+                // A participant that ignores optional request properties.
+                request.bandwidth = Bandwidth::default();
+            }
+            let reply = request
+                .respond_with_bandwidth(0, &[91; 199], NOW, capacity[i].unwrap_or_default())
+                .unwrap();
+            wire = reply.payload;
+            id = reply.id;
+            kind = reply.kind;
+        }
+        let result = creator.finish_with_bandwidth(&message(kind, id, &wire), NOW);
+        assert_eq!(result.map(|(_, grant)| grant), expected);
+    }
+}
+
+#[test]
+fn malformed_or_below_minimum_grants_are_invalid() {
+    for fields in [
+        b"\x01b=\x010;".as_slice(),
+        b"\x01b=\x019;",
+        b"\x01b=\x02+9;",
+        b"\x01b=\x01",
+    ] {
+        assert_eq!(options::grant(fields, 10), Err(Error::InvalidReply));
+    }
+    assert_eq!(options::grant(b"\x01b=\x0210;", 10), Ok(Some(10)));
+    assert_eq!(options::grant(b"\x01x=\x011;", 10), Ok(None));
+}
+
+#[test]
 fn refusal_is_authenticated_through_the_remaining_hops_and_local_gateway() {
     let hops = [hop(1), hop(2)];
     let out = Direction::Outbound {

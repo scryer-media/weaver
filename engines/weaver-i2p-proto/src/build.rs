@@ -88,6 +88,7 @@ pub struct Request {
     reply_id: u32,
     count: u8,
     hops: Vec<Pending>,
+    minimums: [u32; MAX],
     garlic: Option<Garlic>,
     creator: Option<(u8, Digest)>,
 }
@@ -105,6 +106,28 @@ impl Request {
         record_count: u8,
         entropy: &[u8; ENTROPY_LEN],
     ) -> Result<(Self, Vec<u8>), Error> {
+        Self::create_with_bandwidth(
+            path,
+            direction,
+            now_secs,
+            reply_id,
+            record_count,
+            entropy,
+            0,
+        )
+    }
+
+    /// Supply this pool's measured bytes per second per tunnel. Each hop
+    /// gets its own randomized request. Idle and new paths send no options.
+    pub fn create_with_bandwidth(
+        path: &[Hop],
+        direction: Direction,
+        now_secs: u64,
+        reply_id: u32,
+        record_count: u8,
+        entropy: &[u8; ENTROPY_LEN],
+        bytes_per_second: u32,
+    ) -> Result<(Self, Vec<u8>), Error> {
         let count = usize::from(record_count);
         let (target, target_id) = match direction {
             Direction::Inbound { local, receive_id } => (local, receive_id),
@@ -119,6 +142,7 @@ impl Request {
             reply_id,
             count: record_count,
             hops: Vec::with_capacity(path.len()),
+            minimums: [0; MAX],
             garlic: None,
             creator: None,
         };
@@ -164,12 +188,12 @@ impl Request {
             let endpoint = next.is_none() && matches!(direction, Direction::Outbound { .. });
             let gateway = index == 0 && matches!(direction, Direction::Inbound { .. });
             let mut clear = Zeroizing::new(Vec::with_capacity(154 + 16));
-            clear.resize(154, 0);
+            clear.resize(56, 0);
             clear[..4].copy_from_slice(&hop.receive_id.to_be_bytes());
             clear[4..8].copy_from_slice(&next.map_or(target_id, |h| h.receive_id).to_be_bytes());
             clear[8..40].copy_from_slice(next.map_or(target, |h| h.hash).as_bytes());
             clear[40] = (u8::from(gateway) << 7) | (u8::from(endpoint) << 6);
-            // Additional flags, AES layer type and empty options are zero.
+            // Additional flags and AES layer type are zero.
             clear[44..48].copy_from_slice(&minutes.to_be_bytes());
             clear[48..52].copy_from_slice(&600u32.to_be_bytes());
             if next.is_some() {
@@ -177,7 +201,23 @@ impl Request {
             } else {
                 clear[52..56].copy_from_slice(&reply_id.to_be_bytes());
             }
-            clear[58..].copy_from_slice(&seed[36..132]);
+            if bytes_per_second > 7000 {
+                // Independent draws outside the key and padding regions.
+                let rate = u64::from(bytes_per_second);
+                let spread = rate * 2 / 5;
+                let jitter = |bytes: &[u8]| {
+                    let draw = u32::from_be_bytes(bytes.try_into().unwrap());
+                    (u64::from(draw) * spread) >> 32
+                };
+                let minimum = ((rate - jitter(&seed[132..136])) / 1000) as u32;
+                let requested = ((rate + spread + jitter(&seed[136..140])) / 1000) as u32;
+                request.minimums[index] = minimum;
+                participate::options::encode(&mut clear, &[(b'm', minimum), (b'r', requested)]);
+            } else {
+                participate::options::encode(&mut clear, &[]);
+            }
+            let padding = 154 - clear.len();
+            clear.extend_from_slice(&seed[36..36 + padding]);
 
             let ephemeral = seed.first_chunk().ok_or(Error::Crypto)?;
             let (public, state) = encrypt(&hop.public_key, ephemeral, &mut clear)?;
@@ -208,6 +248,17 @@ impl Request {
     /// in a type 11 one-time garlic message. The inner ID names the request.
     /// Return authenticated AES keys in the original path order.
     pub fn finish(self, reply: &Message<'_>, now_ms: u64) -> Result<Vec<Layer>, Error> {
+        self.finish_with_bandwidth(reply, now_ms)
+            .map(|(layers, _)| layers)
+    }
+
+    /// Return the lowest explicit grant in decimal KB/s. A hop that
+    /// ignores the optional request contributes no limit.
+    pub fn finish_with_bandwidth(
+        self,
+        reply: &Message<'_>,
+        now_ms: u64,
+    ) -> Result<(Vec<Layer>, Option<u32>), Error> {
         if crate::i2np::expired(reply.expiration_ms, now_ms) {
             return Err(Error::Expired);
         }
@@ -221,7 +272,11 @@ impl Request {
         }
     }
 
-    fn authenticate(self, reply: &Message<'_>, now_ms: u64) -> Result<Vec<Layer>, Error> {
+    fn authenticate(
+        self,
+        reply: &Message<'_>,
+        now_ms: u64,
+    ) -> Result<(Vec<Layer>, Option<u32>), Error> {
         let kind = if self.garlic.is_some() {
             MessageType::OutboundTunnelBuildReply
         } else {
@@ -238,6 +293,7 @@ impl Request {
             return Err(Error::InvalidReply);
         }
         let mut rejection = None;
+        let mut bandwidth: Option<u32> = None;
         for (index, hop) in self.hops.iter().enumerate() {
             let start = 1 + usize::from(hop.slot) * WIDTH;
             let mut body = Zeroizing::new(reply.payload[start..start + WIDTH].to_vec());
@@ -245,12 +301,18 @@ impl Request {
             // participants touched this slot. Ignore all cover records.
             mask(&mut body, hop.slot, &self.hops[index + 1..])?;
             ChaChaPoly::new(&hop.reply_key)?.open(nonce(hop.slot), &hop.ad, &mut body)?;
-            if u16::from_be_bytes([body[0], body[1]]) > 199 {
+            let len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+            if len > 199 {
                 return Err(Error::InvalidReply);
             }
             let code = body[201];
             if code != 0 {
                 rejection.get_or_insert(Error::Rejected { hop: index, code });
+            } else if self.minimums[index] > 0
+                && let Some(grant) =
+                    participate::options::grant(&body[2..2 + len], self.minimums[index])?
+            {
+                bandwidth = Some(bandwidth.map_or(grant, |prior| prior.min(grant)));
             }
         }
         // Each participant has removed one mask from the creator's
@@ -266,7 +328,10 @@ impl Request {
         if let Some(error) = rejection {
             return Err(error);
         }
-        Ok(self.hops.into_iter().map(|hop| hop.layer).collect())
+        Ok((
+            self.hops.into_iter().map(|hop| hop.layer).collect(),
+            bandwidth,
+        ))
     }
 }
 
