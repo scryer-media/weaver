@@ -131,9 +131,20 @@ fn consent_does_not_wake_a_pending_reader_but_data_and_stop_do() {
     while let Poll::Ready(result) = Pin::new(&mut writer).poll_write(&mut cx, &block) {
         assert!(result.unwrap() > 0);
     }
+    channel.wake();
+    assert_eq!(count.0.load(Relaxed), 1, "full writer stayed parked");
+    while channel.core.lock().write_room() == 0 {
+        assert_eq!(channel.core.lock().transmit(&mut buf, now), Some(b));
+        remote.receive(&mut buf, a, now);
+        channel.wake();
+    }
+    assert_eq!(count.0.load(Relaxed), 2, "writer woke when room returned");
+    while let Poll::Ready(result) = Pin::new(&mut writer).poll_write(&mut cx, &block) {
+        assert!(result.unwrap() > 0);
+    }
     channel.shutdown.cancel();
     channel.wake();
-    assert_eq!(count.0.load(Relaxed), 3);
+    assert_eq!(count.0.load(Relaxed), 4);
     assert!(matches!(
         Pin::new(&mut writer).poll_write(&mut cx, &block),
         Poll::Ready(Err(_))
