@@ -976,6 +976,50 @@ fn closing_alert_bundled_with_finished_ends_setup() {
 }
 
 #[test]
+fn peer_abort_after_verified_download_survives_the_dtls_close_alert() {
+    for passive in [false, true] {
+        let mut net = Network::new(passive);
+        net.open();
+        let payload = Bytes::from((0..16_503).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+        assert!(net.a.write(payload.clone()).is_none());
+        let mut downloaded = Vec::new();
+        while downloaded.len() < payload.len() {
+            assert_eq!(net.a.state(), State::Open);
+            assert_eq!(net.b.state(), State::Open);
+            net.step();
+            while let Some(bytes) = net.b.read() {
+                downloaded.extend_from_slice(&bytes);
+            }
+        }
+        assert_eq!(downloaded, payload);
+
+        // Let the downloader's shutdown grace period expire. Deliver its
+        // encrypted SCTP ABORT and close_notify before the sender can reply.
+        net.b.close(net.now);
+        net.now += Duration::from_secs(2);
+        let mut packet = Vec::new();
+        for record in [23, 21] {
+            assert_eq!(net.b.transmit(&mut packet, net.now), Some(net.from_a));
+            assert_eq!(packet[0], record);
+            net.a.receive(&mut packet, net.from_b, net.now);
+            assert_eq!(net.a.state(), State::Closing);
+        }
+        assert_eq!(
+            net.b.state(),
+            State::Closed(Reason::Sctp(sctp::Reason::Timeout))
+        );
+        assert_eq!(net.a.transmit(&mut packet, net.now), Some(net.from_b));
+        assert_eq!(packet[0], 21);
+        assert_eq!(
+            net.a.state(),
+            State::Closed(Reason::Sctp(sctp::Reason::PeerAbort))
+        );
+        assert!(net.a.deadline().is_none());
+        assert!(net.a.transmit(&mut packet, net.now).is_none());
+    }
+}
+
+#[test]
 fn overdue_shutdown_aborts_before_pending_data() {
     let mut net = Network::new(false);
     net.open();
