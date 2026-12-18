@@ -182,6 +182,86 @@ async fn two_mapped_routers_keep_private_extra_ports_out_of_sdp() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "run alone, measures the process-wide offer and signalling grants"]
+async fn shared_transfer_with_ten_pending_offers_measures_queue_depths() {
+    use crate::webtorrent::Shared;
+    use weaver_webrtc::budget::Class;
+
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(None);
+    let a = session(&left, &wire, 1, Mode::Shared).await;
+    let b = session(&right, &wire, 2, Mode::Shared).await;
+    let transfer = Transfer::new("queue_depths", &a, &b).await;
+    let hash = transfer.seed.info_hash();
+    let watch = async |session: &Session| {
+        Shared::measure_ingress(async {
+            let endpoint = session.rtc.as_ref().unwrap();
+            let id = rtc_peer_id(session.identity().peer_id);
+            endpoint.prepare(hash, id).await.unwrap();
+        })
+        .await
+    };
+    let seed = watch(&a).await;
+    let download = watch(&b).await;
+
+    // Keep one tracker's full set of offers outstanding while the other
+    // relays the exchange. Check the charges by reserving the exact balance.
+    let endpoint = a.rtc.as_ref().unwrap();
+    let tracker = "wss://offers.invalid".parse().unwrap();
+    let cert = Identity::generate(1_800_000_000).unwrap();
+    let offers = endpoint.offers(hash, &tracker, &cert, 10).unwrap();
+    assert_eq!(offers.len(), 10);
+    let largest = offers
+        .iter()
+        .map(|o| {
+            assert_eq!(o.description.candidates.len(), 1);
+            o.description.encode().len()
+        })
+        .max()
+        .unwrap();
+    let budget = &endpoint.signalling().budget;
+    for (class, remaining) in [
+        (Class::Offer, 16_384 - offers.len()),
+        (Class::Signalling, (16 << 20) - 1024 * offers.len()),
+    ] {
+        let _balance = budget.reserve(class, remaining).unwrap();
+        assert!(budget.reserve(class, 1).is_none());
+    }
+    exchange(&a, &b, hash, false, None).await.unwrap();
+    transfer.verify().await;
+    let data_ports: HashSet<_> = wire
+        .sent
+        .lock()
+        .iter()
+        .filter_map(|&(addr, kind)| (kind == 23).then_some(addr))
+        .collect();
+    assert_eq!(
+        data_ports,
+        HashSet::from([a.listen_addr().unwrap(), b.listen_addr().unwrap()])
+    );
+    eprintln!(
+        "{} verified bytes on two shared ports, 10 offers, 10240 signalling bytes, largest SDP {largest}",
+        transfer.expected.len()
+    );
+    for (side, sample) in [("seed", seed), ("download", download)] {
+        let packets = sample.encrypted.load(Relaxed);
+        assert!(packets > 0 && sample.peer.load(Relaxed) > 0);
+        let per_poll = sample.per_poll.load(Relaxed);
+        assert!((1..=64).contains(&per_poll));
+        eprintln!(
+            "{side} received {packets} application datagrams, peak processed per peer poll {per_poll}/64, largest {}/1500 bytes, peak queue slots regular {}/4096, setup {}/256, strangers {}/256, peer {}/64",
+            sample.largest.load(Relaxed),
+            sample.regular.load(Relaxed),
+            sample.setup.load(Relaxed),
+            sample.strangers.load(Relaxed),
+            sample.peer.load(Relaxed),
+        );
+    }
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn download_survives_unmatched_packets_on_the_shared_listener() {
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let mut wire = Wire::new(None);

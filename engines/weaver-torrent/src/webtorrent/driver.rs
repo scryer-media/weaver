@@ -1006,14 +1006,40 @@ impl Run {
             peer.reason = Err(Exit::AnswerLost);
             return;
         }
+        let stopped = peer.dest.stop.clone().cancelled_owned();
+        #[cfg(test)]
+        let tap = peer.port.clone();
+        let drive = peer.drive(&self, rx, &torrent.finish);
+        #[cfg(test)]
+        let drive = measure_polls(tap, drive);
         tokio::select! {
             biased;
-            _=peer.dest.stop.clone().cancelled_owned()=>{},
+            _=stopped=>{},
             _=self.stop.cancelled()=>{},
-            _=peer.drive(&self,rx,&torrent.finish)=>{},
+            _=drive=>{},
         }
     }
 }
+
+// A driver thread polls one peer at a time. Count the actual encrypted
+// datagrams handed to its core before that peer gives the thread back.
+#[cfg(test)]
+thread_local! {
+    static RECEIVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+async fn measure_polls(port: Arc<Port>, drive: impl Future<Output = ()>) {
+    tokio::pin!(drive);
+    std::future::poll_fn(|cx| {
+        RECEIVED.set(0);
+        let progress = drive.as_mut().poll(cx);
+        port.record_peer_poll(RECEIVED.get());
+        progress
+    })
+    .await
+}
+
 struct Peer {
     port: Arc<Port>,
     user: String,
@@ -1262,6 +1288,10 @@ impl Peer {
                         // not imply authentication or a successful ICE check.
                         if matches!(self.stage, Stage::Ice) {
                             self.stage = Stage::IceWithInput;
+                        }
+                        #[cfg(test)]
+                        if packet.bytes[0] == 23 {
+                            RECEIVED.set(RECEIVED.get() + 1);
                         }
                         self.channel.core.lock().receive(&mut packet.bytes,addr,Instant::now());
                     }else{self.metrics.drop_packet()}

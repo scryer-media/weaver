@@ -132,7 +132,37 @@ struct Batches {
     previous: Option<Slab>,
 }
 
+// Scope the probe to the task opening a test port. Its reader and driver
+// then update only that port's counters, even in parallel test runs.
+#[cfg(test)]
+tokio::task_local! {
+    static SAMPLE: Arc<IngressSample>;
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct IngressSample {
+    pub(crate) encrypted: AtomicUsize,
+    pub(crate) largest: AtomicUsize,
+    pub(crate) regular: AtomicUsize,
+    pub(crate) setup: AtomicUsize,
+    pub(crate) strangers: AtomicUsize,
+    pub(crate) peer: AtomicUsize,
+    pub(crate) per_poll: AtomicUsize,
+}
+
+#[cfg(test)]
+impl Shared {
+    pub(crate) async fn measure_ingress(open: impl Future<Output = ()>) -> Arc<IngressSample> {
+        let sample = Arc::new(IngressSample::default());
+        SAMPLE.scope(sample.clone(), open).await;
+        sample
+    }
+}
+
 struct Ingress {
+    #[cfg(test)]
+    sample: Option<Arc<IngressSample>>,
     budget: Arc<Budget>,
     key: RandomState,
     known: Box<[AtomicUsize; 4096]>,
@@ -207,6 +237,22 @@ impl Ingress {
         };
         bytes.extend_from_slice(head);
         bytes.extend_from_slice(tail);
+        #[cfg(test)]
+        if let Some(sample) = &self.sample {
+            let peak = if known {
+                &sample.regular
+            } else if q.same_channel(&self.setup) {
+                &sample.setup
+            } else {
+                &sample.strangers
+            };
+            // Includes the slot just reserved by the socket reader.
+            peak.fetch_max(q.max_capacity() - q.capacity(), Relaxed);
+            if bytes[0] == 23 {
+                sample.encrypted.fetch_add(1, Relaxed);
+                sample.largest.fetch_max(len, Relaxed);
+            }
+        }
         place.send(Packet {
             from,
             bytes,
@@ -278,6 +324,15 @@ pub(super) struct Port {
     stop: CancellationToken,
 }
 
+#[cfg(test)]
+impl Port {
+    pub(super) fn record_peer_poll(&self, packets: usize) {
+        if let Some(sample) = &self.gate.sample {
+            sample.per_poll.fetch_max(packets, Relaxed);
+        }
+    }
+}
+
 impl Drop for Port {
     fn drop(&mut self) {
         if let Some(tap) = &self.tap {
@@ -315,6 +370,8 @@ impl Port {
         let (setup, mut connecting) = mpsc::channel(256);
         let (strangers, mut low) = mpsc::channel(256);
         let gate = Arc::new(Ingress {
+            #[cfg(test)]
+            sample: SAMPLE.try_with(Arc::clone).ok(),
             budget: run.signal.budget.clone(),
             setup,
             checking: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
@@ -444,6 +501,14 @@ impl Port {
             .cloned()
         };
         if let Some(target) = target {
+            #[cfg(test)]
+            if let Some(sample) = &self.gate.sample {
+                // The peer consumes on this same driver thread. Count the
+                // current datagram only if there is room to enqueue it.
+                let capacity = target.tx.max_capacity();
+                let depth = capacity - target.tx.capacity();
+                sample.peer.fetch_max((depth + 1).min(capacity), Relaxed);
+            }
             return target.tx.try_send(p).is_ok();
         }
         let Some(user) = user else { return false };
@@ -561,6 +626,7 @@ mod tests {
     fn known_ingress(from: SocketAddr) -> (Arc<Ingress>, mpsc::Receiver<Packet>) {
         let (regular, high) = mpsc::channel(16);
         let gate = Arc::new(Ingress {
+            sample: None,
             budget: Default::default(),
             setup: mpsc::channel(1).0,
             checking: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
@@ -638,6 +704,7 @@ mod tests {
         let budget = Arc::new(Budget::default());
         let mut batches = Batches::default();
         let gate = Ingress {
+            sample: None,
             budget: budget.clone(),
             setup,
             checking: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
