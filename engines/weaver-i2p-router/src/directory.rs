@@ -11,6 +11,7 @@ use crate::{
 };
 use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use weaver_i2p_proto::{record::RouterInfo, routing};
 
 pub mod lookup;
@@ -137,7 +138,7 @@ struct Entry {
     position: usize,
     persisted: bool,
     // None occupies one of the maximum-size slots charged with the indices.
-    bytes: Option<Charge>,
+    bytes: Option<Arc<Charge>>,
 }
 
 struct Records {
@@ -147,7 +148,7 @@ struct Records {
     budget: Budget,
     limit: usize,
     slots: usize,
-    occupied: usize,
+    occupied: BTreeSet<(u64, RouterHash)>,
     rows: HashMap<RouterHash, Entry>,
     oldest: BTreeSet<(u64, RouterHash)>,
     // The first direct_floodfills entries are dialable on this generation.
@@ -178,7 +179,7 @@ impl Records {
             budget,
             limit,
             slots,
-            occupied: 0,
+            occupied: BTreeSet::new(),
             rows: HashMap::new(),
             oldest: BTreeSet::new(),
             floodfills: Vec::new(),
@@ -206,7 +207,9 @@ impl Records {
             return false;
         };
         self.oldest.remove(&(entry.record.published_ms, hash));
-        self.occupied -= usize::from(entry.bytes.is_none());
+        if entry.bytes.is_none() {
+            self.occupied.remove(&(entry.record.published_ms, hash));
+        }
         self.peers.swap_remove(entry.position);
         if let Some(moved) = self.peers.get(entry.position) {
             self.rows.get_mut(moved).expect("peer index").position = entry.position;
@@ -254,29 +257,39 @@ impl Records {
         // Eviction is local to this owner. Pressure in one destination
         // cannot evict another destination's peers.
         let charge = loop {
+            let mut pressured = false;
             if self.rows.len() < self.limit || replacing {
-                if reuse_slot || self.occupied < self.slots {
+                if reuse_slot || self.occupied.len() < self.slots {
                     break None;
                 }
                 match self.budget.charge(Class::Directory, bytes) {
-                    Ok(c) => break Some(c),
+                    Ok(c) => break Some(Arc::new(c)),
                     Err(error) if self.rows.is_empty() => return Err(error.into()),
-                    Err(_) => {}
+                    Err(_) => pressured = true,
                 }
             }
-            let mut candidates = self.oldest.iter().copied();
-            let Some((mut date, mut id)) = candidates.next() else {
-                return Err(Error::Full);
-            };
             // A newer incompatible record cannot evict the sole way back
             // into the network. A signed update of that identity still wins.
-            if self.route.is_some()
-                && !direct_floodfill
-                && self.direct_floodfills == 1
-                && id != hash
-                && self.rows[&id].direct_floodfill
+            let protect = self.route.is_some() && !direct_floodfill && self.direct_floodfills == 1;
+            let victim = |index: &BTreeSet<(u64, RouterHash)>| {
+                index
+                    .iter()
+                    .take(2)
+                    .copied()
+                    .find(|&(_, id)| !protect || id == hash || !self.rows[&id].direct_floodfill)
+            };
+            let Some((mut date, mut id)) = victim(&self.oldest) else {
+                return Ok(false);
+            };
+            // Test the eligible victim, which may follow a protected peer.
+            // A pinned row cannot release bytes, so rotate a working slot.
+            if pressured
+                && self.rows[&id]
+                    .bytes
+                    .as_ref()
+                    .is_some_and(|c| Arc::strong_count(c) > 1)
             {
-                let Some(next) = candidates.next() else {
+                let Some(next) = victim(&self.occupied) else {
                     return Ok(false);
                 };
                 (date, id) = next;
@@ -289,7 +302,9 @@ impl Records {
             self.remove(id);
         };
         self.remove(hash);
-        self.occupied += usize::from(charge.is_none());
+        if charge.is_none() {
+            self.occupied.insert(age_key);
+        }
         let persisted = self.removed.remove(&hash) || source == Source::Restored;
         let dirty = !matches!(source, Source::Restored | Source::Address(_));
         if dirty {
@@ -408,6 +423,20 @@ impl Directory {
     pub fn expire(&mut self, now_ms: u64) {
         self.0.expire(now_ms)
     }
+    pub(crate) fn change_counts(&self) -> (usize, usize) {
+        (self.0.dirty.len(), self.0.removed.len())
+    }
+    // An evicted record can still be referenced by a background write.
+    // Slot-backed records are covered by the checkpoint reservation.
+    pub(crate) fn checkpoint_wires(&self) -> Vec<Arc<Charge>> {
+        let mut held = Vec::with_capacity(self.0.dirty.len());
+        for hash in &self.0.dirty {
+            if let Some(charge) = &self.0.rows[hash].bytes {
+                held.push(charge.clone());
+            }
+        }
+        held
+    }
     pub(crate) fn changes(&self) -> Delta {
         let routers = self
             .0
@@ -441,13 +470,19 @@ impl Directory {
         self.0
             .dirty
             .extend(written.into_iter().filter(|h| rows.contains_key(h)));
-        self.0
-            .removed
-            .extend(removed.into_iter().filter(|h| !rows.contains_key(h)));
+        for hash in removed {
+            if let Some(row) = self.0.rows.get_mut(&hash) {
+                // A failed deletion may have left the original durable.
+                // If its replacement is evicted it still owes a tombstone.
+                row.persisted = true;
+            } else {
+                self.0.removed.insert(hash);
+            }
+        }
     }
     pub(crate) fn clear(&mut self) {
         self.0.rows.clear();
-        self.0.occupied = 0;
+        self.0.occupied.clear();
         self.0.oldest.clear();
         self.0.floodfills.clear();
         self.0.direct_floodfills = 0;

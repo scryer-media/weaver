@@ -7,6 +7,9 @@ use async_graphql::{EmptySubscription, Request, Schema, Value, Variables};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 
+#[cfg(target_pointer_width = "64")]
+mod mutations;
+
 fn schema() -> Schema<ProxiesQuery, ProxiesMutation, EmptySubscription> {
     Schema::build(
         ProxiesQuery::default(),

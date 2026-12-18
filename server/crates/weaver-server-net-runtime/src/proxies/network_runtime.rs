@@ -1911,6 +1911,10 @@ impl NetworkRuntime {
         })))
     }
     pub async fn reload(&self) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        // A pass that began before a router cutover cannot acknowledge
+        // it, even if the new graph was installed during this read.
+        let epoch = self.embedded.epoch.load(Ordering::Acquire);
         let db = self.db.clone();
         let policy = self.quota_policy.clone();
         let next = tokio::task::spawn_blocking(move || {
@@ -1927,6 +1931,9 @@ impl NetworkRuntime {
         self.apply_configuration(next)?;
         self.retire_unused_sessions().await;
         self.refresh_health();
+        self.embedded
+            .applied_epoch
+            .fetch_max(epoch, Ordering::Release);
         self.reloads.send_modify(|reloads| *reloads += 1);
         Ok(())
     }

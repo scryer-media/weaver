@@ -3,23 +3,11 @@
 
 use super::*;
 use async_graphql::{InputObject, SimpleObject};
-use base64::{
-    Engine,
-    alphabet::Alphabet,
-    engine::general_purpose::{GeneralPurpose, PAD, STANDARD},
-};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use weaver_i2p_router::names::BASE64 as DESTINATION;
 use weaver_i2p_router::{SourceId, UnixSeconds, names};
 
 pub(super) mod list;
-
-const DESTINATION: GeneralPurpose = {
-    let Ok(alphabet) =
-        Alphabet::new("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-~")
-    else {
-        panic!()
-    };
-    GeneralPurpose::new(&alphabet, PAD)
-};
 
 #[derive(SimpleObject)]
 pub(super) struct I2pBootstrap {

@@ -757,10 +757,7 @@ async fn admitted_control_packets_progress_when_general_control_memory_is_full()
         .a
         .open(&mut pair.env, pair.remote.clone(), 7, 8)
         .unwrap();
-    let free = pair.budget.limit(Class::Control)
-        - pair.budget.used(Class::Control)
-        - crate::bootstrap::CONTROL_BYTES
-        - crate::budget::WORKER_SCRATCH;
+    let free = pair.budget.general_limit(Class::Control) - pair.budget.used(Class::Control);
     let _held = pair.budget.charge(Class::Control, free).unwrap();
     assert!(pair.budget.charge(Class::Control, 1).is_err());
 

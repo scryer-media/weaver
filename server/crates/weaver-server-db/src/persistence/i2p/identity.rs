@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::persistence::encryption::{decrypt_bytes, encrypt_bytes};
-use crate::persistence::sql_runtime::SqlConn;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use weaver_i2p_router::RouteKey;
 use zeroize::Zeroizing;
@@ -67,7 +66,7 @@ fn metadata(id: &Identity, published: Option<&[u8]>) -> Vec<u8> {
 impl SqlRouterStore {
     /// Upgrade a matching legacy route at activation. The identity's route
     /// is authenticated, so it must be verified and re-sealed, never patched
-    /// in SQL. Each step is idempotent if a restart separates the writes.
+    /// in SQL. Commit both route bindings as one durable operation.
     pub async fn upgrade_route(
         &self,
         settings: &mut Settings,
@@ -76,30 +75,60 @@ impl SqlRouterStore {
     ) -> Result<(), IdentityError> {
         let _guard = self.writer.gate.lock().await;
         let old = Arg::Bytes(legacy.0.to_vec());
-        if let Some(row) = Sql::fetch_optional(
+        let row = Sql::fetch_optional(
             self.db.read_exec(),
             &format!("{SELECT} AND route_key = {{}}"),
             std::slice::from_ref(&old),
         )
         .await
-        .map_err(storage)?
-        {
+        .map_err(storage)?;
+        let identity = if let Some(row) = row {
             let mut identity = self.decode_identity(row).ok_or(IdentityError::Unreadable)?;
             identity.route = current;
-            self.write_identity(&identity).await?;
+            Some(self.seal(&identity)?)
+        } else {
+            None
+        };
+        let endpoint = settings.public_endpoint.filter(|(key, _)| *key == legacy);
+        if identity.is_none() && endpoint.is_none() {
+            return Ok(());
         }
-        if let Some((key, _)) = &mut settings.public_endpoint
-            && *key == legacy
-        {
-            let changed = Sql::execute(
-                self.db.write_exec(),
-                "UPDATE i2p_router_settings SET public_route = {} WHERE id = 1 AND public_route = {}",
-                &[Arg::Bytes(current.0.to_vec()), old],
-            ).await.map_err(storage)?;
-            if changed != 1 {
-                return Err(invalid().into());
-            }
-            *key = current;
+
+        let data = Arc::new((
+            identity,
+            endpoint.map(|(_, addr)| {
+                [
+                    Arg::Bytes(current.0.to_vec()),
+                    old,
+                    Arg::Text(addr.to_string()),
+                ]
+            }),
+        ));
+        Sql::run_durable_transaction(&self.db, "i2p_upgrade_route", move |tx| {
+            let data = data.clone();
+            Box::pin(async move {
+                if let Some(args) = &data.0 {
+                    tx.execute(SAVE, args).await?;
+                }
+                if let Some(args) = &data.1 {
+                    let changed = tx
+                        .execute(
+                            "UPDATE i2p_router_settings SET public_route = {} WHERE id = 1
+                         AND public_route = {} AND public_endpoint = {}",
+                            args,
+                        )
+                        .await?;
+                    if changed != 1 {
+                        return Err(invalid().into());
+                    }
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(storage)?;
+        if let Some((_, addr)) = endpoint {
+            settings.public_endpoint = Some((current, addr));
         }
         Ok(())
     }
@@ -154,6 +183,10 @@ impl SqlRouterStore {
     }
 
     pub(super) async fn write_identity(&self, id: &Identity) -> io::Result<()> {
+        self.durable_identity_write(SAVE, self.seal(id)?).await
+    }
+
+    fn seal(&self, id: &Identity) -> io::Result<Vec<Arg>> {
         if !(1..=MAX_KEYS).contains(&id.keys.len()) || id.listen_port == 0 || id.format_version == 0
         {
             return Err(invalid());
@@ -163,7 +196,7 @@ impl SqlRouterStore {
         plain.extend_from_slice(&id.keys);
         let sealed = encrypt_bytes(&self.key, &plain)
             .map_err(|_| io::Error::other("could not protect I2P identity"))?;
-        let args = vec![
+        Ok(vec![
             Arg::Bytes(id.route.0.to_vec()),
             Arg::I64(id.format_version.into()),
             Arg::Bytes(sealed),
@@ -171,8 +204,7 @@ impl SqlRouterStore {
             Arg::OptBytes(published),
             Arg::I64(seconds(id.created_at)?),
             Arg::OptI64(id.last_shutdown_at.map(seconds).transpose()?),
-        ];
-        self.durable_identity_write(SAVE, args).await
+        ])
     }
 
     pub(super) async fn durable_identity_write(
@@ -180,46 +212,10 @@ impl SqlRouterStore {
         sql: &'static str,
         args: Vec<Arg>,
     ) -> io::Result<()> {
-        if matches!(self.db, StoreDatastore::Sqlite { .. }) {
-            // SQLite permits changing synchronous only outside a transaction.
-            // Keep the gate and the same connection for this one-statement
-            // transaction. Cancellation can only leave a stronger sync mode.
-            return Sql::run_serialized_sqlite_connection(
-                &self.db,
-                "i2p_commit_identity",
-                move |mut conn| async move {
-                    let mut db = SqlConn::Sqlite(&mut conn);
-                    let sync = db
-                        .fetch_all("PRAGMA synchronous", &[])
-                        .await?
-                        .first()
-                        .ok_or_else(invalid)?
-                        .i64("synchronous")?;
-                    if sync >= 2 {
-                        db.execute(sql, &args).await?;
-                        return Ok(());
-                    }
-                    db.execute("PRAGMA synchronous = FULL", &[]).await?;
-                    let result = db.execute(sql, &args).await;
-                    // A failure to restore the pool's policy must not turn a
-                    // committed identity into a reported failure.
-                    let restore = if sync == 0 {
-                        "PRAGMA synchronous = OFF"
-                    } else {
-                        "PRAGMA synchronous = NORMAL"
-                    };
-                    let _ = db.execute(restore, &[]).await;
-                    result.map(|_| ())
-                },
-            )
-            .await
-            .map_err(storage);
-        }
         let args = Arc::new(args);
-        Sql::run_in_transaction(&self.db, "i2p_commit_identity", move |tx| {
+        Sql::run_durable_transaction(&self.db, "i2p_commit_identity", move |tx| {
             let args = args.clone();
             Box::pin(async move {
-                tx.execute("SET LOCAL synchronous_commit = on", &[]).await?;
                 tx.execute(sql, args.as_slice()).await?;
                 Ok(())
             })

@@ -70,6 +70,17 @@ const PAGE: usize = 64;
 const SAVE_INTERVAL: Duration = Duration::from_secs(600);
 const PAGE_BYTES: usize = PAGE * (ROUTER_INFO_MAX + 256);
 
+// At most one snapshot can be outstanding. A lost commit response can
+// require deleting both the prior generation and the speculative one.
+const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize) -> usize {
+    512 + writes * 240 + deletes * 96 + slots * (ROUTER_INFO_MAX + 32)
+}
+pub(crate) const CHECKPOINT_BYTES: usize = checkpoint_bytes(
+    MAX_PEERS + history::LIMIT,
+    2 * (MAX_PEERS + history::LIMIT),
+    crate::driver::MIN_KNOWN,
+);
+
 #[derive(Clone, Copy)]
 pub enum Clear {
     Routers,
@@ -127,6 +138,7 @@ pub struct Running {
     local: Bytes,
     stopped_at: UnixSeconds,
     last_save: Instant,
+    pending: Option<Box<Pending>>,
     history: history::History,
     invalid: BTreeSet<RouterHash>,
     restored: bool,
@@ -238,6 +250,7 @@ impl Recovery {
             local,
             stopped_at,
             last_save: env.now(),
+            pending: None,
             history: history::History::default(),
             invalid: BTreeSet::new(),
             restored: false,
@@ -447,6 +460,14 @@ impl Running {
         let _writer = shared.writer.lock().await;
         self.check()?;
         self.revision = shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        // We own the writer gate, so the old task has either committed or
+        // cannot be inside a transaction. Recover the unaffected class
+        // before clearing the selected one, including any newer edits.
+        if let Some(pending) = &self.pending {
+            pending.task.abort();
+            self.drain_pending(dir).await;
+            self.check()?;
+        }
         let mut prune = Prune {
             routers_before: UnixSeconds(0),
             routers_kept: MAX_PEERS,
@@ -480,6 +501,7 @@ impl Running {
         if now.saturating_duration_since(self.last_save) < SAVE_INTERVAL {
             return Ok(());
         }
+        self.drain_pending(dir).await;
         let shared = self.shared.clone();
         let _writer = shared.writer.lock().await;
         self.check()?;
@@ -488,6 +510,7 @@ impl Running {
     }
 
     pub async fn shutdown(&mut self, dir: &mut Directory, env: &impl Env) -> Result<()> {
+        self.drain_pending(dir).await;
         let shared = self.shared.clone();
         let _writer = shared.writer.lock().await;
         self.check()?;
@@ -500,18 +523,29 @@ impl Running {
         Ok(())
     }
 
-    fn snapshot(&mut self, dir: &mut Directory, ms: u64) -> Result<(crate::Delta, Charge)> {
+    fn snapshot(&mut self, dir: &mut Directory, ms: u64) -> Result<Option<(crate::Delta, Charge)>> {
         dir.expire(ms);
         self.history.expire(UnixSeconds(ms / 1000));
-        // Delta rows share router wire bytes with the directory.
-        let _charge = self
-            .shared
-            .budget
-            .charge(Class::Control, MAX_PEERS * 192 + history::LIMIT * 192)?;
+        let (routers, removed) = dir.change_counts();
+        let (profiles, forgotten) = self.history.change_counts();
+        let writes = routers + profiles;
+        let deletes = removed + self.invalid.len() + forgotten;
+        if writes == 0 && deletes == 0 {
+            return Ok(None);
+        }
+        // Two row vectors plus retry keys and encoded profiles. Allow for
+        // replacements of every slot-backed wire during the transaction.
+        let budget = &self.shared.budget;
+        let slots = if budget.has_reseed_reserve() {
+            routers.min(crate::driver::MIN_KNOWN)
+        } else {
+            0
+        };
+        let charge = budget.checkpoint(checkpoint_bytes(writes, deletes, slots))?;
         let mut delta = dir.changes();
         delta.routers_removed.extend(&self.invalid);
         self.history.changes(&mut delta);
-        Ok((delta, _charge))
+        Ok(Some((delta, charge)))
     }
 
     /// Rotate the dirty sets before handing the batch to the writer. Later
@@ -522,23 +556,31 @@ impl Running {
         env: &impl Env,
     ) -> Result<Option<Save>> {
         self.check()?;
-        self.last_save = env.now();
-        let (delta, charge) = self.snapshot(dir, wall(env)?)?;
-        if delta.is_empty() {
-            return Ok(None);
+        if let Some(pending) = &self.pending {
+            return Ok(Some(pending.ticket.clone()));
         }
+        self.last_save = env.now();
+        let Some((delta, charge)) = self.snapshot(dir, wall(env)?)? else {
+            return Ok(None);
+        };
         let routers = delta.routers.iter().map(|r| r.hash).collect();
-        let removed = delta.routers_removed.clone();
+        // Rejected restore rows remain in invalid until the save succeeds.
+        let removed =
+            delta.routers_removed[..delta.routers_removed.len() - self.invalid.len()].to_vec();
         let history = delta.history.iter().map(|r| r.hash).collect();
         let forgotten = delta.history_removed.clone();
         let shared = self.shared.clone();
         let revision = self.revision;
         let caps = self.caps.clone();
         let generation = self.generation;
+        let wires = dir.checkpoint_wires();
+        let charge = Arc::new(charge);
+        let reservation = charge.clone();
         dir.saved();
         self.history.saved();
         let (stop, mut stopping) = watch::channel(false);
         let task = tokio::spawn(async move {
+            let _retained = (wires, reservation);
             // Retry the same bounded batch. Never accumulate more tombstones
             // from speculative saves while the database is unavailable.
             loop {
@@ -557,20 +599,27 @@ impl Running {
                 }
             }
         });
-        Ok(Some(Save {
-            stop,
+        let ticket = Save(Arc::new(stop));
+        self.pending = Some(Box::new(Pending {
+            ticket: ticket.clone(),
             task,
             routers,
             removed,
             history,
             forgotten,
             _charge: charge,
-        }))
+        }));
+        Ok(Some(ticket))
+    }
+
+    async fn drain_pending(&mut self, dir: &mut Directory) {
+        if let Some(pending) = &self.pending {
+            pending.ticket.clone().drain(self, dir).await;
+        }
     }
 
     async fn save(&mut self, dir: &mut Directory, ms: u64) -> Result<()> {
-        let (delta, _charge) = self.snapshot(dir, ms)?;
-        if !delta.is_empty() {
+        if let Some((delta, _charge)) = self.snapshot(dir, ms)? {
             self.shared.store.save(delta).await?;
             self.check()?;
             dir.saved();
@@ -587,39 +636,55 @@ pub(crate) struct Publication {
     caps: Capabilities,
 }
 
-pub(crate) struct Save {
-    stop: watch::Sender<bool>,
+// The run owns both the writer and the rotated keys. Dropping a waiter
+// cannot lose those keys or let another checkpoint pass an earlier one.
+#[derive(Clone)]
+pub(crate) struct Save(Arc<watch::Sender<bool>>);
+
+struct Pending {
+    ticket: Save,
     task: tokio::task::JoinHandle<Result<()>>,
     routers: Vec<RouterHash>,
     removed: Vec<RouterHash>,
     history: Vec<RouterHash>,
     forgotten: Vec<RouterHash>,
-    _charge: Charge,
+    _charge: Arc<Charge>,
 }
 
 impl Save {
     pub(crate) async fn drain(mut self, run: &mut Running, dir: &mut Directory) {
-        self.stop.send_replace(true);
+        self.0.send_replace(true);
         self.finish(run, dir).await;
     }
 
     pub(crate) async fn finish(&mut self, run: &mut Running, dir: &mut Directory) {
-        if matches!((&mut self.task).await, Ok(Ok(()))) {
+        let Some(batch) = &mut run.pending else {
+            return;
+        };
+        if !Arc::ptr_eq(&self.0, &batch.ticket.0) {
+            return;
+        }
+        let saved = matches!((&mut batch.task).await, Ok(Ok(())));
+        let mut batch = run.pending.take().expect("joined checkpoint");
+        if run.check().is_err() {
+            return;
+        }
+        if saved {
             run.invalid.clear();
         } else {
             dir.retry(
-                std::mem::take(&mut self.routers),
-                std::mem::take(&mut self.removed),
+                std::mem::take(&mut batch.routers),
+                std::mem::take(&mut batch.removed),
             );
             run.history.retry(
-                std::mem::take(&mut self.history),
-                std::mem::take(&mut self.forgotten),
+                std::mem::take(&mut batch.history),
+                std::mem::take(&mut batch.forgotten),
             );
         }
     }
 }
 
-impl Drop for Save {
+impl Drop for Pending {
     fn drop(&mut self) {
         self.task.abort();
     }

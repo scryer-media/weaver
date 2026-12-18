@@ -66,6 +66,7 @@ struct Pool {
     reseed: Option<Arc<Semaphore>>,
     // Control reserves worker scratch. Directory reserves direct lookups.
     progress: Option<Arc<Semaphore>>,
+    checkpoint: Option<Arc<Semaphore>>,
     issued: AtomicUsize,
     high_water: AtomicUsize,
     refusals: AtomicU64,
@@ -151,12 +152,15 @@ impl Budget {
             SHARES.map(|pct| (u64::from(mib) * 1024 * 1024 * pct as u64 / 100) as usize);
         // At maximum settings, recovery, TCP, two UDP hubs and controllers,
         // tunnel indices and the hidden build filter need just under 9 MiB.
-        // Leave 6 MiB for pending addresses, reserved stream control
-        // packets and a save. Directory indices
+        // Leave 6 MiB for pending addresses and stream control. Workers
+        // and the single checkpoint have dedicated space. Directory indices
         // and imported wire records must still fit during a reseed.
         let mut extra = 0;
         for (class, floor) in [
-            (Class::Control, 15 * 1024 * 1024 + WORKER_SCRATCH),
+            (
+                Class::Control,
+                15 * 1024 * 1024 + WORKER_SCRATCH + crate::recovery::CHECKPOINT_BYTES,
+            ),
             (Class::Directory, 6 * 1024 * 1024),
         ] {
             let i = class as usize;
@@ -180,13 +184,19 @@ impl Budget {
                     Class::Directory if reserve[i] != 0 => crate::directory::lookup::DIRECT_BYTES,
                     _ => 0,
                 };
-                let general = limit - reserve[i] - progress;
+                let checkpoint = if Class::ALL[i] == Class::Control && reserve[i] != 0 {
+                    crate::recovery::CHECKPOINT_BYTES
+                } else {
+                    0
+                };
+                let general = limit - reserve[i] - progress - checkpoint;
                 Arc::new(Pool {
                     limit,
                     general,
                     permits: Arc::new(Semaphore::new(general)),
                     reseed: (reserve[i] != 0).then(|| Arc::new(Semaphore::new(reserve[i]))),
                     progress: (progress != 0).then(|| Arc::new(Semaphore::new(progress))),
+                    checkpoint: (checkpoint != 0).then(|| Arc::new(Semaphore::new(checkpoint))),
                     issued: AtomicUsize::new(0),
                     high_water: AtomicUsize::new(0),
                     refusals: AtomicU64::new(0),
@@ -202,11 +212,20 @@ impl Budget {
             - pool.permits.available_permits()
             - pool.reseed.as_ref().map_or(0, |p| p.available_permits())
             - pool.progress.as_ref().map_or(0, |p| p.available_permits())
+            - pool
+                .checkpoint
+                .as_ref()
+                .map_or(0, |p| p.available_permits())
     }
 
     /// Total class capacity, including any private reservations.
     pub fn limit(&self, class: Class) -> usize {
         self.pools[class as usize].limit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn general_limit(&self, class: Class) -> usize {
+        self.pools[class as usize].general
     }
 
     /// Sample each class independently, in Class::ALL order. Peaks and
@@ -244,6 +263,20 @@ impl Budget {
 
     pub(crate) fn has_reseed_reserve(&self) -> bool {
         self.pools[Class::Directory as usize].reseed.is_some()
+    }
+
+    pub(crate) fn checkpoint(&self, bytes: usize) -> Result<Charge, Error> {
+        let class = Class::Control;
+        let pool = &self.pools[class as usize];
+        let Some(reserve) = &pool.checkpoint else {
+            return self.charge(class, bytes);
+        };
+        let count = u32::try_from(bytes).map_err(|_| pool.refused(class))?;
+        reserve
+            .clone()
+            .try_acquire_many_owned(count)
+            .map(|permit| pool.issued(permit))
+            .map_err(|_| pool.refused(class))
     }
 
     /// Prefer general bytes. When both pools are busy, join both FIFO

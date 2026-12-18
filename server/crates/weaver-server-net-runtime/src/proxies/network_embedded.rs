@@ -7,7 +7,7 @@ use super::{NetDb, NetworkRefusal, RouteError, router};
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, Weak,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use weaver_i2p_router::{
@@ -75,6 +75,9 @@ pub(super) struct Registry {
     global: Arc<Mutex<rates::Global>>,
     store: Store,
     pub epoch: Arc<AtomicU64>,
+    pub applied_epoch: Arc<AtomicU64>,
+    mutations: Arc<Semaphore>,
+    pending_resets: Arc<AtomicU8>,
     edits: Arc<tokio::sync::Mutex<()>>,
     routes: Arc<Mutex<HashMap<RouteKey, Weak<Instance>>>>,
     checkpoint_failed: Arc<AtomicBool>,
@@ -90,6 +93,9 @@ impl Default for Registry {
             global: Default::default(),
             store: Default::default(),
             epoch: Default::default(),
+            applied_epoch: Default::default(),
+            mutations: Arc::new(Semaphore::new(1)),
+            pending_resets: Default::default(),
             edits: Default::default(),
             routes: Default::default(),
             checkpoint_failed: Default::default(),
@@ -102,6 +108,7 @@ struct Instance {
     store: Store,
     state: Mutex<State>,
     checkpoint_failed: Arc<AtomicBool>,
+    pending_resets: Arc<AtomicU8>,
     sockets: Mutex<Weak<router::Sockets>>,
     // Only a fresh test from this exact saved route can supply a candidate.
     observed: Mutex<Option<std::net::SocketAddr>>,
@@ -204,6 +211,7 @@ impl Registry {
                 route,
                 state: Mutex::new(State::Idle),
                 checkpoint_failed: self.checkpoint_failed.clone(),
+                pending_resets: self.pending_resets.clone(),
                 store: self.store.clone(),
                 sockets: Default::default(),
                 observed: Default::default(),
@@ -284,6 +292,10 @@ impl Registry {
             .take_if(|instance| !keep.contains_key(&instance.route.key));
     }
     pub async fn shutdown_runtime(&self) {
+        // A disconnected caller may have left a save finishing in the
+        // background. Let it reload before taking the edit lock it needs.
+        let _mutation = self.mutations.acquire().await;
+        self.mutations.close();
         let _guard = self.edits.lock().await;
         self.unwatch();
         drop(self.drain().await);

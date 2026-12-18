@@ -113,7 +113,9 @@ impl Table {
             name, age, blob, ..
         } = self;
         let mut seen = std::collections::HashSet::with_capacity(rows.len());
-        for batch in rows.chunks(max_rows_for_tx(tx, 4)) {
+        // Binding copies the wire bytes. Bound each statement independently
+        // of the backend bind limit, but keep the whole checkpoint atomic.
+        for batch in rows.chunks(BATCH.min(max_rows_for_tx(tx, 4))) {
             let mut args = Vec::with_capacity(batch.len() * 4);
             for item in batch {
                 let (hash, date, version, bytes) = fields(item);

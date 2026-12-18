@@ -127,6 +127,36 @@ fn first_reachable_seed_survives_newer_incompatible_rows_and_persists_at_capacit
 }
 
 #[test]
+fn pinned_rows_behind_the_only_dialable_floodfill_survive_slot_rotation() {
+    let budget = Budget::configured(64).unwrap();
+    let mut dir = Directory::routed(budget.clone(), ipv4(Generation(1))).unwrap();
+    let seed = floodfill(1, 1000);
+    let key = seed.hash();
+    dir.bootstrap(seed).unwrap();
+    for id in 2..=crate::driver::MIN_KNOWN {
+        dir.direct(peer(id as u8, 3000, b"R")).unwrap();
+    }
+    dir.saved();
+    let pinned = [80, 81].map(|id| {
+        let row = peer(id, 2000, b"R");
+        let hash = row.hash();
+        dir.direct(row).unwrap();
+        hash
+    });
+    let _wires = dir.checkpoint_wires();
+    assert_eq!(_wires.len(), pinned.len());
+    let class = Class::Directory;
+    let free = budget.general_limit(class) - budget.used(class);
+    let _held = budget.charge(class, free).unwrap();
+    for id in 82..=84 {
+        assert!(dir.direct(peer(id, 4000, b"R")).unwrap());
+        assert!(dir.has_direct_floodfill() && dir.contains(&key));
+        assert!(pinned.iter().all(|hash| dir.contains(hash)));
+        assert_eq!(dir.len(), crate::driver::MIN_KNOWN + pinned.len());
+    }
+}
+
+#[test]
 fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
     let budget = Budget::configured(64).unwrap();
     let mut dir = Directory::routed(budget, ipv4(Generation(1))).unwrap();

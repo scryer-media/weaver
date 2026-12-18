@@ -13,6 +13,12 @@ const SQLITE: &str = concat!(
     ),
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0166_i2p_bootstrap_file/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/drop.sql"
     )
 );
 const POSTGRES: &str = concat!(
@@ -21,9 +27,16 @@ const POSTGRES: &str = concat!(
     ),
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0166_i2p_bootstrap_file/postgres.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/postgres.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/drop.sql"
     )
 );
 
+mod names;
 mod postgres;
 
 async fn store() -> SqlRouterStore {
@@ -93,6 +106,11 @@ async fn number(db: &StoreDatastore, sql: &str, column: &str) -> i64 {
 #[tokio::test]
 async fn only_a_matching_legacy_route_upgrades_identity_and_endpoint() {
     let s = store().await;
+    check_upgrade(&s).await;
+    assert_eq!(number(&s.db, "PRAGMA synchronous", "synchronous").await, 1);
+}
+
+async fn check_upgrade(s: &SqlRouterStore) {
     let mut saved = identity();
     s.commit_identity(&saved).await.unwrap();
     let mut settings = Settings {
@@ -109,6 +127,23 @@ async fn only_a_matching_legacy_route_upgrades_identity_and_endpoint() {
         s.settings().await.unwrap().public_endpoint,
         settings.public_endpoint
     );
+    // A concurrently changed endpoint must roll back the resealed
+    // identity as well, even when the route key itself still matches.
+    let mut edited = settings;
+    edited.public_endpoint.as_mut().unwrap().1.set_port(23041);
+    s.save_settings(&edited).await.unwrap();
+    assert!(
+        s.upgrade_route(&mut settings, saved.route, current)
+            .await
+            .is_err()
+    );
+    assert_eq!(s.load_identity().await.unwrap().unwrap(), saved);
+    assert_eq!(
+        s.settings().await.unwrap().public_endpoint,
+        edited.public_endpoint
+    );
+    assert_eq!(settings.public_endpoint.unwrap().0, saved.route);
+    s.save_settings(&settings).await.unwrap();
     s.upgrade_route(&mut settings, saved.route, current)
         .await
         .unwrap();
@@ -331,6 +366,45 @@ async fn check_pruning(s: &SqlRouterStore) -> Prune {
 }
 
 #[tokio::test]
+async fn directory_checkpoint_order_and_cross_batch_rollback() {
+    let s = store().await;
+    let original = Delta {
+        routers: vec![router(1, 100)],
+        history: vec![history(1, 100)],
+        ..Delta::default()
+    };
+    s.save(original.clone()).await.unwrap();
+    let mut newer = original.clone();
+    newer.routers[0].info = RouterInfoBytes::new(vec![7; 128].into()).unwrap();
+    newer.history[0].history = HistoryBytes::new(vec![8; 16].into()).unwrap();
+    s.save(newer.clone()).await.unwrap();
+    // A lower date must not overwrite a same-second update.
+    let mut older = original;
+    older.routers[0].published_at = UnixSeconds(99);
+    older.history[0].last_used_at = UnixSeconds(99);
+    s.save(older.clone()).await.unwrap();
+    let mut duplicate: Vec<_> = (0..1001).map(|n| router(n, 101)).collect();
+    duplicate.push(router(0, 102));
+    assert!(
+        s.save(Delta {
+            history_removed: vec![hash(1)],
+            routers: duplicate,
+            ..Delta::default()
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(s.load_routers(None, 2).await.unwrap().rows, newer.routers);
+    assert_eq!(s.load_history(None, 2).await.unwrap().rows, newer.history);
+    // An explicitly rejected future-dated row is removed before replacement.
+    older.routers_removed.push(hash(1));
+    older.history_removed.push(hash(1));
+    s.save(older.clone()).await.unwrap();
+    assert_eq!(s.load_routers(None, 2).await.unwrap().rows, older.routers);
+    assert_eq!(s.load_history(None, 2).await.unwrap().rows, older.history);
+}
+
+#[tokio::test]
 async fn directory_caps_atomicity_bind_chunking_and_generation() {
     check_directory(&store().await).await;
 }
@@ -371,7 +445,7 @@ async fn check_directory(s: &SqlRouterStore) {
     assert!(
         s.save(Delta {
             history: vec![bad],
-            // Fail after the full 20,000-bind router batch was written.
+            // Fail after every router statement has executed.
             routers: full_directory(),
             ..Delta::default()
         })
@@ -537,6 +611,39 @@ async fn check_upload(s: &SqlRouterStore) {
         );
     }
     assert_eq!(reopened.uploaded_su3(&digest).await.unwrap(), file);
+    // Keep the metadata and length intact. A digest-only comparison would
+    // accept these bytes and suppress a repair on the next submission.
+    let mut damaged = file.clone();
+    damaged[1] ^= 1;
+    Sql::execute(
+        s.db.write_exec(),
+        "UPDATE i2p_bootstrap_file SET su3 = {} WHERE source_id = 0",
+        &[Arg::Bytes(damaged)],
+    )
+    .await
+    .unwrap();
+    assert!(reopened.uploaded_su3(&digest).await.is_err());
+    let mut retry = accepted.clone();
+    retry.signers[0].added_at = UnixSeconds(55);
+    assert!(matches!(
+        reopened
+            .accept_with_upload(&retry, vec![], Some(file.clone()))
+            .await
+            .unwrap(),
+        ListChange::Bootstrap
+    ));
+    assert_eq!(reopened.uploaded_su3(&digest).await.unwrap(), file);
+    assert_eq!(
+        reopened.bootstrap().await.unwrap().signers[0].added_at,
+        UnixSeconds(1)
+    );
+    assert!(matches!(
+        reopened
+            .accept_with_upload(&retry, vec![], Some(file))
+            .await
+            .unwrap(),
+        ListChange::Unchanged
+    ));
     reopened
         .replace_bootstrap(&Bootstrap::default())
         .await
@@ -663,8 +770,8 @@ async fn check_names(s: &SqlRouterStore) {
     Sql::execute(
         s.db.write_exec(),
         "WITH RECURSIVE names(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM names WHERE n<999)
-         INSERT INTO i2p_name (name,address) SELECT n || '.i2p',{} FROM names",
-        &[Arg::Bytes(address)],
+         INSERT INTO i2p_name (name, destination, target) SELECT n || '.i2p',{},{} FROM names",
+        &name_storage::encode(&address, destination(&address).unwrap()),
     )
     .await
     .unwrap();
@@ -689,11 +796,11 @@ async fn check_names(s: &SqlRouterStore) {
     entry.address.clear();
     assert!(s.set_name(&entry).await.is_err());
 
-    // A short blob can satisfy the schema but cannot identify a destination.
+    // A malformed target can have the correct length.
     Sql::execute(
         s.db.write_exec(),
-        "UPDATE i2p_name SET address = {} WHERE name = 'test.i2p'",
-        &[Arg::Bytes(vec![0])],
+        "UPDATE i2p_name SET target = {} WHERE name = 'test.i2p'",
+        &[Arg::Text("!".repeat(44))],
     )
     .await
     .unwrap();

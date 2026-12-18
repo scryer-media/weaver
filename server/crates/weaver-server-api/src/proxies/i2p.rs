@@ -2,7 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Admin-only controls for the shared built-in router. Route edits and
-//! router changes use the same lock, including validation and refresh.
+//! router changes serialize validation and refresh. A relay can drain
+//! independently of unrelated proxy edits.
 
 mod accepted;
 mod settings;
@@ -10,7 +11,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
-use super::{AdminGuard, refresh, runtime};
+use super::{AdminGuard, runtime};
 use crate::auth::{graphql_error, invalid_input};
 use accepted::{
     I2pBootstrap, I2pBootstrapInput, I2pNameInput, I2pNamesPage,
@@ -21,6 +22,7 @@ use settings::{I2pRouterSettings, I2pRouterSettingsInput};
 use status::I2pRouterStatus;
 use std::{
     io,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use weaver_i2p_router::{UnixSeconds, recovery::Clear};
@@ -44,25 +46,67 @@ fn now() -> Result<UnixSeconds> {
         .map_err(|_| graphql_error("INTERNAL", "Cannot read the current time."))
 }
 
-async fn restart(ctx: &Context<'_>, runtime: &ProxyRuntime) -> Result<bool> {
-    runtime.network.restart_i2p().await;
-    refresh(ctx).await?;
-    Ok(true)
+// Admit one task before detaching its lifetime from the request. A client
+// disconnect can cancel a queued edit but cannot strand a committed one.
+async fn mutate<F>(
+    runtime: Arc<ProxyRuntime>,
+    apply: impl FnOnce(Arc<ProxyRuntime>) -> F + Send + 'static,
+) -> Result<bool>
+where
+    F: Future<Output = Result<()>> + Send + 'static,
+{
+    let guard = runtime
+        .network
+        .lock_i2p_mutations()
+        .await
+        .ok_or_else(|| graphql_error("CONFLICT", "I2P router runtime is stopping."))?;
+    tokio::spawn(async move {
+        let _guard = guard;
+        apply(runtime.clone()).await?;
+        // A previous refresh may have failed after a successful commit.
+        // Check even unchanged edits, using the latest saved proxy graph.
+        if runtime.network.i2p_reload_pending() {
+            let _routes = runtime.mutations.lock().await;
+            if runtime.network.i2p_reload_pending() {
+                runtime
+                    .reload()
+                    .await
+                    .map_err(|error| graphql_error("INTERNAL", error))?;
+            }
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|_| graphql_error("INTERNAL", "I2P router update interrupted."))?
+}
+
+// A connection failure at COMMIT can leave the write durable despite the
+// error. Retire the old state and leave a refresh pending even if a retry
+// will see an unchanged value. Validation failures did not commit.
+async fn write_result<T>(runtime: &ProxyRuntime, result: io::Result<T>) -> io::Result<T> {
+    if result
+        .as_ref()
+        .is_err_and(|e| e.kind() != io::ErrorKind::InvalidData)
+    {
+        runtime.network.restart_i2p().await;
+    }
+    result
 }
 
 async fn apply_list_change(
-    ctx: &Context<'_>,
     runtime: &ProxyRuntime,
-    change: store::ListChange,
-) -> Result<bool> {
+    change: io::Result<store::ListChange>,
+) -> Result<()> {
+    let change = write_result(runtime, change).await.map_err(unavailable)?;
     match change {
-        store::ListChange::Unchanged => Ok(true),
-        store::ListChange::Names(edits) if runtime.network.apply_i2p_names(&edits).await => {
-            Ok(true)
-        }
+        store::ListChange::Unchanged => {}
+        store::ListChange::Names(edits) if runtime.network.apply_i2p_names(&edits).await => {}
         // A table inconsistent with durable storage must be rebuilt.
-        store::ListChange::Names(_) | store::ListChange::Bootstrap => restart(ctx, runtime).await,
+        store::ListChange::Names(_) | store::ListChange::Bootstrap => {
+            runtime.network.restart_i2p().await;
+        }
     }
+    Ok(())
 }
 
 async fn save_list(
@@ -71,36 +115,36 @@ async fn save_list(
     names: Vec<store::Name>,
     upload: Option<Vec<u8>>,
 ) -> Result<bool> {
-    let runtime = runtime(ctx)?;
-    let _guard = runtime.mutations.lock().await;
-    let db = runtime.network.i2p_store().map_err(unavailable)?;
-    if accepted
-        .sources
-        .iter()
-        .any(|s| s.kind == store::SourceKind::Https)
-    {
-        let settings = db.settings().await.map_err(unavailable)?;
-        if settings.dns_profile_id.is_none() {
-            return Err(invalid_input(
-                "Save an I2P DNS profile before accepting HTTPS bootstrap sources.",
-            ));
-        }
-        runtime
-            .network
-            .validate_i2p_settings(&settings)
-            .map_err(rejected)?;
-    }
-    let change = db
-        .accept_with_upload(&accepted, names, upload)
-        .await
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::InvalidData {
-                invalid_input("The list would exceed the 1,000-name limit.")
-            } else {
-                unavailable(error)
+    mutate(runtime(ctx)?, move |runtime| async move {
+        let guard = runtime.mutations.lock().await;
+        let db = runtime.network.i2p_store().map_err(unavailable)?;
+        if accepted
+            .sources
+            .iter()
+            .any(|s| s.kind == store::SourceKind::Https)
+        {
+            let settings = db.settings().await.map_err(unavailable)?;
+            if settings.dns_profile_id.is_none() {
+                return Err(invalid_input(
+                    "Save an I2P DNS profile before accepting HTTPS bootstrap sources.",
+                ));
             }
-        })?;
-    apply_list_change(ctx, &runtime, change).await
+            runtime
+                .network
+                .validate_i2p_settings(&settings)
+                .map_err(rejected)?;
+        }
+        let change = db.accept_with_upload(&accepted, names, upload).await;
+        drop(guard);
+        if change
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
+        {
+            return Err(invalid_input("The list would exceed the 1,000-name limit."));
+        }
+        apply_list_change(&runtime, change).await
+    })
+    .await
 }
 
 #[derive(Default)]
@@ -209,35 +253,41 @@ impl I2pMutation {
         ctx: &Context<'_>,
         input: I2pRouterSettingsInput,
     ) -> Result<bool> {
-        let runtime = runtime(ctx)?;
-        let _guard = runtime.mutations.lock().await;
-        let db = runtime.network.i2p_store().map_err(unavailable)?;
-        let current = db.settings().await.map_err(unavailable)?;
-        let Some(value) = input.apply(current, || runtime.network.i2p_route_key())? else {
-            return Ok(true);
-        };
-        if value
-            .public_endpoint
-            .is_some_and(|(_, addr)| !public_endpoint(addr))
-        {
-            return Err(invalid_input(
-                "Enter a public I2P endpoint with an unprivileged port.",
-            ));
-        }
-        runtime
-            .network
-            .validate_i2p_settings(&value)
-            .map_err(rejected)?;
-        if value.dns_profile_id.is_none() && db.has_https_sources().await.map_err(unavailable)? {
-            return Err(invalid_input(
-                "Remove HTTPS bootstrap sources before clearing I2P DNS.",
-            ));
-        }
-        db.save_settings(&value).await.map_err(unavailable)?;
-        if runtime.network.apply_i2p_limits(current, value).await {
-            return Ok(true);
-        }
-        restart(ctx, &runtime).await
+        mutate(runtime(ctx)?, move |runtime| async move {
+            let guard = runtime.mutations.lock().await;
+            let db = runtime.network.i2p_store().map_err(unavailable)?;
+            let current = db.settings().await.map_err(unavailable)?;
+            let Some(value) = input.apply(current, || runtime.network.i2p_route_key())? else {
+                return Ok(());
+            };
+            if value
+                .public_endpoint
+                .is_some_and(|(_, addr)| !public_endpoint(addr))
+            {
+                return Err(invalid_input(
+                    "Enter a public I2P endpoint with an unprivileged port.",
+                ));
+            }
+            runtime
+                .network
+                .validate_i2p_settings(&value)
+                .map_err(rejected)?;
+            if value.dns_profile_id.is_none()
+                && db.has_https_sources().await.map_err(unavailable)?
+            {
+                return Err(invalid_input(
+                    "Remove HTTPS bootstrap sources before clearing I2P DNS.",
+                ));
+            }
+            let saved = db.save_settings(&value).await;
+            drop(guard);
+            write_result(&runtime, saved).await.map_err(unavailable)?;
+            if !runtime.network.apply_i2p_limits(current, value).await {
+                runtime.network.restart_i2p().await;
+            }
+            Ok(())
+        })
+        .await
     }
 
     #[graphql(name = "replaceI2pBootstrap", guard = "AdminGuard")]
@@ -264,21 +314,23 @@ impl I2pMutation {
     #[graphql(name = "setI2pName", guard = "AdminGuard")]
     async fn set_name(&self, ctx: &Context<'_>, input: I2pNameInput) -> Result<bool> {
         let entry = input.entry()?;
-        let runtime = runtime(ctx)?;
-        let _guard = runtime.mutations.lock().await;
-        let db = runtime.network.i2p_store().map_err(unavailable)?;
-        let change = db.set_name(&entry).await.map_err(unavailable)?;
-        apply_list_change(ctx, &runtime, change).await
+        mutate(runtime(ctx)?, move |runtime| async move {
+            let db = runtime.network.i2p_store().map_err(unavailable)?;
+            let change = db.set_name(&entry).await;
+            apply_list_change(&runtime, change).await
+        })
+        .await
     }
 
     #[graphql(name = "removeI2pName", guard = "AdminGuard")]
     async fn remove_name(&self, ctx: &Context<'_>, name: String) -> Result<bool> {
         let name = accepted::canonical(&name)?;
-        let runtime = runtime(ctx)?;
-        let _guard = runtime.mutations.lock().await;
-        let db = runtime.network.i2p_store().map_err(unavailable)?;
-        let change = db.remove_name(&name).await.map_err(unavailable)?;
-        apply_list_change(ctx, &runtime, change).await
+        mutate(runtime(ctx)?, move |runtime| async move {
+            let db = runtime.network.i2p_store().map_err(unavailable)?;
+            let change = db.remove_name(&name).await;
+            apply_list_change(&runtime, change).await
+        })
+        .await
     }
 
     #[graphql(name = "clearI2pHistory", guard = "AdminGuard")]
@@ -293,22 +345,20 @@ impl I2pMutation {
 
     #[graphql(name = "resetI2pIdentity", guard = "AdminGuard")]
     async fn reset_identity(&self, ctx: &Context<'_>) -> Result<bool> {
-        let runtime = runtime(ctx)?;
-        let _guard = runtime.mutations.lock().await;
-        runtime
-            .network
-            .reset_i2p_identity()
-            .await
-            .map_err(unavailable)?;
-        refresh(ctx).await?;
-        Ok(true)
+        mutate(runtime(ctx)?, |runtime| async move {
+            runtime
+                .network
+                .reset_i2p_identity()
+                .await
+                .map_err(unavailable)
+        })
+        .await
     }
 }
 
 async fn clear(ctx: &Context<'_>, what: Clear) -> Result<bool> {
-    let runtime = runtime(ctx)?;
-    let _guard = runtime.mutations.lock().await;
-    runtime.network.reset_i2p(what).await.map_err(unavailable)?;
-    refresh(ctx).await?;
-    Ok(true)
+    mutate(runtime(ctx)?, move |runtime| async move {
+        runtime.network.reset_i2p(what).await.map_err(unavailable)
+    })
+    .await
 }

@@ -13,6 +13,13 @@ use tokio::sync::watch;
 use weaver_i2p_router::driver::{Diagnostics, Reason, State};
 use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore};
 
+#[derive(Clone, Copy)]
+enum Reset {
+    Identity = 1,
+    Routers = 2,
+    History = 4,
+}
+
 impl NetworkRuntime {
     #[cfg(feature = "test-support")]
     fn live_i2p_sockets(&self) -> Arc<router::Sockets> {
@@ -45,6 +52,18 @@ impl NetworkRuntime {
     pub fn i2p_store(&self) -> std::io::Result<Arc<SqlRouterStore>> {
         storage_handle(&self.embedded.store, &self.db)
     }
+
+    /// Serialize the full save and apply cycle independently of route edits.
+    /// Acquire before spawning so a cancelled request cannot queue work.
+    pub async fn lock_i2p_mutations(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.embedded.mutations.clone().acquire_owned().await.ok()
+    }
+
+    pub fn i2p_reload_pending(&self) -> bool {
+        self.embedded.applied_epoch.load(Ordering::Acquire)
+            != self.embedded.epoch.load(Ordering::Acquire)
+    }
+
     pub fn i2p_diagnostics(&self) -> (State, Option<Diagnostics>) {
         let configured = self
             .configuration
@@ -75,7 +94,9 @@ impl NetworkRuntime {
         }
         // The retiring instance may already be absent from the saved graph.
         // Keep a failed checkpoint visible until the next successful stop.
-        if self.embedded.checkpoint_failed.load(Ordering::Acquire) {
+        if self.embedded.checkpoint_failed.load(Ordering::Acquire)
+            || self.embedded.pending_resets.load(Ordering::Acquire) != 0
+        {
             state = State::Blocked(Reason::Storage);
         }
         (state, None)
@@ -166,21 +187,33 @@ impl NetworkRuntime {
         drop(self.stop_i2p().await);
     }
     pub async fn reset_i2p_identity(&self) -> std::io::Result<()> {
-        let _guard = self.embedded.edits.lock().await;
-        let _permit = self.stop_i2p().await;
-        self.i2p_store()?.reset_identity().await
+        self.reset(Reset::Identity).await
     }
     pub async fn reset_i2p(
         &self,
         scope: weaver_i2p_router::recovery::Clear,
     ) -> std::io::Result<()> {
         use weaver_i2p_router::recovery::Clear;
+        self.reset(match scope {
+            Clear::Routers => Reset::Routers,
+            Clear::History => Reset::History,
+        })
+        .await
+    }
+    async fn reset(&self, scope: Reset) -> std::io::Result<()> {
         let _guard = self.embedded.edits.lock().await;
         let _permit = self.stop_i2p().await;
+        // Only a successful retry of the same explicit operation may
+        // unblock a failed reset. An unrelated reload must not do so.
+        let pending = &self.embedded.pending_resets;
+        pending.fetch_or(scope as u8, Ordering::Release);
         let store = self.i2p_store()?;
         match scope {
-            Clear::Routers => store.clear_routers().await,
-            Clear::History => store.clear_history().await,
-        }
+            Reset::Identity => store.reset_identity().await,
+            Reset::Routers => store.clear_routers().await,
+            Reset::History => store.clear_history().await,
+        }?;
+        pending.fetch_and(!(scope as u8), Ordering::Release);
+        Ok(())
     }
 }

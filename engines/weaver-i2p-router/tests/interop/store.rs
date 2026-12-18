@@ -27,6 +27,12 @@ const SCHEMA: &str = concat!(
     ),
     include_str!(
         "../../../../server/crates/weaver-server-migrations/src/db/migrations/0166_i2p_bootstrap_file/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/drop.sql"
     )
 );
 

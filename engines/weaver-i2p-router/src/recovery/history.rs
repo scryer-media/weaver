@@ -96,14 +96,16 @@ impl History {
             persisted: false,
         });
         self.oldest.remove(&(entry.used, hash));
-        entry.used = now;
+        // A wall-clock adjustment cannot make a new observation look
+        // older than the stored row and suppress its counters on upsert.
+        entry.used = entry.used.max(now);
         if let Some(ms) = response_ms {
             entry.profile.successes = entry.profile.successes.saturating_add(1);
             entry.profile.last_response_ms = Some(ms);
         } else {
             entry.profile.failures = entry.profile.failures.saturating_add(1);
         }
-        self.oldest.insert((now, hash));
+        self.oldest.insert((entry.used, hash));
         self.dirty.insert(hash);
         self.expire(now);
     }
@@ -119,6 +121,10 @@ impl History {
                 self.removed.insert(hash);
             }
         }
+    }
+
+    pub fn change_counts(&self) -> (usize, usize) {
+        (self.dirty.len(), self.removed.len())
     }
 
     pub fn changes(&self, delta: &mut Delta) {

@@ -7,6 +7,7 @@
 
 mod directory;
 mod identity;
+pub mod name_storage;
 mod settings;
 mod sources;
 #[cfg(test)]

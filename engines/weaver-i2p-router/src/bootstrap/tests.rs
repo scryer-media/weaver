@@ -132,21 +132,18 @@ async fn no_source_single_source_and_insufficient_diversity() {
 async fn reseed_survives_full_general_pools_and_waiting_workers() {
     let budget = Budget::configured(64).unwrap();
     let workers = Workers::new(budget.clone()).unwrap();
+    let checkpoint = budget
+        .checkpoint(crate::recovery::CHECKPOINT_BYTES)
+        .unwrap();
     let scratch = crate::budget::WORKER_SCRATCH;
     let control = budget
-        .charge(
-            Class::Control,
-            budget.limit(Class::Control) - CONTROL_BYTES - scratch,
-        )
+        .charge(Class::Control, budget.general_limit(Class::Control))
         .unwrap();
     let worker = budget.worker_scratch(scratch).await.unwrap();
     let direct = crate::directory::lookup::DIRECT_BYTES;
     let lookups = budget.direct_lookup(direct).unwrap();
     let directory = budget
-        .charge(
-            Class::Directory,
-            budget.limit(Class::Directory) - DIRECTORY_BYTES - direct,
-        )
+        .charge(Class::Directory, budget.general_limit(Class::Directory))
         .unwrap();
     // More waiting jobs than the shared worker admission limit.
     let mut waiting: Vec<_> = (0..20)
@@ -167,7 +164,7 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
         assert_eq!(usage.high_water, usage.limit);
         assert_eq!(usage.refusals, 0);
     }
-    drop((waiting, control, worker, directory, lookups));
+    drop((waiting, control, worker, directory, lookups, checkpoint));
     assert!(
         budget
             .snapshot()

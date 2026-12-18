@@ -512,13 +512,40 @@ impl SqlRuntime {
         }
     }
 
+    pub async fn run_in_transaction<T, F>(
+        datastore: &StoreDatastore,
+        op_name: &'static str,
+        op: F,
+    ) -> SqlResult<T>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
+        Self::transaction(datastore, op_name, false, op).await
+    }
+
+    /// Identity and other restart-critical state must be durable before use.
+    /// Preserve the ordinary gate, conflict retries and commit error policy.
+    pub(crate) async fn run_durable_transaction<T, F>(
+        datastore: &StoreDatastore,
+        op_name: &'static str,
+        op: F,
+    ) -> SqlResult<T>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
+        Self::transaction(datastore, op_name, true, op).await
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "writer gate: this is the gate; the transaction begins and commits under it, Postgres has no writer gate"
     )]
-    pub async fn run_in_transaction<T, F>(
+    async fn transaction<T, F>(
         datastore: &StoreDatastore,
         op_name: &'static str,
+        durable: bool,
         op: F,
     ) -> SqlResult<T>
     where
@@ -534,6 +561,42 @@ impl SqlRuntime {
                     let pool = pool.clone();
                     let op = &op;
                     async move {
+                        if durable {
+                            use sqlx::Connection;
+                            // SQLite only permits changing synchronous outside
+                            // a transaction. Hold the same gated connection
+                            // through commit. Cancellation can only strengthen
+                            // its policy and SQLx rolls back a dropped tx.
+                            let mut conn = pool.acquire().await.map_err(sqlite_write_err)?;
+                            let mut db = SqlConn::Sqlite(&mut conn);
+                            let sync = db
+                                .fetch_all("PRAGMA synchronous", &[])
+                                .await?
+                                .first()
+                                .ok_or_else(|| StateError::Database("missing synchronous".into()))?
+                                .i64("synchronous")?;
+                            if sync < 2 {
+                                db.execute("PRAGMA synchronous = FULL", &[]).await?;
+                            }
+                            let result = async {
+                                let mut tx =
+                                    SqlTx::Sqlite(conn.begin().await.map_err(sqlite_write_err)?);
+                                let result = op(&mut tx).await?;
+                                tx.commit().await?;
+                                Ok(result)
+                            }
+                            .await;
+                            if sync < 2 {
+                                let restore = if sync == 0 {
+                                    "PRAGMA synchronous = OFF"
+                                } else {
+                                    "PRAGMA synchronous = NORMAL"
+                                };
+                                // A failed restore cannot undo a durable commit.
+                                let _ = SqlConn::Sqlite(&mut conn).execute(restore, &[]).await;
+                            }
+                            return result;
+                        }
                         let mut tx = SqlTx::Sqlite(pool.begin().await.map_err(sqlite_write_err)?);
                         let result = {
                             let future = op(&mut tx);
@@ -566,6 +629,11 @@ impl SqlRuntime {
                         SqlTx::Postgres(pool.begin().await.map_err(|e| {
                             PostgresTxError::new(TxPhase::BeforeCommit, pg_db_err(e))
                         })?);
+                    if durable {
+                        tx.execute("SET LOCAL synchronous_commit = on", &[])
+                            .await
+                            .map_err(|e| PostgresTxError::new(TxPhase::BeforeCommit, e))?;
+                    }
                     let result = {
                         let future = op(&mut tx);
                         future

@@ -5,7 +5,7 @@
 
 use super::super::{I2pMode, NetworkRuntime, test_via};
 use super::{Instance, path_key};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 use weaver_i2p_router::{
     RouteKey,
     driver::{Reason, State},
@@ -14,10 +14,13 @@ use weaver_tunnel::pipe::Dialer;
 
 impl NetworkRuntime {
     pub(super) async fn start_relay(&self) {
+        let _guard = self.embedded.edits.lock().await;
+        if self.embedded.pending_resets.load(Ordering::Acquire) != 0 {
+            return;
+        }
         let Ok(key) = self.i2p_route_key() else {
             return;
         };
-        let _guard = self.embedded.edits.lock().await;
         let Ok(store) = self.i2p_store() else { return };
         let Ok(settings) = store.settings().await else {
             self.embedded.retry.notify_one();

@@ -127,6 +127,11 @@ impl Instance {
         if self.stopped.load(Ordering::Acquire) {
             return Err(unavailable());
         }
+        // A failed delete must never bring the old identity or state back.
+        // Check under the same permit that fenced the reset transaction.
+        if self.pending_resets.load(Ordering::Acquire) != 0 {
+            return Err(self.blocked(Reason::Storage));
+        }
         let permit = Arc::new(permit);
         let r = &self.route;
         *self.state.lock().expect("router state") = State::Connecting;

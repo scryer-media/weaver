@@ -25,6 +25,7 @@ struct Rows {
     fail_commit: bool,
     pause_commit: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     fail_save: bool,
+    lose_save_reply: bool,
     commits: usize,
     saves: usize,
     router_pages: usize,
@@ -137,6 +138,9 @@ impl RouterStore for Fake {
             for row in delta.history {
                 db.history.insert(row.hash, row);
             }
+            if std::mem::take(&mut db.lose_save_reply) {
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
             Ok(())
         })
     }
@@ -195,12 +199,19 @@ fn caps(addr: SocketAddr) -> FamilyCaps {
 
 impl Lab {
     fn new() -> Self {
+        Self::with_budget(Budget::new(64).unwrap())
+    }
+
+    fn with_budget(budget: Budget) -> Self {
         let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(NOW));
         let addr = SocketAddr::from(([192, 0, 2, 1], 17777));
         let net = sim.router(addr, RouteKey([1; 32]), caps(addr));
         let env = sim.env(91);
-        let budget = Budget::new(64).unwrap();
-        let dir = Directory::new(budget.clone()).unwrap();
+        let dir = if budget.has_reseed_reserve() {
+            Directory::routed(budget.clone(), net.capabilities().borrow().clone()).unwrap()
+        } else {
+            Directory::new(budget.clone()).unwrap()
+        };
         let db = Arc::new(Fake::default());
         let workers = Arc::new(Workers::new(budget.clone()).unwrap());
         let recovery = Recovery::new(db.clone(), budget, workers);
@@ -392,6 +403,177 @@ async fn reset_fences_the_periodic_save_queued_behind_it() {
     let _new = reset.await.unwrap();
     assert!(matches!(save.await, Err(Error::Stale)));
     assert_eq!(lab.db.0.lock().unwrap().saves, 0);
+}
+
+#[tokio::test]
+async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() {
+    let budget = Budget::configured(64).unwrap();
+    let mut lab = Lab::with_budget(budget.clone());
+    let mut run = lab.start(false).await.unwrap();
+    let slots = crate::driver::MIN_KNOWN;
+    let baseline = budget.used(Class::Directory);
+    for _ in 0..=slots {
+        let peer = lab.peer();
+        lab.dir.direct(peer).unwrap();
+    }
+    let key = |id: usize| {
+        let mut hash = [0; 32];
+        hash[..8].copy_from_slice(&(id as u64).to_be_bytes());
+        RouterHash::new(hash)
+    };
+    run.invalid.extend((0..MAX_PEERS).map(key));
+    for i in 0..history::LIMIT {
+        run.history.observe(key(i), UnixSeconds(NOW), None);
+    }
+    let free = |class| budget.general_limit(class) - budget.used(class);
+    let _control = budget.charge(Class::Control, free(Class::Control)).unwrap();
+    let held = budget
+        .charge(Class::Directory, free(Class::Directory))
+        .unwrap();
+    let mut waiting = Box::pin(budget.wait(Class::Control, 1));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    let shared = run.shared.clone();
+    let gate = shared.writer.lock().await;
+    lab.db.0.lock().unwrap().lose_save_reply = true;
+    let ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    lab.dir.expire((NOW + MAX_AGE_SECS + 1) * 1000);
+    run.history.expire(UnixSeconds(NOW + history::AGE + 1));
+    // Variable wire bytes are still owned by the writer. Replacements
+    // may use every reserved working slot without touching its charge.
+    assert_eq!(free(Class::Directory), 0);
+    for _ in 0..slots {
+        let peer = lab.peer();
+        assert!(lab.dir.direct(peer).unwrap());
+    }
+    for i in history::LIMIT..history::LIMIT * 2 {
+        run.history.observe(key(i), UnixSeconds(NOW), Some(10));
+    }
+    drop(gate);
+    ticket.drain(&mut run, &mut lab.dir).await;
+    assert_eq!(lab.db.0.lock().unwrap().routers.len(), slots + 1);
+    assert_eq!(lab.dir.change_counts(), (slots, slots + 1));
+    assert_eq!(
+        run.history.change_counts(),
+        (history::LIMIT, history::LIMIT)
+    );
+    drop(held);
+    assert_eq!(budget.used(Class::Directory), baseline);
+    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    assert!(futures::poll!(&mut waiting).is_pending());
+    assert_eq!(budget.snapshot().get(Class::Control).refusals, 0);
+    let db = lab.db.0.lock().unwrap();
+    assert_eq!(db.saves, 2);
+    assert_eq!(db.routers.len(), slots);
+    assert_eq!(db.history.len(), history::LIMIT);
+    assert!(!db.history.contains_key(&key(0)));
+    assert!(db.history.contains_key(&key(history::LIMIT)));
+}
+
+#[tokio::test]
+async fn checkpoints_reserve_only_dirty_rows_and_skip_idle_writes_under_pressure() {
+    let mut lab = Lab::new();
+    let mut run = lab.start(false).await.unwrap();
+    let budget = run.shared.budget.clone();
+    let class = Class::Control;
+    let available = budget.limit(class) - budget.used(class);
+    let all = budget.charge(class, available).unwrap();
+    assert!(run.start_save(&mut lab.dir, &lab.env).unwrap().is_none());
+    let peer = lab.peer();
+    let hash = peer.hash();
+    lab.dir.direct(peer).unwrap();
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(10))
+        .unwrap();
+    assert!(matches!(
+        run.start_save(&mut lab.dir, &lab.env),
+        Err(Error::Budget(_))
+    ));
+    assert_eq!(lab.dir.change_counts(), (1, 0));
+    assert_eq!(run.history.change_counts(), (1, 0));
+    drop(all);
+    let _held = budget.charge(class, available - 2048).unwrap();
+    let mut ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    ticket.finish(&mut run, &mut lab.dir).await;
+    assert!(run.start_save(&mut lab.dir, &lab.env).unwrap().is_none());
+    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    let db = lab.db.0.lock().unwrap();
+    assert_eq!(db.saves, 1);
+    assert!(db.routers.contains_key(&hash) && db.history.contains_key(&hash));
+}
+
+#[tokio::test]
+async fn checkpoint_waiter_cancellation_keeps_order_and_the_latest_observation() {
+    let mut lab = Lab::new();
+    let mut run = lab.start(false).await.unwrap();
+    let peer = lab.peer();
+    let hash = peer.hash();
+    lab.dir.direct(peer).unwrap();
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(10))
+        .unwrap();
+    let shared = run.shared.clone();
+    let held = shared.writer.lock().await;
+    let mut old = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    assert!(futures::poll!(std::pin::pin!(old.finish(&mut run, &mut lab.dir))).is_pending());
+    drop(old);
+    run.observe(&lab.dir, hash, UnixSeconds(NOW - 1), Some(12))
+        .unwrap();
+    drop(held);
+    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    assert_eq!(lab.db.0.lock().unwrap().saves, 2);
+    lab.dir.clear();
+    let mut next = lab.start(false).await.unwrap();
+    next.restore(&mut lab.dir, &lab.env).await.unwrap();
+    let profile = next.profile(&hash, UnixSeconds(NOW)).unwrap();
+    assert_eq!(profile.successes, 2);
+    assert_eq!(profile.last_response_ms, Some(12));
+    assert_eq!(
+        lab.db.0.lock().unwrap().history[&hash].last_used_at,
+        UnixSeconds(NOW)
+    );
+}
+
+#[tokio::test]
+async fn clear_fences_the_old_ticket_and_preserves_the_other_dirty_class() {
+    for scope in [Clear::Routers, Clear::History] {
+        let mut lab = Lab::new();
+        let mut run = lab.start(false).await.unwrap();
+        let peer = lab.peer();
+        let hash = peer.hash();
+        lab.dir.direct(peer).unwrap();
+        run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(10))
+            .unwrap();
+        let shared = run.shared.clone();
+        let held = shared.writer.lock().await;
+        let mut stale = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+        run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(20))
+            .unwrap();
+        let mut clear = Box::pin(run.clear(&mut lab.dir, scope));
+        assert!(
+            clear
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        drop(held);
+        clear.await.unwrap();
+        let fresh = lab.peer();
+        let kept = fresh.hash();
+        lab.dir.direct(fresh).unwrap();
+        let mut current = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+        stale.finish(&mut run, &mut lab.dir).await;
+        assert!(run.pending.is_some());
+        current.finish(&mut run, &mut lab.dir).await;
+        run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+        let db = lab.db.0.lock().unwrap();
+        assert!(db.routers.contains_key(&kept));
+        assert_eq!(
+            db.routers.contains_key(&hash),
+            matches!(scope, Clear::History)
+        );
+        assert_eq!(
+            db.history.contains_key(&hash),
+            matches!(scope, Clear::Routers)
+        );
+    }
 }
 
 #[tokio::test]

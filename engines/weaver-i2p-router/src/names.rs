@@ -14,6 +14,9 @@ use data_encoding::BASE32_NOPAD;
 use std::collections::HashMap;
 use weaver_i2p_proto::record::Destination;
 
+/// Padded I2P Base64 for public destinations and their hashes.
+pub const BASE64: base64::engine::GeneralPurpose = I2P;
+
 /// Maximum number of accepted names per router, including persisted entries.
 pub const MAX_NAMES: usize = 1000;
 const MAX_DEST: usize = 391;

@@ -32,6 +32,8 @@ use crate::schema_migrations::{
 use weaver_server_base::security::RuntimeSecurityConfig;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 
+mod i2p_names;
+
 pub const EXPORT_BATCH_SIZE: i64 = 1_000;
 const BLOB_MARKER_TYPE: &str = "__weaver_type";
 const BLOB_MARKER_BASE64: &str = "base64";
@@ -1352,6 +1354,15 @@ async fn import_sqlite_table(
     allow_older_catalog: bool,
     source_schema_version: i64,
 ) -> Result<(), StateError> {
+    if table == "i2p_name" {
+        return i2p_names::restore(
+            &mut SqlConn::Sqlite(conn),
+            path,
+            source,
+            source_schema_version,
+        )
+        .await;
+    }
     let source_columns = upgrade_older_columns(table, source_schema_version, &source.columns);
     let target_columns = sqlite_import_column_info(conn, table).await?;
     let target = target_columns
@@ -1639,6 +1650,15 @@ async fn import_postgres_table(
     allow_older_catalog: bool,
     source_schema_version: i64,
 ) -> Result<(), StateError> {
+    if table == "i2p_name" {
+        return i2p_names::restore(
+            &mut SqlConn::Postgres(tx),
+            path,
+            source,
+            source_schema_version,
+        )
+        .await;
+    }
     let source_columns = upgrade_older_columns(table, source_schema_version, &source.columns);
     let target = postgres_column_info(tx, table).await?;
     let target_names = target

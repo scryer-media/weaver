@@ -630,6 +630,58 @@ async fn built_in_identity_reset_excludes_starts_until_the_delete_commits() {
 
 #[cfg(all(feature = "test-support", target_pointer_width = "64"))]
 #[tokio::test]
+async fn built_in_failed_identity_reset_blocks_reuse_until_explicit_retry() {
+    use i2p_fixture::{Reason, RouterStore, State};
+    use weaver_server_db::persistence::{i2p::Settings, sql_runtime::SqlRuntime};
+
+    let (db, runtime) = local_router();
+    let store = runtime.i2p_store().unwrap();
+    store
+        .save_settings(&Settings {
+            inherit_inbound: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let saved = runtime.configuration.read().unwrap().clone();
+    let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(leg.i2p().unwrap().listen().await.is_err());
+    let original = store.load_identity().await.unwrap().unwrap();
+    let sql = db.datastore();
+    SqlRuntime::execute(
+        sql.write_exec(),
+        "CREATE TRIGGER refuse_delete BEFORE DELETE ON i2p_router
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(runtime.reset_i2p_identity().await.is_err());
+    runtime.apply_configuration(saved.clone()).unwrap();
+    let blocked = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(blocked.i2p().unwrap().listen().await.is_err());
+    assert_eq!(runtime.i2p_diagnostics().0, State::Blocked(Reason::Storage));
+    assert!(store.load_identity().await.unwrap().unwrap().keys == original.keys);
+    runtime.wait_i2p_retired().await;
+
+    SqlRuntime::execute(sql.write_exec(), "DROP TRIGGER refuse_delete", &[])
+        .await
+        .unwrap();
+    runtime.reset_i2p_identity().await.unwrap();
+    assert!(store.load_identity().await.unwrap().is_none());
+    runtime.apply_configuration(saved).unwrap();
+    let retry = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(retry.i2p().unwrap().listen().await.is_err());
+    assert_eq!(
+        runtime.i2p_diagnostics().0,
+        State::Blocked(Reason::NeedsSources)
+    );
+    assert!(store.load_identity().await.unwrap().unwrap().keys != original.keys);
+    runtime.shutdown().await;
+}
+
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
 async fn built_in_route_replacement_revokes_while_a_checkpoint_is_pending() {
     use i2p_fixture::RouterStore;
     use weaver_server_db::persistence::{i2p::Settings, sql_runtime::StoreDatastore};

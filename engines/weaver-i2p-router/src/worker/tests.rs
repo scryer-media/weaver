@@ -97,7 +97,10 @@ async fn a_job_can_release_its_own_control_bytes_under_pressure() {
         budget: budget.clone(),
     };
     let class = Class::Control;
-    let general = budget.limit(class) - crate::bootstrap::CONTROL_BYTES - WORKER_SCRATCH;
+    let checkpoint = budget
+        .checkpoint(crate::recovery::CHECKPOINT_BYTES)
+        .unwrap();
+    let general = budget.general_limit(class);
     let packets = budget.charge(class, general).unwrap();
     let reseed = budget
         .reseed(class, crate::bootstrap::CONTROL_BYTES)
@@ -122,7 +125,7 @@ async fn a_job_can_release_its_own_control_bytes_under_pressure() {
         .unwrap();
     job();
     seal.await.unwrap();
-    drop((large, reseed));
+    drop((large, reseed, checkpoint));
     assert_eq!(budget.used(class), 0);
     assert_eq!(budget.snapshot().get(class).refusals, 0);
     assert_eq!(workers.admission.available_permits(), IN_FLIGHT);
