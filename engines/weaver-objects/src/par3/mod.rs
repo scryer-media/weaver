@@ -1113,6 +1113,13 @@ impl Recovery for Par3 {
         self.bind_changed(namespace, renamed);
     }
 
+    // What the binds kept was of the old namespace, its members and its
+    // generations: the next bind is whole, as a new object's is.
+    fn rehomed(&mut self) {
+        self.binding = binding::Binding::default();
+        self.shown.rehomed();
+    }
+
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {
         out.append(&mut self.newly);
     }

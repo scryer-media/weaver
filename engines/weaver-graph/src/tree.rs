@@ -1069,17 +1069,30 @@ impl Tree {
 
     // A recovery object is bound in the namespace where the member it names
     // was founded: a namespace bound in the one it is bound in now. Its
-    // volumes stay where they were posted; what it covers is there.
+    // volumes stay where they were posted; what it covers is there. An
+    // object that comes to be bound in another namespace is told
+    // (`Recovery::rehomed`), at once or, while it is lent, as it is back.
     pub fn move_recovery(&mut self, node: NodeId, into: NodeId) {
+        let was = self.home(node);
         let below = self
             .volumes(into)
-            .is_some_and(|(parent, _)| Some(parent) == self.home(node));
+            .is_some_and(|(parent, _)| Some(parent) == was);
         if below
             && self.recovers(node)
             && let Some(found) = self.nodes.get_mut(&node)
         {
             found.covers_in = Some(into);
             self.rehome(node);
+            if self.home(node) != was
+                && self.wait(node, Waiting::Told(Told::Rehomed)).is_some()
+                && let Some(recovery) = self
+                    .nodes
+                    .get_mut(&node)
+                    .and_then(|found| found.object.as_mut())
+                    .and_then(|object| object.recovery_mut())
+            {
+                recovery.rehomed();
+            }
         }
     }
 

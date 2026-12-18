@@ -116,6 +116,12 @@ impl Shown {
         newly
     }
 
+    // The object is bound in another namespace: its next bind is shown the
+    // new one whole.
+    pub(crate) fn rehomed(&mut self) {
+        self.seen = None;
+    }
+
     // What `bind` comes to, read from the members changed since the
     // namespace was last shown: the whole namespace when it has not been.
     pub(crate) fn bind_changed(&mut self, namespace: &Namespace, id: ObjectId) -> bool {

@@ -3030,3 +3030,19 @@ fn a_repair_works_in_the_memory_its_grant_names() {
     );
     assert_eq!(super::REPAIR_MEMORY_LIMIT, 128 << 20);
 }
+
+// A set moved into another namespace binds that namespace's members, even
+// when its generation is the one the set last saw where it was posted.
+#[test]
+fn a_set_moved_into_a_namespace_at_the_same_generation_binds_its_members() {
+    let body = payload(313, 3 * BLOCK as usize);
+    let sets = par2_set("set", &[("payload.bin", &body)], BLOCK, 2, 1);
+    let moved = crate::testing::rehomed_at_equal_generation(&sets, "payload.bin", &body);
+    let mut covered = Vec::new();
+    moved
+        .tree
+        .recovery(moved.set)
+        .expect("a recovery object")
+        .covered_members(&mut covered);
+    assert_eq!(covered, vec![moved.moved], "not {:?}", moved.posted);
+}

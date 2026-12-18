@@ -113,6 +113,9 @@ pub(super) enum Told {
     },
     // A password the job offered while the object was out.
     Password(String),
+    // The object was moved to be bound in another namespace while it was
+    // out (`Recovery::rehomed`).
+    Rehomed,
 }
 
 impl Lent {
@@ -648,6 +651,11 @@ impl Tree {
                 Told::Refused { member, range } => {
                     if let Some(recovery) = object.recovery_mut() {
                         recovery.refused(member, range);
+                    }
+                }
+                Told::Rehomed => {
+                    if let Some(recovery) = object.recovery_mut() {
+                        recovery.rehomed();
                     }
                 }
                 // Heard as an offer, above.

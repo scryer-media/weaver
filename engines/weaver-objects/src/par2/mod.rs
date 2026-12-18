@@ -1537,6 +1537,14 @@ impl Recovery for Par2 {
         self.bind_hashers();
     }
 
+    // The claims and what the object was shown stood for the old
+    // namespace as of its generations: the next bind visits every posting
+    // of the new one.
+    fn rehomed(&mut self) {
+        self.claims.stale();
+        self.shown.rehomed();
+    }
+
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {
         out.append(&mut self.newly);
     }

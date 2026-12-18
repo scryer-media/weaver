@@ -645,3 +645,115 @@ impl<O: Object> Job<O> {
         }
     }
 }
+
+// A plain ustar archive of `files`, each a regular file.
+fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in files {
+        let mut header = vec![0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0001750\0");
+        header[116..124].copy_from_slice(b"0001750\0");
+        header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        header[136..148].copy_from_slice(b"14712345670\0");
+        header[156] = b'0';
+        header[257..265].copy_from_slice(b"ustar\x0000");
+        header[148..156].fill(b' ');
+        let sum: u64 = header.iter().map(|&byte| u64::from(byte)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(data);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+// A set moved between namespaces whose generations meet: the tree, the
+// set's node, the member it bound where it was posted, and the member of
+// the same name in the namespace it moved into.
+pub(crate) struct Rehomed {
+    pub(crate) tree: weaver_graph::Tree,
+    pub(crate) set: weaver_graph::NodeId,
+    pub(crate) posted: MemberId,
+    pub(crate) moved: MemberId,
+}
+
+// Recovery `volumes` over `name` posted at the root beside `name` itself
+// and a tar holding another `name`. The set binds once at the root, then
+// moves into the tar's namespace, and binds there with that namespace at
+// the generation the root was at as the first bind began.
+pub(crate) fn rehomed_at_equal_generation(
+    volumes: &[(String, Vec<u8>)],
+    name: &str,
+    payload: &[u8],
+) -> Rehomed {
+    use bytes::Bytes;
+    use weaver_graph::{NodeId, Posted, Tree};
+    let mut tree = Tree::new();
+    let mut effects = Vec::new();
+    let mut post = |tree: &mut Tree, name: &str, bytes: &[u8]| {
+        let member = tree.announce_root(name, Some(bytes.len() as u64), &mut effects);
+        tree.deliver(
+            NodeId::ROOT,
+            member,
+            Posted {
+                offset: 0,
+                bytes: Bytes::copy_from_slice(bytes).into(),
+                provenance: Provenance::Fresh,
+            },
+            &mut crate::Objects::default(),
+            &mut effects,
+        );
+        member
+    };
+    let mut set = None;
+    for (volume, bytes) in volumes {
+        let member = post(&mut tree, volume, bytes);
+        set = Some(tree.child_of(NodeId::ROOT, member).expect("a set volume").0);
+    }
+    let set = set.expect("a set");
+    let posted = post(&mut tree, name, payload);
+    let tar = post(&mut tree, "files.tar", &tar_of(&[(name, payload)]));
+    let store = tree.child_of(NodeId::ROOT, tar).expect("a tar store").0;
+    let namespace = tree.namespace(store).expect("the tar's namespace");
+    let moved = namespace
+        .members()
+        .find(|member| member.name == name)
+        .expect("the tar's member")
+        .id;
+    assert_ne!(posted, moved, "the two members are told apart by id");
+    let at = namespace.generation();
+    let seen = tree
+        .with_recovery(set, |recovery, namespace| {
+            while namespace.generation() < at {
+                namespace.mark(posted);
+            }
+            let seen = namespace.generation();
+            recovery.bind(namespace, &mut Vec::new());
+            seen
+        })
+        .expect("bound at the root");
+    let mut covered = Vec::new();
+    tree.recovery(set)
+        .expect("a recovery object")
+        .covered_members(&mut covered);
+    assert_eq!(covered, vec![posted], "the first bind binds the root's");
+    tree.move_recovery(set, store);
+    assert_eq!(tree.home(set), Some(store));
+    tree.with_recovery(set, |recovery, namespace| {
+        while namespace.generation() < seen {
+            namespace.mark(moved);
+        }
+        assert_eq!(namespace.generation(), seen, "the generations meet");
+        recovery.bind(namespace, &mut Vec::new());
+    })
+    .expect("bound in the tar");
+    Rehomed {
+        tree,
+        set,
+        posted,
+        moved,
+    }
+}
