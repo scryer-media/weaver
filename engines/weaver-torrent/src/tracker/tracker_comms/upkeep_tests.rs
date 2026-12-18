@@ -510,9 +510,8 @@ pub(super) async fn table_once(
     let mut rx = status.subscribe();
     tokio::select! {
         _ = peers.next() => panic!("the tracker sent peers"),
-        r = rx.wait_for(|a| done(a)) => { r.unwrap(); }
-    };
-    status.announces()
+        r = rx.wait_for(|a| done(a)) => r.unwrap().clone(),
+    }
 }
 
 #[tokio::test]

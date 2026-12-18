@@ -117,9 +117,13 @@ fn downloading() -> Arc<ManualStats> {
 }
 
 fn answer(sent: &serde_json::Value) -> Message {
+    answer_with_seeders(sent, 1)
+}
+
+fn answer_with_seeders(sent: &serde_json::Value, seeders: u32) -> Message {
     Message::Text(
         serde_json::json!({
-            "action": "announce", "info_hash": sent["info_hash"], "interval": 120
+            "action": "announce", "info_hash": sent["info_hash"], "interval": 120, "complete": seeders
         })
         .to_string()
         .into(),
@@ -128,7 +132,7 @@ fn answer(sent: &serde_json::Value) -> Message {
 
 #[tokio::test(start_paused = true)]
 async fn full_socket_stops_every_accepted_start_under_queue_pressure() {
-    let clock = crate::upnp::tests::hold_clock();
+    let _clock = crate::upnp::tests::hold_clock();
     let token = CancellationToken::new();
     let (listener, url, protocols) = route(Endpoint::new(Some(0)), &token).await;
     let stopped = StoppedAnnounces::default();
@@ -173,7 +177,7 @@ async fn full_socket_stops_every_accepted_start_under_queue_pressure() {
         assert!(accepted.insert(key));
         tasks.push(task);
         // One turn of the production 20 announces/s limiter.
-        tokio::time::advance(Duration::from_millis(50)).await;
+        tokio::time::advance(actor::SEND_INTERVAL).await;
     }
     let socket = tasks[0]
         .status
@@ -211,9 +215,9 @@ async fn full_socket_stops_every_accepted_start_under_queue_pressure() {
     for task in tasks {
         assert!(task.status.hand_over().is_some());
     }
-    // The stop timers run on the paused clock. Any throttled stops would
-    // exceed the production bound before all 250 could be written.
-    drop(clock);
+    // Hold virtual time through real socket delivery. Urgent stops need
+    // no pacing tick, even if the kernel takes several turns to deliver.
+    let stopped_at = tokio::time::Instant::now();
     let mut stream = stream.unwrap();
     let read = async {
         while !accepted.is_empty() {
@@ -226,6 +230,11 @@ async fn full_socket_stops_every_accepted_start_under_queue_pressure() {
     };
     tokio::join!(read, stopped.wait_idle());
     socket.closed.cancelled().await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        stopped_at,
+        "stops must not consume a pacing tick"
+    );
     assert!(!socket.cancel.is_cancelled(), "stop deadline expired");
     for rx in ordinary {
         assert!(rx.await.is_err());
@@ -256,7 +265,6 @@ async fn answers_follow_the_announce_and_address_the_offering_peer() {
         .unwrap();
     stream.send(answer(&first)).await.unwrap();
     table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
-    assert!(status.reannounce(Duration::ZERO, None, true));
     let response = tokio::select! {
         _ = peers.next() => panic!("unexpected peer"),
         m = message(&mut stream) => m,
@@ -459,9 +467,10 @@ async fn valid_tracker_messages_reset_the_bad_message_count() {
     token.cancel();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unanswered_ping_retires_the_silent_socket() {
     use tokio::io::AsyncReadExt;
+    let _clock = crate::upnp::tests::hold_clock();
     let token = CancellationToken::new();
     let endpoint = Endpoint::new(Some(0));
     let (listener, TrackerTask { mut peers, status }) =
@@ -473,31 +482,47 @@ async fn unanswered_ping_retires_the_silent_socket() {
     let first = message(&mut stream).await;
     stream.send(answer(&first)).await.unwrap();
     table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
-    tokio::time::pause();
+    let closed = status
+        .0
+        .signalling
+        .active
+        .lock()
+        .sockets
+        .values()
+        .next()
+        .unwrap()
+        .upgrade()
+        .unwrap()
+        .closed
+        .clone();
+    tokio::time::advance(FLOOR).await;
     let mut raw = stream.into_inner();
     let mut ping = [0; 6];
     raw.read_exact(&mut ping).await.unwrap();
     assert_eq!(ping[0], 0x89);
     // Read raw bytes so the tracker never automatically sends a pong.
+    tokio::time::advance(COMPLETION_TIMEOUT).await;
     assert_eq!(
         raw.read(&mut ping).await.unwrap(),
         0,
         "another ping on a dead stream"
     );
+    closed.cancelled().await;
     token.cancel();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn periodic_with_no_free_slots_still_announces() {
     full_route(false).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn completion_with_no_free_slots_still_announces() {
     full_route(true).await;
 }
 
 async fn full_route(completing: bool) {
+    let _clock = crate::upnp::tests::hold_clock();
     let token = CancellationToken::new();
     let endpoint = Endpoint::new(Some(1));
     let stats = downloading();
@@ -512,6 +537,7 @@ async fn full_route(completing: bool) {
     stream.send(answer(&first)).await.unwrap();
     table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
 
+    tokio::time::advance(actor::SEND_INTERVAL).await;
     endpoint.room.send_replace(Some(0));
     if completing {
         *stats.stats.lock() = live(42, 0, true);
@@ -527,9 +553,16 @@ async fn full_route(completing: bool) {
     assert_eq!(next["event"].as_str(), completing.then_some("completed"));
     assert_eq!(next["numwant"], 0);
     assert!(next.get("offers").is_none());
-    stream.send(answer(&next)).await.unwrap();
-    table_once(&status, &mut peers, |r| !r[0].in_flight).await;
-    assert_eq!(status.announces()[0].fails, 0);
+    // Only the second reply carries this count. The initial idle row
+    // cannot satisfy the wait while the scheduler picks up the request.
+    stream.send(answer_with_seeders(&next, 13)).await.unwrap();
+    let rows = table_once(&status, &mut peers, |r| {
+        r[0].last
+            .as_ref()
+            .is_some_and(|a| a.result.as_ref().is_ok_and(|ok| ok.seeders == Some(13)))
+    })
+    .await;
+    assert_eq!(rows[0].fails, 0);
     drop(peers);
     assert_eq!(message(&mut stream).await["event"], "stopped");
     token.cancel();

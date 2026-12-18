@@ -193,7 +193,9 @@ async fn websocket_download_moves_between_socks5_exits() {
         .await;
         relay_offer(&mut stream, &start, &mut other, &remote).await;
         if first {
-            while storage.log.completed_pieces().is_empty() {
+            while download.totals().downloaded_bytes < PIECE as u64
+                || storage.log.completed_pieces().is_empty()
+            {
                 tokio::task::yield_now().await;
             }
             assert_eq!(storage.log.completed_pieces(), [0]);
@@ -237,11 +239,19 @@ async fn websocket_download_moves_between_socks5_exits() {
                         ProtocolError::ResetWithoutClosingHandshake
                     )))
             ));
-            while client
-                .webrtc_metrics()
-                .iter()
-                .any(|(name, count)| name.starts_with("connections_") && *count != 0)
-            {
+            // A transition can briefly show zero in both state gauges.
+            // A terminal event belongs to the old channel and cannot vanish.
+            loop {
+                let metrics = client.webrtc_metrics();
+                if metrics
+                    .iter()
+                    .any(|(name, n)| name.starts_with("ended_") && *n > 0)
+                    && metrics
+                        .iter()
+                        .all(|(name, n)| !name.starts_with("connections_") || *n == 0)
+                {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
         }

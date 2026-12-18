@@ -513,6 +513,7 @@ async fn a_tcp_only_seed_reaches_a_web_rtc_only_downloader_through_a_mixed_peer(
         .await
         .unwrap();
     start_relay(&middle, addr).await;
+    middle.wait_until_completed().await.unwrap();
     final_peer.wait_until_completed().await.unwrap();
     assert_eq!(relay_store.log.file_contents(0), torrent.content);
     assert_eq!(end_store.log.file_contents(0), torrent.content);

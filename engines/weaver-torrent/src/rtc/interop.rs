@@ -774,12 +774,11 @@ async fn lifecycle_one_datagram_error_keeps_the_reader_and_its_offers() {
     let tx = wire.ports.lock()[&addr].tx.clone();
     tx.try_send((vec![0; 1600], addr)).unwrap();
     tx.try_send((vec![23], addr)).unwrap();
-    loop {
-        tokio::select! {
-            _ = wire.held.notified() => break,
-            _ = tokio::task::yield_now() => assert!(endpoint.capacity().is_some(), "one datagram ended the route"),
-        }
+    tokio::select! {
+        _ = wire.held.notified() => {}
+        _ = tx.closed() => panic!("one datagram ended the route"),
     }
+    assert!(endpoint.capacity().is_some());
     assert!(
         endpoint
             .signalling()

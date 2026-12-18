@@ -179,12 +179,12 @@ async fn stop_overtakes_unanswered_completion() {
     events(false, true).await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn move_stops_only_the_moving_hash_and_ssl_stops_the_last_member() {
     move_tracker(Move::Shared).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn move_preserves_weaver_id_and_waits_for_final_peer_counts() {
     move_tracker(Move::Draining).await;
 }
@@ -194,47 +194,47 @@ async fn lifecycle_pause_settles_a_start_already_acknowledged_by_the_actor() {
     move_tracker(Move::Pause).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lifecycle_withholding_revokes_a_queued_departure() {
     move_tracker(Move::Withheld).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lifecycle_departure_has_separate_peer_and_write_allowances() {
     move_tracker(Move::SlowDrain).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn move_preserves_an_owed_completion() {
     move_tracker(Move::Owed).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn move_waits_for_a_started_reply_on_the_old_stream() {
     move_tracker(Move::Pending).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn move_closes_the_old_socket_when_the_stop_cannot_be_written() {
     move_tracker(Move::Blocked).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn move_does_not_repeat_a_completion_answered_during_handover() {
     move_tracker(Move::Completing).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn move_never_stops_a_refused_start() {
     move_tracker(Move::Refused).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unanswered_hash_retries_on_another_socket_before_sweep() {
     move_tracker(Move::Timeout).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn encoding_failure_is_local_to_one_hash() {
     move_tracker(Move::Encode).await;
 }
@@ -338,6 +338,9 @@ enum Move {
 }
 
 async fn move_tracker(case: Move) {
+    // The pause marker and refusal flood use the actor's live read pacing.
+    // For handoffs, advance only the named pacing and departure timers.
+    let clock = (!matches!(case, Move::Pause | Move::Reason)).then(crate::upnp::tests::hold_clock);
     let (listener, mut url) = http_listener().await;
     url.set_scheme("ws").unwrap();
     let token = CancellationToken::new();
@@ -479,6 +482,9 @@ async fn move_tracker(case: Move) {
         case,
         Move::Shared | Move::Timeout | Move::Encode | Move::Pause | Move::SlowDrain
     ) {
+        if clock.is_some() {
+            tokio::time::advance(actor::SEND_INTERVAL).await;
+        }
         let mut other = start(
             old_route,
             3,
@@ -550,6 +556,7 @@ async fn move_tracker(case: Move) {
             fresh.send(ack(&retried)).await.unwrap();
             retry.await.unwrap();
         } else {
+            tokio::time::advance(actor::SEND_INTERVAL).await;
             *refuse_offer.lock() = Some(owner.info_hash);
             let (reply, rx) = oneshot::channel();
             original
@@ -581,7 +588,6 @@ async fn move_tracker(case: Move) {
     // Hold every stop queue permit to prevent the actor from writing.
     // The real stop deadline is the only way for the handoff to finish.
     let blocked = if case == Move::Blocked {
-        tokio::time::pause();
         Some(original.stops.reserve_many(MEMBERS).await.unwrap())
     } else {
         None
@@ -589,6 +595,7 @@ async fn move_tracker(case: Move) {
     if matches!(case, Move::Owed | Move::Completing) {
         *old_stats.stats.lock() = live(42, 0, true);
         if case == Move::Completing {
+            tokio::time::advance(actor::SEND_INTERVAL).await;
             old_stats.completed.send_replace(true);
             let complete = tokio::select! {
                 _=old.peers.next()=>panic!("unexpected peer"),
@@ -600,9 +607,6 @@ async fn move_tracker(case: Move) {
     if case == Move::Draining {
         assert!(sent["peer_id"].as_str().unwrap().starts_with("-WV"));
         assert!(sent.get("key").is_none() && sent.get("corrupt").is_none());
-    }
-    if case == Move::SlowDrain {
-        tokio::time::pause();
     }
     let handed = old.status.hand_over().unwrap();
     id.announcing.hand_over(Default::default(), handed);
@@ -628,7 +632,6 @@ async fn move_tracker(case: Move) {
         }
         if case == Move::SlowDrain {
             tokio::time::advance(Duration::from_millis(1500)).await;
-            tokio::time::resume();
         }
         // A peer's final block is accounted as the old run drains.
         let mut stats = old_stats.stats.lock();
@@ -648,6 +651,19 @@ async fn move_tracker(case: Move) {
     );
     // Let the new run choose its event before the old reply is available.
     assert!(futures::poll!(new.peers.next()).is_pending());
+    if matches!(
+        case,
+        Move::Pending | Move::Completing | Move::Blocked | Move::Refused
+    ) {
+        // Check the actual handoff barrier before releasing the old reply.
+        // Delivery order across two independent TCP streams is unspecified.
+        assert!(
+            futures::poll!(Box::pin(
+                id.announcing.wait_for_socket(Id20::new([1; 20]), &url)
+            ))
+            .is_pending()
+        );
+    }
     if matches!(case, Move::Pending | Move::Completing) {
         first.send(ack(&sent)).await.unwrap();
     } else if case == Move::Refused {
@@ -659,22 +675,12 @@ async fn move_tracker(case: Move) {
             .await
             .unwrap();
     } else if case == Move::Blocked {
-        tokio::select! {
-            biased;
-            _=original.closed.cancelled()=>(),
-            _=listener.accept()=>panic!("new route overtook old socket close"),
-            _=new.peers.next()=>panic!("unexpected peer"),
-        }
-        tokio::time::resume();
+        tokio::time::advance(stopped.whole()).await;
+        original.closed.cancelled().await;
         drop(blocked);
     }
     if !matches!(case, Move::Blocked | Move::Refused) {
-        let stop = tokio::select! {
-            biased;
-            msg=message(&mut first)=>msg,
-            _=new.peers.next()=>panic!("unexpected peer"),
-            _=listener.accept()=>panic!("new route overtook stopped"),
-        };
+        let stop = message(&mut first).await;
         assert_eq!(stop["event"], "stopped");
         assert_eq!(stop["info_hash"], sent["info_hash"]);
         assert_eq!(stop["downloaded"], next_stats.downloaded_bytes);

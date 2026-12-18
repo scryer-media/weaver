@@ -2,7 +2,7 @@
 //! One task owns the WebSocket, its pending announces and its write order.
 use super::*;
 
-const SEND_INTERVAL: Duration = Duration::from_millis(50);
+pub(super) const SEND_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(super) fn spawn(
     tasks: &tokio_util::task::TaskTracker,
