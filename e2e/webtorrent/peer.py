@@ -164,7 +164,8 @@ def transfer(args):
             ]
         else:
             client += ["--entrypoint=node", args.image]
-        client += ["-e", adapter, args.browser]
+        peer_script = Path(__file__).with_name("browser.js").read_text()
+        client += ["-e", adapter, peer_script, args.browser]
     elif args.echo_peer:
         here = Path(__file__).resolve().parent
         client += ["--read-only", "--user=1000:1000",
