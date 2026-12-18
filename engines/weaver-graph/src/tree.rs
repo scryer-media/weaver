@@ -1301,6 +1301,14 @@ impl Tree {
         }
     }
 
+    // The recovery objects bound in `node`'s namespace, in node order, with
+    // no list made: for a caller that visits each once and needs no order.
+    pub fn recovery_nodes_unordered(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.sets
+            .range((node, NodeId(0))..=(node, NodeId(u32::MAX)))
+            .map(|(_, set)| *set)
+    }
+
     // The recovery objects bound in `node`'s namespace, the ones that cover
     // its members, in the order the namespace lists what is bound in it.
     // Those posted beside its object that moved into it come after its own.

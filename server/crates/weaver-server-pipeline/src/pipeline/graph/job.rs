@@ -1678,18 +1678,24 @@ impl GraphJob {
     // `hashing_version` moved. A set on loan cannot be asked: the snapshot
     // stands until it is back. Nothing is written and nothing is said.
     fn refresh_hashing(&mut self) {
-        let sets = self.tree.recovery_nodes(NodeId::ROOT);
-        let mut same = sets.len() == self.hashing_seen.len();
-        let mut seen = Vec::with_capacity(sets.len());
-        for (at, set) in sets.iter().enumerate() {
-            let Some(version) = self.tree.hashing_version(*set) else {
+        // Compared in place: a job with no root set makes one empty map
+        // lookup, and one with sets asks each its version, with no list
+        // made and no member visited unless one moved.
+        let mut at = 0;
+        let mut same = true;
+        for set in self.tree.recovery_nodes_unordered(NodeId::ROOT) {
+            let Some(version) = self.tree.hashing_version(set) else {
                 return;
             };
-            same &= self.hashing_seen.get(at) == Some(&(*set, version));
-            seen.push((*set, version));
+            same &= self.hashing_seen.get(at) == Some(&(set, version));
+            at += 1;
         }
-        if same {
+        if same && at == self.hashing_seen.len() {
             return;
+        }
+        let mut seen = Vec::with_capacity(at);
+        for set in self.tree.recovery_nodes_unordered(NodeId::ROOT) {
+            seen.push((set, self.tree.hashing_version(set).unwrap_or(0)));
         }
         let mut snapshot = crate::pipeline::HashingSnapshot::default();
         let mut members = Vec::new();
