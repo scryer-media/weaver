@@ -51,6 +51,66 @@ fn address(bytes: &[u8], mask: &[u8]) -> Option<SocketAddr> {
     Some(SocketAddr::new(ip, port))
 }
 
+fn attribute(data: &[u8], offset: usize) -> Option<(u16, &[u8])> {
+    let h = data.get(offset..offset + 4)?;
+    let kind = u16::from_be_bytes([h[0], h[1]]);
+    let len = u16::from_be_bytes([h[2], h[3]]) as usize;
+    Some((kind, data.get(offset + 4..offset + 4 + len)?))
+}
+
+/// Routing hint only. The matching offer or connection must authenticate
+/// the complete packet before acting on it.
+pub fn local_user(data: &[u8]) -> Option<&str> {
+    transaction(data)?;
+    if data[..2] != [0, 1] {
+        return None;
+    }
+    let mut offset = 20;
+    while offset < data.len() {
+        let (kind, body) = attribute(data, offset)?;
+        if kind == 6 {
+            return Some(std::str::from_utf8(body).ok()?.split_once(':')?.0);
+        }
+        offset += 4 + body.len().next_multiple_of(4);
+    }
+    None
+}
+
+/// Ordinary STUN server discovery, separate from authenticated peer checks.
+pub fn binding_request(tx: Tx) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(20);
+    start(&mut packet, 1, tx);
+    packet
+}
+
+/// Only for replies from the configured server on the requesting socket.
+pub fn binding_response(data: &[u8], tx: Tx) -> Option<SocketAddr> {
+    if transaction(data)? != tx || data[..2] != [1, 1] {
+        return None;
+    }
+    let mut offset = 20;
+    let mut mapped = None;
+    let mut legacy = None;
+    while offset < data.len() {
+        let (kind, body) = attribute(data, offset)?;
+        match kind {
+            0x20 if mapped.is_none() => mapped = Some(address(body, &data[4..20])?),
+            1 if legacy.is_none() => legacy = Some(address(body, &[0; 16])?),
+            FINGERPRINT => {
+                if offset + 8 != data.len()
+                    || (crc32fast::hash(&data[..offset]) ^ XOR).to_be_bytes() != body
+                {
+                    return None;
+                }
+            }
+            0x8000.. => {}
+            _ => return None,
+        }
+        offset += 4 + body.len().next_multiple_of(4);
+    }
+    mapped.or(legacy)
+}
+
 pub(crate) fn authenticate<'a>(data: &'a [u8], password: &str) -> Option<Message<'a>> {
     authenticate_if(data, password, |_| true)
 }
@@ -68,10 +128,8 @@ pub(crate) fn authenticate_if<'a>(
     let mut mac = None;
     let mut fingerprint = false;
     while offset < data.len() {
-        let h = data.get(offset..offset + 4)?;
-        let kind = u16::from_be_bytes([h[0], h[1]]);
-        let len = u16::from_be_bytes([h[2], h[3]]) as usize;
-        let body = data.get(offset + 4..offset + 4 + len)?;
+        let (kind, body) = attribute(data, offset)?;
+        let len = body.len();
         if mac.is_some() && kind != FINGERPRINT {
             return None;
         }
@@ -242,6 +300,41 @@ mod tests {
     }
 
     #[test]
+    fn server_binding_has_no_ice_credentials_and_checks_transaction_and_fingerprint() {
+        let mut packet = binding_request(TRANSACTION);
+        assert_eq!(packet, vector("000100002112a442b7e7a701bc34d686fa87dfae"));
+        assert_eq!(local_user(&packet), None);
+        assert_eq!(binding_response(&packet, TRANSACTION), None);
+
+        // RFC 5769's XOR-MAPPED-ADDRESS with no short-term credentials.
+        packet = vector("0101000c2112a442b7e7a701bc34d686fa87dfae002000080001a147e112a643");
+        let expected = Some("192.0.2.1:32853".parse().unwrap());
+        assert_eq!(binding_response(&packet, TRANSACTION), expected);
+        assert_eq!(binding_response(&packet, [0; 12]), None);
+        for end in 0..packet.len() {
+            assert_eq!(binding_response(&packet[..end], TRANSACTION), None);
+        }
+        length(&mut packet, 8);
+        let crc = crc32fast::hash(&packet) ^ XOR;
+        attr(&mut packet, FINGERPRINT, &crc.to_be_bytes());
+        assert_eq!(binding_response(&packet, TRANSACTION), expected);
+        packet[25] ^= 1;
+        assert_eq!(binding_response(&packet, TRANSACTION), None);
+        packet = vector(
+            "010100182112a442b7e7a701bc34d686fa87dfae002000140002a1470113a9faa5d3f179bc25f4b5bed2b9d9",
+        );
+        assert_eq!(
+            binding_response(&packet, TRANSACTION),
+            Some(
+                "[2001:db8:1234:5678:11:2233:4455:6677]:32853"
+                    .parse()
+                    .unwrap()
+            )
+        );
+        assert!(authenticate(&packet, PASSWORD).is_none());
+    }
+
+    #[test]
     fn rfc5769_request() {
         let raw = concat!(
             "000100582112a442b7e7a701bc34d686fa87dfae",
@@ -252,6 +345,10 @@ mod tests {
             "80280004e57a3bcf"
         );
         let mut bytes = vector(raw);
+        assert_eq!(local_user(&bytes), Some("evtj"));
+        for end in 0..bytes.len() {
+            assert_eq!(local_user(&bytes[..end]), None);
+        }
         let msg = short_term(&bytes);
         assert_eq!(msg.kind, 1);
         assert_eq!(msg.priority, Some(0x6e00_01ff));

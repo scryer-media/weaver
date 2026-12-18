@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Evidence belongs to a single UDP socket and dies with it. Signalling
+//! samples it without waiting on the resolver, DHT or a binding exchange.
+use crate::{
+    core::net::{
+        DatagramSocket, Egress, HttpClients, PUBLIC_PROBE_V6, Resolved, Resolver, look_up,
+    },
+    dht::{Dht, INACTIVITY_TIMEOUT, Id20},
+    session::external_ip::ExternalIps,
+    tracker::{ListenPort, ToldPorts},
+};
+use parking_lot::Mutex;
+use std::{
+    collections::{HashMap, VecDeque},
+    net::{IpAddr, SocketAddr},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::time::{Instant, timeout};
+use weaver_webrtc::{sdp::Allowed, stun};
+
+// Refresh the binding before a typical short UDP mapping times out. Do
+// not keep advertising an unconfirmed address after three missed rounds.
+const REFRESH: Duration = Duration::from_secs(20);
+const STUN_TTL: Duration = Duration::from_secs(60);
+const PROBE: Duration = Duration::from_secs(5);
+
+struct Observation {
+    id: Id20,
+    network: IpAddr,
+    address: Allowed,
+    at: Instant,
+}
+
+struct Request {
+    server: SocketAddr,
+    tx: stun::Tx,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct Learned {
+    votes: [VecDeque<Observation>; 2],
+    pending: [Option<Request>; 2],
+    stun: [Option<(Allowed, Instant)>; 2],
+}
+
+pub(crate) struct RouteAddresses {
+    own: [Option<Allowed>; 2],
+    mapped: Option<ListenPort>,
+    forwarded: Option<u16>,
+    swarm: Option<Arc<ExternalIps>>,
+    learned: Mutex<Learned>,
+    counts: [AtomicU64; 4],
+}
+
+fn public(addr: SocketAddr) -> Option<Allowed> {
+    Allowed::check(addr, |_| true)
+}
+
+impl RouteAddresses {
+    pub(crate) fn new(
+        bound: SocketAddr,
+        mapped: Option<ListenPort>,
+        forwarded: Option<u16>,
+        swarm: Option<Arc<ExternalIps>>,
+        dht: Option<&Dht>,
+        clients: Option<Arc<dyn HttpClients>>,
+    ) -> Arc<Self> {
+        // Never enumerate interfaces. Even a public bind address can be
+        // the host side of a proxy. Only use the route's own egress.
+        let own = [([192, 0, 2, 1], 9).into(), PUBLIC_PROBE_V6].map(|to| {
+            let ip = match clients.as_ref().map(|route| route.egress(to)) {
+                Some(Egress::From(ip)) => ip.to_canonical(),
+                Some(_) => return None,
+                None => bound.ip().to_canonical(),
+            };
+            if ip.is_ipv4() != to.is_ipv4()
+                || (!bound.ip().is_unspecified() && bound.ip().to_canonical() != ip)
+            {
+                return None;
+            }
+            public(SocketAddr::new(ip, bound.port()))
+        });
+        let addresses = Arc::new(Self {
+            own,
+            mapped,
+            forwarded,
+            swarm,
+            learned: Mutex::default(),
+            counts: Default::default(),
+        });
+        if let Some(dht) = dht {
+            dht.observe_socket(&addresses);
+        }
+        addresses
+    }
+
+    pub(crate) fn reset(&self) {
+        *self.learned.lock() = Learned::default();
+    }
+
+    pub(crate) fn source_counts(&self) -> [u64; 4] {
+        self.counts.each_ref().map(|n| n.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn observed(&self, id: Id20, network: IpAddr, seen: SocketAddr) {
+        let Some(address) = public(seen) else { return };
+        if address.addr().is_ipv4() != network.is_ipv4()
+            || public(SocketAddr::new(network, 1)).is_none()
+        {
+            return;
+        }
+        let mut learned = self.learned.lock();
+        let votes = &mut learned.votes[usize::from(network.is_ipv6())];
+        // At most one vote per node and per DHT search prefix (/24 or /64).
+        // Keep a rolling sample, bounded even if every reply disagrees.
+        votes.retain(|v| v.id != id && v.network != network);
+        if votes.len() == 32 {
+            votes.pop_front();
+        }
+        votes.push_back(Observation {
+            id,
+            network,
+            address,
+            at: Instant::now(),
+        });
+    }
+
+    pub(crate) fn candidates(&self) -> Vec<Allowed> {
+        let now = Instant::now();
+        let mut result = Vec::with_capacity(8);
+        let mut add = |source: usize, address: Allowed| {
+            if !result.contains(&address) {
+                result.push(address);
+                self.counts[source].fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        for address in self.own.into_iter().flatten() {
+            add(0, address);
+        }
+        if let Some(swarm) = &self.swarm {
+            let mapped = self
+                .mapped
+                .as_ref()
+                .map_or_else(ToldPorts::default, |ports| *ports.borrow());
+            for ipv6 in [false, true] {
+                if let Some(port) = mapped.of(ipv6).or(self.forwarded)
+                    && let Some(ip) = swarm.of_family(ipv6)
+                    && let Some(address) = public(SocketAddr::new(ip, port))
+                {
+                    add(1, address);
+                }
+            }
+        }
+        let learned = self.learned.lock();
+        for votes in &learned.votes {
+            let mut counts = HashMap::new();
+            for vote in votes
+                .iter()
+                .rev()
+                .take_while(|v| now.duration_since(v.at) < INACTIVITY_TIMEOUT)
+            {
+                let n = counts.entry(vote.address.addr()).or_insert(0);
+                *n += 1;
+                if *n == 3 {
+                    add(2, vote.address);
+                    break;
+                }
+            }
+        }
+        for &(address, at) in learned.stun.iter().flatten() {
+            if now.duration_since(at) < STUN_TTL {
+                add(3, address);
+            }
+        }
+        result
+    }
+
+    pub(crate) fn receive(&self, from: SocketAddr, data: &[u8]) -> bool {
+        if !data.starts_with(&[1, 1]) {
+            return false;
+        }
+        let from = SocketAddr::new(from.ip().to_canonical(), from.port());
+        let index = usize::from(from.is_ipv6());
+        let now = Instant::now();
+        let mut learned = self.learned.lock();
+        let Some(request) = &learned.pending[index] else {
+            return false;
+        };
+        if request.server != from
+            || now >= request.expires
+            || stun::transaction(data) != Some(request.tx)
+        {
+            return false;
+        }
+        let tx = request.tx;
+        learned.pending[index] = None;
+        if let Some(address) = stun::binding_response(data, tx).and_then(public)
+            && address.addr().is_ipv6() == from.is_ipv6()
+        {
+            learned.stun[index] = Some((address, now));
+        }
+        true
+    }
+
+    async fn probe(&self, socket: &dyn DatagramSocket, server: SocketAddr) {
+        let mut tx = [0; 12];
+        if aws_lc_rs::rand::fill(&mut tx).is_err() {
+            return;
+        }
+        let index = usize::from(server.is_ipv6());
+        self.learned.lock().pending[index] = Some(Request {
+            server,
+            tx,
+            expires: Instant::now() + PROBE,
+        });
+        let packet = stun::binding_request(tx);
+        let _ = timeout(PROBE, socket.send_to(&packet, server)).await;
+    }
+
+    /// The driver owns this future and cancels it with the socket. The
+    /// operator may name a private STUN server. A route that only resolves
+    /// at its exit cannot supply an IP and makes no STUN request.
+    pub(crate) async fn run(
+        &self,
+        resolver: &dyn Resolver,
+        server: &str,
+        socket: &dyn DatagramSocket,
+    ) {
+        if server.is_empty() {
+            return std::future::pending().await;
+        }
+        loop {
+            let next = Instant::now() + REFRESH;
+            if let Ok(servers) = timeout(PROBE, resolve(resolver, server)).await {
+                for server in servers.into_iter().flatten() {
+                    self.probe(socket, server).await;
+                }
+            }
+            tokio::time::sleep_until(next).await;
+        }
+    }
+}
+
+async fn resolve(resolver: &dyn Resolver, server: &str) -> [Option<SocketAddr>; 2] {
+    let mut targets = [None; 2];
+    let mut choose = |addr: SocketAddr| {
+        let ip = addr.ip().to_canonical();
+        if addr.port() != 0 && !ip.is_unspecified() && !ip.is_multicast() {
+            targets[usize::from(ip.is_ipv6())].get_or_insert(SocketAddr::new(ip, addr.port()));
+        }
+    };
+    if let Ok(addr) = server.parse() {
+        choose(addr);
+    } else if let Some((host, port)) = server.rsplit_once(':')
+        && let Ok(port @ 1..) = port.parse::<u16>()
+        && !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        && let Ok(Resolved::Addresses(found)) = look_up(resolver, host, port).await
+    {
+        for addr in found {
+            choose(addr);
+        }
+    }
+    targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::net::{BoxFuture, ClientShape, HttpTarget};
+    use crate::session::external_ip::Voter;
+    use std::{
+        io,
+        task::{Context, Poll},
+    };
+
+    struct Route(Egress);
+    impl HttpClients for Route {
+        fn client(
+            &self,
+            _: Option<HttpTarget<'_>>,
+            _: &ClientShape,
+        ) -> anyhow::Result<reqwest::Client> {
+            panic!("no HTTP request")
+        }
+        fn egress(&self, _: SocketAddr) -> Egress {
+            self.0
+        }
+    }
+
+    #[test]
+    fn route_only_and_current_mapping_in_preference_order() {
+        let public = "8.8.8.8:9000".parse().unwrap();
+        for bound in [public, "0.0.0.0:9000".parse().unwrap()] {
+            let proxied = RouteAddresses::new(
+                bound,
+                None,
+                None,
+                None,
+                None,
+                Some(Arc::new(Route(Egress::Proxied))),
+            );
+            assert!(proxied.candidates().is_empty());
+        }
+        let now = Instant::now();
+        let ips = Arc::new(ExternalIps::new(now));
+        ips.cast_vote("1.1.1.1".parse().unwrap(), Voter::Router, now);
+        let (tx, rx) = tokio::sync::watch::channel(ToldPorts::both(Some(5000)));
+        let route = RouteAddresses::new(
+            "0.0.0.0:9000".parse().unwrap(),
+            Some(rx),
+            Some(8000),
+            Some(ips),
+            None,
+            Some(Arc::new(Route(Egress::From(public.ip())))),
+        );
+        let found = || {
+            route
+                .candidates()
+                .into_iter()
+                .map(Allowed::addr)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(), [public, ([1, 1, 1, 1], 5000).into()]);
+        tx.send(ToldPorts::default()).unwrap();
+        route.reset();
+        assert_eq!(found(), [public, ([1, 1, 1, 1], 8000).into()]);
+        assert_eq!(route.source_counts(), [2, 2, 0, 0]);
+    }
+
+    struct Network {
+        sent: tokio::sync::mpsc::UnboundedSender<(Vec<u8>, SocketAddr)>,
+    }
+    impl Resolver for Network {
+        fn resolve<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Resolved>> {
+            assert_eq!((host, port), ("stun.invalid", 3478));
+            Box::pin(async move { Ok(Resolved::Addresses(vec![([10, 0, 0, 1], port).into()])) })
+        }
+    }
+    impl DatagramSocket for Network {
+        fn bind_addr(&self) -> SocketAddr {
+            ([10, 0, 0, 2], 9000).into()
+        }
+        fn recv_from<'a>(
+            &'a self,
+            _: &'a mut [u8],
+        ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+            panic!("the driver reads")
+        }
+        fn send_to<'a>(
+            &'a self,
+            buf: &'a [u8],
+            to: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<usize>> {
+            Box::pin(async move {
+                self.sent.send((buf.to_vec(), to)).unwrap();
+                Ok(buf.len())
+            })
+        }
+        fn poll_send_to(
+            &self,
+            _: &mut Context<'_>,
+            _: &[u8],
+            _: SocketAddr,
+        ) -> Poll<io::Result<usize>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discovery_stays_on_route_matches_source_and_expires() {
+        let (sent, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let io = Network { sent };
+        let route = RouteAddresses::new(io.bind_addr(), None, None, None, None, None);
+        assert!(route.candidates().is_empty());
+        assert!(futures::poll!(Box::pin(route.run(&io, "", &io))).is_pending());
+        assert!(rx.is_empty());
+        let mut gather = Box::pin(route.run(&io, "stun.invalid:3478", &io));
+        let (mut packet, server) = tokio::select! {
+            _ = &mut gather => unreachable!(),
+            sent = rx.recv() => sent.unwrap(),
+        };
+        assert_eq!(server, ([10, 0, 0, 1], 3478).into());
+        assert_eq!(packet.len(), 20);
+        packet[..4].copy_from_slice(&[1, 1, 0, 12]);
+        packet.extend([0, 1, 0, 8, 0, 1, 0, 80, 8, 8, 8, 8]);
+        assert!(!route.receive(([10, 0, 0, 1], 3479).into(), &packet));
+        packet[8] ^= 1;
+        assert!(!route.receive(server, &packet));
+        assert!(route.candidates().is_empty());
+        packet[8] ^= 1;
+        assert!(route.receive(server, &packet));
+        assert!(!route.receive(server, &packet));
+        assert_eq!(route.candidates()[0].addr(), ([8, 8, 8, 8], 80).into());
+        assert_eq!(route.source_counts(), [0, 0, 0, 1]);
+        tokio::time::advance(STUN_TTL).await;
+        assert!(route.candidates().is_empty());
+    }
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A signalling context belongs to one live exit. It is never a peer dialer.
+pub(crate) mod addresses;
 mod offers;
 use crate::tracker::Hub;
 pub(crate) use offers::{LocalOffer, Remote};

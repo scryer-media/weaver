@@ -1542,6 +1542,8 @@ pub struct DhtState {
     // Created requests: (transaction_id, addr) => Requests.
     // If we get a response, it gets removed from here.
     inflight_by_transaction_id: DashMap<(u16, SocketAddr), OutstandingRequest>,
+    // Only present while WebRTC is active on this very same socket.
+    observations: RwLock<std::sync::Weak<crate::webtorrent::addresses::RouteAddresses>>,
 
     routing_table_v4: RwLock<RoutingTable>,
     routing_table_v6: RwLock<RoutingTable>,
@@ -1646,6 +1648,13 @@ impl Drop for CountsStop {
 }
 
 impl DhtState {
+    pub(crate) fn observe_socket(
+        &self,
+        addresses: &Arc<crate::webtorrent::addresses::RouteAddresses>,
+    ) {
+        *self.observations.write() = Arc::downgrade(addresses);
+    }
+
     #[cfg(test)]
     fn search_ended(&self, info_hash: Id20, end: impl FnOnce(&mut SearchEnds)) {
         self.search_ends
@@ -1676,6 +1685,7 @@ impl DhtState {
             id,
             next_transaction_id: AtomicU16::new(0),
             inflight_by_transaction_id: Default::default(),
+            observations: Default::default(),
             routing_table_v4: RwLock::new(routing_table_v4),
             routing_table_v6: RwLock::new(routing_table_v6),
             routers: RwLock::default(),
@@ -2465,6 +2475,13 @@ impl DhtState {
                     }
                 };
 
+                // BEP 42's compact address is evidence only on a reply
+                // that matched both the outstanding id and the sender.
+                if let (Some(seen), MessageKind::Response(reply)) = (msg.ip, &msg.kind)
+                    && let Some(addresses) = self.observations.read().upgrade()
+                {
+                    addresses.observed(reply.id, search_prefix(addr.ip()), seen);
+                }
                 let response_or_error = match msg.kind {
                     MessageKind::Error(e) => ResponseOrError::Error(e),
                     MessageKind::Response(r) => ResponseOrError::Response(r),
