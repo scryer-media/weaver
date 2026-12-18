@@ -1577,6 +1577,14 @@ pub struct TrackerAnnounce {
     pub next_announce: Option<SystemTime>,
 }
 
+impl TrackerAnnounce {
+    pub(crate) fn is_websocket(&self) -> bool {
+        self.url
+            .split_once(':')
+            .is_some_and(|(scheme, _)| protocol::websocket(scheme))
+    }
+}
+
 impl std::fmt::Debug for TrackerAnnounce {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&redacted_tracker_url(&self.url))
@@ -1723,11 +1731,7 @@ impl TrackerStatus {
         self.0.announces.send_if_modified(|rows| {
             let mut changed = false;
             for row in rows {
-                if row
-                    .url
-                    .split_once(':')
-                    .is_some_and(|(scheme, _)| protocol::websocket(scheme))
-                {
+                if row.is_websocket() {
                     let message = reason.to_string();
                     if row.not_used.as_ref() != Some(&message) {
                         row.not_used = Some(message);

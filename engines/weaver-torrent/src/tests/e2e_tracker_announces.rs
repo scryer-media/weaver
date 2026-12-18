@@ -3557,15 +3557,6 @@ fn untracked_dropped(live: &crate::torrent_state::TorrentStateLive) -> u32 {
     live.stats_snapshot().peer_stats.untracked_dropped
 }
 
-/// Waits until the drop counter `count` reads more than `watermark`, read
-/// before the action that drops. The count is a plain counter with nothing
-/// to wake on, so this yields between reads.
-async fn untracked_dropped_past(count: impl Fn() -> u32, watermark: u32) {
-    while count() <= watermark {
-        tokio::task::yield_now().await;
-    }
-}
-
 /// The torrent's run, once it has one.
 pub(super) async fn live_run(
     handle: &crate::torrent_state::ManagedTorrentHandle,
@@ -3673,6 +3664,102 @@ async fn add_running_magnet(
     Ok((add, fetch_rx.await?))
 }
 
+// A legacy save can carry discovery-only peers even before the metadata
+// was saved. They must not make a disabled WebSocket magnet dialable.
+#[tokio::test]
+async fn webtorrent_magnet_ignores_legacy_discovery_peers_during_fetch() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let session = Session::new_with_opts(dir.path().into(), isolated_session_opts(false)).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let peer = listener.local_addr()?;
+    let add = session.add_torrent(
+        AddTorrent::from_url("magnet:?xt=urn:btih:0123456789012345678901234567890123456789"),
+        Some(AddTorrentOptions {
+            tracker_tiers: Some(named(vec![vec!["wss://tracker.invalid/announce"]])),
+            initial_peers: Some(vec![peer]),
+            found_peers: vec![peer],
+            ..Default::default()
+        }),
+    );
+    tokio::select! {
+        result = add => {
+            let error = result.err().context("unexpected add")?;
+            assert!(error.to_string().contains("no known way to resolve peers"), "{error:#}");
+        }
+        incoming = listener.accept() => {
+            incoming?;
+            anyhow::bail!("dialled a legacy discovery peer during a WebTorrent fetch");
+        }
+    }
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// The tracker acknowledges an announce before it can introduce a peer.
+// A later refusal provides a synchronization point for the fetch decision.
+#[tokio::test(flavor = "multi_thread")]
+async fn webtorrent_magnet_never_sends_its_hash_to_the_dht() -> anyhow::Result<()> {
+    use crate::tracker::{ws_handshake, ws_message};
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let dir = TempDir::new()?;
+    let node = crate::test_support::loopback_kernel_udp();
+    let session = Session::new_with_opts(
+        dir.path().into(),
+        SessionOptions {
+            webrtc: true,
+            stun_server: String::new(),
+            ..discovery_session_opts(&node)?
+        },
+    )
+    .await?;
+    let torrent = TestTorrent::new("private_ws", 4096, 1024).await?;
+    let private = made_private(&torrent.torrent)?;
+    let hash = info_hash_of(&private)?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("ws://{}/announce", tracker.local_addr()?);
+    let (add, mut view) = add_running_magnet(&session, magnet_of(&private)?, &url).await?;
+    let status = view.trackers.as_ref().context("missing tracker")?;
+    let mut table = status.subscribe();
+    let mut socket = tokio::select! {
+        s = ws_handshake(&tracker) => s,
+        _ = table.wait_for(|r| r[0].last.is_some() || r[0].not_used.is_some()) =>
+            anyhow::bail!("WebSocket tracker unavailable"),
+    };
+    let start = ws_message(&mut socket).await;
+    assert_eq!(start["event"], "started");
+    assert!(!start["offers"].as_array().unwrap().is_empty());
+    let reply = serde_json::json!({
+        "action":"announce", "info_hash":start["info_hash"], "interval":1800
+    });
+    socket.send(Message::Text(reply.to_string().into())).await?;
+    table
+        .wait_for(|r| crate::session::a_tracker_answered(r))
+        .await?;
+    assert!(status.reannounce(Duration::ZERO, None, true));
+    let next = ws_message(&mut socket).await;
+    assert_eq!(start["info_hash"], next["info_hash"]);
+    let refused = serde_json::json!({
+        "action":"announce", "info_hash":next["info_hash"], "failure reason":"retry later"
+    });
+    socket
+        .send(Message::Text(refused.to_string().into()))
+        .await?;
+    let phase = *view
+        .phase
+        .wait_for(|phase| *phase != crate::FetchPhase::Trackers)
+        .await?;
+    assert_eq!(phase, crate::FetchPhase::Waiting);
+    assert_eq!(
+        looked(&session, hash),
+        [crate::type_aliases::PeerSourceFlag::Tracker]
+    );
+    assert!(!asked_for_peers_by_now(&session, &node, hash).await?);
+    add.abort();
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
 /// Whether the torrent's announce table holds an accepted announce.
 fn tracker_answered(handle: &crate::torrent_state::ManagedTorrentHandle) -> bool {
     handle
@@ -3758,47 +3845,35 @@ impl MagnetScene {
     }
 }
 
-// A private magnet whose tracker failed found its metadata on a peer the
-// DHT named; the run connects to that peer again. Once the tracker answers,
-// the peer's connection is closed and it leaves the list, while the peer
-// the tracker named stays.
+// A DHT metadata source is gone when the private torrent starts. Its own
+// tracker may still introduce another peer on a later announce.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_private_magnets_dht_peer_leaves_once_its_tracker_answers() -> anyhow::Result<()> {
+async fn test_a_private_magnets_dht_peer_leaves_before_its_tracker_answers() -> anyhow::Result<()> {
     setup_test_logging();
     let scene = MagnetScene::new("test_private_dht_peer_leaves", true).await?;
-    let (from_dht, dht_peer) = serve_metadata_then_hand_over(&scene.t.torrent).await?;
-    let tracker_peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let tracker_peer = tracker_peer.local_addr()?;
+    let (server, dht_peer) = serve_metadata(&scene.t.torrent).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let tracker_peer = listener.local_addr()?;
 
     let handle = scene.add_found_on_the_dht(&[dht_peer]).await?;
     assert!(handle.is_private());
-    // No tracker has answered: the run connects to the DHT's peer again.
-    let mut conn = from_dht.await??;
     let live = live_run(&handle).await;
     assert!(!tracker_answered(&handle));
-    assert!(listed(&live, dht_peer));
+    assert!(!listed(&live, dht_peer));
+    server.abort();
 
     scene.tracker_names(&handle, tracker_peer).await?;
 
-    // The DHT's peer sees its connection closed, and leaves the list.
-    let mut rest = Vec::new();
-    let _ = conn.read_to_end(&mut rest).await;
-    while listed(&live, dht_peer) {
-        tokio::task::yield_now().await;
-    }
-    // The peer the tracker named joins the list, and stays on it.
-    while !listed(&live, tracker_peer) {
-        tokio::task::yield_now().await;
-    }
+    let _dialed = listener.accept().await?;
+    assert!(listed(&live, tracker_peer));
     assert!(!listed(&live, dht_peer));
     scene.session.cancellation_token().cancel();
     Ok(())
 }
 
-// A private magnet whose tracker never answers keeps the peer the DHT
-// named, and downloads from it.
+// The same address becomes eligible again if the tracker itself names it.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_private_magnet_whose_tracker_never_answers_downloads_from_its_dht_peer()
+async fn test_a_private_magnet_downloads_after_its_tracker_names_the_metadata_peer()
 -> anyhow::Result<()> {
     setup_test_logging();
     let scene = MagnetScene::new("test_private_dead_tracker", true).await?;
@@ -3806,12 +3881,14 @@ async fn test_a_private_magnet_whose_tracker_never_answers_downloads_from_its_dh
 
     let handle = scene.add_found_on_the_dht(&[dht_peer]).await?;
     assert!(handle.is_private());
+    let live = live_run(&handle).await;
+    assert!(!listed(&live, dht_peer));
+    scene.tracker_names(&handle, dht_peer).await?;
     let conn = from_dht.await??;
     let seeding = tokio::spawn(seed_over(conn, scene.t.content.clone(), 1024));
-    let live = live_run(&handle).await;
     live.wait_until_completed().await;
 
-    assert!(!tracker_answered(&handle));
+    assert!(tracker_answered(&handle));
     assert!(listed(&live, dht_peer));
     seeding.abort();
     scene.session.cancellation_token().cancel();
@@ -5249,19 +5326,14 @@ async fn next_running_announce(tracker: &TcpListener) -> anyhow::Result<TcpStrea
     }
 }
 
-// A private magnet whose tracker failed found its metadata on a peer the
-// DHT named, and keeps that peer while no tracker has answered: a save
-// marks it as found on the DHT. Restarted from that save, the torrent
-// keeps it while its tracker still does not answer, and saves it again
-// marked; once the tracker answers, it leaves, as it would have without
-// the restart, and the peer the tracker named stays.
+// New saves omit discovery peers. A legacy save is filtered on restore
+// even if the first announce fails.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_answers()
--> anyhow::Result<()> {
+async fn test_a_restarted_private_magnet_discards_legacy_dht_peers() -> anyhow::Result<()> {
     use crate::type_aliases::PeerSourceFlag::{Dht, Tracker};
     setup_test_logging();
     let scene = MagnetScene::new("test_private_restart_dht_peer", true).await?;
-    let (serving, dht_peer, mut delivered) = serve_metadata_then_hold(&scene.t.torrent, 4).await?;
+    let (serving, dht_peer) = serve_metadata(&scene.t.torrent).await?;
     let tracker_peer_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let tracker_peer = tracker_peer_listener.local_addr()?;
 
@@ -5274,15 +5346,13 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
         looked(&scene.session, scene.info_hash),
         [Tracker, Dht, Tracker]
     );
-    // The run's connection to the DHT's peer delivered a message.
-    delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&handle));
-    assert!(listed(&live, dht_peer));
+    assert!(!listed(&live, dht_peer));
     let saved = handle.resume_peers().context("no saved peers")?;
-    assert!(saved.peers.contains(&dht_peer));
-    assert_eq!(saved.found, [dht_peer]);
+    assert!(!saved.peers.contains(&dht_peer));
+    assert!(saved.found.is_empty());
 
-    // Restarted from the save.
+    // Restore the old format that still contained a marked discovery peer.
     scene
         .session
         .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
@@ -5294,8 +5364,8 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
             Some(AddTorrentOptions {
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 tracker_tiers: Some(named(vec![vec![scene.url.clone()]])),
-                initial_peers: Some(saved.peers.clone()),
-                found_peers: saved.found.clone(),
+                initial_peers: Some(vec![dht_peer]),
+                found_peers: vec![dht_peer],
                 ..Default::default()
             }),
         )
@@ -5304,28 +5374,21 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
         .context("expected a handle")?;
     let live = live_run(&restarted).await;
 
-    // Its tracker refuses, and its new connection to the DHT's peer
-    // delivers a message: the peer stays, and a save holds it marked.
     respond(next_running_announce(&scene.tracker).await?, REFUSED).await?;
     table_until(&restarted, |rows| rows.iter().any(|row| row.fails > 0)).await?;
-    delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&restarted));
-    assert!(listed(&live, dht_peer));
+    assert!(!listed(&live, dht_peer));
     let saved = restarted.resume_peers().context("no saved peers")?;
-    assert!(saved.peers.contains(&dht_peer));
-    assert_eq!(saved.found, [dht_peer]);
+    assert!(!saved.peers.contains(&dht_peer));
+    assert!(saved.found.is_empty());
 
-    // Its tracker answers, naming another peer: the DHT's leaves, counted
-    // as it goes, and the tracker's joins and stays.
-    let dropped = untracked_dropped(&live);
+    assert_eq!(untracked_dropped(&live), 1);
     restarted.force_reannounce(Duration::ZERO, None, true);
     respond_bytes(
         next_running_announce(&scene.tracker).await?,
         &answer_with_peer(tracker_peer)?,
     )
     .await?;
-    untracked_dropped_past(|| untracked_dropped(&live), dropped).await;
-    assert_eq!(untracked_dropped(&live), dropped + 1);
     let _dialed = tracker_peer_listener.accept().await?;
     assert!(!listed(&live, dht_peer));
     assert!(listed(&live, tracker_peer));
@@ -5341,18 +5404,13 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
     Ok(())
 }
 
-// A private magnet's fetch, whose tracker refused, found its metadata on a
-// peer the DHT named: the peers its metadata hook is given to save hold
-// that peer marked as found elsewhere. A run added from what was saved, as
-// after a restart before the torrent was built, dials that peer,
-// and keeps it while no tracker answers; once one answers, it leaves, and
-// the peer the tracker named stays.
+// The metadata hook may persist peers before the live torrent is built.
+// Verify that its copy is already clean.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a_tracker_answers()
--> anyhow::Result<()> {
+async fn test_a_private_fetchs_dht_peer_never_reaches_the_saved_checkpoint() -> anyhow::Result<()> {
     setup_test_logging();
     let scene = MagnetScene::new("test_private_fetch_saved_dht_peer", true).await?;
-    let (serving, dht_peer, mut delivered) = serve_metadata_then_hold(&scene.t.torrent, 4).await?;
+    let (serving, dht_peer) = serve_metadata(&scene.t.torrent).await?;
     let tracker_peer_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let tracker_peer = tracker_peer_listener.local_addr()?;
 
@@ -5372,8 +5430,8 @@ async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a
         .await?;
     dht_names(&scene.node, scene.info_hash, &[dht_peer]).await?;
     let learned = learned.await?;
-    assert_eq!(learned.peers.peers, [dht_peer]);
-    assert_eq!(learned.peers.found, [dht_peer]);
+    assert!(learned.peers.peers.is_empty());
+    assert!(learned.peers.found.is_empty());
     let saved = learned.peers.clone();
     // Not built: the fetch's connection closes.
     drop(answer);
@@ -5397,25 +5455,17 @@ async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a
     assert!(handle.is_private());
     let live = live_run(&handle).await;
 
-    // Its tracker refuses, and its connection to the DHT's peer delivers a
-    // message: the peer stays.
     respond(next_running_announce(&scene.tracker).await?, REFUSED).await?;
     table_until(&handle, |rows| rows.iter().any(|row| row.fails > 0)).await?;
-    delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&handle));
-    assert!(listed(&live, dht_peer));
+    assert!(!listed(&live, dht_peer));
 
-    // Its tracker answers, naming another peer: the DHT's leaves, and the
-    // tracker's joins and stays.
-    let dropped = untracked_dropped(&live);
     handle.force_reannounce(Duration::ZERO, None, true);
     respond_bytes(
         next_running_announce(&scene.tracker).await?,
         &answer_with_peer(tracker_peer)?,
     )
     .await?;
-    untracked_dropped_past(|| untracked_dropped(&live), dropped).await;
-    assert_eq!(untracked_dropped(&live), dropped + 1);
     let _dialed = tracker_peer_listener.accept().await?;
     assert!(!listed(&live, dht_peer));
     assert!(listed(&live, tracker_peer));

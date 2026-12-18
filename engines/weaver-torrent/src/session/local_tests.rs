@@ -1083,6 +1083,23 @@ async fn trackers_are_held_to_the_ip_filter_only_while_it_applies_to_them() {
 }
 
 #[test]
+fn webtorrent_magnets_wait_for_signalling_without_discovery() {
+    use super::FetchPhase;
+    let unable = Default::default();
+    let mut rows = answered_naming(Vec::new());
+    for scheme in ["ws", "wss"] {
+        rows[0].url = format!("{scheme}://tracker.example/announce");
+        assert_eq!(FetchPhase::of(&rows, &unable, true), FetchPhase::Trackers);
+        rows[0].not_used = Some("disabled".into());
+        assert_eq!(FetchPhase::of(&rows, &unable, true), FetchPhase::Waiting);
+        rows[0].not_used = None;
+    }
+    rows.extend(answered_naming(Vec::new()));
+    assert_eq!(FetchPhase::of(&rows, &unable, true), FetchPhase::Trackers);
+    assert_eq!(FetchPhase::of(&[], &unable, true), FetchPhase::Discovery);
+}
+
+#[test]
 fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
     use super::FetchPhase::{self, Discovery, Trackers, Waiting};
     use crate::{AnnounceError, AnnounceErrorKind, AnnounceOk, LastAnnounce, TrackerAnnounce};

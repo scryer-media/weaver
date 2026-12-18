@@ -1097,17 +1097,13 @@ fn a_later_lists_bans_join_and_take_their_peers_off() {
     assert_eq!(saved.banned, vec![crate::Ban::Address(banned.ip())]);
 }
 
-// A list that owes its untracked peers owes none once it takes its trackers
-// alone: they have left.
 #[test]
-fn taking_trackers_alone_clears_what_is_owed() {
+fn private_resume_discards_untrusted_peers_before_a_tracker_answers() {
     let named: SocketAddr = "10.0.0.1:6881".parse().unwrap();
     let found: SocketAddr = "10.0.0.2:6881".parse().unwrap();
-    let owing = PeerList::resumed([named, found], &[found], []).taking_trackers_alone(false);
-    assert!(owing.owes_untracked());
-    let taken = owing.taking_trackers_alone(true);
+    let taken = PeerList::resumed([named, found], &[found], []).taking_trackers_alone();
     assert_eq!(taken.addrs(), vec![named]);
-    assert!(!taken.owes_untracked());
+    assert!(taken.resume_peers().found.is_empty());
 }
 
 // A peer that connected to us is listed where it connected from. When a

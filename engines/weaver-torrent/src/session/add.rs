@@ -14,7 +14,6 @@ use super::peer_finder::{self, PeerAsk, TrackerAsk};
 use super::peer_sources::Discovery;
 use super::peer_sources::FetchPhase;
 use super::peer_sources::MetadataFetch;
-use super::peer_sources::a_tracker_answered;
 use super::peer_sources::follow_fetch;
 use super::peer_sources::merge_tracker_tiers;
 use super::peer_sources::metainfo_tracker_tiers;
@@ -525,15 +524,23 @@ impl Session {
         // that follows.
         let mut handover = None;
         let (metadata, peer_list) = match metadata {
-            // A private torrent saved while its list still owed its
-            // untracked peers (a magnet's whose trackers had not answered)
-            // owes them again: they stay until a tracker answers.
-            Some(metadata) if metadata.info.info().private => (metadata, peer_list.owing_found()),
+            // A legacy save may still contain discovery-only peers.
+            Some(metadata) if metadata.info.info().private => {
+                (metadata, peer_list.taking_trackers_alone())
+            }
             Some(metadata) => (metadata, peer_list),
             None => {
-                // The DHT and local discovery, when the session runs either
-                // and the torrent was not added without it.
-                let sources = Discovery::added(AddTorrentOptions::networks(false, on_i2p), &opts);
+                // Until the metadata establishes privacy, a WebTorrent fetch
+                // uses the private discovery policy even without an active
+                // tracker. Apply it to legacy peer lists before the first dial.
+                let signalling = tracker_tiers.iter().flatten().any(Tracker::is_websocket);
+                let peer_list = if signalling {
+                    peer_list.taking_trackers_alone()
+                } else {
+                    peer_list
+                };
+                let sources =
+                    Discovery::added(AddTorrentOptions::networks(signalling, on_i2p), &opts);
                 let discovery =
                     (sources.dht && self.dht.is_some()) || (sources.lsd && self.lsd.is_some());
                 // A session that listens may get the metadata from a peer
@@ -541,7 +548,7 @@ impl Session {
                 // waiting).
                 if self.disable_trackers
                     && !discovery
-                    && opts.initial_peers.as_ref().is_none_or(Vec::is_empty)
+                    && peer_list.is_empty()
                     && self.listen_addr.is_none()
                     && (!rtc_enabled || on_i2p)
                 {
@@ -660,10 +667,7 @@ impl Session {
                 // The peers the fetch found stay on the list it wrote
                 // into, with what their connections left there. A private
                 // torrent's keeps those a tracker or the operator named;
-                // the others (the DHT's, local discovery's) leave once a
-                // tracker has answered, now when one already has, else at
-                // the first answer. While none has, they stay, so a torrent
-                // whose trackers never answer still downloads.
+                // discard discovery-only peers before starting any run.
                 //
                 // Its connections go on with it, but for a private
                 // torrent's, only those to a peer a tracker or the operator
@@ -718,9 +722,6 @@ impl Session {
                         .peers
                         .opening(opening, tokio::time::Instant::now()),
                     metadata.info.info(),
-                    handover
-                        .as_ref()
-                        .is_some_and(|h| a_tracker_answered(&h.status().announces())),
                 );
                 match opts.metadata_hook.take().filter(|_| !opts.list_only) {
                     Some(hook) => {
@@ -777,20 +778,10 @@ impl Session {
                             })
                             .await?;
                         registration = fetch_registration;
-                        let (kept, list) = carried_over(
-                            kept,
-                            list,
-                            metadata.info.info(),
-                            handover
-                                .as_ref()
-                                .is_some_and(|h| a_tracker_answered(&h.status().announces())),
-                        );
+                        let (kept, list) = carried_over(kept, list, metadata.info.info());
                         if !moved_onto_i2p {
                             fetch_connections = kept;
-                            // The announce table, read again as the fetch lets
-                            // go, after an SSL torrent took the task.
-                            held_fetch =
-                                Some((held, handover.as_ref().map(|h| h.status().clone())));
+                            held_fetch = Some(held);
                         }
                         (metadata, list)
                     }
@@ -1139,17 +1130,10 @@ impl Session {
         // the build join the torrent's list as its own did, filtered as they
         // were; the torrent has not started, so its list is the one its
         // first run is founded on.
-        if let Some((held, status)) = held_fetch.take() {
+        if let Some(held) = held_fetch.take() {
             let (late, opening, list) = held.finish().await;
             fetch_opening = opening;
-            let (late, list) = carried_over(
-                late,
-                list,
-                metadata.info.info(),
-                status
-                    .as_ref()
-                    .is_some_and(|s| a_tracker_answered(&s.announces())),
-            );
+            let (late, list) = carried_over(late, list, metadata.info.info());
             managed_torrent.with_state(|state| {
                 if let ManagedTorrentState::Initializing(init) = state {
                     init.join_peers(list);
@@ -1319,10 +1303,8 @@ impl Session {
 /// The connections and the peer list a metadata fetch left, as the run of
 /// `info` takes them. The peers the fetch found stay on the list it wrote
 /// into, with what their connections left there. A private torrent's keeps
-/// those a tracker or the operator named; the others (the DHT's, local
-/// discovery's) leave once a tracker has answered, now when one already
-/// has (`answered`), else at the first answer. While none has, they stay, so
-/// a torrent whose trackers never answer still downloads.
+/// those a tracker or the operator named and incoming peers. The rest
+/// leave immediately, even when no tracker has answered.
 ///
 /// Its connections go on with it, but for a private torrent's, only those
 /// to a peer a tracker or the operator named, or that the peer opened: one
@@ -1337,7 +1319,6 @@ fn carried_over(
     mut kept: Vec<KeptConnection>,
     peers: PeerList,
     info: &TorrentMetaV1Info<ByteBufOwned>,
-    answered: bool,
 ) -> (Vec<KeptConnection>, PeerList) {
     if info.ssl_cert.is_some() {
         kept.clear();
@@ -1348,7 +1329,7 @@ fn carried_over(
         });
     }
     let peers = if info.private {
-        peers.taking_trackers_alone(answered)
+        peers.taking_trackers_alone()
     } else {
         peers
     };
@@ -1357,10 +1338,7 @@ fn carried_over(
 
 /// The peers a torrent's own list hands each of its runs: those it was
 /// added with, but for a private torrent, not those a save found elsewhere
-/// than its trackers. Its peer list holds those while it owes them, and
-/// once they leave, handing them out again would bring them back as the
-/// operator's. A public torrent's list keeps every peer it was added
-/// with.
+/// than its trackers. Re-adding them would mark them as the operator's.
 fn own_peers(
     initial: &Option<Vec<SocketAddr>>,
     found: &[SocketAddr],
@@ -1379,7 +1357,7 @@ fn own_peers(
 mod tests {
     use super::selected_files;
 
-    // A private magnet whose tracker answered: a peer its fetch listed that
+    // A private magnet before its tracker answers: a peer its fetch listed that
     // no tracker or the operator named is not on the torrent's list, neither
     // from the list the torrent was built on nor from the fetch's later one,
     // filtered as the build's was before it joins. A named peer is on it
@@ -1401,13 +1379,11 @@ mod tests {
             Vec::new(),
             PeerList::resumed([named, found], &[found], []),
             &info,
-            true,
         );
         let (_, late) = super::carried_over(
             Vec::new(),
             PeerList::resumed([named, found, late_found], &[found, late_found], []),
             &info,
-            true,
         );
         list.join(late);
         assert_eq!(list.addrs(), vec![named]);
