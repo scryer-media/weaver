@@ -12,6 +12,8 @@ use std::{
 pub struct Budget {
     shared: Arc<Shared>,
     requests: Mutex<Requests>,
+    replies: Mutex<Window>,
+    revocations: Mutex<Window>,
 }
 #[derive(Default)]
 struct Shared {
@@ -111,6 +113,8 @@ impl Budget {
         Arc::new(Self {
             shared: self.shared.clone(),
             requests: Default::default(),
+            replies: Default::default(),
+            revocations: Default::default(),
         })
     }
     pub(crate) fn request(&self, ip: std::net::IpAddr, known: bool, now: Instant) -> bool {
@@ -118,6 +122,17 @@ impl Budget {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .allow(ip, known, now)
+    }
+    pub(crate) fn reply(&self, now: Instant, revocation: bool, peer: &mut Instant) -> bool {
+        let window = if revocation {
+            &self.revocations
+        } else {
+            &self.replies
+        };
+        window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .allow(peer, now)
     }
     fn charge(&self, class: Class, amount: usize, spare: usize) -> bool {
         let Some(limit) = class.maximum().checked_sub(spare) else {
@@ -189,12 +204,46 @@ use std::{
     collections::{HashMap, VecDeque},
     net::IpAddr,
 };
+
+// Each session shares four independent rolling windows across all its
+// sockets. Early and selected requests have separate aggregate limits
+// but share a source limit. Ordinary replies cannot spend the capacity
+// reserved for consent revocation (RFC 7675).
+// Only the most recent LIMIT admissions matter, even after a long idle.
+#[derive(Default)]
+struct Window(VecDeque<Instant>);
+
+impl Window {
+    const LIMIT: usize = 2000;
+
+    fn full(&self, now: Instant) -> bool {
+        self.0.len() == Self::LIMIT
+            && now.saturating_duration_since(self.0[0]) < Duration::from_secs(1)
+    }
+
+    fn allow(&mut self, end: &mut Instant, now: Instant) -> bool {
+        // Each request prefix or responding peer gets 50/s, burst 100.
+        let next = now.max(*end) + Duration::from_millis(20);
+        if next > now + Duration::from_secs(2) || self.full(now) {
+            return false;
+        }
+        *end = next;
+        if self.0.len() == Self::LIMIT {
+            self.0.pop_front();
+        }
+        // Concurrent receivers can acquire the lock out of timestamp order.
+        self.0
+            .push_back(self.0.back().copied().unwrap_or(now).max(now));
+        true
+    }
+}
+
 #[derive(Default)]
 struct Requests {
-    // The virtual finish time advances 20 ms per signature, up to 2 s ahead.
     sources: HashMap<IpAddr, Instant>,
     oldest: VecDeque<IpAddr>,
-    strangers: VecDeque<Instant>,
+    strangers: Window,
+    selected: Window,
 }
 impl Requests {
     fn allow(&mut self, ip: IpAddr, known: bool, now: Instant) -> bool {
@@ -202,11 +251,14 @@ impl Requests {
             IpAddr::V6(a) => IpAddr::V6((u128::from(a) & (u128::MAX << 64)).into()),
             a => a,
         };
-        if !known && self.strangers.len() == 2000 {
-            if now.saturating_duration_since(self.strangers[0]) < Duration::from_secs(1) {
-                return false;
-            }
-            self.strangers.pop_front();
+        let window = if known {
+            &mut self.selected
+        } else {
+            &mut self.strangers
+        };
+        // Do not evict a source for a request that cannot be admitted.
+        if window.full(now) {
+            return false;
         }
         if !self.sources.contains_key(&key) {
             if self.oldest.len() == 4096
@@ -216,16 +268,7 @@ impl Requests {
             }
             self.oldest.push_back(key);
         }
-        let end = self.sources.entry(key).or_insert(now);
-        let next = now.max(*end) + Duration::from_millis(20);
-        if next > now + Duration::from_secs(2) {
-            return false;
-        }
-        *end = next;
-        if !known {
-            self.strangers.push_back(now)
-        }
-        true
+        window.allow(self.sources.entry(key).or_insert(now), now)
     }
 }
 

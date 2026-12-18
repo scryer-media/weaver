@@ -178,6 +178,168 @@ fn request_limits_apply_before_signature_checks() {
 }
 
 #[test]
+fn mixed_stun_authentication_is_bounded_across_live_peers_and_early_offers() {
+    let start = Instant::now();
+    let now = start + Duration::from_secs(7);
+    let pool = Budget::default();
+    let sessions = (0..8).map(|_| pool.session()).collect::<Vec<_>>();
+    let shard = |index: u8| {
+        let mut counts = Vec::new();
+        let (mut check, mut bad, mut out) = (vec![], vec![], vec![]);
+        crate::budget::work::take();
+        for session in &sessions {
+            for source in 1 + index * 3..=3 + index * 3 {
+                let (mut a, mut b) = pair(start);
+                let from = candidate(source);
+                a.budget = session.clone();
+                a.pairs[0].addr = from;
+                a.pairs[0].consent = Some(start + EXPIRY);
+                a.choose(0, start);
+                assert_eq!(a.consent(&mut check, now), Some(from));
+                let tx = stun::transaction(&check).unwrap();
+                stun::reply(&mut bad, tx, candidate(1).addr(), "wrong");
+                let forbidden = stun::signed_fixture(0x111, tx, &[(9, b"\0\0\x04\x03")], "wrong");
+                b.check(&mut check, now).unwrap();
+                let mut offer = SentOffer::new(a.local.clone());
+                for _ in 0..125 {
+                    offer.early(&check, candidate(source + 32), &mut out, session, now);
+                    a.receive(&check, from, now, &mut out);
+                    a.receive(&bad, from, now, &mut out);
+                    a.receive(&forbidden, from, now, &mut out);
+                }
+                assert_eq!(a.selected(now), Some(from));
+                assert_eq!(a.pairs[0].consent, Some(start + EXPIRY));
+            }
+            let work = crate::budget::work::take();
+            counts.push((work.request.calls, work.reply.calls));
+        }
+        counts
+    };
+    let mut totals = [(0, 0); 8];
+    std::thread::scope(|scope| {
+        let workers = (0..8)
+            .map(|i| scope.spawn(move || shard(i)))
+            .collect::<Vec<_>>();
+        for worker in workers {
+            for (total, (requests, replies)) in totals.iter_mut().zip(worker.join().unwrap()) {
+                total.0 += requests;
+                total.1 += replies;
+            }
+        }
+    });
+    eprintln!("96000 STUN inputs, per-session (request, reply) MACs: {totals:?}");
+    assert_eq!(totals, [(4000, 4000); 8]);
+}
+
+#[test]
+fn synchronized_consent_renewals_survive_full_early_request_window() {
+    let start = Instant::now();
+    let session = Budget::default().session();
+    let now = start + Duration::from_secs(7);
+    for source in 1..=20 {
+        for _ in 0..100 {
+            assert!(session.request(candidate(source).addr().ip(), false, now));
+        }
+    }
+    assert!(!session.request(candidate(21).addr().ip(), false, now));
+    let (mut check, mut reply, mut out) = (vec![], vec![], vec![]);
+    crate::budget::work::take();
+    for index in 0..1024u16 {
+        let [hi, lo] = index.to_be_bytes();
+        let from = Allowed::check(([11, 1, hi, lo], 6000).into(), |_| true).unwrap();
+        let (mut a, mut b) = pair(start);
+        a.budget = session.clone();
+        a.pairs[0].addr = from;
+        a.pairs[0].consent = Some(start + EXPIRY);
+        a.choose(0, start);
+        b.check(&mut check, now).unwrap();
+        assert!(a.receive(&check, from, now, &mut out));
+        assert_eq!(a.consent(&mut check, now), Some(from));
+        assert!(b.receive(&check, candidate(1), now, &mut reply));
+        assert!(matches!(
+            a.receive_binding(&reply, from, now, &mut out),
+            Binding::Handled
+        ));
+        assert!(matches!(
+            a.receive_binding(&reply, from, now, &mut out),
+            Binding::Dropped
+        ));
+        assert_eq!(a.pairs[0].consent, Some(now + EXPIRY));
+    }
+    let work = crate::budget::work::take();
+    // Both sides authenticate a request. Only the first reply reaches a MAC.
+    assert_eq!((work.request.calls, work.reply.calls), (2048, 1024));
+}
+
+#[test]
+fn one_peer_cannot_spend_the_session_revocation_budget() {
+    let start = Instant::now();
+    let now = start + Duration::from_secs(7);
+    let from = candidate(2);
+    let (mut a, _) = pair(start);
+    a.pairs[0].consent = Some(start + EXPIRY);
+    a.choose(0, start);
+    let mut packet = vec![];
+    assert_eq!(a.consent(&mut packet, now), Some(from));
+    let tx = stun::transaction(&packet).unwrap();
+    let error = |key| stun::signed_fixture(0x111, tx, &[(9, b"\0\0\x04\x03")], key);
+    let bad = error("wrong");
+    crate::budget::work::take();
+    for _ in 0..2500 {
+        a.receive(&bad, from, now, &mut packet);
+    }
+    assert_eq!(crate::budget::work::take().reply.calls, 100);
+    assert_eq!(a.selected(now), Some(from));
+    let valid = error(&a.remote.password);
+    a.receive(&valid, from, now + Duration::from_millis(20), &mut packet);
+    assert!(a.closed());
+    assert_eq!(crate::budget::work::take().reply.calls, 1);
+}
+
+#[test]
+fn reply_pressure_preserves_consent_transactions_and_revocation_capacity() {
+    let start = Instant::now();
+    let now = start + Duration::from_secs(7);
+    let session = Budget::default().session();
+    let (mut packet, mut out) = (vec![], vec![]);
+    let mut selected = |from| {
+        let (mut a, _) = pair(start);
+        a.budget = session.clone();
+        a.pairs[0].addr = from;
+        a.pairs[0].consent = Some(start + EXPIRY);
+        a.choose(0, start);
+        a.consent(&mut packet, now).unwrap();
+        (a, stun::transaction(&packet).unwrap())
+    };
+    crate::budget::work::take();
+    for source in 1..=20 {
+        let from = candidate(source);
+        let (mut a, tx) = selected(from);
+        let mut wrong = vec![];
+        stun::reply(&mut wrong, tx, candidate(1).addr(), "wrong");
+        for _ in 0..125 {
+            a.receive(&wrong, from, now, &mut out);
+        }
+        let revoke = stun::signed_fixture(0x111, tx, &[(9, b"\0\0\x04\x03")], &a.remote.password);
+        a.receive(&revoke, from, now, &mut out);
+        assert!(a.closed());
+    }
+    assert_eq!(crate::budget::work::take().reply.calls, 2020);
+    let from = candidate(21);
+    let (mut a, tx) = selected(from);
+    let mut valid = vec![];
+    stun::reply(&mut valid, tx, candidate(1).addr(), &a.remote.password);
+    let refill = now + Duration::from_secs(1);
+    a.receive(&valid, from, refill - Duration::from_nanos(1), &mut out);
+    assert_eq!(crate::budget::work::take().reply.calls, 0);
+    assert_eq!(a.pairs[0].consent, Some(start + EXPIRY));
+    a.receive(&valid, from, refill, &mut out);
+    a.receive(&valid, from, refill, &mut out);
+    assert_eq!(a.pairs[0].consent, Some(refill + EXPIRY));
+    assert_eq!(crate::budget::work::take().reply.calls, 1);
+}
+
+#[test]
 fn unusable_reply_shapes_do_not_spend_a_mac_or_retire_the_check() {
     let now = Instant::now();
     let (mut a, mut b) = pair(now);

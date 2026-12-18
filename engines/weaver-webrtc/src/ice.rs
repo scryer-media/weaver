@@ -138,6 +138,9 @@ pub struct Ice {
     ticket: Option<crate::budget::Ticket>,
     refresh: Instant,
     outstanding: [Option<(Tx, Instant)>; 8],
+    // Rate accounting survives retries, nomination and ICE role changes.
+    reply_end: Instant,
+    revocation_end: Instant,
     seq: u64,
     key: hmac::Key,
     tie: u64,
@@ -175,6 +178,8 @@ impl Ice {
             ticket: None,
             refresh: now,
             outstanding: [None; 8],
+            reply_end: now,
+            revocation_end: now,
             seq: 0,
             retransmissions: 0,
             progress: IceProgress::NoBinding,
@@ -559,12 +564,18 @@ impl Ice {
         if pending.is_none() && refresh.is_none() && !superseded {
             return Binding::Dropped;
         }
-        // Only authenticate a reply we can act on. Neither a discarded
-        // shape nor a failed MAC consumes the outstanding transaction.
-        let Some(m) = stun::authenticate_if(data, &self.remote.password, |m| {
-            matches!((m.kind, m.error), (0x111, Some(403 | 487)))
-                || (m.kind == 0x101 && m.mapped.is_some() && m.error.is_none())
-        }) else {
+        // RFC 8489 §9.1.4: charge each attempted MAC, but leave the UDP
+        // transaction pending on a bad MAC or a rate-limited packet.
+        let Some(m) =
+            stun::authenticate_if(data, &self.remote.password, |m| match (m.kind, m.error) {
+                (0x111, Some(403)) => self.budget.reply(now, true, &mut self.revocation_end),
+                (0x111, Some(487)) => self.budget.reply(now, false, &mut self.reply_end),
+                (0x101, None) if m.mapped.is_some() => {
+                    self.budget.reply(now, false, &mut self.reply_end)
+                }
+                _ => false,
+            })
+        else {
             return Binding::Dropped;
         };
         if m.kind == 0x111 && m.error == Some(487) {
