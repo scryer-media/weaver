@@ -875,13 +875,16 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
     // neither size. The head carries `INCOMPLETE_META` first, then the
     // whole-file hashes of every listed file whose hashes are known: read
     // whole by this run, or, for a file this run has not read again, as the
-    // checkpoint it resumed from holds them. `None` when nothing qualifies,
-    // or the document is not well formed.
+    // checkpoint it resumed from holds them. A PAR2 index file listed with
+    // its hashes also carries its BLAKE3 index pin, after them. `None` when
+    // nothing qualifies, or the document is not well formed.
     fn accepted_nzb(&self, state: &ledger::State) -> Option<Vec<u8>> {
         let job = self.job;
         let total_files = u32::try_from(job.files.len()).unwrap_or(u32::MAX);
+        let pins = staged_pins(&state.staging);
         let mut nzb_files = Vec::new();
         let mut hash_entries = Vec::new();
+        let mut pin_entries = Vec::new();
         for (index, (file, held)) in job.files.iter().zip(&state.files).enumerate() {
             let Some(opened) = held.opened.as_ref() else {
                 continue;
@@ -922,6 +925,9 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
                 .or_else(|| held.prior.as_ref().and_then(|prior| prior.hashes));
             if let Some(hashes) = known {
                 hash_entries.push((file.name.as_str(), hashes.crc32, hashes.blake3));
+                if let Some((_, pin)) = pins.iter().find(|(name, _)| *name == file.name) {
+                    pin_entries.push((file.name.as_str(), *pin));
+                }
             }
             nzb_files.push(NzbFile {
                 poster: job.identity.article(&reference, 0, held.attempt(0)).from,
@@ -934,10 +940,12 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         if nzb_files.is_empty() {
             return None;
         }
+        let mut tags = file_hash_tags(&hash_entries);
+        tags.extend(par2_pin_tags(&pin_entries));
         incomplete_nzb(Nzb {
             meta: NzbMeta {
                 title: job.title.clone(),
-                tags: file_hash_tags(&hash_entries),
+                tags,
                 ..NzbMeta::default()
             },
             files: nzb_files,

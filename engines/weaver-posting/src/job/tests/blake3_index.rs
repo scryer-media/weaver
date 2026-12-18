@@ -218,3 +218,65 @@ fn a_set_the_index_does_not_cover_posts_without_a_pin() {
     .unwrap();
     assert_eq!(outcome.status, Par2RepairStatus::Verified);
 }
+
+// A job that fails on its last PAR2 volume hands back the NZB of what was
+// accepted; the index file is in it with its whole-file hashes, and so with
+// its pin, the one an uninterrupted run writes.
+#[test]
+fn a_failed_job_nzb_carries_the_pin_beside_the_index_hashes() {
+    let root = dir("b3-failed");
+    make_flat_set(&root.0);
+    let mut job_settings = settings(Obfuscation::None);
+    job_settings.recovery = Recovery::Par2;
+    job_settings.lane_count = 1;
+    job_settings.check = false;
+    let plan = plan_job("set", &root.0, &[PathBuf::from("set")], job_settings).unwrap();
+
+    let whole_staging = dir("b3-failed-whole");
+    let whole = Harness::new(Script::default(), 1);
+    let posted = run(&whole, &plan, &options(&whole_staging.0))
+        .outcome
+        .expect("the job is posted");
+    let expected = pin_entries(&posted.nzb);
+    assert_eq!(expected.len(), 1);
+    let parsed = parse_nzb(&posted.nzb).unwrap();
+    let last = parsed.files.last().unwrap();
+    let last_name = last.filename().unwrap().to_owned();
+    assert!(last_name.ends_with(".par2") && last_name != "set.par2");
+    let last_part = u32::try_from(last.segments.len()).unwrap();
+
+    let staging = dir("b3-failed-staging");
+    let mut harness = Harness::new(
+        Script {
+            reject: HashMap::from([(key(&last_name, last_part), u32::MAX)]),
+            ..Script::default()
+        },
+        1,
+    );
+    harness.buffer = PostingBuffer::new(
+        crate::driver::article_reservation_bytes(
+            plan.settings.article_bytes,
+            plan.settings.line_length,
+            64,
+        )
+        .unwrap(),
+    );
+    let run = run(&harness, &plan, &options(&staging.0));
+    assert!(
+        matches!(
+            &run.outcome,
+            Err(JobError::Post(PostJobError::PartFailed { .. }))
+        ),
+        "{:?}",
+        run.outcome.as_ref().err()
+    );
+    let failed = run.failed_nzb.expect("a failed NZB");
+    assert!(weaver_nzb::check_nzb_well_formed(&failed).is_empty());
+    let tags = parse_nzb(&failed).unwrap().meta.tags;
+    assert!(
+        tags.iter()
+            .any(|(key, value)| key == "blake3" && value.ends_with("  set.par2"))
+    );
+    assert_eq!(pin_entries(&failed), expected);
+    assert_eq!(tags.last().unwrap().1, expected[0]);
+}
