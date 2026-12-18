@@ -32,6 +32,9 @@ use crate::{
     webtorrent::Remote,
 };
 
+mod acceptance;
+mod bridge;
+
 type Packet = (Vec<u8>, SocketAddr);
 
 struct Binding {
@@ -43,6 +46,9 @@ struct Binding {
 
 struct Wire {
     ports: Mutex<HashMap<SocketAddr, Binding>>,
+    mapping: std::sync::OnceLock<(IpAddr, bool)>,
+    tcp_seed: Option<SocketAddr>,
+    noise: Option<acceptance::Noise>,
     // Hold encrypted application data for the first pair of ports until
     // the second answer is issued. ICE and DTLS still run independently.
     hold: Option<SocketAddr>,
@@ -66,9 +72,12 @@ struct Socket {
 impl SocketFactory for Route {
     fn connect_tcp<'a>(
         &'a self,
-        _: SocketAddr,
+        addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
-        panic!("a WebRTC peer must never be dialled")
+        assert_eq!(Some(addr), self.wire.tcp_seed, "unexpected TCP peer");
+        assert!(addr.ip().is_loopback());
+        assert_eq!(self.local, IpAddr::from([11, 0, 0, 1]));
+        Box::pin(crate::test_support::tcp(addr))
     }
 
     fn listen_tcp<'a>(
@@ -98,7 +107,13 @@ impl SocketFactory for Route {
             } else {
                 addr.port()
             };
-            let outside = SocketAddr::new(self.public, port);
+            let (outside_port, strict) = match self.wire.mapping.get() {
+                Some(&(ip, strict)) if self.public == ip && port == 6881 => {
+                    (acceptance::MAPPED_PORT, strict)
+                }
+                _ => (port, self.local != self.public),
+            };
+            let outside = SocketAddr::new(self.public, outside_port);
             if ports.contains_key(&outside) {
                 return Err(io::ErrorKind::AddrInUse.into());
             }
@@ -107,7 +122,7 @@ impl SocketFactory for Route {
                 outside,
                 Binding {
                     tx,
-                    contacts: (self.local != self.public).then(HashSet::new),
+                    contacts: strict.then(HashSet::new),
                 },
             );
             Ok(Arc::new(Socket {
@@ -140,6 +155,9 @@ impl Socket {
             .is_some_and(|sent| !sent.contains(&self.outside))
         {
             return Ok(buf.len());
+        }
+        if let Some(noise) = &self.wire.noise {
+            noise.insert(&peer.tx, self.outside, to, buf);
         }
         // A receiver can already be closed while its peer is stopping.
         if let Err(mpsc::error::TrySendError::Full(_)) =
@@ -195,18 +213,25 @@ impl DatagramSocket for Socket {
 enum Mode {
     Shared,
     BehindNat,
+    Mapped { strict: bool },
     Dedicated,
 }
 
 async fn session(dir: &TempDir, wire: &Arc<Wire>, id: u8, mode: Mode) -> Arc<Session> {
     let public = IpAddr::from([11, 0, 0, id]);
     let utp = !matches!(mode, Mode::Dedicated);
-    let local = if matches!(mode, Mode::BehindNat) {
+    let mapped = if let Mode::Mapped { strict } = mode {
+        wire.mapping.set((public, strict)).unwrap();
+        Some(acceptance::MAPPED_PORT)
+    } else {
+        None
+    };
+    let local = if mapped.is_some() || matches!(mode, Mode::BehindNat) {
         IpAddr::from([10, 0, 0, id])
     } else {
         public
     };
-    Session::new_with_opts(
+    let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
             webrtc: true,
@@ -221,6 +246,7 @@ async fn session(dir: &TempDir, wire: &Arc<Wire>, id: u8, mode: Mode) -> Arc<Ses
                 ..Default::default()
             }),
             encryption: EncryptionPolicy::Require,
+            disable_pex: wire.tcp_seed.is_some(),
             ipv4_only: true,
             connect: Some(crate::ConnectionOptions {
                 enable_utp: Some(utp),
@@ -229,6 +255,7 @@ async fn session(dir: &TempDir, wire: &Arc<Wire>, id: u8, mode: Mode) -> Arc<Ses
             listen: utp.then_some(ListenerOptions {
                 mode: ListenerMode::UtpOnly,
                 listen_addr: SocketAddr::new(local, 6881),
+                announce_port: mapped,
                 ipv4_only: true,
                 ..Default::default()
             }),
@@ -236,7 +263,15 @@ async fn session(dir: &TempDir, wire: &Arc<Wire>, id: u8, mode: Mode) -> Arc<Ses
         },
     )
     .await
-    .unwrap()
+    .unwrap();
+    if mapped.is_some() {
+        session.external_ips.cast_vote(
+            public,
+            crate::session::external_ip::Voter::Router,
+            tokio::time::Instant::now(),
+        );
+    }
+    session
 }
 
 async fn add(
@@ -316,7 +351,13 @@ async fn exchange(
     if nat {
         assert!(description.candidates.is_empty());
     } else if let Some(listener) = offerer.listen_addr() {
-        assert_eq!(description.candidates[0].address, listener);
+        let advertised = match listener.ip() {
+            IpAddr::V4(ip) if ip.is_private() => {
+                SocketAddr::new(offerer.external_ips()[0], acceptance::MAPPED_PORT)
+            }
+            _ => listener,
+        };
+        assert_eq!(description.candidates[0].address, advertised);
     } else {
         assert_eq!(description.candidates.len(), 1);
     }
@@ -333,6 +374,12 @@ async fn exchange(
         .await?;
     let address = answer.candidates[0].address;
     if let Some(address) = blocked {
+        for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(10, 0, 0, 7)] {
+            answer.candidates.push(weaver_webrtc::sdp::Candidate {
+                address: (ip, 6881).into(),
+                priority: 2_147_483_647,
+            });
+        }
         answer.candidates.insert(
             0,
             weaver_webrtc::sdp::Candidate {
@@ -343,7 +390,12 @@ async fn exchange(
     }
     let description = Description::parse(&answer.encode(), true).unwrap();
     if let Some(blocked) = blocked {
-        assert_eq!(description.candidates[0].address, blocked);
+        let candidates: Vec<_> = description
+            .candidates
+            .iter()
+            .map(|candidate| candidate.address)
+            .collect();
+        assert_eq!(candidates, [blocked, address]);
     }
     if let Some(listener) = answerer.listen_addr() {
         assert_eq!(address.ip(), listener.ip());
@@ -364,6 +416,9 @@ impl Wire {
     fn new(hold: Option<SocketAddr>) -> Arc<Self> {
         Arc::new(Self {
             ports: Mutex::default(),
+            mapping: Default::default(),
+            tcp_seed: None,
+            noise: None,
             hold,
             held: Notify::new(),
             release: tokio::sync::Semaphore::new(0),

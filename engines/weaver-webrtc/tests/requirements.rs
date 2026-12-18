@@ -683,6 +683,11 @@ const CHANNEL: &[Requirement] = &[
         Unit("channel_requires_open_and_exact_ack"),
     ),
     (
+        "8832 §6",
+        "Hold ordered Firefox data on the locally opened stream until confirmation",
+        Unit("firefox_binary_before_channel_ack_waits_for_confirmation"),
+    ),
+    (
         "8832 §5.1",
         "Refuse a partially reliable channel",
         Unit("fragmented_open"),
