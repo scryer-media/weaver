@@ -1160,6 +1160,10 @@ async fn app(
                 }
             }
             let mut preferences = preferences(&config, dht);
+            // The STUN endpoint may name a private host.
+            if scope.is_admin() {
+                preferences[STUN_SERVER] = json!(config.torrent.stun_server);
+            }
             // A blocklist URL can carry a token; a caller that cannot
             // control reads only its scheme, host and port.
             if !scope.can_control()
@@ -4029,6 +4033,8 @@ async fn set_rate_limit(
     .await
 }
 
+const STUN_SERVER: &str = "webtorrent_stun_server";
+
 // `dht` is whether any torrent route carries it now, which none does while
 // the global switch is off: a client reads it before handing over a
 // magnet with no trackers, and the route refuses one it cannot serve. `pex`
@@ -4073,7 +4079,6 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
             _ => 0,
         },
         "dht_bootstrap_nodes": torrent.dht_bootstrap_nodes,
-        "webtorrent_stun_server": torrent.stun_server,
         "ip_filter_enabled": torrent.blocklist_enabled,
         "ip_filter_path": torrent.blocklist.as_deref().unwrap_or_default(),
         "ip_filter_trackers": torrent.filter_trackers,
@@ -4204,10 +4209,10 @@ fn torrent_preferences(
     if let Some(lsd) = flag("lsd") {
         torrent.lsd = lsd;
     }
-    if let Some(server) = changes.get("webtorrent_stun_server") {
+    if let Some(server) = changes.get(STUN_SERVER) {
         server
             .as_str()
-            .ok_or_else(|| out_of_range("webtorrent_stun_server"))?
+            .ok_or_else(|| out_of_range(STUN_SERVER))?
             .clone_into(&mut torrent.stun_server);
     }
     if let Some(nodes) = changes.get("dht_bootstrap_nodes").and_then(Value::as_str) {
@@ -4333,9 +4338,9 @@ async fn set_preferences(
     else {
         return text(StatusCode::BAD_REQUEST, "json is not an object");
     };
-    // The global seeding terms are an admin's: a request naming any of them
-    // from a lesser key is refused whole, before anything is saved.
-    if names_share_limits(&changes) && !scope.is_admin() {
+    // Only an admin chooses who sees the route's address through STUN
+    // or changes global seeding terms. Reject the entire edit up front.
+    if !scope.is_admin() && (changes.contains_key(STUN_SERVER) || names_share_limits(&changes)) {
         return forbidden();
     }
     let rate = |name: &str| {
