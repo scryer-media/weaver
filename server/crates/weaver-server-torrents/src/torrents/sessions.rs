@@ -813,7 +813,10 @@ pub fn session_options(
     let (mode, _, _) = transports(torrent, shape);
     let limits = session_limits(torrent);
     let mut options = SessionOptions {
+        // A stream-only leg still returns a placeholder UDP tracker socket.
+        // A successful bind there says nothing about WebRTC availability.
         webrtc: torrent.webrtc,
+        webrtc_datagrams: shape.datagrams,
         stun_server: torrent.stun_server.clone(),
         dht: runs_dht(torrent, shape).then(|| DhtSessionConfig {
             bootstrap_addrs: Some(torrent.dht_bootstrap_nodes()),

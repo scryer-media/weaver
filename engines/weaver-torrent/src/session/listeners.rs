@@ -12,6 +12,7 @@ use std::{
 
 use crate::core::peer_id::rtc_peer_id;
 use crate::meter::Meter;
+use crate::rtc::{Reservation, ReservedFor};
 use crate::tracker::Unreachable;
 use crate::{
     listen::PeerAcceptor,
@@ -79,14 +80,50 @@ impl Session {
         if addr.is_some_and(|a| self.may_reach(a.ip()).is_err() || self.refuses_port(a.port())) {
             return false;
         }
+        // Only a new setup needs free slots. Address checks during ICE
+        // already own theirs, including when that took the last one.
+        if peer.is_some() && self.connection_slots.free() == 0 {
+            return false;
+        }
         let target = self.db.read().target_of(hash);
         match target {
             Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
-                t.live().is_some_and(|live| live.rtc_permits(peer, addr))
+                t.live().is_some_and(|live| {
+                    (peer.is_none() || live.peers_wanted() > 0) && live.rtc_permits(peer, addr)
+                })
             }
             Some(Target::Fetching(m)) => m.networks.holds(Network::Rtc),
             _ => false,
         }
+    }
+
+    /// Both a remote offer and an answer to our offer start real setup
+    /// work. Neither may borrow the listener's over-cap slack.
+    pub(crate) fn reserve_rtc(
+        &self,
+        hash: crate::core::hash_id::Id20,
+        peer: Option<crate::core::hash_id::Id20>,
+    ) -> Option<Reservation> {
+        use crate::peer_handle::Network;
+        let slot = self.connection_slots.try_open()?;
+        let target = self.db.read().target_of(hash);
+        let target = match target {
+            Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
+                let live = t.live()?;
+                if !live.rtc_permits(peer, None) {
+                    return None;
+                }
+                ReservedFor::Live(Arc::downgrade(&live), live.reserve_rtc()?)
+            }
+            Some(Target::Fetching(m)) if m.networks.holds(Network::Rtc) => {
+                ReservedFor::Fetch(Arc::downgrade(&m))
+            }
+            _ => return None,
+        };
+        Some(Reservation {
+            slot: Some(slot),
+            target,
+        })
     }
 
     pub(crate) fn finish_rtc(&self, hashes: crate::core::hash_id::InfoHashes) {
@@ -186,21 +223,29 @@ impl Session {
         let mut reserved = None;
         let mut fetching = None;
         let mut send_first = None;
-        let (encryption, mut writer, named, skey_named) = if let Some(offer) = &rtc {
+        let opened_by_peer = rtc.as_ref().is_none_or(|offer| !offer.ours);
+        let (encryption, mut writer, named, skey_named) = if let Some(offer) = rtc {
             // DTLS has already secured this channel. Bind our greeting to
             // the offered hash before either side waits for the other.
             use crate::peer_handle::Network;
             let target = self.db.read().target_of(offer.hash);
-            send_first = Some(match target {
-                Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
-                    let Some(live) = t.live() else {
+            send_first = Some(match (target, offer.reservation.target) {
+                (Some(Target::Torrent(_, t)), ReservedFor::Live(owner, permit))
+                    if t.networks().holds(Network::Rtc) =>
+                {
+                    let Some(live) = t.live().filter(|live| owner.ptr_eq(&Arc::downgrade(live)))
+                    else {
                         refused(IncomingEnd::NotLive);
-                        bail!("torrent does not accept data channels while stopped");
+                        bail!("data channel's torrent stopped or restarted during setup");
                     };
-                    let permit = live.reserve_rtc(peer).map_err(|end| {
-                        refused(end);
-                        anyhow::anyhow!("data channel refused by torrent: {end:?}")
-                    })?;
+                    if !live.accepts_rtc() {
+                        refused(IncomingEnd::NotAllowed);
+                        bail!("torrent no longer accepts data channels");
+                    }
+                    if !live.rtc_permits(None, peer.addr()) {
+                        refused(IncomingEnd::Banned);
+                        bail!("data channel's peer is banned");
+                    }
                     reserved = Some((live, permit));
                     let hashes = t.info_hashes();
                     crate::peer_connection::greeting(
@@ -210,7 +255,9 @@ impl Session {
                         !t.is_private() && self.get_dht().is_some(),
                     )
                 }
-                Some(Target::Fetching(m)) if m.networks.holds(Network::Rtc) => {
+                (Some(Target::Fetching(m)), ReservedFor::Fetch(owner))
+                    if m.networks.holds(Network::Rtc) && owner.ptr_eq(&Arc::downgrade(&m)) =>
+                {
                     let id = rtc_peer_id(m.peer_id);
                     fetching = Some(m);
                     crate::peer_protocol::Handshake::new(offer.hash, id)
@@ -310,7 +357,7 @@ impl Session {
         };
         // A peer need not be reading our greeting. Cancel the write as
         // well as the read when the run ends or the fetch closes its queue.
-        let h = if rtc.is_some() {
+        let h = if kind == ConnectionKind::Rtc {
             let ended = async {
                 if let Some((live, _)) = &reserved {
                     live.rtc_ended().await;
@@ -339,7 +386,7 @@ impl Session {
             .with_context(|| format!("didn't find a matching torrent {:?}", h.info_hash))
             .inspect_err(|_| refused(IncomingEnd::UnknownTorrent))?;
         let checked = |reader, writer, handshake, read_buf| CheckedIncomingConnection {
-            opened_by_peer: rtc.is_none_or(|offer| !offer.ours),
+            opened_by_peer,
             peer,
             reader,
             writer,
@@ -566,7 +613,7 @@ impl Session {
                             // Dropping the halves closes a connection past the
                             // session's cap and its slack.
                             let slot = if kind == ConnectionKind::Rtc {
-                                session.connection_slots.try_open()
+                                link.rtc.as_mut().and_then(|offer| offer.reservation.slot.take())
                             } else {
                                 session.connection_slots.try_accept()
                             };

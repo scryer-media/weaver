@@ -208,8 +208,7 @@ async fn shared_transfer_with_ten_pending_offers_measures_queue_depths() {
     // relays the exchange. Check the charges by reserving the exact balance.
     let endpoint = a.rtc.as_ref().unwrap();
     let tracker = "wss://offers.invalid".parse().unwrap();
-    let cert = Identity::generate(1_800_000_000).unwrap();
-    let offers = endpoint.offers(hash, &tracker, &cert, 10).unwrap();
+    let offers = endpoint.offers(hash, &tracker, 10).unwrap();
     assert_eq!(offers.len(), 10);
     let largest = offers
         .iter()
@@ -350,7 +349,7 @@ async fn download_survives_unmatched_packets_on_the_shared_listener() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run alone, consumes process-wide packet and signalling credits"]
 async fn verified_transfer_with_saturated_hub_and_packet_pressure() {
-    use crate::webtorrent::{INCOMING, SOCKET_SPACE};
+    use crate::webtorrent::SOCKET_SPACE;
     use weaver_webrtc::budget::Class;
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let receiver = SocketAddr::from(([11, 0, 0, 2], 6881));
@@ -380,23 +379,18 @@ async fn verified_transfer_with_saturated_hub_and_packet_pressure() {
                 let _clock = crate::upnp::tests::hold_clock();
                 let signal = endpoint.signalling();
                 let _pressure = signal.hub.saturate(signal.budget.clone()).await;
-                // The hub has one socket. Leave room for one offer, a
-                // second socket and a full incoming message.
+                // Both sockets need full message credit, even during upgrade.
+                // Leave room for exactly one offer beside them.
                 let budget = &signal.budget;
                 let held = budget
-                    .reserve(
-                        Class::Signalling,
-                        (16 << 20) - 2 * SOCKET_SPACE - INCOMING - 1024,
-                    )
+                    .reserve(Class::Signalling, (16 << 20) - 2 * SOCKET_SPACE - 1024)
                     .unwrap();
                 let tracker = "wss://pressure.invalid".parse().unwrap();
                 let cert = Identity::generate(1_800_000_000).unwrap();
                 let offers = signal.offers(hash, &tracker, &cert, 10).unwrap();
                 assert_eq!(offers.len(), 1);
                 assert!(signal.offers(hash, &tracker, &cert, 10).unwrap().is_empty());
-                let priority = budget
-                    .reserve(Class::Signalling, SOCKET_SPACE + INCOMING)
-                    .unwrap();
+                let priority = budget.reserve(Class::Signalling, SOCKET_SPACE).unwrap();
                 ready.send(()).unwrap();
                 let _ = done.await;
                 drop((priority, held));

@@ -4,7 +4,7 @@ use super::super::tests::{
 };
 use super::super::upkeep_tests::table_once;
 use super::*;
-use crate::rtc::RtcEndpoint;
+use crate::rtc::{Fixture, RtcEndpoint};
 use crate::{
     listen::Accept,
     stream_connect::{ConnectionKind, Link},
@@ -16,21 +16,26 @@ use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
 use tokio_util::sync::CancellationToken;
 
-struct TestEndpoint(Signalling);
+#[derive(Default)]
+struct TestEndpoint(Signalling, Arc<Mutex<Option<Id20>>>);
 impl Accept for TestEndpoint {
     const KIND: ConnectionKind = ConnectionKind::Rtc;
     async fn accept(&self) -> anyhow::Result<Link> {
         std::future::pending().await
     }
 }
-impl RtcEndpoint for TestEndpoint {
-    fn capacity(&self) -> Option<usize> {
+impl Fixture for TestEndpoint {
+    fn room(&self) -> Option<usize> {
         Some(10)
     }
-    fn signalling(&self) -> &Signalling {
+    fn check_offer(&self, hash: Id20) -> anyhow::Result<()> {
+        anyhow::ensure!(*self.1.lock() != Some(hash), "fixture cannot create offer");
+        Ok(())
+    }
+    fn signal(&self) -> &Signalling {
         &self.0
     }
-    fn watch_udp(&self, _: ListenPort) {}
+    fn watch(&self, _: ListenPort) {}
 }
 
 pub(crate) async fn handshake(
@@ -79,7 +84,7 @@ async fn websocket_uses_weaver_even_when_the_http_profile_is_qbittorrent() {
         http_announces: Default::default(),
         allow_idna: false,
         contributions: AnnounceContributions::default()
-            .with_rtc(Ok(Arc::new(TestEndpoint(Default::default())))),
+            .with_rtc(Ok(Arc::new(TestEndpoint::default()))),
     });
     let stats = Arc::new(ManualStats {
         stats: Mutex::new(TrackerCommsStats {
@@ -237,10 +242,7 @@ fn refusal_without_action_is_a_tracker_response() {
 async fn offers_leave_room_for_socket_and_message() {
     let budget = Arc::new(Budget::default());
     let _pressure = budget
-        .reserve(
-            Class::Signalling,
-            (16 << 20) - INCOMING - SOCKET_SPACE - 1024,
-        )
+        .reserve(Class::Signalling, (16 << 20) - SOCKET_SPACE - 1024)
         .unwrap();
     let req = Request {
         hash: Id20::new([1; 20]),
@@ -250,7 +252,6 @@ async fn offers_leave_room_for_socket_and_message() {
         wanted: 10,
         owner: Weak::new(),
         departure: None,
-        cert: Some(Credentials::default().current().await.unwrap()),
         reply: oneshot::channel().0,
     };
     let mut ctx = Signalling::default();
@@ -259,7 +260,7 @@ async fn offers_leave_room_for_socket_and_message() {
         .offers(
             req.hash,
             &"wss://tracker.invalid".parse().unwrap(),
-            req.cert.as_ref().unwrap(),
+            &weaver_webrtc::dtls::Identity::generate(1_800_000_000).unwrap(),
             req.wanted,
         )
         .unwrap();
@@ -269,8 +270,7 @@ async fn offers_leave_room_for_socket_and_message() {
         serde_json::from_str::<serde_json::Value>(&text).unwrap()["numwant"],
         offers.len()
     );
-    let _socket = budget.reserve(Class::Signalling, INCOMING).unwrap();
-    let _write = budget.reserve(Class::Signalling, SOCKET_SPACE).unwrap();
+    let _socket = budget.reserve(Class::Signalling, SOCKET_SPACE).unwrap();
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -299,6 +299,7 @@ async fn move_tracker(case: Move) {
         identity()
     };
     let stopped = StoppedAnnounces::default();
+    let refuse_offer = Arc::new(Mutex::new(None));
     let route = || {
         TrackerProtocols::new(TrackerNet {
             http_clients: crate::test_support::loopback(),
@@ -306,8 +307,10 @@ async fn move_tracker(case: Move) {
             udp_client: udp.clone(),
             http_announces: Default::default(),
             allow_idna: false,
-            contributions: AnnounceContributions::default()
-                .with_rtc(Ok(Arc::new(TestEndpoint(Default::default())))),
+            contributions: AnnounceContributions::default().with_rtc(Ok(Arc::new(TestEndpoint(
+                Default::default(),
+                refuse_offer.clone(),
+            )))),
         })
     };
     let manual = |stats| {
@@ -463,6 +466,7 @@ async fn move_tracker(case: Move) {
             fresh.send(ack(&retried)).await.unwrap();
             retry.await.unwrap();
         } else {
+            *refuse_offer.lock() = Some(owner.info_hash);
             let (reply, rx) = oneshot::channel();
             original
                 .normal
@@ -474,12 +478,14 @@ async fn move_tracker(case: Move) {
                     wanted: 1,
                     owner: Arc::downgrade(&owner),
                     departure: None,
-                    cert: None,
                     reply,
                 })
                 .await
                 .unwrap();
-            assert!(rx.await.is_err());
+            tokio::select! {
+                result = rx => assert!(result.is_err()),
+                _ = first.next() => panic!("failed offer was sent or closed the shared socket"),
+            }
         }
         sibling.status.end_rtc_for_ssl();
         let stop = message(&mut first).await;
@@ -627,7 +633,7 @@ async fn events(disconnect: bool, stop_early: bool) {
     let udp_client = UdpTrackerClient::new_with_socket(token.clone(), socket, None);
     let mut ctx = Signalling::default();
     ctx.budget = Arc::new(Budget::default());
-    let endpoint = Arc::new(TestEndpoint(ctx));
+    let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -698,10 +704,7 @@ async fn events(disconnect: bool, stop_early: bool) {
     let _pressure = (!disconnect).then(|| {
         let budget = &endpoint.0.budget;
         let grant = budget
-            .reserve(
-                Class::Signalling,
-                (16 << 20) - SOCKET_SPACE - INCOMING - 10 * 1024,
-            )
+            .reserve(Class::Signalling, (16 << 20) - SOCKET_SPACE - 10 * 1024)
             .unwrap();
         assert!(budget.reserve(Class::Signalling, 1).is_none());
         grant
@@ -918,7 +921,6 @@ fn request(
         wanted: 0,
         owner: Weak::new(),
         departure: None,
-        cert: None,
         reply,
     }
 }
@@ -1196,7 +1198,7 @@ async fn local_reference_tracker_lifecycle() {
             http_announces: Default::default(),
             allow_idna: false,
             contributions: AnnounceContributions::default()
-                .with_rtc(Ok(Arc::new(TestEndpoint(Default::default())))),
+                .with_rtc(Ok(Arc::new(TestEndpoint::default()))),
         })
     };
     let stopped = StoppedAnnounces::default();

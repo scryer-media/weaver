@@ -129,12 +129,7 @@ async fn offline_client() {
     });
     send(config.to_string().as_bytes());
     let id = if offer {
-        let cert = Identity::generate(1_800_000_000).unwrap();
-        let local = endpoint
-            .offers(hash, &url, &cert, 1)
-            .unwrap()
-            .pop()
-            .unwrap();
+        let local = endpoint.offers(hash, &url, 1).unwrap().pop().unwrap();
         signal(&local.description);
         local.id
     } else {

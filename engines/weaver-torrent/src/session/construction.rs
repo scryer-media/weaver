@@ -69,6 +69,7 @@ impl Session {
 
             // The sockets the DHT and the UDP trackers bind.
             let datagram_sockets = Arc::clone(&opts.socket_factory);
+            let webrtc = opts.webrtc_available();
 
             let connection_slots = match &opts.shared_limits {
                 Some(shared) => Arc::clone(&shared.slots),
@@ -200,7 +201,7 @@ impl Session {
                 .take()
                 .unwrap_or_else(|| Arc::new(NoClients::over(Arc::clone(&opts.socket_factory))));
 
-            let mut rtc_socket = dht_share.as_ref().filter(|_| opts.webrtc).map(|share| {
+            let mut rtc_socket = dht_share.as_ref().filter(|_| webrtc).map(|share| {
                 crate::webtorrent::Shared::new(share.socket.clone(), &share.tap, false)
             });
             let mut dht_on_listener = false;
@@ -239,7 +240,7 @@ impl Session {
                     }
                     None => {
                         let listener = listen_result.as_ref().map(|l| l.addr.port());
-                        let share = opts.webrtc
+                        let share = webrtc
                             && rtc_socket.is_none()
                             && (listener.is_none()
                                 || dht_config.port.is_none()
@@ -430,7 +431,7 @@ impl Session {
 
             let started = tokio::time::Instant::now();
             let external_ips = Arc::new(ExternalIps::new(started));
-            let driver = opts.webrtc.then(|| {
+            let driver = webrtc.then(|| {
                 crate::webtorrent::Endpoint::new(
                     datagram_sockets,
                     rtc_socket,
@@ -447,6 +448,11 @@ impl Session {
             let rtc = opts.rtc.or(rtc);
             let session = Arc::new(Self {
                 rtc,
+                rtc_unavailable: if opts.webrtc && !webrtc {
+                    crate::rtc::Unavailable::NoDatagrams
+                } else {
+                    crate::rtc::Unavailable::Disabled
+                },
                 persistence,
                 bitv_factory,
                 identity,

@@ -780,6 +780,7 @@ fn dht_peers(
 
 pub struct Session {
     pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
+    rtc_unavailable: crate::rtc::Unavailable,
     // Core state and services
     pub(crate) db: RwLock<SessionDatabase>,
     next_id: AtomicUsize,

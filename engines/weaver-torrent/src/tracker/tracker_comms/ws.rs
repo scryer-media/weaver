@@ -8,17 +8,14 @@ use std::sync::Weak;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
-use weaver_webrtc::{
-    budget::{Budget, Class},
-    dtls::Identity as Certificate,
-};
+use weaver_webrtc::budget::{Budget, Class, Grant};
 #[cfg(test)]
 mod capacity_tests;
 #[cfg(test)]
 pub(super) mod tests;
 mod upgrade;
 mod wire;
-use crate::webtorrent::{INCOMING, OUTGOING, READ_SPACE, Remote, SOCKET_SPACE, Space};
+use crate::webtorrent::{INCOMING, OUTGOING, Remote, SOCKET_SPACE};
 const MEMBERS: usize = 250;
 const FLOOR: Duration = Duration::from_secs(60);
 
@@ -38,10 +35,9 @@ fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
         .map_err(|_| anyhow::anyhow!("signalling randomness unavailable"))?;
     Ok(out)
 }
-/// Owned by one torrent on one route. Tracker sockets can be shared, keys cannot.
+/// Membership of one torrent on one route, across shared tracker sockets.
 #[derive(Default)]
 pub(super) struct Credentials {
-    certificate: tokio::sync::Mutex<Option<Certificate>>,
     active: Mutex<Registrations>,
     pub(super) run_stopped: tokio::sync::Notify,
 }
@@ -140,29 +136,12 @@ impl Credentials {
                 if urls.is_empty() {
                     endpoint.end(*hash);
                 } else {
-                    endpoint.signalling().end(*hash, Some(url));
+                    endpoint.trackers().forget(*hash, url);
                 }
             }
             keep
         });
         active.replaced = Some(urls);
-    }
-
-    async fn current(&self) -> anyhow::Result<Certificate> {
-        let mut cert = self.certificate.lock().await;
-        let time = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)?
-            .as_secs() as i64;
-        if let Some(c) = cert.as_ref()
-            && !c.needs_rotation(time)
-        {
-            return Ok(c.clone());
-        }
-        let fresh = tokio::task::spawn_blocking(move || Certificate::generate(time))
-            .await?
-            .map_err(|_| anyhow::anyhow!("certificate creation failed"))?;
-        *cert = Some(fresh.clone());
-        Ok(fresh)
     }
 }
 pub(super) struct WsProtocol {
@@ -211,7 +190,7 @@ impl WsProtocol {
                 .min(10)
                 .min(ask.owner.stats.peers_wanted()),
         };
-        let ctx = endpoint.signalling();
+        let ctx = endpoint.trackers();
         let route = upgrade::Route {
             clients: self.clients.read().clone(),
             resolver: self.names.clone(),
@@ -222,17 +201,11 @@ impl WsProtocol {
         let key = Key::of(&route, &ask);
         let (tx, rx) = oneshot::channel();
         let stopping = event == Some(TrackerRequestEvent::Stopped);
-        let cert = if matches!(event, None | Some(TrackerRequestEvent::Started)) {
-            Some(credentials.current().await?)
-        } else {
-            None
-        };
         let request = Request {
             hash: ask.info_hash,
             peer,
             event,
             stats: *ask.stats,
-            cert,
             wanted,
             owner: Arc::downgrade(ask.owner),
             departure: None,
@@ -245,11 +218,11 @@ impl WsProtocol {
             }
             let registered = active.permits(&key);
             anyhow::ensure!(registered || stopping, "tracker removed");
-            let socket = ctx.hub.socket(
+            let socket = ctx.pool().socket(
                 key,
                 route,
                 ask.info_hash,
-                ctx.budget.clone(),
+                ctx.budget(),
                 ask.owner.counts.clone(),
             );
             if registered {
@@ -347,7 +320,6 @@ impl Key {
     }
 }
 struct Request {
-    cert: Option<Certificate>,
     hash: Id20,
     peer: Id20,
     event: Option<TrackerRequestEvent>,
@@ -582,7 +554,6 @@ impl Socket {
             event: Some(TrackerRequestEvent::Stopped),
             stats,
             wanted: 0,
-            cert: None,
             owner: Arc::downgrade(&run),
             departure: Some(departing),
             reply,
@@ -635,7 +606,7 @@ struct OutgoingAnswer {
     to: Id20,
     offer_id: Id20,
     description: weaver_webrtc::sdp::Description,
-    _space: Space,
+    _space: Grant,
 }
 
 struct Actor {
@@ -744,7 +715,6 @@ impl Actor {
             .protocols
             .rtc()
             .context("endpoint unavailable")?;
-        let cert = req.cert.as_ref().context("missing offer certificate")?;
         let offers = {
             let list = owner.list.lock();
             let active = owner.status.0.signalling.active.lock();
@@ -752,14 +722,14 @@ impl Actor {
                 list.announcing && active.permits(&self.key),
                 "registration ended"
             );
-            endpoint.offers(req.hash, &self.key.url, cert, req.wanted)?
+            endpoint.offers(req.hash, &self.key.url, req.wanted)?
         };
         let encoded = wire::encode(req, &offers);
         let used = encoded.as_ref().map_or(0, |(_, used)| *used);
         for unused in &offers[used..] {
             endpoint
-                .signalling()
-                .take(req.hash, &self.key.url, unused.id);
+                .trackers()
+                .discard(req.hash, &self.key.url, unused.id);
         }
         encoded
     }
@@ -821,9 +791,7 @@ impl Actor {
             && let Some(owner) = req.owner.upgrade()
             && let Some(rtc) = owner.status.0.protocols.rtc()
         {
-            rtc.signalling()
-                .offers_sent
-                .fetch_add(used as u64, std::sync::atomic::Ordering::Relaxed);
+            rtc.trackers().sent_offers(used);
         }
         if stop {
             let last = self.remove(hash);
@@ -907,7 +875,7 @@ impl Actor {
                     let space = self.budget.reserve_with_headroom(
                         Class::Signalling,
                         OUTGOING,
-                        INCOMING + SOCKET_SPACE,
+                        SOCKET_SPACE,
                     )?;
                     let to = signal.peer;
                     let key = self.key.clone();
@@ -924,7 +892,7 @@ impl Actor {
                                 to,
                                 offer_id,
                                 description,
-                                _space: Space(Some(space)),
+                                _space: space,
                             })
                         }
                         .boxed(),
@@ -991,13 +959,12 @@ impl Actor {
         gone.into_iter().any(|hash| self.remove(hash))
     }
     async fn run(&mut self) -> anyhow::Result<()> {
-        // Reserve writes for the socket's lifetime, including urgent stops.
-        let _space = Space(Some(
-            self.budget
-                .reserve_with_headroom(Class::Signalling, SOCKET_SPACE, INCOMING)
-                .ok_or(CloseReason::Budget)?,
-        ));
-        let mut reading = None;
+        // Admit reads and writes together before upgrading. Concurrent opens
+        // cannot share a frame allowance, even across cancelled partial reads.
+        let _space = self
+            .budget
+            .reserve(Class::Signalling, SOCKET_SPACE)
+            .ok_or(CloseReason::Budget)?;
         let (mut stream, _client) =
             tokio::time::timeout(COMPLETION_TIMEOUT, self.route.connect(&self.key))
                 .await?
@@ -1016,14 +983,6 @@ impl Actor {
         let mut bad = 0;
         let mut prefer_answer = true;
         loop {
-            // A cancelled next() can leave a partial frame in the codec.
-            // Retain its credit until the complete message has been handled.
-            if reading.is_none() {
-                reading = self
-                    .budget
-                    .reserve(Class::Signalling, INCOMING)
-                    .map(|g| Space(Some(g)));
-            }
             tokio::select! {
                 biased;
                 Some(req) = self.urgent.recv() => {
@@ -1050,7 +1009,7 @@ impl Actor {
                         tokio::time::timeout(COMPLETION_TIMEOUT, stream.send(Message::Text(text.into()))).await??;
                         send_at = Instant::now() + Duration::from_millis(50);
                         if let Some(rtc) = owner.status.0.protocols.rtc() {
-                            rtc.signalling().answers_sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            rtc.trackers().sent_answer();
                         }
                         prefer_answer = false;
                     }
@@ -1066,12 +1025,10 @@ impl Actor {
                     prefer_answer = true;
                     send_at = Instant::now() + Duration::from_millis(50);
                 }
-                _ = READ_SPACE.notified(), if reading.is_none() => continue,
                 packet = async {
                     if read_at > Instant::now() { tokio::time::sleep_until(read_at).await }
                     stream.next().await
-                }, if reading.is_some() => {
-                    let _message = reading.take();
+                } => {
                     let Some(packet) = packet else { break };
                     awaiting_pong = false;
                     ping = Instant::now() + FLOOR;

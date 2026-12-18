@@ -1886,6 +1886,59 @@ async fn every_route_shares_one_blocklist_load() {
     sessions.stop_all().await;
 }
 
+#[tokio::test]
+async fn webrtc_requires_route_datagrams_even_with_utp_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut torrent = TorrentConfig {
+        webrtc: true,
+        ..TorrentConfig::default()
+    };
+    torrent.transports.utp = false;
+    let mut route = leg(LegKind::Ladder);
+    route.factory = Arc::new(Nowhere);
+    let options = |route: &OpenLeg| {
+        session_options(
+            route,
+            6881,
+            dir.path(),
+            75,
+            &torrent,
+            IpFilter::default(),
+            &IDENTITY.identity(),
+        )
+    };
+    assert!(!route.shape.datagrams);
+    let unsupported = options(&route);
+    assert!(unsupported.webrtc);
+    assert!(!unsupported.webrtc_available());
+    let session = Session::new_with_opts(dir.path().join("output"), unsupported)
+        .await
+        .unwrap();
+    let url = "wss://tracker.invalid/announce";
+    let torrent = session
+        .add_torrent(
+            weaver_torrent::AddTorrent::from_bytes(announcing(url)),
+            Some(operators(url)),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    torrent.wait_until_initialized().await.unwrap();
+    let rows = torrent.tracker_announces();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].not_used.as_deref(),
+        Some("route does not carry UDP")
+    );
+    assert_eq!(rows[0].fails, 0);
+    assert!(rows[0].last.is_none() && rows[0].next_announce.is_none());
+    session.stop().await;
+
+    route.shape.datagrams = true;
+    assert!(options(&route).webrtc_available());
+}
+
 #[test]
 fn the_built_session_options_carry_the_configured_values() {
     let dir = tempfile::tempdir().unwrap();

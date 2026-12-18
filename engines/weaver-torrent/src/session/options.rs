@@ -600,6 +600,8 @@ impl IpFilter {
 pub struct SessionOptions {
     /// Enable WebSocket trackers and WebRTC on this route.
     pub webrtc: bool,
+    /// Whether the route carries UDP, independently of uTP and DHT settings.
+    pub webrtc_datagrams: bool,
     /// Routed STUN discovery. Empty disables it.
     pub stun_server: String,
     #[cfg(test)]
@@ -813,6 +815,11 @@ impl TrackersChanged {
 }
 
 impl SessionOptions {
+    /// A transient bind failure on a capable route leaves WebRTC enabled.
+    pub fn webrtc_available(&self) -> bool {
+        self.webrtc && self.webrtc_datagrams
+    }
+
     /// The default options of a session whose sockets `socket_factory`
     /// opens.
     pub fn new(socket_factory: Arc<dyn SocketFactory>) -> Self {
@@ -820,6 +827,7 @@ impl SessionOptions {
             #[cfg(test)]
             rtc: None,
             webrtc: false,
+            webrtc_datagrams: true,
             stun_server: "stun.l.google.com:19302".into(),
             dht: Some(DhtSessionConfig::default()),
             bind_device_name: None,

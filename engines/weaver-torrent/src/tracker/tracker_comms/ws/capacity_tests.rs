@@ -10,7 +10,7 @@ use super::*;
 use crate::{
     AddTorrent, AddTorrentOptions, Session, SessionOptions,
     listen::Accept,
-    rtc::RtcEndpoint,
+    rtc::Fixture,
     storage::StorageFactory,
     stream_connect::{ConnectionKind, Link},
     tests::embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
@@ -42,21 +42,21 @@ impl Accept for Endpoint {
     }
 }
 
-impl RtcEndpoint for Endpoint {
-    fn capacity(&self) -> Option<usize> {
+impl Fixture for Endpoint {
+    fn room(&self) -> Option<usize> {
         *self.room.borrow()
     }
-    fn wait_for_udp(&self) -> BoxFuture<'_, ()> {
+    fn wait(&self) -> BoxFuture<'_, ()> {
         let mut room = self.room.subscribe();
         Box::pin(async move {
             room.wait_for(Option::is_some).await.unwrap();
         })
     }
 
-    fn signalling(&self) -> &Signalling {
+    fn signal(&self) -> &Signalling {
         &self.signalling
     }
-    fn watch_udp(&self, _: ListenPort) {}
+    fn watch(&self, _: ListenPort) {}
     fn offered(&self, _: Id20, _: &Url, offer: Remote) -> Option<weaver_webrtc::sdp::Description> {
         Some(weaver_webrtc::sdp::Description::local(
             [4; 24],
@@ -200,7 +200,6 @@ async fn full_socket_stops_every_accepted_start_under_queue_pressure() {
                 event: None,
                 stats: owner.stats.get(),
                 wanted: 0,
-                cert: None,
                 owner: Arc::downgrade(owner),
                 departure: None,
                 reply,
@@ -368,6 +367,35 @@ async fn timeout_reaches_the_row() {
 #[tokio::test]
 async fn full_budget_reaches_the_row() {
     tracker_failure(Failure::Budget, "budget").await;
+}
+
+#[tokio::test]
+async fn concurrent_upgrades_cannot_spend_the_same_read_credit() {
+    use super::super::tests::read_request;
+
+    let token = CancellationToken::new();
+    let endpoint = Endpoint::new(Some(0));
+    // Two writers fit but only one can receive a frame. Hold the first
+    // socket inside the upgrade so neither actor has started reading yet.
+    let _held = endpoint
+        .signalling
+        .budget
+        .reserve(Class::Signalling, (16 << 20) - 2 * SOCKET_SPACE + INCOMING)
+        .unwrap();
+    let (first, mut opening) = start(endpoint.clone(), downloading(), &token).await;
+    let _pending = tokio::select! {
+        _ = opening.peers.next() => panic!("unexpected peer"),
+        request = read_request(&first) => request,
+    };
+
+    let (second, TrackerTask { mut peers, status }) = start(endpoint, downloading(), &token).await;
+    let rows = tokio::select! {
+        _ = read_request(&second) => panic!("started an upgrade without receive space"),
+        rows = table_once(&status, &mut peers, |r| r[0].last.is_some()) => rows,
+    };
+    let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
+    assert!(error.message.contains("budget"), "{error}");
+    token.cancel();
 }
 
 #[tokio::test]
@@ -539,12 +567,7 @@ async fn offers_fit_the_torrents_remaining_peer_slots() {
         .into_handle()
         .unwrap();
     handle.wait_until_initialized().await.unwrap();
-    let addr = std::net::SocketAddr::from(([192, 0, 2, 2], 5000));
-    let _reserved = handle
-        .live()
-        .unwrap()
-        .reserve_rtc(PeerHandle::Rtc(addr.into()))
-        .unwrap();
+    let _reserved = handle.live().unwrap().reserve_rtc().unwrap();
     handle.add_trackers(op(vec![vec![url]]));
     let mut stream = handshake(&listener).await;
     let sent = message(&mut stream).await;

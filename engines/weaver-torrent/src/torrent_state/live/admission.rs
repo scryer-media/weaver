@@ -64,27 +64,13 @@ impl TorrentStateLive {
         self.admit_connection(checked_peer, None, slot, home, None)
     }
 
-    /// A data channel occupies a place before the first handshake byte.
-    /// Reuse it through admission, so a simultaneous dial cannot take it.
-    pub(crate) fn reserve_rtc(
-        &self,
-        peer: PeerHandle,
-    ) -> Result<OwnedSemaphorePermit, crate::session_stats::incoming::IncomingEnd> {
-        use crate::session_stats::incoming::IncomingEnd;
-        let addr = peer.addr().ok_or(IncomingEnd::NotAllowed)?;
-        if self.peers.is_banned(addr) {
-            return Err(IncomingEnd::Banned);
+    /// Reserve before ICE selects an address. Check the selected address
+    /// against the ban list again before sending the torrent greeting.
+    pub(crate) fn reserve_rtc(&self) -> Option<OwnedSemaphorePermit> {
+        if !self.accepts_rtc() {
+            return None;
         }
-        if !self.wants_peers()
-            || self.shared.options.i2p.is_set()
-            || self.cancellation_token.is_cancelled()
-        {
-            return Err(IncomingEnd::NotAllowed);
-        }
-        self.peer_semaphore
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| IncomingEnd::TorrentLimit)
+        self.peer_semaphore.clone().try_acquire_owned().ok()
     }
 
     pub(crate) async fn rtc_ended(&self) {
@@ -947,13 +933,16 @@ impl TorrentStateLive {
         }
     }
 
-    /// Places still open for tracker offers. A greeting in progress
-    /// already occupies a permit, even before its peer is on the list.
-    pub(crate) fn peers_wanted(&self) -> usize {
-        if self.wants_peers()
+    pub(crate) fn accepts_rtc(&self) -> bool {
+        self.wants_peers()
             && !self.cancellation_token.is_cancelled()
             && !self.shared.options.i2p.is_set()
-        {
+    }
+
+    /// Places still open for tracker offers. A setup already occupies
+    /// a permit, even before its peer is on the list.
+    pub(crate) fn peers_wanted(&self) -> usize {
+        if self.accepts_rtc() {
             self.peer_semaphore.available_permits()
         } else {
             0

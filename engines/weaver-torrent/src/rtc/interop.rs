@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod acceptance;
+mod admission;
 mod bridge;
 mod routed;
 
@@ -49,6 +50,7 @@ struct Wire {
     ports: Mutex<HashMap<SocketAddr, Binding>>,
     observation: Option<mpsc::Sender<(SocketAddr, u8)>>,
     block_first_check: std::sync::atomic::AtomicBool,
+    fail_next_bind: std::sync::atomic::AtomicBool,
     hold_when_open: std::sync::OnceLock<std::sync::Weak<Session>>,
     alerts: Mutex<HashSet<SocketAddr>>,
     sent: Mutex<HashSet<(SocketAddr, u8)>>,
@@ -108,6 +110,13 @@ impl SocketFactory for Route {
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
         Box::pin(async move {
             assert!(addr.ip().is_unspecified() || addr.ip() == self.local);
+            if self
+                .wire
+                .fail_next_bind
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
             let mut ports = self.wire.ports.lock();
             let port = if addr.port() == 0 {
                 10000 + u16::try_from(ports.len()).unwrap()
@@ -388,8 +397,7 @@ async fn relay(
     let tracker = "wss://tracker.invalid".parse().unwrap();
     a.prepare(hash, left).await.unwrap();
     b.prepare(hash, right).await.unwrap();
-    let cert = Identity::generate(1_800_000_000).unwrap();
-    let offer = a.offers(hash, &tracker, &cert, 1).unwrap().pop().unwrap();
+    let offer = a.offers(hash, &tracker, 1).unwrap().pop().unwrap();
     let description = Description::parse(&offer.description.encode(), false).unwrap();
     if nat {
         assert!(description.candidates.is_empty());
@@ -470,6 +478,7 @@ impl Wire {
             ports: Mutex::default(),
             observation: None,
             block_first_check: Default::default(),
+            fail_next_bind: Default::default(),
             hold_when_open: Default::default(),
             alerts: Default::default(),
             sent: Default::default(),
@@ -715,16 +724,11 @@ async fn lost_datagram_socket_revokes_offers_before_rebinding() {
     let hash = handle.info_hash();
     let endpoint = session.rtc.as_ref().unwrap();
     let tracker = "wss://tracker.invalid".parse().unwrap();
-    let cert = Identity::generate(1_800_000_000).unwrap();
     endpoint
         .prepare(hash, rtc_peer_id(session.identity().peer_id))
         .await
         .unwrap();
-    let old = endpoint
-        .offers(hash, &tracker, &cert, 1)
-        .unwrap()
-        .pop()
-        .unwrap();
+    let old = endpoint.offers(hash, &tracker, 1).unwrap().pop().unwrap();
     let addr = old.description.candidates[0].address;
     assert!(wire.ports.lock().remove(&addr).is_some());
     while endpoint.capacity().is_some() {
@@ -735,7 +739,46 @@ async fn lost_datagram_socket_revokes_offers_before_rebinding() {
         .await
         .unwrap();
     assert!(endpoint.signalling().take(hash, &tracker, old.id).is_none());
-    assert_eq!(endpoint.offers(hash, &tracker, &cert, 1).unwrap().len(), 1);
+    assert_eq!(endpoint.offers(hash, &tracker, 1).unwrap().len(), 1);
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn a_transient_bind_failure_has_one_retry_for_the_route() {
+    use std::time::Duration;
+
+    let dir = TempDir::new().unwrap();
+    let wire = Wire::new(None);
+    let session = session(&dir, &wire, 1, Mode::Dedicated).await;
+    let first = TestTorrent::new("first", 32768, 16384).await.unwrap();
+    let second = TestTorrent::new("second", 65536, 16384).await.unwrap();
+    let first = add(&session, &first, &MemoryStorageFactory::default()).await;
+    let second = add(&session, &second, &MemoryStorageFactory::default()).await;
+    let endpoint = session.rtc.as_ref().unwrap();
+    let id = rtc_peer_id(session.identity().peer_id);
+    tokio::time::pause();
+    wire.fail_next_bind
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        endpoint.prepare(first.info_hash(), id).await,
+        Err(crate::rtc::Unavailable::NoUdp)
+    );
+    let mut early = endpoint.wait_for_udp();
+    assert!(futures::poll!(&mut early).is_pending());
+    tokio::time::advance(Duration::from_secs(15)).await;
+    // Another torrent cannot start a bind while this route is backing off.
+    assert_eq!(
+        endpoint.prepare(second.info_hash(), id).await,
+        Err(crate::rtc::Unavailable::NoUdp)
+    );
+    let mut late = endpoint.wait_for_udp();
+    assert!(futures::poll!(&mut late).is_pending());
+    tokio::time::advance(Duration::from_secs(15)).await;
+    early.await;
+    assert!(futures::poll!(&mut late).is_ready());
+    endpoint.prepare(second.info_hash(), id).await.unwrap();
+    endpoint.prepare(first.info_hash(), id).await.unwrap();
+    assert!(endpoint.capacity().is_some());
     session.stop().await;
 }
 
@@ -846,6 +889,34 @@ async fn peer_reflexive_offer_behind_nat_skips_the_blocked_first_candidate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn answering_first_and_offering_later_use_one_torrent_identity() {
+    let dir = TempDir::new().unwrap();
+    let session = session(&dir, &Wire::new(None), 1, Mode::Shared).await;
+    let torrent = TestTorrent::new("identity", 32768, 16384).await.unwrap();
+    let handle = add(&session, &torrent, &MemoryStorageFactory::default()).await;
+    let hash = handle.info_hash();
+    let endpoint = session.rtc.as_ref().unwrap();
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    endpoint
+        .prepare(hash, rtc_peer_id(session.identity().peer_id))
+        .await
+        .unwrap();
+    // The first announce had no room for local offers.
+    let incoming = Remote {
+        peer: Id20::new([2; 20]),
+        id: Id20::new([3; 20]),
+        description: Description::local([4; 24], [5; 32], None, &[]),
+    };
+    let answer = endpoint
+        .receive_offer(hash, &tracker, incoming)
+        .await
+        .unwrap();
+    let offer = endpoint.offers(hash, &tracker, 1).unwrap().pop().unwrap();
+    assert_eq!(answer.fingerprint, offer.description.fingerprint);
+    session.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn setup_limit_is_per_torrent_and_removal_revokes_outstanding_offers() {
     let dir = TempDir::new().unwrap();
     let session = session(&dir, &Wire::new(None), 1, Mode::Shared).await;
@@ -875,24 +946,13 @@ async fn setup_limit_is_per_torrent_and_removal_revokes_outstanding_offers() {
     let hash = first.info_hash();
     let alternate = first.info_hashes().ids20().find(|h| *h != hash).unwrap();
     let tracker = "wss://tracker.invalid".parse().unwrap();
-    let cert = Identity::generate(1_800_000_000).unwrap();
     endpoint.prepare(hash, local).await.unwrap();
     endpoint.prepare(other.info_hash(), local).await.unwrap();
     endpoint.prepare(alternate, local).await.unwrap();
-    let offers = endpoint.offers(hash, &tracker, &cert, 11).unwrap();
+    let offers = endpoint.offers(hash, &tracker, 11).unwrap();
     assert_eq!(offers.len(), 10);
-    assert!(
-        endpoint
-            .offers(alternate, &tracker, &cert, 11)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        endpoint
-            .offers(hash, &tracker, &cert, 11)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(endpoint.offers(alternate, &tracker, 11).unwrap().is_empty());
+    assert!(endpoint.offers(hash, &tracker, 11).unwrap().is_empty());
 
     // Each remote withholds its first check. These answers count as
     // setups independently of the unanswered offers in the other direction.
@@ -902,12 +962,12 @@ async fn setup_limit_is_per_torrent_and_removal_revokes_outstanding_offers() {
         description: Description::local([id; 24], [id; 32], None, &[]),
     };
     for id in 2..12 {
-        assert!(
-            endpoint
-                .receive_offer(hash, &tracker, incoming(id))
-                .await
-                .is_some()
-        );
+        let alias = if id == 2 { alternate } else { hash };
+        let answer = endpoint
+            .receive_offer(alias, &tracker, incoming(id))
+            .await
+            .unwrap();
+        assert_eq!(answer.fingerprint, offers[0].description.fingerprint);
     }
     assert!(!endpoint.permits(hash, incoming(12).peer));
     assert!(!endpoint.permits(alternate, incoming(12).peer));
@@ -923,12 +983,11 @@ async fn setup_limit_is_per_torrent_and_removal_revokes_outstanding_offers() {
             .await
             .is_none()
     );
-    assert!(
-        endpoint
-            .receive_offer(other.info_hash(), &tracker, incoming(12))
-            .await
-            .is_some()
-    );
+    let independent = endpoint
+        .receive_offer(other.info_hash(), &tracker, incoming(12))
+        .await
+        .unwrap();
+    assert_ne!(independent.fingerprint, offers[0].description.fingerprint);
 
     session.delete(first.id().into(), false).await.unwrap();
     assert!(
@@ -955,7 +1014,7 @@ async fn setup_limit_is_per_torrent_and_removal_revokes_outstanding_offers() {
     endpoint.prepare(other.info_hash(), local).await.unwrap();
     assert_eq!(
         endpoint
-            .offers(other.info_hash(), &tracker, &cert, 10)
+            .offers(other.info_hash(), &tracker, 10)
             .unwrap()
             .len(),
         10

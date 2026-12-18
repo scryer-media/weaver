@@ -3,7 +3,7 @@
 
 //! Outstanding offers belong to the endpoint. A WebSocket only carries
 //! their public descriptions. ICE checks find them by local username.
-use super::{INCOMING, SOCKET_SPACE, Signalling, Space};
+use super::{SOCKET_SPACE, Signalling};
 use crate::core::hash_id::Id20;
 use parking_lot::Mutex;
 use std::{
@@ -39,7 +39,7 @@ struct Pending {
     sent: SentOffer,
     certificate: Identity,
     _slot: Grant,
-    _space: Space,
+    _space: Grant,
 }
 
 type Trackers = HashMap<Arc<Url>, HashMap<Id20, String>>;
@@ -127,6 +127,7 @@ impl Signalling {
         self.book.lock().users.get(user).map(|p| p.hash)
     }
 
+    #[cfg(test)]
     pub(crate) fn offers(
         &self,
         hash: Id20,
@@ -166,7 +167,7 @@ impl Signalling {
             };
             let Some(space) =
                 self.budget
-                    .reserve_with_headroom(Class::Signalling, 1024, SOCKET_SPACE + INCOMING)
+                    .reserve_with_headroom(Class::Signalling, 1024, SOCKET_SPACE)
             else {
                 break;
             };
@@ -197,7 +198,7 @@ impl Signalling {
                     sent: SentOffer::new(description.clone()),
                     certificate: cert.clone(),
                     _slot: slot,
-                    _space: Space(Some(space)),
+                    _space: space,
                 },
             );
             book.schedule(&self.book);

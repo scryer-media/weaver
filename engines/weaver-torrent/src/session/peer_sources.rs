@@ -621,7 +621,7 @@ impl Session {
                 self.rtc
                     .clone()
                     .filter(|_| trackers.networks.holds(Network::Rtc))
-                    .ok_or(crate::rtc::Unavailable::Disabled)
+                    .ok_or(self.rtc_unavailable)
             }),
         });
         let task = TrackerComms::start_with_tiers(TrackerSetup {

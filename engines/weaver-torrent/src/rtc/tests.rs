@@ -24,6 +24,7 @@ use tokio::{
 /// Each session has only this accept queue. The test pairs two endpoints
 /// directly, taking the place of the tracker and the ICE and DTLS exchanges.
 struct FakeRtc {
+    session: std::sync::OnceLock<std::sync::Weak<Session>>,
     signalling: Signalling,
     mappings: std::sync::OnceLock<crate::tracker::ListenPort>,
     tx: mpsc::Sender<anyhow::Result<Link>>,
@@ -45,25 +46,25 @@ impl Accept for FakeRtc {
     }
 }
 
-impl RtcEndpoint for FakeRtc {
-    fn capacity(&self) -> Option<usize> {
+impl Fixture for FakeRtc {
+    fn room(&self) -> Option<usize> {
         Some(self.tx.capacity())
     }
 
-    fn signalling(&self) -> &Signalling {
+    fn signal(&self) -> &Signalling {
         &self.signalling
     }
 
-    fn watch_udp(&self, mappings: crate::tracker::ListenPort) {
+    fn watch(&self, mappings: crate::tracker::ListenPort) {
         assert!(self.mappings.set(mappings).is_ok());
     }
 
-    fn finish(&self, hash: Id20) {
+    fn finished(&self, hash: Id20) {
         self.signalling.end(hash, None);
         self.finished.lock().push(hash);
     }
 
-    fn end(&self, hash: Id20) {
+    fn ended(&self, hash: Id20) {
         self.signalling.end(hash, None);
         self.ended.lock().push(hash);
     }
@@ -77,6 +78,7 @@ async fn offers_accept_early_checks_and_end_on_answer_expiry_or_revocation() {
     };
     let (tx, rx) = mpsc::channel(4);
     let rtc = FakeRtc {
+        session: Default::default(),
         tx,
         rx: Mutex::new(rx),
         signalling: Default::default(),
@@ -87,8 +89,7 @@ async fn offers_accept_early_checks_and_end_on_answer_expiry_or_revocation() {
     let hash = Id20::new([1; 20]);
     let url = "wss://tracker.invalid".parse().unwrap();
     let other = "wss://other.invalid".parse().unwrap();
-    let cert = weaver_webrtc::dtls::Identity::generate(1_800_000_000).unwrap();
-    let offers = rtc.offers(hash, &url, &cert, 3).unwrap();
+    let offers = rtc.offers(hash, &url, 3).unwrap();
     let offer = &offers[0];
     let peer = Id20::new([8; 20]);
     let answer = |index: usize| crate::webtorrent::Remote {
@@ -127,7 +128,7 @@ async fn offers_accept_early_checks_and_end_on_answer_expiry_or_revocation() {
     assert!(!rtc.answered(hash, &url, answer(0)));
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     assert!(!rtc.answered(hash, &url, answer(1)));
-    let revoked = rtc.offers(hash, &url, &cert, 1).unwrap().pop().unwrap();
+    let revoked = rtc.offers(hash, &url, 1).unwrap().pop().unwrap();
     rtc.end(hash);
     assert!(!rtc.answered(
         hash,
@@ -157,9 +158,14 @@ impl FakeRtc {
             None,
         );
         let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let session = self.session.get().unwrap().upgrade().unwrap();
+        let Some(reservation) = session.reserve_rtc(hash, None) else {
+            return checked;
+        };
         link.rtc = Some(Offer {
             hash,
             ours,
+            reservation: Box::new(reservation),
             checked: checked.clone(),
         });
         self.tx.try_send(Ok(link)).unwrap();
@@ -176,6 +182,7 @@ impl FakeRtc {
 async fn session(dir: &TempDir, id: u8) -> (Arc<Session>, Arc<FakeRtc>) {
     let (tx, rx) = mpsc::channel(8);
     let rtc = Arc::new(FakeRtc {
+        session: Default::default(),
         tx,
         rx: Mutex::new(rx),
         signalling: Signalling::default(),
@@ -199,6 +206,7 @@ async fn session(dir: &TempDir, id: u8) -> (Arc<Session>, Arc<FakeRtc>) {
     )
     .await
     .unwrap();
+    rtc.session.set(Arc::downgrade(&session)).unwrap();
     (session, rtc)
 }
 

@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     AddTorrent, AddTorrentOptions, Session, SessionOptions,
     listen::Accept,
-    rtc::RtcEndpoint,
+    rtc::Fixture,
     storage::StorageFactory,
     stream_connect::{ConnectionKind, Link},
     tests::embedder_util::{MemoryStorageFactory, isolated_session_opts},
@@ -24,15 +24,15 @@ impl Accept for NoUdp {
     }
 }
 
-impl RtcEndpoint for NoUdp {
-    fn capacity(&self) -> Option<usize> {
+impl Fixture for NoUdp {
+    fn room(&self) -> Option<usize> {
         None
     }
-    fn signalling(&self) -> &Signalling {
+    fn signal(&self) -> &Signalling {
         &self.0
     }
-    fn watch_udp(&self, _: ListenPort) {}
-    fn end(&self, _: Id20) {}
+    fn watch(&self, _: ListenPort) {}
+    fn ended(&self, _: Id20) {}
 }
 
 fn ws() -> Url {

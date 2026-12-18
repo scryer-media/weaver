@@ -177,8 +177,7 @@ async fn transfer(
         }
     }
     let tracker = "wss://check.invalid".parse().unwrap();
-    let cert = Identity::generate(1_800_000_000).unwrap();
-    let outstanding = rtc.offers(hash, &tracker, &cert, 1).unwrap().pop().unwrap();
+    let outstanding = rtc.offers(hash, &tracker, 1).unwrap().pop().unwrap();
     let candidates: Vec<_> = outstanding
         .description
         .candidates

@@ -302,6 +302,7 @@ mod tests {
                 Allowed::check(addr, |_| true).unwrap()
             })
             .collect();
+        let budget = Arc::new(Budget::default());
         for byte in 0..=u8::MAX {
             let hash = Id20::new([byte; 20]);
             let ours = Id20::new([byte.wrapping_add(1); 20]);
@@ -314,7 +315,7 @@ mod tests {
                 to,
                 offer_id,
                 description: Description::local([byte; 24], [byte; 32], Some(&offer), candidates),
-                _space: Space(None),
+                _space: budget.reserve(Class::Signalling, OUTGOING).unwrap(),
             };
             let text = answer(hash, ours, &reply, 31).unwrap();
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
