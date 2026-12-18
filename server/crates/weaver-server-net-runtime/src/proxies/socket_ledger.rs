@@ -92,6 +92,7 @@ pub struct TunnelSockets {
     pub nntp: usize,
     // The torrent sessions on the tunnel, one for each leg torrent routes use.
     pub torrent_sessions: usize,
+    pub webrtc: bool,
     // The SSH and HTTP/3 proxies above the tunnel, each holding one socket
     // in it that all its connections share.
     pub carriers: usize,
@@ -105,6 +106,7 @@ impl TunnelSockets {
             mtu,
             nntp: 0,
             torrent_sessions: 0,
+            webrtc: false,
             carriers: 0,
         }
     }
@@ -122,7 +124,18 @@ impl TunnelSockets {
     // datagram sockets, which they hold for their whole life and no
     // give-back can close.
     pub fn torrent_kept(&self) -> u64 {
-        self.torrent_sessions as u64 * torrent_session_bytes(self.mtu)
+        let sessions = self.torrent_sessions as u64;
+        let base = sessions * torrent_session_bytes(self.mtu);
+        if !self.webrtc {
+            return base;
+        }
+        // The primary shares a DHT or uTP slot. Up to four more ports
+        // disambiguate peers on the same address. Keep only whole ports
+        // that fit beside the route's mandatory sockets and overhead.
+        let port = datagram_bytes(self.mtu);
+        let room = WIREGUARD_INSTANCE_BYTES
+            .saturating_sub(overhead_bytes(self.mtu) + self.reserve() + base);
+        base + (sessions * 4).min(room / port) * port
     }
 
     // What the tunnel keeps apart from usenet: its overhead, the reserve,
