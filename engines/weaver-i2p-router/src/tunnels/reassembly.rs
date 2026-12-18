@@ -12,6 +12,13 @@ const MAX_BYTES: usize = 65535;
 const AGE: Duration = Duration::from_secs(30);
 type Key = (TunnelId, u32);
 
+/// A single fragment borrows the authenticated tunnel packet. A joined
+/// message carries its reservation into the address pump.
+pub(super) struct Complete<'a> {
+    pub wire: std::borrow::Cow<'a, [u8]>,
+    pub charge: Option<Charge>,
+}
+
 #[derive(Default)]
 pub(super) struct Reassembly {
     entries: HashMap<Key, Box<Partial>>,
@@ -121,6 +128,7 @@ impl Reassembly {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn accept(
         &mut self,
         budget: &Budget,
@@ -129,6 +137,19 @@ impl Reassembly {
         fragment: Fragment<'_>,
         deliver: &mut impl FnMut(&[u8]),
     ) -> Result<()> {
+        if let Some(item) = self.assemble(budget, tunnel, now, fragment)? {
+            deliver(&item.wire);
+        }
+        Ok(())
+    }
+
+    pub fn assemble<'a>(
+        &mut self,
+        budget: &Budget,
+        tunnel: TunnelId,
+        now: Instant,
+        fragment: Fragment<'a>,
+    ) -> Result<Option<Complete<'a>>> {
         self.expire(now);
         let (id, n, last, bytes) = match fragment {
             Fragment::First {
@@ -136,8 +157,10 @@ impl Reassembly {
                 id: None,
                 data,
             } => {
-                deliver(data);
-                return Ok(());
+                return Ok(Some(Complete {
+                    wire: data.into(),
+                    charge: None,
+                }));
             }
             Fragment::First {
                 delivery: Delivery::Local,
@@ -168,7 +191,7 @@ impl Reassembly {
                 .as_ref()
                 .is_some_and(|(buf, _)| buf.as_ref() == bytes);
             if same && (partial.last == Some(n)) == last {
-                return Ok(());
+                return Ok(None);
             }
             self.evict(id);
             return Err(Error::Fragment);
@@ -199,15 +222,18 @@ impl Reassembly {
             && partial.mask == u64::MAX >> (63 - end)
         {
             let complete = self.unlink(id);
-            let _charge = self
+            let charge = self
                 .charge(budget, complete.size, None)
                 .inspect_err(|_| self.dropped = self.dropped.saturating_add(1))?;
             let mut wire = Vec::with_capacity(complete.size);
             for (part, _) in complete.parts.into_iter().flatten() {
                 wire.extend_from_slice(&part)
             }
-            deliver(&wire);
+            return Ok(Some(Complete {
+                wire: wire.into(),
+                charge: Some(charge),
+            }));
         }
-        Ok(())
+        Ok(None)
     }
 }

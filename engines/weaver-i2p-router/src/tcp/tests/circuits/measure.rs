@@ -156,6 +156,10 @@ impl Receipts {
         *seen = true;
     }
 
+    fn complete(&self, warmup_exhausted: u32) -> bool {
+        self.verified == MESSAGES && self.duplicates == 0 && self.exhausted == warmup_exhausted
+    }
+
     fn pending(&mut self, start: u32, initial_probes: u32) -> bool {
         let offset = (start - WARMUP) as usize;
         if !self.seen[offset..offset + WINDOW as usize].contains(&false) {
@@ -347,7 +351,36 @@ pub(super) async fn run(
         receipts.probes - probes,
         receipts.exhausted - exhausted
     );
-    assert_ne!(verified, 0);
+    assert!(
+        receipts.complete(exhausted),
+        "two-tunnel run lost or duplicated measured messages or exhausted a probe window"
+    );
+}
+
+#[test]
+fn two_tunnel_acceptance_requires_every_id_and_progress_in_each_window() {
+    let mut receipts = Receipts::new();
+    let warmup = 1;
+    receipts.exhausted = warmup;
+    for id in FIRST..FIRST + MESSAGES {
+        assert!(!receipts.complete(warmup));
+        let payload = receipts.data(id).to_vec();
+        receipts.record(
+            Message {
+                kind: MessageType::Garlic,
+                id,
+                expiration_ms: 0,
+                payload: &payload,
+            },
+            id - (id - FIRST) % WINDOW,
+        );
+    }
+    assert!(receipts.complete(warmup));
+    receipts.exhausted += 1;
+    assert!(!receipts.complete(warmup));
+    receipts.exhausted = warmup;
+    receipts.duplicates += 1;
+    assert!(!receipts.complete(warmup));
 }
 
 #[test]

@@ -2,7 +2,28 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use bytes::Bytes;
+use std::borrow::Cow;
 use tunnel::{FOLLOW_HEADER, Fragment, MAX_FRAGMENTS_BYTES};
+
+/// Dispatch borrows single fragments. Only an asynchronous consumer needs
+/// to keep them. Joined packets already own both storage and capacity.
+pub(crate) enum Incoming<'a> {
+    Single(&'a [u8]),
+    Joined(&'a Bytes, Charge),
+}
+
+impl Incoming<'_> {
+    pub(crate) fn retain(self, budget: &Budget) -> Result<(Bytes, Charge)> {
+        match self {
+            Self::Single(wire) => {
+                let charge = budget.charge(Class::Reassembly, wire.len())?;
+                Ok((Bytes::copy_from_slice(wire), charge))
+            }
+            Self::Joined(wire, charge) => Ok((wire.clone(), charge)),
+        }
+    }
+}
 
 /// A cursor over one borrowed message. The cursor only advances once the
 /// encrypted frame is admitted to the link, so backpressure loses no bytes.
@@ -52,6 +73,18 @@ impl Pool {
         packet: &mut [u8; 1028],
         mut deliver: impl FnMut(Owner, TunnelId, Message<'_>),
     ) -> Result<()> {
+        self.receive_with(env, link, packet, |_, owner, id, item, _| {
+            deliver(owner, id, item)
+        })
+    }
+
+    pub(crate) fn receive_with(
+        &mut self,
+        env: &impl Env,
+        link: &impl Transport,
+        packet: &mut [u8; 1028],
+        mut deliver: impl FnMut(&mut Self, Owner, TunnelId, Message<'_>, Incoming<'_>),
+    ) -> Result<()> {
         if link.generation() != self.generation {
             return Err(Error::Scope);
         }
@@ -70,23 +103,25 @@ impl Pool {
         for layer in &path.layers {
             layer.decrypt(body)?
         }
+        let owner = path.owner;
         for fragment in tunnel::parse(body)? {
-            let mut valid = true;
-            self.fragments.accept(
-                &self.budget,
-                id,
-                now,
-                fragment,
-                &mut |wire| match Message::parse(Header::Standard, wire, 65535) {
-                    Ok(msg) if !weaver_i2p_proto::i2np::expired(msg.expiration_ms, ms) => {
-                        deliver(path.owner, id, msg)
-                    }
-                    _ => valid = false,
-                },
-            )?;
-            if !valid {
+            let Some(item) = self.fragments.assemble(&self.budget, id, now, fragment)? else {
+                continue;
+            };
+            let joined;
+            let (wire, incoming) = match (item.wire, item.charge) {
+                (Cow::Borrowed(wire), None) => (wire, Incoming::Single(wire)),
+                (Cow::Owned(wire), Some(charge)) => {
+                    joined = Bytes::from(wire);
+                    (joined.as_ref(), Incoming::Joined(&joined, charge))
+                }
+                _ => return Err(Error::Fragment),
+            };
+            let msg = Message::parse(Header::Standard, wire, 65535).map_err(|_| Error::Message)?;
+            if weaver_i2p_proto::i2np::expired(msg.expiration_ms, ms) {
                 return Err(Error::Message);
             }
+            deliver(self, owner, id, msg, incoming);
         }
         Ok(())
     }
@@ -128,7 +163,10 @@ impl Packets<'_> {
                 data: &self.wire[..n],
             }
         };
-        let mut packet = [0u8; 1028];
+        const SIZE: usize = Header::Short.size() + 1028;
+        let _charge = self.pool.budget.charge(Class::Links, SIZE)?;
+        let mut wire = vec![0u8; SIZE];
+        let packet = &mut wire[Header::Short.size()..];
         let (id, body) = packet.split_first_chunk_mut::<4>().unwrap();
         id.copy_from_slice(&self.path.gateway.tunnel.0.get().to_be_bytes());
         let body: &mut [u8; 1024] = body.try_into().unwrap();
@@ -136,16 +174,15 @@ impl Packets<'_> {
         for layer in &self.path.layers {
             layer.decrypt(body)?
         }
-        let message = Message {
-            kind: MessageType::TunnelData,
-            id: random(env, |_| true)?.get(),
-            expiration_ms: wall(env)?.checked_add(60_000).ok_or(Error::Clock)?,
-            payload: &packet,
-        };
-        let _charge = self.pool.budget.charge(Class::Links, 1037)?;
-        let wire = message
-            .encode(Header::Short, 1037)
-            .map_err(|_| Error::Message)?;
+        Message::finish(
+            Header::Short,
+            MessageType::TunnelData,
+            random(env, |_| true)?.get(),
+            wall(env)?.checked_add(60_000).ok_or(Error::Clock)?,
+            &mut wire,
+            SIZE,
+        )
+        .map_err(|_| Error::Message)?;
         link.enqueue(env, wire)?;
         let used = match fragment {
             Fragment::First { data, .. } | Fragment::Follow { data, .. } => data.len(),

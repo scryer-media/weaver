@@ -713,6 +713,11 @@ const GRAPHQL_COMPONENTS: &[GraphqlComponent] = &[
         redact: true,
     },
     GraphqlComponent {
+        file: "i2p-router.json",
+        fields: &[("i2pRouterStatus", None)],
+        redact: true,
+    },
+    GraphqlComponent {
         file: "queue.json",
         fields: &[("queueSnapshot", None), ("jobs", Some(JOBS_ARGUMENTS))],
         redact: true,

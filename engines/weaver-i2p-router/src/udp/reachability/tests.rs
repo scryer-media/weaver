@@ -154,6 +154,7 @@ fn unsolicited_signed_test_works_in_either_order_and_no_replay_can_repeat_it() {
                 .unwrap();
         }
         assert_eq!(a.controller.status(), Status::Reachable);
+        assert_eq!(a.controller.take_confirmed(), None);
         assert_eq!(
             a.controller
                 .probe(
@@ -177,6 +178,8 @@ fn unsolicited_signed_test_works_in_either_order_and_no_replay_can_repeat_it() {
                 .unwrap()
                 .is_empty()
         );
+        assert_eq!(a.controller.take_confirmed(), Some(a.session.remote));
+        assert_eq!(a.controller.take_confirmed(), None);
         assert_eq!(a.controller.next_deadline(), None);
     }
 }

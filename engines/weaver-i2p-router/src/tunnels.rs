@@ -9,6 +9,7 @@ mod reassembly;
 pub mod select;
 #[cfg(test)]
 mod tests;
+pub(crate) use data::Incoming;
 pub use data::Packets;
 
 use crate::{
@@ -224,6 +225,7 @@ pub struct Pool {
     owners: HashMap<Owner, Directions>,
     stats: Snapshot,
     pub(crate) upkeep: crate::driver::metrics::Totals,
+    pub(crate) maintenance: crate::driver::metrics::Totals,
     transit: HashSet<TunnelId>,
     pending: HashMap<TunnelId, Pending>,
     replies: HashMap<u32, TunnelId>,
@@ -278,6 +280,7 @@ impl Pool {
             owners: HashMap::new(),
             stats: Snapshot::default(),
             upkeep: Default::default(),
+            maintenance: Default::default(),
             transit: HashSet::new(),
             pending: HashMap::new(),
             replies: HashMap::new(),
@@ -614,13 +617,14 @@ impl Pool {
         };
         let expires = now.checked_add(BUILD_LIMIT).ok_or(Error::Clock)?;
         let bytes = wire.len();
-        if let Some((scope, outbound)) = carrier {
+        let sent = if let Some((scope, outbound)) = carrier {
             let delivery = Delivery::Router(gateway.router);
-            let mut packets = self.packets(scope, outbound, now, delivery, &wire)?;
-            link.enqueue_tunneled(env, &mut packets)?;
+            self.packets(scope, outbound, now, delivery, &wire)
+                .and_then(|mut packets| link.enqueue_tunneled(env, &mut packets))
         } else {
-            link.enqueue(env, wire)?;
-        }
+            link.enqueue(env, wire)
+        };
+        sent.inspect_err(|_| self.upkeep.discarded(bytes))?;
         self.upkeep.queued(bytes);
         self.timers.insert((expires, id));
         if let Some(t) = tag {
@@ -647,6 +651,17 @@ impl Pool {
         link: &impl Transport,
         via: Option<TunnelId>,
         reply: &Message<'_>,
+    ) -> Result<TunnelId> {
+        self.finish_observed(env, link, via, reply, |_, _, _| {})
+    }
+
+    pub(crate) fn finish_observed(
+        &mut self,
+        env: &impl Env,
+        link: &impl Transport,
+        via: Option<TunnelId>,
+        reply: &Message<'_>,
+        refused: impl FnOnce(Owner, TunnelId, RouterHash),
     ) -> Result<TunnelId> {
         if link.generation() != self.generation {
             return Err(Error::Scope);
@@ -689,8 +704,14 @@ impl Pool {
         };
         self.upkeep.received(header.size() + reply.payload.len());
         let path = pending
-            .authenticate(env, now, reply)
-            .inspect_err(|error| self.stats.failed(error))?;
+            .authenticate(env, now, reply, |owner, peer| refused(owner, id, peer))
+            .inspect_err(|error| {
+                self.stats.failed(error);
+                // An authenticated refusal is a valid response.
+                if !matches!(error, Error::Build(build::Error::Rejected { .. })) {
+                    self.upkeep.discarded(header.size() + reply.payload.len());
+                }
+            })?;
         self.install(id, path);
         self.stats.success = self.stats.success.saturating_add(1);
         self.stats.consecutive_failures = 0;
@@ -699,13 +720,28 @@ impl Pool {
 }
 
 impl Pending {
-    fn authenticate(mut self, env: &impl Env, now: Instant, reply: &Message<'_>) -> Result<Path> {
+    fn authenticate(
+        mut self,
+        env: &impl Env,
+        now: Instant,
+        reply: &Message<'_>,
+        refused: impl FnOnce(Owner, RouterHash),
+    ) -> Result<Path> {
         if self.expires <= now {
             return Err(Error::Expired);
         }
         let keys = self
             .request
             .finish(reply, wall(env)?)
+            .inspect_err(|error| {
+                // The protocol authenticates every reply slot before
+                // attributing a refusal to an individual participant.
+                if let build::Error::Rejected { hop, .. } = error
+                    && let Some(peer) = self.path.hops.get(*hop)
+                {
+                    refused(self.path.owner, *peer);
+                }
+            })
             .map_err(Error::Build)?;
         for k in keys.iter().rev() {
             self.path.layers.push(Layer::new(&k.layer_key, &k.iv_key)?);

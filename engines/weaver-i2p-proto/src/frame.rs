@@ -11,7 +11,7 @@ mod tests;
 use crate::{cipher::siphash, noise::ChaChaPoly};
 use zeroize::Zeroizing;
 
-pub use blocks::{Block, Blocks, decode_confirmed, encode_confirmed, wire_len};
+pub use blocks::{Block, Blocks, Opened, decode_confirmed, encode_confirmed, wire_len};
 
 const TAG: usize = 16;
 const MAX_PLAIN: usize = u16::MAX as usize - TAG;
@@ -183,6 +183,15 @@ impl Receiver {
             self.expect = Expect::Prefix;
         }
         Ok(blocks)
+    }
+
+    /// Move the original receive buffer to the driver after authentication.
+    pub fn open_owned(&mut self, mut body: Vec<u8>) -> Result<Opened, Error> {
+        self.open(&mut body)?;
+        Ok(Opened {
+            body,
+            terminated: matches!(self.expect, Expect::Closed),
+        })
     }
 
     /// For the count in an outgoing termination block.

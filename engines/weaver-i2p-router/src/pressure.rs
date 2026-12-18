@@ -6,18 +6,20 @@
 //! externally, separately from the budget's charged bytes.
 
 use crate::{
-    AddressSource, Env, FamilyCaps, RouteKey, RouterNet,
-    address::transport::Requests,
+    AddressSource, BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Listener, MayOpen,
+    RouteKey, Routed, RouterNet, Stream,
+    bootstrap::tests::{Files, NOW, signer},
     budget::{Budget, Class, Error, Snapshot},
-    directory::{Directory, Verified},
-    relay::Relay,
-    sim::Simulation,
+    driver::{Configured, Demand, Seed, Settings, Shutdown},
+    recovery::tests::Fake,
+    sim::{SimNet, Simulation},
     streaming::Streams,
-    tcp::{Limits, Tcp},
+    tcp::{Limits, worker::Workers},
     udp::data::{self, Data},
 };
 use bytes::Bytes;
 use std::{
+    io,
     net::SocketAddr,
     sync::Arc,
     time::{Duration, UNIX_EPOCH},
@@ -29,10 +31,17 @@ use weaver_i2p_proto::{
     ssu2::packet::{self, Block},
 };
 
-const NOW: u64 = 1_800_000_000_000;
 const MIB: usize = 1024 * 1024;
 
 fn check(snapshot: &Snapshot) -> usize {
+    assert!(
+        snapshot
+            .classes
+            .iter()
+            .map(|usage| usage.limit)
+            .sum::<usize>()
+            <= 64 * MIB
+    );
     let mut total = 0;
     for usage in snapshot.classes {
         assert!(usage.used <= usage.high_water);
@@ -104,6 +113,35 @@ fn authenticated_delivery_profile() {
     eprintln!("verified={MESSAGES} payload_bytes_per_message={PAYLOAD}");
 }
 
+#[test]
+#[ignore = "manual hardware profile of tunnel layers and checksums"]
+fn three_hop_layer_profile() {
+    use weaver_i2p_proto::tunnel::{Delivery, Fragment, Layer, pack, parse};
+
+    let layers = [1, 2, 3].map(|key| Layer::new(&[key; 32], &[key + 10; 32]).unwrap());
+    let mut env = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW)).env(74);
+    let mut body = [0; 1024];
+    let mut payload = [0; 992];
+    const COUNT: u32 = 262_144;
+    for id in 0..COUNT {
+        payload[..4].copy_from_slice(&id.to_be_bytes());
+        let expected = Fragment::First {
+            delivery: Delivery::Local,
+            id: None,
+            data: &payload,
+        };
+        pack(&[expected], &mut body, |bytes| env.fill(bytes)).unwrap();
+        for layer in layers.iter().rev() {
+            layer.decrypt(&mut body).unwrap();
+        }
+        for layer in &layers {
+            layer.encrypt(&mut body).unwrap();
+        }
+        assert!(parse(&body).unwrap().eq([expected]));
+    }
+    eprintln!("verified={COUNT} tunnel_bytes_per_message=1024 hops=3");
+}
+
 // Enqueue complete messages, then exercise ordinary refusal and reclamation
 // across links. Each full message occupies 55 of a link's 256 packet slots.
 fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> Snapshot {
@@ -111,7 +149,7 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
     // Exercise both per-peer admission and the shared hub's oldest-first
     // eviction. One peer alone is capped well below the reassembly pool.
     const PEERS: usize = 8;
-    let fragments = data::Fragments::default();
+    let fragments = data::Fragments::shared(budget).unwrap();
     let _scratch = budget
         .charge(Class::Control, packet::MAX_PACKET + 128)
         .unwrap();
@@ -243,58 +281,149 @@ async fn sustained_pressure_profile() {
     exercise(65_536).await;
 }
 
+struct Dual {
+    v4: SimNet,
+    v6: SimNet,
+    caps: watch::Sender<Capabilities>,
+}
+
+impl Dual {
+    fn new(sim: &Simulation) -> Self {
+        let route = RouteKey([4; 32]);
+        let node = |address| {
+            sim.router(
+                address,
+                route,
+                FamilyCaps {
+                    udp_payload_max: Some(1400),
+                    inbound: Some((address, AddressSource::Forwarded)),
+                },
+            )
+        };
+        let v4 = node(([192, 0, 2, 35], 14000).into());
+        let v6 = node(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 35], 14000).into());
+        let mut caps = v4.capabilities().borrow().clone();
+        caps.ipv6 = v6.capabilities().borrow().ipv6.clone();
+        Self {
+            v4,
+            v6,
+            caps: watch::Sender::new(caps),
+        }
+    }
+}
+
+impl RouterNet for Dual {
+    fn capabilities(&self) -> watch::Receiver<Capabilities> {
+        self.caps.subscribe()
+    }
+    fn connect(&self, _: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+        panic!("bootstrap must not dial a peer")
+    }
+    fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
+        self.v4.listen()
+    }
+    fn udp(&self, family: Family) -> BoxFuture<'_, MayOpen<dyn Datagrams>> {
+        match family {
+            Family::V4 => self.v4.udp(family),
+            Family::V6 => self.v6.udp(family),
+        }
+    }
+}
+
+#[tokio::test]
+async fn cold_start_and_reseed_with_maximum_indices_and_pending_addresses() {
+    exercise(0).await;
+}
+
 async fn exercise(rounds: u32) {
-    let budget = Budget::new(64).unwrap();
+    #[cfg(target_os = "android")]
+    assert_eq!(Settings::default().memory_mib, 64);
     let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
     let mut env = sim.env(63);
-    let address = SocketAddr::from(([192, 0, 2, 35], 14000));
-    let route = RouteKey([4; 32]);
-    let net = Arc::new(sim.router(
-        address,
-        route,
-        FamilyCaps {
-            udp_payload_max: Some(1400),
-            inbound: Some((address, AddressSource::Forwarded)),
+    let net = Arc::new(Dual::new(&sim));
+    let settings = Settings {
+        memory_mib: 64,
+        limits: Limits {
+            links: 2000,
+            ..Default::default()
         },
-    ));
-    let caps = net.capabilities().borrow().clone();
-    let (record, key, secret) = crate::recovery::relay_identity(&mut env, &caps);
-    let limits = Limits::default();
-    let tcp = Tcp::new(
-        net.clone(),
-        route,
-        &env,
-        budget.clone(),
-        limits,
-        record.clone(),
-        key,
-    )
-    .await
-    .unwrap();
-    let relay = Relay::new(&tcp, secret, Some(Default::default()), limits, env.now()).unwrap();
-    let mut directory = Directory::new(budget.clone()).unwrap();
-    directory
-        .direct(Verified::parse(record, NOW).unwrap())
-        .unwrap();
-    let (_running, rx) = watch::channel(());
-    let (handle, mut requests) = Requests::bind(
-        budget.clone(),
-        net.capabilities(),
-        caps.generation,
-        1,
-        tcp.workers.clone(),
-        rx,
-    )
-    .unwrap();
-    // Keep a real address pump and session tables pending publication.
-    let opening = handle.open_address(Default::default());
-    tokio::pin!(opening);
-    let destination = tokio::select! {
-        biased;
-        _=&mut opening=>panic!("unpublished destination"),
-        result=requests.next(sim.env(91))=>result.unwrap(),
+        udp_links: 4000,
+        addresses: 64,
+        ipv6: true,
+        relay: (rounds > 0).then(Default::default),
+        ..Settings::default()
     };
+    let mut configured = Configured::new(
+        net.clone(),
+        Arc::new(Files(&[1])),
+        Arc::new(Fake::default()),
+        settings,
+    )
+    .unwrap();
+    let budget = configured.budget();
+    let demand = Demand {
+        downloading: 1,
+        ..Default::default()
+    };
+    let mut active = configured
+        .activate(&mut env, demand, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut hubs = Vec::new();
+    let mut controllers = Vec::new();
+    for family in [Family::V4, Family::V6] {
+        controllers.push(active.reachability(family).unwrap());
+        if !settings.relay.is_some_and(|policy| policy.family == family) {
+            hubs.push(
+                active
+                    .udp(family, settings.udp_links)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+    }
+    assert_eq!(net.v4.bindings().udp, 1);
+    assert_eq!(net.v6.bindings().udp, 1);
+    let (handle, mut requests) = active.addresses(settings.addresses.into()).unwrap();
+    // The server holds a full local name table alongside the address queues.
+    let mut names = handle.names().unwrap();
     let local = lease::destination(&[3; 32], &[8; 352]).unwrap();
+    let destination = crate::names::destination(&local).unwrap();
+    let label = "a".repeat(60);
+    let name = |i: usize| format!("{label}.{label}.{label}.{label}{i:03}.i2p");
+    for i in 0..1000 {
+        names.set(&name(i), destination).unwrap();
+    }
+    let mut openings = Vec::new();
+    for _ in 0..settings.addresses {
+        let mut opening = Box::pin(handle.open_address(Default::default()));
+        assert!(futures::poll!(&mut opening).is_pending());
+        openings.push(opening);
+    }
+    // Eight full addresses waiting for publication, the rest still queued.
+    let mut destinations = Vec::new();
+    for seed in 91..99 {
+        destinations.push(requests.next(sim.env(seed)).await.unwrap());
+    }
+    let before = budget.snapshot();
+    assert!(matches!(
+        active.seed(&env, &[signer()]).await.unwrap(),
+        Seed::Imported { added: 1, .. }
+    ));
+    let seeded = budget.snapshot();
+    check(&seeded);
+    assert_eq!(
+        seeded.get(Class::Control).high_water,
+        before.get(Class::Control).used + crate::bootstrap::CONTROL_BYTES
+    );
+    assert_eq!(
+        seeded.get(Class::Directory).high_water,
+        before.get(Class::Directory).used + crate::bootstrap::DIRECTORY_BYTES
+    );
+    assert!(seeded.classes.iter().all(|usage| usage.refusals == 0));
+    eprintln!("cold_start={seeded:?}");
     let remote: Vec<_> = (4..12)
         .map(|seed| Bytes::copy_from_slice(&lease::destination(&[seed; 32], &[9; 352]).unwrap()))
         .collect();
@@ -302,8 +431,8 @@ async fn exercise(rounds: u32) {
         Bytes::copy_from_slice(&local),
         [3; 32].into(),
         budget.clone(),
-        tcp.workers.clone(),
-        caps.generation,
+        Arc::new(Workers::new(budget.clone()).unwrap()),
+        active.generation(),
         256,
     )
     .unwrap();
@@ -315,19 +444,35 @@ async fn exercise(rounds: u32) {
                 .1
         })
         .collect();
-    let measured = pressure(&budget, &sim, &env, rounds);
-    assert_eq!(budget.snapshot().get(Class::Links).used, 0);
-    streams.revoke();
-    drop((handles, streams, directory, relay, tcp, destination));
-    assert!(matches!(opening.await, Err(crate::address::Error::Down)));
-    // Worker result delivery can precede release of its scratch permit.
-    // Use full availability as a completion barrier after measuring peaks.
-    drop(
-        budget
-            .wait(Class::Control, budget.limit(Class::Control))
-            .await
-            .unwrap(),
+    let measured = if rounds > 0 {
+        pressure(&budget, &sim, &env, rounds)
+    } else {
+        budget.snapshot()
+    };
+    // Both live UDP sockets retain their receive batches.
+    assert_eq!(
+        budget.snapshot().get(Class::Links).used,
+        seeded.get(Class::Links).used
     );
+    sim.advance(Duration::from_secs(600));
+    assert!(matches!(
+        active.seed(&env, &[signer()]).await.unwrap(),
+        Seed::Imported { added: 0, .. }
+    ));
+    active.save_due(&env).await.unwrap();
+    check(&budget.snapshot());
+    streams.revoke();
+    drop((handles, streams, destinations, requests, controllers, hubs));
+    assert!(matches!(
+        active.shutdown(&env).await.unwrap(),
+        Shutdown::Stopped
+    ));
+    assert_eq!(names.resolve(&name(999)).unwrap(), destination);
+    drop(names);
+    for opening in openings {
+        assert!(matches!(opening.await, Err(crate::address::Error::Down)));
+    }
+    assert_eq!(net.v4.bindings().udp + net.v6.bindings().udp, 0);
     for usage in budget.snapshot().classes {
         assert_eq!(usage.used, 0);
         assert_eq!(budget.used(usage.class), 0);

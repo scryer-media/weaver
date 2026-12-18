@@ -37,6 +37,19 @@ pub trait RouterNet: Send + Sync + 'static {
     /// A UDP socket of `family`; None on a route that carries no UDP for it.
     fn udp(&self, family: Family) -> BoxFuture<'_, MayOpen<dyn Datagrams>>;
 
+    /// Set the identity's retained direct port before the first bind.
+    /// Forwarded ports are always selected by their own route provider.
+    fn retain_port(&self, _port: u16) {}
+
+    /// Pending relay discovery is operator demand even before publication.
+    fn discovering_endpoint(&self) -> bool {
+        false
+    }
+
+    /// A completed three-party peer test is evidence only. The provider
+    /// decides whether to start a new generation with this endpoint.
+    fn verified_endpoint(&self, _endpoint: SocketAddr) {}
+
     /// What the route can do now, and as it changes.
     fn capabilities(&self) -> watch::Receiver<Capabilities>;
 }

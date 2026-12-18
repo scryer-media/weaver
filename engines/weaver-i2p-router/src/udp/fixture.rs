@@ -90,7 +90,7 @@ async fn carry(
     child: Option<Child>,
     carrier: Carrier,
 ) -> io::Result<(Arc<dyn RouterNet>, Counters)> {
-    if !matches!(remote.ip(), IpAddr::V4(ip) if matches!(ip.octets(),[10,77,190,2 | 3]|[10,78,190,5]|[10,79,190,6]))
+    if !matches!(remote.ip(), IpAddr::V4(ip) if matches!(ip.octets(),[10,77,190,2 | 3]|[10,78,190,5]|[10,79,190,6]|[10,76,190,7]))
         || remote.port() == 0
         || !(1280..=1472).contains(&payload)
     {

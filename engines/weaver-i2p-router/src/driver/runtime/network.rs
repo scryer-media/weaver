@@ -176,7 +176,7 @@ impl Network {
                 if mismatch {
                     self.verified_until = None;
                 }
-                test = Some((id, session, observed, mismatch));
+                test = Some((id, session, observed));
             } else {
                 self.via = None
             }
@@ -187,11 +187,9 @@ impl Network {
                 actions: ctl.tick(&mut clock, generation).unwrap_or_default(),
                 ..Reply::default()
             };
-            if let Some((id, session, observed, mismatch)) = test {
+            if let Some((id, session, observed)) = test {
                 reply.session = Some(id);
-                if !mismatch
-                    && let Ok(actions) = ctl.begin_test(&mut clock, generation, session, observed)
-                {
+                if let Ok(actions) = ctl.begin_test(&mut clock, generation, session, observed) {
                     reply.actions.extend(actions);
                 }
                 if ctl.introducers(clock.now()).count() < 3
@@ -218,9 +216,24 @@ impl Network {
             &a.directory,
             reply.actions.into_iter(),
             reply.compressed.as_ref(),
-        )? {
-            self.verified_until =
-                (status == Status::Reachable).then(|| env.now() + Duration::from_secs(360));
+        )? && status != Status::Reachable
+        {
+            self.verified_until = None;
+        }
+        if let Some(endpoint) = self
+            .controller
+            .as_mut()
+            .and_then(Controller::take_confirmed)
+        {
+            let saved = a
+                .caps
+                .borrow()
+                .family(self.family)
+                .and_then(|family| family.inbound);
+            self.verified_until = saved
+                .filter(|(addr, _)| *addr == endpoint)
+                .map(|_| env.now() + Duration::from_secs(360));
+            a.owner.net.verified_endpoint(endpoint);
         }
         Ok(())
     }
@@ -374,7 +387,7 @@ impl Network {
                     for input in batch {
                         state.turn.spend(env, 1).await;
                         check(&a.caps, a.generation)?;
-                        state.receive(a, env, &port, &input.bytes)?
+                        state.receive(a, env, &port, &input.bytes, None)?
                     }
                 }
             }

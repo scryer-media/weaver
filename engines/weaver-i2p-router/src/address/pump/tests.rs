@@ -46,10 +46,15 @@ impl Fixture {
                 .poll(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
         );
-        let (mut pump, port) =
-            Pump::start(opens.recv().await.unwrap(), sim.env(83), &router, workers)
-                .await
-                .unwrap();
+        let (mut pump, port) = Pump::start(
+            opens.recv().await.unwrap(),
+            sim.env(83),
+            &router,
+            workers,
+            Arc::default(),
+        )
+        .await
+        .unwrap();
         pump.crypto
             .as_mut()
             .unwrap()
@@ -81,6 +86,17 @@ impl Fixture {
             .unwrap();
         rx
     }
+}
+
+#[tokio::test]
+async fn unreadable_packets_never_count_as_stream_traffic() {
+    let mut f = Fixture::new().await;
+    let wire = Bytes::from_static(&[0; 16]);
+    let charge = f.budget.charge(Class::Reassembly, wire.len()).unwrap();
+    f.pump.event(Input::Packet(wire, charge)).await.unwrap();
+    assert_eq!(f.pump.counts.unclassified.read().discarded, 16);
+    assert_eq!(f.pump.counts.streams.read().received, 0);
+    assert_eq!(f.pump.counts.directory.read().received, 0);
 }
 
 #[tokio::test]

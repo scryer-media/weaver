@@ -5,7 +5,7 @@
 //! Only the Bootstrap port may supply accepted sources.
 use super::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub limits: Limits,
     pub memory_mib: u32,
@@ -20,8 +20,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             limits: Limits::default(),
-            // The 64 MiB pressure profile on ARM64 Android retained control
-            // capacity and released every class after 65,536 rounds.
+            // Android uses the minimum budget exercised by the offline
+            // pressure fixture. Device RSS requires a separate measurement.
             memory_mib: if cfg!(target_os = "android") { 64 } else { 128 },
             udp_links: 128,
             addresses: 8,
@@ -58,6 +58,19 @@ impl Settings {
         }
         Ok(())
     }
+    /// Link and address counts size the socket ledger, queues and indices
+    /// at startup. A route family or relay mode change replaces sockets.
+    pub fn can_apply(mut self, next: Self) -> bool {
+        self.limits.inbound_kib = next.limits.inbound_kib;
+        self.limits.outbound_kib = next.limits.outbound_kib;
+        if let (Some(current), Some(new)) = (&mut self.relay, next.relay) {
+            current.share_percent = new.share_percent;
+            current.max_tunnels = new.max_tunnels;
+            current.stop_after = new.stop_after;
+        }
+        self == next && next.validate().is_ok()
+    }
+
     pub fn socket_ceiling(&self) -> u32 {
         u32::from(self.limits.links) + u32::from(self.udp_links) + 4
     }
@@ -73,7 +86,7 @@ impl Settings {
 
 pub struct Configured {
     router: Router,
-    settings: Settings,
+    pub(super) settings: Settings,
 }
 
 impl Configured {
@@ -84,9 +97,14 @@ impl Configured {
         settings: Settings,
     ) -> Result<Self> {
         settings.validate()?;
-        let mut router = Router::new(net, port, store, Budget::new(settings.memory_mib)?)?;
+        let mut router = Router::new(net, port, store, Budget::configured(settings.memory_mib)?)?;
         router.settings = Some(settings);
         Ok(Self { router, settings })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn budget(&self) -> Budget {
+        self.router.budget.clone()
     }
 
     /// Staying idle opens no sockets, fetches no source and performs no

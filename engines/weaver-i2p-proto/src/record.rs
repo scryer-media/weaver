@@ -285,6 +285,7 @@ pub struct VerifiedRouterInfo<'a>(RouterInfo<'a>);
 
 /// Keep the exact authenticated bytes, detached from the incoming buffer.
 /// Only the enforcing parser can construct or mutate this proof.
+#[derive(Clone)]
 pub struct SignedRecord(bytes::Bytes);
 
 impl SignedRecord {

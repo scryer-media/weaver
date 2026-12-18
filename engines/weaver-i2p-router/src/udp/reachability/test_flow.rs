@@ -420,7 +420,12 @@ impl Controller {
                 let observed = reported.ok_or(Error::Address)?;
                 self.endpoint(observed)?;
                 self.pending.remove(&test.nonce);
-                if trial.reachable {
+                // The unsolicited probe proves inbound reachability. Only
+                // adopt an endpoint after the helper independently reports
+                // the same address and port as the original session.
+                if trial.reachable && observed == trial.request.address {
+                    self.confirmed = Some(observed);
+                    self.status = Status::Reachable;
                     return Ok(Vec::new());
                 }
                 self.status = if observed.port() == trial.request.address.port() {

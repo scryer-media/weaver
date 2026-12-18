@@ -72,9 +72,7 @@ impl Handle {
             MessageType::DatabaseStore if bytes[32] & 0x0f == 0 => {
                 // Retain the output credit across worker completion until the
                 // owning directory consumes or discards this result.
-                let charge = request
-                    .budget
-                    .charge(Class::Directory, bytes.len() + ROUTER_INFO_MAX + 128)?;
+                let charge = request.budget.charge(bytes.len() + ROUTER_INFO_MAX + 128)?;
                 (Body::Compressed(bytes.to_vec()), charge)
             }
             MessageType::DatabaseSearchReply => {
@@ -84,7 +82,7 @@ impl Handle {
                 if count > MAX_RESULTS || !bytes.ends_with(request.peer.as_bytes()) {
                     return Err(Error::Unsolicited);
                 }
-                let charge = request.budget.charge(Class::Directory, count * 128 + 256)?;
+                let charge = request.budget.charge(count * 128 + 256)?;
                 let mut peers = Vec::with_capacity(count);
                 let mut seen = std::collections::HashSet::with_capacity(count);
                 for &hash in bytes[33..].as_chunks::<32>().0.iter().take(count) {

@@ -91,29 +91,23 @@ impl Socks5Datagrams {
     // A socket, once its first association is up or has failed. Either way
     // it stays bound: a failed association is asked for again.
     pub(super) async fn open(&self) -> Socks5Socket {
-        let (states, mut watching) = watch::channel(State::Starting);
+        let (states, watching) = watch::channel(State::Starting);
         let association = Association {
             hop: Arc::clone(&self.hop),
             relay: Arc::clone(&self.relay),
             pause: Arc::clone(&self.pause),
         };
-        let task = tokio::spawn(association.run(states));
-        let link_mtu = match watching
-            .wait_for(|state| !matches!(state, State::Starting))
-            .await
-            .map(|state| state.clone())
-        {
-            Ok(State::Up(relayed)) => relayed
-                .socket
-                .link_mtu()
-                .map(|mtu| mtu.saturating_sub(HEADER_ROOM)),
-            _ => None,
-        };
-        Socks5Socket {
+        // Own the task before the first wait so a cancelled bind also
+        // ends the control dial and any later attempts.
+        let mut socket = Socks5Socket {
             states: watching,
-            task,
-            link_mtu,
-        }
+            task: tokio::spawn(association.run(states)),
+        };
+        let _ = socket
+            .states
+            .wait_for(|state| !matches!(state, State::Starting))
+            .await;
+        socket
     }
 }
 
@@ -218,9 +212,8 @@ impl Association {
             },
             addresses: Vec::new(),
         };
-        let mut dialed = hop
-            .inner
-            .dial(&endpoint)
+        let names = crate::endpoint_names::of_endpoint(&hop.endpoint_names);
+        let mut dialed = super::Names::scope(Some(names), hop.inner.dial(&endpoint))
             .await
             .map_err(|error| Failure::Failed(error.to_string()))?;
         let named = tokio::time::timeout(hop.timeout, async {
@@ -426,7 +419,6 @@ fn down() -> io::Error {
 pub(super) struct Socks5Socket {
     states: watch::Receiver<State>,
     task: tokio::task::JoinHandle<()>,
-    link_mtu: Option<u16>,
 }
 
 impl Socks5Socket {
@@ -503,7 +495,10 @@ impl DatagramSocket for Socks5Socket {
     }
 
     fn link_mtu(&self) -> Option<u16> {
-        self.link_mtu
+        let State::Up(relayed) = &*self.states.borrow() else {
+            return None;
+        };
+        relayed.socket.link_mtu()?.checked_sub(HEADER_ROOM)
     }
 
     fn is_closed(&self) -> bool {
@@ -530,16 +525,22 @@ impl DatagramTransport for EgressDatagrams {
     }
 
     async fn bind(&self, peer: SocketAddr) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+        let binding = self.0.binding().clone();
+        let mtu = tokio::task::spawn_blocking(move || {
+            binding.link_mtu().ok()?[usize::from(peer.is_ipv6())]
+        })
+        .await
+        .unwrap_or_default();
         let socket = UdpSocketFactory::bind(self.0.as_ref(), peer)
             .and_then(tokio::net::UdpSocket::from_std)
             .map_err(|error| {
                 TunnelError::Engine(format!("{}: {error}", Said::SocketSetup.text()))
             })?;
-        Ok(Arc::new(EgressSocket(socket)))
+        Ok(Arc::new(EgressSocket(socket, mtu)))
     }
 }
 
-struct EgressSocket(tokio::net::UdpSocket);
+struct EgressSocket(tokio::net::UdpSocket, Option<u16>);
 
 #[async_trait::async_trait]
 impl DatagramSocket for EgressSocket {
@@ -553,7 +554,7 @@ impl DatagramSocket for EgressSocket {
         self.0.local_addr().ok()
     }
     fn link_mtu(&self) -> Option<u16> {
-        None
+        self.1
     }
     fn is_closed(&self) -> bool {
         false

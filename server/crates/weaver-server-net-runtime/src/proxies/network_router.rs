@@ -3,11 +3,12 @@
 
 //! One revocable path immediately below a built-in I2P hop. All peer
 //! endpoints are untrusted, even those covered by a router signature.
+use crate::proxies::socket_ledger::{RouterAccount, RouterSocket, RouterSocketLedger};
 use std::{
     io::{self, ErrorKind},
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     task::{Context, Poll},
     time::{Instant, SystemTime},
 };
@@ -108,22 +109,57 @@ trait Bound: Send + Sync {
     fn close(&self);
 }
 
+struct Charged<T> {
+    socket: T,
+    charge: RouterSocket,
+}
+
+type Prepared = Charged<Arc<dyn weaver_tunnel::endpoint::DatagramSocket>>;
+
 pub struct Sockets {
     leg: Arc<Revocable>,
+    account: RouterAccount,
+    direct_port: Option<OnceLock<u16>>,
+    discover: Option<Family>,
+    next_endpoint: OnceLock<SocketAddr>,
+    // Each SOCKS5 UDP association holds its own control stream.
+    socks_hops: u32,
     caps: watch::Sender<Capabilities>,
     generation: Generation,
     // One listener and one UDP binding per address family.
     bound: Mutex<[Option<Weak<dyn Bound>>; 3]>,
-    prepared: Mutex<[Option<Arc<dyn weaver_tunnel::endpoint::DatagramSocket>>; 2]>,
+    prepared: Mutex<[Option<Prepared>; 2]>,
 }
 
 impl Sockets {
-    pub fn new(
+    #[cfg(test)]
+    fn new(
         inner: Arc<dyn Dialer>,
         key: RouteKey,
         generation: Generation,
         ipv4: Option<FamilyCaps>,
         ipv6: Option<FamilyCaps>,
+    ) -> Arc<Self> {
+        let ceiling = weaver_i2p_router::driver::Settings::default().socket_ceiling();
+        Self::on_route(
+            inner,
+            key,
+            generation,
+            ipv4,
+            ipv6,
+            RouterSocketLedger::default().account(key, ceiling),
+            0,
+        )
+    }
+
+    fn on_route(
+        inner: Arc<dyn Dialer>,
+        key: RouteKey,
+        generation: Generation,
+        ipv4: Option<FamilyCaps>,
+        ipv6: Option<FamilyCaps>,
+        account: RouterAccount,
+        socks_hops: u32,
     ) -> Arc<Self> {
         let leg = Arc::new(Revocable::new(inner));
         let inbound = leg.clone().inbound();
@@ -135,7 +171,11 @@ impl Sockets {
                         .is_some_and(|provider| match provider.forwarding() {
                             PortForwarding::Fixed(port) => addr.port() == port,
                             PortForwarding::None => {
-                                *source == weaver_i2p_router::AddressSource::Configured
+                                matches!(
+                                    source,
+                                    weaver_i2p_router::AddressSource::Configured
+                                        | weaver_i2p_router::AddressSource::Observed
+                                )
                             }
                             PortForwarding::NatPmp { .. } => false,
                         })
@@ -151,6 +191,11 @@ impl Sockets {
         let route = (ipv4.is_some() || ipv6.is_some()).then_some(key);
         Arc::new(Self {
             leg,
+            account,
+            direct_port: None,
+            discover: None,
+            next_endpoint: OnceLock::new(),
+            socks_hops,
             generation,
             caps: watch::Sender::new(Capabilities {
                 generation,
@@ -188,6 +233,20 @@ impl Sockets {
         Ok(())
     }
 
+    // Both link dials and HTTPS source dials use this leg. A failed or
+    // cancelled open drops the charge here. Once open, the leg reports
+    // closure even if the caller retains a revoked stream.
+    async fn dial(&self, target: &Target) -> io::Result<Dialed> {
+        self.check()?;
+        let charge = self.account.take()?;
+        let dialed = self
+            .leg
+            .dial(target)
+            .await
+            .map_err(|_| io::Error::from(ErrorKind::ConnectionRefused))?;
+        Ok(charged_stream(dialed, charge))
+    }
+
     fn register(&self, slot: usize, handle: Arc<dyn Bound>) -> io::Result<()> {
         let mut bound = self.bound.lock().expect("router bindings");
         self.check()?;
@@ -214,6 +273,39 @@ impl Drop for Sockets {
 }
 
 impl RouterNet for Sockets {
+    fn discovering_endpoint(&self) -> bool {
+        self.discovering()
+    }
+
+    fn retain_port(&self, port: u16) {
+        if port >= 1024
+            && let Some(direct) = &self.direct_port
+        {
+            let _ = direct.set(port);
+        }
+    }
+
+    fn verified_endpoint(&self, endpoint: SocketAddr) {
+        let family = Family::of(&endpoint);
+        if self.discover != Some(family) || !public_endpoint(endpoint) || self.check().is_err() {
+            return;
+        }
+        let Some(caps) = self.caps.borrow().family(family).cloned() else {
+            return;
+        };
+        if caps.udp_payload_max.is_none()
+            || caps.inbound.is_some_and(|(addr, _)| addr == endpoint)
+            || self.bind_port(&caps) != endpoint.port()
+        {
+            return;
+        }
+        // A new public IP requires a fresh identity. Never amend a live
+        // generation in place, even when the port has not changed.
+        if self.next_endpoint.set(endpoint).is_ok() {
+            self.revoke();
+        }
+    }
+
     fn capabilities(&self) -> watch::Receiver<Capabilities> {
         self.caps.subscribe()
     }
@@ -231,11 +323,7 @@ impl RouterNet for Sockets {
                 addresses: vec![to.ip()],
                 purpose: Purpose::Torrent,
             };
-            let dialed = self
-                .leg
-                .dial(&target)
-                .await
-                .map_err(|_| io::Error::from(ErrorKind::ConnectionRefused))?;
+            let dialed = self.dial(&target).await?;
             self.routed(stream(dialed))
         })
     }
@@ -256,6 +344,7 @@ impl RouterNet for Sockets {
             }
             let provider = self.leg.clone().inbound().ok_or_else(down)?;
             let forwarded = matches!(provider.forwarding(), PortForwarding::Fixed(_));
+            let charge = self.account.take()?;
             let socket = tokio::select! {
                 biased;
                 _ = self.leg.cancelled() => return Err(down()),
@@ -267,7 +356,8 @@ impl RouterNet for Sockets {
                 return Err(ErrorKind::AddrNotAvailable.into());
             }
             let held = Arc::new(Listening {
-                socket: Mutex::new(Some(Arc::from(socket))),
+                socket: Mutex::new(Some(Arc::new(Charged { socket, charge }))),
+                account: self.account.clone(),
                 family: Family::of(&address),
                 leg: self.leg.clone(),
             });
@@ -282,8 +372,11 @@ impl RouterNet for Sockets {
     }
 }
 
+type ChargedListener = Charged<Box<dyn InboundListener>>;
+
 struct Listening {
-    socket: Mutex<Option<Arc<dyn InboundListener>>>,
+    socket: Mutex<Option<Arc<ChargedListener>>>,
+    account: RouterAccount,
     family: Family,
     leg: Arc<Revocable>,
 }
@@ -307,14 +400,17 @@ impl Listener for Incoming {
                 .clone()
                 .ok_or_else(down)?;
             loop {
+                let charge = self.0.account.take()?;
                 let dialed = tokio::select! {
                     biased;
                     _ = self.0.leg.cancelled() => return Err(down()),
-                    accepted = socket.accept() => accepted.map_err(|_|down())?,
+                    accepted = socket.socket.accept() => accepted.map_err(|_|down())?,
                 };
                 if let Some(from) = dialed.peer.filter(|from| admitted(*from, self.0.family)) {
-                    return Ok((stream(dialed), from));
+                    return Ok((stream(charged_stream(dialed, charge)), from));
                 }
+                drop(dialed);
+                drop(charge);
                 tokio::task::yield_now().await;
             }
         })
@@ -324,6 +420,13 @@ impl Listener for Incoming {
 // The tunnel stream is Send. The router asks for Sync too, but all
 // polling is exclusive and never takes a lock.
 struct Tracked(Mutex<Box<dyn TunnelStream>>);
+
+fn charged_stream(dialed: Dialed, charge: RouterSocket) -> Dialed {
+    dialed.outcome.on_close(move || {
+        let _ = &charge;
+    });
+    dialed
+}
 
 fn stream(mut dialed: Dialed) -> Stream {
     if let Some(setup) = dialed.setup.take() {

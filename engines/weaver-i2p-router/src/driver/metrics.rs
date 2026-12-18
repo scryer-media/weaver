@@ -3,7 +3,7 @@
 
 //! Generation-local totals shared by sockets even when the caller owns
 //! the hub. Dropping a pending handshake never counts as a live link.
-use crate::bootstrap;
+use crate::{BootstrapError, SourceId, bootstrap};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
@@ -33,13 +33,37 @@ pub(crate) struct Links {
     pub(crate) udp: Gauge,
     discarded: AtomicU64,
     resends: AtomicU64,
+    resend_bytes: AtomicU64,
+    tcp_framing: AtomicU64,
+    udp_framing: AtomicU64,
+    pub(crate) direct_directory: Totals,
+    pub(crate) unclassified: Totals,
+    pub(crate) transit: Arc<Totals>,
 }
 impl Links {
     pub(crate) fn discard(&self, bytes: usize) {
         self.discarded.fetch_add(bytes as u64, Relaxed);
     }
-    pub(crate) fn resend(&self, packets: usize) {
+    pub(crate) fn resend(&self, packets: usize, bytes: usize) {
         self.resends.fetch_add(packets as u64, Relaxed);
+        self.resend_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+    pub(crate) fn resend_bytes(&self) -> u64 {
+        self.resend_bytes.load(Relaxed)
+    }
+    // Count bytes added by sealing at the frame boundary, even when a
+    // later write fails. Never infer overhead from unrelated wire totals.
+    pub(crate) fn framed_tcp(&self, bytes: usize) {
+        self.tcp_framing.fetch_add(bytes as u64, Relaxed);
+    }
+    pub(crate) fn framed_udp(&self, bytes: usize) {
+        self.udp_framing.fetch_add(bytes as u64, Relaxed);
+    }
+    pub(crate) fn framing(&self) -> (u64, u64) {
+        (
+            self.tcp_framing.load(Relaxed),
+            self.udp_framing.load(Relaxed),
+        )
     }
     pub(crate) fn discarded(&self) -> u64 {
         self.discarded.load(Relaxed)
@@ -68,49 +92,160 @@ pub struct BootstrapTotals {
     pub single_source: u64,
 }
 
+/// One-based position in the accepted list. Never include an authority,
+/// path, storage id or nested transport error in a diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceIssue {
+    pub position: u8,
+    pub reason: &'static str,
+}
+
+fn source_issues(
+    order: Vec<SourceId>,
+    failures: &[(SourceId, bootstrap::Failure)],
+) -> Arc<[SourceIssue]> {
+    use bootstrap::Failure;
+    let positions: std::collections::HashMap<_, _> = order
+        .into_iter()
+        .take(32)
+        .enumerate()
+        .map(|(i, id)| (id, i as u8 + 1))
+        .collect();
+    failures
+        .iter()
+        .filter_map(|(id, failure)| {
+            let position = *positions.get(id)?;
+            let reason = match failure {
+                Failure::Fetch(error) => match error {
+                    BootstrapError::UnknownSource => "Source is no longer accepted",
+                    BootstrapError::RouteDown => "Route unavailable",
+                    BootstrapError::Name => "Check the source and DNS profile",
+                    BootstrapError::AddressFamily => {
+                        "Use DNS that returns addresses on an enabled IP family"
+                    }
+                    BootstrapError::Connect(_) => "Could not connect",
+                    BootstrapError::Certificate => "TLS certificate refused",
+                    BootstrapError::Status(_) => "Unexpected HTTP status",
+                    BootstrapError::Redirected => "Redirect refused",
+                    BootstrapError::TooLarge => "File exceeds 512 KiB",
+                    BootstrapError::Read(_) => "Could not read file",
+                },
+                Failure::Envelope(weaver_i2p_proto::su3::Error::Expired) => "SU3 file expired",
+                Failure::Envelope(weaver_i2p_proto::su3::Error::WrongSigner) => {
+                    "SU3 signer is not trusted"
+                }
+                Failure::Envelope(_) => "Invalid SU3 file or signature",
+                Failure::Archive => "Invalid reseed archive",
+                Failure::Limit => "Archive exceeds size or record limit",
+                Failure::Empty => "No usable router records",
+                Failure::Duplicate => "No new router records",
+            };
+            Some(SourceIssue { position, reason })
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct Progress {
     pub blocked: Option<Reason>,
     pub seeds: BootstrapTotals,
+    pub issues: Arc<[SourceIssue]>,
     pub wakeups: u64,
 }
 
 impl Progress {
-    pub fn failed(&mut self, error: &bootstrap::Error) {
+    pub fn failed(&mut self, error: &bootstrap::Error, order: Vec<SourceId>) {
         use bootstrap::Error;
         self.blocked = match error {
-            Error::NoSources => Some(Reason::NeedsSources),
-            Error::InvalidManifest => Some(Reason::InvalidSources),
+            Error::NoSources => {
+                self.issues = Arc::default();
+                Some(Reason::NeedsSources)
+            }
+            Error::InvalidManifest => {
+                self.issues = Arc::default();
+                Some(Reason::InvalidSources)
+            }
             Error::Failed(failures) => {
+                self.issues = source_issues(order, failures);
                 self.seeds.source_failures += failures.len() as u64;
                 Some(Reason::BootstrapFailed)
             }
-            _ => None,
+            // An interrupted pass gives no new verdict on the sources.
+            Error::Route | Error::Budget(_) | Error::Worker(_) => self.blocked,
         };
         self.seeds.failed += 1;
     }
-    pub fn imported(&mut self, added: usize, failures: usize, single: bool) {
+    pub fn imported(
+        &mut self,
+        added: usize,
+        failures: &[(SourceId, bootstrap::Failure)],
+        single: bool,
+        order: Vec<SourceId>,
+    ) {
+        self.issues = source_issues(order, failures);
         self.blocked = None;
         self.seeds.succeeded += 1;
         self.seeds.imported += added as u64;
-        self.seeds.source_failures += failures as u64;
+        self.seeds.source_failures += failures.len() as u64;
         self.seeds.single_source += u64::from(single);
     }
 }
 
-/// Logical I2NP lengths at the message boundary. These include stream
+#[test]
+fn bootstrap_issues_hide_transport_details_and_expire_on_success() {
+    let mut progress = Progress::default();
+    let order = vec![SourceId(55), SourceId(7)];
+    let problem =
+        bootstrap::Failure::Fetch(BootstrapError::Connect(std::io::Error::other("sensitive")));
+    progress.failed(
+        &bootstrap::Error::Failed(vec![(SourceId(7), problem)]),
+        order.clone(),
+    );
+    assert_eq!(
+        &*progress.issues,
+        &[SourceIssue {
+            position: 2,
+            reason: "Could not connect"
+        }]
+    );
+    let previous = progress.issues.clone();
+    progress.failed(
+        &bootstrap::Error::Budget(crate::budget::Error::Exhausted(
+            crate::budget::Class::Control,
+        )),
+        order.clone(),
+    );
+    assert_eq!(progress.issues, previous);
+    assert_eq!(progress.blocked, Some(Reason::BootstrapFailed));
+    progress.imported(
+        4,
+        &[(SourceId(55), bootstrap::Failure::Empty)],
+        false,
+        order.clone(),
+    );
+    assert_eq!(progress.issues[0].position, 1);
+    progress.imported(4, &[], false, order);
+    assert!(progress.issues.is_empty());
+    assert_eq!(progress.seeds.source_failures, 2);
+}
+
+/// Logical message and router record lengths. These include stream
 /// control, encryption and headers within the message. They do not measure
 /// torrent payload, transport padding, retransmissions or socket bytes.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct MessageBytes {
     pub queued: u64,
     pub received: u64,
+    /// Known rejections before or after queueing. This can overlap
+    /// received or queued bytes and must not be subtracted from either.
+    pub discarded: u64,
 }
 
 #[derive(Default)]
 pub(crate) struct Totals {
     queued: AtomicU64,
     received: AtomicU64,
+    discarded: AtomicU64,
 }
 impl Totals {
     pub(crate) fn queued(&self, n: usize) {
@@ -119,10 +254,14 @@ impl Totals {
     pub(crate) fn received(&self, n: usize) {
         self.received.fetch_add(n as u64, Relaxed);
     }
+    pub(crate) fn discarded(&self, n: usize) {
+        self.discarded.fetch_add(n as u64, Relaxed);
+    }
     pub(crate) fn read(&self) -> MessageBytes {
         MessageBytes {
             queued: self.queued.load(Relaxed),
             received: self.received.load(Relaxed),
+            discarded: self.discarded.load(Relaxed),
         }
     }
 }
@@ -131,4 +270,14 @@ impl Totals {
 pub(crate) struct AddressBytes {
     pub(crate) streams: Totals,
     pub(crate) directory: Totals,
+    pub(crate) unclassified: Totals,
+    stream_resend_bytes: AtomicU64,
+}
+impl AddressBytes {
+    pub(crate) fn stream_resend(&self, bytes: usize) {
+        self.stream_resend_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+    pub(crate) fn stream_resend_bytes(&self) -> u64 {
+        self.stream_resend_bytes.load(Relaxed)
+    }
 }

@@ -114,8 +114,59 @@ fn fake(controls: &Arc<Controls>, prepares: bool) -> (Arc<FakeLeg>, oneshot::Rec
     (leg, dropped)
 }
 
+#[test]
+fn missing_tracker_name_survives_the_route_without_building_an_http_client() {
+    use super::super::{LegClients, LegKind};
+    use weaver_torrent::{
+        AnnounceError, AnnounceErrorKind, ClientShape, ClientUse, HttpClients, HttpTarget,
+    };
+    use weaver_tunnel::pipe::{Dialer, Revocable, Target};
+
+    struct Stage(Arc<FakeLeg>);
+    #[async_trait::async_trait]
+    impl Dialer for Stage {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
+            Some(self.0.clone())
+        }
+        async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
+            panic!("unexpected dial")
+        }
+        fn budget(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+        fn describe(&self) -> String {
+            "test".into()
+        }
+    }
+    let (leg, _dropped) = fake(&Controls::new(), true);
+    let clients = LegClients::new(
+        || panic!("unexpected HTTP client"),
+        None,
+        LegKind::Ladder,
+        Arc::new(Revocable::new(Arc::new(Stage(leg)))),
+    );
+    let target = HttpTarget {
+        host: "missing.i2p",
+        port: 80,
+        addrs: &[],
+    };
+    let shape = ClientShape::of(ClientUse::Tracker { title_case: false });
+    let error = clients.client(Some(target), &shape).unwrap_err();
+    assert_eq!(
+        AnnounceError::from(&error).kind,
+        AnnounceErrorKind::UnknownI2pName
+    );
+    assert_eq!(clients.built(), 0);
+}
+
 #[async_trait::async_trait]
 impl I2pLeg for FakeLeg {
+    fn check_tracker_name(&self, host: &str) -> Result<(), weaver_tunnel::i2p::UnknownTrackerName> {
+        if host == "missing.i2p" {
+            return Err(weaver_tunnel::i2p::UnknownTrackerName);
+        }
+        Ok(())
+    }
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.controls.state.subscribe()
     }

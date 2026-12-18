@@ -28,6 +28,7 @@ pub(super) fn prepare(
     published: Option<SocketAddr>,
     now: UnixSeconds,
 ) -> Result<Identity> {
+    let mut retained_port = None;
     if let Some(mut old) = saved {
         // Even a route move is not permission to discard a corrupt identity.
         if old.format_version != FORMAT
@@ -42,6 +43,11 @@ pub(super) fn prepare(
             old.last_shutdown_at = None;
             return Ok(old);
         }
+        // Auto discovery changes the advertised IP. Keep the local bind
+        // that received the reachability proof, scoped to this route.
+        if old.route == route {
+            retained_port = Some(old.listen_port);
+        }
     }
     let mut keys = Zeroizing::new(vec![0; KEYS]);
     env.fill(&mut keys);
@@ -51,7 +57,7 @@ pub(super) fn prepare(
         route,
         format_version: FORMAT,
         keys,
-        listen_port: 49152 | u16::from_be_bytes(port),
+        listen_port: retained_port.unwrap_or(49152 | u16::from_be_bytes(port)),
         published,
         created_at: now,
         last_shutdown_at: None,

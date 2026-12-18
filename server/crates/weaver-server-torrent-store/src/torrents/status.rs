@@ -189,7 +189,9 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             Some(Err(error)) => match error.kind {
                 AnnounceErrorKind::Refused => TrackerStatus::TrackerError,
                 AnnounceErrorKind::Skipped => TrackerStatus::Unreachable,
-                AnnounceErrorKind::Failed => TrackerStatus::NotWorking,
+                AnnounceErrorKind::UnknownI2pName | AnnounceErrorKind::Failed => {
+                    TrackerStatus::NotWorking
+                }
             },
         },
         updating: announce.in_flight,
@@ -786,6 +788,7 @@ mod tests {
         for (kind, status) in [
             (AnnounceErrorKind::Refused, TrackerStatus::TrackerError),
             (AnnounceErrorKind::Skipped, TrackerStatus::Unreachable),
+            (AnnounceErrorKind::UnknownI2pName, TrackerStatus::NotWorking),
             (AnnounceErrorKind::Failed, TrackerStatus::NotWorking),
         ] {
             let failed = tracker_view(0, &announce(false, Some(Err(refused(kind)))));

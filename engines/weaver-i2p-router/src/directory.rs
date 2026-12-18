@@ -60,6 +60,17 @@ pub struct Verified {
 }
 
 impl Verified {
+    /// Share the immutable wire proof with an in-flight dial. Keep this
+    /// private to the router so address directories cannot export records.
+    pub(crate) fn for_dial(&self) -> Self {
+        Self {
+            hash: self.hash,
+            published_ms: self.published_ms,
+            floodfill: self.floodfill,
+            info: self.info.clone(),
+        }
+    }
+
     /// Call on a verification worker. Signature and metadata are checked
     /// together once, before the record can influence a lookup.
     pub fn parse(wire: Bytes, now_ms: u64) -> Result<Self> {
@@ -69,7 +80,7 @@ impl Verified {
         Self::from_checked(ri, now_ms)
     }
 
-    pub(super) fn from_checked(
+    pub(crate) fn from_checked(
         ri: weaver_i2p_proto::record::VerifiedRouterInfo<'_>,
         now_ms: u64,
     ) -> Result<Self> {
@@ -122,9 +133,11 @@ struct Entry {
     record: Verified,
     source: Source,
     floodfill_index: Option<usize>,
+    direct_floodfill: bool,
     position: usize,
     persisted: bool,
-    _bytes: Charge,
+    // None occupies one of the maximum-size slots charged with the indices.
+    bytes: Option<Charge>,
 }
 
 struct Records {
@@ -133,9 +146,14 @@ struct Records {
     _indices: Charge,
     budget: Budget,
     limit: usize,
+    slots: usize,
+    occupied: usize,
     rows: HashMap<RouterHash, Entry>,
     oldest: BTreeSet<(u64, RouterHash)>,
+    // The first direct_floodfills entries are dialable on this generation.
     floodfills: Vec<RouterHash>,
+    route: Option<crate::Capabilities>,
+    direct_floodfills: usize,
     peers: Vec<RouterHash>,
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
@@ -143,20 +161,44 @@ struct Records {
 }
 
 impl Records {
-    fn new(budget: Budget, limit: usize) -> Result<Self> {
-        let indices = budget.charge(Class::Directory, limit * 576)?;
+    fn new(budget: Budget, limit: usize, route: Option<crate::Capabilities>) -> Result<Self> {
+        // Expiry must leave enough room to import a fresh working set
+        // even if address directories have consumed every spare byte.
+        let slots = if route.is_some() && budget.has_reseed_reserve() {
+            limit.min(crate::driver::MIN_KNOWN)
+        } else {
+            0
+        };
+        let indices = budget.charge(
+            Class::Directory,
+            limit * 576 + slots * (ROUTER_INFO_MAX + 32),
+        )?;
         Ok(Self {
             _indices: indices,
             budget,
             limit,
+            slots,
+            occupied: 0,
             rows: HashMap::new(),
             oldest: BTreeSet::new(),
             floodfills: Vec::new(),
+            lookup: lookup::State::new(route.is_some()),
+            route,
+            direct_floodfills: 0,
             peers: Vec::with_capacity(limit),
             removed: HashSet::new(),
             dirty: HashSet::new(),
-            lookup: lookup::State::new(),
         })
+    }
+
+    fn move_floodfill(&mut self, from: usize, to: usize) {
+        if from != to {
+            self.floodfills.swap(from, to);
+            self.rows
+                .get_mut(&self.floodfills[to])
+                .expect("indexed peer")
+                .floodfill_index = Some(to);
+        }
     }
 
     fn remove(&mut self, hash: RouterHash) -> bool {
@@ -164,11 +206,17 @@ impl Records {
             return false;
         };
         self.oldest.remove(&(entry.record.published_ms, hash));
+        self.occupied -= usize::from(entry.bytes.is_none());
         self.peers.swap_remove(entry.position);
         if let Some(moved) = self.peers.get(entry.position) {
             self.rows.get_mut(moved).expect("peer index").position = entry.position;
         }
-        if let Some(i) = entry.floodfill_index {
+        if let Some(mut i) = entry.floodfill_index {
+            if entry.direct_floodfill {
+                self.direct_floodfills -= 1;
+                self.move_floodfill(self.direct_floodfills, i);
+                i = self.direct_floodfills;
+            }
             self.floodfills.swap_remove(i);
             if let Some(moved) = self.floodfills.get(i) {
                 self.rows
@@ -195,35 +243,68 @@ impl Records {
             return Ok(false);
         }
         let replacing = self.rows.contains_key(&hash);
+        let reuse_slot = self.rows.get(&hash).is_some_and(|old| old.bytes.is_none());
+        // Check transport compatibility once on admission. The route is
+        // generation-scoped, and selection never needs to parse the records.
+        let direct_floodfill = record.floodfill
+            && self.route.as_ref().is_none_or(|caps| {
+                crate::tcp::record::dialable(&record, caps) || crate::udp::dialable(&record, caps)
+            });
         let bytes = record.wire().len() + 32;
         // Eviction is local to this owner. Pressure in one destination
         // cannot evict another destination's peers.
         let charge = loop {
-            let oldest = self.oldest.first().copied();
             if self.rows.len() < self.limit || replacing {
+                if reuse_slot || self.occupied < self.slots {
+                    break None;
+                }
                 match self.budget.charge(Class::Directory, bytes) {
-                    Ok(c) => break c,
-                    Err(error) if oldest.is_none() => return Err(error.into()),
+                    Ok(c) => break Some(c),
+                    Err(error) if self.rows.is_empty() => return Err(error.into()),
                     Err(_) => {}
                 }
             }
-            let Some((date, id)) = oldest else {
+            let mut candidates = self.oldest.iter().copied();
+            let Some((mut date, mut id)) = candidates.next() else {
                 return Err(Error::Full);
             };
-            if (date, id) >= age_key {
+            // A newer incompatible record cannot evict the sole way back
+            // into the network. A signed update of that identity still wins.
+            if self.route.is_some()
+                && !direct_floodfill
+                && self.direct_floodfills == 1
+                && id != hash
+                && self.rows[&id].direct_floodfill
+            {
+                let Some(next) = candidates.next() else {
+                    return Ok(false);
+                };
+                (date, id) = next;
+            }
+            let first_direct =
+                self.route.is_some() && direct_floodfill && self.direct_floodfills == 0;
+            if !first_direct && (date, id) >= age_key {
                 return Ok(false);
             }
             self.remove(id);
         };
         self.remove(hash);
+        self.occupied += usize::from(charge.is_none());
         let persisted = self.removed.remove(&hash) || source == Source::Restored;
         let dirty = !matches!(source, Source::Restored | Source::Address(_));
         if dirty {
             self.dirty.insert(hash);
         }
         let floodfill_index = record.floodfill.then(|| {
+            let last = self.floodfills.len();
             self.floodfills.push(hash);
-            self.floodfills.len() - 1
+            if !direct_floodfill {
+                return last;
+            }
+            let i = self.direct_floodfills;
+            self.move_floodfill(i, last);
+            self.direct_floodfills += 1;
+            i
         });
         self.oldest.insert(age_key);
         self.peers.push(hash);
@@ -235,7 +316,8 @@ impl Records {
                 source,
                 persisted,
                 floodfill_index,
-                _bytes: charge,
+                direct_floodfill,
+                bytes: charge,
             },
         );
         Ok(true)
@@ -262,7 +344,13 @@ impl Directory {
         &self.0.rows[&self.0.peers[i]].record
     }
     pub fn new(budget: Budget) -> Result<Self> {
-        Ok(Self(Records::new(budget, ROUTERS)?))
+        Ok(Self(Records::new(budget, ROUTERS, None)?))
+    }
+    pub(crate) fn routed(budget: Budget, caps: crate::Capabilities) -> Result<Self> {
+        Ok(Self(Records::new(budget, ROUTERS, Some(caps))?))
+    }
+    pub(crate) fn has_direct_floodfill(&self) -> bool {
+        self.0.direct_floodfills != 0
     }
     pub fn len(&self) -> usize {
         self.0.rows.len()
@@ -300,6 +388,22 @@ impl Directory {
     ) -> Result<Vec<RouterHash>> {
         self.0.expire(now.0.saturating_mul(1000));
         routing::closest(target, now.0, &self.0.floodfills, count).map_err(|_| Error::Selection)
+    }
+    pub(crate) fn exploration_peers(
+        &mut self,
+        target: &[u8; 32],
+        now: UnixSeconds,
+        count: usize,
+        connected: impl Fn(&RouterHash) -> bool,
+    ) -> Result<Vec<RouterHash>> {
+        let mut peers = self.closest(target, now, count)?;
+        peers.retain(|hash| self.0.rows[hash].direct_floodfill || connected(hash));
+        if !peers.is_empty() || !self.has_direct_floodfill() {
+            return Ok(peers);
+        }
+        // The nearest floodfills can all be unreachable on this route.
+        let direct = &self.0.floodfills[..self.0.direct_floodfills];
+        routing::closest(target, now.0, direct, count).map_err(|_| Error::Selection)
     }
     pub fn expire(&mut self, now_ms: u64) {
         self.0.expire(now_ms)
@@ -343,8 +447,10 @@ impl Directory {
     }
     pub(crate) fn clear(&mut self) {
         self.0.rows.clear();
+        self.0.occupied = 0;
         self.0.oldest.clear();
         self.0.floodfills.clear();
+        self.0.direct_floodfills = 0;
         self.0.peers.clear();
         self.0.dirty.clear();
         self.0.lookup.clear();
@@ -365,7 +471,7 @@ impl AddressDirectory {
         Ok(Self {
             owner,
             generation,
-            records: Records::new(budget, ADDRESS_ROUTERS)?,
+            records: Records::new(budget, ADDRESS_ROUTERS, None)?,
         })
     }
     pub fn owner(&self) -> DestHash {

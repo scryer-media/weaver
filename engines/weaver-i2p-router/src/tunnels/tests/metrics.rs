@@ -250,9 +250,15 @@ fn only_verified_refusals_count_as_rejections() {
                 slot[217] ^= 1;
             }
         }
-        let Err(error) = pool.finish(&env, &link, None, &msg(&wire)) else {
+        let mut refusal = None;
+        let Err(error) =
+            pool.finish_observed(&env, &link, None, &msg(&wire), |owner, build, peer| {
+                refusal = Some((owner, build, peer));
+            })
+        else {
             panic!("unexpected acceptance");
         };
+        assert!(refusal == (!altered).then_some((ADDRESS, id, record.hash())));
         assert_eq!(
             matches!(error, Error::Build(build::Error::Rejected { .. })),
             !altered

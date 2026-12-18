@@ -9,6 +9,21 @@ use crate::{
 use std::sync::Mutex;
 use tokio::sync::Notify;
 
+impl Active<'_> {
+    /// The private reference routers have SSU2 disabled and cannot run
+    /// peer tests. Keep their seeded reachable identity on NTCP2 only.
+    pub(crate) fn private_relay_record(&self) {
+        assert_eq!(crate::NETWORK, 77);
+        assert!(self.listener.is_some() && self.incoming_udp.is_some());
+        self.tcp.refresh(self.run.local());
+        links::QUEUE_LOCKS.set((0, 0));
+    }
+
+    pub(crate) fn private_relay_queue_locks(&self) -> (u64, u64) {
+        links::QUEUE_LOCKS.get()
+    }
+}
+
 #[derive(Clone)]
 struct Clock(Arc<Mutex<SimEnv>>);
 impl Env for Clock {
@@ -110,8 +125,16 @@ async fn relay_stays_bound_through_wind_down_while_hidden_router_goes_idle() {
             })
             .await
             .unwrap();
+        let mut next = control.initial;
+        next.limits.outbound_kib = Some(25);
+        control.apply(next).await.unwrap();
         assert_eq!(net.bindings().udp, usize::from(relay));
         assert_eq!(net.bindings().tcp, usize::from(relay));
+        if !relay {
+            let idle = status.borrow();
+            assert_eq!(idle.tcp_links + idle.udp_links, 0);
+            assert_eq!(idle.bootstrap.failed, 1);
+        }
         assert!(!control.is_finished());
         control.shutdown().await.unwrap();
         assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
@@ -127,6 +150,10 @@ async fn relay_without_sources_is_blocked_before_binding() {
         control.diagnostics().borrow().state,
         State::Blocked(Reason::NeedsSources)
     );
+    assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
+    let mut next = control.initial;
+    next.limits.inbound_kib = Some(25);
+    control.apply(next).await.unwrap();
     assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
     control.shutdown().await.unwrap();
 }
@@ -176,6 +203,87 @@ async fn revocation_and_clean_stop_cancel_bootstrap_and_fence_address_handles() 
     }
 }
 
+#[tokio::test]
+async fn live_limits_preserve_the_generation_and_pending_download() {
+    let port = Arc::new(Held::default());
+    let (_, clock, net, configured) = configured_fixture(port.clone(), true);
+    let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
+    let control = configured.serve(clock, vec![signer]).await.unwrap();
+    port.started.notified().await;
+    let mut settings = control.initial;
+    settings.limits.inbound_kib = Some(60);
+    settings.limits.outbound_kib = Some(120);
+    let policy = settings.relay.as_mut().unwrap();
+    policy.share_percent = 50;
+    policy.max_tunnels = 20;
+    policy.stop_after = Duration::from_secs(15);
+    control.apply(settings).await.unwrap();
+    for invalid in [
+        Settings {
+            memory_mib: 256,
+            ..settings
+        },
+        Settings {
+            udp_links: 512,
+            ..settings
+        },
+        Settings {
+            relay: None,
+            ..settings
+        },
+        Settings {
+            limits: Limits {
+                inbound_kib: Some(0),
+                ..settings.limits
+            },
+            ..settings
+        },
+    ] {
+        assert!(matches!(control.apply(invalid).await, Err(Error::Settings)));
+    }
+    assert_eq!(net.bindings().udp, 1);
+    assert_eq!(net.bindings().tcp, 1);
+    assert!(!control.is_finished());
+    assert!(futures::poll!(Box::pin(port.cancelled.notified())).is_pending());
+    control.shutdown().await.unwrap();
+    port.cancelled.notified().await;
+}
+
+#[tokio::test]
+async fn owner_updates_both_transport_meters_and_advertised_tier() {
+    let (_, mut clock, _, mut configured) = configured_fixture(Arc::new(Held::default()), true);
+    let mut next = configured.settings;
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    assert_eq!(active.tier, Some(b'X'));
+    next.limits.inbound_kib = Some(100);
+    next.limits.outbound_kib = Some(200);
+    next.relay.as_mut().unwrap().share_percent = 50;
+    let (done, applied) = oneshot::channel();
+    active.apply_limits(
+        Update {
+            settings: next,
+            done,
+        },
+        now,
+        Some(&mut state),
+    );
+    applied.await.unwrap();
+    assert_eq!(active.tcp.shared.input.credit(now), 25 * 1024);
+    assert_eq!(active.tcp.shared.output.credit(now), 50 * 1024);
+    assert_eq!(active.tier, Some(b'M'));
+    assert!(active.relay.publication_due(now));
+    assert!(matches!(
+        active.shutdown(&clock).await.unwrap(),
+        Shutdown::Stopped
+    ));
+}
+
 #[test]
 fn inbound_handshake_pressure_preserves_outbound_and_worker_capacity() {
     let budget = Budget::new(64).unwrap();
@@ -191,6 +299,107 @@ fn inbound_handshake_pressure_preserves_outbound_and_worker_capacity() {
     permits.push(budget.charge(Class::Control, 512 * 1024).unwrap());
     drop(permits);
     assert_eq!(budget.used(Class::Control), 0);
+}
+
+#[tokio::test]
+async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() {
+    use crate::{AddressSource, RouterNet};
+    let (sim, mut clock, _, mut configured) = configured_fixture(Arc::new(Held::default()), true);
+    let active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let addr = ([192, 0, 2, 3], 14444).into();
+    let route = RouteKey([1; 32]);
+    let net = Arc::new(sim.router(
+        addr,
+        route,
+        FamilyCaps {
+            udp_payload_max: Some(1360),
+            inbound: Some((addr, AddressSource::Configured)),
+        },
+    ));
+    let (signed, key, _) =
+        crate::recovery::relay_identity(&mut clock, &net.capabilities().borrow());
+    let other = Tcp::new(
+        net,
+        route,
+        &clock,
+        Budget::new(64).unwrap(),
+        Limits::default(),
+        signed.clone(),
+        key,
+    )
+    .await
+    .unwrap();
+    let listener = other.listen().await.unwrap();
+    let start = Entropy::draw(&mut clock);
+    let response = Entropy::draw(&mut clock);
+    let (outbound, inbound) = tokio::join!(active.tcp.connect(&clock, signed, start), async {
+        listener
+            .accept(&clock)
+            .await
+            .unwrap()
+            .establish(&clock, response)
+            .await
+    });
+    let mut outbound = outbound.unwrap();
+    let mut inbound = inbound.unwrap();
+    let port = Port::new(&active, outbound.peer(), None).unwrap();
+    let mut own = port.for_class(Priority::Own);
+    let mut transit = port.for_class(Priority::Transit);
+    let before = active.tcp.sent_bytes();
+    let now = clock.now();
+    active.tcp.shared.transit.apply(now, Some(512));
+    for _ in 0..32 {
+        transit.enqueue(&clock, vec![0xff; 1037]).unwrap();
+    }
+    assert!(!transit.available(Priority::Transit));
+    let mut bytes = 0;
+    for (tag, count) in [(1, 16), (0xff, 1), (2, 1)] {
+        if tag == 2 {
+            // The previous transit frame spent the remaining share.
+            assert!(!port.queue_tcp(&mut outbound, now).unwrap());
+        }
+        if tag != 0xff {
+            for _ in 0..count {
+                own.enqueue(&clock, vec![tag; 1037]).unwrap();
+            }
+        }
+        links::QUEUE_LOCKS.set((0, 0));
+        assert!(port.queue_tcp(&mut outbound, now).unwrap());
+        assert_eq!(links::QUEUE_LOCKS.get(), (1, 0));
+        let expected = [tag; 1037];
+        let (sent, received) = tokio::join!(
+            outbound.flush(&clock),
+            inbound.receive(&clock, |blocks| {
+                assert!(blocks.eq(std::iter::repeat_n(Block::I2np(&expected), count)));
+            })
+        );
+        sent.unwrap();
+        received.unwrap();
+        bytes += (18 + count * 1040) as u64;
+        assert_eq!(active.tcp.sent_bytes() - before, bytes);
+    }
+    eprintln!("NTCP2 wire_bytes={bytes} local_messages=17 transit_messages=1 local_wait_frames=0");
+}
+
+#[tokio::test]
+async fn unreachable_floodfills_only_trigger_reseed_after_sustained_demand() {
+    let (clock, _, _) = fixture(Arc::new(Held::default()));
+    let start = clock.now();
+    let mut state = StateLoop::new(start);
+    let at = |seconds| start + Duration::from_secs(seconds);
+    assert!(!state.directory_stalled(start));
+    state.resume_demand(at(600), MIN_KNOWN);
+    assert!(!state.directory_stalled(at(600)));
+    assert!(!state.directory_stalled(at(734)));
+    assert!(state.directory_stalled(at(735)));
+    state.idle = Some(at(736));
+    assert!(!state.directory_stalled(at(736)));
+    state.resume_demand(at(800), MIN_KNOWN);
+    assert!(!state.directory_stalled(at(800)));
 }
 
 #[tokio::test]
@@ -275,6 +484,43 @@ async fn idle_paths_park_until_a_record_or_demand_arrives() {
 }
 
 #[tokio::test]
+async fn relay_dispatches_both_long_build_formats_to_verification() {
+    let (_, mut clock, _net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), true)
+        .await
+        .unwrap()
+        .unwrap();
+    let port = Port::new(&active, RouterHash::new([1; 32]), None).unwrap();
+    let mut state = StateLoop::new(clock.now());
+    let mut records = [0; 1 + 8 * 528];
+    records[0] = 8;
+    for (kind, payload) in [
+        (MessageType::VariableTunnelBuild, &records[..]),
+        (MessageType::TunnelBuild, &records[1..]),
+    ] {
+        let wire = Message {
+            kind,
+            id: 41,
+            expiration_ms: tcp::wall(&clock).unwrap() + 20_000,
+            payload,
+        }
+        .encode(Header::Short, 4352)
+        .unwrap();
+        state
+            .receive(&mut active, &mut clock, &port, &wire, None)
+            .unwrap();
+        assert_eq!(state.links.builds, 1);
+        // Invalid records still go through the bounded verifier and cannot create a tunnel.
+        let event = state.links.jobs.next().await.unwrap();
+        assert!(matches!(event, Event::Build(None)));
+        state.event(&mut active, &mut clock, event).await.unwrap();
+        assert_eq!(state.links.builds, 0);
+        assert_eq!(active.relay.active(), 0);
+    }
+}
+
+#[tokio::test]
 async fn independent_session_lifetimes_and_no_directory_oracle() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
     let mut a = configured
@@ -296,6 +542,7 @@ async fn independent_session_lifetimes_and_no_directory_oracle() {
     for (family, id) in [(Family::V4, 5), (Family::V6, 6)] {
         state.links.install_udp(&a, family, id, peer).unwrap();
     }
+    let mut rejected = 0u64;
     for target in [a.hash(), RouterHash::new([7; 32])] {
         let wire = weaver_i2p_proto::router_store::lookup(
             target,
@@ -304,11 +551,26 @@ async fn independent_session_lifetimes_and_no_directory_oracle() {
             tcp::wall(&clock).unwrap() + 20_000,
         )
         .unwrap();
-        state.receive(&mut a, &mut clock, &tcp, &wire).unwrap();
+        state
+            .receive(&mut a, &mut clock, &tcp, &wire, None)
+            .unwrap();
         assert!(tcp.empty());
         assert!(state.links.jobs.is_empty());
         assert!(state.lookups.is_empty());
+        rejected += wire.len() as u64;
+        assert_eq!(
+            a.tcp.shared.metrics.direct_directory.read().discarded,
+            rejected
+        );
     }
+    state
+        .receive(&mut a, &mut clock, &tcp, &[0; 3], None)
+        .unwrap();
+    assert_eq!(a.tcp.shared.metrics.unclassified.read().discarded, 3);
+    assert_eq!(
+        a.tcp.shared.metrics.direct_directory.read().discarded,
+        rejected
+    );
     assert!(state.links.ports[&peer].udp.is_none());
     state.links.closed(peer, None);
     assert_eq!(state.links.ports[&peer].udp, Some((Family::V4, 5)));

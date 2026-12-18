@@ -16,7 +16,7 @@ use crate::{
     recovery::{self, Recovery, Running},
     tcp::{self, Entropy, Limits, Link, Tcp, worker::Workers},
 };
-pub use metrics::{BootstrapTotals, MessageBytes, Reason};
+pub use metrics::{BootstrapTotals, MessageBytes, Reason, SourceIssue};
 pub use status::{Demand, Diagnostics, State};
 use std::{
     sync::Arc,
@@ -24,7 +24,7 @@ use std::{
 };
 use tokio::sync::watch;
 
-const MIN_KNOWN: usize = 50;
+pub(crate) const MIN_KNOWN: usize = 50;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -171,13 +171,14 @@ impl Router {
             settings.check_route(&initial)?;
         }
         let udp_links = self.settings.map_or(128, |s| s.udp_links);
-        let mut directory = Directory::new(self.budget.clone())?;
+        let mut directory = Directory::routed(self.budget.clone(), initial.clone())?;
         let endpoint = policy.map(|p| p.endpoint(&initial)).transpose()?;
         let mut run = self
             .recovery
             .start(env, caps.clone(), endpoint, reset)
             .await?;
         check(&caps, generation)?;
+        self.net.retain_port(run.listen_port());
         let tier = policy.map(|p| p.tier(limits));
         let hidden = run.local();
         if let Some(band) = tier {
@@ -186,7 +187,7 @@ impl Router {
         run.restore(&mut directory, env).await?;
         check(&caps, generation)?;
         let needs_sources = self.settings.is_some()
-            && directory.len() < MIN_KNOWN
+            && (directory.len() < MIN_KNOWN || !directory.has_direct_floodfill())
             && self.port.sources().is_empty();
         let tcp = Tcp::with_workers(
             self.net.clone(),
@@ -389,6 +390,9 @@ impl<'a> Active<'a> {
     pub fn known(&self) -> usize {
         self.directory.len()
     }
+    fn needs_seed(&self) -> bool {
+        self.known() < MIN_KNOWN || !self.directory.has_direct_floodfill()
+    }
     pub fn generation(&self) -> Generation {
         self.generation
     }
@@ -421,7 +425,7 @@ impl<'a> Active<'a> {
             .try_into()
             .map_err(|_| Error::Clock)?;
         self.directory.expire(now_ms);
-        if self.directory.len() >= MIN_KNOWN {
+        if !self.needs_seed() {
             self.retry.at = None;
             self.progress.blocked = None;
             return Ok(Seed::Ready);
@@ -429,7 +433,7 @@ impl<'a> Active<'a> {
         if let Some(at) = self.retry.at
             && at > env.now()
         {
-            if self.retry.complete && !self.directory.is_empty() {
+            if self.retry.complete && self.directory.has_direct_floodfill() {
                 return Ok(Seed::Ready);
             }
             return Ok(Seed::Waiting(at));
@@ -456,7 +460,7 @@ impl<'a> Active<'a> {
             Ok(batch) if batch.generation == self.generation => batch.value,
             Ok(_) | Err(bootstrap::Error::Route) => return Err(Error::Route),
             Err(error) => {
-                self.progress.failed(&error);
+                self.progress.failed(&error, self.owner.port.sources());
                 if matches!(error, bootstrap::Error::Failed(_)) {
                     self.retry.failed(env.now())
                 }
@@ -478,10 +482,13 @@ impl<'a> Active<'a> {
         check(&self.caps, self.generation)?;
         self.retry = Retry {
             complete: true,
-            at: (self.known() < MIN_KNOWN).then(|| env.now() + Duration::from_secs(300)),
+            at: self
+                .needs_seed()
+                .then(|| env.now() + Duration::from_secs(300)),
             ..Default::default()
         };
-        self.progress.imported(added, failures.len(), single_source);
+        self.progress
+            .imported(added, &failures, single_source, self.owner.port.sources());
         Ok(Seed::Imported {
             added,
             single_source,

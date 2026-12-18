@@ -30,6 +30,26 @@ use weaver_i2p_proto::{
     noise::X25519,
 };
 
+/// The early queue limit protects memory and CPU. This shared limit also
+/// sees actual encrypted frame lengths, fragmentation, and SSU2 retries.
+pub(crate) struct WireLimit(std::sync::Mutex<Bucket>);
+
+impl WireLimit {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self(std::sync::Mutex::new(Bucket::new(now, None)))
+    }
+    pub(crate) fn apply(&self, now: Instant, rate: Option<u64>) {
+        if let Ok(mut bucket) = self.0.lock() {
+            bucket.apply(now, rate);
+        }
+    }
+    pub(crate) fn admit(&self, now: Instant, bytes: usize) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|mut bucket| bucket.admit(now, bytes))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("relay requires an inbound address and a usable datagram route")]
@@ -62,12 +82,18 @@ pub struct Counters {
     pub dropped: u64,
     pub received: u64,
     pub sent: u64,
+    #[cfg(test)]
+    pub(crate) endpoint_bytes: u64,
+    #[cfg(test)]
+    pub(crate) gateway_bytes: u64,
+    #[cfg(test)]
+    pub(crate) expired: u64,
 }
 
 const LIFE: Duration = Duration::from_secs(600);
 const REFRESH: Duration = Duration::from_secs(39 * 60);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     pub family: Family,
     pub share_percent: u8,
@@ -197,9 +223,12 @@ impl Relay {
             },
             build::STARTS as u64,
         )?;
+        let outbound = policy.and_then(|p| p.share(limits.outbound_kib));
+        shared.transit.apply(now, outbound);
         let queues = Queues::new(
             budget,
-            Bucket::new(now, policy.and_then(|p| p.share(limits.outbound_kib))),
+            Bucket::new(now, outbound),
+            shared.metrics.transit.clone(),
         );
         Ok(Self {
             local: tcp.hash(),
@@ -223,15 +252,26 @@ impl Relay {
             pending: [None; 3],
         })
     }
+    pub(crate) fn apply(&mut self, now: Instant, policy: Options, limits: Limits, republish: bool) {
+        self.policy = Some(policy);
+        self.available = policy.available(limits);
+        self.input.apply(now, policy.share(limits.inbound_kib));
+        self.shared
+            .transit
+            .apply(now, policy.share(limits.outbound_kib));
+        self.queues
+            .output
+            .apply(now, policy.share(limits.outbound_kib));
+        if republish {
+            self.publish = Some(now);
+        }
+    }
+
     pub fn counters(&self) -> Counters {
         self.stats
     }
     pub fn active(&self) -> usize {
         self.table.len()
-    }
-    #[cfg(test)]
-    pub(crate) fn has_role(&self, role: Role) -> bool {
-        self.table.values().any(|v| v.hop.role == role)
     }
     pub fn publication_due(&self, now: Instant) -> bool {
         self.publish.is_some_and(|at| at <= now)
@@ -272,6 +312,10 @@ impl Relay {
             }
             self.expiry.pop_first();
             if let Some(tunnel) = self.table.remove(&id) {
+                #[cfg(test)]
+                if !force && at <= now {
+                    self.stats.expired += 1;
+                }
                 decrement(&mut self.previous, tunnel.from);
             }
             pool.release_transit(id);
@@ -372,12 +416,29 @@ impl Relay {
         }
         let now = env.now();
         let n = message.payload.len() + Header::Short.size();
+        let known = message
+            .payload
+            .first_chunk::<4>()
+            .is_some_and(|id| self.table.contains_key(&u32::from_be_bytes(*id)));
+        let totals = if known {
+            &*self.shared.metrics.transit
+        } else {
+            &self.shared.metrics.unclassified
+        };
         if !self.input.admit(now, n + 64) {
+            totals.discarded(n);
             self.stats.dropped += 1;
             return Ok(Vec::new());
         }
+        totals.received(n);
         self.stats.received += n as u64;
-        self.process(env, link.peer(), message)
+        self.process(env, link.peer(), message).inspect_err(|_| {
+            if known {
+                self.shared.metrics.transit.discarded(n);
+            } else {
+                self.shared.metrics.unclassified.discarded(n);
+            }
+        })
     }
     fn process(
         &mut self,
@@ -395,6 +456,10 @@ impl Relay {
             return Err(Error::Peer);
         }
         if !entry.limit.admit(now, message.payload.len() + 9) {
+            self.shared
+                .metrics
+                .transit
+                .discarded(message.payload.len() + Header::Short.size());
             self.stats.dropped += 1;
             return Ok(Vec::new());
         }
@@ -404,12 +469,22 @@ impl Relay {
         self.stats.dropped += data.take_evictions();
         let batch = match result {
             Err(data::Error::Full | data::Error::Budget(_)) => {
+                self.shared
+                    .metrics
+                    .transit
+                    .discarded(message.payload.len() + Header::Short.size());
                 self.stats.dropped += 1;
                 return Ok(builds);
             }
             other => other?,
         };
         let ms = tcp::wall(env)?;
+        #[cfg(test)]
+        match entry.hop.role {
+            Role::Endpoint => self.stats.endpoint_bytes += message.payload.len() as u64,
+            Role::Gateway => self.stats.gateway_bytes += message.payload.len() as u64,
+            _ => {}
+        }
         for item in batch {
             if item.to == self.local {
                 // A local reply tunnel may be reached only via its gateway.
@@ -438,6 +513,7 @@ impl Relay {
                 let ttl = i2np::deadline_ms(msg.expiration_ms)
                     .saturating_add(1)
                     .saturating_sub(ms);
+                let bytes = item.wire.len();
                 if ttl == 0
                     || self
                         .queues
@@ -450,6 +526,7 @@ impl Relay {
                         )
                         .is_err()
                 {
+                    self.shared.metrics.transit.discarded(bytes);
                     self.stats.dropped += 1;
                 }
             }
@@ -545,8 +622,12 @@ impl Relay {
             }
             .encode(Header::Short, 8192)
             .map_err(|_| Error::Invalid)?;
-            match self.enqueue(env, target, true, wire.into()) {
-                Ok(()) => {}
+            let bytes = wire.len();
+            match self
+                .enqueue(env, target, true, wire.into())
+                .inspect_err(|_| self.shared.metrics.direct_directory.discarded(bytes))
+            {
+                Ok(()) => self.shared.metrics.direct_directory.queued(bytes),
                 Err(error @ (Error::Full | Error::Budget(_))) => {
                     failure = Some(error);
                     continue;
@@ -589,6 +670,10 @@ impl Relay {
             return Ok(false);
         }
         self.pending.fill(None);
+        self.shared
+            .metrics
+            .direct_directory
+            .received(Header::Short.size() + message.payload.len());
         self.publish = Some(now + REFRESH);
         Ok(true)
     }

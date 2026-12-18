@@ -262,8 +262,106 @@ pub async fn a_session_the_leg_ends_goes_down(network: impl I2pNetwork) {
         "{}",
         failed(&refused)
     );
-    assert!(leg.leg.listen().await.is_err());
+    assert!(matches!(
+        leg.leg.listen().await,
+        Err(TunnelError::Engine(_))
+    ));
+    assert!(matches!(
+        leg.route.prepare().await,
+        Err(TunnelError::Engine(_))
+    ));
     peer.route.shutdown().await;
+}
+
+/// A route edit during session creation wakes the preparer. Releasing the
+/// pending request cannot bring back a retired leg.
+pub async fn shutdown_during_creation_is_permanent(network: impl I2pNetwork) {
+    network.hold_sessions(true);
+    let leg = network.leg(network.options());
+    let mut state = leg.leg.session_state();
+    let (result, ()) = tokio::join!(leg.route.prepare(), async {
+        state
+            .wait_for(|state| *state == SessionState::Creating)
+            .await
+            .unwrap();
+        leg.route.shutdown().await;
+    });
+    assert!(matches!(result, Err(TunnelError::Engine(_))));
+    network.hold_sessions(false);
+    assert!(matches!(
+        leg.route.prepare().await,
+        Err(TunnelError::Engine(_))
+    ));
+    assert_eq!(*state.borrow(), SessionState::Down);
+}
+
+/// The route owns accepted and dialled streams independently of the
+/// underlying session. A retained handle must stop working at cutover.
+pub async fn a_revoked_route_ends_its_streams_and_listener(network: impl I2pNetwork) {
+    use crate::pipe::{Naming, Revocable, SessionHop};
+    use std::time::Duration;
+
+    let stage = |leg: &LegUnderTest| {
+        let timeout = Duration::from_secs(90);
+        Revocable::new(Arc::new(SessionHop {
+            id: 1,
+            provider: leg.route.clone(),
+            inner: Arc::new(crate::test_support::loopback::egress(1, timeout)),
+            timeout,
+            naming: Naming::ProxyOnly { suffix: ".i2p" },
+            capacity: Default::default(),
+            sockets: Default::default(),
+            activity: Default::default(),
+            transport: None,
+            path: Default::default(),
+            endpoint: None,
+            tunnel_dns: Vec::new(),
+            resolver: None,
+            forwarding: Default::default(),
+            failure: Default::default(),
+        }))
+    };
+    let (client, server) = (up(&network).await, up(&network).await);
+    let target = destination_of(&server);
+    let (outbound, inbound) = (stage(&client), stage(&server));
+    let dialer = outbound.i2p_leg().unwrap();
+    let receiver = inbound.i2p_leg().unwrap();
+    let listener = receiver.listen().await.unwrap();
+    network.accepting(target.hash()).await;
+    let mut sent = dialer.connect(&target).await.unwrap().stream;
+    sent.write_all(b"ok").await.unwrap();
+    let mut received = listener.accept().await.unwrap().stream;
+    assert_eq!(received.read_u8().await.unwrap(), b'o');
+    network.accepting(target.hash()).await;
+    let mut waiting = listener.accept();
+    assert!(
+        waiting
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+
+    inbound.revoke();
+    assert!(matches!(waiting.await, Err(TunnelError::Engine(_))));
+    assert!(matches!(
+        receiver.listen().await,
+        Err(TunnelError::Engine(_))
+    ));
+    assert!(received.read_u8().await.is_err());
+    assert!(received.write_all(b"old").await.is_err());
+    outbound.revoke();
+    assert!(sent.write_all(b"old").await.is_err());
+    assert!(outbound.i2p_leg().is_none());
+    assert!(matches!(
+        dialer.connect(&target).await,
+        Err(DialError::Skipped(_))
+    ));
+    assert!(matches!(
+        dialer.connect_hash(target.hash()).await,
+        Err(DialError::Skipped(_))
+    ));
+    client.route.shutdown().await;
+    server.route.shutdown().await;
 }
 
 /// Each failure has its own typed error, the same from every
@@ -271,6 +369,20 @@ pub async fn a_session_the_leg_ends_goes_down(network: impl I2pNetwork) {
 pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
     // No session yet: nothing is opened or listened on.
     let idle = network.leg(network.options());
+    for host in [
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "example.com",
+        "bad name.i2p",
+    ] {
+        assert!(matches!(
+            idle.route.dial(host, 80).await,
+            Err(TunnelError::Dial { .. })
+        ));
+    }
+    assert!(network.sessions_asked().is_empty());
+    assert_eq!(*idle.leg.session_state().borrow(), SessionState::Down);
     let refused = idle.leg.connect_hash(DestinationHash([7; 32])).await;
     assert!(
         matches!(refused, Err(DialError::Egress(_))),
@@ -341,6 +453,8 @@ macro_rules! i2p_leg_contract {
             a_closed_listener_lets_go,
             a_session_the_router_ends_ends_its_streams,
             a_session_the_leg_ends_goes_down,
+            shutdown_during_creation_is_permanent,
+            a_revoked_route_ends_its_streams_and_listener,
             each_failure_has_its_typed_error,
         );
     };

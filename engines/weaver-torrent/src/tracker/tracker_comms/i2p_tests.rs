@@ -33,6 +33,15 @@ use crate::peer_handle::PeerHandle;
 use crate::tracker::tracker_comms_http::I2pPeers;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
+#[test]
+fn missing_name_is_distinct_and_reports_no_request_context() {
+    let error = anyhow::Error::new(weaver_tunnel::i2p::UnknownTrackerName)
+        .context("http://tracker.i2p/announce?secret=redacted");
+    let failure = super::AnnounceError::from(&error);
+    assert_eq!(failure.kind, AnnounceErrorKind::UnknownI2pName);
+    assert_eq!(failure.message, "unknown I2P tracker name");
+}
+
 /// A route whose HTTP clients reach `.i2p` names alone, each at the
 /// test's tracker, and record every target they were asked for.
 struct I2pRoute {

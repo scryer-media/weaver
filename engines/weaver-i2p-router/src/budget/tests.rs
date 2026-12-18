@@ -5,6 +5,81 @@ use super::*;
 use std::task::{Context, Waker};
 
 #[test]
+fn sealed_frame_owns_every_reservation_until_dropped() {
+    let budget = Budget::configured(64).unwrap();
+    let mut frame = budget.charge(Class::Links, 1024).unwrap();
+    for count in 2..=16 {
+        frame
+            .merge(budget.charge(Class::Links, 1024).unwrap())
+            .unwrap();
+        assert_eq!(budget.used(Class::Links), 1024 * count);
+    }
+    assert!(
+        frame
+            .merge(budget.charge(Class::Relay, 1).unwrap())
+            .is_err()
+    );
+    assert_eq!(budget.used(Class::Relay), 0);
+    let remaining = budget.limit(Class::Links) - 16 * 1024;
+    let rest = budget.charge(Class::Links, remaining).unwrap();
+    assert!(budget.charge(Class::Links, 1).is_err());
+    drop(frame);
+    assert_eq!(budget.used(Class::Links), remaining);
+    drop(rest);
+    assert_eq!(budget.used(Class::Links), 0);
+}
+
+#[tokio::test]
+async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
+    for mib in [64, 128, 165, 256, 4096] {
+        let budget = Budget::configured(mib).unwrap();
+        let charges = Class::ALL.map(|class| {
+            budget
+                .charge(class, budget.pools[class as usize].general)
+                .unwrap()
+        });
+        let mut reserved = Vec::new();
+        for (class, bytes) in [
+            (Class::Control, crate::bootstrap::CONTROL_BYTES),
+            (Class::Directory, crate::bootstrap::DIRECTORY_BYTES),
+        ] {
+            assert!(budget.charge(class, 1).is_err());
+            assert!(budget.wait(class, budget.limit(class)).await.is_err());
+            let mut waiting = std::pin::pin!(budget.wait(class, 1));
+            assert!(futures::poll!(&mut waiting).is_pending());
+            reserved.push(budget.reseed(class, bytes).unwrap());
+            assert!(budget.reseed(class, 1).is_err());
+            if class == Class::Directory {
+                reserved.push(
+                    budget
+                        .direct_lookup(crate::directory::lookup::DIRECT_BYTES)
+                        .unwrap(),
+                );
+                assert!(budget.direct_lookup(1).is_err());
+            }
+            assert!(futures::poll!(&mut waiting).is_pending());
+        }
+        let mut total = 0u64;
+        for usage in budget.snapshot().classes {
+            assert_eq!(usage.used, usage.limit);
+            assert_eq!(budget.used(usage.class), usage.limit);
+            assert_eq!(usage.high_water, usage.limit);
+            total += usage.used as u64;
+        }
+        let configured = u64::from(mib) * 1024 * 1024;
+        assert!(total <= configured && configured - total < Class::ALL.len() as u64);
+        drop((charges, reserved));
+        assert!(
+            budget
+                .snapshot()
+                .classes
+                .iter()
+                .all(|usage| usage.used == 0)
+        );
+    }
+}
+
+#[test]
 fn class_order_counters_and_shared_peak_survive_release() {
     let budget = Budget::new(64).unwrap();
     let other = budget.clone();

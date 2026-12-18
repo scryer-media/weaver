@@ -7,11 +7,21 @@ use std::time::Duration;
 use weaver_i2p_router::{Family, RouteKey, SourceId, relay};
 use zeroize::Zeroizing;
 
-const SQLITE: &str = include_str!(
-    "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/sqlite.sql"
+const SQLITE: &str = concat!(
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0166_i2p_bootstrap_file/sqlite.sql"
+    )
 );
-const POSTGRES: &str = include_str!(
-    "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/postgres.sql"
+const POSTGRES: &str = concat!(
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/postgres.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0166_i2p_bootstrap_file/postgres.sql"
+    )
 );
 
 mod postgres;
@@ -370,6 +380,71 @@ async fn check_settings(s: &SqlRouterStore) {
 }
 
 #[tokio::test]
+async fn uploaded_file_survives_reopen_and_is_removed_with_its_source() {
+    check_upload(&store().await).await;
+}
+
+async fn check_upload(s: &SqlRouterStore) {
+    let file = vec![19; 512 * 1024];
+    let digest = sources::sha256(&file);
+    let accepted = Bootstrap {
+        sources: vec![Source {
+            id: SourceId(0),
+            kind: SourceKind::Upload,
+            location: digest.clone(),
+        }],
+        signers: vec![Signer {
+            name: "fixture".into(),
+            modulus: [129; 512],
+            added_at: UnixSeconds(1),
+        }],
+    };
+    s.accept_with_upload(&accepted, vec![], Some(file.clone()))
+        .await
+        .unwrap();
+    let reopened = SqlRouterStore::new(s.db.clone(), &s.key).unwrap();
+    for locations in [false, true] {
+        let (urls, hash, _) = reopened
+            .bootstrap_fields(locations, true, None)
+            .await
+            .unwrap();
+        assert!(urls.is_empty());
+        assert_eq!(hash.as_ref(), Some(&digest));
+    }
+    assert!(
+        reopened
+            .bootstrap_fields(true, false, None)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert_eq!(
+        reopened.bootstrap().await.unwrap().sources[0].kind,
+        SourceKind::Upload
+    );
+    assert!(reopened.uploaded_su3(&"a".repeat(64)).await.is_err());
+    for bad in [Vec::new(), vec![1; 512 * 1024 + 1], vec![2]] {
+        assert!(
+            reopened
+                .accept_with_upload(&accepted, vec![], Some(bad))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(reopened.uploaded_su3(&digest).await.unwrap(), file);
+    reopened
+        .replace_bootstrap(&Bootstrap::default())
+        .await
+        .unwrap();
+    assert!(reopened.uploaded_su3(&digest).await.is_err());
+    assert_eq!(
+        number(&s.db, "SELECT COUNT(*) AS n FROM i2p_bootstrap_file", "n").await,
+        0
+    );
+}
+
+#[tokio::test]
 async fn trusted_sources_are_bounded_ordered_and_updated_as_a_set() {
     check_sources(&store().await).await;
 }
@@ -524,7 +599,10 @@ async fn check_accept_list(s: &SqlRouterStore) {
         name: true,
         ..Default::default()
     };
-    let (urls, keys) = s.bootstrap_fields(false, Some(fields)).await.unwrap();
+    let (urls, _, keys) = s
+        .bootstrap_fields(false, false, Some(fields))
+        .await
+        .unwrap();
     assert!(urls.is_empty());
     assert_eq!(keys[0].name.as_deref(), Some("fixture"));
     assert!(keys[0].modulus.is_none() && keys[0].added_at.is_none());

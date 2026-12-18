@@ -264,7 +264,22 @@ pub(crate) fn recv_many(
     into: &mut [weaver_utp::Received],
     spill: &mut [u8],
 ) -> io::Result<usize> {
-    many::recv(socket.as_raw_fd(), into, spill)
+    let mut received = [None; RECV_MANY_DATAGRAMS];
+    let got = many::recv(
+        socket.as_raw_fd(),
+        into.iter_mut().map(|entry| entry.head.as_mut()),
+        spill,
+        &mut received,
+    )?;
+    for (entry, packet) in into.iter_mut().zip(&received[..got]) {
+        if let Some((len, from)) = *packet {
+            entry.len = len.unwrap_or(spill.len());
+            entry.from = from;
+        } else {
+            entry.len = 0;
+        }
+    }
+    Ok(got)
 }
 
 /// Sends datagrams that lie end to end in `bytes` in one system call:
@@ -277,7 +292,53 @@ pub(crate) fn send_many(
     bytes: &[u8],
     parts: &[(usize, SocketAddr)],
 ) -> io::Result<usize> {
-    many::send(socket.as_raw_fd(), bytes, parts)
+    let mut remaining = bytes;
+    many::send(
+        socket.as_raw_fd(),
+        parts.iter().map(|&(len, target)| {
+            let (packet, rest) = remaining
+                .split_at_checked(len)
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            remaining = rest;
+            Ok((packet, target))
+        }),
+    )
+}
+
+/// Send independent payload slices in one call on an already bound socket.
+/// The result counts the prefix sent. Call inside the socket's writable try_io.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn send_datagrams<'a>(
+    socket: &tokio::net::UdpSocket,
+    packets: impl Iterator<Item = (&'a [u8], SocketAddr)>,
+) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    many::send(socket.as_raw_fd(), packets.map(Ok))
+}
+
+/// Read into independent buffers in one call on an already bound socket.
+/// A truncated packet or unknown sender has no metadata. Call inside the
+/// socket's readable try_io.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn receive_datagrams(
+    socket: &tokio::net::UdpSocket,
+    into: &mut [&mut [u8]],
+    received: &mut [Option<(usize, SocketAddr)>],
+) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    let mut metadata = [None; RECV_MANY_DATAGRAMS];
+    let got = many::recv(
+        socket.as_raw_fd(),
+        into.iter_mut()
+            .take(received.len())
+            .map(|buffer| &mut **buffer),
+        &mut [],
+        &mut metadata,
+    )?;
+    for (out, packet) in received.iter_mut().zip(&metadata[..got]) {
+        *out = packet.and_then(|(len, from)| len.map(|len| (len, from)));
+    }
+    Ok(got)
 }
 
 // The casts here hand the host struct sizes, address families and counts
@@ -358,30 +419,32 @@ mod many {
         }
     }
 
-    pub(super) fn recv(
+    pub(super) fn recv<'a>(
         fd: RawFd,
-        into: &mut [weaver_utp::Received],
+        into: impl Iterator<Item = &'a mut [u8]>,
         spill: &mut [u8],
+        received: &mut [Option<(Option<usize>, SocketAddr)>; RECV_MANY_DATAGRAMS],
     ) -> io::Result<usize> {
-        let most = into.len().min(RECV_MANY_DATAGRAMS);
+        let mut most = 0;
         // SAFETY: message headers, buffer descriptions and addresses are
         // plain data for which all zeroes is a valid value.
         let mut names: [Name; RECV_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
         let mut bufs: [[libc::iovec; 2]; RECV_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
         let mut msgs: [libc::mmsghdr; RECV_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
         let spill_at = spill.as_mut_ptr();
-        for (i, entry) in into[..most].iter_mut().enumerate() {
+        for (i, head) in into.take(RECV_MANY_DATAGRAMS).enumerate() {
+            most += 1;
             bufs[i] = [
                 libc::iovec {
-                    iov_base: entry.head.as_mut_ptr().cast(),
-                    iov_len: entry.head.len(),
+                    iov_base: head.as_mut_ptr().cast(),
+                    iov_len: head.len(),
                 },
                 // Every datagram's second buffer is the one `spill`: the
                 // host fills the datagrams in order, so a long one's rest
                 // stays there unless a later long one follows it.
                 libc::iovec {
                     iov_base: spill_at.cast(),
-                    iov_len: spill.len().saturating_sub(entry.head.len()),
+                    iov_len: spill.len().saturating_sub(head.len()),
                 },
             ];
             let msg = &mut msgs[i].msg_hdr;
@@ -389,6 +452,9 @@ mod many {
             msg.msg_namelen = mem::size_of::<Name>() as libc::socklen_t;
             msg.msg_iov = bufs[i].as_mut_ptr();
             msg.msg_iovlen = 2;
+        }
+        if most == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         // SAFETY: the first `most` headers each name an address and two
         // buffers that are valid for writes of the lengths given and
@@ -411,55 +477,45 @@ mod many {
         let got = got as usize;
         // The rest of a long datagram is whole only for the last long one.
         let mut long_after = false;
-        for (i, entry) in into[..got].iter_mut().enumerate().rev() {
+        for (i, entry) in received[..got].iter_mut().enumerate().rev() {
             let cut = msgs[i].msg_hdr.msg_flags & libc::MSG_TRUNC != 0;
             let len = msgs[i].msg_len as usize;
-            let long = len > entry.head.len();
-            match named(&names[i]) {
-                Some(from) => {
-                    entry.len = if cut || (long && long_after) {
-                        spill.len()
-                    } else {
-                        len
-                    };
-                    entry.from = from;
-                }
-                // A datagram from no IP address is read as an empty one,
-                // which is no packet.
-                None => entry.len = 0,
-            }
+            let long = len > bufs[i][0].iov_len;
+            let whole = !cut && !(long && long_after);
+            *entry = named(&names[i]).map(|from| (whole.then_some(len), from));
             long_after |= long;
         }
         Ok(got)
     }
 
-    pub(super) fn send(
+    pub(super) fn send<'a>(
         fd: RawFd,
-        bytes: &[u8],
-        parts: &[(usize, SocketAddr)],
+        packets: impl Iterator<Item = io::Result<(&'a [u8], SocketAddr)>>,
     ) -> io::Result<usize> {
-        let most = parts.len().min(SEND_MANY_DATAGRAMS);
+        let mut most = 0;
         // SAFETY: message headers, buffer descriptions and addresses are
         // plain data for which all zeroes is a valid value.
         let mut names: [Name; SEND_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
         let mut bufs: [libc::iovec; SEND_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
         let mut msgs: [libc::mmsghdr; SEND_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
-        let mut at = 0;
-        for (i, (len, target)) in parts[..most].iter().enumerate() {
-            let datagram = bytes.get(at..at + len).ok_or(io::ErrorKind::InvalidInput)?;
-            at += len;
+        for (i, packet) in packets.take(SEND_MANY_DATAGRAMS).enumerate() {
+            let (datagram, target) = packet?;
+            most += 1;
             bufs[i] = libc::iovec {
                 iov_base: datagram.as_ptr().cast_mut().cast(),
                 iov_len: datagram.len(),
             };
             let msg = &mut msgs[i].msg_hdr;
-            msg.msg_namelen = name(*target, &mut names[i]);
+            msg.msg_namelen = name(target, &mut names[i]);
             msg.msg_name = (&raw mut names[i]).cast();
             msg.msg_iov = &raw mut bufs[i];
             msg.msg_iovlen = 1;
         }
+        if most == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         // SAFETY: the first `most` headers each name an address and one
-        // buffer inside `bytes`, all of which outlive the call, which only
+        // borrowed buffer, all of which outlive the call, which only
         // reads them. `fd` is an open socket for the call.
         let sent = unsafe { libc::sendmmsg(fd, msgs.as_mut_ptr(), most as libc::c_uint, 0) };
         if sent < 0 {

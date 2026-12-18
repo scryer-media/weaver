@@ -238,6 +238,7 @@ impl NetworkRuntime {
             .clone();
         Arc::new(Self {
             embedded: self.embedded.clone(),
+            router_sockets: self.router_sockets.clone(),
             db: self.db.clone(),
             handle: self.handle.clone(),
             configuration: RwLock::new(configuration),

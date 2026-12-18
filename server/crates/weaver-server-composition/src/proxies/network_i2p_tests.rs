@@ -402,27 +402,27 @@ async fn a_test_of_an_i2p_proxy_brings_its_session_up() {
     runtime.shutdown().await;
 }
 
-// A file with no records and a TCP-only underlay keep the driver local.
-// No tunnel can form, so wait for address creation to begin, then cancel it.
-#[cfg(feature = "test-support")]
-#[tokio::test]
-async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
-    use i2p_fixture::{Reason, RouterStore, SourceId, State};
-    use weaver_server_db::persistence::{
-        encryption::EncryptionKey,
-        i2p::{Bootstrap, Settings, Source, SourceKind},
-    };
-    use weaver_tunnel::i2p::SessionState;
+// TCP-only, with no router records. No proxy association or DNS is needed.
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+fn local_router() -> (Database, Arc<NetworkRuntime>) {
+    use weaver_server_db::persistence::encryption::EncryptionKey;
 
     let mut db = Database::open_in_memory().unwrap();
     db.set_encryption_key(EncryptionKey::generate());
-    let runtime = NetworkRuntime::new(db, tokio::runtime::Handle::current()).unwrap();
+    let runtime = NetworkRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
     let mut config = runtime.configuration.read().unwrap().clone();
     let mut profile = i2p_at(0);
     profile.host.clear();
     profile.i2p_mode = I2pMode::BuiltIn;
     config.profiles.insert(I2P, profile);
-    config.profiles.insert(SOCKS, proxy());
+    config.profiles.insert(
+        SOCKS,
+        ProxyProfile {
+            kind: ProxyKind::HttpConnect,
+            host: "127.0.0.1".into(),
+            ..proxy()
+        },
+    );
     let consumer = Consumer::Torrent(SCOPE).key();
     config.consumers.insert(consumer.clone());
     let mut policy = torrent_route(Rung::Chain {
@@ -436,6 +436,170 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
         .unwrap()
         .download_bps = Some(1024);
     runtime.apply_configuration(config).unwrap();
+    (db, runtime)
+}
+
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
+async fn built_in_route_replacement_fences_old_sessions_and_rotates_identity() {
+    use i2p_fixture::{Reason, RouterStore, State};
+    use weaver_server_db::persistence::i2p::Settings;
+
+    let (_db, runtime) = local_router();
+    let store = runtime.i2p_store().unwrap();
+    store
+        .save_settings(&Settings {
+            inherit_inbound: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let old = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = old.i2p().unwrap();
+    assert!(handle.listen().await.is_err());
+    assert_eq!(
+        runtime.i2p_diagnostics().0,
+        State::Blocked(Reason::NeedsSources)
+    );
+    let first = store.load_identity().await.unwrap().unwrap();
+    let caps = runtime.i2p_capabilities();
+    assert!(caps.borrow().route.is_some());
+    let mut next = runtime.configuration.read().unwrap().clone();
+    next.profiles.get_mut(&SOCKS).unwrap().revision += 1;
+    runtime.apply_configuration(next).unwrap();
+    assert!(caps.borrow().route.is_none());
+    assert!(handle.listen().await.is_err());
+    runtime.wait_i2p_retired().await;
+    assert_eq!(store.load_identity().await.unwrap().unwrap(), first);
+    assert!(first.last_shutdown_at.is_none());
+
+    let replacement = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(replacement.i2p().unwrap().listen().await.is_err());
+    assert_eq!(
+        runtime.i2p_diagnostics().0,
+        State::Blocked(Reason::NeedsSources)
+    );
+    let second = store.load_identity().await.unwrap().unwrap();
+    assert_ne!(first.route, second.route);
+    assert!(first.keys != second.keys);
+    assert!(handle.listen().await.is_err());
+    runtime.shutdown().await;
+    let saved = store.load_identity().await.unwrap().unwrap();
+    assert!(saved.last_shutdown_at.is_some());
+    assert!(saved.keys == second.keys);
+}
+
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
+async fn built_in_route_replacement_revokes_while_a_checkpoint_is_pending() {
+    use i2p_fixture::RouterStore;
+    use weaver_server_db::persistence::{i2p::Settings, sql_runtime::StoreDatastore};
+
+    let (db, runtime) = local_router();
+    let store = runtime.i2p_store().unwrap();
+    store
+        .save_settings(&Settings {
+            inherit_inbound: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(leg.i2p().unwrap().listen().await.is_err());
+    let first = store.load_identity().await.unwrap().unwrap();
+    let caps = runtime.i2p_capabilities();
+    let StoreDatastore::Sqlite { writer_gate, .. } = db.datastore() else {
+        unreachable!()
+    };
+    let held = writer_gate.lock().await;
+    let stop = runtime.restart_i2p();
+    tokio::pin!(stop);
+    tokio::select! {
+        () = writer_gate.until_waiting(1) => {}
+        () = &mut stop => panic!("checkpoint did not wait for the writer"),
+    }
+    let mut next = runtime.configuration.read().unwrap().clone();
+    next.profiles.get_mut(&SOCKS).unwrap().revision += 1;
+    runtime.apply_configuration(next).unwrap();
+    assert!(caps.borrow().route.is_none());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::pin::pin!(runtime.wait_i2p_retired())
+            .poll(&mut cx)
+            .is_pending()
+    );
+    drop(held);
+    stop.await;
+    let retired = store.load_identity().await.unwrap().unwrap();
+    assert!(retired.last_shutdown_at.is_some());
+    assert!(first.keys == retired.keys);
+    let replacement = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(replacement.i2p().unwrap().listen().await.is_err());
+    let second = store.load_identity().await.unwrap().unwrap();
+    assert!(second.keys != first.keys);
+    assert!(second.last_shutdown_at.is_none());
+    runtime.shutdown().await;
+    assert!(store.load_identity().await.unwrap().unwrap().keys == second.keys);
+}
+
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
+async fn built_in_failed_final_checkpoint_is_visible_and_recoverable() {
+    use i2p_fixture::{Reason, RouterStore, State};
+    use weaver_server_db::persistence::{i2p::Settings, sql_runtime::SqlRuntime};
+
+    let (db, runtime) = local_router();
+    let store = runtime.i2p_store().unwrap();
+    store
+        .save_settings(&Settings {
+            inherit_inbound: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(leg.i2p().unwrap().listen().await.is_err());
+    let first = store.load_identity().await.unwrap().unwrap();
+    let sql = db.datastore();
+    SqlRuntime::execute(
+        sql.write_exec(),
+        "CREATE TRIGGER refuse_checkpoint BEFORE UPDATE ON i2p_router
+         WHEN NEW.last_shutdown_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        &[],
+    )
+    .await
+    .unwrap();
+    runtime.restart_i2p().await;
+    assert_eq!(runtime.i2p_diagnostics().0, State::Blocked(Reason::Storage));
+    assert_eq!(store.load_identity().await.unwrap().unwrap(), first);
+    SqlRuntime::execute(sql.write_exec(), "DROP TRIGGER refuse_checkpoint", &[])
+        .await
+        .unwrap();
+    // The settings mutation refreshes the graph after changing the epoch.
+    let saved_config = runtime.configuration.read().unwrap().clone();
+    runtime.apply_configuration(saved_config).unwrap();
+    let retry = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(retry.i2p().unwrap().listen().await.is_err());
+    assert_eq!(
+        runtime.i2p_diagnostics().0,
+        State::Blocked(Reason::NeedsSources)
+    );
+    runtime.shutdown().await;
+    let saved = store.load_identity().await.unwrap().unwrap();
+    assert!(saved.keys == first.keys);
+    assert!(saved.last_shutdown_at.is_some());
+    assert_ne!(runtime.i2p_diagnostics().0, State::Blocked(Reason::Storage));
+}
+
+// No tunnel can form, so wait for address creation to begin, then cancel it.
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
+async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
+    use i2p_fixture::{Reason, RouterStore, SourceId, State};
+    use weaver_server_db::persistence::i2p::{Bootstrap, Settings, Source, SourceKind};
+    use weaver_tunnel::i2p::SessionState;
+
+    let (_db, runtime) = local_router();
     let store = runtime.i2p_store().unwrap();
     let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
     let handle = leg.i2p().unwrap();
@@ -488,6 +652,16 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
     opening().await;
     let before = store.load_identity().await.unwrap().unwrap();
     assert!(before.last_shutdown_at.is_none());
+    let mut limited = settings;
+    limited.router.limits.inbound_kib = Some(20);
+    limited.router.limits.outbound_kib = Some(35);
+    limited.inherit_outbound = false;
+    store.save_settings(&limited).await.unwrap();
+    assert!(runtime.apply_i2p_limits(settings, limited).await);
+    assert!(runtime.i2p_diagnostics().1.is_some());
+    let mut resized = limited;
+    resized.router.udp_links += 1;
+    assert!(!runtime.apply_i2p_limits(limited, resized).await);
     runtime.interrupt_i2p_transport().await;
     assert!(runtime.i2p_diagnostics().1.is_none());
     opening().await;

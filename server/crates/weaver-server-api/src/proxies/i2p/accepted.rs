@@ -24,6 +24,7 @@ const DESTINATION: GeneralPurpose = {
 #[derive(SimpleObject)]
 pub(super) struct I2pBootstrap {
     sources: Vec<String>,
+    su3_sha256: Option<String>,
     signers: Vec<I2pSigner>,
 }
 
@@ -47,10 +48,13 @@ impl I2pSigner {
     }
 }
 
-impl From<(Vec<String>, Vec<store::SignerView>)> for I2pBootstrap {
-    fn from((sources, signers): (Vec<String>, Vec<store::SignerView>)) -> Self {
+impl From<(Vec<String>, Option<String>, Vec<store::SignerView>)> for I2pBootstrap {
+    fn from(
+        (sources, su3_sha256, signers): (Vec<String>, Option<String>, Vec<store::SignerView>),
+    ) -> Self {
         Self {
             sources,
+            su3_sha256,
             signers: signers.into_iter().map(I2pSigner).collect(),
         }
     }
@@ -77,7 +81,12 @@ struct I2pSignerInput {
 
 impl I2pBootstrapInput {
     pub(super) fn accepted(self, added_at: UnixSeconds) -> Result<store::Bootstrap> {
-        if self.sources.is_empty() != self.signers.is_empty()
+        self.with_upload(added_at, None)
+    }
+
+    fn with_upload(self, added_at: UnixSeconds, upload: Option<&[u8]>) -> Result<store::Bootstrap> {
+        if (self.sources.is_empty() && upload.is_none()) != self.signers.is_empty()
+            || (upload.is_some() && !self.sources.is_empty())
             || self.sources.len() > 32
             || self.signers.len() > 32
         {
@@ -85,7 +94,7 @@ impl I2pBootstrapInput {
                 "Provide up to 32 HTTPS sources and 32 trusted SU3 signers, or clear both lists.",
             ));
         }
-        let sources = self
+        let mut sources: Vec<_> = self
             .sources
             .into_iter()
             .enumerate()
@@ -95,6 +104,14 @@ impl I2pBootstrapInput {
                 location,
             })
             .collect();
+        if let Some(bytes) = upload {
+            use sha2::{Digest, Sha256};
+            sources.push(store::Source {
+                id: SourceId(0),
+                kind: store::SourceKind::Upload,
+                location: hex::encode(Sha256::digest(bytes)),
+            });
+        }
         let mut signers = Vec::with_capacity(self.signers.len());
         for signer in self.signers {
             let mut modulus = [0; 512];

@@ -252,7 +252,9 @@ impl Core {
                 continue;
             }
             if f.backoff > SECOND {
-                self.shared.metrics.resend(f.wire.len());
+                self.shared
+                    .metrics
+                    .resend(f.wire.len(), f.wire.iter().map(Bytes::len).sum());
             }
             self.out.extend(f.wire.iter().cloned().map(|w| (addr, w)));
             f.due = (now + f.backoff).min(f.deadline);
@@ -272,8 +274,8 @@ impl Core {
         }
         link.live = Some(self.shared.metrics.udp.open());
         self.peers.insert(link.peer(), id);
-        self.links.insert(id, link);
-        self.ready.insert(id);
+        self.ready.insert(&mut link.ready, id);
+        self.links.insert(id, Box::new(link));
         self.events.push_back(Event::Connected { id, inbound });
         Ok(())
     }
@@ -324,7 +326,7 @@ impl Hub {
         Ok(())
     }
 
-    pub(in crate::udp) async fn worker<T: Send + 'static>(
+    pub(in super::super) async fn worker<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
@@ -436,8 +438,21 @@ impl Hub {
             u32::from(opening),
             0,
         )?;
-        data.bind(&shared.udp_fragments);
-        let charge = shared.budget.charge(Class::Links, 4096)?;
+        let charge = shared
+            .budget
+            .charge(Class::Links, 4096.max(size_of::<Link>() + 128))?;
+        // TCP-only routes and rejected UDP handshakes need no fragment
+        // table. Both address families share the first admitted index.
+        if shared.udp_fragments.get().is_none() {
+            let fragments = data::Fragments::shared(&shared.budget)?;
+            let _ = shared.udp_fragments.set(fragments);
+        }
+        data.bind(
+            shared
+                .udp_fragments
+                .get()
+                .expect("initialized fragment index"),
+        );
         Ok(Link {
             idle: now + IDLE,
             path: None,
@@ -453,7 +468,9 @@ impl Hub {
             data,
             observed: None,
             confirmed: None,
-            due: None,
+            timer: None,
+            ready: None,
+            blocked: false,
             _charge: charge,
         })
     }
@@ -785,7 +802,7 @@ impl Hub {
 #[cfg(test)]
 impl Hub {
     /// Stop after admission, before polling the verification job.
-    pub(in crate::udp) async fn admit_one(&mut self, env: &mut impl Env, source: SocketAddr) {
+    pub(in super::super) async fn admit_one(&mut self, env: &mut impl Env, source: SocketAddr) {
         let mut packet = None;
         self.socket
             .receive(env, |addr, wire| {

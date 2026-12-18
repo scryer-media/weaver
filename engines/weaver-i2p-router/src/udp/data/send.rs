@@ -4,14 +4,13 @@
 //! The send window tracks packet numbers, while the retransmission queue
 //! stores only I2NP blocks. ACK information is regenerated at transmit time.
 
-use std::{
-    collections::{BTreeSet, VecDeque},
-    sync::Arc,
-};
+use std::{collections::VecDeque, sync::Arc};
 
 use super::*;
 
-const WINDOW: usize = 256;
+const ROW: usize = 16;
+const WINDOW: usize = ROW * ROW;
+const _: () = assert!(WINDOW == u8::MAX as usize + 1);
 const RETRIES: u8 = 5;
 const MSS: usize = MIN_UDP;
 const MIN_WINDOW: usize = 2 * MSS;
@@ -21,6 +20,7 @@ const MAX_RTO: Duration = Duration::from_secs(16);
 
 struct Piece {
     bytes: Vec<u8>,
+    transit: bool,
     expires: Instant,
     wall_ms: u64,
     retries: u8,
@@ -41,11 +41,73 @@ struct Sent {
     due: Instant,
 }
 
+// The ring holds the exact deadlines. Keep only the earliest slot of
+// each row. Cancelling the winner checks at most 16 slots and 16 heads.
+#[derive(Default)]
+struct Deadlines {
+    heads: [u8; ROW],
+    occupied: u16,
+    first: u8,
+    count: u16,
+}
+
+impl Deadlines {
+    fn key(sent: &[Option<Box<Sent>>], slot: u8) -> (Instant, u32) {
+        let packet = sent[usize::from(slot)].as_ref().unwrap();
+        (packet.due, packet.number)
+    }
+
+    fn first(&self, sent: &[Option<Box<Sent>>]) -> Option<(Instant, u32)> {
+        (self.count != 0).then(|| Self::key(sent, self.first))
+    }
+
+    fn insert(&mut self, sent: &[Option<Box<Sent>>], number: u32) {
+        let slot = number as u8;
+        let row = usize::from(slot) / ROW;
+        let key = Self::key(sent, slot);
+        if self.occupied & (1 << row) == 0 || key < Self::key(sent, self.heads[row]) {
+            self.heads[row] = slot;
+            self.occupied |= 1 << row;
+        }
+        if self.count == 0 || key < Self::key(sent, self.first) {
+            self.first = slot;
+        }
+        self.count += 1;
+    }
+
+    fn remove(&mut self, sent: &[Option<Box<Sent>>], number: u32) {
+        let slot = number as u8;
+        let row = usize::from(slot) / ROW;
+        self.count -= 1;
+        if self.heads[row] != slot {
+            return;
+        }
+        let start = row * ROW;
+        if let Some(next) = sent[start..start + ROW]
+            .iter()
+            .flatten()
+            .min_by_key(|packet| (packet.due, packet.number))
+        {
+            self.heads[row] = next.number as u8;
+        } else {
+            self.occupied &= !(1 << row);
+        }
+        if self.first == slot && self.count != 0 {
+            self.first = (0..ROW)
+                .filter(|i| self.occupied & (1 << i) != 0)
+                .map(|i| self.heads[i])
+                .min_by_key(|&i| Self::key(sent, i))
+                .unwrap();
+        }
+    }
+}
+
 pub(super) struct Sender {
     next: u32,
-    queued: VecDeque<Box<Piece>>,
+    queued: [VecDeque<Box<Piece>>; 2],
+    transit_sent: usize,
     sent: Vec<Option<Box<Sent>>>,
-    deadlines: BTreeSet<(Instant, u32)>,
+    deadlines: Deadlines,
     inflight: usize,
     window: usize,
     threshold: usize,
@@ -59,9 +121,10 @@ impl Sender {
     pub fn new(first: u32) -> Self {
         Self {
             next: first,
-            queued: VecDeque::new(),
+            queued: Default::default(),
+            transit_sent: 0,
             sent: (0..WINDOW).map(|_| None).collect(),
-            deadlines: BTreeSet::new(),
+            deadlines: Deadlines::default(),
             inflight: 0,
             window: 10 * MSS,
             threshold: WINDOW * MSS,
@@ -79,7 +142,7 @@ impl Sender {
     }
 
     pub fn due(&self) -> Option<Instant> {
-        self.deadlines.first().map(|(at, _)| *at)
+        self.deadlines.first(&self.sent).map(|(at, _)| at)
     }
 
     pub fn delay(&self) -> Duration {
@@ -92,17 +155,25 @@ impl Sender {
         budget: &Budget,
         msg: Message<'_>,
         bytes: &[u8],
+        transit: bool,
         now: Instant,
         wall_ms: u64,
     ) -> Result<()> {
         let count = bytes.len().div_ceil(BODY);
-        if self.queued.len() + self.deadlines.len() + count > WINDOW {
+        // Reserve admission for local work even when no ACK ever arrives
+        // for transit. One full 65,535-byte message fits in a quarter ring.
+        if self.queued[0].len() + self.queued[1].len() + usize::from(self.deadlines.count) + count
+            > WINDOW
+            || (transit && self.queued[1].len() + self.transit_sent + count > WINDOW / 4)
+        {
             return Err(Error::Full);
         }
-        let charge = Arc::new(budget.charge(Class::Links, bytes.len() + count * 384)?);
+        let class = if transit { Class::Relay } else { Class::Links };
+        let charge = Arc::new(budget.charge(class, bytes.len() + count * 384)?);
         let deadline = weaver_i2p_proto::i2np::deadline_ms(msg.expiration_ms).saturating_add(1);
         let expires = now + Duration::from_millis(deadline.saturating_sub(wall_ms));
-        let before = self.queued.len();
+        let queue = &mut self.queued[usize::from(transit)];
+        let before = queue.len();
         // The receiver learns the total fragment count from the last one.
         for (i, chunk) in bytes.chunks(BODY).enumerate().rev() {
             let block = if count == 1 {
@@ -118,11 +189,12 @@ impl Sender {
                 }
             };
             let Ok(bytes) = packet::encode(&[block]) else {
-                self.queued.truncate(before);
+                queue.truncate(before);
                 return Err(Error::Block);
             };
-            self.queued.push_back(Box::new(Piece {
+            queue.push_back(Box::new(Piece {
                 bytes,
+                transit,
                 expires,
                 wall_ms: deadline,
                 retries: 0,
@@ -132,10 +204,18 @@ impl Sender {
         Ok(())
     }
 
-    pub fn front(&self) -> Option<&[u8]> {
-        let piece = self.queued.front()?;
-        (self.inflight + piece.bytes.len() + OVERHEAD <= self.window)
-            .then_some(piece.bytes.as_slice())
+    pub fn front(&self) -> Option<(&[u8], bool)> {
+        let piece = self.queued[0].front().or_else(|| self.queued[1].front())?;
+        // Even at the two-packet congestion floor retain one full packet
+        // for a local send. A transit retry stays behind local traffic.
+        let reserve = if piece.transit { MSS } else { 0 };
+        (self.inflight + piece.bytes.len() + OVERHEAD + reserve <= self.window)
+            .then_some((&piece.bytes, piece.transit))
+    }
+
+    pub fn shed_transit(&mut self) {
+        self.dropped = self.dropped.saturating_add(self.queued[1].len() as u64);
+        self.queued[1].clear();
     }
 
     pub fn issue(&mut self, now: Instant) -> Result<u32> {
@@ -163,12 +243,20 @@ impl Sender {
         self.variance = Duration::ZERO;
     }
 
-    pub fn commit(&mut self, number: u32, now: Instant, size: usize) -> (bool, bool) {
-        let fragment = self.queued.pop_front().expect("selected data packet");
+    pub fn commit(
+        &mut self,
+        number: u32,
+        now: Instant,
+        size: usize,
+        transit: bool,
+    ) -> (bool, bool) {
+        let fragment = self.queued[usize::from(transit)]
+            .pop_front()
+            .expect("selected data packet");
+        self.transit_sent += usize::from(transit);
         let delay = (self.rto() * (1 << fragment.retries)).min(MAX_RTO);
         let due = (now + delay).min(fragment.expires);
         let resent = fragment.retries > 0;
-        self.deadlines.insert((due, number));
         self.inflight += size;
         self.sent[number as usize % WINDOW] = Some(Box::new(Sent {
             number,
@@ -177,8 +265,11 @@ impl Sender {
             sent: now,
             due,
         }));
+        self.deadlines.insert(&self.sent, number);
         (
-            resent || self.queued.is_empty() || self.inflight * 3 >= self.window * 2,
+            resent
+                || self.queued[usize::from(transit)].is_empty()
+                || self.inflight * 3 >= self.window * 2,
             resent,
         )
     }
@@ -189,8 +280,9 @@ impl Sender {
             return None;
         }
         let sent = slot.take()?;
-        self.deadlines.remove(&(sent.due, number));
+        self.deadlines.remove(&self.sent, number);
         self.inflight -= sent.size;
+        self.transit_sent -= usize::from(sent.fragment.transit);
         Some(sent)
     }
 
@@ -205,6 +297,9 @@ impl Sender {
         }
         if fragment.retries >= RETRIES {
             self.dropped = self.dropped.saturating_add(1);
+            if fragment.transit {
+                return Ok(());
+            }
             return Err(Error::Timeout);
         }
         if number >= self.recovery {
@@ -214,24 +309,27 @@ impl Sender {
             self.recovery = self.next;
         }
         fragment.retries += 1;
+        let queue = &mut self.queued[usize::from(fragment.transit)];
         if urgent {
-            self.queued.push_front(fragment);
+            queue.push_front(fragment);
         } else {
-            self.queued.push_back(fragment);
+            queue.push_back(fragment);
         }
         Ok(())
     }
 
     pub fn expire(&mut self, now: Instant, wall_ms: u64) -> Result<()> {
-        while let Some(&(at, number)) = self.deadlines.first() {
+        while let Some((at, number)) = self.deadlines.first(&self.sent) {
             if at > now {
                 break;
             }
             self.retry(number, now, wall_ms, true)?;
         }
-        while self.queued.front().is_some_and(|p| p.expired(now, wall_ms)) {
-            self.queued.pop_front();
-            self.dropped = self.dropped.saturating_add(1);
+        for queue in &mut self.queued {
+            while queue.front().is_some_and(|p| p.expired(now, wall_ms)) {
+                queue.pop_front();
+                self.dropped = self.dropped.saturating_add(1);
+            }
         }
         Ok(())
     }
@@ -295,4 +393,47 @@ impl Sender {
         }
         Ok(())
     }
+}
+
+#[test]
+fn packet_ring_deadlines_match_ordered_set_under_ack_expiry_and_slot_reuse() {
+    use std::collections::BTreeSet;
+    let start = Instant::now();
+    let budget = Budget::new(64).unwrap();
+    let charge = Arc::new(budget.charge(Class::Links, 4096).unwrap());
+    let mut sender = Sender::new(0);
+    let mut ordered = BTreeSet::new();
+    let mut random = 0x8f91_2b5d_u32;
+    for number in 0..65_536u32 {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        for old in [number.checked_sub(256), number.checked_sub(random >> 24)] {
+            if let Some(old) = old
+                && let Some(packet) = sender.take(old)
+            {
+                assert!(ordered.remove(&(packet.due, old)));
+            }
+        }
+        let due = start + Duration::from_millis(u64::from((random >> 8) & 31));
+        sender.queued[0].push_back(Box::new(Piece {
+            bytes: vec![1],
+            transit: false,
+            expires: due,
+            wall_ms: 1,
+            retries: 0,
+            _charge: charge.clone(),
+        }));
+        sender.commit(number, start, 1, false);
+        ordered.insert((due, number));
+        assert_eq!(
+            sender.deadlines.first(&sender.sent),
+            ordered.first().copied()
+        );
+        assert_eq!(usize::from(sender.deadlines.count), ordered.len());
+    }
+    for pair in ordered {
+        assert_eq!(sender.deadlines.first(&sender.sent), Some(pair));
+        sender.take(pair.1).unwrap();
+    }
+    assert_eq!(sender.due(), None);
+    assert_eq!(sender.inflight, 0);
 }

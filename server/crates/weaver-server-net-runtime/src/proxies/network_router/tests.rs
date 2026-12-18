@@ -21,11 +21,28 @@ const LAN: ([u8; 4], u16) = ([10, 23, 0, 1], 4444);
 
 #[derive(Default)]
 struct Wire {
+    connect: bool,
+    socks: bool,
+    ipv6: bool,
+    refuse_udp: bool,
     forwarding: Option<PortForwarding>,
     bound: Mutex<Vec<u16>>,
     rx: Mutex<VecDeque<(SocketAddr, Vec<u8>)>>,
     tx: Mutex<Vec<(SocketAddr, Vec<u8>)>>,
     tcp: Mutex<Vec<(String, Vec<IpAddr>)>>,
+    pending_dial: Mutex<Option<tokio::sync::oneshot::Receiver<Dialed>>>,
+    peers: Mutex<Vec<tokio::io::DuplexStream>>,
+}
+
+fn connected(peer: SocketAddr, stream: tokio::io::DuplexStream) -> Dialed {
+    Dialed {
+        stream: weaver_tunnel::pipe::DialedStream::Tunnel(Box::new(stream)),
+        peer: Some(peer),
+        source: None,
+        path: Default::default(),
+        outcome: Arc::default(),
+        setup: None,
+    }
 }
 
 #[async_trait::async_trait]
@@ -44,7 +61,10 @@ impl DatagramSocket for Wire {
         pending().await
     }
     fn local_addr(&self) -> Option<SocketAddr> {
-        Some(LAN.into())
+        if self.ipv6 {
+            return Some("[fd00::1]:4444".parse().unwrap());
+        }
+        (!self.socks).then(|| LAN.into())
     }
     fn link_mtu(&self) -> Option<u16> {
         Some(1360)
@@ -60,7 +80,12 @@ struct Leg(Arc<Wire>);
 #[async_trait::async_trait]
 impl DatagramTransport for Leg {
     async fn bind(&self, addr: SocketAddr) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
-        assert_eq!(addr, SocketAddr::from(([0; 4], 0)));
+        assert_eq!(addr.port(), 0);
+        assert!(addr.ip().is_unspecified());
+        assert_eq!(addr.is_ipv6(), self.0.ipv6);
+        if self.0.refuse_udp {
+            return Err(TunnelError::Engine("association refused".into()));
+        }
         Ok(self.0.clone())
     }
     async fn resolve(&self, _: &str) -> Result<Vec<IpAddr>, TunnelError> {
@@ -88,6 +113,16 @@ impl Dialer for Leg {
             .lock()
             .unwrap()
             .push((target.host.clone(), target.addresses.clone()));
+        let delayed = self.0.pending_dial.lock().unwrap().take();
+        if let Some(reply) = delayed {
+            return Ok(reply.await.unwrap());
+        }
+        if self.0.connect {
+            let (stream, other) = tokio::io::duplex(8);
+            self.0.peers.lock().unwrap().push(other);
+            let peer = SocketAddr::new(target.addresses[0], target.port);
+            return Ok(connected(peer, stream));
+        }
         Err(DialError::Skipped("test dial recorded".into()))
     }
     fn datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
@@ -102,6 +137,133 @@ impl Dialer for Leg {
     fn describe(&self) -> String {
         "test".into()
     }
+}
+
+#[tokio::test]
+async fn socks_udp_needs_a_live_association_and_accounts_for_its_control_stream() {
+    let profile: crate::proxies::ProxyProfile = serde_json::from_value(serde_json::json!({
+        "id":1, "name":"relay", "kind":"Socks5", "enabled":true, "host":"proxy.example",
+        "port":1080, "tunnel_addresses":[], "mtu":1500, "timeout_seconds":5, "revision":1
+    }))
+    .unwrap();
+    let bottom = Arc::new(weaver_tunnel::test_support::loopback::egress(
+        1,
+        Duration::from_secs(2),
+    ));
+    let route = Underlay::for_path(
+        &bottom,
+        &[1],
+        &std::collections::HashMap::from([(1, profile)]),
+        Default::default(),
+    );
+    let wire = |refuse_udp| {
+        Arc::new(Wire {
+            socks: true,
+            refuse_udp,
+            ..Default::default()
+        })
+    };
+    let settings = weaver_server_db::persistence::i2p::Settings::default();
+    let open = |wire| {
+        Sockets::saved(
+            Arc::new(Leg(wire)),
+            RouteKey([2; 32]),
+            Generation(1),
+            &route,
+            &settings,
+        )
+    };
+    let refused = open(wire(true)).await.unwrap();
+    assert_eq!(refused.account.held(), 0);
+    assert!(refused.udp(Family::V4).await.unwrap().is_none());
+    let relay = wire(false);
+    let sockets = open(relay.clone()).await.unwrap();
+    assert_eq!(sockets.account.held(), 2);
+    let caps = sockets.capabilities().borrow().clone();
+    assert!(caps.ipv6.is_none());
+    assert_eq!(caps.ipv4.unwrap().udp_payload_max, Some(1312));
+    assert!(sockets.listen().await.unwrap().is_none());
+    let udp = sockets.udp(Family::V4).await.unwrap().unwrap().value;
+    let batch = [LAN, REMOTE].map(|to| Outgoing {
+        to: to.into(),
+        payload: b"via relay",
+    });
+    assert_eq!(poll_fn(|cx| udp.poll_send(cx, &batch)).await.unwrap(), 2);
+    assert_eq!(
+        *relay.tx.lock().unwrap(),
+        [(REMOTE.into(), b"via relay".to_vec())]
+    );
+    assert_eq!(sockets.account.held(), 2);
+    sockets.revoke();
+    assert_eq!(sockets.account.held(), 0);
+    assert!(poll_fn(|cx| udp.poll_send(cx, &batch)).await.is_err());
+    assert_eq!(relay.tx.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn saved_socket_count_is_shared_by_source_and_link_and_survives_rebuilds() {
+    let key = RouteKey([3; 32]);
+    let wire = Arc::new(Wire {
+        connect: true,
+        forwarding: Some(PortForwarding::Fixed(REMOTE.1)),
+        ..Default::default()
+    });
+    let ledger = RouterSocketLedger::default();
+    let route = Underlay::wireguard(1500, &["10.23.0.1/32".into()], ledger.clone());
+    let mut settings = weaver_server_db::persistence::i2p::Settings::default();
+    settings.router.limits.links = 8;
+    settings.router.udp_links = 8;
+    let account = ledger.account(key, settings.router.socket_ceiling());
+    let open = |generation| {
+        Sockets::saved(
+            Arc::new(Leg(wire.clone())),
+            key,
+            Generation(generation),
+            &route,
+            &settings,
+        )
+    };
+    let first = open(1).await.unwrap();
+    let second = open(2).await.unwrap();
+    assert_eq!(account.held(), 2); // each prepared one datagram socket
+    let target = Target {
+        host: "source.example".into(),
+        port: 443,
+        purpose: Purpose::Outbound,
+        addresses: vec![SocketAddr::from(REMOTE).ip()],
+    };
+    let source = first.dial(&target).await.unwrap().into_observed_stream();
+    let mut streams = Vec::new();
+    for _ in 3..settings.router.socket_ceiling() {
+        streams.push(second.connect(REMOTE.into()).await.unwrap());
+    }
+    assert_eq!(account.held(), 20);
+    assert_eq!(ledger.account(RouteKey([4; 32]), 20).held(), 0);
+    assert!(first.dial(&target).await.is_err());
+    assert!(second.connect(REMOTE.into()).await.is_err());
+    assert_eq!(wire.tcp.lock().unwrap().len(), 18);
+    drop(source);
+    assert_eq!(account.held(), 19);
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut link = first.connect(REMOTE.into()).await.unwrap();
+    let mut other = wire.peers.lock().unwrap().pop().unwrap();
+    let mut stale = wire.peers.lock().unwrap().pop().unwrap();
+    stale.write_all(b"old").await.unwrap();
+    assert_eq!(account.held(), 20);
+    second.revoke();
+    assert_eq!(account.held(), 2);
+    let stale_link = &mut streams.last_mut().unwrap().value;
+    assert!(stale_link.write_all(b"stale").await.is_err());
+    assert!(stale_link.read_u8().await.is_err());
+    assert_eq!(stale.read(&mut [0]).await.unwrap(), 0);
+    link.value.write_all(b"+").await.unwrap();
+    assert_eq!(other.read_u8().await.unwrap(), b'+');
+    first.revoke();
+    assert_eq!(account.held(), 0);
+    assert_eq!(other.read(&mut [0]).await.unwrap(), 0);
+    assert!(link.value.write_all(b"old").await.is_err());
+    drop((link, streams));
+    assert_eq!(account.held(), 0);
 }
 
 #[tokio::test]
@@ -127,7 +289,9 @@ async fn saved_endpoint_must_belong_to_this_route_and_match_its_forwarding() {
     for forward in [PortForwarding::None, PortForwarding::Fixed(12345)] {
         assert!(saved::policy(&settings, key, Some(forward)).is_err());
     }
-    let route = Underlay::wireguard(1500, &["10.23.0.1/32".into()]);
+    let ledger = RouterSocketLedger::default();
+    let route = Underlay::wireguard(1500, &["10.23.0.1/32".into()], ledger.clone());
+    let account = ledger.account(key, settings.router.socket_ceiling());
     let wire = Arc::new(Wire {
         forwarding: Some(PortForwarding::Fixed(REMOTE.1)),
         ..Default::default()
@@ -145,9 +309,12 @@ async fn saved_endpoint_must_belong_to_this_route_and_match_its_forwarding() {
             inbound: Some((REMOTE.into(), AddressSource::Forwarded))
         })
     );
+    assert_eq!(account.held(), 1);
     let _held = sockets.udp(Family::V4).await.unwrap().unwrap();
+    assert_eq!(account.held(), 1);
     assert_eq!(*wire.bound.lock().unwrap(), [REMOTE.1]);
     sockets.revoke();
+    assert_eq!(account.held(), 0);
     settings.reachability = Reachability::Firewalled;
     assert!(
         Sockets::saved(stage.clone(), key, Generation(2), &route, &settings)
@@ -169,6 +336,50 @@ async fn saved_endpoint_must_belong_to_this_route_and_match_its_forwarding() {
             .is_none()
     );
     assert_eq!(*wire.bound.lock().unwrap(), [REMOTE.1, 0]);
+    assert_eq!(account.held(), 1);
+    drop(hidden);
+    assert_eq!(account.held(), 0);
+}
+
+#[tokio::test]
+async fn losing_the_required_family_releases_an_already_prepared_socket() {
+    let key = RouteKey([4; 32]);
+    let ledger = RouterSocketLedger::default();
+    let route = Underlay::wireguard(
+        1500,
+        &["10.23.0.1/32".into(), "fd00::1/128".into()],
+        ledger.clone(),
+    );
+    let mut settings = weaver_server_db::persistence::i2p::Settings::default();
+    settings.router.ipv4 = true;
+    settings.router.ipv6 = true;
+    settings.router.relay = Some(weaver_i2p_router::relay::Options {
+        family: Family::V6,
+        ..Default::default()
+    });
+    let endpoint = "[2606:4700:4700::1111]:4444".parse().unwrap();
+    settings.public_endpoint = Some((key, endpoint));
+    let account = ledger.account(key, settings.router.socket_ceiling());
+    // The saved interface has both families. Its carrier hands back only
+    // IPv4 sockets, even for the required IPv6 forwarded port.
+    let wire = Arc::new(Wire {
+        forwarding: Some(PortForwarding::Fixed(REMOTE.1)),
+        ..Default::default()
+    });
+    let result = Sockets::saved(
+        Arc::new(Leg(wire.clone())),
+        key,
+        Generation(1),
+        &route,
+        &settings,
+    )
+    .await;
+    assert!(matches!(result, Err(e) if e.kind() == ErrorKind::NetworkDown));
+    assert_eq!(*wire.bound.lock().unwrap(), [0, REMOTE.1]);
+    assert_eq!(account.held(), 0);
+    assert_eq!(Arc::strong_count(&wire), 1);
+    assert!(wire.tcp.lock().unwrap().is_empty());
+    assert!(wire.tx.lock().unwrap().is_empty());
 }
 
 fn fixture(max: u16) -> (Arc<Sockets>, Arc<Wire>) {
@@ -188,6 +399,155 @@ fn fixture(max: u16) -> (Arc<Sockets>, Arc<Wire>) {
 }
 
 #[tokio::test]
+async fn revocation_beats_a_successful_dial_waiting_to_be_collected() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (sockets, wire) = fixture(1332);
+    let (complete, reply) = tokio::sync::oneshot::channel();
+    *wire.pending_dial.lock().unwrap() = Some(reply);
+    let mut opening = sockets.connect(REMOTE.into());
+    assert!(
+        opening
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(sockets.account.held(), 1);
+    assert_eq!(wire.tcp.lock().unwrap().len(), 1);
+
+    // Leave a successful open and unread bytes queued until after cutover.
+    let (stream, mut peer) = tokio::io::duplex(8);
+    peer.write_all(b"old").await.unwrap();
+    assert!(complete.send(connected(REMOTE.into(), stream)).is_ok());
+    sockets.revoke();
+    assert!(opening.await.is_err());
+    assert_eq!(sockets.account.held(), 0);
+    assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+    assert!(peer.write_all(b"old").await.is_err());
+    assert!(sockets.routed(b"old result").is_err());
+}
+
+#[tokio::test]
+async fn retained_ports_and_verified_observations_are_generation_bound() {
+    let (mut sockets, _) = fixture(1332);
+    let provider = Arc::get_mut(&mut sockets).unwrap();
+    provider.direct_port = Some(OnceLock::new());
+    provider.discover = Some(Family::V4);
+    assert!(sockets.discovering_endpoint());
+    sockets.retain_port(REMOTE.1);
+    sockets.retain_port(REMOTE.1 + 1);
+    let caps = sockets.capabilities().borrow().ipv4.clone().unwrap();
+    assert_eq!(sockets.bind_port(&caps), REMOTE.1);
+    for rejected in [
+        ([127, 0, 0, 1], REMOTE.1).into(),
+        ([192, 168, 1, 1], REMOTE.1).into(),
+        (REMOTE.0, REMOTE.1 + 1).into(),
+        ([0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 1], REMOTE.1).into(),
+    ] {
+        sockets.verified_endpoint(rejected);
+        assert!(sockets.next_endpoint().is_none());
+        assert!(sockets.check().is_ok());
+    }
+    sockets.verified_endpoint(REMOTE.into());
+    assert_eq!(sockets.next_endpoint(), Some(REMOTE.into()));
+    assert!(sockets.check().is_err());
+    sockets.verified_endpoint(([1, 1, 1, 1], REMOTE.1).into());
+    assert_eq!(sockets.next_endpoint(), Some(REMOTE.into()));
+
+    let (mut explicit, _) = fixture(1332);
+    Arc::get_mut(&mut explicit).unwrap().direct_port = Some(OnceLock::from(12345));
+    explicit.retain_port(REMOTE.1);
+    assert_eq!(explicit.bind_port(&caps), 12345);
+    explicit.verified_endpoint(([1, 1, 1, 1], 12345).into());
+    assert!(explicit.next_endpoint().is_none());
+    assert!(explicit.check().is_ok());
+}
+
+#[tokio::test]
+async fn ipv6_only_admits_public_unscoped_unicast_on_both_transports() {
+    let wire = Arc::new(Wire {
+        connect: true,
+        ipv6: true,
+        ..Default::default()
+    });
+    let sockets = Sockets::new(
+        Arc::new(Leg(wire.clone())),
+        RouteKey([2; 32]),
+        Generation(4),
+        None,
+        Some(FamilyCaps {
+            udp_payload_max: Some(1312),
+            inbound: None,
+        }),
+    );
+    let udp = sockets.udp(Family::V6).await.unwrap().unwrap().value;
+    let peer: SocketAddr = "[2606:4700:4700::1111]:4444".parse().unwrap();
+    let mut batch = Vec::new();
+    for address in [
+        "[::]:4444",
+        "[::1]:4444",
+        "[fd00::1]:4444",
+        "[fe80::1]:4444",
+        "[ff02::1]:4444",
+        "[2001:db8::1]:4444",
+        "[2002:808:404::1]:4444",
+        "[::ffff:8.8.4.4]:4444",
+        "[2606:4700:4700::1111%2]:4444",
+        "[2606:4700:4700::1111]:0",
+        "8.8.4.4:4444",
+    ] {
+        let to = address.parse().unwrap();
+        assert!(
+            matches!(sockets.connect(to).await, Err(e) if e.kind() == ErrorKind::PermissionDenied)
+        );
+        batch.push(Outgoing {
+            to,
+            payload: b"old",
+        });
+        wire.rx.lock().unwrap().push_back((to, vec![0]));
+    }
+    assert!(wire.tcp.lock().unwrap().is_empty());
+    let stream = sockets.connect(peer).await.unwrap();
+    assert_eq!(stream.generation, Generation(4));
+    assert_eq!(
+        *wire.tcp.lock().unwrap(),
+        [(peer.ip().to_string(), vec![peer.ip()])]
+    );
+    batch.push(Outgoing {
+        to: peer,
+        payload: b"ok",
+    });
+    assert_eq!(
+        poll_fn(|cx| udp.poll_send(cx, &batch)).await.unwrap(),
+        batch.len()
+    );
+    assert_eq!(*wire.tx.lock().unwrap(), [(peer, b"ok".to_vec())]);
+    wire.rx.lock().unwrap().push_back((peer, vec![1]));
+    let mut received = [0];
+    let mut meta = [Received {
+        from: LAN.into(),
+        len: 0,
+    }];
+    assert_eq!(
+        poll_fn(|cx| udp.poll_recv(cx, &mut [&mut received], &mut meta))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(meta[0], Received { from: peer, len: 1 });
+    assert_eq!(received, [1]);
+    wire.rx.lock().unwrap().push_back((peer, vec![2]));
+    sockets.revoke();
+    assert!(
+        poll_fn(|cx| udp.poll_recv(cx, &mut [&mut received], &mut meta))
+            .await
+            .is_err()
+    );
+    assert_eq!(received, [1]);
+    assert_eq!(wire.rx.lock().unwrap().len(), 1);
+    assert_eq!(sockets.account.held(), 0);
+}
+
+#[tokio::test]
 async fn route_limits_and_address_checks_apply_to_control_too() {
     assert_eq!(payload(Family::V6, 1327), None);
     assert_eq!(payload(Family::V6, 1328), Some(1280));
@@ -195,9 +555,12 @@ async fn route_limits_and_address_checks_apply_to_control_too() {
     let (sockets, wire) = fixture(1332);
     assert!(sockets.listen().await.unwrap().is_none());
     assert!(sockets.udp(Family::V6).await.unwrap().is_none());
-    assert!(fixture(1333).0.udp(Family::V4).await.is_err());
+    let (oversized, _) = fixture(1333);
+    assert!(oversized.udp(Family::V4).await.is_err());
+    assert_eq!(oversized.account.held(), 0);
     let udp = sockets.udp(Family::V4).await.unwrap().unwrap().value;
     assert!(sockets.udp(Family::V4).await.is_err());
+    assert_eq!(sockets.account.held(), 1);
     let peer = SocketAddr::from(REMOTE);
     let mut batch = Vec::new();
     for to in [
@@ -261,6 +624,7 @@ async fn route_limits_and_address_checks_apply_to_control_too() {
             .is_pending()
     );
     sockets.revoke();
+    assert_eq!(sockets.account.held(), 0);
     assert!(waiter.awake());
     assert_eq!(caps.borrow().generation, Generation(2));
     assert!(caps.borrow().route.is_none());
@@ -294,13 +658,18 @@ impl std::task::Wake for Signal {
 
 #[tokio::test]
 async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connect() {
-    struct Fixed;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[derive(Clone, Default)]
+    struct Fixed(Arc<Mutex<VecDeque<Dialed>>>);
     #[async_trait::async_trait]
     impl InboundListener for Fixed {
         fn local_addr(&self) -> SocketAddr {
             LAN.into()
         }
         async fn accept(&self) -> Result<Dialed, TunnelError> {
+            if let Some(dialed) = self.0.lock().unwrap().pop_front() {
+                return Ok(dialed);
+            }
             pending().await
         }
     }
@@ -313,7 +682,7 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
         ) -> Result<Box<dyn InboundListener>, TunnelError> {
             assert!(forwarded);
             assert_eq!(port, REMOTE.1);
-            Ok(Box::new(Fixed))
+            Ok(Box::new(self.clone()))
         }
         fn forwarding(&self) -> PortForwarding {
             PortForwarding::Fixed(REMOTE.1)
@@ -337,9 +706,10 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
             "test".into()
         }
     }
+    let fixed = Arc::new(Fixed::default());
     let route = |addr| {
         Sockets::new(
-            Arc::new(Fixed),
+            fixed.clone(),
             RouteKey([1; 32]),
             Generation(1),
             Some(FamilyCaps {
@@ -359,6 +729,30 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
     assert!(route(LAN.into()).listen().await.unwrap().is_none());
     let sockets = route(REMOTE.into());
     let listener = sockets.listen().await.unwrap().unwrap().value;
+    let (private, mut refused) = tokio::io::duplex(8);
+    let (public, mut remote) = tokio::io::duplex(8);
+    fixed.0.lock().unwrap().extend([
+        connected(LAN.into(), private),
+        connected(REMOTE.into(), public),
+    ]);
+    let (mut stream, from) = listener.accept().await.unwrap();
+    assert_eq!(from, SocketAddr::from(REMOTE));
+    assert_eq!(refused.read(&mut [0]).await.unwrap(), 0);
+    stream.write_all(b"+").await.unwrap();
+    assert_eq!(remote.read_u8().await.unwrap(), b'+');
+    assert_eq!(sockets.account.held(), 2);
+    drop(stream);
+    assert_eq!(sockets.account.held(), 1);
+    let mut cancelled = sockets.connect(REMOTE.into());
+    assert!(
+        cancelled
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(sockets.account.held(), 2);
+    drop(cancelled);
+    assert_eq!(sockets.account.held(), 1);
     let mut dial = sockets.connect(REMOTE.into());
     let mut accept = listener.accept();
     let dialing = Arc::<Signal>::default();
@@ -377,11 +771,13 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
             .is_pending()
     );
     assert!(!dialing.awake() && !accepting.awake());
+    assert_eq!(sockets.account.held(), 3);
     sockets.revoke();
     assert!(dialing.awake() && accepting.awake());
     let mut cx = Context::from_waker(Waker::noop());
     assert!(matches!(dial.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
     assert!(matches!(accept.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+    assert_eq!(sockets.account.held(), 0);
 }
 
 #[tokio::test]
@@ -393,6 +789,21 @@ async fn only_accepted_bounded_files_and_https_sources_are_available() {
         kind,
         location: location.to_owned(),
     };
+    let paths = [
+        "https://SOURCE.example/seeds/",
+        "https://source.example.:8443/other/",
+        "https://second.example/",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, url)| Source {
+        id: SourceId(index as u32 + 1),
+        ..source(SourceKind::Https, url)
+    })
+    .collect();
+    let paths = sockets.bootstrap(names.clone(), paths).unwrap();
+    assert_eq!(paths.group(SourceId(1)), paths.group(SourceId(2)));
+    assert_ne!(paths.group(SourceId(1)), paths.group(SourceId(3)));
     for url in [
         "http://example.org/",
         "https://10.0.0.1/",

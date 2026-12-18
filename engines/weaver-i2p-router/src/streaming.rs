@@ -107,7 +107,7 @@ struct Flow {
     rx: Receive,
     ack: Option<Instant>,
     choked: bool,
-    deadline: Option<Instant>,
+    timer: Option<u32>,
     backlog: Option<(Instant, u32)>,
     linger: Option<Instant>,
     idle: Instant,
@@ -134,7 +134,7 @@ pub struct Streams {
     completed: VecDeque<u32>,
     incoming: HashMap<(DestHash, u32), u32>,
     backlog: BTreeSet<(Instant, u32)>,
-    timers: BTreeSet<(Instant, u32)>,
+    timers: crate::timers::Timers<Instant, u32>,
     ready: Arc<Ready>,
     rejects: VecDeque<Reply>,
     revoked: bool,
@@ -172,7 +172,7 @@ impl Streams {
             completed: VecDeque::new(),
             incoming: HashMap::new(),
             backlog: BTreeSet::new(),
-            timers: BTreeSet::new(),
+            timers: crate::timers::Timers::new(limit),
             ready: Arc::default(),
             rejects: VecDeque::new(),
             revoked: false,
@@ -185,7 +185,7 @@ impl Streams {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.timers.first().map(|(at, _)| *at)
+        self.timers.first().map(|(at, _)| at)
     }
 
     fn active(&self) -> Result<()> {
@@ -295,7 +295,7 @@ impl Streams {
             tx: SendWindow::new(),
             rx: Receive::new(),
             ack: None,
-            deadline: None,
+            timer: None,
             backlog: None,
             linger: None,
             idle: env.now() + IDLE,
@@ -460,9 +460,7 @@ impl Streams {
                 self.completed.push_back(id);
                 self.ready.notify.notify_one();
             }
-            if let Some(at) = flow.deadline {
-                self.timers.remove(&(at, id));
-            }
+            self.timers.release(flow.timer);
             if let Some(key) = flow.backlog {
                 self.backlog.remove(&key);
             }
@@ -475,13 +473,17 @@ impl Streams {
 
     /// Drain until None before waiting for ready() or next_deadline().
     pub async fn output(&mut self, env: &impl Env) -> Result<Option<Outbound>> {
+        self.output_observed(env, |_| {}).await
+    }
+
+    pub(crate) async fn output_observed(
+        &mut self,
+        env: &impl Env,
+        on_resend: impl FnOnce(usize),
+    ) -> Result<Option<Outbound>> {
         self.active()?;
         let now = env.now();
-        while let Some(&(at, id)) = self.timers.first() {
-            if at > now {
-                break;
-            }
-            self.timers.pop_first();
+        while let Some(id) = self.timers.fire(now) {
             self.ready.push(id);
         }
         while let Some(id) = self.ready.pop() {
@@ -512,6 +514,7 @@ impl Streams {
                     continue;
                 }
                 Ok(Some(message)) => {
+                    on_resend(message.data.len());
                     self.ready.push(id);
                     return Ok(Some(message));
                 }
@@ -523,12 +526,9 @@ impl Streams {
                 continue;
             };
             let Some(out) = out else {
-                if let Some(at) = flow.deadline.take() {
-                    self.timers.remove(&(at, id));
-                }
-                flow.deadline = flow.due(now);
-                if let Some(at) = flow.deadline {
-                    self.timers.insert((at, id));
+                self.timers.cancel(flow.timer);
+                if let Some(at) = flow.due(now) {
+                    self.timers.set(&mut flow.timer, at, id);
                 }
                 continue;
             };
@@ -616,13 +616,13 @@ impl Streams {
         self.listener = None;
         self.rejects.clear();
         for (_, flow) in self.flows.drain() {
+            self.timers.release(flow.timer);
             if flow.remote == 0 {
                 self.completed.push_back(flow.id);
             }
             flow.mail.retire(Some(ErrorKind::ConnectionAborted));
         }
         self.backlog.clear();
-        self.timers.clear();
         self.incoming.clear();
         self.per_peer.clear();
         self.ready.notify.notify_one();

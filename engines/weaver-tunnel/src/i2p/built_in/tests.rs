@@ -40,6 +40,10 @@ async fn cancelled_prepare_and_shutdown_while_starting_do_not_publish_a_session(
 async fn shutdown_invalidates_listener_and_non_i2p_dials_never_open_the_router() {
     let network = Network::new();
     let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
+    assert_eq!(
+        leg.check_tracker_name("not-known.i2p"),
+        Err(crate::i2p::UnknownTrackerName)
+    );
     for host in [
         "127.0.0.1",
         "localhost",

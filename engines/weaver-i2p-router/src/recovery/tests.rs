@@ -296,6 +296,7 @@ async fn route_or_ip_change_rotates_but_a_port_change_does_not() {
     let mut lab = Lab::new();
     let key = RouteKey([7; 32]);
     let mut previous = None;
+    let mut retained = None;
     for (host, port, route, rotates) in [
         (1, 12000, key, true),
         (1, 12001, key, false),
@@ -319,6 +320,12 @@ async fn route_or_ip_change_rotates_but_a_port_change_does_not() {
                 .all(|addr| addr.options.get(b"host").is_none())
         );
         assert_eq!(previous != Some(signed.hash()), rotates);
+        if route == key {
+            assert_eq!(
+                *retained.get_or_insert(run.listen_port()),
+                run.listen_port()
+            );
+        }
         previous = Some(signed.hash());
         net.change(None);
         assert!(matches!(run.static_key(), Err(Error::Stale)));

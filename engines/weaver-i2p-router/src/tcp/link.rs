@@ -8,7 +8,7 @@ use ntcp2::Secrets;
 struct Pending {
     body: Vec<u8>,
     offset: usize,
-    _charges: Vec<Charge>,
+    _charge: Charge,
 }
 
 #[derive(Default)]
@@ -69,7 +69,7 @@ pub struct Link {
     write: Option<Pending>,
     _slot: OwnedSemaphorePermit,
     pub(super) inbound: Option<OwnedSemaphorePermit>,
-    pub(crate) confirmed_record: Option<Bytes>,
+    pub(crate) confirmed_record: Option<crate::directory::Verified>,
     _state: Charge,
 }
 
@@ -112,13 +112,14 @@ impl Link {
     /// Queuing never waits or borrows the caller's blocks after returning.
     /// On Busy flush the existing frame before trying again.
     pub fn queue(&mut self, blocks: &[Block<'_>]) -> Result<()> {
-        self.queue_reserved(blocks, Vec::new())
+        self.queue_reserved(blocks, None, None)
     }
 
     pub(crate) fn queue_reserved(
         &mut self,
         blocks: &[Block<'_>],
-        mut charges: Vec<Charge>,
+        reserved: Option<Charge>,
+        transit: Option<Instant>,
     ) -> Result<()> {
         self.io.route.check()?;
         if self.stream.is_none() {
@@ -128,15 +129,29 @@ impl Link {
             return Err(Error::Busy);
         }
         let len = frame::wire_len(blocks)? + 2;
-        if charges.is_empty() {
-            charges.push(self.io.budget.charge(Class::Links, len)?);
+        if transit.is_some_and(|now| !self.io.transit.admit(now, len)) {
+            // Only drop before sealing, while the nonce is unchanged.
+            self.io.metrics.discard(len);
+            for block in blocks {
+                if let Block::I2np(bytes) = block {
+                    self.io.metrics.transit.discarded(bytes.len());
+                }
+            }
+            return Ok(());
         }
+        let charge = match reserved {
+            Some(charge) => charge,
+            None => self.io.budget.charge(Class::Links, len)?,
+        };
         let mut body = Vec::with_capacity(len);
         self.tx.seal_prefixed(blocks, &mut body)?;
+        // The frame length prefix and authentication tag enclose the
+        // encoded blocks, including any explicit padding.
+        self.io.metrics.framed_tcp(2 + 16);
         self.write = Some(Pending {
             body,
             offset: 0,
-            _charges: charges,
+            _charge: charge,
         });
         Ok(())
     }
@@ -175,10 +190,6 @@ impl Link {
         self.write.is_some()
     }
 
-    pub(crate) fn discard(&self, bytes: usize) {
-        self.io.metrics.discard(bytes)
-    }
-
     /// Process authenticated blocks in place and return the buffer credit
     /// before waiting for more data. RouterInfo signatures remain unchecked.
     pub async fn receive<T>(
@@ -199,6 +210,17 @@ impl Link {
         duplex: bool,
         handle: impl FnOnce(Blocks<'_>) -> T,
     ) -> Result<Option<T>> {
+        Ok(self
+            .progress_frame(env, duplex)
+            .await?
+            .map(|(body, _credit)| handle(body.blocks())))
+    }
+
+    pub(crate) async fn progress_frame(
+        &mut self,
+        env: &impl Env,
+        duplex: bool,
+    ) -> Result<Option<(frame::Opened, Charge)>> {
         let (stream, writer) = self.stream.as_mut().ok_or(Error::Closed)?;
         let result = self
             .io
@@ -211,11 +233,11 @@ impl Link {
                         return Ok(None);
                     }
                 }
-                let (mut body, _charge) =
+                let (body, charge) =
                     std::mem::take(&mut self.read).body.ok_or(Error::Closed)?;
-                let blocks = self.rx.open(&mut body)?;
+                let frame = self.rx.open_owned(body)?;
                 self.io.route.check()?;
-                Ok(Some(handle(blocks)))
+                Ok(Some((frame, charge)))
             })
             .await;
         if result.is_err() {

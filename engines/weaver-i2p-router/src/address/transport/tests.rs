@@ -7,6 +7,42 @@ use std::task::Waker;
 
 mod search;
 
+#[tokio::test]
+async fn congested_address_retains_joined_frames_across_cancelled_drains() {
+    let budget = Budget::new(64).unwrap();
+    let _full = budget
+        .charge(Class::Links, budget.limit(Class::Links))
+        .unwrap();
+    let (sender, mut rx) = mpsc::channel(1);
+    sender.try_send(Input::Published).unwrap();
+    let mut backlog = Backlog::default();
+    let wire = Bytes::from(vec![42; 2048]);
+    for _ in 0..PENDING {
+        let charge = budget.charge(Class::Reassembly, wire.len()).unwrap();
+        let (packet, held) = Incoming::Joined(&wire, charge).retain(&budget).unwrap();
+        assert_eq!(packet.as_ptr(), wire.as_ptr());
+        backlog
+            .push(&budget, &sender, Input::Packet(packet, held))
+            .unwrap();
+    }
+    assert_eq!(
+        backlog.push(&budget, &sender, Input::Published),
+        Err(Error::Busy)
+    );
+    for i in 0..PENDING {
+        assert!(futures::poll!(std::pin::pin!(backlog.drain())).is_pending());
+        match rx.try_recv().unwrap() {
+            Input::Published => assert_eq!(i, 0),
+            Input::Packet(bytes, _) => assert_eq!(bytes.as_ptr(), wire.as_ptr()),
+            _ => panic!("unexpected control packet"),
+        }
+    }
+    backlog.drain().await;
+    assert!(backlog.is_empty());
+    assert!(matches!(rx.try_recv(), Ok(Input::Packet(_, _))));
+    assert_eq!(budget.used(Class::Reassembly), 0);
+}
+
 #[test]
 fn shape_limits_keep_room_for_the_inbound_creator() {
     let shape = Shape {

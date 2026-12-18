@@ -17,23 +17,29 @@ use zip::read::{ArchiveOffset, Config};
 const MAX_EXPANDED: usize = PER_FILE * ROUTER_INFO_MAX;
 const MAX_METADATA: usize = 128 * 1024;
 
+/// Authenticate an operator upload on a blocking worker. The router
+/// repeats this check at import, including the current freshness check.
+pub fn envelope<'a>(
+    file: &'a [u8],
+    signers: &[Signer],
+    now_secs: u64,
+) -> Result<&'a [u8], Failure> {
+    for signer in signers {
+        match su3::verify_reseed(file, &signer.name, &signer.modulus, now_secs) {
+            Err(su3::Error::WrongSigner) => continue,
+            Err(error) => return Err(Failure::Envelope(error)),
+            Ok(payload) => return Ok(payload),
+        }
+    }
+    Err(Failure::Envelope(su3::Error::WrongSigner))
+}
+
 pub(super) fn verify(
     file: &[u8],
     signers: &[Signer],
     now_ms: u64,
 ) -> Result<Vec<Verified>, Failure> {
-    let mut zip = None;
-    for signer in signers {
-        match su3::verify_reseed(file, &signer.name, &signer.modulus, now_ms / 1000) {
-            Err(su3::Error::WrongSigner) => continue,
-            Err(error) => return Err(Failure::Envelope(error)),
-            Ok(payload) => {
-                zip = Some(payload);
-                break;
-            }
-        }
-    }
-    let payload = zip.ok_or(Failure::Envelope(su3::Error::WrongSigner))?;
+    let payload = envelope(file, signers, now_ms / 1000)?;
     let mut records = Vec::with_capacity(PER_FILE);
     visit(payload, |expected, wire| {
         if let Ok(record) = Verified::parse(Bytes::copy_from_slice(wire), now_ms)

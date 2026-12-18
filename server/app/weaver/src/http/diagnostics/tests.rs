@@ -86,6 +86,31 @@ async fn file_tail_reads_only_the_last_whole_lines() {
 }
 
 #[test]
+fn router_diagnostics_include_only_the_aggregate_status_query() {
+    let group = GRAPHQL_COMPONENTS
+        .iter()
+        .find(|c| c.file == "i2p-router.json")
+        .unwrap();
+    assert!(group.redact);
+    assert_eq!(group.fields, &[("i2pRouterStatus", None)]);
+    let shape = SchemaShape::current().unwrap();
+    let query = graphql::root_query(shape, "i2pRouterStatus", None).unwrap();
+    for field in ["state", "reason", "knownRouters", "outboundOnly"] {
+        assert!(query.contains(field));
+    }
+    for private in [
+        "publicEndpoint",
+        "listenPort",
+        "location",
+        "trackerNames",
+        "host",
+        "identity",
+    ] {
+        assert!(!query.contains(private));
+    }
+}
+
+#[test]
 fn every_collected_root_field_is_selectable_within_the_schema_limits() {
     use weaver_server_api::context::{GRAPHQL_MAX_COMPLEXITY, GRAPHQL_MAX_DEPTH};
 

@@ -461,6 +461,9 @@ impl CarriedI2p {
 }
 #[async_trait::async_trait]
 impl I2pLeg for CarriedI2p {
+    fn check_tracker_name(&self, host: &str) -> Result<(), weaver_tunnel::i2p::UnknownTrackerName> {
+        self.leg.check_tracker_name(host)
+    }
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }
@@ -495,6 +498,10 @@ impl PinnedMemberI2p {
 }
 #[async_trait::async_trait]
 impl I2pLeg for PinnedMemberI2p {
+    fn check_tracker_name(&self, host: &str) -> Result<(), weaver_tunnel::i2p::UnknownTrackerName> {
+        self.current()
+            .map_or(Ok(()), |leg| leg.check_tracker_name(host))
+    }
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }

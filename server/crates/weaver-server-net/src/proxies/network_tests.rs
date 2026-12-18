@@ -849,6 +849,13 @@ fn an_i2p_proxy_is_external_unless_stored_built_in() {
     assert!(stored.contains(r#""i2p_mode":"BuiltIn""#), "{stored}");
     let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
     assert_eq!(read.i2p_mode, I2pMode::BuiltIn);
+    if cfg!(target_pointer_width = "32") {
+        assert_eq!(
+            built_in.validate(),
+            Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+        );
+        return;
+    }
     assert_eq!(built_in.check_i2p_mode(), Ok(()));
     assert_eq!(built_in.validate_config(), Ok(()));
     assert_eq!(built_in.validate(), Ok(()));

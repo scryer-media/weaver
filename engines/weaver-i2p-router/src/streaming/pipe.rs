@@ -5,7 +5,7 @@
 //! protocol state. Neither side holds a lock while doing I/O.
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{HashMap, VecDeque},
     io::{self, ErrorKind},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard},
@@ -40,9 +40,34 @@ pub(super) struct Ready {
 
 #[derive(Default)]
 struct Order {
-    next: u64,
-    by_id: HashMap<u32, u64>,
-    pending: BTreeMap<u64, u32>,
+    first: Option<u32>,
+    last: Option<u32>,
+    by_id: HashMap<u32, Neighbors>,
+}
+
+// A stream can have at most one ready entry. Unlink it on cancellation
+// so neither stale wakeups nor a reused stream id can jump the queue.
+struct Neighbors {
+    prev: Option<u32>,
+    next: Option<u32>,
+}
+
+impl Order {
+    fn remove(&mut self, id: u32) {
+        let Some(Neighbors { prev, next }) = self.by_id.remove(&id) else {
+            return;
+        };
+        if let Some(before) = prev {
+            self.by_id.get_mut(&before).unwrap().next = next;
+        } else {
+            self.first = next;
+        }
+        if let Some(after) = next {
+            self.by_id.get_mut(&after).unwrap().prev = prev;
+        } else {
+            self.last = prev;
+        }
+    }
 }
 
 impl Ready {
@@ -51,26 +76,26 @@ impl Ready {
         if order.by_id.contains_key(&id) {
             return;
         }
-        let n = order.next;
-        order.next += 1;
-        order.by_id.insert(id, n);
-        order.pending.insert(n, id);
+        let prev = order.last.replace(id);
+        if let Some(last) = prev {
+            order.by_id.get_mut(&last).unwrap().next = Some(id);
+        } else {
+            order.first = Some(id);
+        }
+        order.by_id.insert(id, Neighbors { prev, next: None });
         drop(order);
         self.notify.notify_one();
     }
 
     pub fn pop(&self) -> Option<u32> {
         let mut order = self.ordered.lock().unwrap();
-        let (_, id) = order.pending.pop_first()?;
-        order.by_id.remove(&id);
+        let id = order.first?;
+        order.remove(id);
         Some(id)
     }
 
     pub fn remove(&self, id: u32) {
-        let mut order = self.ordered.lock().unwrap();
-        if let Some(n) = order.by_id.remove(&id) {
-            order.pending.remove(&n);
-        }
+        self.ordered.lock().unwrap().remove(id);
     }
 }
 
@@ -264,5 +289,50 @@ impl AsyncWrite for Handle {
         io.writer = Some(cx.waker().clone());
         self.mail.schedule(&io);
         Poll::Pending
+    }
+}
+
+#[test]
+fn keyed_ready_queue_matches_sequence_order_through_cancellation_and_reuse() {
+    use std::collections::BTreeMap;
+    let queue = Ready::default();
+    let mut pending = BTreeMap::new();
+    let mut index = HashMap::new();
+    let mut state = 0x9e37_79b9_u32;
+    for n in 0..65_536 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let id = (state >> 20).wrapping_mul(0x0101_0101);
+        match state & 7 {
+            0 | 1 => {
+                let expected = pending.pop_first().map(|(_, id)| {
+                    index.remove(&id);
+                    id
+                });
+                assert_eq!(queue.pop(), expected);
+            }
+            2 | 3 => {
+                if let Some(old) = index.remove(&id) {
+                    pending.remove(&old);
+                }
+                queue.remove(id);
+            }
+            _ => {
+                index.entry(id).or_insert_with(|| {
+                    pending.insert(n, id);
+                    n
+                });
+                queue.push(id);
+            }
+        }
+        assert_eq!(queue.ordered.lock().unwrap().by_id.len(), pending.len());
+    }
+    for id in pending.into_values() {
+        assert_eq!(queue.pop(), Some(id));
+    }
+    assert!(queue.pop().is_none());
+    for id in [u32::MAX, 0, 1] {
+        queue.push(id);
+        queue.remove(id);
+        assert_eq!(queue.pop(), None);
     }
 }

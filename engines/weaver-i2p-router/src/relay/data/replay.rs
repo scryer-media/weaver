@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 const LIFETIME: Duration = Duration::from_secs(600);
 const BUILD_WINDOW: Duration = Duration::from_secs(14 * 60);
 
-pub(in crate::relay) struct Filter {
+pub(in super::super) struct Filter {
     current: Box<[u64]>,
     previous: Box<[u64]>,
     epoch: Option<Instant>,
@@ -38,7 +38,7 @@ impl Filter {
         Self::allocate(budget, Class::Relay, words, LIFETIME, Some(rate as u32))
     }
 
-    pub(in crate::relay) fn builds(budget: &Budget, class: Class, starts: u64) -> Result<Self> {
+    pub(in super::super) fn builds(budget: &Budget, class: Class, starts: u64) -> Result<Self> {
         // Admission bounds the number of decrypted requests. Use 32 bits
         // per token, including refused builds while relaying is disabled.
         let words = (starts * (BUILD_WINDOW.as_secs() + 2)).div_ceil(2) as usize;
@@ -65,7 +65,7 @@ impl Filter {
         })
     }
 
-    pub(in crate::relay) fn build(&mut self, env: &mut impl Env, token: &[u8; 32]) -> Result<()> {
+    pub(in super::super) fn build(&mut self, env: &mut impl Env, token: &[u8; 32]) -> Result<()> {
         self.check(env, 0, token)
     }
 

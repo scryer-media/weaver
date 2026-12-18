@@ -205,10 +205,6 @@ impl Session {
     /// Send an existing-session payload. NextKey and queued ACK blocks are
     /// prepended so that any padding in the supplied payload stays last.
     pub fn seal(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
-        if self.offer.is_some() || (self.send.next >= REKEY && self.forward.is_none()) {
-            return Err(Error::Prepare);
-        }
-        let (_, number) = self.next_message()?;
         let mut has_key = false;
         let mut count = 0;
         payload::scan(payload, Stage::Existing, |block| {
@@ -218,34 +214,75 @@ impl Session {
         if has_key {
             return Err(Error::Payload);
         }
-        let mut control = Vec::with_capacity(3);
+        self.seal_message(0, count, payload.len(), |wire| {
+            wire.extend_from_slice(payload);
+            Ok(())
+        })
+    }
+
+    /// Encode and seal in the final buffer. The reserved standard header
+    /// and Garlic length are outside the authenticated session message.
+    pub fn seal_garlic(&mut self, blocks: &[Block<'_>]) -> Result<Vec<u8>> {
+        let len = payload::encoded_len(blocks)?;
+        if blocks.iter().any(|b| matches!(b, Block::NextKey(_))) {
+            return Err(Error::Payload);
+        }
+        self.seal_message(
+            crate::i2np::Header::Standard.size() + 4,
+            blocks.len(),
+            len,
+            |wire| payload::append(blocks, wire),
+        )
+    }
+
+    fn seal_message(
+        &mut self,
+        headroom: usize,
+        count: usize,
+        payload_len: usize,
+        append: impl FnOnce(&mut Vec<u8>) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        if self.offer.is_some() || (self.send.next >= REKEY && self.forward.is_none()) {
+            return Err(Error::Prepare);
+        }
+        let (_, number) = self.next_message()?;
+        let mut control = [Block::AckRequest; 3];
+        let mut used = 0;
         if let Some(key) = self.forward {
-            control.push(Block::NextKey(key));
+            control[used] = Block::NextKey(key);
+            used += 1;
         }
         if let Some(key) = self.reverse {
-            control.push(Block::NextKey(key));
+            control[used] = Block::NextKey(key);
+            used += 1;
         }
         if !self.acks.is_empty() {
-            control.push(Block::Ack(&self.acks));
+            control[used] = Block::Ack(&self.acks);
+            used += 1;
         }
+        let control = &control[..used];
         if count + control.len() > payload::MAX_BLOCKS {
             return Err(Error::Length);
         }
-        let prefix = payload::encode(&control)?;
-        let len = prefix.len() + payload.len() + 24;
+        let len = payload::encoded_len(control)? + payload_len + 24;
         if len > MAX_WIRE {
             return Err(Error::Length);
         }
-        let mut clear = Zeroizing::new(Vec::with_capacity(len - 8));
-        clear.extend_from_slice(&prefix);
-        clear.extend_from_slice(payload);
+        let mut wire = Zeroizing::new(Vec::with_capacity(headroom + len));
+        wire.resize(headroom + 8, 0);
+        payload::append(control, &mut wire)?;
+        append(&mut wire)?;
+        debug_assert_eq!(wire.len() + 16, headroom + len);
         let (tag, key) = self.send.step()?;
-        ChaChaPoly::new(&key)?.seal(nonce(number), &tag, &mut clear)?;
-        let mut wire = Vec::with_capacity(len);
-        wire.extend_from_slice(&tag);
-        wire.extend_from_slice(&clear);
+        wire[headroom..headroom + 8].copy_from_slice(&tag);
+        let auth = ChaChaPoly::new(&key)?.seal_detached(
+            nonce(number),
+            &tag,
+            &mut wire[headroom + tag.len()..],
+        )?;
+        wire.extend_from_slice(auth.as_ref());
         self.acks.clear();
-        Ok(wire)
+        Ok(std::mem::take(&mut *wire))
     }
 
     pub fn open(&mut self, wire: &[u8]) -> Result<Plain> {

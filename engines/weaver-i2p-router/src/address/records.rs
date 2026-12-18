@@ -9,9 +9,10 @@ use super::{Error, Result};
 use crate::{
     DestHash, Env,
     budget::{Budget, Charge, Class},
+    timers::Timers,
 };
 use bytes::Bytes;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use weaver_i2p_proto::{
     lease::{self, Key, Lease},
     noise::{MlKem, X25519},
@@ -51,13 +52,19 @@ impl Keys {
     }
 
     pub fn sign(&self, leases: &[Lease], now: u32) -> Result<Bytes> {
+        self.sign_for(leases, now, MlKem::MlKem768)
+    }
+
+    pub fn sign_for(&self, leases: &[Lease], now: u32, kem: MlKem) -> Result<Bytes> {
         lease::Local {
             destination: &self.destination,
             published: now,
-            unpublished: false,
+            // Only the default suite is published. A peer using a different
+            // suite gets a signed binding inside its encrypted session.
+            unpublished: kem != MlKem::MlKem768,
             classic: self.classic.public_key().map_err(|_| Error::Down)?,
             hybrid: Key {
-                kem: Some(MlKem::MlKem768),
+                kem: Some(kem),
                 public: self.hybrid.public_key().map_err(|_| Error::Down)?,
             },
             leases,
@@ -82,7 +89,6 @@ impl Validated {
             return Err(Error::Unreachable);
         }
         let peer = Peer::from_record(&verified, Peer::expiry(&verified, now)?, true, charge);
-        peer.key()?;
         Ok(Self { target, peer })
     }
 }
@@ -90,10 +96,13 @@ impl Validated {
 pub(super) struct Peer {
     pub destination: Bytes,
     pub keys: Vec<Key>,
+    pub preferred: Key,
     pub published: u32,
     pub expires: u32,
     leases: Vec<Lease>,
     used: u64,
+    recency: Option<u32>,
+    deadline: Option<u32>,
     pub local: bool,
     _charge: Charge,
 }
@@ -121,23 +130,18 @@ impl Peer {
         Self {
             destination: Bytes::copy_from_slice(record.destination()),
             keys: record.keys().collect(),
+            preferred: record.preferred(),
             leases: record.leases().collect(),
             published: record.published(),
             expires,
             used: 0,
+            recency: None,
+            deadline: None,
             local,
             _charge: charge,
         }
     }
 
-    pub fn key(&self) -> Result<Key> {
-        self.keys
-            .iter()
-            .find(|key| key.kem == Some(MlKem::MlKem768))
-            .or_else(|| self.keys.iter().find(|key| key.kem.is_none()))
-            .copied()
-            .ok_or(Error::Unreachable)
-    }
     pub fn gateway(&self, now: u32, draw: u32) -> Result<Lease> {
         let count = self.leases.iter().filter(|l| l.expires > now).count();
         self.leases
@@ -149,34 +153,45 @@ impl Peer {
     }
 }
 
-#[derive(Default)]
+const CAPACITY: usize = 512;
+pub(super) const CACHE_INDICES: usize = 64 * 1024;
+
 pub(super) struct Cache {
     rows: HashMap<DestHash, Peer>,
-    order: BTreeSet<(bool, u64, DestHash)>,
-    expiry: BTreeSet<(u32, DestHash)>,
+    order: Timers<(bool, u64), DestHash>,
+    expiry: Timers<u32, DestHash>,
     tick: u64,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            rows: HashMap::new(),
+            order: Timers::new(CAPACITY),
+            expiry: Timers::new(CAPACITY),
+            tick: 0,
+        }
+    }
 }
 
 impl Cache {
     fn remove(&mut self, hash: DestHash) {
         if let Some(peer) = self.rows.remove(&hash) {
-            self.order.remove(&(peer.local, peer.used, hash));
-            self.expiry.remove(&(peer.expires, hash));
+            self.order.release(peer.recency);
+            self.expiry.release(peer.deadline);
         }
     }
 
     pub fn get(&mut self, hash: DestHash, now: u32) -> Option<&Peer> {
-        while let Some(&(expires, key)) = self.expiry.first() {
-            if expires > now {
-                break;
-            }
+        while let Some(key) = self.expiry.fire(now) {
             self.remove(key);
         }
         let peer = self.rows.get_mut(&hash)?;
-        self.order.remove(&(peer.local, peer.used, hash));
+        self.order.cancel(peer.recency);
         self.tick = self.tick.wrapping_add(1);
         peer.used = self.tick;
-        self.order.insert((peer.local, peer.used, hash));
+        self.order
+            .set(&mut peer.recency, (peer.local, peer.used), hash);
         Some(peer)
     }
 
@@ -184,9 +199,9 @@ impl Cache {
         if let Some(peer) = self.rows.get_mut(&hash)
             && !peer.local
         {
-            self.order.remove(&(false, peer.used, hash));
+            self.order.cancel(peer.recency);
             peer.local = true;
-            self.order.insert((true, peer.used, hash));
+            self.order.set(&mut peer.recency, (true, peer.used), hash);
         }
     }
 
@@ -202,8 +217,8 @@ impl Cache {
             return Ok(dest);
         }
         self.remove(expected);
-        if self.rows.len() >= 512
-            && let Some(&(_, _, oldest)) = self.order.first()
+        if self.rows.len() >= CAPACITY
+            && let Some((_, oldest)) = self.order.first()
         {
             self.remove(oldest);
         }
@@ -242,12 +257,12 @@ impl Cache {
         }
         self.remove(hash);
         let charge = loop {
-            if self.rows.len() < 512
+            if self.rows.len() < CAPACITY
                 && let Ok(charge) = budget.charge(Class::Directory, 2304)
             {
                 break charge;
             }
-            let Some(&(protected, _, oldest)) = self.order.first() else {
+            let Some(((protected, _), oldest)) = self.order.first() else {
                 return Err(Error::Busy);
             };
             if protected && !local {
@@ -262,8 +277,68 @@ impl Cache {
     fn install(&mut self, hash: DestHash, mut peer: Peer) {
         self.tick = self.tick.wrapping_add(1);
         peer.used = self.tick;
-        self.order.insert((peer.local, peer.used, hash));
-        self.expiry.insert((peer.expires, hash));
+        self.order
+            .set(&mut peer.recency, (peer.local, peer.used), hash);
+        self.expiry.set(&mut peer.deadline, peer.expires, hash);
         self.rows.insert(hash, peer);
+    }
+}
+
+#[test]
+fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
+    use std::collections::BTreeSet;
+    let mut cache = Cache::default();
+    assert!(cache.order.heap_bytes() + cache.expiry.heap_bytes() <= CACHE_INDICES);
+    let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(73);
+    let keys = Keys::generate(&mut env).unwrap();
+    let now = 1_800_000_000;
+    let wire = keys
+        .sign(
+            &[Lease {
+                gateway: crate::RouterHash::new([2; 32]),
+                tunnel: 5,
+                expires: now + 600,
+            }],
+            now,
+        )
+        .unwrap();
+    let record = lease::LeaseSet::parse(&wire).unwrap().verify(now).unwrap();
+    let budget = Budget::new(64).unwrap();
+    let mut order = BTreeSet::new();
+    let mut expiry = BTreeSet::new();
+    for round in 0..3u32 {
+        let hash = |i: u32| {
+            let mut key = [0; 32];
+            key[..4].copy_from_slice(&(i + round * 512).to_be_bytes());
+            DestHash::new(key)
+        };
+        for i in 0..CAPACITY as u32 {
+            let charge = budget.charge(Class::Directory, 2304).unwrap();
+            let end = now + 1 + i % 29;
+            let local = i % 5 == 0;
+            cache.install(hash(i), Peer::from_record(&record, end, local, charge));
+            order.insert((local, cache.tick, hash(i)));
+            expiry.insert((end, hash(i)));
+        }
+        for i in 0..CAPACITY as u32 {
+            let key = hash((i * 31) % 512);
+            let row = &cache.rows[&key];
+            order.remove(&(row.local, row.used, key));
+            let local = cache.get(key, now).unwrap().local || i % 7 == 0;
+            if local {
+                cache.protect(key);
+            }
+            order.insert((local, cache.tick, key));
+            assert!(cache.order.first() == order.first().map(|&(l, t, h)| ((l, t), h)));
+        }
+        while let Some((at, key)) = expiry.pop_first() {
+            assert!(cache.expiry.first() == Some((at, key)));
+            let row = &cache.rows[&key];
+            assert!(order.remove(&(row.local, row.used, key)));
+            cache.remove(key);
+            assert!(cache.order.first() == order.first().map(|&(l, t, h)| ((l, t), h)));
+        }
+        assert!(cache.rows.is_empty());
+        assert_eq!(budget.used(Class::Directory), 0);
     }
 }

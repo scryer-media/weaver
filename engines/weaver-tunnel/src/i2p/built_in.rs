@@ -277,6 +277,18 @@ impl TunnelProvider for BuiltInLeg {
 
 #[async_trait]
 impl I2pLeg for BuiltInLeg {
+    fn check_tracker_name(&self, host: &str) -> Result<(), super::UnknownTrackerName> {
+        if let Ok(names) = self.names.lock()
+            && matches!(
+                names.resolve(host),
+                Err(weaver_i2p_router::names::Error::UnknownName)
+            )
+        {
+            return Err(super::UnknownTrackerName);
+        }
+        Ok(())
+    }
+
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.state.subscribe()
     }

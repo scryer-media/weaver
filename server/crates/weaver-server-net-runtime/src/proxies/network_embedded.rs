@@ -17,7 +17,7 @@ use weaver_i2p_router::{
     driver::{Configured, Control},
     names,
 };
-use weaver_server_db::persistence::i2p::SqlRouterStore;
+use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore};
 type Store = Arc<Mutex<Option<Arc<SqlRouterStore>>>>;
 
 fn storage_handle(slot: &Store, db: &NetDb) -> std::io::Result<Arc<SqlRouterStore>> {
@@ -76,6 +76,7 @@ pub(super) struct Registry {
     pub epoch: Arc<AtomicU64>,
     edits: Arc<tokio::sync::Mutex<()>>,
     routes: Arc<Mutex<HashMap<RouteKey, Weak<Instance>>>>,
+    checkpoint_failed: Arc<AtomicBool>,
     gate: Arc<Semaphore>,
 }
 impl Default for Registry {
@@ -89,6 +90,7 @@ impl Default for Registry {
             epoch: Default::default(),
             edits: Default::default(),
             routes: Default::default(),
+            checkpoint_failed: Default::default(),
             gate: Arc::new(Semaphore::new(1)),
         }
     }
@@ -96,7 +98,10 @@ impl Default for Registry {
 struct Instance {
     store: Store,
     state: Mutex<State>,
+    checkpoint_failed: Arc<AtomicBool>,
     sockets: Mutex<Weak<router::Sockets>>,
+    // Only a fresh test from this exact saved route can supply a candidate.
+    observed: Mutex<Option<std::net::SocketAddr>>,
     sessions: Mutex<std::collections::HashSet<String>>,
     route: Route,
     gate: Arc<Semaphore>,
@@ -190,8 +195,10 @@ impl Registry {
             let instance = Arc::new(Instance {
                 route,
                 state: Mutex::new(State::Idle),
+                checkpoint_failed: self.checkpoint_failed.clone(),
                 store: self.store.clone(),
                 sockets: Default::default(),
+                observed: Default::default(),
                 sessions: Default::default(),
                 gate: self.gate.clone(),
                 starting: Default::default(),
@@ -312,7 +319,19 @@ impl Instance {
         if let Some(mut run) = run
             && let Some(control) = run.control.take()
         {
-            let _ = control.shutdown().await;
+            match control.shutdown().await {
+                Ok(()) => self.checkpoint_failed.store(false, Ordering::Release),
+                Err(error) => {
+                    let state = State::failure(&error);
+                    *self.state.lock().expect("router state") = state;
+                    if state == State::RouteDown {
+                        tracing::debug!("I2P route revoked, retaining the last durable checkpoint");
+                    } else {
+                        self.checkpoint_failed.store(true, Ordering::Release);
+                        tracing::warn!("I2P router stopped without a final checkpoint");
+                    }
+                }
+            }
         }
     }
 
@@ -332,7 +351,14 @@ impl Instance {
             State::Blocked(_) | State::RouteDown => state,
             _ => State::Degraded,
         };
-        if slot.take().is_some_and(|run| run.relay) && !self.stopped.load(Ordering::Acquire) {
+        if let Some(run) = slot.take()
+            && run.relay
+            && !self.stopped.load(Ordering::Acquire)
+        {
+            if let Some(endpoint) = run.sockets.next_endpoint() {
+                *self.observed.lock().expect("router endpoint") = Some(endpoint);
+            }
+            drop(run);
             self.retry.notify_one();
         }
         false
@@ -370,27 +396,11 @@ impl Instance {
         unavailable()
     }
 
-    async fn start(&self) -> Result<Running, TunnelError> {
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(unavailable());
-        }
-        static GENERATION: AtomicU64 = AtomicU64::new(1);
-        let permit = self
-            .gate
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| unavailable())?;
+    async fn effective_limits(
+        &self,
+        settings: Settings,
+    ) -> Result<weaver_i2p_router::driver::Settings, TunnelError> {
         let r = &self.route;
-        *self.state.lock().expect("router state") = State::Connecting;
-        let storage = |_| self.blocked(Reason::Storage);
-        let store = storage_handle(&self.store, &r.db).map_err(storage)?;
-        let settings = store.settings().await.map_err(storage)?;
-        if settings
-            .dns_profile_id
-            .is_some_and(|id| id != i64::from(r.dns))
-        {
-            return Err(self.blocked(Reason::InvalidSources));
-        }
         let mut config = settings.router;
         let cap = |rate: Option<u64>| -> Result<Option<u32>, TunnelError> {
             rate.map(|bytes| {
@@ -416,15 +426,45 @@ impl Instance {
                     cap(global.upload_bps.into_iter().chain(r.rates.1).min())?
             }
         }
-        let sockets = router::Sockets::saved(
+        Ok(config)
+    }
+
+    async fn start(&self) -> Result<Running, TunnelError> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        static GENERATION: AtomicU64 = AtomicU64::new(1);
+        let permit = self
+            .gate
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| unavailable())?;
+        let r = &self.route;
+        *self.state.lock().expect("router state") = State::Connecting;
+        let storage = |_| self.blocked(Reason::Storage);
+        let store = storage_handle(&self.store, &r.db).map_err(storage)?;
+        let settings = store.settings().await.map_err(storage)?;
+        if settings
+            .dns_profile_id
+            .is_some_and(|id| id != i64::from(r.dns))
+        {
+            return Err(self.blocked(Reason::InvalidSources));
+        }
+        let mut config = self.effective_limits(settings).await?;
+        let observed = *self.observed.lock().expect("router endpoint");
+        let sockets = router::Sockets::with_observation(
             r.inner.clone(),
             r.key,
             Generation(GENERATION.fetch_add(1, Ordering::Relaxed)),
             &r.underlay,
             &settings,
+            observed,
         )
         .await
         .map_err(|_| self.blocked(Reason::NoTransport))?;
+        if sockets.discovering() {
+            config.relay = None;
+        }
         let accepted = store.bootstrap().await.map_err(storage)?;
         if settings.dns_profile_id.is_none()
             && accepted
@@ -441,7 +481,7 @@ impl Instance {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| self.blocked(Reason::InvalidSources))?;
         let bootstrap = sockets
-            .bootstrap(r.names.clone(), accepted.sources)
+            .bootstrap_from(r.names.clone(), accepted.sources, Some(store.clone()))
             .map_err(|_| self.blocked(Reason::InvalidSources))?;
         let configured = Configured::new(sockets.clone(), bootstrap, store.clone(), config)
             .map_err(|e| {
@@ -487,7 +527,7 @@ impl Instance {
         }
         Ok(Running {
             control: Some(control),
-            relay: config.relay.is_some(),
+            relay: settings.router.relay.is_some(),
             lifetime: watch::Sender::new(()),
             names: Arc::new(Mutex::new(names)),
             sockets,
@@ -649,6 +689,11 @@ impl TunnelProvider for Provider {
 }
 #[async_trait::async_trait]
 impl I2pLeg for Provider {
+    fn check_tracker_name(&self, host: &str) -> Result<(), weaver_tunnel::i2p::UnknownTrackerName> {
+        self.0
+            .current()
+            .map_or(Ok(()), |leg| leg.check_tracker_name(host))
+    }
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.0.state.subscribe()
     }
@@ -667,22 +712,31 @@ fn egress(error: TunnelError) -> DialError {
 }
 
 impl super::NetworkRuntime {
-    /// Simulate loss of the live transport without editing the saved route.
     #[cfg(feature = "test-support")]
-    pub async fn interrupt_i2p_transport(&self) {
+    fn live_i2p_sockets(&self) -> Arc<router::Sockets> {
         let key = self.i2p_route_key().unwrap();
         let instance = self.embedded.routes.lock().unwrap()[&key]
             .upgrade()
             .unwrap();
-        instance
-            .running
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .sockets
-            .revoke();
+        instance.sockets.lock().unwrap().upgrade().unwrap()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn i2p_capabilities(&self) -> watch::Receiver<weaver_i2p_router::Capabilities> {
+        use weaver_i2p_router::RouterNet;
+        self.live_i2p_sockets().capabilities()
+    }
+
+    /// Simulate loss of the live transport without editing the saved route.
+    #[cfg(feature = "test-support")]
+    pub async fn interrupt_i2p_transport(&self) {
+        self.live_i2p_sockets().revoke();
         // The exit watcher returns the permit when this generation ends.
+        self.wait_i2p_retired().await;
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn wait_i2p_retired(&self) {
         drop(self.embedded.gate.acquire().await.unwrap());
     }
 
@@ -717,6 +771,11 @@ impl super::NetworkRuntime {
                 state = observed;
             }
         }
+        // The retiring instance may already be absent from the saved graph.
+        // Keep a failed checkpoint visible until the next successful stop.
+        if self.embedded.checkpoint_failed.load(Ordering::Acquire) {
+            state = State::Blocked(Reason::Storage);
+        }
         (state, None)
     }
     async fn stop_i2p(&self) {
@@ -728,6 +787,52 @@ impl super::NetworkRuntime {
             .retain(|key, _| !key.contains(":built-in:"));
         self.embedded.changed();
     }
+    /// A false result asks the caller to use the normal generation cutover.
+    /// A concurrent start must either receive the new rates here or read
+    /// them from the committed settings when it takes the start lock.
+    pub async fn apply_i2p_limits(&self, mut old: Settings, next: Settings) -> bool {
+        if !old.router.can_apply(next.router) {
+            return false;
+        }
+        old.router = next.router;
+        old.inherit_inbound = next.inherit_inbound;
+        old.inherit_outbound = next.inherit_outbound;
+        if old != next {
+            return false;
+        }
+        let _guard = self.embedded.edits.lock().await;
+        let routes: Vec<_> = self
+            .embedded
+            .routes
+            .lock()
+            .expect("router routes")
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for instance in routes {
+            let _start = instance.starting.lock().await;
+            if !instance.live() {
+                continue;
+            }
+            let Ok(settings) = instance.effective_limits(next).await else {
+                return false;
+            };
+            let update = instance
+                .running
+                .lock()
+                .expect("router run")
+                .as_ref()
+                .and_then(|run| run.control.as_ref())
+                .map(|control| control.apply(settings));
+            if let Some(apply) = update
+                && apply.await.is_err()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     pub async fn restart_i2p(&self) {
         let _guard = self.embedded.edits.lock().await;
         self.stop_i2p().await;
@@ -825,11 +930,12 @@ impl super::NetworkRuntime {
         None
     }
     pub fn i2p_route_key(&self) -> std::io::Result<RouteKey> {
-        self.i2p_path(None)
+        self.i2p_path(None, false)
     }
     fn i2p_path(
         &self,
         endpoint: Option<(std::net::SocketAddr, Option<u16>)>,
+        discover: bool,
     ) -> std::io::Result<RouteKey> {
         let config = self.configuration.read().expect("network configuration");
         let mut path = None;
@@ -843,6 +949,12 @@ impl super::NetworkRuntime {
                 };
                 if p.i2p_mode != super::I2pMode::BuiltIn || !p.enabled {
                     continue;
+                }
+                if discover
+                    && (!prefix.is_empty()
+                        || !config.egresses.get(&egress).is_some_and(|e| e.enabled))
+                {
+                    return Err(invalid_route());
                 }
                 if let Some((addr, listen_port)) = endpoint {
                     if prefix.is_empty() && listen_port.is_some_and(|port| port != addr.port()) {
@@ -895,8 +1007,12 @@ impl super::NetworkRuntime {
             }
         }
         if let Some(relay) = value.router.relay {
+            if value.public_endpoint.is_none() && value.reachability == Reachability::Auto {
+                self.i2p_path(None, true)?;
+                return Ok(());
+            }
             let (key, endpoint) = value.public_endpoint.ok_or_else(invalid_route)?;
-            if key != self.i2p_path(Some((endpoint, value.listen_port)))?
+            if key != self.i2p_path(Some((endpoint, value.listen_port)), false)?
                 || Family::of(&endpoint) != relay.family
                 || value.reachability == Reachability::Firewalled
             {

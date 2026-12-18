@@ -75,7 +75,7 @@ def destination(raw):
     return hashlib.sha256(wire).digest()
 
 
-def tracker(stream, peer):
+def tracker(stream, peer, expected=INFO_HASH):
     parts = line(stream).split(b" ")
     require(len(parts) == 3 and parts[0] == b"GET" and parts[2] in (b"HTTP/1.0", b"HTTP/1.1"),
             "expected an HTTP GET")
@@ -86,17 +86,60 @@ def tracker(stream, peer):
         key, sep, value = pair.partition(b"=")
         require(sep and key not in values, "malformed announce parameter")
         values[key] = unquote_to_bytes(value.replace(b"+", b" "))
-    require(values.get(b"info_hash") == INFO_HASH and len(values.get(b"peer_id", b"")) == 20
+    require(values.get(b"info_hash") == expected and len(values.get(b"peer_id", b"")) == 20
             and values.get(b"compact") == b"1", "invalid compact announce")
     for _ in range(64):
         if not line(stream):
             break
     else:
         raise SystemExit("too many HTTP headers")
-    body = b"d8:intervali300e5:peers32:" + peer + b"e"
+    body = b"d8:intervali300e5:peers" + str(len(peer)).encode("ascii") + b":" + peer + b"e"
     stream.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: "
                  + str(len(body)).encode() + b"\r\n\r\n" + body)
     stream.flush()
+    return values
+
+
+BLOCK = 16384
+CONTENT = (b"A" * BLOCK, b"B" * BLOCK)
+ENGINE_INFO = (b"d6:lengthi32768e4:name8:lab.data12:piece lengthi16384e6:pieces40:"
+               + b"".join(hashlib.sha1(piece).digest() for piece in CONTENT) + b"e")
+ENGINE_HASH = hashlib.sha1(ENGINE_INFO).digest()
+
+
+def engine_peer(stream, seed):
+    header = HANDSHAKE[:28] + ENGINE_HASH
+    stream.write(header + PEER_ID)
+    stream.flush()
+    hello = exact(stream, 68)
+    require(hello[:20] == header[:20] and hello[28:48] == ENGINE_HASH, "wrong engine handshake")
+
+    def send(body):
+        stream.write(struct.pack(">I", len(body)) + body)
+        stream.flush()
+
+    send(b"\x05\xc0" if seed else b"\x05\x00")
+    send(b"\x01" if seed else b"\x02")
+    done = set()
+    for _ in range(128):
+        size = struct.unpack(">I", exact(stream, 4))[0]
+        require(size <= BLOCK + 9, "oversize peer message")
+        msg = exact(stream, size)
+        if not seed and msg == b"\x01":
+            for index in range(2):
+                send(struct.pack(">BIII", 6, index, 0, BLOCK))
+        elif seed and msg[:1] == b"\x06":
+            index, begin, length = struct.unpack(">III", msg[1:])
+            require(index < 2 and begin == 0 and length == BLOCK, "bad block request")
+            send(struct.pack(">BII", 7, index, 0) + CONTENT[index])
+            done.add(index)
+        elif not seed and msg[:1] == b"\x07":
+            index, begin = struct.unpack(">II", msg[1:9])
+            require(index < 2 and begin == 0 and msg[9:] == CONTENT[index], "bad seed data")
+            done.add(index)
+        if len(done) == 2:
+            return
+    raise SystemExit("piece transfer incomplete")
 
 
 def exchange(stream, outgoing, expected):
@@ -154,17 +197,24 @@ def serve(host):
                 return
             op, _, remote = command.rstrip(b"\n").partition(b" ")
             with closing(sam(host)) as stream:
-                if op in (b"TRACKER", b"PEER") and not remote:
+                if op == b"ANNOUNCE" or (op in (b"TRACKER", b"PEER", b"SEED") and not remote):
                     request(stream, b"STREAM ACCEPT " + session + b" SILENT=false", b"STREAM STATUS")
                     print("ACCEPTING", flush=True)
                     destination(line(stream).split(b" ")[0])
-                elif op == b"CALL":
+                elif op in (b"CALL", b"FETCH"):
                     destination(remote)
                     request(stream, b"STREAM CONNECT " + session + b" SILENT=false DESTINATION=" + remote, b"STREAM STATUS")
                 else:
                     raise SystemExit("expected TRACKER, PEER, CALL or QUIT")
                 if op == b"TRACKER":
                     tracker(stream, peer)
+                elif op == b"ANNOUNCE":
+                    values = tracker(stream, destination(remote) if remote else b"", ENGINE_HASH)
+                    event = values.get(b"event", b"")
+                    require(event in (b"started", b"completed", b"stopped"), "unexpected event")
+                    print("EVENT", event.decode("ascii"), int(values[b"left"]), flush=True)
+                elif op in (b"SEED", b"FETCH"):
+                    engine_peer(stream, op == b"SEED")
                 else:
                     torrent(stream)
             print("OK", flush=True)

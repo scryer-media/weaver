@@ -3,24 +3,47 @@
 
 use super::*;
 use crate::{
-    Family,
-    relay::{Options, Relay},
-    tunnels::Pool,
+    bootstrap::tests::{Files, signer},
+    directory::Verified,
+    driver::{Configured, Demand, Settings, Shutdown},
+    recovery::{Recovery, tests::Fake},
+    relay::Options,
+    tunnels::Owner,
 };
+use tokio::sync::watch;
 mod provider;
 
-#[tokio::test]
-#[ignore = "isolated network 77, run serially with no other lab"]
-async fn private_relay() {
-    for name in ["i2pd", "java"] {
-        let run = exercise(name).await;
-        provider::down().await.unwrap();
-        run.unwrap();
+#[derive(Clone, Default)]
+struct Clock(Arc<std::sync::atomic::AtomicBool>);
+
+impl Env for Clock {
+    fn now(&self) -> Instant {
+        let elapsed = if self.0.load(Ordering::Relaxed) {
+            601
+        } else {
+            0
+        };
+        Lab.now() + Duration::from_secs(elapsed)
+    }
+    fn wall(&self) -> SystemTime {
+        Lab.wall()
+    }
+    fn fill(&mut self, bytes: &mut [u8]) {
+        Lab.fill(bytes);
     }
 }
 
-async fn exercise(name: &'static str) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let mut env = Lab;
+#[tokio::test]
+#[ignore = "isolated relay network 77, run serially"]
+async fn private_relay() {
+    let run = exercise().await;
+    provider::down().await.unwrap();
+    run.unwrap();
+}
+
+async fn exercise() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut env = Clock::default();
+    let expire = env.clone();
     let caps = Capabilities {
         generation: Generation(1),
         route: Some(ROUTE),
@@ -30,67 +53,129 @@ async fn exercise(name: &'static str) -> std::result::Result<(), Box<dyn std::er
         }),
         ipv6: None,
     };
-    let (signed, key, secret) = crate::recovery::relay_identity(&mut env, &caps);
-    let (net, remote) = provider::start(name, &signed).await?;
-    assert_eq!(*net.capabilities().borrow(), caps);
-    let budget = Budget::new(64)?;
+    let budget = Budget::configured(64)?;
+    let store = Arc::new(Fake::default());
     let limits = Limits {
         links: 8,
         inbound_kib: Some(256),
         outbound_kib: Some(256),
     };
-    let tcp = Tcp::new(net, ROUTE, &env, budget.clone(), limits, signed, key).await?;
-    let _udp = crate::udp::Socket::open(&tcp, Family::V4)
+    let policy = Options::default();
+    // Seed exactly the identity that the production router will reopen.
+    let signed = {
+        let workers = Arc::new(worker::Workers::new(budget.clone())?);
+        let recovery = Recovery::new(store.clone(), budget.clone(), workers);
+        let (_tx, rx) = watch::channel(caps.clone());
+        let mut run = recovery
+            .start(&mut env, rx, Some(provider::LOCAL), false)
+            .await?;
+        run.publishable(&env, policy.tier(limits)).await?
+    };
+    let (net, peers) = provider::start(&signed).await?;
+    if *net.capabilities().borrow() != caps {
+        return Err("unexpected lab route".into());
+    }
+    // A pending in-memory source keeps the sparse lab self-contained.
+    let mut router = Configured::new(
+        net,
+        Arc::new(Files(&[4])),
+        store,
+        Settings {
+            limits,
+            relay: Some(policy),
+            memory_mib: 64,
+            ..Default::default()
+        },
+    )?;
+    let mut active = router
+        .activate(&mut env, Demand::default(), false)
         .await?
-        .ok_or("no UDP port")?;
-    let mut relay = Relay::new(&tcp, secret, Some(Options::default()), limits, env.now())?;
-    let entropy = Entropy::draw(&mut env);
-    let mut link = tcp.connect(&env, remote, entropy).await?;
-    let mut pool = Pool::new(tcp.hash(), link.generation(), budget, 8)?;
-    eprintln!("{name} relay link established");
-    let request = provider::build(name);
-    tokio::pin!(request);
-    let mut session = None;
-    loop {
-        tokio::select! {
-            result=&mut request,if session.is_none()=>{
-                session=Some(result?);
-                eprintln!("{name} accepted SAM session");
-            }
-            result=link.receive(&env,|blocks|blocks.filter_map(|b|match b{
-                Block::I2np(bytes)=>Some(bytes.to_vec()),_=>None
-            }).collect::<Vec<_>>())=>{
-                for packet in result?{
-                    let msg=Message::parse(Header::Short,&packet,65535).unwrap();
-                    eprintln!("{name} input {:?}",msg.kind);
-                    match msg.kind{
-                        MessageType::ShortTunnelBuild | MessageType::VariableTunnelBuild | MessageType::TunnelBuild|MessageType::Garlic=>{
-                            let accepted=match relay.request(&mut env,&mut pool,&link,&msg).await{
-                                Err(crate::relay::Error::Peer)=>{eprintln!("rejected a loop");continue}
-                                result=>result?,
-                            };
-                            eprintln!("{name} {:?} accepted {accepted}",msg.kind);
-                        }
-                        MessageType::TunnelData|MessageType::TunnelGateway=>relay.forward(&mut env,&mut pool,&link,&msg).await?,
-                        _=>continue
-                    }
-                    while let Some((priority,to))=relay.next(env.now()){
-                        eprintln!("out {priority:?} to requester {}",to==link.peer());
-                        if !relay.send(&env,&mut link)?{break}
-                        link.flush(&env).await?;
+        .ok_or("relay not activated")?;
+    active.private_relay_record();
+    let ms = wall(&env)?;
+    let verified =
+        tokio::task::spawn_blocking(move || peers.map(|peer| Verified::parse(peer, ms))).await?;
+    for peer in verified {
+        active.directory().direct(peer?)?;
+    }
+    let (_handle, requests) = active.addresses(1)?;
+    let (stop, stopping) = watch::channel(false);
+    let (status, mut reports) = watch::channel(active.diagnostics(Owner::Router));
+    let transfer = async {
+        reports
+            .wait_for(|s| {
+                eprintln!(
+                    "Relay links={} known={} state={:?}",
+                    s.tcp_links, s.known_routers, s.state
+                );
+                s.tcp_links == 2
+            })
+            .await?;
+        eprintln!("Both production NTCP2 links established");
+        let build = provider::build();
+        tokio::pin!(build);
+        let mut last = (0, 0, 0);
+        let mut session = loop {
+            tokio::select! {
+                result = &mut build => break result?,
+                report = reports.changed() => {
+                    report?;
+                    let stats = reports.borrow_and_update().relay;
+                    let counts = (stats.accepted, stats.refused, stats.sent);
+                    if counts != last {
+                        eprintln!("Relay setup {stats:?}");
+                        last = counts;
                     }
                 }
             }
+        };
+        reports.borrow_and_update();
+        reports.changed().await?;
+        let before = reports.borrow_and_update().relay;
+        session.advance(2).await?;
+        reports.borrow_and_update();
+        reports.changed().await?;
+        let after = reports.borrow_and_update().relay;
+        eprintln!("Verified 32768 bytes each way. Before {before:?}, after {after:?}");
+        if after.sent - before.sent < 65536
+            || after.received - before.received < 65536
+            || after.endpoint_bytes - before.endpoint_bytes < 65536
+            || after.gateway_bytes - before.gateway_bytes < 65536
+        {
+            return Err("transfer bypassed relay".into());
         }
-        use weaver_i2p_proto::build::participate::Role;
-        if session.is_some() && relay.has_role(Role::Endpoint) && relay.has_role(Role::Gateway) {
-            eprintln!(
-                "{name} built {} tunnels, {} transit bytes forwarded",
-                relay.active(),
-                relay.counters().sent
-            );
-            break;
+        // Advance the router's monotonic clock, keeping both reference
+        // sessions alive. The normal drain bound is still ten minutes
+        // away when the driver processes the stop signal.
+        expire.0.store(true, Ordering::Relaxed);
+        stop.send(true)?;
+        Ok::<_, Box<dyn std::error::Error>>(session)
+    };
+    let _session = {
+        let drive = active.drive(&mut env, requests, vec![signer()], stopping, &status);
+        tokio::pin!(drive);
+        tokio::select! {
+            result = &mut drive => { result?; return Err("early driver exit".into()); }
+            result = transfer => {
+                let session = result?;
+                drive.await?;
+                session
+            }
         }
+    };
+    let (attempts, blocked) = active.private_relay_queue_locks();
+    eprintln!("NTCP2 queue lock attempts={attempts} contended={blocked}");
+    let counters = active.relay()?.0.counters();
+    eprintln!(
+        "Accepted {} tunnels, expired {}",
+        counters.accepted, counters.expired
+    );
+    if counters.expired != counters.accepted || counters.accepted < 4 {
+        return Err("incomplete transit tunnel expiry".into());
+    }
+    if active.relay()?.0.active() != 0 || !matches!(active.shutdown(&env).await?, Shutdown::Stopped)
+    {
+        return Err("relay failed to stop".into());
     }
     Ok(())
 }

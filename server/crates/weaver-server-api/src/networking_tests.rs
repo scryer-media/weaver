@@ -92,6 +92,35 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
     settle_unused(&mut idle, 0);
     assert_eq!((idle.state.as_str(), idle.reason), ("IDLE", None));
 
+    let mut mixed = leg(vec![]);
+    let built_in = std::collections::HashSet::from([3]);
+    let pools = Default::default();
+    let blocked =
+        weaver_i2p_router::driver::State::Blocked(weaver_i2p_router::driver::Reason::NeedsSources);
+    super::router_health(&mut mixed, &built_in, &pools, blocked, false);
+    assert_eq!(mixed.state, "UP");
+    assert!(mixed.reason.is_none());
+    mixed.selected_proxy_id = Some(3);
+    super::router_health(&mut mixed, &built_in, &pools, blocked, false);
+    assert_eq!(mixed.state, "BLOCKED");
+    assert_eq!(
+        mixed.reason.as_deref(),
+        Some("I2P router needs a bootstrap source")
+    );
+    let mut ready = leg(vec![]);
+    ready.selected_proxy_id = Some(3);
+    super::router_health(
+        &mut ready,
+        &built_in,
+        &pools,
+        weaver_i2p_router::driver::State::Ready,
+        true,
+    );
+    assert_eq!(
+        ready.reason.as_deref(),
+        Some("I2P router ready (outbound only)")
+    );
+
     let mut down = leg(vec![hop(0, 3), hop(1, 4)]);
     settle_unused(&mut down, 0);
     assert_eq!(down.state, "DOWN");

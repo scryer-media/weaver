@@ -83,6 +83,71 @@ fn peer() -> Peer {
 }
 
 #[tokio::test]
+async fn routed_recovery_and_verified_lookup_survive_full_destination_and_reseed_pools() {
+    use crate::directory::tests::{floodfill, ipv4};
+    use crate::driver::MIN_KNOWN;
+
+    let budget = Budget::configured(64).unwrap();
+    let workers = Workers::new(budget.clone()).unwrap();
+    let mut dir = Directory::routed(budget.clone(), ipv4(GEN)).unwrap();
+    let names = crate::names::Names::new(&budget).unwrap();
+    let mut destinations: Vec<_> = (1..=16)
+        .map(|id| AddressDirectory::new(path(id).owner, GEN, budget.clone()).unwrap())
+        .collect();
+    let class = Class::Directory;
+    let reseed = budget
+        .reseed(class, crate::bootstrap::DIRECTORY_BYTES)
+        .unwrap();
+    let remaining = budget.limit(class) - budget.used(class) - DIRECT_BYTES;
+    let pressure = budget.charge(class, remaining).unwrap();
+    assert!(matches!(
+        destinations[0].tunnel_lookup(path(1), FLOOD, target(), 1, NOW),
+        Err(Error::Budget(_))
+    ));
+    let baseline = budget.used(class);
+    for id in 1..=MIN_KNOWN {
+        assert!(dir.bootstrap(floodfill(id as u8, 1000)).unwrap());
+    }
+    assert_eq!(dir.len(), MIN_KNOWN);
+    assert_eq!(budget.used(class), baseline);
+    dir.saved();
+    let now = crate::directory::MAX_AGE_SECS * 1000 + 1001;
+    dir.expire(now);
+    assert!(dir.is_empty());
+    assert_eq!(dir.changes().routers_removed.len(), MIN_KNOWN);
+    dir.saved();
+    let seed = floodfill(99, now);
+    let peer = Peer {
+        hash: seed.hash(),
+        generation: GEN,
+    };
+    assert!(dir.bootstrap(seed).unwrap());
+    assert!(dir.has_direct_floodfill());
+    let mut request = dir
+        .queue_on(peer, LOCAL, target(), 1, now, |_| Ok(()))
+        .unwrap();
+    let wire = store(Header::Short, GOOD);
+    let mut message = Message::parse(Header::Short, &wire, 4096).unwrap();
+    message.expiration_ms = now + 10_000;
+    let wire = message.encode(Header::Short, 4096).unwrap();
+    let checked = request
+        .reply(peer, LOCAL, &wire, now)
+        .unwrap()
+        .verify(&workers)
+        .await
+        .unwrap();
+    assert!(matches!(
+        dir.finish_lookup(checked, GEN, now),
+        Ok(Outcome::Stored { changed: true })
+    ));
+    assert_eq!(dir.source(&target()), Some(Source::RouterLookup));
+    assert_eq!(budget.used(class), baseline);
+    assert!(budget.snapshot().get(class).high_water <= budget.limit(class));
+    drop((dir, names, destinations, pressure, reseed));
+    assert_eq!(budget.used(class), 0);
+}
+
+#[tokio::test]
 async fn same_target_and_tunnel_ids_cannot_cross_owners_or_persist() {
     let budget = Budget::new(64).unwrap();
     let workers = Workers::new(budget.clone()).unwrap();

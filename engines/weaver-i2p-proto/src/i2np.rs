@@ -133,29 +133,70 @@ impl<'a> Message<'a> {
     /// Short expirations use the containing whole second, as in i2pd.
     /// A date past the last representable second must never wrap.
     pub fn encode(&self, header: Header, limit: usize) -> Result<Vec<u8>, Error> {
+        let mut wire = Vec::new();
+        self.append(header, limit, &mut wire)?;
+        Ok(wire)
+    }
+
+    /// Append one message, leaving the destination unchanged on failure.
+    pub(crate) fn append(
+        &self,
+        header: Header,
+        limit: usize,
+        wire: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        let mut head = [0; Header::Standard.size()];
+        self.write_header(header, &mut head, limit)?;
+        wire.reserve(header.size() + self.payload.len());
+        wire.extend_from_slice(&head[..header.size()]);
+        wire.extend_from_slice(self.payload);
+        Ok(())
+    }
+
+    /// Finalize a message built directly in its output allocation. The
+    /// caller reserves the header followed by the entire payload.
+    pub fn finish(
+        header: Header,
+        kind: MessageType,
+        id: u32,
+        expiration_ms: u64,
+        wire: &mut [u8],
+        limit: usize,
+    ) -> Result<(), Error> {
+        let (head, payload) = wire
+            .split_at_mut_checked(header.size())
+            .ok_or(Error::Truncated)?;
+        Message {
+            kind,
+            id,
+            expiration_ms,
+            payload,
+        }
+        .write_header(header, head, limit)
+    }
+
+    fn write_header(&self, header: Header, head: &mut [u8], limit: usize) -> Result<(), Error> {
         let size = u16::try_from(self.payload.len()).map_err(|_| Error::TooLong)?;
         let total = header.size() + usize::from(size);
         if total > limit {
             return Err(Error::TooLong);
         }
         self.kind.check(self.payload)?;
-        let mut wire = Vec::with_capacity(total);
-        wire.push(self.kind as u8);
-        wire.extend_from_slice(&self.id.to_be_bytes());
         match header {
             Header::Standard => {
-                wire.extend_from_slice(&self.expiration_ms.to_be_bytes());
-                wire.extend_from_slice(&size.to_be_bytes());
-                wire.push(checksum(self.payload));
+                head[5..13].copy_from_slice(&self.expiration_ms.to_be_bytes());
+                head[13..15].copy_from_slice(&size.to_be_bytes());
+                head[15] = checksum(self.payload);
             }
             Header::Short => {
                 let seconds = u32::try_from(self.expiration_ms / 1000)
                     .map_err(|_| Error::ExpirationOutOfRange)?;
-                wire.extend_from_slice(&seconds.to_be_bytes());
+                head[5..9].copy_from_slice(&seconds.to_be_bytes());
             }
         }
-        wire.extend_from_slice(self.payload);
-        Ok(wire)
+        head[0] = self.kind as u8;
+        head[1..5].copy_from_slice(&self.id.to_be_bytes());
+        Ok(())
     }
 }
 

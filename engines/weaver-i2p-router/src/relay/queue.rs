@@ -21,6 +21,17 @@ impl Bucket {
             burst,
         }
     }
+    pub fn apply(&mut self, now: Instant, rate: Option<u64>) {
+        if self.rate == rate {
+            return;
+        }
+        let mut updated = Self::new(now, rate);
+        if self.rate.is_some() && rate.is_some() {
+            self.admit(now, 0);
+            updated.credit = self.credit.min(updated.burst);
+        }
+        *self = updated;
+    }
     pub fn admit(&mut self, now: Instant, bytes: usize) -> bool {
         let Some(rate) = self.rate else { return true };
         let added = now
@@ -74,13 +85,14 @@ struct Lane {
 }
 
 impl Lane {
-    fn remove(&mut self, peer: RouterHash, id: u64) {
+    fn remove(&mut self, peer: RouterHash, id: u64) -> usize {
         let items = self.peers.get_mut(&peer).unwrap();
         let item = items.remove(&id).unwrap();
         self.deadlines.remove(&(item.expires, peer, id));
         if items.is_empty() {
             self.peers.remove(&peer);
         }
+        item.bytes.len()
     }
 
     fn select(&mut self, ready: &mut impl FnMut(RouterHash) -> bool) -> Option<RouterHash> {
@@ -101,16 +113,22 @@ impl Lane {
 pub(super) struct Queues {
     lists: [Lane; 4],
     budget: Budget,
-    output: Bucket,
+    pub(super) output: Bucket,
+    transit: Arc<crate::driver::metrics::Totals>,
     hint: usize,
 }
 
 impl Queues {
-    pub fn new(budget: Budget, output: Bucket) -> Self {
+    pub fn new(
+        budget: Budget,
+        output: Bucket,
+        transit: Arc<crate::driver::metrics::Totals>,
+    ) -> Self {
         Self {
             lists: Default::default(),
             budget,
             output,
+            transit,
             hint: 0,
         }
     }
@@ -132,7 +150,9 @@ impl Queues {
     }
 
     pub fn build(&mut self, now: Instant, to: RouterHash, bytes: Bytes) -> Result<()> {
+        let len = bytes.len();
         self.insert(BUILD, to, bytes, now + LIFE_SPAN)
+            .inspect_err(|_| self.transit.discarded(len))
     }
 
     fn insert(
@@ -160,6 +180,9 @@ impl Queues {
         }
         // Include the peer tree's first node even for a single queued item.
         let charge = self.budget.charge(class, bytes.len() + 1536)?;
+        if matches!(lane, BUILD | TRANSIT) {
+            self.transit.queued(bytes.len());
+        }
         let serial = q.serial;
         q.serial = q.serial.wrapping_add(1);
         q.peers.entry(to).or_default().insert(
@@ -178,6 +201,13 @@ impl Queues {
         let queue = &mut self.lists[TRANSIT];
         let n = queue.deadlines.len();
         if n > 0 {
+            let bytes = queue
+                .peers
+                .values()
+                .flat_map(|q| q.values())
+                .map(|item| item.bytes.len())
+                .sum();
+            self.transit.discarded(bytes);
             *queue = Lane::default();
         }
         n
@@ -197,8 +227,9 @@ impl Queues {
                 if expiry > now {
                     break;
                 }
-                q.remove(peer, id);
+                let bytes = q.remove(peer, id);
                 if lane >= BUILD {
+                    self.transit.discarded(bytes);
                     stats.dropped += 1;
                 }
             }
@@ -253,6 +284,7 @@ impl Queues {
                 if !self.output.admit(now, len + 64)
                     || link.enqueue(env, item.bytes.to_vec()).is_err()
                 {
+                    self.transit.discarded(len);
                     stats.dropped += 1;
                 } else {
                     stats.sent += len as u64;

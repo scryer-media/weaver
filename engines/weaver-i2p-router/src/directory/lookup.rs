@@ -26,9 +26,30 @@ use weaver_i2p_proto::{
 
 const MAX_PENDING: usize = 32;
 const LIFETIME_MS: u64 = 60_000;
+const REQUEST_BYTES: usize = 512;
+// All requests and two maximum I2NP replies can make progress while
+// destination lookups and an overlapping reseed occupy their full shares.
+pub(crate) const DIRECT_BYTES: usize =
+    MAX_PENDING * REQUEST_BYTES + 2 * (u16::MAX as usize + ROUTER_INFO_MAX + 128);
 
 pub(super) struct State {
+    direct: bool,
     pending: HashMap<RouterHash, Arc<Pending>>,
+}
+
+struct LookupBudget {
+    direct: bool,
+    budget: Budget,
+}
+
+impl LookupBudget {
+    fn charge(&self, bytes: usize) -> Result<Charge> {
+        Ok(if self.direct {
+            self.budget.direct_lookup(bytes)?
+        } else {
+            self.budget.charge(Class::Directory, bytes)?
+        })
+    }
 }
 
 struct Pending {
@@ -36,13 +57,14 @@ struct Pending {
     target: RouterHash,
     generation: Generation,
     expires: u64,
-    budget: Budget,
+    budget: LookupBudget,
     _charge: Charge,
 }
 
 impl State {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(direct: bool) -> Self {
         Self {
+            direct,
             pending: HashMap::new(),
         }
     }
@@ -68,13 +90,17 @@ impl State {
             return Err(Error::Full);
         }
         let expires = now_ms.checked_add(LIFETIME_MS).ok_or(Error::Date)?;
-        let charge = budget.charge(Class::Directory, 512)?;
+        let budget = LookupBudget {
+            direct: self.direct,
+            budget: budget.clone(),
+        };
+        let charge = budget.charge(REQUEST_BYTES)?;
         Ok(Arc::new(Pending {
             peer,
             target,
             generation,
             expires,
-            budget: budget.clone(),
+            budget,
             _charge: charge,
         }))
     }

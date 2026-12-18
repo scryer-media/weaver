@@ -8,7 +8,7 @@ mod archive;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use archive::check_zip;
+pub use archive::{check_zip, envelope};
 
 use crate::{
     Bootstrap, BootstrapError, Routed, RouterHash, RouterNet, SourceId,
@@ -26,6 +26,9 @@ const TARGET: usize = 100;
 // and output survive cancellation for as long as the worker owns them.
 const WORK_BYTES: usize = 2 * 1024 * 1024;
 const RECORD_BYTES: usize = crate::ROUTER_INFO_MAX + size_of::<Verified>() + 256;
+pub(crate) const CONTROL_BYTES: usize = MAX_RESEED_BYTES + WORK_BYTES;
+// A single source retains up to PER_FILE records while verifying that many.
+pub(crate) const DIRECTORY_BYTES: usize = 2 * PER_FILE * RECORD_BYTES;
 
 #[derive(Clone)]
 pub struct Signer {
@@ -149,9 +152,10 @@ pub async fn fetch(
         return Err(Error::Route);
     }
 
-    let single = sources.len() == 1;
+    let first = port.group(sources[0]);
+    let single = sources.iter().all(|&id| port.group(id) == first);
     let goal = if single { PER_FILE } else { TARGET };
-    let charge = budget.charge(Class::Directory, goal * RECORD_BYTES)?;
+    let charge = budget.reseed(Class::Directory, goal * RECORD_BYTES)?;
     let mut batch = Batch {
         records: Vec::with_capacity(goal),
         failures: Vec::new(),
@@ -160,10 +164,16 @@ pub async fn fetch(
     };
     let mut positions = HashMap::with_capacity(goal);
     let trusted = std::sync::Arc::<[Signer]>::from(signers);
-    let mut productive = 0;
+    let mut productive = HashMap::new();
+    let per_group = if single { goal } else { goal / 2 };
     for source in sources {
+        let group = port.group(source);
+        let remaining = per_group - productive.get(&group).copied().unwrap_or(0);
+        if remaining == 0 {
+            continue;
+        }
         let attempt = async {
-            let download = budget.charge(Class::Control, MAX_RESEED_BYTES)?;
+            let download = budget.reseed(Class::Control, MAX_RESEED_BYTES)?;
             let file = match port.fetch(source, MAX_RESEED_BYTES).await {
                 Err(error) => return Ok(Err(Failure::Fetch(error))),
                 Ok(file) if file.generation != generation => return Err(Error::Route),
@@ -173,9 +183,10 @@ pub async fn fetch(
                 return Ok(Err(Failure::Limit));
             }
             let trusted = trusted.clone();
-            let staging = budget.charge(Class::Directory, PER_FILE * RECORD_BYTES)?;
+            let staging = budget.reseed(Class::Directory, PER_FILE * RECORD_BYTES)?;
+            let scratch = budget.reseed(Class::Control, WORK_BYTES)?;
             let result = workers
-                .run(generation, WORK_BYTES, move || {
+                .run_reserved(generation, scratch, move || {
                     let _download = download;
                     Ok(archive::verify(&file, &trusted, now_ms).map(|rows| (rows, staging)))
                 })
@@ -198,18 +209,13 @@ pub async fn fetch(
             }
         };
         let before = batch.len();
-        // Bound every archive's contribution, including later sources
-        // when the first had very few usable records.
-        let limit = if single {
-            goal
-        } else {
-            (before + goal / 2).min(goal)
-        };
+        // Several accepted URLs may be served by the same operator.
+        let limit = (before + remaining).min(goal);
         merge(&mut batch.records, &mut positions, rows, limit);
         if batch.len() == before {
             batch.failures.push((source, Failure::Duplicate));
         } else {
-            productive += 1;
+            *productive.entry(group).or_insert(0) += batch.len() - before;
         }
         if batch.len() == goal {
             break;
@@ -219,7 +225,7 @@ pub async fn fetch(
         return Err(Error::Route);
     }
     let required = if single { 1 } else { 2 };
-    if productive < required {
+    if productive.len() < required {
         return Err(Error::Failed(batch.failures));
     }
     Ok(Routed {

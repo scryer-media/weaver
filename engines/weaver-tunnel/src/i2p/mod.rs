@@ -28,7 +28,7 @@ pub use codec::{
     Destination, DestinationError, DestinationHash, base32_decode_hash, base32_encode,
     base64_decode, base64_encode, sha256,
 };
-pub use leg::I2pLeg;
+pub use leg::{I2pLeg, UnknownTrackerName};
 pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelShape};
 pub use provider::{
     ACCEPT_RETRY_FIRST, FULL_DESTINATION, I2pTunnelProvider, LocalSession, MAX_NAME,

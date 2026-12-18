@@ -31,7 +31,7 @@ fn private_torrent_java() {
     run("java", "i2pd")
 }
 
-mod multi;
+pub(crate) mod multi;
 mod path;
 use crate::tunnels::Transport;
 
@@ -51,6 +51,69 @@ fn private_idle_udp() {
 #[ignore = "manual idle measurement with up-multi on isolated network 77"]
 fn private_idle_wireguard() {
     measure_idle(Some(1360), crate::udp::fixture::Carrier::WireGuard)
+}
+
+#[test]
+#[ignore = "manual full idle lifecycle on isolated network 77"]
+fn private_idle_lifecycle() {
+    idle_lifecycle(None);
+}
+
+#[test]
+#[ignore = "manual SSU2 idle lifecycle on isolated network 77"]
+fn private_idle_lifecycle_udp() {
+    idle_lifecycle(Some(1360));
+}
+
+fn idle_lifecycle(mtu: Option<u16>) {
+    multi::observe_driver(
+        mtu,
+        crate::udp::fixture::Carrier::Sidecar,
+        |handle, mut status| async move {
+            let start = status
+                .wait_for(|s| {
+                    s.builds.inbound > 0 && s.builds.outbound > 0 && s.builds.pending == 0
+                })
+                .await
+                .unwrap()
+                .clone();
+            if mtu.is_some() {
+                assert!(start.udp_links > 0);
+            }
+            let mut sampler = Command::new("python3")
+                .args(["-B", "tests/interop/measure.py"])
+                .env("WEAVER_I2P_IDLE_LIFECYCLE", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            assert_eq!(
+                sampler.stdout.take().unwrap().read_u8().await.unwrap(),
+                b'+'
+            );
+            let now = Instant::now();
+            let end = status
+                .wait_for(|s| s.state == crate::driver::State::Idle)
+                .await
+                .unwrap()
+                .clone();
+            let elapsed = now.elapsed().as_secs_f64();
+            sampler.stdin.take().unwrap().write_all(b"+").await.unwrap();
+            assert!(sampler.wait().await.unwrap().success());
+            let wakes = end.maintenance_wakeups - start.maintenance_wakeups;
+            eprintln!(
+                "full idle lifecycle seconds={elapsed:.3} maintenance={wakes} renewals={} rejected={} expired={}",
+                end.builds.success - start.builds.success,
+                end.builds.rejected,
+                end.builds.timeout
+            );
+            assert_eq!(end.tcp_links + end.udp_links, 0);
+            assert_eq!(end.builds.inbound + end.builds.outbound, 0);
+            assert!((wakes as f64) < elapsed);
+            drop(handle);
+        },
+    );
 }
 
 fn measure_idle(mtu: Option<u16>, carrier: crate::udp::fixture::Carrier) {
@@ -243,14 +306,20 @@ async fn network(
     }
 }
 
-struct Peer {
-    child: Child,
+pub(crate) struct Peer {
+    pub(crate) child: Child,
     reader: BufReader<ChildStdout>,
     writer: tokio::process::ChildStdin,
 }
 impl Peer {
-    async fn start(client: &str) -> Self {
+    pub(crate) async fn start(client: &str) -> Self {
         let mut child = Command::new("python3")
+            .current_dir(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .ancestors()
+                    .find(|dir| dir.ends_with("weaver-i2p-router"))
+                    .unwrap(),
+            )
             .args(["-B", "tests/interop/lab.py", "peer", client])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -264,7 +333,33 @@ impl Peer {
             writer,
         }
     }
-    async fn line(&mut self) -> String {
+    pub(crate) async fn published(hash: &crate::DestHash) {
+        let mut publication = Command::new("python3")
+            .current_dir(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .ancestors()
+                    .find(|dir| dir.ends_with("weaver-i2p-router"))
+                    .unwrap(),
+            )
+            .args(["-B", "tests/interop/lab.py", "published"])
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let key = data_encoding::BASE32_NOPAD
+            .encode(hash.as_bytes())
+            .to_ascii_lowercase();
+        publication
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(key.as_bytes())
+            .await
+            .unwrap();
+        assert!(publication.wait().await.unwrap().success());
+        eprintln!("SAM destination published at floodfill");
+    }
+    pub(crate) async fn line(&mut self) -> String {
         let mut line = String::new();
         (&mut self.reader)
             .take(2048)
@@ -278,7 +373,7 @@ impl Peer {
         line.pop();
         line
     }
-    async fn command(&mut self, cmd: &str) {
+    pub(crate) async fn command(&mut self, cmd: &str) {
         self.writer
             .write_all(format!("{cmd}\n").as_bytes())
             .await
@@ -317,24 +412,7 @@ async fn application(handle: RouterHandle, client: &str, length: u8) {
     let remote = I2P.decode(ready.strip_prefix("READY ").unwrap()).unwrap();
     let hash = crate::names::destination(&remote).unwrap();
     if client == "java" {
-        let mut publication = Command::new("python3")
-            .args(["-B", "tests/interop/lab.py", "published"])
-            .stdin(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let key = data_encoding::BASE32_NOPAD
-            .encode(hash.as_bytes())
-            .to_ascii_lowercase();
-        publication
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(key.as_bytes())
-            .await
-            .unwrap();
-        assert!(publication.wait().await.unwrap().success());
-        eprintln!("SAM destination published at floodfill");
+        Peer::published(&hash).await;
     }
     let call = async |peer: &mut Peer, listener: &mut crate::address::Listener| {
         peer.command(&format!("CALL {}", I2P.encode(address.local().unwrap().0)))

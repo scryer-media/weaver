@@ -14,7 +14,7 @@ use crate::{
     Env, RouterHash, UnixSeconds,
     directory::Directory,
     tcp::worker::Workers,
-    tunnels::{Owner, Packets, Pool, TunnelId},
+    tunnels::{Incoming, Owner, Packets, Pool, TunnelId},
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
@@ -103,7 +103,7 @@ impl Requests {
         counts: Arc<crate::driver::metrics::AddressBytes>,
     ) -> Result<Transport> {
         let options = open.options;
-        let (pump, port) = Pump::start(open, env, &handle, workers.clone()).await?;
+        let (pump, port) = Pump::start(open, env, &handle, workers.clone(), counts.clone()).await?;
         Ok(Transport {
             counts,
             port,
@@ -112,6 +112,7 @@ impl Requests {
             budget: handle.budget,
             pump: Some(Box::pin(pump.run())),
             inbound: Vec::new(),
+            draining: Vec::new(),
             outbound: Vec::new(),
             workers,
             resolver: Resolver::default(),
@@ -184,6 +185,43 @@ enum Pending {
     Stream(Instant),
 }
 
+/// Overflow from the current authenticated TCP frame only. Pause that
+/// socket's reads while allowing its writer and the other links to run.
+#[derive(Default)]
+pub(crate) struct Backlog {
+    packets: VecDeque<(mpsc::Sender<Input>, Input, Charge)>,
+}
+
+impl Backlog {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.packets.is_empty()
+    }
+
+    fn push(&mut self, budget: &Budget, sender: &mpsc::Sender<Input>, input: Input) -> Result<()> {
+        if self.packets.len() >= PENDING {
+            return Err(Error::Busy);
+        }
+        let charge = budget
+            .charge(Class::Reassembly, 256)
+            .map_err(|_| Error::Busy)?;
+        self.packets.push_back((sender.clone(), input, charge));
+        Ok(())
+    }
+
+    pub(crate) async fn drain(&mut self) {
+        while let Some((sender, _, _)) = self.packets.front() {
+            // Cancellation can interrupt the wait, never the transfer.
+            let slot = sender.clone().reserve_owned().await;
+            if let Some((_, input, _)) = self.packets.pop_front()
+                && let Ok(slot) = slot
+            {
+                slot.send(input);
+            }
+        }
+        self.packets = VecDeque::new();
+    }
+}
+
 pub struct Transport {
     counts: Arc<crate::driver::metrics::AddressBytes>,
     port: Port,
@@ -192,6 +230,7 @@ pub struct Transport {
     budget: Budget,
     pump: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     inbound: Vec<TunnelId>,
+    draining: Vec<(TunnelId, Instant)>,
     outbound: Vec<TunnelId>,
     lookups: HashMap<[u8; 8], Query>,
     batches: HashMap<DestHash, Batch>,
@@ -220,6 +259,14 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
+    pub(crate) fn discarded(&self, addr: &Transport) {
+        let counter = match self.pending {
+            Pending::Stream(_) => &addr.counts.streams,
+            Pending::Lookup(_) | Pending::Store(_) | Pending::Probe(..) => &addr.counts.directory,
+        };
+        counter.discarded(self.wire.len());
+    }
+
     pub(crate) fn deadline(&self) -> Option<Instant> {
         // Directory work already has a deadline on the address.
         match self.pending {
@@ -334,6 +381,34 @@ impl Transport {
 
     pub fn is_published(&self) -> bool {
         self.acknowledged && self.paths_until.is_some() && !self.is_closed()
+    }
+
+    /// Peers may keep using a signed lease until its stated expiry. Keep
+    /// one prior generation for delivery only, never for a fresh lookup.
+    pub(crate) fn drain_inbound(&mut self, pool: &Pool, id: TunnelId, now: Instant) -> bool {
+        let Ok((_, until, _)) = pool.details(id, self.owner(), true, now) else {
+            return false;
+        };
+        self.draining.retain(|&(_, end)| end > now);
+        if !self.inbound.contains(&id)
+            || self.draining.len() >= usize::from(self.options.inbound.quantity)
+        {
+            return false;
+        }
+        self.draining.push((id, until));
+        true
+    }
+
+    pub(crate) fn close_draining(&mut self, pool: &mut Pool, now: Instant) {
+        let owner = self.owner();
+        for (id, until) in self.draining.drain(..) {
+            if pool
+                .details(id, owner, true, now)
+                .is_ok_and(|(_, end, _)| end == until)
+            {
+                pool.remove(id);
+            }
+        }
     }
 
     /// Install the available paths together. A malformed or cross-owner
@@ -504,6 +579,7 @@ impl Transport {
             if packet.current(self, now) {
                 return Ok(Some(packet));
             }
+            packet.discarded(self);
         }
         if let Some(packet) = self.probe(pool, dir, env)? {
             return Ok(Some(packet));
@@ -591,8 +667,27 @@ impl Transport {
         id: TunnelId,
         msg: Message<'_>,
     ) -> Result<()> {
+        self.receive_packet(env, owner, id, msg, None, None)
+    }
+
+    pub(crate) fn receive_packet(
+        &mut self,
+        env: &impl Env,
+        owner: Owner,
+        id: TunnelId,
+        msg: Message<'_>,
+        incoming: Option<Incoming<'_>>,
+        backlog: Option<&mut Backlog>,
+    ) -> Result<()> {
         self.route.check()?;
-        if self.owner() != owner || !self.inbound.contains(&id) {
+        if self.owner() != owner
+            || !(self.inbound.contains(&id)
+                || (msg.kind == MessageType::Garlic
+                    && self
+                        .draining
+                        .iter()
+                        .any(|&(old, end)| old == id && env.now() < end)))
+        {
             return Err(Error::Unreachable);
         }
         let now = seconds(env)?;
@@ -702,20 +797,35 @@ impl Transport {
                 .received(msg.payload.len() + Header::Standard.size());
             return Ok(());
         }
-        let charge = self
-            .budget
-            .charge(Class::Links, msg.payload.len() + 16)
-            .map_err(|_| Error::Busy)?;
-        let wire = msg
-            .encode(Header::Standard, 65535)
-            .map_err(|_| Error::Unreachable)?;
-        self.port
-            .input
-            .try_send(Input::Packet(wire.into(), charge))
-            .map_err(admission)?;
-        self.counts
-            .streams
-            .received(msg.payload.len() + Header::Standard.size());
+        let (wire, charge) = if let Some(raw) = incoming {
+            raw.retain(&self.budget).map_err(|_| Error::Busy)?
+        } else {
+            let charge = self
+                .budget
+                .charge(Class::Reassembly, msg.payload.len() + 16)
+                .map_err(|_| Error::Busy)?;
+            let wire = msg
+                .encode(Header::Standard, 65535)
+                .map_err(|_| Error::Unreachable)?;
+            (wire.into(), charge)
+        };
+        let input = Input::Packet(wire, charge);
+        let sender = &self.port.input;
+        if let Some(queue) = backlog {
+            if !queue.is_empty() {
+                queue.push(&self.budget, sender, input)?;
+            } else {
+                match sender.try_send(input) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(input)) => {
+                        queue.push(&self.budget, sender, input)?
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => return Err(Error::Down),
+                }
+            }
+        } else {
+            sender.try_send(input).map_err(admission)?;
+        }
         Ok(())
     }
 }

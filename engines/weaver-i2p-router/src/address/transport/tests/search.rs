@@ -67,17 +67,18 @@ impl Hop {
         owner: Owner,
         via: Option<TunnelId>,
     ) -> TunnelId {
-        let record = Verified::parse(self.record.wire().clone(), MS).unwrap();
+        let now = crate::tcp::wall(env).unwrap();
+        let record = Verified::parse(self.record.wire().clone(), now).unwrap();
         let id = pool.build(env, owner, &[&record], via, self).unwrap();
         let request = Message::parse(Header::Short, &self.request, 4096).unwrap();
-        let result = participate::Request::open(&request, record.hash(), &self.key, MS)
+        let result = participate::Request::open(&request, record.hash(), &self.key, now)
             .unwrap()
-            .respond(0, &[11; 199], MS)
+            .respond(0, &[11; 199], now)
             .unwrap();
         let reply = Message {
             kind: result.kind,
             id: result.id,
-            expiration_ms: MS + 60_000,
+            expiration_ms: now + 60_000,
             payload: &result.payload,
         };
         assert!(pool.finish(env, self, via, &reply).unwrap() == id);
@@ -391,6 +392,82 @@ async fn probes_are_bounded_and_late_verification_cannot_install_a_record() {
     f.addr.expire(f.env.now()).unwrap();
     f.addr.complete(&f.env).unwrap();
     assert!(f.addr.resolver.key(&f.dir, hash, MS).is_none());
+}
+
+#[tokio::test]
+async fn publication_burst_retries_only_the_last_set_when_the_clock_catches_up() {
+    let mut f = Fixture::new().await;
+    let send = |tunnel| {
+        Input::Leases(vec![Lease {
+            gateway: RouterHash::new([7; 32]),
+            tunnel,
+            expires: NOW + 600,
+        }])
+    };
+    for tunnel in 1..=18 {
+        f.addr.port.input.try_send(send(tunnel)).ok().unwrap();
+    }
+    for tunnel in 1..=18 {
+        if tunnel == 18 {
+            f.sim.advance(Duration::from_secs(1));
+            // Wake the pump after advancing the simulated clock.
+            f.addr.port.input.try_send(Input::Published).ok().unwrap();
+        }
+        poll_fn(|cx| f.addr.poll_ready(cx)).await;
+        let Some(Out::Store(wire)) = f.addr.queued.take() else {
+            panic!()
+        };
+        if tunnel == 17 {
+            assert!(wire.is_empty());
+            continue;
+        }
+        let record = lease::LeaseSet::parse(&wire)
+            .unwrap()
+            .verify(NOW + 1)
+            .unwrap();
+        assert_eq!(record.leases().next().unwrap().tunnel, tunnel);
+        assert_eq!(record.published(), NOW + tunnel.min(17));
+    }
+}
+
+#[tokio::test]
+async fn replaced_inbound_delivers_only_for_its_owner_until_expiry_or_close() {
+    for close in [false, true] {
+        let mut f = Fixture::new().await;
+        let owner = f.addr.owner();
+        let old = f.inbound;
+        let (_, end, _) = f.pool.details(old, owner, true, f.env.now()).unwrap();
+        f.sim.advance(end - f.env.now() - Duration::from_secs(90));
+        let next = Hop::new(33).establish(&mut f.pool, &mut f.env, owner, None);
+        assert!(!f.addr.drain_inbound(&f.pool, f.outbound, f.env.now()));
+        assert!(f.addr.drain_inbound(&f.pool, old, f.env.now()));
+        f.addr
+            .attach(&f.pool, &f.env, &[next], &[f.outbound])
+            .unwrap();
+        assert!(f.addr.inbound == [next]);
+        let packet = |kind| Message {
+            expiration_ms: MS + 630_000,
+            ..message(kind, &[0, 0, 0, 8, 1, 1, 1, 1, 1, 1, 1, 1])
+        };
+        let garlic = packet(MessageType::Garlic);
+        assert!(f.addr.receive(&f.env, Owner::Router, old, garlic).is_err());
+        assert!(
+            f.addr
+                .receive(&f.env, owner, old, packet(MessageType::DeliveryStatus))
+                .is_err()
+        );
+        f.sim.advance(Duration::from_secs(89));
+        f.addr.receive(&f.env, owner, old, garlic).unwrap();
+        if close {
+            f.addr.close_draining(&mut f.pool, f.env.now());
+        } else {
+            f.sim.advance(Duration::from_secs(1));
+            f.pool.expire(f.env.now());
+        }
+        assert!(f.addr.receive(&f.env, owner, old, garlic).is_err());
+        assert!(f.pool.details(old, owner, true, f.env.now()).is_err());
+        assert!(f.pool.details(next, owner, true, f.env.now()).is_ok());
+    }
 }
 
 #[tokio::test]

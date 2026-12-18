@@ -1861,6 +1861,15 @@ where
         target: Option<HttpTarget<'_>>,
         shape: &ClientShape,
     ) -> anyhow::Result<reqwest::Client> {
+        // The HTTP bridge cannot convey a typed destination error. Check
+        // the current leg's local names before using even a cached client.
+        if matches!(shape.used_for, ClientUse::Tracker { .. })
+            && let Some(target) = &target
+            && target.addrs.is_empty()
+            && let Some(leg) = self.dialer.clone().i2p()
+        {
+            leg.check_tracker_name(target.host)?;
+        }
         let key = target.map_or_else(
             || (String::new(), 0, Vec::new(), shape.clone()),
             |target| {

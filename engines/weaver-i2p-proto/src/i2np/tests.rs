@@ -32,6 +32,40 @@ fn exact_frames_borrow_payload_and_round_trip() {
         assert_eq!(msg.payload, b"\0\0\0\x03abc");
         assert!(std::ptr::eq(msg.payload, &wire[header.size()..]));
         assert_eq!(msg.encode(header, wire.len()).unwrap(), wire);
+        let mut in_place = wire.clone();
+        in_place[..header.size()].fill(0);
+        Message::finish(
+            header,
+            msg.kind,
+            msg.id,
+            msg.expiration_ms,
+            &mut in_place,
+            wire.len(),
+        )
+        .unwrap();
+        assert_eq!(in_place, wire);
+        assert_eq!(
+            Message::finish(
+                header,
+                msg.kind,
+                msg.id,
+                msg.expiration_ms,
+                &mut in_place,
+                wire.len() - 1
+            ),
+            Err(Error::TooLong)
+        );
+        assert_eq!(
+            Message::finish(
+                header,
+                msg.kind,
+                msg.id,
+                msg.expiration_ms,
+                &mut [],
+                wire.len()
+            ),
+            Err(Error::Truncated)
+        );
         assert_eq!(
             msg.encode(Header::Short, wire.len()).unwrap(),
             hex::decode(SHORT).unwrap()

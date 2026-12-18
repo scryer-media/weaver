@@ -13,7 +13,7 @@ pub enum Reachability {
     Firewalled,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub router: driver::Settings,
     pub reachability: Reachability,

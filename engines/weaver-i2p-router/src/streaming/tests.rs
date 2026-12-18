@@ -309,15 +309,28 @@ async fn holes_are_nacked_and_duplicates_never_reach_the_reader() {
     for byte in 1..=3 {
         left.write_u8(byte).await.unwrap();
     }
-    let lost = pair.a.output(&pair.env).await.unwrap().unwrap();
+    let counts = crate::driver::metrics::AddressBytes::default();
+    let lost = pair
+        .a
+        .output_observed(&pair.env, |n| counts.stream_resend(n))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(counts.stream_resend_bytes(), 0);
     let peer = pair.a.local.hash();
     for _ in 0..2 {
         assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
         assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     }
     assert!(once(right.read_u8()).is_pending());
-    let resend = pair.a.output(&pair.env).await.unwrap().unwrap();
+    let resend = pair
+        .a
+        .output_observed(&pair.env, |n| counts.stream_resend(n))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(resend.data, lost.data);
+    assert_eq!(counts.stream_resend_bytes(), resend.data.len() as u64);
     pair.b
         .input(&mut pair.env, peer, resend.data)
         .await

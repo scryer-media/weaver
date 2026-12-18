@@ -301,7 +301,9 @@ impl Accepted<'_> {
                     let wire = frame::decode_confirmed(&confirmed.payload)?;
                     let ri = record::signed(wire, network, now)?;
                     let hash = record::bind(&ri, &confirmed.peer_static, Some(self.addr.ip()))?;
-                    Ok((hash, Bytes::copy_from_slice(wire)))
+                    let signed = crate::directory::Verified::from_checked(ri, now)
+                        .map_err(|_| Error::Signature)?;
+                    Ok((hash, signed))
                 })
                 .await?;
             let (peer, signed) = route.take(result)?;

@@ -151,10 +151,11 @@ def check_network():
         sys.exit("Refusing a network with external access or DNS")
 
 
-HOPS = {"east": "10.78.190.5", "west": "10.79.190.6"}
+# Four distinct /16s let default three-hop paths survive a refusing relay.
+HOPS = {"east": "10.78.190.5", "west": "10.79.190.6", "north": "10.76.190.7"}
 
 
-def up(udp=False, multi=False):
+def up(udp=False, multi=False, load=False):
     STATE.mkdir(parents=True, exist_ok=True)
     if any(STATE.glob("*.id")):
         sys.exit("Existing fixture records found. Use refresh or down.")
@@ -186,6 +187,15 @@ def up(udp=False, multi=False):
     java, _ = owned("java")
     daemon = I2PD
     router = JAVA
+    if load:
+        # Explicitly provision a separate high-capacity lab. Normal up-multi
+        # retains the stock reference limits for congestion measurements.
+        daemon = daemon.replace("netid=77", "netid=77\nbandwidth=65536")
+        limits = "\n".join(
+            f"i2np.bandwidth.{direction}{burst}KBytesPerSecond=65536"
+            for direction in ("inbound", "outbound") for burst in ("", "Burst")
+        )
+        router = router.replace("router.networkID=77", "router.networkID=77\n" + limits)
     if udp:
         daemon = daemon.replace("[ssu2]\nenabled=false", """[ssu2]
 enabled=true
@@ -354,6 +364,7 @@ if __name__ == "__main__":
                             (HERE / f"{sys.argv[1]}.py").read_text(), sys.argv[2]])
     actions = {"up": up, "up-udp": lambda: up(udp=True), "refresh": refresh, "down": down}
     actions["up-multi"] = lambda: up(udp=True, multi=True)
+    actions["up-load"] = lambda: up(udp=True, multi=True, load=True)
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
-        sys.exit("expected up, up-udp, refresh, down or (peer|udp) [java|i2pd]")
+        sys.exit("expected up, up-udp, up-multi, up-load, refresh, down or (peer|udp) [java|i2pd]")
     actions[sys.argv[1]]()

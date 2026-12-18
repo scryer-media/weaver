@@ -17,7 +17,7 @@ pub(super) struct Probes {
     missed: HashSet<TunnelId>,
 }
 impl Paths {
-    pub(in crate::driver::runtime) fn received(
+    pub(in super::super) fn received(
         &mut self,
         id: TunnelId,
         msg: &Message<'_>,
@@ -47,6 +47,16 @@ impl Probes {
     }
     pub fn flow(&mut self, id: TunnelId) {
         self.flowed.insert(id);
+        self.missed.remove(&id);
+    }
+    pub(super) fn detach(&mut self, id: TunnelId) {
+        self.pending
+            .retain(|&(inbound, _), outbound| inbound != id && *outbound != id);
+        if self.pending.is_empty() {
+            self.expires = None;
+        }
+        self.flowed.remove(&id);
+        self.confirmed.remove(&id);
         self.missed.remove(&id);
     }
     fn ack(&mut self, id: TunnelId, payload: &[u8], now: Instant) -> bool {
@@ -147,8 +157,12 @@ impl Probes {
                 && let Ok(mut packets) = pool.packets(owner, outbound, now, delivery, &wire)
                 && port.batch(env, &mut packets).is_ok()
             {
+                pool.maintenance.queued(wire.len());
                 self.pending.insert((inbound, payload), outbound);
                 self.expires = Some(now + Duration::from_secs(15));
+            } else {
+                pool.maintenance
+                    .discarded(Header::Standard.size() + payload.len());
             }
         }
         self.rotation = self.rotation.wrapping_add(1);

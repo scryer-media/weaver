@@ -77,6 +77,10 @@ pub(super) struct Endpoint {
     pub target: Target,
 }
 
+pub(crate) fn dialable(ri: &crate::directory::Verified, caps: &Capabilities) -> bool {
+    dial(&ri.view(), crate::NETWORK, caps).is_ok()
+}
+
 pub(super) fn dial(
     ri: &VerifiedRouterInfo<'_>,
     network: u8,

@@ -57,6 +57,10 @@ fn classic_wire_matches_independent_openssl_transcript() {
         )
     );
     let (mut left, _) = pending.finish(&a, &nsr).unwrap();
+    assert!(matches!(
+        left.seal_garlic(&[Block::Padding(&[0; MAX_WIRE])]),
+        Err(Error::Length)
+    ));
     assert_eq!(
         hex::encode(left.seal(&hello()).unwrap()),
         "086279d49ef25b501885aa5b6cfaa9fd623ac64f2ae7e46f34fb8dcda82d4946e478acde7832dc"
@@ -65,6 +69,11 @@ fn classic_wire_matches_independent_openssl_transcript() {
         hex::encode(right.seal(&hello()).unwrap()),
         "b0e005b9e9e6fbd3e9426c9da54e93a38bcddc3525e00cdbe32e20deb17498a1bb066a9e1ae56b"
     );
+    let packet = left
+        .seal_garlic(&payload::decode(&hello()).unwrap())
+        .unwrap();
+    assert_eq!(packet[..20], [0; 20]);
+    assert_eq!(&**right.open(&packet[20..]).unwrap(), hello().as_slice());
 }
 
 fn start(suite: Suite) -> (Initiator, Responder, X25519) {
@@ -93,6 +102,66 @@ fn pair() -> (Session, Session) {
     let (b, wire) = resp.reply(ephemeral(111), &[]).unwrap();
     let (a, _) = init.finish(&local, &wire).unwrap();
     (a, b)
+}
+
+#[test]
+fn direct_garlic_frames_match_staged_encoding_for_stream_payloads() {
+    use crate::i2np::Header;
+    let (mut staged, _) = pair();
+    let (mut direct, mut recv) = pair();
+    let mut staged_bytes = 0;
+    let mut total = 0;
+    for id in 0..256u32 {
+        let size = [1, 64, 512, 1024, 1730, 1812, 2800, 4096][id as usize % 8];
+        let mut bytes = vec![id as u8; size + 4];
+        bytes[..4].copy_from_slice(&(size as u32).to_be_bytes());
+        let expiry = u64::from(NOW) * 1000 + 60_000;
+        let blocks = [
+            Block::Destination(
+                DestHash::new([91; 32]),
+                Message {
+                    kind: MessageType::Data,
+                    id,
+                    expiration_ms: expiry,
+                    payload: &bytes,
+                },
+            ),
+            Block::Padding(&[0; 31][..id as usize % 32]),
+        ];
+        let payload = payload::encode(&blocks).unwrap();
+        let encrypted = staged.seal(&payload).unwrap();
+        let mut body = (encrypted.len() as u32).to_be_bytes().to_vec();
+        body.extend_from_slice(&encrypted);
+        let expected = Message {
+            kind: MessageType::Garlic,
+            id,
+            expiration_ms: expiry,
+            payload: &body,
+        }
+        .encode(Header::Standard, 65535)
+        .unwrap();
+        // Count only the intermediate plaintext, encrypted body and outer
+        // payload copies that the direct path no longer makes.
+        staged_bytes += payload.len() + encrypted.len() + body.len();
+        let mut wire = direct.seal_garlic(&blocks).unwrap();
+        let ptr = wire.as_ptr();
+        let len = (wire.len() - 20) as u32;
+        wire[16..20].copy_from_slice(&len.to_be_bytes());
+        Message::finish(
+            Header::Standard,
+            MessageType::Garlic,
+            id,
+            expiry,
+            &mut wire,
+            65535,
+        )
+        .unwrap();
+        assert_eq!(wire.as_ptr(), ptr);
+        assert_eq!(wire, expected);
+        assert_eq!(*recv.open(&wire[20..]).unwrap(), payload);
+        total += size;
+    }
+    eprintln!("verified_frames=256 data_bytes={total} staged_copy_bytes={staged_bytes}");
 }
 
 #[test]

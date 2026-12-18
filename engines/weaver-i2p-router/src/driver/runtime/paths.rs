@@ -11,7 +11,7 @@ struct Build {
     id: TunnelId,
     inbound: bool,
     started: Instant,
-    first: RouterHash,
+    observed: RouterHash,
 }
 struct Selection {
     hops: Vec<RouterHash>,
@@ -23,6 +23,7 @@ pub(super) struct Paths {
     owner: Owner,
     live: [Vec<TunnelId>; 2],
     builds: Vec<Build>,
+    failures: u8,
     selected: Option<Selection>,
     due: Instant,
     dirty: bool,
@@ -37,6 +38,7 @@ impl Paths {
             address,
             live: Default::default(),
             builds: Vec::new(),
+            failures: 0,
             selected: None,
             due: now,
             dirty: false,
@@ -48,6 +50,18 @@ impl Paths {
     pub fn empty(&self) -> bool {
         self.builds.is_empty() && self.live.iter().all(Vec::is_empty)
     }
+    pub fn refused(&mut self, id: TunnelId, peer: RouterHash) {
+        if let Some(build) = self.builds.iter_mut().find(|b| b.id == id) {
+            build.observed = peer;
+        }
+    }
+
+    fn failed_build(&mut self, retry: Duration) -> Duration {
+        // Allow a fresh path promptly. Sustained refusals across all
+        // candidates should not produce a new build every two seconds.
+        self.failures = self.failures.saturating_add(1);
+        retry.max(Duration::from_secs(2 << (self.failures / 3).min(4)))
+    }
     pub fn refresh(&mut self, now: Instant) {
         self.due = now;
     }
@@ -55,7 +69,10 @@ impl Paths {
         self.live[0].last()?;
         self.live[1].last().copied()
     }
-    pub fn remove(&mut self, pool: &mut tunnels::Pool) {
+    pub fn remove(&mut self, pool: &mut tunnels::Pool, now: Instant) {
+        if let Some(addr) = &mut self.address {
+            addr.close_draining(pool, now);
+        }
         for id in self
             .live
             .iter()
@@ -145,14 +162,19 @@ impl Paths {
                 .saturating_duration_since(b.started)
                 .as_millis()
                 .min(u32::MAX as u128) as u32;
-            a.run
-                .observe(&a.directory, b.first, seconds, success.then_some(elapsed))?;
+            a.run.observe(
+                &a.directory,
+                b.observed,
+                seconds,
+                success.then_some(elapsed),
+            )?;
             if success {
+                self.failures = 0;
                 self.live[usize::from(!b.inbound)].push(b.id);
                 self.dirty = true;
                 self.due = now;
             } else {
-                self.due = now + retry
+                self.due = now + self.failed_build(retry)
             }
         }
         if self
@@ -179,7 +201,24 @@ impl Paths {
             });
             let n = usize::from(shapes[i].quantity);
             if ids.len() > n {
+                // Replies can arrive out of order. Retire the earliest
+                // expiry, regardless of the order the builds finished.
+                ids.sort_by_key(|&id| {
+                    a.tunnels
+                        .details(id, self.owner, inbound, now)
+                        .ok()
+                        .map(|v| v.1)
+                });
                 for old in ids.drain(..ids.len() - n) {
+                    self.probes.detach(old);
+                    if inbound
+                        && self
+                            .address
+                            .as_mut()
+                            .is_some_and(|addr| addr.drain_inbound(&a.tunnels, old, now))
+                    {
+                        continue;
+                    }
                     a.tunnels.remove(old)
                 }
                 self.dirty = true;
@@ -324,7 +363,7 @@ impl Paths {
             self.builds.push(Build {
                 id,
                 inbound,
-                first,
+                observed: first,
                 started: now,
             });
             self.due = now + Duration::from_millis(250);
@@ -344,11 +383,10 @@ impl Paths {
         };
         let now = env.now();
         let _ = addr.expire(now);
-        if self
-            .queued
-            .as_ref()
-            .is_some_and(|packet| !packet.current(addr, now))
+        if let Some(packet) = &self.queued
+            && !packet.current(addr, now)
         {
+            packet.discarded(addr);
             a.tunnels.discard_output();
             self.queued = None;
             self.retry = None;
@@ -386,6 +424,7 @@ impl Paths {
                     })
                     .is_err()
             {
+                packet.discarded(addr);
                 a.tunnels.discard_output();
                 continue;
             }
@@ -397,6 +436,7 @@ impl Paths {
                 return;
             };
             let Ok(mut packets) = packet.packets(&a.tunnels, now) else {
+                packet.discarded(addr);
                 a.tunnels.discard_output();
                 continue;
             };
@@ -408,4 +448,18 @@ impl Paths {
             self.probes.flow(packet.via());
         }
     }
+}
+
+#[test]
+fn repeated_build_failures_back_off_without_accelerating_idle_or_overflowing() {
+    let mut paths = Paths::new(None, Instant::now());
+    let retry = Duration::from_secs(2);
+    for expected in [2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32] {
+        assert_eq!(paths.failed_build(retry).as_secs(), expected);
+    }
+    for _ in 0..300 {
+        assert_eq!(paths.failed_build(retry).as_secs(), 32);
+    }
+    paths.failures = 0;
+    assert_eq!(paths.failed_build(Duration::from_secs(15)).as_secs(), 15);
 }

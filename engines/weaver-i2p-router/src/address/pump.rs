@@ -46,6 +46,7 @@ pub(super) struct Port {
 
 pub(super) struct Pump<E> {
     route: Route,
+    counts: Arc<crate::driver::metrics::AddressBytes>,
     workers: Arc<Workers>,
     env: Option<E>,
     crypto: Option<Crypto>,
@@ -59,6 +60,7 @@ pub(super) struct Pump<E> {
     queued: usize,
     connecting: HashMap<u32, (Stream, Dial)>,
     wake: Option<Instant>,
+    renewal: Option<(Instant, Vec<Lease>)>,
     reply: Option<oneshot::Sender<Result<Bytes>>>,
     output: mpsc::Sender<Out>,
     input: mpsc::Receiver<Input>,
@@ -93,6 +95,7 @@ impl<E: Env + Sync> Pump<E> {
         mut env: E,
         handle: &RouterHandle,
         workers: Arc<Workers>,
+        counts: Arc<crate::driver::metrics::AddressBytes>,
     ) -> Result<(Self, Port)> {
         handle.route.check()?;
         let generation = handle.route.generation;
@@ -137,6 +140,7 @@ impl<E: Env + Sync> Pump<E> {
         Ok((
             Self {
                 route: handle.route.clone(),
+                counts,
                 workers,
                 env: Some(env),
                 crypto: Some(crypto),
@@ -148,6 +152,7 @@ impl<E: Env + Sync> Pump<E> {
                 refresh: HashMap::new(),
                 deferred: 0,
                 wake: None,
+                renewal: None,
                 queued: 0,
                 connecting: HashMap::new(),
                 reply: Some(open.reply),
@@ -356,21 +361,40 @@ impl<E: Env + Sync> Pump<E> {
     async fn event(&mut self, event: Input) -> Result<()> {
         match event {
             Input::Leases(leases) => {
-                let record = self
+                // Complete superseded requests in order. A burst beyond
+                // the publication clock bound keeps only its newest set.
+                if let Some((_, pending)) = &mut self.renewal {
+                    *pending = leases;
+                    self.output
+                        .send(Out::Store(Bytes::new()))
+                        .await
+                        .map_err(|_| Error::Down)?;
+                    return Ok(());
+                }
+                let requested = self.env.as_ref().unwrap().now();
+                let result = self
                     .work(move |crypto, _, now| {
                         // Each lease update owes the transport one completion.
                         // A rejected renewal leaves the prior signed record and
                         // active streams intact. Never republish the old bytes.
                         Ok(match crypto.publish(&leases, now) {
-                            Ok(()) => crypto.local.clone(),
-                            Err(_) => Bytes::new(),
+                            Ok(()) => Ok(crypto.local.clone()),
+                            Err(Error::Busy) => Err(leases),
+                            Err(_) => Ok(Bytes::new()),
                         })
                     })
                     .await?;
-                self.output
-                    .send(Out::Store(record))
-                    .await
-                    .map_err(|_| Error::Down)?;
+                match result {
+                    Ok(record) => self
+                        .output
+                        .send(Out::Store(record))
+                        .await
+                        .map_err(|_| Error::Down)?,
+                    Err(leases) => {
+                        let at = requested + Duration::from_secs(1);
+                        self.renewal = Some((at, leases));
+                    }
+                }
             }
             Input::Published => {
                 if let Some(reply) = self.reply.take() {
@@ -422,9 +446,9 @@ impl<E: Env + Sync> Pump<E> {
                 }
             }
             Input::Packet(wire, charge) => {
+                let bytes = wire.len();
                 let result = self
                     .work(move |crypto, _, now| {
-                        let _charge = charge;
                         let msg = Message::parse(Header::Standard, &wire, 65535)
                             .map_err(|_| Error::Unreachable)?;
                         let mut received = crypto.receive(msg, now)?;
@@ -443,14 +467,20 @@ impl<E: Env + Sync> Pump<E> {
                         if decoded.is_some() {
                             received.data.clear();
                         }
-                        Ok((received, decoded))
+                        Ok((received, decoded, charge))
                     })
                     .await;
-                let (received, decoded) = match result {
+                let (received, decoded, charge) = match result {
                     Ok(item) => item,
-                    Err(Error::Down) => return Err(Error::Down),
-                    Err(_) => return Ok(()),
+                    Err(error) => {
+                        self.counts.unclassified.discarded(bytes);
+                        return match error {
+                            Error::Down => Err(Error::Down),
+                            _ => Ok(()),
+                        };
+                    }
                 };
+                self.counts.streams.received(bytes);
                 if let Some(frame) = decoded {
                     let _ = self
                         .streams
@@ -462,11 +492,14 @@ impl<E: Env + Sync> Pump<E> {
                         .input(self.env.as_mut().unwrap(), received.peer, data)
                         .await;
                 }
+                drop(charge);
                 self.finish();
                 if received.reply {
                     let outgoing = self
                         .streams
-                        .output(self.env.as_ref().unwrap())
+                        .output_observed(self.env.as_ref().unwrap(), |n| {
+                            self.counts.stream_resend(n)
+                        })
                         .await
                         .map_err(|_| Error::Busy)?;
                     if let Some(item) = outgoing {
@@ -492,7 +525,7 @@ impl<E: Env + Sync> Pump<E> {
             for turn in 0..8 {
                 let item = self
                     .streams
-                    .output(self.env.as_ref().unwrap())
+                    .output_observed(self.env.as_ref().unwrap(), |n| self.counts.stream_resend(n))
                     .await
                     .map_err(|_| Error::Busy)?;
                 self.finish();
@@ -505,6 +538,11 @@ impl<E: Env + Sync> Pump<E> {
             let env = self.env.as_ref().unwrap();
             let now = seconds(env)?;
             let instant = env.now();
+            if self.renewal.as_ref().is_some_and(|(at, _)| *at <= instant) {
+                let (_, leases) = self.renewal.take().unwrap();
+                self.event(Input::Leases(leases)).await?;
+                continue;
+            }
             let crypto = self.crypto.as_mut().unwrap();
             crypto.expire(now);
             if let Some(peer) = crypto.due_update(now) {
@@ -518,6 +556,7 @@ impl<E: Env + Sync> Pump<E> {
                 })
                 .into_iter()
                 .chain(self.streams.next_deadline())
+                .chain(self.renewal.as_ref().map(|(at, _)| *at))
                 .chain(self.wake)
                 .min();
             tokio::select! {

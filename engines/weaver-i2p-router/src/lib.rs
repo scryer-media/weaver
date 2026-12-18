@@ -27,20 +27,21 @@ pub mod recovery;
 pub mod relay;
 pub mod streaming;
 pub mod tcp;
+pub(crate) mod timers;
 pub mod tunnels;
 pub mod udp;
 
 #[cfg(not(test))]
 const NETWORK: u8 = 2;
 #[cfg(test)]
-const NETWORK: u8 = 77;
+pub(crate) const NETWORK: u8 = 77;
 
 #[cfg(test)]
-mod acceptance;
+pub(crate) mod acceptance;
 #[cfg(test)]
 mod pressure;
 #[cfg(test)]
-mod sim;
+pub(crate) mod sim;
 
 pub use ports::{
     BoxFuture,

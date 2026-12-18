@@ -1943,6 +1943,281 @@ type HttpUploadResult {
 	failure: SpeedTestFailure
 }
 
+enum I2PblockedReason {
+	NEEDS_SOURCES
+	INVALID_SOURCES
+	BOOTSTRAP_FAILED
+	UNREADABLE_IDENTITY
+	NO_TRANSPORT
+	STORAGE
+}
+
+type I2Pbootstrap {
+	sources: [String!]!
+	su3Sha256: String
+	signers: [I2Psigner!]!
+}
+
+type I2PlistPreview {
+	version: Int!
+	"""
+	Lowercase SHA-256 over the submitted UTF-8 text.
+	"""
+	sha256: String!
+	sources: [String!]!
+	su3Sha256: String
+	signers: [I2PsignerPreview!]!
+	names: [String!]!
+}
+
+type I2PmemoryUsage {
+	class: String!
+	usedBytes: Int!
+	limitBytes: Int!
+	highWaterBytes: Int!
+	refusals: Int!
+}
+
+type I2Pname {
+	name: String!
+	addressBase64: String!
+}
+
+type I2PnamesPage {
+	items: [I2Pname!]!
+	more: Boolean!
+}
+
+enum I2Preachability {
+	AUTO
+	PUBLISHED
+	FIREWALLED
+}
+
+type I2Prelay {
+	family: I2PrelayFamily!
+	sharePercent: Int!
+	maxTunnels: Int!
+	stopAfterMs: Int!
+}
+
+enum I2PrelayFamily {
+	IPV4
+	IPV6
+}
+
+type I2ProuterCounters {
+	knownRouters: Int!
+	tcpLinks: Int!
+	udpLinks: Int!
+	sentBytes: Int!
+	acceptedBytes: Int!
+	discardedBytes: Int!
+	udpResends: Int!
+	droppedMessages: Int!
+	maintenanceWakeups: Int!
+	relayedTunnels: Int!
+	relayAccepted: Int!
+	relayRefused: Int!
+	relayDropped: Int!
+	relayReceivedBytes: Int!
+	relaySentBytes: Int!
+	streamsQueuedBytes: Int!
+	streamsReceivedBytes: Int!
+	directoryQueuedBytes: Int!
+	directoryReceivedBytes: Int!
+	buildQueuedBytes: Int!
+	buildReceivedBytes: Int!
+	buildsAttempted: Int!
+	buildsSuccessful: Int!
+	buildsTimedOut: Int!
+	buildsRejected: Int!
+	buildErrors: Int!
+	consecutiveBuildFailures: Int!
+	pendingBuilds: Int!
+	inboundTunnels: Int!
+	outboundTunnels: Int!
+	bootstrapSuccesses: Int!
+	bootstrapFailures: Int!
+	sourceFailures: Int!
+	routersImported: Int!
+	singleSourceImports: Int!
+	memory: [I2PmemoryUsage!]!
+}
+
+type I2ProuterSettings {
+	inheritInbound: Boolean!
+	inheritOutbound: Boolean!
+	inboundKib: Int
+	outboundKib: Int
+	memoryMib: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxAddresses: Int!
+	socketCeiling: Int!
+	ipv4: Boolean!
+	ipv6: Boolean!
+	listenPort: Int
+	"""
+	Only the endpoint explicitly configured by the operator.
+	"""
+	publicEndpoint: String
+	reachability: I2Preachability!
+	relay: I2Prelay
+	dnsProfileId: Int
+}
+
+type I2ProuterStatus {
+	state: I2Pstate!
+	reason: I2PblockedReason
+	supported: Boolean!
+	outboundOnly: Boolean
+	sourceIssues: [I2PsourceIssue!]!
+	"""
+	Absent when no router generation is running.
+	"""
+	counters: I2ProuterCounters
+}
+
+type I2Psigner {
+	name: String!
+	"""
+	RSA-4096 modulus in standard padded Base64.
+	"""
+	modulusBase64: String!
+	addedAt: Int!
+}
+
+type I2PsignerPreview {
+	name: String!
+	"""
+	SHA-256 of the 512-byte public RSA modulus.
+	"""
+	fingerprintSha256: String!
+}
+
+type I2PsourceIssue {
+	"""
+	One-based position in the accepted list.
+	"""
+	position: Int!
+	reason: String!
+}
+
+enum I2Pstate {
+	OFF
+	IDLE
+	BOOTSTRAPPING
+	CONNECTING
+	BUILDING
+	READY
+	DEGRADED
+	ROUTE_DOWN
+	BLOCKED
+	STOPPING
+}
+
+"""
+Replace both lists together. Empty lists revoke all sources and signers.
+"""
+input I2pBootstrapInput {
+	sources: [String!]!
+	signers: [I2pSignerInput!]!
+}
+
+"""
+I2P: which router a proxy uses.
+"""
+enum I2pMode {
+	"""
+	A router the operator runs, at the proxy's host and port.
+	"""
+	EXTERNAL
+	"""
+	Weaver's own router. Leave the host empty and set port to zero.
+	"""
+	BUILT_IN
+}
+
+input I2pNameInput {
+	name: String!
+	"""
+	Complete destination in I2P Base64.
+	"""
+	addressBase64: String!
+}
+
+input I2pRelayInput {
+	family: I2PrelayFamily!
+	sharePercent: Int! = 80
+	maxTunnels: Int! = 1000
+	stopAfterMs: Int! = 600000
+}
+
+"""
+Omitted fields keep their saved values. Disable inheritance to apply
+the explicit rate for that direction. A null rate means unlimited.
+"""
+input I2pRouterSettingsInput {
+	inheritInbound: Boolean
+	inheritOutbound: Boolean
+	inboundKib: Int
+	outboundKib: Int
+	memoryMib: Int
+	tcpMaxLinks: Int
+	udpMaxLinks: Int
+	maxAddresses: Int
+	ipv4: Boolean
+	ipv6: Boolean
+	"""
+	Null restores automatic port selection.
+	"""
+	listenPort: Int
+	"""
+	An IP and port, bound to the saved path only on explicit input.
+	"""
+	publicEndpoint: String
+	reachability: I2Preachability
+	"""
+	Enabling relay permits third-party traffic and publishes the
+	configured endpoint. Null disables relay.
+	"""
+	relay: I2pRelayInput
+	dnsProfileId: Int
+}
+
+input I2pSignerInput {
+	name: String!
+	"""
+	RSA-4096 public modulus in standard padded Base64.
+	"""
+	modulusBase64: String!
+}
+
+"""
+I2P: the tunnels the router builds for the leg's session.
+"""
+type I2pTunnels {
+	inboundQuantity: Int!
+	outboundQuantity: Int!
+	inboundLength: Int!
+	outboundLength: Int!
+	inboundLengthVariance: Int!
+	outboundLengthVariance: Int!
+}
+
+"""
+I2P: the tunnels the router builds. Out-of-range values are refused.
+"""
+input I2pTunnelsInput {
+	inboundQuantity: Int! = 3
+	outboundQuantity: Int! = 3
+	inboundLength: Int! = 3
+	outboundLength: Int! = 3
+	inboundLengthVariance: Int! = 0
+	outboundLengthVariance: Int! = 0
+}
+
 type IntegrityHistory {
 	"""
 	This host's local date, `YYYY-MM-DD`.
@@ -2641,6 +2916,23 @@ type MutationRoot {
 	deleteProxyProfile(id: Int!): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
+	"""
+	Download and authenticate Weaver's proposal. No list is accepted
+	until the operator previews and confirms the exact bytes.
+	"""
+	fetchI2pList: String!
+	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
+	replaceI2pBootstrap(input: I2pBootstrapInput!): Boolean!
+	"""
+	Replace trusted sources and signers and update the listed names.
+	The digest must match the preview exactly. Other names are kept.
+	"""
+	acceptI2pList(json: String!, sha256: String!, trusted: Boolean!): Boolean!
+	setI2pName(input: I2pNameInput!): Boolean!
+	removeI2pName(name: String!): Boolean!
+	clearI2pHistory: Boolean!
+	clearI2pRouters: Boolean!
+	resetI2pIdentity: Boolean!
 	startSpeedTest(input: SpeedTestInput!): SpeedTestRun!
 	cancelSpeedTest(id: Int!): Boolean!
 	"""
@@ -4379,6 +4671,7 @@ enum ProxyKind {
 	SOCKS5
 	SSH
 	WIRE_GUARD
+	I2P
 }
 
 type ProxyPool {
@@ -4423,6 +4716,14 @@ type ProxyProfile {
 	WireGuard: the port the provider forwards, always the same one.
 	"""
 	forwardedPort: Int
+	"""
+	I2P: the tunnels the router builds. Null for every other kind.
+	"""
+	i2p: I2pTunnels
+	"""
+	I2P: which router the proxy uses. Null for every other kind.
+	"""
+	i2pMode: I2pMode
 	hasUsername: Boolean!
 	hasPassword: Boolean!
 	hasPrivateKey: Boolean!
@@ -4453,6 +4754,16 @@ input ProxyProfileInput {
 	timeoutSeconds: Int! = 30
 	natpmp: Boolean! = false
 	forwardedPort: Int
+	"""
+	I2P only: the tunnels the router builds. Omitted keeps the saved
+	ones; a new proxy starts with the defaults.
+	"""
+	i2p: I2pTunnelsInput
+	"""
+	Which router the I2P proxy uses. Omit to keep the saved mode.
+	A new proxy defaults to EXTERNAL.
+	"""
+	i2pMode: I2pMode
 	username: String
 	password: String
 	privateKey: String
@@ -4495,6 +4806,15 @@ type QueryRoot {
 	networkRoutes: [NetworkRoute!]!
 	networkFlow: NetworkFlow!
 	proxyProfiles: [ProxyProfile!]!
+	i2pRouterSettings: I2ProuterSettings!
+	i2pRouterStatus: I2ProuterStatus!
+	i2pBootstrap: I2Pbootstrap!
+	i2pNames(after: String, limit: Int! = 32): I2PnamesPage!
+	"""
+	Inspect a locally supplied JSON list. No host is contacted and no
+	changes are saved. The operator must verify the source of the list.
+	"""
+	previewI2pList(json: String!): I2PlistPreview!
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!
@@ -4915,6 +5235,10 @@ type QueryRoot {
 	files are read on `torrent(id)`, and asking for them here is refused.
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
+	"""
+	Whether the creator can offer I2P without exposing proxy settings.
+	"""
+	i2pTorrentAvailable: Boolean!
 	"""
 	Upload jobs, newest first, or those of one status: the `first`
 	(50 when not given, at most 200) with an id below `after`, and the
@@ -8180,6 +8504,10 @@ input TorrentJobInput {
 	Seed it where its source lies once made; true when not given.
 	"""
 	startSeeding: Boolean
+	"""
+	Require I2P HTTP trackers only, with no web seeds.
+	"""
+	i2pOnly: Boolean! = false
 	"""
 	Tracker tiers, in order: at most 256 URLs in all.
 	"""

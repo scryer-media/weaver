@@ -5,11 +5,20 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "sources", "signers", "names"],
+  "if": { "required": ["su3Base64"] },
+  "then": { "properties": { "sources": { "maxItems": 0 } } },
+  "else": { "properties": { "sources": { "minItems": 1 } } },
   "properties": {
     "version": { "const": 1 },
+    "su3Base64": {
+      "type": "string",
+      "description": "One signed SU3 file of up to 512 KiB in padded standard Base64. Set sources to an empty array.",
+      "minLength": 1,
+      "maxLength": 699052,
+      "contentEncoding": "base64"
+    },
     "sources": {
       "type": "array",
-      "minItems": 1,
       "maxItems": 32,
       "uniqueItems": true,
       "items": {

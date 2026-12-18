@@ -13,6 +13,9 @@ use weaver_tunnel::{
 // Which wire a server is asked over, as a lookup's record names it.
 pub use weaver_tunnel::dns::WireKind;
 
+/// External I2P remains available on every supported target.
+pub const BUILT_IN_I2P_SUPPORTED: bool = cfg!(target_pointer_width = "64");
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProxyKind {
     HttpConnect,
@@ -270,7 +273,7 @@ impl ProxyProfile {
     pub fn check_i2p_mode(&self) -> Result<(), super::NetworkRefusal> {
         match self.i2p_mode {
             I2pMode::External => Ok(()),
-            I2pMode::BuiltIn if self.kind == ProxyKind::I2p => Ok(()),
+            I2pMode::BuiltIn if BUILT_IN_I2P_SUPPORTED && self.kind == ProxyKind::I2p => Ok(()),
             I2pMode::BuiltIn => Err(super::NetworkRefusal::ProxyI2pBuiltinUnavailable),
         }
     }

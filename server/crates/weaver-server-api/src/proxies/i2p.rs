@@ -54,11 +54,16 @@ async fn save_list(
     ctx: &Context<'_>,
     accepted: store::Bootstrap,
     names: Vec<store::Name>,
+    upload: Option<Vec<u8>>,
 ) -> Result<bool> {
     let runtime = runtime(ctx)?;
     let _guard = runtime.mutations.lock().await;
     let db = runtime.network.i2p_store().map_err(unavailable)?;
-    if !accepted.sources.is_empty() {
+    if accepted
+        .sources
+        .iter()
+        .any(|s| s.kind == store::SourceKind::Https)
+    {
         let settings = db.settings().await.map_err(unavailable)?;
         if settings.dns_profile_id.is_none() {
             return Err(invalid_input(
@@ -70,13 +75,15 @@ async fn save_list(
             .validate_i2p_settings(&settings)
             .map_err(rejected)?;
     }
-    db.accept_list(&accepted, names).await.map_err(|error| {
-        if error.kind() == io::ErrorKind::InvalidData {
-            invalid_input("The list would exceed the 1,000-name limit.")
-        } else {
-            unavailable(error)
-        }
-    })?;
+    db.accept_with_upload(&accepted, names, upload)
+        .await
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                invalid_input("The list would exceed the 1,000-name limit.")
+            } else {
+                unavailable(error)
+            }
+        })?;
     restart(ctx, &runtime).await
 }
 
@@ -93,10 +100,26 @@ impl I2pQuery {
 
     #[graphql(name = "i2pRouterStatus", guard = "AdminGuard")]
     async fn router_status(&self, ctx: &Context<'_>) -> Result<I2pRouterStatus> {
-        let details = runtime(ctx)?.network.i2p_diagnostics();
+        let fields = ctx.look_ahead();
+        let details = if [
+            "state",
+            "reason",
+            "outboundOnly",
+            "counters",
+            "sourceIssues",
+        ]
+        .iter()
+        .any(|key| fields.field(key).exists())
+        {
+            runtime(ctx)?.network.i2p_diagnostics()
+        } else {
+            // The proxy editor asks only about platform support.
+            (weaver_i2p_router::driver::State::Off, None)
+        };
         Ok(I2pRouterStatus::new(
             details,
-            ctx.look_ahead().field("counters").exists(),
+            fields.field("counters").exists(),
+            fields.field("sourceIssues").exists(),
         ))
     }
 
@@ -108,6 +131,7 @@ impl I2pQuery {
         let value = store
             .bootstrap_fields(
                 fields.field("sources").exists(),
+                fields.field("su3Sha256").exists(),
                 signers.exists().then(|| store::SignerFields {
                     name: signers.field("name").exists(),
                     modulus: signers.field("modulusBase64").exists(),
@@ -133,7 +157,7 @@ impl I2pQuery {
     /// changes are saved. The operator must verify the source of the list.
     #[graphql(name = "previewI2pList", guard = "AdminGuard")]
     async fn preview_list(&self, json: String) -> Result<I2pListPreview> {
-        Ok(Parsed::read(json, UnixSeconds(0)).await?.preview())
+        Ok(Parsed::read(json, now()?).await?.preview())
     }
 }
 
@@ -142,6 +166,27 @@ pub(super) struct I2pMutation;
 
 #[Object]
 impl I2pMutation {
+    /// Download and authenticate Weaver's proposal. No list is accepted
+    /// until the operator previews and confirms the exact bytes.
+    #[graphql(name = "fetchI2pList", guard = "AdminGuard")]
+    async fn fetch_list(&self, ctx: &Context<'_>) -> Result<String> {
+        use weaver_server_core::i2p_starter::{self, Failure};
+        let runtime = runtime(ctx)?;
+        i2p_starter::fetch(&runtime)
+            .await
+            .map_err(|reason| match reason {
+                Failure::Download => graphql_error(
+                    "I2P_LIST_FETCH",
+                    "Cannot download the I2P list and signature on the outbound route.",
+                ),
+                Failure::Signature => graphql_error(
+                    "I2P_LIST_SIGNATURE",
+                    "The I2P list signature could not be verified.",
+                ),
+                Failure::Encoding => invalid_input("The I2P list must be UTF-8."),
+            })
+    }
+
     #[graphql(name = "saveI2pRouterSettings", guard = "AdminGuard")]
     async fn save_settings(
         &self,
@@ -152,7 +197,9 @@ impl I2pMutation {
         let _guard = runtime.mutations.lock().await;
         let db = runtime.network.i2p_store().map_err(unavailable)?;
         let current = db.settings().await.map_err(unavailable)?;
-        let value = input.apply(current, || runtime.network.i2p_route_key())?;
+        let Some(value) = input.apply(current, || runtime.network.i2p_route_key())? else {
+            return Ok(true);
+        };
         if value
             .public_endpoint
             .is_some_and(|(_, addr)| !public_endpoint(addr))
@@ -171,12 +218,15 @@ impl I2pMutation {
             ));
         }
         db.save_settings(&value).await.map_err(unavailable)?;
+        if runtime.network.apply_i2p_limits(current, value).await {
+            return Ok(true);
+        }
         restart(ctx, &runtime).await
     }
 
     #[graphql(name = "replaceI2pBootstrap", guard = "AdminGuard")]
     async fn replace_bootstrap(&self, ctx: &Context<'_>, input: I2pBootstrapInput) -> Result<bool> {
-        save_list(ctx, input.accepted(now()?)?, Vec::new()).await
+        save_list(ctx, input.accepted(now()?)?, Vec::new(), None).await
     }
 
     /// Replace trusted sources and signers and update the listed names.
@@ -189,10 +239,10 @@ impl I2pMutation {
         sha256: String,
         trusted: bool,
     ) -> Result<bool> {
-        let (accepted, names) = Parsed::read(json, now()?)
+        let (accepted, names, upload) = Parsed::read(json, now()?)
             .await?
             .confirm(&sha256, trusted)?;
-        save_list(ctx, accepted, names).await
+        save_list(ctx, accepted, names, upload).await
     }
 
     #[graphql(name = "setI2pName", guard = "AdminGuard")]

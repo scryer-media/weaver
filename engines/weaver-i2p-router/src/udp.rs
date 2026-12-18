@@ -11,6 +11,15 @@ pub(crate) mod fixture;
 pub mod reachability;
 mod record;
 pub(crate) use record::forwarded;
+
+pub(crate) fn dialable(ri: &crate::directory::Verified, caps: &crate::Capabilities) -> bool {
+    [Family::V4, Family::V6].into_iter().any(|family| {
+        caps.family(family)
+            .and_then(|c| c.udp_payload_max)
+            .and_then(|payload| Limit::route(family, payload))
+            .is_some_and(|limit| record::endpoint(ri, limit, None).is_ok())
+    })
+}
 mod session;
 #[cfg(test)]
 mod tests;

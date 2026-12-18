@@ -23,6 +23,12 @@ pub trait Bootstrap: Send + Sync + 'static {
     /// operator accepts a list.
     fn sources(&self) -> Vec<SourceId>;
 
+    /// Paths or ports on one HTTPS host share one contribution to the
+    /// starter set. File sources remain independent operator choices.
+    fn group(&self, source: SourceId) -> SourceId {
+        source
+    }
+
     /// The file at `source`, at most `limit` bytes. Reading stops, and the
     /// fetch fails, at the first byte past it.
     fn fetch(
@@ -46,6 +52,8 @@ pub enum BootstrapError {
     RouteDown,
     #[error("the source's name did not resolve")]
     Name,
+    #[error("use a source and DNS profile that return addresses on an enabled IP family")]
+    AddressFamily,
     #[error("the source could not be reached")]
     Connect(#[source] io::Error),
     #[error("the source's certificate was refused")]

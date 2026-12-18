@@ -2,13 +2,17 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use weaver_i2p_proto::record::LocalRouterInfo;
+use weaver_i2p_proto::record::{LocalAddress, LocalRouterInfo};
 
 fn peer(seed: u8, ms: u64, caps: &[u8]) -> Verified {
+    signed(seed, ms, caps, &[])
+}
+
+fn signed(seed: u8, ms: u64, caps: &[u8], addresses: &[LocalAddress<'_>]) -> Verified {
     let wire = LocalRouterInfo {
         padding: &[20; 32],
         encryption_key: &[21; 32],
-        addresses: &[],
+        addresses,
         published_ms: ms,
         options: &[(b"caps", caps), (b"netId", b"77")],
     }
@@ -16,6 +20,38 @@ fn peer(seed: u8, ms: u64, caps: &[u8]) -> Verified {
     .map(Bytes::copy_from_slice)
     .unwrap();
     Verified::parse(wire, ms).unwrap()
+}
+
+pub(super) fn floodfill(seed: u8, ms: u64) -> Verified {
+    use crate::tcp::record::I2P;
+    use base64::Engine;
+
+    let iv = I2P.encode([1; 16]);
+    let key = I2P.encode([7; 32]);
+    let addr = LocalAddress {
+        cost: 3,
+        transport: b"NTCP2",
+        options: &[
+            (b"host", b"192.0.2.1"),
+            (b"i", iv.as_bytes()),
+            (b"port", b"17321"),
+            (b"s", key.as_bytes()),
+            (b"v", b"2"),
+        ],
+    };
+    signed(seed, ms, b"Xf", &[addr])
+}
+
+pub(super) fn ipv4(generation: Generation) -> crate::Capabilities {
+    crate::Capabilities {
+        generation,
+        route: Some(crate::RouteKey([1; 32])),
+        ipv4: Some(crate::FamilyCaps {
+            inbound: None,
+            udp_payload_max: None,
+        }),
+        ipv6: None,
+    }
 }
 
 #[test]
@@ -34,7 +70,7 @@ fn signed_record_accepts_two_minutes_of_clock_skew_without_extending_maximum_age
 #[test]
 fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
     let budget = Budget::new(64).unwrap();
-    let mut dir = Directory(Records::new(budget.clone(), 2).unwrap());
+    let mut dir = Directory(Records::new(budget.clone(), 2, None).unwrap());
     let a = peer(1, 1000, b"Xf");
     let b = peer(2, 2000, b"Xf");
     let (ah, bh) = (a.hash(), b.hash());
@@ -59,4 +95,70 @@ fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
     assert!(dir.contains(&ch));
     drop(dir);
     assert_eq!(budget.used(Class::Directory), 0);
+}
+
+#[test]
+fn first_reachable_seed_survives_newer_incompatible_rows_and_persists_at_capacity() {
+    let budget = Budget::configured(64).unwrap();
+    let mut dir = Directory(Records::new(budget, 3, Some(ipv4(Generation(1)))).unwrap());
+    let old = peer(1, 2000, b"Xf");
+    let removed = old.hash();
+    dir.restore(old).unwrap();
+    dir.restore(peer(2, 3000, b"Xf")).unwrap();
+    dir.restore(peer(3, 4000, b"Xf")).unwrap();
+    assert!(!dir.has_direct_floodfill());
+    let seed = floodfill(4, 1000);
+    let key = seed.hash();
+    assert!(dir.bootstrap(seed).unwrap());
+    assert!(dir.has_direct_floodfill());
+    let delta = dir.changes();
+    assert_eq!(delta.routers_removed, [removed]);
+    assert_eq!(delta.routers.len(), 1);
+    assert_eq!(delta.routers[0].hash, key);
+    dir.saved();
+    assert!(dir.changes().is_empty());
+    assert!(dir.bootstrap(peer(5, 5000, b"Xf")).unwrap());
+    assert!(dir.contains(&key));
+    assert_eq!(dir.len(), 3);
+    assert!(!dir.changes().routers_removed.contains(&key));
+    assert!(dir.direct(peer(4, 6000, b"R")).unwrap());
+    assert!(!dir.has_direct_floodfill());
+    assert_eq!(dir.source(&key), Some(Source::Direct));
+}
+
+#[test]
+fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
+    let budget = Budget::configured(64).unwrap();
+    let mut dir = Directory::routed(budget, ipv4(Generation(1))).unwrap();
+    let target = [33; 32];
+    let now = UnixSeconds(10);
+    let mut seeds = HashMap::new();
+    for seed in 1..=10 {
+        let record = peer(seed, 1000, b"Xf");
+        seeds.insert(record.hash(), seed);
+        dir.direct(record).unwrap();
+    }
+    let all = dir.closest(&target, now, 10).unwrap();
+    for &key in &all[8..] {
+        dir.direct(floodfill(seeds[&key], 2000)).unwrap();
+    }
+    assert_eq!(dir.closest(&target, now, 10).unwrap(), all);
+    assert_eq!(
+        dir.exploration_peers(&target, now, 8, |_| false).unwrap(),
+        all[8..]
+    );
+    assert_eq!(
+        dir.exploration_peers(&target, now, 8, |h| *h == all[2])
+            .unwrap(),
+        [all[2]]
+    );
+    let first = dir.0.floodfills[0];
+    assert!(dir.0.remove(first));
+    for (i, hash) in dir.0.floodfills.iter().enumerate() {
+        let row = &dir.0.rows[hash];
+        assert_eq!(row.floodfill_index, Some(i));
+        assert_eq!(row.direct_floodfill, i < dir.0.direct_floodfills);
+    }
+    assert!(dir.0.remove(dir.0.floodfills[0]));
+    assert!(!dir.has_direct_floodfill());
 }

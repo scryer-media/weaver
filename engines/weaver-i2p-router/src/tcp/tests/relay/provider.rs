@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! One private address and one remote reference on network 77. All TCP
+//! One private address and two remote references on network 77. All TCP
 //! and UDP I/O is on the isolated sidecar. No host sockets or lookups.
 
 use std::{
@@ -27,13 +27,22 @@ use crate::{
 };
 
 pub(super) const LOCAL: SocketAddr =
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 77, 190, 4)), 19777);
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 80, 190, 4)), 19777);
+const I2PD: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 80, 190, 2)), 19777);
+const JAVA: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 80, 190, 3)), 19777);
 const GENERATION: Generation = Generation(1);
 const MAX: usize = 1360;
 
 fn command() -> Command {
+    static RUN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use crate::Env;
+        let mut bytes = [0; 16];
+        super::Lab.fill(&mut bytes);
+        format!("{:032x}", u128::from_be_bytes(bytes))
+    });
     let mut cmd = Command::new("python3");
     cmd.args(["-B", "tests/interop/relay.py"])
+        .env("RELAY_RUN", &*RUN)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
@@ -57,33 +66,31 @@ async fn ready(mode: &str, name: &str) -> io::Result<Child> {
 
 /// Feed the public RouterInfo to a new lab. The reference starts only
 /// after its local netDb has this exact record.
-pub(super) async fn start(
-    name: &'static str,
-    signed: &[u8],
-) -> io::Result<(Arc<dyn RouterNet>, Bytes)> {
+pub(super) async fn start(signed: &[u8]) -> io::Result<(Arc<dyn RouterNet>, [Bytes; 2])> {
     if signed.len() > ROUTER_INFO_MAX {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut setup = spawn("start", name)?;
+    let mut setup = spawn("start", "i2pd")?;
     let mut input = setup.stdin.take().unwrap();
     input.write_u16(signed.len() as u16).await?;
     input.write_all(signed).await?;
     drop(input);
     let output = setup.stdout.as_mut().unwrap();
-    let len = usize::from(output.read_u16().await?);
-    if !(387..=ROUTER_INFO_MAX).contains(&len) {
-        return Err(io::ErrorKind::InvalidData.into());
+    let mut records = [Bytes::new(), Bytes::new()];
+    for record in &mut records {
+        let len = usize::from(output.read_u16().await?);
+        if !(387..=ROUTER_INFO_MAX).contains(&len) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut body = vec![0; len];
+        output.read_exact(&mut body).await?;
+        *record = body.into();
     }
-    let mut record = vec![0; len];
-    output.read_exact(&mut record).await?;
     if !setup.wait().await?.success() {
         return Err(io::Error::other("private relay setup failed"));
     }
-    let peer = SocketAddr::from(([10, 77, 190, if name == "i2pd" { 2 } else { 3 }], 19777));
-    let udp = Port::bind(name, peer).await?;
+    let udp = Port::bind("i2pd", I2PD).await?;
     let route = Route {
-        name,
-        peer,
         udp: Mutex::new(Some(udp)),
         caps: watch::Sender::new(Capabilities {
             generation: GENERATION,
@@ -95,19 +102,44 @@ pub(super) async fn start(
             ipv6: None,
         }),
     };
-    Ok((Arc::new(route), record.into()))
+    Ok((Arc::new(route), records))
 }
 
 pub(super) struct Session {
-    _child: Child,
+    child: Child,
 }
 
 /// Poll alongside the NTCP2 driver. Holding the returned handle keeps
 /// the transient destination and both requested client tunnels alive.
-pub(super) async fn build(name: &'static str) -> io::Result<Session> {
-    Ok(Session {
-        _child: ready("build", name).await?,
-    })
+pub(super) async fn build() -> io::Result<Session> {
+    let mut child = ready("build", "i2pd").await?;
+    let mut address = [0; 52];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut address)
+        .await?;
+    let mut publish = command().arg("published").spawn()?;
+    publish.stdin.take().unwrap().write_all(&address).await?;
+    if !publish.wait().await?.success() {
+        return Err(io::Error::other("missing destination publication"));
+    }
+    let mut session = Session { child };
+    session.advance(1).await?;
+    Ok(session)
+}
+
+impl Session {
+    pub(super) async fn advance(&mut self, replies: usize) -> io::Result<()> {
+        self.child.stdin.as_mut().unwrap().write_u8(b'+').await?;
+        for _ in 0..replies {
+            if self.child.stdout.as_mut().unwrap().read_u8().await? != b'+' {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) async fn down() -> io::Result<()> {
@@ -119,8 +151,6 @@ pub(super) async fn down() -> io::Result<()> {
 }
 
 struct Route {
-    name: &'static str,
-    peer: SocketAddr,
     udp: Mutex<Option<Port>>,
     caps: watch::Sender<Capabilities>,
 }
@@ -132,10 +162,12 @@ impl RouterNet for Route {
 
     fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
         Box::pin(async move {
-            if to != self.peer {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            let pipe = Pipe(ready("tcp", self.name).await?);
+            let name = match to {
+                I2PD => "i2pd",
+                JAVA => "java",
+                _ => return Err(io::ErrorKind::PermissionDenied.into()),
+            };
+            let pipe = Pipe(ready("tcp", name).await?);
             Ok(Routed {
                 generation: GENERATION,
                 value: Box::new(pipe) as Stream,
@@ -145,10 +177,8 @@ impl RouterNet for Route {
 
     fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
         Box::pin(async move {
-            let pending = Pending::bind(self.name).await?;
+            let pending = Pending::bind().await?;
             let listener = Incoming {
-                name: self.name,
-                peer: self.peer.ip(),
                 pending: tokio::sync::Mutex::new(Some(pending)),
             };
             Ok(Some(Routed {
@@ -178,22 +208,20 @@ impl RouterNet for Route {
 }
 
 struct Incoming {
-    name: &'static str,
-    peer: IpAddr,
     pending: tokio::sync::Mutex<Option<Pending>>,
 }
 
 struct Pending {
     pipe: Pipe,
-    source: [u8; 2],
+    source: [u8; 6],
     read: usize,
 }
 
 impl Pending {
-    async fn bind(name: &str) -> io::Result<Self> {
+    async fn bind() -> io::Result<Self> {
         Ok(Self {
-            pipe: Pipe(ready("listen", name).await?),
-            source: [0; 2],
+            pipe: Pipe(ready("listen", "i2pd").await?),
+            source: [0; 6],
             read: 0,
         })
     }
@@ -204,10 +232,10 @@ impl Listener for Incoming {
         Box::pin(async move {
             let mut guard = self.pending.lock().await;
             if guard.is_none() {
-                *guard = Some(Pending::bind(self.name).await?);
+                *guard = Some(Pending::bind().await?);
             }
             let entry = guard.as_mut().unwrap();
-            while entry.read < 2 {
+            while entry.read < entry.source.len() {
                 let n = entry.pipe.read(&mut entry.source[entry.read..]).await?;
                 if n == 0 {
                     return Err(io::ErrorKind::UnexpectedEof.into());
@@ -215,7 +243,11 @@ impl Listener for Incoming {
                 entry.read += n;
             }
             let accepted = guard.take().unwrap();
-            let source = SocketAddr::new(self.peer, u16::from_be_bytes(accepted.source));
+            let [a, b, c, d, hi, lo] = accepted.source;
+            let source = SocketAddr::from(([a, b, c, d], u16::from_be_bytes([hi, lo])));
+            if source.ip() != I2PD.ip() && source.ip() != JAVA.ip() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             Ok((Box::new(accepted.pipe) as Stream, source))
         })
     }

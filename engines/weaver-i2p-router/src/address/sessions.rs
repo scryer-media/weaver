@@ -36,15 +36,18 @@ pub(super) struct Crypto {
     pub keys: Keys,
     pub cache: Cache,
     pub local: Bytes,
+    published: u32,
+    leases: Vec<Lease>,
+    alternate: [Option<Bytes>; 2],
     revision: u64,
     pub(super) budget: Budget,
     tags: HashMap<[u8; 8], Slot>,
     peers: HashMap<Slot, State>,
     by_peer: HashMap<DestHash, VecDeque<Slot>>,
-    timers: BTreeSet<(u32, Slot)>,
+    timers: crate::timers::Timers<u32, Slot>,
     retirement: BTreeSet<(u32, Slot)>,
     previous: HashMap<Slot, (u32, u16)>,
-    lru: BTreeSet<(bool, u64, Slot)>,
+    lru: crate::timers::Timers<(bool, u64), Slot>,
     tick: u64,
     recent: Replay,
     updates: BTreeSet<(u32, Slot)>,
@@ -54,7 +57,8 @@ pub(super) struct Crypto {
 struct State {
     phase: Phase,
     remote: Key,
-    until: u32,
+    timer: Option<u32>,
+    recency: Option<u32>,
     sent: u64,
     local: bool,
     used: u64,
@@ -87,11 +91,12 @@ pub(super) fn draw(env: &mut impl Env) -> u32 {
     u32::from_be_bytes(bytes).max(1)
 }
 
-fn suite(key: Key) -> Result<Suite> {
-    match key.kem {
-        None => Ok(Suite::Classic),
-        Some(MlKem::MlKem768) => Ok(Suite::MlKem768),
-        _ => Err(Error::Unreachable),
+fn suite(kem: Option<MlKem>) -> Suite {
+    match kem {
+        None => Suite::Classic,
+        Some(MlKem::MlKem512) => Suite::MlKem512,
+        Some(MlKem::MlKem768) => Suite::MlKem768,
+        Some(MlKem::MlKem1024) => Suite::MlKem1024,
     }
 }
 
@@ -119,20 +124,23 @@ impl From<lease::Error> for Error {
 impl Crypto {
     pub fn new(keys: Keys, budget: Budget) -> Result<Self> {
         let charge = budget
-            .charge(Class::Sessions, 192 * 1024)
+            .charge(Class::Sessions, 192 * 1024 + super::records::CACHE_INDICES)
             .map_err(|_| Error::Busy)?;
         Ok(Self {
             keys,
             cache: Cache::default(),
             local: Bytes::new(),
+            published: 0,
+            leases: Vec::new(),
+            alternate: [None, None],
             revision: 0,
             budget,
             tags: HashMap::new(),
             peers: HashMap::new(),
-            timers: BTreeSet::new(),
+            timers: crate::timers::Timers::new(MAX_SESSIONS),
             recent: Replay::default(),
             tick: 0,
-            lru: BTreeSet::new(),
+            lru: crate::timers::Timers::new(MAX_SESSIONS),
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
             retirement: BTreeSet::new(),
@@ -143,7 +151,18 @@ impl Crypto {
     }
 
     pub fn publish(&mut self, leases: &[Lease], now: u32) -> Result<()> {
-        self.local = self.keys.sign(leases, now)?;
+        // A burst of builds may replace several leases in one second.
+        // Peers keep only strictly newer LeaseSets. Bound the lead to a
+        // single full generation, well inside the 60 s clock tolerance.
+        let published = now.max(self.published.saturating_add(1));
+        if published - now > 16 {
+            return Err(Error::Busy);
+        }
+        self.local = self.keys.sign(leases, published)?;
+        self.published = published;
+        self.leases.clear();
+        self.leases.extend_from_slice(leases);
+        self.alternate = [None, None];
         self.revision = self.revision.wrapping_add(1);
         for slots in self.by_peer.values() {
             let slot = slots[0];
@@ -188,7 +207,7 @@ impl Crypto {
             self.retirement.remove(&(at, peer));
         }
         if let Some(state) = self.peers.remove(&peer) {
-            self.lru.remove(&(state.local, state.used, peer));
+            self.lru.release(state.recency);
             if let Some(at) = state.update_due {
                 self.updates.remove(&(at, peer));
             }
@@ -197,7 +216,7 @@ impl Crypto {
             if slots.is_empty() {
                 self.by_peer.remove(&peer.0);
             }
-            self.timers.remove(&(state.until, peer));
+            self.timers.release(state.timer);
             match state.phase {
                 Phase::Opening(init) => {
                     for tag in init.tags() {
@@ -226,10 +245,7 @@ impl Crypto {
     }
 
     pub fn expire(&mut self, now: u32) {
-        while let Some(&(until, peer)) = self.timers.first() {
-            if until > now {
-                break;
-            }
+        while let Some(peer) = self.timers.fire(now) {
             self.remove(peer);
         }
         while let Some(&(until, peer)) = self.retirement.first() {
@@ -285,7 +301,7 @@ impl Crypto {
             {
                 break charge;
             }
-            let &(protected, _, victim) = self.lru.first().ok_or(Error::Busy)?;
+            let ((protected, _), victim) = self.lru.first().ok_or(Error::Busy)?;
             if !local && protected {
                 return Err(Error::Busy);
             }
@@ -298,15 +314,17 @@ impl Crypto {
                 self.tags.insert(tag, slot);
             }
         }
-        let until = now.saturating_add(60);
-        self.timers.insert((until, slot));
-        self.lru.insert((local, self.tick, slot));
+        let mut timer = None;
+        let mut recency = None;
+        self.timers.set(&mut timer, now.saturating_add(60), slot);
+        self.lru.set(&mut recency, (local, self.tick), slot);
         self.peers.insert(
             slot,
             State {
                 phase,
                 remote,
-                until,
+                timer,
+                recency,
                 sent,
                 local,
                 used: self.tick,
@@ -379,13 +397,14 @@ impl Crypto {
             }
             self.retirement.insert((at, peer));
         }
-        self.lru.remove(&(state.local, state.used, peer));
+        self.lru.cancel(state.recency);
         self.tick = self.tick.wrapping_add(1);
         state.used = self.tick;
-        self.lru.insert((state.local, state.used, peer));
-        self.timers.remove(&(state.until, peer));
-        state.until = now.saturating_add(600);
-        self.timers.insert((state.until, peer));
+        self.lru
+            .set(&mut state.recency, (state.local, state.used), peer);
+        self.timers.cancel(state.timer);
+        self.timers
+            .set(&mut state.timer, now.saturating_add(600), peer);
         Ok(())
     }
 
@@ -400,7 +419,7 @@ impl Crypto {
         let target = self.cache.get(peer, now).ok_or(Error::Unreachable)?;
         let seed = u32::from_be_bytes(*self.keys.hash.as_bytes().first_chunk().unwrap());
         let gateway = target.gateway(now, seed)?;
-        let remote = target.key()?;
+        let remote = target.preferred;
         let local = target.local;
         let slot = self.by_peer.get(&peer).and_then(|slots| {
             slots
@@ -413,9 +432,9 @@ impl Crypto {
             && !self.peers[&id].local
         {
             let state = self.peers.get_mut(&id).unwrap();
-            self.lru.remove(&(false, state.used, id));
+            self.lru.cancel(state.recency);
             state.local = true;
-            self.lru.insert((true, state.used, id));
+            self.lru.set(&mut state.recency, (true, state.used), id);
         }
         let state = slot.and_then(|id| self.peers.get(&id));
         let active = state.is_some_and(|s| matches!(s.phase, Phase::Active(_)));
@@ -431,7 +450,23 @@ impl Crypto {
                 s.sent != self.revision && s.update_due.is_none_or(|at| now >= at)
             });
         if !active || update {
-            store = lease::store(&self.local, None, draw(env), expiry)?;
+            // Bind the sender's static key to the negotiated suite, even
+            // when refreshing an older session after the peer changed keys.
+            let binding = state
+                .filter(|_| answering || active)
+                .map_or(remote, |s| s.remote);
+            let record = match binding.kem {
+                Some(kem @ (MlKem::MlKem512 | MlKem::MlKem1024)) => {
+                    let index = usize::from(kem == MlKem::MlKem1024);
+                    let cached = &mut self.alternate[index];
+                    if cached.is_none() {
+                        *cached = Some(self.keys.sign_for(&self.leases, self.published, kem)?);
+                    }
+                    cached.as_ref().ok_or(Error::Unreachable)?
+                }
+                _ => &self.local,
+            };
+            store = lease::store(record, None, draw(env), expiry)?;
             blocks.push(Block::Clove(
                 Message::parse(Header::Standard, &store, 8192).map_err(|_| Error::Unreachable)?,
             ));
@@ -452,7 +487,7 @@ impl Crypto {
         }
         let padding = [0; 31];
         blocks.push(Block::Padding(&padding[..(draw(env) & 31) as usize]));
-        let payload = payload::encode(&blocks)?;
+        const PREFIX: usize = Header::Standard.size() + 4;
         let encrypted = if active {
             let slot = slot.unwrap();
             let state = self.peers.get_mut(&slot).unwrap();
@@ -461,7 +496,7 @@ impl Crypto {
             };
             let wire = session.prepare(|b| env.fill(b)).and_then(|()| {
                 let message = session.next_message()?;
-                let wire = session.seal(&payload)?;
+                let wire = session.seal_garlic(&blocks)?;
                 if update {
                     if state.pending.len() == 8 {
                         state.pending.pop_front();
@@ -485,6 +520,7 @@ impl Crypto {
             self.update(slot, (wire.is_ok() && data.is_some()).then_some(now))?;
             wire?
         } else {
+            let payload = payload::encode(&blocks)?;
             let ephemeral = Ephemeral::generate(|b| env.fill(b))?;
             if answering {
                 let slot = slot.unwrap();
@@ -498,7 +534,7 @@ impl Crypto {
                 wire
             } else {
                 let (init, wire) = Initiator::start(
-                    suite(remote)?,
+                    suite(remote.kem),
                     self.keys.secret(remote),
                     &remote.public,
                     ephemeral,
@@ -515,16 +551,24 @@ impl Crypto {
                 wire
             }
         };
-        let mut body = Vec::with_capacity(4 + encrypted.len());
-        body.extend_from_slice(&(encrypted.len() as u32).to_be_bytes());
-        body.extend_from_slice(&encrypted);
-        let wire = Message {
-            kind: MessageType::Garlic,
-            id: draw(env),
-            expiration_ms: expiry,
-            payload: &body,
-        }
-        .encode(Header::Standard, 65535)
+        let mut wire = if active {
+            encrypted
+        } else {
+            let mut wire = Vec::with_capacity(PREFIX + encrypted.len());
+            wire.resize(PREFIX, 0);
+            wire.extend_from_slice(&encrypted);
+            wire
+        };
+        let length = (wire.len() - PREFIX) as u32;
+        wire[Header::Standard.size()..PREFIX].copy_from_slice(&length.to_be_bytes());
+        Message::finish(
+            Header::Standard,
+            MessageType::Garlic,
+            draw(env),
+            expiry,
+            &mut wire,
+            65535,
+        )
         .map_err(|_| Error::Unreachable)?;
         Ok(Delivery {
             peer,
@@ -584,13 +628,24 @@ impl Crypto {
             if self.recent.contains(&key, now) {
                 return Err(Error::Unreachable);
             }
-            let ((responder, plain), kem) =
-                Responder::accept(Suite::MlKem768, &self.keys.hybrid, wire, u64::from(now))
-                    .map(|r| (r, Some(MlKem::MlKem768)))
-                    .or_else(|_| {
-                        Responder::accept(Suite::Classic, &self.keys.classic, wire, u64::from(now))
-                            .map(|r| (r, None))
-                    })?;
+            let ((responder, plain), kem) = [
+                Some(MlKem::MlKem768),
+                None,
+                Some(MlKem::MlKem512),
+                Some(MlKem::MlKem1024),
+            ]
+            .into_iter()
+            .find_map(|kem| {
+                let secret = if kem.is_some() {
+                    &self.keys.hybrid
+                } else {
+                    &self.keys.classic
+                };
+                Responder::accept(suite(kem), secret, wire, u64::from(now))
+                    .ok()
+                    .map(|r| (r, kem))
+            })
+            .ok_or(Error::Unreachable)?;
 
             let remote = Key {
                 public: responder.peer(),
@@ -599,6 +654,9 @@ impl Crypto {
             opening = Some((responder, remote, key));
             plain
         };
+        // Share the authenticated allocation across cloves and keep its
+        // zeroizing owner until the stream decoder drops the last slice.
+        let plain = Bytes::from_owner(plain);
         let blocks = payload::decode(&plain)?;
         let mut data = Vec::new();
         let mut record = None;
@@ -647,7 +705,7 @@ impl Crypto {
                     record = Some(lease::decode_store(msg)?.verify(now)?)
                 }
                 MessageType::Data if msg.payload.len() <= weaver_i2p_proto::streaming::MAX_DATA => {
-                    data.push(Bytes::copy_from_slice(msg.payload))
+                    data.push(plain.slice_ref(msg.payload))
                 }
                 MessageType::DeliveryStatus => {}
                 _ => return Err(Error::Unreachable),
@@ -734,6 +792,62 @@ mod tests {
     }
 
     #[test]
+    fn same_second_replacements_have_strictly_newer_signed_lease_sets() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(34);
+        let mut a = party(&mut env, 1);
+        let mut leases = a.leases.clone();
+        for i in 1..=16 {
+            leases[0].tunnel += 1;
+            a.publish(&leases, NOW).unwrap();
+            let record = lease::LeaseSet::parse(&a.local)
+                .unwrap()
+                .verify(NOW)
+                .unwrap();
+            assert_eq!(record.published(), NOW + i);
+            assert_eq!(record.leases().next().unwrap().tunnel, leases[0].tunnel);
+        }
+        let last = a.local.clone();
+        assert!(a.publish(&leases, NOW).is_err());
+        assert_eq!(a.local, last);
+        a.publish(&leases, NOW + 1).unwrap();
+        assert_eq!(a.published, NOW + 17);
+    }
+
+    #[test]
+    fn alternate_hybrids_bind_the_sender_on_open_reply_and_renewal() {
+        for kem in [MlKem::MlKem512, MlKem::MlKem1024] {
+            let mut env = Simulation::new(UNIX_EPOCH).env(33);
+            let mut a = party(&mut env, 1);
+            let mut b = party(&mut env, 2);
+            let (source, target) = (a.keys.hash, b.keys.hash);
+            let wire = b.keys.sign_for(&b.leases, NOW, kem).unwrap();
+            let record = lease::LeaseSet::parse(&wire).unwrap().verify(NOW).unwrap();
+            a.cache.insert(&a.budget, &record, NOW).unwrap();
+            let open = a
+                .send(&mut env, target, Some(b"\0\0\0\x03one"), NOW)
+                .unwrap();
+            assert_eq!(a.peers[&a.primary(target).unwrap()].remote.kem, Some(kem));
+            assert_eq!(b.receive(parse(&open), NOW).unwrap().peer, source);
+            let reply = b.send(&mut env, source, None, NOW).unwrap();
+            assert_eq!(a.receive(parse(&reply), NOW).unwrap().peer, target);
+            let mut renewed = a.leases.clone();
+            renewed[0].tunnel += 10;
+            a.publish(&renewed, NOW + 1).unwrap();
+            let update = a.send(&mut env, target, None, NOW + 1).unwrap();
+            assert!(b.receive(parse(&update), NOW + 1).unwrap().reply);
+            let peer = b.cache.get(source, NOW + 1).unwrap();
+            assert_eq!(peer.gateway(NOW + 1, 0).unwrap().tunnel, 11);
+            assert_eq!(peer.preferred.kem, Some(kem));
+            let public = lease::LeaseSet::parse(&a.local)
+                .unwrap()
+                .verify(NOW + 1)
+                .unwrap();
+            assert!(!public.unpublished());
+            assert_eq!(public.preferred().kem, Some(MlKem::MlKem768));
+        }
+    }
+
+    #[test]
     fn authenticated_hybrid_session_reorders_and_rejects_replay() {
         let mut env = Simulation::new(UNIX_EPOCH).env(17);
         let mut a = party(&mut env, 1);
@@ -815,7 +929,7 @@ mod tests {
         let back = b.send(&mut env, left, None, NOW).unwrap();
         a.receive(parse(&back), NOW).unwrap();
         a.expire(NOW + 601);
-        assert!(a.tags.is_empty() && a.lru.is_empty() && a.by_peer.is_empty());
+        assert!(a.tags.is_empty() && a.lru.first().is_none() && a.by_peer.is_empty());
     }
 
     #[test]

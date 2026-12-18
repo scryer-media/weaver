@@ -48,12 +48,26 @@ impl From<Reason> for I2pBlockedReason {
 pub(super) struct I2pRouterStatus {
     state: I2pState,
     reason: Option<I2pBlockedReason>,
+    supported: bool,
+    outbound_only: Option<bool>,
+    source_issues: Vec<I2pSourceIssue>,
     /// Absent when no router generation is running.
     counters: Option<I2pRouterCounters>,
 }
 
+#[derive(SimpleObject)]
+struct I2pSourceIssue {
+    /// One-based position in the accepted list.
+    position: u8,
+    reason: &'static str,
+}
+
 impl I2pRouterStatus {
-    pub(super) fn new((state, details): (State, Option<Diagnostics>), show_counts: bool) -> Self {
+    pub(super) fn new(
+        (state, details): (State, Option<Diagnostics>),
+        show_counts: bool,
+        show_issues: bool,
+    ) -> Self {
         let state_name = match state {
             State::Off => I2pState::Off,
             State::Idle => I2pState::Idle,
@@ -74,6 +88,18 @@ impl I2pRouterStatus {
         Self {
             state: state_name,
             reason,
+            supported: weaver_server_core::proxies::BUILT_IN_I2P_SUPPORTED,
+            outbound_only: details.as_ref().map(|d| !d.inbound),
+            source_issues: details
+                .as_ref()
+                .filter(|_| show_issues)
+                .into_iter()
+                .flat_map(|d| d.source_issues.iter())
+                .map(|s| I2pSourceIssue {
+                    position: s.position,
+                    reason: s.reason,
+                })
+                .collect(),
             counters: details.filter(|_| show_counts).map(Into::into),
         }
     }

@@ -63,6 +63,8 @@ async fn suite(handle: RouterHandle, slots: u32) {
         a_closed_listener_lets_go,
         a_session_the_router_ends_ends_its_streams,
         a_session_the_leg_ends_goes_down,
+        shutdown_during_creation_is_permanent,
+        a_revoked_route_ends_its_streams_and_listener,
         each_failure_has_its_typed_error,
     );
 }
@@ -75,7 +77,7 @@ struct Controls {
     listening: watch::Sender<HashSet<[u8; 32]>>,
 }
 
-struct Harness {
+pub(crate) struct Harness {
     client: linked::address::RouterHandle,
     names: Arc<Mutex<linked::names::Names>>,
     controls: Arc<Controls>,
@@ -89,7 +91,7 @@ impl Drop for Harness {
 }
 
 impl Harness {
-    fn new(handle: RouterHandle) -> Self {
+    pub(crate) fn new(handle: RouterHandle) -> Self {
         let (client, mut bridge) = Bridge::bind();
         let names = Arc::new(Mutex::new(client.names().unwrap()));
         let controls = Arc::new(Controls {

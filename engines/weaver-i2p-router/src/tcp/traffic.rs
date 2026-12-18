@@ -16,7 +16,8 @@ use tokio::io::ReadBuf;
 
 pub(crate) struct Meter {
     origin: Instant,
-    rate: Option<u64>,
+    rate: AtomicU64,
+    changed: tokio::sync::Notify,
     due: AtomicU64,
     pub bytes: AtomicU64,
 }
@@ -28,10 +29,32 @@ impl Meter {
         }
         Ok(Self {
             origin,
-            rate: kib.map(|v| u64::from(v) * 1024),
+            rate: AtomicU64::new(u64::from(kib.unwrap_or(0)) * 1024),
+            changed: tokio::sync::Notify::new(),
             due: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
         })
+    }
+
+    /// The owner applies validated rates between turns, while no transport
+    /// is spending credit. Carry outstanding bytes across the change.
+    pub(crate) fn apply(&self, now: Instant, kib: Option<u32>) {
+        let rate = u64::from(kib.unwrap_or(0)) * 1024;
+        let old = self.rate.swap(rate, Relaxed);
+        if old == rate {
+            return;
+        }
+        let now = self.ticks(now);
+        let debt = self.due.load(Relaxed).saturating_sub(now);
+        let remaining = if rate == 0 {
+            0
+        } else {
+            (u128::from(debt) * u128::from(old))
+                .div_ceil(u128::from(rate))
+                .min(u128::from(u64::MAX)) as u64
+        };
+        self.due.store(now.saturating_add(remaining), Relaxed);
+        self.changed.notify_waiters();
     }
 
     fn ticks(&self, now: Instant) -> u64 {
@@ -51,9 +74,10 @@ impl Meter {
     /// Number of bytes we can send before the last datagram in a batch.
     /// The last write may run past this balance, as a TCP write may.
     pub(crate) fn credit(&self, now: Instant) -> usize {
-        let Some(rate) = self.rate else {
+        let rate = self.rate.load(Relaxed);
+        if rate == 0 {
             return usize::MAX;
-        };
+        }
         let ticks = self.ticks(now);
         let available = ticks
             .saturating_add(250_000_000)
@@ -65,7 +89,8 @@ impl Meter {
 
     pub(crate) fn spent(&self, now: Instant, bytes: usize) {
         self.bytes.fetch_add(bytes as u64, Relaxed);
-        if let Some(rate) = self.rate {
+        let rate = self.rate.load(Relaxed);
+        if rate != 0 {
             let cost = (bytes as u64 * 1_000_000_000).div_ceil(rate);
             let now = self.ticks(now);
             let _ = self
@@ -95,7 +120,10 @@ impl Meter {
             })
             .await?;
             match step {
-                Err(delay) => tokio::time::sleep(delay).await,
+                Err(delay) => tokio::select! {
+                    _ = self.changed.notified() => {}
+                    _ = tokio::time::sleep(delay) => {}
+                },
                 Ok(0) => return Err(Error::Closed),
                 Ok(n) => return Ok(n),
             }
@@ -126,6 +154,23 @@ impl Meter {
         self.transfer(env, |cx| Pin::new(&mut *stream).poll_write(cx, buf))
             .await
     }
+}
+
+#[test]
+fn live_rates_keep_counters_and_rescale_outstanding_bytes() {
+    let now = Instant::now();
+    let meter = Meter::new(now, Some(16)).unwrap();
+    meter.spent(now, 4096);
+    meter.apply(now, Some(8));
+    assert_eq!(meter.delay(now), Duration::from_millis(250));
+    meter.apply(now, Some(32));
+    assert_eq!(meter.credit(now), 4096);
+    meter.apply(now, None);
+    assert_eq!(meter.credit(now), usize::MAX);
+    assert!(meter.delay(now).is_zero());
+    meter.apply(now, Some(8));
+    assert_eq!(meter.credit(now), 2048);
+    assert_eq!(meter.bytes.load(Relaxed), 4096);
 }
 
 #[test]

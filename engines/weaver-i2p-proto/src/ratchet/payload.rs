@@ -178,10 +178,36 @@ fn clove(body: &[u8]) -> Result<Block<'_>> {
 }
 
 pub fn encode(blocks: &[Block<'_>]) -> Result<Vec<u8>> {
+    let mut wire = Vec::with_capacity(encoded_len(blocks)?);
+    append(blocks, &mut wire)?;
+    Ok(wire)
+}
+
+pub(super) fn encoded_len(blocks: &[Block<'_>]) -> Result<usize> {
     if blocks.len() > MAX_BLOCKS {
         return Err(Error::Length);
     }
-    let mut wire = Vec::new();
+    blocks.iter().try_fold(0usize, |size, block| {
+        let body = match block {
+            Block::DateTime(_) => 4,
+            Block::Clove(m) => 1 + Header::Short.size() + m.payload.len(),
+            Block::Destination(_, m) => 33 + Header::Short.size() + m.payload.len(),
+            Block::NextKey(key) => 3 + 32 * usize::from(key.public.is_some()),
+            Block::MessageNumber(_) => 2,
+            Block::AckRequest => 1,
+            Block::Termination(body)
+            | Block::Options(body)
+            | Block::Ack(body)
+            | Block::Padding(body)
+            | Block::Unknown(_, body) => body.len(),
+        };
+        let size = size + body + 3;
+        (size <= LIMIT).then_some(size).ok_or(Error::Length)
+    })
+}
+
+pub(super) fn append(blocks: &[Block<'_>], wire: &mut Vec<u8>) -> Result<()> {
+    let start = wire.len();
     for &block in blocks {
         let offset = wire.len();
         wire.extend_from_slice(&[0; 3]);
@@ -197,10 +223,9 @@ pub fn encode(blocks: &[Block<'_>]) -> Result<Vec<u8>> {
                 } else {
                     wire.push(0);
                 }
-                let limit = LIMIT.checked_sub(wire.len()).ok_or(Error::Length)?;
-                wire.extend_from_slice(
-                    &m.encode(Header::Short, limit).map_err(|_| Error::Payload)?,
-                );
+                let limit = LIMIT.checked_sub(wire.len() - start).ok_or(Error::Length)?;
+                m.append(Header::Short, limit, wire)
+                    .map_err(|_| Error::Payload)?;
                 11
             }
             Block::NextKey(key) => {
@@ -228,7 +253,7 @@ pub fn encode(blocks: &[Block<'_>]) -> Result<Vec<u8>> {
             | Block::Ack(body)
             | Block::Padding(body)
             | Block::Unknown(_, body) => {
-                if body.len() > LIMIT.saturating_sub(wire.len()) {
+                if body.len() > LIMIT.saturating_sub(wire.len() - start) {
                     return Err(Error::Length);
                 }
                 wire.extend_from_slice(body);
@@ -242,13 +267,13 @@ pub fn encode(blocks: &[Block<'_>]) -> Result<Vec<u8>> {
                 }
             }
         };
-        if wire.len() > LIMIT {
+        if wire.len() - start > LIMIT {
             return Err(Error::Length);
         }
         let len = (wire.len() - offset - 3) as u16;
         wire[offset] = kind;
         wire[offset + 1..offset + 3].copy_from_slice(&len.to_be_bytes());
     }
-    check(&wire, Stage::Existing)?;
-    Ok(wire)
+    check(&wire[start..], Stage::Existing)?;
+    Ok(())
 }

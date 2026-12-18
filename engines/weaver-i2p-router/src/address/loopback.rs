@@ -169,7 +169,7 @@ impl Network {
                 sequence += 1;
                 let end = state.end.subscribe();
                 let Ok((pump, port)) =
-                    Pump::start(open, Clock(now), &sender, workers.clone()).await
+                    Pump::start(open, Clock(now), &sender, workers.clone(), Arc::default()).await
                 else {
                     continue;
                 };

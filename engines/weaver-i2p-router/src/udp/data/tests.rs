@@ -91,6 +91,93 @@ fn ack_ranges_match_the_specification_and_old_packets_stay_outside_the_window() 
 }
 
 #[test]
+fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
+    let budget = Budget::configured(64).unwrap();
+    let mut sender = Data::new(budget.clone(), MIN_UDP, 0, 0).unwrap();
+    let mut receiver = data(&budget);
+    let baseline = budget.used(Class::Links);
+    let now = epoch();
+    for id in 0..64 {
+        sender.enqueue(&wire(id, 1024), true, now, 0).unwrap();
+    }
+    assert!(matches!(
+        sender.enqueue(&wire(64, 1024), true, now, 0),
+        Err(Error::Full)
+    ));
+    assert_eq!(budget.used(Class::Links), baseline);
+    assert!(budget.used(Class::Relay) > 0);
+    let key = packet::Data::new(&[1; 32], &[2; 32], &[3; 32]).unwrap();
+    let seal = |out: Output| {
+        key.seal_payload(4, out.number, out.immediate, &out.payload)
+            .unwrap()
+    };
+    // Lose every transit packet. Fill the congestion window before
+    // offering a local packet and again when the lost packets are due.
+    let mut transit = 0;
+    let mut debited = 0usize;
+    let mut credit = |bytes| {
+        debited += bytes;
+        true
+    };
+    while let Some(out) = sender.output_with(now, 0, &mut credit).unwrap() {
+        transit += seal(out).len();
+    }
+    assert!(transit > 0);
+    let due = sender.next_deadline().unwrap();
+    for (id, at) in [(100, now), (101, due)] {
+        let local = wire(id, 1024);
+        sender.queue(local.clone(), at, 0).unwrap();
+        let mut encrypted = seal(sender.output_with(at, 0, |_| false).unwrap().unwrap());
+        assert_eq!(encrypted.len(), local.len() + 3 + OVERHEAD);
+        let packet = key.open(&mut encrypted).unwrap();
+        let received = receiver
+            .input(packet.number, true, &packet.blocks, at, 0)
+            .unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].bytes, local);
+        let ack = receiver.output(at, 0).unwrap().unwrap();
+        transfer(&mut sender, &ack, at);
+    }
+    let retry = sender.output_with(due, 0, credit).unwrap().unwrap();
+    assert!(retry.resent);
+    transit += seal(retry).len();
+    assert_eq!(transit, debited);
+    eprintln!("transit_wire_bytes={transit} local_packets=2 local_wait_turns=0");
+    drop(sender);
+    assert_eq!(budget.used(Class::Relay), 0);
+}
+
+#[test]
+fn spent_transit_credit_preserves_ack_and_local_sequence_space() {
+    let budget = Budget::configured(64).unwrap();
+    let now = epoch();
+    let mut sender = data(&budget);
+    let limit = crate::relay::WireLimit::new(now);
+    limit.apply(now, Some(512));
+    sender.enqueue(&wire(1, 1024), true, now, 0).unwrap();
+    sender.enqueue(&wire(2, 1024), true, now, 0).unwrap();
+    let first = sender
+        .output_with(now, 0, |n| limit.admit(now, n))
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.number, 0);
+    sender.confirmed(now);
+    let ack = sender
+        .output_with(now, 0, |n| limit.admit(now, n))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ack.number, 1);
+    assert_eq!(ack.payload, [12, 0, 5, 0, 0, 0, 0, 0]);
+    assert_eq!(sender.discarded(), 1);
+    sender.queue(wire(3, 1024), now, 0).unwrap();
+    let local = sender
+        .output_with(now, 0, |_| panic!("local packet used transit credit"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.number, 2);
+}
+
+#[test]
 fn maximum_message_uses_bounded_authenticated_packets_and_leaves_room_for_ack_zero() {
     let budget = Budget::new(64).unwrap();
     let mut a = Data::new(budget.clone(), MIN_UDP, 0, 0).unwrap();
@@ -289,7 +376,7 @@ fn queue_and_ring_are_bounded_and_invalid_ack_cannot_retire_data() {
 fn partial_messages_evict_oldest_across_links_with_separate_id_spaces() {
     let now = epoch();
     let budget = Budget::new(64).unwrap();
-    let fragments = Fragments::default();
+    let fragments = Fragments::shared(&budget).unwrap();
     let mut older = data(&budget);
     let mut newer = data(&budget);
     older.bind(&fragments);

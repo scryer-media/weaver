@@ -215,6 +215,7 @@ pub struct Controller {
     seed: Zeroizing<[u8; 32]>,
     intro: Zeroizing<[u8; 32]>,
     status: Status,
+    confirmed: Option<SocketAddr>,
     issued: HashMap<u32, (Peer, Instant)>,
     learned: HashMap<RouterHash, (Introducer, Instant)>,
     requested: HashMap<RouterHash, Instant>,
@@ -244,6 +245,7 @@ impl Controller {
             seed: Zeroizing::new(*seed),
             intro: Zeroizing::new(*intro),
             status: Status::Unknown,
+            confirmed: None,
             issued: HashMap::new(),
             learned: HashMap::new(),
             requested: HashMap::new(),
@@ -257,6 +259,10 @@ impl Controller {
 
     pub fn status(&self) -> Status {
         self.status
+    }
+
+    pub(crate) fn take_confirmed(&mut self) -> Option<SocketAddr> {
+        self.confirmed.take()
     }
 
     fn clock(&self, env: &impl Env, generation: Generation) -> Result<Clock> {

@@ -152,9 +152,10 @@ fn edit<T>(field: &mut Option<T>, value: MaybeUndefined<T>) {
 impl I2pRouterSettingsInput {
     pub(super) fn apply(
         self,
-        mut saved: Settings,
+        current: Settings,
         route: impl FnOnce() -> io::Result<RouteKey>,
-    ) -> Result<Settings> {
+    ) -> Result<Option<Settings>> {
+        let mut saved = current;
         let r = &mut saved.router;
         saved.inherit_inbound = self.inherit_inbound.unwrap_or(saved.inherit_inbound);
         saved.inherit_outbound = self.inherit_outbound.unwrap_or(saved.inherit_outbound);
@@ -196,7 +197,8 @@ impl I2pRouterSettingsInput {
         saved
             .validate()
             .map_err(|_| invalid_input("Invalid I2P limits, endpoint or address families."))?;
-        Ok(saved)
+        // Include the path binding, even if the endpoint text is unchanged.
+        Ok((saved != current).then_some(saved))
     }
 }
 
@@ -216,13 +218,16 @@ mod tests {
         let unchanged = I2pRouterSettingsInput::default()
             .apply(saved, || panic!())
             .unwrap();
-        assert_eq!(unchanged.public_endpoint, Some((first, addr)));
+        assert!(unchanged.is_none());
         let set = I2pRouterSettingsInput {
             public_endpoint: MaybeUndefined::Value(addr.to_string()),
             ..Default::default()
         };
         assert_eq!(
-            set.apply(saved, || Ok(second)).unwrap().public_endpoint,
+            set.apply(saved, || Ok(second))
+                .unwrap()
+                .unwrap()
+                .public_endpoint,
             Some((second, addr))
         );
         let remove = I2pRouterSettingsInput {
@@ -230,8 +235,37 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            remove.apply(saved, || panic!()).unwrap().public_endpoint,
+            remove
+                .apply(saved, || panic!())
+                .unwrap()
+                .unwrap()
+                .public_endpoint,
             None
         );
+    }
+
+    #[test]
+    fn repeated_edits_produce_nothing_to_save_or_restart() {
+        let edit = || I2pRouterSettingsInput {
+            inherit_inbound: Some(false),
+            inbound_kib: MaybeUndefined::Value(512),
+            outbound_kib: MaybeUndefined::Null,
+            listen_port: MaybeUndefined::Null,
+            ipv6: Some(true),
+            dns_profile_id: MaybeUndefined::Value(9),
+            relay: MaybeUndefined::Value(relay::Options::default().into()),
+            public_endpoint: MaybeUndefined::Value("8.8.4.4:4444".into()),
+            ..Default::default()
+        };
+        let path = || Ok(RouteKey([5; 32]));
+        let changed = edit().apply(Settings::default(), path).unwrap().unwrap();
+        assert!(edit().apply(changed, path).unwrap().is_none());
+        let disable = I2pRouterSettingsInput {
+            relay: MaybeUndefined::Null,
+            ..Default::default()
+        };
+        let updated = disable.apply(changed, || panic!()).unwrap().unwrap();
+        assert!(updated.router.relay.is_none());
+        assert_eq!(updated.public_endpoint, changed.public_endpoint);
     }
 }

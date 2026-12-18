@@ -58,7 +58,10 @@ impl Snapshot {
 
 struct Pool {
     limit: usize,
+    general: usize,
     permits: Arc<Semaphore>,
+    reseed: Option<Arc<Semaphore>>,
+    lookups: Option<Arc<Semaphore>>,
     issued: AtomicUsize,
     high_water: AtomicUsize,
     refusals: AtomicU64,
@@ -100,29 +103,82 @@ pub struct Charge {
     permit: OwnedSemaphorePermit,
 }
 
+impl Charge {
+    /// Combine reservations for a sealed frame without releasing capacity
+    /// to waiters. Reserved and general permits may share a pool.
+    pub(crate) fn merge(&mut self, mut other: Self) -> Result<(), Error> {
+        if !Arc::ptr_eq(self.permit.semaphore(), other.permit.semaphore()) {
+            return Err(Error::InvalidLimit);
+        }
+        let bytes = other.permit.num_permits();
+        self.permit
+            .merge(other.permit.split(bytes).ok_or(Error::InvalidLimit)?);
+        Ok(())
+    }
+}
+
 impl Drop for Charge {
     fn drop(&mut self) {
         // Subtract before the semaphore hands the capacity to a waiter.
-        self.pool
-            .issued
-            .fetch_sub(self.permit.num_permits(), Relaxed);
+        let bytes = self.permit.num_permits();
+        if bytes != 0 {
+            self.pool.issued.fetch_sub(bytes, Relaxed);
+        }
     }
 }
 
 impl Budget {
     pub fn new(mib: u32) -> Result<Self, Error> {
+        Self::allocate(mib, [0; Class::ALL.len()])
+    }
+
+    pub(crate) fn configured(mib: u32) -> Result<Self, Error> {
+        let mut reserve = [0; Class::ALL.len()];
+        reserve[Class::Control as usize] = crate::bootstrap::CONTROL_BYTES;
+        reserve[Class::Directory as usize] = crate::bootstrap::DIRECTORY_BYTES;
+        Self::allocate(mib, reserve)
+    }
+
+    fn allocate(mib: u32, reserve: [usize; Class::ALL.len()]) -> Result<Self, Error> {
         if !(64..=4096).contains(&mib) {
             return Err(Error::InvalidLimit);
         }
-        let limits = SHARES.map(|pct| (u64::from(mib) * 1024 * 1024 * pct as u64 / 100) as usize);
+        let mut limits =
+            SHARES.map(|pct| (u64::from(mib) * 1024 * 1024 * pct as u64 / 100) as usize);
+        // At maximum settings, recovery, TCP, two UDP hubs and controllers,
+        // tunnel indices and the hidden build filter need just under 9 MiB.
+        // Leave 5 MiB for pending addresses and a save. Directory indices
+        // and imported wire records must still fit during a reseed.
+        let mut extra = 0;
+        for (class, floor) in [(Class::Control, 14), (Class::Directory, 6)] {
+            let i = class as usize;
+            if reserve[i] != 0 {
+                let needed = (floor * 1024 * 1024 + reserve[i]).saturating_sub(limits[i]);
+                limits[i] += needed;
+                extra += needed;
+            }
+        }
+        // Fund only the shortfall from elastic packet buffers.
+        limits[Class::Links as usize] -= extra / 2;
+        limits[Class::Streams as usize] -= extra - extra / 2;
         if limits.iter().any(|&n| n > Semaphore::MAX_PERMITS) {
             return Err(Error::InvalidLimit);
         }
         Ok(Self {
-            pools: limits.map(|limit| {
+            pools: std::array::from_fn(|i| {
+                let limit = limits[i];
+                let lookups = if reserve[i] != 0 && i == Class::Directory as usize {
+                    crate::directory::lookup::DIRECT_BYTES
+                } else {
+                    0
+                };
+                let general = limit - reserve[i] - lookups;
                 Arc::new(Pool {
                     limit,
-                    permits: Arc::new(Semaphore::new(limit)),
+                    general,
+                    permits: Arc::new(Semaphore::new(general)),
+                    reseed: (reserve[i] != 0).then(|| Arc::new(Semaphore::new(reserve[i]))),
+                    lookups: (lookups != 0).then(|| Arc::new(Semaphore::new(lookups))),
                     issued: AtomicUsize::new(0),
                     high_water: AtomicUsize::new(0),
                     refusals: AtomicU64::new(0),
@@ -134,9 +190,13 @@ impl Budget {
     /// Unavailable capacity, including reservations for pending waiters.
     pub fn used(&self, class: Class) -> usize {
         let pool = &self.pools[class as usize];
-        pool.limit - pool.permits.available_permits()
+        pool.limit
+            - pool.permits.available_permits()
+            - pool.reseed.as_ref().map_or(0, |p| p.available_permits())
+            - pool.lookups.as_ref().map_or(0, |p| p.available_permits())
     }
 
+    /// Total class capacity, including any private reservations.
     pub fn limit(&self, class: Class) -> usize {
         self.pools[class as usize].limit
     }
@@ -174,9 +234,39 @@ impl Budget {
         Ok(pool.issued(part))
     }
 
+    pub(crate) fn has_reseed_reserve(&self) -> bool {
+        self.pools[Class::Directory as usize].reseed.is_some()
+    }
+
+    pub(crate) fn direct_lookup(&self, bytes: usize) -> Result<Charge, Error> {
+        let pool = &self.pools[Class::Directory as usize];
+        if let Some(permits) = &pool.lookups
+            && let Ok(count) = u32::try_from(bytes)
+            && let Ok(permit) = permits.clone().try_acquire_many_owned(count)
+        {
+            return Ok(pool.issued(permit));
+        }
+        self.charge(Class::Directory, bytes)
+    }
+
+    pub(crate) fn reseed(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
+        let pool = &self.pools[class as usize];
+        let Some(permits) = &pool.reseed else {
+            return self.charge(class, bytes);
+        };
+        if bytes > permits.available_permits() {
+            return Err(pool.refused(class));
+        }
+        permits
+            .clone()
+            .try_acquire_many_owned(bytes as u32)
+            .map(|permit| pool.issued(permit))
+            .map_err(|_| pool.refused(class))
+    }
+
     pub fn charge(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[class as usize];
-        if bytes > pool.limit {
+        if bytes > pool.general {
             return Err(pool.refused(class));
         }
         pool.permits
@@ -188,7 +278,7 @@ impl Budget {
 
     pub async fn wait(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[class as usize];
-        if bytes > pool.limit {
+        if bytes > pool.general {
             return Err(pool.refused(class));
         }
         pool.permits

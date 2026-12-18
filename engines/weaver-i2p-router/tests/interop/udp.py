@@ -9,7 +9,7 @@ import socket
 import sys
 
 PEERS = {"i2pd": "10.77.190.2", "java": "10.77.190.3"}
-PEERS.update({"east": "10.78.190.5", "west": "10.79.190.6"})
+PEERS.update({"east": "10.78.190.5", "west": "10.79.190.6", "north": "10.76.190.7"})
 MAX_PACKET = 1500
 
 if len(sys.argv) != 2 or sys.argv[1] not in PEERS:

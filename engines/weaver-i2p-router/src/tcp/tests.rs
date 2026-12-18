@@ -64,7 +64,7 @@ fn identity(env: &mut impl Env, published: Option<SocketAddr>) -> (Bytes, X25519
 }
 
 #[derive(Clone, Copy)]
-struct Lab;
+pub(crate) struct Lab;
 impl Env for Lab {
     fn now(&self) -> Instant {
         Instant::now()
@@ -202,7 +202,7 @@ fn private_java() {
 
 mod circuits;
 mod relay;
-mod torrent;
+pub(crate) mod torrent;
 
 #[tokio::test]
 async fn handshake_records_and_revocation() {
@@ -239,6 +239,7 @@ async fn handshake_records_and_revocation() {
     )
     .await
     .unwrap();
+    assert_eq!(budget.used(Class::Links), 0);
     let (remote, key) = identity(&mut env, Some(b));
     let server = Tcp::new(
         two,
@@ -254,7 +255,10 @@ async fn handshake_records_and_revocation() {
     let listener = server.listen().await.unwrap();
     let start = Entropy::draw(&mut env);
     let response = Entropy::draw(&mut env);
-    let (out, inbound) = tokio::join!(client.connect(&env, remote.clone(), start), async {
+    let proof = crate::directory::Verified::parse(remote.clone(), wall(&env).unwrap()).unwrap();
+    let dial = proof.for_dial();
+    assert_eq!(proof.wire().as_ptr(), dial.wire().as_ptr());
+    let (out, inbound) = tokio::join!(client.connect_verified(&env, &dial, start), async {
         listener
             .accept(&env)
             .await
@@ -266,14 +270,20 @@ async fn handshake_records_and_revocation() {
     let mut inbound = inbound.unwrap();
     assert_eq!(out.peer(), server.hash());
     assert_eq!(inbound.peer(), client.hash());
+    assert_eq!(
+        inbound.confirmed_record.as_ref().unwrap().hash(),
+        client.hash()
+    );
     out.receive(&env, |mut blocks| {
         assert!(matches!(blocks.next(),Some(Block::RouterInfo{record,..}) if record == remote))
     })
     .await
     .unwrap();
     let base = budget.used(Class::Links);
+    let framing = client.shared.metrics.framing().0;
     out.queue(&[Block::DateTime(1_800_000_000)]).unwrap();
     assert!(matches!(out.queue(&[]), Err(Error::Busy)));
+    assert_eq!(client.shared.metrics.framing().0 - framing, 2 + 16);
     assert!(budget.used(Class::Links) > base);
     out.flush(&env).await.unwrap();
     assert_eq!(budget.used(Class::Links), base);
@@ -321,6 +331,8 @@ async fn handshake_records_and_revocation() {
     assert!(matches!(out.queue(&[]), Err(Error::Route)));
     assert_eq!(client.shared.metrics.tcp.count(), 0);
     drop(out);
+    assert_eq!(budget.used(Class::Links), 0);
+    drop(client);
     assert_eq!(budget.used(Class::Links), 0);
 }
 

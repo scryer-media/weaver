@@ -5,6 +5,11 @@ use super::*;
 use std::sync::Mutex;
 use tokio::sync::Notify;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static QUEUE_LOCKS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 struct Frame {
     bytes: Bytes,
     _charge: Charge,
@@ -63,9 +68,21 @@ impl Port {
             ..self.clone()
         }
     }
+    fn locked(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Queues>> {
+        #[cfg(test)]
+        {
+            let lock = self.queues.try_lock();
+            let busy = matches!(lock, Err(std::sync::TryLockError::WouldBlock));
+            let (attempts, blocked) = QUEUE_LOCKS.get();
+            QUEUE_LOCKS.set((attempts + 1, blocked + u64::from(busy)));
+            if let Ok(guard) = lock {
+                return Ok(guard);
+            }
+        }
+        self.queues.lock()
+    }
     pub(super) fn available(&self, priority: Priority) -> bool {
-        self.queues
-            .lock()
+        self.locked()
             .is_ok_and(|q| q.lanes[lane(priority)].len() < [16, 96, 32][lane(priority)])
     }
     #[cfg(test)]
@@ -78,11 +95,56 @@ impl Port {
             .all(VecDeque::is_empty)
     }
     fn pop(&self) -> Option<(usize, Frame)> {
-        let mut q = self.queues.lock().ok()?;
+        let mut q = self.locked().ok()?;
         q.lanes
             .iter_mut()
             .enumerate()
             .find_map(|(i, l)| l.pop_front().map(|f| (i, f)))
+    }
+    pub(super) fn queue_tcp(&self, link: &mut Link, now: Instant) -> Result<bool> {
+        let mut queues = self.locked().map_err(|_| Error::Route)?;
+        let Some((index, queue)) = queues
+            .lanes
+            .iter_mut()
+            .enumerate()
+            .find(|(_, q)| !q.is_empty())
+        else {
+            return Ok(false);
+        };
+        // A sealed frame cannot be preempted. Recheck local demand after
+        // each transit message, including on a rate-limited socket.
+        let limit = if index == lane(Priority::Transit) {
+            1
+        } else {
+            16
+        };
+        let mut payloads = [const { Bytes::new() }; 16];
+        let first = queue.pop_front().ok_or(Error::Route)?;
+        let mut charge = first._charge;
+        let mut size = first.bytes.len() + 3;
+        payloads[0] = first.bytes;
+        let mut count = 1;
+        while count < limit
+            && let Some(frame) = queue.front()
+        {
+            size += frame.bytes.len() + 3;
+            if size > 32768 {
+                break;
+            }
+            let frame = queue.pop_front().ok_or(Error::Route)?;
+            payloads[count] = frame.bytes;
+            charge.merge(frame._charge)?;
+            count += 1;
+        }
+        drop(queues);
+        let mut blocks = [Block::I2np(&[]); 16];
+        for (block, bytes) in blocks.iter_mut().zip(&payloads[..count]) {
+            *block = Block::I2np(bytes);
+        }
+        let transit = (index == lane(Priority::Transit)).then_some(now);
+        link.queue_reserved(&blocks[..count], Some(charge), transit)?;
+        self.wake.notify_one();
+        Ok(link.writing())
     }
 }
 impl tunnels::sealed::Authenticated for Port {}
@@ -102,7 +164,7 @@ impl Transport for Port {
         self.peer
     }
     fn enqueue(&mut self, _: &impl Env, wire: Vec<u8>) -> std::result::Result<(), tunnels::Error> {
-        let mut q = self.queues.lock().map_err(|_| tunnels::Error::Full)?;
+        let mut q = self.locked().map_err(|_| tunnels::Error::Full)?;
         let i = lane(self.priority);
         if q.lanes[i].len() >= [16, 96, 32][i] {
             return Err(tunnels::Error::Full);
@@ -112,9 +174,12 @@ impl Transport for Port {
         } else {
             0
         };
-        let charge = q
-            .budget
-            .charge(Class::Links, wire.capacity() + 128 + encoded)?;
+        let class = if self.priority == Priority::Transit {
+            Class::Relay
+        } else {
+            Class::Links
+        };
+        let charge = q.budget.charge(class, wire.capacity() + 128 + encoded)?;
         if let Some(ready) = &self.ready
             && let Some(session) = self.udp
             && !q.scheduled
@@ -140,33 +205,24 @@ pub(super) enum Event {
         Option<RouterHash>,
         Box<std::result::Result<Link, tcp::Error>>,
     ),
-    Read(RouterHash, Box<Socket>, Vec<Input>),
+    Read(RouterHash, Box<Socket>, Option<Input>),
     Closed(RouterHash),
-    Verified(Option<Verified>),
-    Lookup(RouterHash, Option<lookup::Checked<lookup::Direct>>),
+    Verified(usize, Option<Verified>),
+    Lookup(RouterHash, usize, Option<lookup::Checked<lookup::Direct>>),
     Seed(std::result::Result<crate::Routed<bootstrap::Batch>, bootstrap::Error>),
 }
-pub(super) enum Input {
-    Record(Bytes, Charge),
-    Data(Bytes, Charge),
-}
+type Input = (weaver_i2p_proto::frame::Opened, Charge);
 pub(super) struct Socket {
     link: Link,
     port: Port,
-    last: Instant,
+    pub(super) backlog: address::transport::Backlog,
+    pub(super) last: Instant,
     ping: Instant,
     write_deadline: Option<Instant>,
 }
 
 impl Socket {
-    async fn turn(&mut self, env: &impl Env) -> Result<Vec<Input>> {
-        let budget = self
-            .port
-            .queues
-            .lock()
-            .map_err(|_| Error::Route)?
-            .budget
-            .clone();
+    async fn turn(&mut self, env: &impl Env) -> Result<Option<Input>> {
         loop {
             let deadline = self.last + Duration::from_secs(180);
             let writing = self.link.writing();
@@ -177,59 +233,29 @@ impl Socket {
             if env.now() >= deadline {
                 return Err(tcp::Error::Expired.into());
             }
-            let mut discarded = 0;
+            let paused = !self.backlog.is_empty();
             tokio::select! {
-                result=self.link.progress(env,true,|blocks|{
-                    let mut items=Vec::new();
-                    for block in blocks {
-                        let (bytes,record)=match block{
-                            Block::I2np(w)=>(w,false),
-                            Block::RouterInfo{record,..} if record.len()<=crate::ROUTER_INFO_MAX=>(record,true),
-                            Block::Termination{..}=>return Err(Error::Link(tcp::Error::Closed)),
-                            _=>continue,
-                        };
-                        let Ok(charge)=budget.charge(Class::Links,bytes.len()+96) else {
-                            discarded += bytes.len();
-                            continue;
-                        };
-                        let wire=Bytes::copy_from_slice(bytes);
-                        items.push(if record {Input::Record(wire,charge)} else {Input::Data(wire,charge)});
+                _ = self.backlog.drain(), if paused => continue,
+                result = async {
+                    if paused {
+                        self.link.flush(env).await.map(|()| None)
+                    } else {
+                        self.link.progress_frame(env, true).await
                     }
-                    Ok(items)
-                })=>{
-                    if discarded > 0 { self.link.discard(discarded); }
-                    let Some(items)=result? else {
-                        self.write_deadline=None;
-                        return Ok(Vec::new());
-                    };
-                    let items=items?;
-                    if !items.is_empty(){self.last=env.now();}
-                    return Ok(items)
+                }, if !paused || writing => {
+                    let frame = result?;
+                    match &frame {
+                        Some((body, _)) if body.terminated() => return Err(tcp::Error::Closed.into()),
+                        None => self.write_deadline = None,
+                        _ => {}
+                    }
+                    return Ok(frame)
                 }
                 _=self.port.wake.notified(),if !writing=>{},
                 _=wait(env.now(),Some(wake))=>{if writing {return Err(tcp::Error::Expired.into());}}
             }
-            if let Some((_, frame)) = self.port.pop() {
-                let mut size = frame.bytes.len() + 3;
-                let mut bytes = vec![frame.bytes];
-                let mut charges = vec![frame._charge];
-                while bytes.len() < 16 {
-                    let Some((lane, frame)) = self.port.pop() else {
-                        break;
-                    };
-                    size += frame.bytes.len() + 3;
-                    if size > 32768 {
-                        self.port.queues.lock().map_err(|_| Error::Route)?.lanes[lane]
-                            .push_front(frame);
-                        break;
-                    }
-                    bytes.push(frame.bytes);
-                    charges.push(frame._charge);
-                }
-                let blocks: Vec<_> = bytes.iter().map(|b| Block::I2np(b)).collect();
-                self.link.queue_reserved(&blocks, charges)?;
+            if self.port.queue_tcp(&mut self.link, env.now())? {
                 self.last = env.now();
-                self.port.wake.notify_one();
             } else if env.now() >= self.ping {
                 if let Err(error) = self
                     .link
@@ -294,17 +320,33 @@ impl Links {
             Event::Open(None, Box::new(result))
         }))
     }
-    pub fn verify(&mut self, a: &Active<'_>, peer: RouterHash, wire: Bytes, ms: u64) {
+    pub fn verify(&mut self, a: &Active<'_>, peer: RouterHash, wire: &[u8], ms: u64) {
+        let bytes = wire.len();
+        let directory = &a.tcp.shared.metrics.direct_directory;
+        directory.received(bytes);
+        if a.directory
+            .get(&peer)
+            .is_some_and(|ri| ri.wire().as_ref() == wire)
+        {
+            return;
+        }
         if self.checks >= 8 {
+            directory.discarded(bytes);
             a.tcp.shared.metrics.discard(wire.len());
             return;
         }
+        let Ok(scratch) = a.owner.budget.charge(Class::Control, 8192) else {
+            directory.discarded(bytes);
+            a.tcp.shared.metrics.discard(wire.len());
+            return;
+        };
+        let wire = Bytes::copy_from_slice(wire);
         self.checks += 1;
         let tcp = a.tcp.clone();
         self.jobs.push(Box::pin(async move {
             let value = tcp
                 .workers
-                .run(tcp.shared.route.generation, 8192, move || {
+                .run_reserved(tcp.shared.route.generation, scratch, move || {
                     let record = Verified::parse(wire, ms).map_err(|_| tcp::Error::Signature)?;
                     if record.hash() != peer {
                         return Err(tcp::Error::Identity);
@@ -312,16 +354,23 @@ impl Links {
                     Ok(record)
                 })
                 .await;
-            Event::Verified(value.and_then(|v| tcp.shared.route.take(v)).ok())
+            Event::Verified(bytes, value.and_then(|v| tcp.shared.route.take(v)).ok())
         }));
     }
-    pub fn install<E: Env + Sync>(&mut self, a: &Active<'_>, mut link: Link, env: E) -> Result<()> {
+    pub fn install<E: Env + Sync>(
+        &mut self,
+        a: &mut Active<'_>,
+        mut link: Link,
+        env: E,
+    ) -> Result<()> {
         let peer = link.peer();
         if self.ports.contains_key(&peer) {
             return Ok(());
         }
-        if let Some(record) = link.confirmed_record.take() {
-            self.verify(a, peer, record, tcp::wall(&env)?);
+        if let Some(record) = link.confirmed_record.take()
+            && crate::directory::fresh(record.published_ms(), tcp::wall(&env)?)
+        {
+            let _ = a.directory.direct(record);
         }
         let port = Port::new(a, peer, None)?;
         self.ports.insert(peer, port.clone());
@@ -330,6 +379,7 @@ impl Links {
             Box::new(Socket {
                 link,
                 port,
+                backlog: Default::default(),
                 last,
                 ping: last + Duration::from_secs(75),
                 write_deadline: None,
@@ -365,10 +415,10 @@ impl Port {
         packets: &mut tunnels::Packets<'_>,
     ) -> Result<()> {
         let mut port = self.for_class(Priority::Own);
-        let start = port.queues.lock().map_err(|_| Error::Route)?.lanes[1].len();
+        let start = port.locked().map_err(|_| Error::Route)?.lanes[1].len();
         while !packets.is_empty() {
             if let Err(error) = packets.queue_next(env, &mut port) {
-                port.queues.lock().map_err(|_| Error::Route)?.lanes[1].truncate(start);
+                port.locked().map_err(|_| Error::Route)?.lanes[1].truncate(start);
                 return Err(error.into());
             }
         }
@@ -465,19 +515,20 @@ impl Links {
                 continue;
             };
             let Some((i, frame)) = port.pop() else {
-                port.queues.lock().ok()?.scheduled = false;
+                port.locked().ok()?.scheduled = false;
                 continue;
             };
-            match link.queue(env, frame.bytes.clone()) {
+            let transit = i == lane(Priority::Transit);
+            match link.queue_frame(env, &frame.bytes, transit) {
                 Ok(()) => {}
-                Err(udp::Error::Data(udp::data::Error::Full)) => {
-                    port.queues.lock().ok()?.lanes[i].push_front(frame);
+                Err(udp::Error::Data(udp::data::Error::Full)) if !transit => {
+                    port.locked().ok()?.lanes[i].push_front(frame);
                     net.hub.wait_writable(id);
                     continue;
                 }
                 Err(_) => net.hub.discard(frame.bytes.len()),
             }
-            let mut q = port.queues.lock().ok()?;
+            let mut q = port.locked().ok()?;
             q.scheduled = q.lanes.iter().any(|q| !q.is_empty());
             if q.scheduled {
                 ready.push_back((family, id))

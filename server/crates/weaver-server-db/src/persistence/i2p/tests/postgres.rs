@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Set WEAVER_TEST_POSTGRES_URL to a test database with CREATE SCHEMA rights.
-//! Each test runs migration 0165 in its own schema through the server's pool.
+//! Each test runs the router migrations in its own schema through the server's pool.
 
 use super::*;
 use crate::persistence::sql_services::{MigrationRunner, PostgresServices};
@@ -134,6 +134,7 @@ async fn directory_batches_rollback_invalidation_and_pruning() {
 async fn settings_sources_and_atomic_list_replacement() {
     with_store(async |s| {
         check_settings(&s).await;
+        check_upload(&s).await;
         check_sources(&s).await;
         check_accept_list(&s).await;
     })

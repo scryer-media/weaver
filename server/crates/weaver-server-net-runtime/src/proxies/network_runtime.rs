@@ -684,6 +684,7 @@ impl GiveBackTask {
 
 pub struct NetworkRuntime {
     embedded: embedded::Registry,
+    router_sockets: RouterSocketLedger,
     pub egress_controls: Arc<weaver_nntp::transfer::ServerTransferRegistry>,
     // The long-lived download policies. With one, the egress controls are
     // its egress registry, so counters outlive this runtime's rebuilds and
@@ -784,6 +785,7 @@ impl NetworkRuntime {
         });
         let runtime = Arc::new(Self {
             embedded: Default::default(),
+            router_sockets: Default::default(),
             egress_controls,
             quota_policy,
             #[cfg(any(test, feature = "test-support"))]
@@ -1268,6 +1270,7 @@ impl NetworkRuntime {
         if !profile.enabled {
             return Ok(Arc::new(Unavailable(format!("proxy {id} is disabled"))));
         }
+        profile.check_i2p_mode().map_err(RouteError::Refused)?;
         // A canonical hop has the profile's timeout, independent of its first
         // consumer, and names what it dials by the route dialling.
         #[expect(
@@ -1386,6 +1389,7 @@ impl NetworkRuntime {
                                     &bottom,
                                     prefix,
                                     &config.profiles,
+                                    self.router_sockets.clone(),
                                 ),
                                 rates: config
                                     .egresses
@@ -1953,6 +1957,7 @@ impl NetworkRuntime {
         let mut configuration = self.configuration.write().expect("network configuration");
         let mut staging = Self {
             embedded: self.embedded.clone(),
+            router_sockets: self.router_sockets.clone(),
             db: self.db.clone(),
             handle: self.handle.clone(),
             configuration: RwLock::new(next.clone()),

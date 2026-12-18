@@ -11,6 +11,11 @@ use crate::{
     pipe::{DialError, Dialed, DialedStream, Inbound, InboundListener},
 };
 
+/// A local name-table miss, safe to report without the tracker URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("unknown I2P tracker name")]
+pub struct UnknownTrackerName;
+
 /// An I2P leg as its consumer holds it: peers reached by destination or by
 /// hash, and the session's own destination listened on. Each layer of a
 /// route between the consumer and the leg hands on its own handle, so what
@@ -23,6 +28,11 @@ use crate::{
 pub trait I2pLeg: Send + Sync {
     /// Where the session stands, as it changes.
     fn session_state(&self) -> watch::Receiver<SessionState>;
+    /// A known miss can be reported before the HTTP bridge turns it into
+    /// a generic connect error. External routers own their own naming.
+    fn check_tracker_name(&self, _host: &str) -> Result<(), UnknownTrackerName> {
+        Ok(())
+    }
     /// Opens a stream to `destination`.
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError>;
     /// Opens a stream to the destination whose hash is `hash`.

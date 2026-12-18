@@ -148,10 +148,21 @@ impl Data {
     }
 
     pub fn queue(&mut self, bytes: Bytes, now: Instant, wall_ms: u64) -> Result<()> {
+        self.enqueue(&bytes, false, now, wall_ms)
+    }
+
+    pub(super) fn enqueue(
+        &mut self,
+        bytes: &[u8],
+        transit: bool,
+        now: Instant,
+        wall_ms: u64,
+    ) -> Result<()> {
         self.send.queue(
             &self.budget,
-            message(&bytes, wall_ms)?,
-            &bytes,
+            message(bytes, wall_ms)?,
+            bytes,
+            transit,
             now,
             wall_ms,
         )
@@ -245,6 +256,15 @@ impl Data {
 
     /// Drain until None after input, local sends and timer expiry.
     pub fn output(&mut self, now: Instant, wall_ms: u64) -> Result<Option<Output>> {
+        self.output_with(now, wall_ms, |_| true)
+    }
+
+    pub(super) fn output_with(
+        &mut self,
+        now: Instant,
+        wall_ms: u64,
+        transit_credit: impl FnOnce(usize) -> bool,
+    ) -> Result<Option<Output>> {
         self.assembly.expire(now);
         self.send.expire(now, wall_ms)?;
         let urgent = self.receive.due().is_some_and(|when| when <= now);
@@ -252,24 +272,36 @@ impl Data {
         let piece = self
             .send
             .front()
-            .filter(|bytes| !urgent || bytes.len() + 8 <= self.limit - OVERHEAD);
+            .filter(|(bytes, _)| !urgent || bytes.len() + 8 <= self.limit - OVERHEAD);
         if piece.is_none() && !urgent {
             return Ok(None);
         }
         // A full links pool still has to send ACKs and flush queued data.
         let charge = self.scratch()?;
         let mut payload = Vec::with_capacity(self.limit - OVERHEAD);
-        if let Some(bytes) = piece {
+        if let Some((bytes, _)) = piece {
             payload.extend_from_slice(bytes);
         }
-        let reliable = !payload.is_empty();
+        let mut reliable = piece.map(|(_, transit)| transit);
+        let data_len = payload.len();
         let room = self.limit - OVERHEAD - payload.len();
         if room >= 8 && self.receive.due().is_some() {
             self.receive.append(&mut payload, room)?;
         }
+        if reliable == Some(true) && !transit_credit(payload.len() + OVERHEAD) {
+            // Shed the bounded transit backlog before assigning sequence
+            // numbers. A piggybacked ACK must still reach the peer.
+            self.send.shed_transit();
+            payload.drain(..data_len);
+            if payload.is_empty() {
+                return Ok(None);
+            }
+            reliable = None;
+        }
         let number = self.send.issue(now)?;
-        let (immediate, resent) = if reliable {
-            self.send.commit(number, now, payload.len() + OVERHEAD)
+        let (immediate, resent) = if let Some(transit) = reliable {
+            self.send
+                .commit(number, now, payload.len() + OVERHEAD, transit)
         } else {
             (false, false)
         };

@@ -52,6 +52,18 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     out.sample(&f::I2P_ACCEPTED_BYTES, &[], d.accepted_bytes);
     out.sample(&f::I2P_DISCARDED_BYTES, &[], d.discarded_bytes);
     out.sample(&f::I2P_UDP_RESENDS, &[], d.udp_resends);
+    out.sample(&f::I2P_UDP_RESEND_BYTES, &[], d.udp_resend_bytes);
+    out.sample(&f::I2P_STREAM_RESEND_BYTES, &[], d.stream_resend_bytes);
+    out.sample(
+        &f::I2P_FRAMING_BYTES,
+        &[("transport", "tcp")],
+        d.tcp_framing_bytes,
+    );
+    out.sample(
+        &f::I2P_FRAMING_BYTES,
+        &[("transport", "udp")],
+        d.udp_framing_bytes,
+    );
     out.sample(&f::I2P_DROPPED_MESSAGES, &[], d.dropped_messages);
     out.sample(&f::I2P_MAINTENANCE_WAKEUPS, &[], d.maintenance_wakeups);
 
@@ -74,10 +86,15 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         ("streams", d.streams),
         ("address_directory", d.address_directory),
         ("tunnel_builds", d.tunnel_builds),
+        ("direct_directory", d.direct_directory),
+        ("upkeep", d.upkeep),
+        ("relayed", d.transit),
+        ("unclassified", d.unclassified),
     ] {
         let labels = [("purpose", purpose)];
         out.sample(&f::I2P_MESSAGE_QUEUED_BYTES, &labels, bytes.queued);
         out.sample(&f::I2P_MESSAGE_RECEIVED_BYTES, &labels, bytes.received);
+        out.sample(&f::I2P_MESSAGE_DISCARDED_BYTES, &labels, bytes.discarded);
     }
 
     let builds = &d.builds;

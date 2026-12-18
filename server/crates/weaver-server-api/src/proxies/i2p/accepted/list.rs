@@ -12,15 +12,22 @@ use serde::{
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fmt, marker::PhantomData};
 
-const MAX_BYTES: usize = 1 << 20;
+use weaver_server_core::i2p_starter::MAX_BYTES;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
     version: u8,
     sources: Bounded<String, 32>,
+    #[serde(default, rename = "su3Base64", deserialize_with = "upload_text")]
+    su3_base64: Option<String>,
     signers: Bounded<Fields<I2pSignerInput>, 32>,
     names: Bounded<Fields<I2pNameInput>, 1000>,
+}
+
+// Only an omitted upload selects HTTPS. Reject an explicit null.
+fn upload_text<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 // Struct deserialization can otherwise accept positional JSON arrays too.
@@ -79,6 +86,7 @@ pub(in crate::proxies::i2p) struct I2pListPreview {
     /// Lowercase SHA-256 over the submitted UTF-8 text.
     sha256: String,
     sources: Vec<String>,
+    su3_sha256: Option<String>,
     signers: Vec<I2pSignerPreview>,
     names: Vec<String>,
 }
@@ -94,6 +102,7 @@ pub(in crate::proxies::i2p) struct Parsed {
     sha256: String,
     accepted: store::Bootstrap,
     names: Vec<store::Name>,
+    upload: Option<Vec<u8>>,
 }
 
 impl Parsed {
@@ -109,16 +118,41 @@ impl Parsed {
         if doc.version != 1 {
             return Err(invalid_input("Unsupported I2P list version."));
         }
-        if doc.sources.0.is_empty() || doc.signers.0.is_empty() {
+        if doc.sources.0.is_empty() != doc.su3_base64.is_some() || doc.signers.0.is_empty() {
             return Err(invalid_input(
-                "A starter list needs an HTTPS source and a trusted SU3 signer.",
+                "Choose HTTPS sources or one SU3 upload and provide trusted SU3 signers.",
             ));
         }
+        let upload = doc
+            .su3_base64
+            .map(|text| {
+                const LIMIT: usize = 512 * 1024;
+                let invalid = || invalid_input("Provide a Base64 SU3 file of at most 512 KiB.");
+                if text.is_empty() || text.len() > LIMIT.div_ceil(3) * 4 {
+                    return Err(invalid());
+                }
+                let bytes = STANDARD.decode(text).map_err(|_| invalid())?;
+                if bytes.len() > LIMIT {
+                    return Err(invalid());
+                }
+                Ok(bytes)
+            })
+            .transpose()?;
         let accepted = I2pBootstrapInput {
             sources: doc.sources.0,
             signers: doc.signers.0.into_iter().map(|Fields(v)| v).collect(),
         }
-        .accepted(now)?;
+        .with_upload(now, upload.as_deref())?;
+        if let Some(file) = upload.as_ref() {
+            let trusted = accepted
+                .signers
+                .iter()
+                .map(|s| s.trusted())
+                .collect::<io::Result<Vec<_>>>()
+                .map_err(|_| invalid_input("Invalid SU3 signer."))?;
+            weaver_i2p_router::bootstrap::envelope(file, &trusted, now.0)
+                .map_err(|_| invalid_input("Check the SU3 file, signer and file age."))?;
+        }
         let mut seen = HashSet::new();
         let mut names = Vec::with_capacity(doc.names.0.len());
         for Fields(item) in doc.names.0 {
@@ -132,6 +166,7 @@ impl Parsed {
             sha256: hex::encode(Sha256::digest(json.as_bytes())),
             accepted,
             names,
+            upload,
         })
     }
 
@@ -148,10 +183,14 @@ impl Parsed {
         I2pListPreview {
             version: 1,
             sha256: self.sha256,
+            su3_sha256: self
+                .upload
+                .map(|_| self.accepted.sources[0].location.clone()),
             sources: self
                 .accepted
                 .sources
                 .into_iter()
+                .filter(|s| s.kind == store::SourceKind::Https)
                 .map(|s| s.location)
                 .collect(),
             signers: self
@@ -171,15 +210,19 @@ impl Parsed {
         self,
         sha256: &str,
         trusted: bool,
-    ) -> Result<(store::Bootstrap, Vec<store::Name>)> {
+    ) -> Result<(store::Bootstrap, Vec<store::Name>, Option<Vec<u8>>)> {
         if !trusted || self.sha256 != sha256 {
             return Err(invalid_input(
                 "Preview this exact I2P list and confirm that you trust it.",
             ));
         }
-        Ok((self.accepted, self.names))
+        Ok((self.accepted, self.names, self.upload))
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../../../engines/weaver-i2p-router/src/bootstrap/fixtures.rs"]
+mod fixtures;
 
 #[cfg(test)]
 mod tests {
@@ -208,9 +251,36 @@ mod tests {
                 .confirm(&shown.sha256, true)
                 .is_err()
         );
-        let (accepted, names) = parse(&json).confirm(&shown.sha256, true).unwrap();
+        let (accepted, names, upload) = parse(&json).confirm(&shown.sha256, true).unwrap();
+        assert!(upload.is_none());
         assert_eq!(accepted.sources.len(), 1);
         assert_eq!(names.len(), 1);
+    }
+
+    #[test]
+    fn local_upload_is_exclusive_authenticated_and_digest_bound() {
+        let mut doc = fixture();
+        doc["signers"] = json!([{"name":"fixture", "modulusBase64":fixtures::MODULUS}]);
+        doc["su3Base64"] = json!(fixtures::FIRST);
+        let now = UnixSeconds(1_745_582_702);
+        assert!(Parsed::parse(&doc.to_string(), now).is_err());
+        doc["sources"] = json!([]);
+        let parsed = || Parsed::parse(&doc.to_string(), now).unwrap();
+        let preview = parsed().preview();
+        assert!(preview.sources.is_empty());
+        assert_eq!(preview.su3_sha256.unwrap().len(), 64);
+        let (accepted, _, upload) = parsed().confirm(&preview.sha256, true).unwrap();
+        assert_eq!(accepted.sources[0].kind, store::SourceKind::Upload);
+        assert_eq!(upload.unwrap(), STANDARD.decode(fixtures::FIRST).unwrap());
+        doc["su3Base64"] = json!(fixtures::SECOND);
+        assert!(
+            Parsed::parse(&doc.to_string(), now)
+                .unwrap()
+                .confirm(&preview.sha256, true)
+                .is_err()
+        );
+        doc["su3Base64"] = json!(STANDARD.encode([0; 1024]));
+        assert!(Parsed::parse(&doc.to_string(), now).is_err());
     }
 
     #[test]
@@ -222,6 +292,9 @@ mod tests {
         bad(changed);
         let mut changed = fixture();
         changed["ignored"] = json!(true);
+        bad(changed);
+        let mut changed = fixture();
+        changed["su3Base64"] = json!(null);
         bad(changed);
         let mut changed = fixture();
         changed["signers"][0] = json!(["test-key", STANDARD.encode([129; 512])]);

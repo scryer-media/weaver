@@ -322,6 +322,8 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
     let metrics = &a.hub.link(left).unwrap().shared.metrics;
     assert_eq!(metrics.udp.count(), 1);
     assert_eq!(metrics.resends(), 1);
+    assert!(metrics.resend_bytes() > 0);
+    let framing = metrics.framing().1;
     assert_eq!(b.hub.link(right).unwrap().version(), 4);
     assert_eq!(a.hub.link(left).unwrap().peer(), b.info.hash());
     assert_eq!(b.hub.link(right).unwrap().remote(), address(1));
@@ -336,6 +338,7 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
         .unwrap();
     a.hub.flush(&a.env).await.unwrap();
     b.message(right, &request).await;
+    assert!(a.hub.link(left).unwrap().shared.metrics.framing().1 > framing);
     let size = a.net.fault.size.load(Ordering::Relaxed);
     assert!(size > 40);
     assert_eq!(b.hub.discarded_bytes() - before, 2 * size as u64);

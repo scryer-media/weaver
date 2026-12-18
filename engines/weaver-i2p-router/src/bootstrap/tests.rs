@@ -42,6 +42,14 @@ impl Bootstrap for Files {
         self.0.iter().copied().map(SourceId).collect()
     }
 
+    fn group(&self, source: SourceId) -> SourceId {
+        if source == SourceId(6) {
+            SourceId(1)
+        } else {
+            source
+        }
+    }
+
     fn fetch(
         &self,
         source: SourceId,
@@ -51,7 +59,7 @@ impl Bootstrap for Files {
         Box::pin(async move {
             let file = match source.0 {
                 1 | 3 | 5 => FIRST,
-                2 => SECOND,
+                2 | 6 => SECOND,
                 4 => return std::future::pending().await,
                 _ => return Err(BootstrapError::Certificate),
             };
@@ -103,6 +111,15 @@ async fn no_source_single_source_and_insufficient_diversity() {
     let one = run(&Files(&[1])).await.unwrap().value;
     assert!(one.single_source);
     assert_eq!(one.len(), 1);
+    drop(one);
+    let paths = run(&Files(&[1, 6])).await.unwrap().value;
+    assert!(paths.single_source);
+    assert_eq!(paths.len(), 2);
+    drop(paths);
+    assert!(matches!(
+        run(&Files(&[1, 6, 0])).await,
+        Err(Error::Failed(_))
+    ));
     assert!(matches!(run(&Files(&[1, 3])).await, Err(Error::Failed(_))));
     assert!(matches!(run(&Files(&[5])).await, Err(Error::Route)));
     assert!(matches!(
@@ -112,8 +129,52 @@ async fn no_source_single_source_and_insufficient_diversity() {
 }
 
 #[tokio::test]
+async fn reseed_survives_full_general_pools_and_waiting_workers() {
+    let budget = Budget::configured(64).unwrap();
+    let workers = Workers::new(budget.clone()).unwrap();
+    let control = budget
+        .charge(Class::Control, budget.limit(Class::Control) - CONTROL_BYTES)
+        .unwrap();
+    let direct = crate::directory::lookup::DIRECT_BYTES;
+    let lookups = budget.direct_lookup(direct).unwrap();
+    let directory = budget
+        .charge(
+            Class::Directory,
+            budget.limit(Class::Directory) - DIRECTORY_BYTES - direct,
+        )
+        .unwrap();
+    // More waiting jobs than both verification queues combined.
+    let mut waiting: Vec<_> = (0..20)
+        .map(|_| Box::pin(workers.run_wait(Generation(1), 1, || Ok(()))))
+        .collect();
+    for job in &mut waiting {
+        assert!(futures::poll!(job).is_pending());
+    }
+    for sources in [&[1][..], &[1, 2][..]] {
+        let batch = fetch(&net(), &Files(sources), &[signer()], &workers, &budget, NOW)
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(batch.len(), sources.len());
+    }
+    for class in [Class::Control, Class::Directory] {
+        let usage = budget.snapshot().get(class);
+        assert_eq!(usage.high_water, usage.limit);
+        assert_eq!(usage.refusals, 0);
+    }
+    drop((waiting, control, directory, lookups));
+    assert!(
+        budget
+            .snapshot()
+            .classes
+            .iter()
+            .all(|usage| usage.used == 0)
+    );
+}
+
+#[tokio::test]
 async fn route_cutover_cancels_pending_download_and_releases_budget() {
-    let budget = Budget::new(64).unwrap();
+    let budget = Budget::configured(64).unwrap();
     let workers = Workers::new(budget.clone()).unwrap();
     let net = net();
     let signers = [signer()];

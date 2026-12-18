@@ -130,6 +130,22 @@ fn take<'a>(input: &mut &'a [u8]) -> Result<(u8, &'a [u8]), Error> {
 /// A validated data frame, traversed without a per-block allocation.
 pub struct Blocks<'a>(&'a [u8]);
 
+/// Retains the authenticated receive buffer while its owner yields between blocks.
+pub struct Opened {
+    pub(super) body: Vec<u8>,
+    pub(super) terminated: bool,
+}
+
+impl Opened {
+    pub fn blocks(&self) -> Blocks<'_> {
+        Blocks(&self.body)
+    }
+
+    pub fn terminated(&self) -> bool {
+        self.terminated
+    }
+}
+
 impl<'a> Iterator for Blocks<'a> {
     type Item = Block<'a>;
 

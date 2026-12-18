@@ -43,6 +43,29 @@ fn two_consecutive_openssl_frames() {
 }
 
 #[test]
+fn owned_handoff_reuses_the_receive_allocation_for_every_payload() {
+    let (mut tx, mut rx) = pair();
+    let (_, mut borrowed) = pair();
+    let payloads: [[u8; 1037]; 16] = std::array::from_fn(|i| [i as u8; 1037]);
+    let blocks = payloads.each_ref().map(|bytes| Block::I2np(bytes));
+    let mut body = Vec::new();
+    let prefix = tx.seal(&blocks, &mut body).unwrap();
+    let mut copy = body.clone();
+    let original = body.as_ptr_range();
+    assert_eq!(rx.length(prefix), Ok(body.len()));
+    assert_eq!(borrowed.length(prefix), Ok(copy.len()));
+    let frame = rx.open_owned(body).unwrap();
+    assert!(!frame.terminated());
+    assert!(frame.blocks().eq(borrowed.open(&mut copy).unwrap()));
+    for block in frame.blocks() {
+        let Block::I2np(bytes) = block else {
+            panic!("unexpected block")
+        };
+        assert!(original.contains(&bytes.as_ptr()));
+    }
+}
+
+#[test]
 fn confirmed_requires_one_record_then_optional_options_and_padding() {
     let mut buf = Vec::new();
     let ri = [0xa2; crate::ROUTER_INFO_MAX];

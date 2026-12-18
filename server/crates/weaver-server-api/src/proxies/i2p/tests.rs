@@ -21,10 +21,11 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
     let schema = schema();
     for document in [
         "{ i2pRouterSettings { inheritInbound inboundKib outboundKib memoryMib tcpMaxLinks udpMaxLinks maxAddresses socketCeiling ipv4 ipv6 listenPort reachability publicEndpoint dnsProfileId relay {family sharePercent maxTunnels stopAfterMs} } }",
-        "{ i2pRouterStatus {state reason counters {knownRouters tcpLinks udpLinks sentBytes acceptedBytes discardedBytes memory {class highWaterBytes refusals}}} }",
-        "{ i2pBootstrap { sources signers {name modulusBase64 addedAt} } }",
+        "{ i2pRouterStatus {state reason supported outboundOnly sourceIssues {position reason} counters {knownRouters tcpLinks udpLinks sentBytes acceptedBytes discardedBytes memory {class highWaterBytes refusals}}} }",
+        "{ i2pBootstrap { sources su3Sha256 signers {name modulusBase64 addedAt} } }",
         "{ i2pNames(limit:8){items {name addressBase64} more} }",
         r#"{ previewI2pList(json:"{}") {sha256} }"#,
+        "mutation {fetchI2pList}",
         "mutation {saveI2pRouterSettings(input:{ipv4:true,relay:{family:IPV4}})}",
         "mutation($input:I2pRouterSettingsInput!) {saveI2pRouterSettings(input:$input)}",
         "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}",
@@ -58,6 +59,17 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn platform_support_does_not_start_or_read_the_router() {
+    let request = Request::new("{i2pRouterStatus {supported}}").data(CallerScope::Admin);
+    let result = schema().execute(request).await;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(
+        result.data.into_json().unwrap()["i2pRouterStatus"]["supported"],
+        cfg!(target_pointer_width = "64")
+    );
 }
 
 #[tokio::test]

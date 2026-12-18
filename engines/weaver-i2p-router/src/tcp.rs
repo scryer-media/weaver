@@ -10,7 +10,7 @@ mod link;
 mod pipe;
 pub(crate) mod record;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod traffic;
 pub mod worker;
 
@@ -79,7 +79,7 @@ impl From<std::io::Error> for Error {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub links: u16,
     pub inbound_kib: Option<u32>,
@@ -145,13 +145,14 @@ impl Route {
 pub(crate) struct Shared {
     pub(crate) udp_slots: Arc<Semaphore>,
     pub(crate) udp_inbound: Arc<Semaphore>,
-    pub(crate) udp_fragments: crate::udp::Fragments,
+    pub(crate) udp_fragments: std::sync::OnceLock<crate::udp::Fragments>,
     pub(crate) sockets: [Arc<Semaphore>; 2],
     pub(crate) metrics: crate::driver::metrics::Links,
     pub(crate) route: Route,
     pub(crate) budget: Budget,
     pub(crate) input: Meter,
     pub(crate) output: Meter,
+    pub(crate) transit: crate::relay::WireLimit,
 }
 
 pub struct Tcp {
@@ -318,6 +319,7 @@ impl Tcp {
             budget,
             input: Meter::new(env.now(), limits.inbound_kib)?,
             output: Meter::new(env.now(), limits.outbound_kib)?,
+            transit: crate::relay::WireLimit::new(env.now()),
         });
         Ok(Self {
             net,

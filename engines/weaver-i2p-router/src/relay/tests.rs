@@ -223,6 +223,13 @@ async fn publish_signed_record_and_drain_only_to_operator_limit() {
             .unwrap()
     );
     assert!(!l.relay.publication_due(retry));
+    let direct = l.relay.shared.metrics.direct_directory.read();
+    assert_eq!(direct.queued, publication.len() as u64);
+    assert_eq!(
+        direct.received,
+        (Header::Short.size() + payload.len()) as u64
+    );
+    assert_eq!(l.relay.shared.metrics.transit.read().received, 0);
     l.request(71, true).await;
     l.request(72, false).await;
     l.relay.begin_stop(l.env.now());
@@ -246,6 +253,7 @@ async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
     l.request(7, true).await;
     let now = l.env.now();
     let relay = &mut l.relay;
+    let initial = relay.shared.metrics.transit.read();
     let payload = [0; 12];
     let encode = |id| {
         Bytes::from(
@@ -305,6 +313,9 @@ async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
     l.link.remote = None;
     assert_eq!(relay.stats.sent, 1037);
     assert_eq!(relay.stats.dropped, 255);
+    let transit = relay.shared.metrics.transit.read();
+    assert_eq!(transit.queued - initial.queued, 256 * 1037);
+    assert_eq!(transit.discarded - initial.discarded, 255 * 1037);
     l.sim.advance(Duration::from_secs(1));
     l.link.busy = true;
     relay
@@ -313,6 +324,10 @@ async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
         .unwrap();
     relay.send(&l.env, &mut l.link).unwrap();
     assert_eq!(relay.stats.dropped, 256);
+    assert_eq!(
+        relay.shared.metrics.transit.read().discarded - transit.discarded,
+        encode(3).len() as u64
+    );
     l.sim.advance(LIFE);
     relay.tick(&mut l.pool, l.env.now());
     assert_eq!(relay.active(), 0);

@@ -100,9 +100,11 @@ async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
             ..
         }
     ));
+    // Neither signed fixture advertises a dialable directory router.
+    assert!(!first.directory().has_direct_floodfill());
     assert!(matches!(
         first.seed(&lab.env, &[]).await.unwrap(),
-        Seed::Ready
+        Seed::Waiting(_)
     ));
     assert!(matches!(
         first.shutdown(&lab.env).await.unwrap(),
@@ -162,7 +164,65 @@ async fn threshold_and_retry_use_the_injected_clock() {
         Err(Error::Bootstrap(bootstrap::Error::Failed(_)))
     ));
     active.directory().direct(lab.peer()).unwrap();
+    assert_eq!(active.known(), 50);
+    assert!(matches!(
+        active.seed(&lab.env, &[]).await,
+        Ok(Seed::Waiting(_))
+    ));
+    assert_eq!(
+        active.diagnostics(crate::tunnels::Owner::Router).state,
+        crate::driver::State::Blocked(crate::driver::Reason::BootstrapFailed)
+    );
+
+    use base64::Engine;
+    use weaver_i2p_proto::record::{LocalAddress, LocalRouterInfo};
+    let iv = crate::tcp::record::I2P.encode([1; 16]);
+    let key = crate::tcp::record::I2P.encode([2; 32]);
+    let floodfill = |host: &[u8], offset, caps: &[u8]| {
+        let ms = super::NOW * 1000 + offset;
+        let mut buf = [0; crate::ROUTER_INFO_MAX];
+        let wire = LocalRouterInfo {
+            padding: &[3; 32],
+            encryption_key: &[4; 32],
+            addresses: &[LocalAddress {
+                cost: 3,
+                transport: b"NTCP2",
+                options: &[
+                    (b"host", host),
+                    (b"i", iv.as_bytes()),
+                    (b"port", b"14444"),
+                    (b"s", key.as_bytes()),
+                    (b"v", b"2"),
+                ],
+            }],
+            published_ms: ms,
+            options: &[(b"caps", caps), (b"netId", b"77")],
+        }
+        .sign(&[5; 32], &mut buf)
+        .unwrap();
+        crate::directory::Verified::parse(bytes::Bytes::copy_from_slice(wire), ms).unwrap()
+    };
+    active
+        .directory()
+        .direct(floodfill(b"2001:db8::1", 0, b"Xf"))
+        .unwrap();
+    assert!(matches!(
+        active.seed(&lab.env, &[]).await,
+        Ok(Seed::Waiting(_))
+    ));
+    active
+        .directory()
+        .direct(floodfill(b"192.0.2.5", 1, b"Xf"))
+        .unwrap();
     assert!(matches!(active.seed(&lab.env, &[]).await, Ok(Seed::Ready)));
+    active
+        .directory()
+        .direct(floodfill(b"192.0.2.5", 2, b"X"))
+        .unwrap();
+    assert!(matches!(
+        active.seed(&lab.env, &[signer()]).await,
+        Err(Error::Bootstrap(bootstrap::Error::Failed(_)))
+    ));
 }
 
 #[tokio::test]

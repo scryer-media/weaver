@@ -147,6 +147,9 @@ pub(super) struct HopI2p {
 
 #[async_trait::async_trait]
 impl crate::i2p::I2pLeg for HopI2p {
+    fn check_tracker_name(&self, host: &str) -> Result<(), crate::i2p::UnknownTrackerName> {
+        self.leg.check_tracker_name(host)
+    }
     fn session_state(&self) -> watch::Receiver<crate::i2p::SessionState> {
         self.leg.session_state()
     }
@@ -223,6 +226,9 @@ impl RungI2p {
 
 #[async_trait::async_trait]
 impl crate::i2p::I2pLeg for RungI2p {
+    fn check_tracker_name(&self, host: &str) -> Result<(), crate::i2p::UnknownTrackerName> {
+        self.leg.check_tracker_name(host)
+    }
     fn session_state(&self) -> watch::Receiver<crate::i2p::SessionState> {
         self.leg.session_state()
     }

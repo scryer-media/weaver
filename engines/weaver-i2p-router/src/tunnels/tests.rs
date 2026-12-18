@@ -38,6 +38,52 @@ fn last(message: u32) -> Fragment<'static> {
 }
 
 #[test]
+fn completed_messages_keep_credit_when_link_memory_is_full() {
+    let mut pool = pool();
+    let now = Instant::now();
+    let budget = &pool.budget;
+    let _full = budget
+        .charge(
+            Class::Links,
+            budget.limit(Class::Links) - budget.used(Class::Links),
+        )
+        .unwrap();
+    let single = b"payload";
+    let complete = pool
+        .fragments
+        .assemble(
+            budget,
+            id(1),
+            now,
+            Fragment::First {
+                delivery: Delivery::Local,
+                id: None,
+                data: single,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(complete.wire.as_ptr(), single.as_ptr());
+    assert_eq!(budget.used(Class::Reassembly), 0);
+    assert!(
+        pool.fragments
+            .assemble(budget, id(1), now, first(7))
+            .unwrap()
+            .is_none()
+    );
+    let joined = pool
+        .fragments
+        .assemble(budget, id(1), now, last(7))
+        .unwrap()
+        .unwrap();
+    assert_eq!(&*joined.wire, b"headtail");
+    assert_eq!(budget.used(Class::Reassembly), joined.wire.len());
+    drop(joined);
+    assert_eq!(budget.used(Class::Reassembly), 0);
+    assert_eq!(pool.dropped_messages(), 0);
+}
+
+#[test]
 fn reordered_fragments_stay_with_their_tunnel_and_do_not_extend_deadlines() {
     let mut pool = pool();
     let now = Instant::now();

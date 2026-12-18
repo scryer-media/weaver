@@ -70,6 +70,8 @@ impl State {
 #[derive(Clone, Debug)]
 pub struct Diagnostics {
     pub state: State,
+    /// A saved-route listener with a current authenticated reachability test.
+    pub inbound: bool,
     pub known_routers: usize,
     pub tcp_links: usize,
     pub udp_links: usize,
@@ -78,6 +80,12 @@ pub struct Diagnostics {
     pub discarded_bytes: u64,
     /// Retransmissions prepared for UDP output, including handshakes.
     pub udp_resends: u64,
+    pub udp_resend_bytes: u64,
+    /// Repeated streaming Data payloads before address wrapping.
+    pub stream_resend_bytes: u64,
+    /// Transport envelope added when sealing data frames, before writing.
+    pub tcp_framing_bytes: u64,
+    pub udp_framing_bytes: u64,
     pub relayed_tunnels: usize,
     /// Logical transit counters before link framing. Never add these
     /// bytes to the wire totals above.
@@ -85,10 +93,15 @@ pub struct Diagnostics {
     pub streams: MessageBytes,
     pub address_directory: MessageBytes,
     pub tunnel_builds: MessageBytes,
+    pub direct_directory: MessageBytes,
+    pub transit: MessageBytes,
+    pub upkeep: MessageBytes,
+    pub unclassified: MessageBytes,
     pub memory: budget::Snapshot,
     pub builds: tunnels::Snapshot,
     pub dropped_messages: u64,
     pub bootstrap: BootstrapTotals,
+    pub source_issues: Arc<[SourceIssue]>,
     pub maintenance_wakeups: u64,
 }
 
@@ -152,7 +165,9 @@ impl Active<'_> {
             State::Stopping
         } else if let Some(reason) = self.progress.blocked {
             State::Blocked(reason)
-        } else if self.directory.is_empty() || (self.known() < MIN_KNOWN && !self.retry.complete) {
+        } else if !self.directory.has_direct_floodfill()
+            || (self.known() < MIN_KNOWN && !self.retry.complete)
+        {
             State::Bootstrapping
         } else if tcp_links + udp_links == 0 {
             State::Connecting
@@ -163,8 +178,10 @@ impl Active<'_> {
         } else {
             State::Building
         };
+        let (tcp_framing_bytes, udp_framing_bytes) = links.framing();
         Diagnostics {
             state,
+            inbound: valid && self.reachable && self.listener.is_some() && !self.relay.draining(),
             known_routers: self.known(),
             tcp_links,
             udp_links,
@@ -172,15 +189,28 @@ impl Active<'_> {
             accepted_bytes: self.tcp.accepted_bytes(),
             discarded_bytes: links.discarded(),
             udp_resends: links.resends(),
+            udp_resend_bytes: links.resend_bytes(),
+            stream_resend_bytes: self.counts.stream_resend_bytes(),
+            tcp_framing_bytes,
+            udp_framing_bytes,
             relayed_tunnels: if valid { self.relay.active() } else { 0 },
             relay: self.relay.counters(),
             streams: self.counts.streams.read(),
             address_directory: self.counts.directory.read(),
             tunnel_builds: self.tunnels.upkeep.read(),
+            direct_directory: links.direct_directory.read(),
+            transit: links.transit.read(),
+            upkeep: self.tunnels.maintenance.read(),
+            unclassified: {
+                let mut bytes = links.unclassified.read();
+                bytes.discarded += self.counts.unclassified.read().discarded;
+                bytes
+            },
             memory: self.owner.budget.snapshot(),
             builds,
             dropped_messages: self.tunnels.dropped_messages(),
             bootstrap: self.progress.seeds,
+            source_issues: self.progress.issues.clone(),
             maintenance_wakeups: self.progress.wakeups,
         }
     }

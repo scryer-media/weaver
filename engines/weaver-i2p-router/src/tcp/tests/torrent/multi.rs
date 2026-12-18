@@ -19,6 +19,27 @@ struct Routes {
     caps: watch::Sender<Capabilities>,
 }
 
+/// Only pinned pipe endpoints. The router must learn their signed records
+/// through the separate bootstrap port.
+pub(crate) fn private_net(
+    peers: HashMap<SocketAddr, Arc<dyn RouterNet>>,
+    mtu: Option<u16>,
+) -> Arc<dyn RouterNet> {
+    Arc::new(Routes {
+        udp: mtu.is_some(),
+        peers,
+        caps: watch::Sender::new(Capabilities {
+            route: Some(ROUTE),
+            generation: Generation(1),
+            ipv4: Some(FamilyCaps {
+                udp_payload_max: mtu,
+                inbound: None,
+            }),
+            ipv6: None,
+        }),
+    })
+}
+
 struct Mappings(HashMap<SocketAddr, Box<dyn Datagrams>>);
 impl Datagrams for Mappings {
     fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
@@ -97,36 +118,47 @@ fn private_nat_i2pd() {
 }
 
 #[cfg(feature = "test-support")]
-mod contract;
+pub(crate) mod contract;
 
 fn exercise_driver(client: &str, mtu: Option<u16>) {
     with_driver(mtu, |handle| application(handle, client, 2))
 }
 
-fn with_driver<F: Future<Output = ()>>(mtu: Option<u16>, run_case: impl FnOnce(RouterHandle) -> F) {
+pub(crate) fn with_driver<F: Future<Output = ()>>(
+    mtu: Option<u16>,
+    run_case: impl FnOnce(RouterHandle) -> F,
+) {
     observe_driver(mtu, crate::udp::fixture::Carrier::WireGuard, |handle, _| {
         run_case(handle)
     })
 }
 
-pub(super) fn observe_driver<F: Future<Output = ()>>(
-    mtu: Option<u16>,
-    carrier: crate::udp::fixture::Carrier,
-    run_case: impl FnOnce(RouterHandle, watch::Receiver<driver::Diagnostics>) -> F,
-) {
-    let routers = [
+type Fixture = (&'static str, SocketAddr, (Arc<dyn RouterNet>, Vec<u8>));
+
+pub(crate) fn fixtures() -> impl Iterator<Item = Fixture> {
+    [
         ("java", 77, 3),
         ("i2pd", 77, 2),
         ("east", 78, 5),
         ("west", 79, 6),
+        ("north", 76, 7),
     ]
+    .into_iter()
     .map(|(name, prefix, host)| {
         (
             name,
             SocketAddr::from(([10, prefix, 190, host], 19777)),
             pipe::peer(name),
         )
-    });
+    })
+}
+
+pub(crate) fn observe_driver<F: Future<Output = ()>>(
+    mtu: Option<u16>,
+    carrier: crate::udp::fixture::Carrier,
+    run_case: impl FnOnce(RouterHandle, watch::Receiver<driver::Diagnostics>) -> F,
+) {
+    let routers: Vec<_> = fixtures().collect();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -156,20 +188,7 @@ pub(super) fn observe_driver<F: Future<Output = ()>>(
                 };
                 peers.insert(endpoint, net);
             }
-            let caps = watch::Sender::new(Capabilities {
-                route: Some(ROUTE),
-                generation: Generation(1),
-                ipv4: Some(FamilyCaps {
-                    udp_payload_max: mtu,
-                    inbound: None,
-                }),
-                ipv6: None,
-            });
-            let net = Arc::new(Routes {
-                udp: mtu.is_some(),
-                peers,
-                caps,
-            });
+            let net = private_net(peers, mtu);
             let mut router = driver::Router::new(
                 net,
                 Arc::new(crate::acceptance::Empty::default()),

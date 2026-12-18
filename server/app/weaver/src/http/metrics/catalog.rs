@@ -955,6 +955,12 @@ metric_families! {
         "Bytes discarded on I2P transports.");
     I2P_UDP_RESENDS = ("weaver_i2p_router_udp_resends_total", Counter, [],
         "UDP retransmissions prepared for I2P output, including handshakes.");
+    I2P_UDP_RESEND_BYTES = ("weaver_i2p_router_udp_resend_bytes_total", Counter, [],
+        "UDP retransmission bytes prepared for I2P output, including handshakes.");
+    I2P_STREAM_RESEND_BYTES = ("weaver_i2p_router_stream_resend_bytes_total", Counter, [],
+        "I2P streaming Data bytes prepared for retransmission before address wrapping.");
+    I2P_FRAMING_BYTES = ("weaver_i2p_router_framing_bytes_total", Counter, ["transport"],
+        "I2P data frame envelope bytes prepared, excluding handshakes and inner block framing.");
     I2P_DROPPED_MESSAGES = ("weaver_i2p_router_dropped_messages_total", Counter, [],
         "I2P messages dropped by the router.");
     I2P_MAINTENANCE_WAKEUPS = ("weaver_i2p_router_maintenance_wakeups_total", Counter, [],
@@ -970,9 +976,11 @@ metric_families! {
     I2P_RELAY_SENT_BYTES = ("weaver_i2p_router_relay_sent_bytes_total", Counter, [],
         "Logical I2P transit bytes sent before link framing.");
     I2P_MESSAGE_QUEUED_BYTES = ("weaver_i2p_router_message_queued_bytes_total", Counter, ["purpose"],
-        "Logical I2NP message bytes queued by purpose, excluding transport overhead.");
+        "Logical I2P message bytes queued by purpose, excluding transport overhead.");
     I2P_MESSAGE_RECEIVED_BYTES = ("weaver_i2p_router_message_received_bytes_total", Counter, ["purpose"],
-        "Logical I2NP message bytes received by purpose, excluding transport overhead.");
+        "Logical I2P message bytes received by purpose, excluding transport overhead.");
+    I2P_MESSAGE_DISCARDED_BYTES = ("weaver_i2p_router_message_discarded_bytes_total", Counter, ["purpose"],
+        "Logical I2P message bytes discarded by purpose, excluding transport overhead.");
     I2P_TUNNEL_BUILD_ATTEMPTS = ("weaver_i2p_router_tunnel_build_attempts_total", Counter, [],
         "I2P tunnel builds attempted.");
     I2P_TUNNEL_BUILDS = ("weaver_i2p_router_tunnel_builds_total", Counter, ["result"],

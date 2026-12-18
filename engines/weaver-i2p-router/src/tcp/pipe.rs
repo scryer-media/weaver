@@ -43,9 +43,14 @@ pub(super) fn peer(name: &'static str) -> (Arc<dyn RouterNet>, Vec<u8>) {
         "java" => (77, 3),
         "east" => (78, 5),
         "west" => (79, 6),
+        "north" => (76, 7),
         _ => panic!("unknown fixture"),
     };
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/i2p-interop");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|dir| dir.ends_with("weaver-i2p-router"))
+        .expect("router fixture location")
+        .join("../../target/i2p-interop");
     let container = fs::read_to_string(dir.join("pipe.id")).expect("start the private lab first");
     let container = container.trim();
     assert!(container.len() == 64 && container.bytes().all(|b| b.is_ascii_hexdigit()));

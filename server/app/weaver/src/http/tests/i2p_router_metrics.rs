@@ -10,6 +10,7 @@ use weaver_server_core::proxies::network_metrics::i2p::{
 pub(super) fn sample_i2p() -> Snapshot {
     let details = Diagnostics {
         state: State::Ready,
+        inbound: false,
         known_routers: 101,
         tcp_links: 2,
         udp_links: 3,
@@ -17,6 +18,10 @@ pub(super) fn sample_i2p() -> Snapshot {
         accepted_bytes: 5,
         discarded_bytes: 6,
         udp_resends: 7,
+        udp_resend_bytes: 81,
+        stream_resend_bytes: 99,
+        tcp_framing_bytes: 82,
+        udp_framing_bytes: 83,
         dropped_messages: 8,
         maintenance_wakeups: 9,
         relayed_tunnels: 10,
@@ -30,14 +35,37 @@ pub(super) fn sample_i2p() -> Snapshot {
         streams: MessageBytes {
             queued: 16,
             received: 17,
+            discarded: 84,
         },
         address_directory: MessageBytes {
             queued: 18,
             received: 19,
+            discarded: 85,
         },
         tunnel_builds: MessageBytes {
             queued: 20,
             received: 21,
+            discarded: 86,
+        },
+        direct_directory: MessageBytes {
+            queued: 87,
+            received: 88,
+            discarded: 89,
+        },
+        upkeep: MessageBytes {
+            queued: 90,
+            received: 91,
+            discarded: 92,
+        },
+        transit: MessageBytes {
+            queued: 93,
+            received: 94,
+            discarded: 95,
+        },
+        unclassified: MessageBytes {
+            queued: 96,
+            received: 97,
+            discarded: 98,
         },
         builds: Builds {
             attempted: 150,
@@ -50,6 +78,7 @@ pub(super) fn sample_i2p() -> Snapshot {
             inbound: 29,
             outbound: 30,
         },
+        source_issues: Default::default(),
         bootstrap: BootstrapTotals {
             succeeded: 31,
             failed: 32,
@@ -177,6 +206,10 @@ sent_bytes_total 4
 accepted_bytes_total 5
 discarded_bytes_total 6
 udp_resends_total 7
+udp_resend_bytes_total 81
+stream_resend_bytes_total 99
+framing_bytes_total{transport="tcp"} 82
+framing_bytes_total{transport="udp"} 83
 dropped_messages_total 8
 maintenance_wakeups_total 9
 relayed_tunnels 10
@@ -187,10 +220,25 @@ relay_received_bytes_total 14
 relay_sent_bytes_total 15
 message_queued_bytes_total{purpose="streams"} 16
 message_received_bytes_total{purpose="streams"} 17
+message_discarded_bytes_total{purpose="streams"} 84
 message_queued_bytes_total{purpose="address_directory"} 18
 message_received_bytes_total{purpose="address_directory"} 19
+message_discarded_bytes_total{purpose="address_directory"} 85
 message_queued_bytes_total{purpose="tunnel_builds"} 20
 message_received_bytes_total{purpose="tunnel_builds"} 21
+message_discarded_bytes_total{purpose="tunnel_builds"} 86
+message_queued_bytes_total{purpose="direct_directory"} 87
+message_received_bytes_total{purpose="direct_directory"} 88
+message_discarded_bytes_total{purpose="direct_directory"} 89
+message_queued_bytes_total{purpose="upkeep"} 90
+message_received_bytes_total{purpose="upkeep"} 91
+message_discarded_bytes_total{purpose="upkeep"} 92
+message_queued_bytes_total{purpose="relayed"} 93
+message_received_bytes_total{purpose="relayed"} 94
+message_discarded_bytes_total{purpose="relayed"} 95
+message_queued_bytes_total{purpose="unclassified"} 96
+message_received_bytes_total{purpose="unclassified"} 97
+message_discarded_bytes_total{purpose="unclassified"} 98
 tunnel_build_attempts_total 150
 tunnel_builds_total{result="success"} 23
 tunnel_builds_total{result="timeout"} 24

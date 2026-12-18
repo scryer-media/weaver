@@ -1391,6 +1391,8 @@ pub enum AnnounceErrorKind {
     /// No address of the tracker is of a family the session connects over
     /// (libtorrent `errors::announce_skipped`).
     Skipped,
+    /// This I2P leg has no local entry for the named tracker.
+    UnknownI2pName,
     /// Anything else: no answer, an answer that does not parse, a filtered
     /// address.
     Failed,
@@ -1411,6 +1413,12 @@ impl std::fmt::Display for AnnounceError {
 
 impl From<&anyhow::Error> for AnnounceError {
     fn from(e: &anyhow::Error) -> Self {
+        if let Some(missing) = e.downcast_ref::<weaver_tunnel::i2p::UnknownTrackerName>() {
+            return Self {
+                kind: AnnounceErrorKind::UnknownI2pName,
+                message: missing.to_string(),
+            };
+        }
         let refused = e.chain().find_map(|c| c.downcast_ref::<Refused>());
         let skipped = e
             .chain()
