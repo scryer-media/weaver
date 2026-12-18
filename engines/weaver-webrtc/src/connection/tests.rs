@@ -430,6 +430,25 @@ fn routed_packet_limit_includes_ip_udp_dtls_and_survives_a_lost_fragment() {
 }
 
 #[test]
+fn small_mtu_carries_fragmented_certificates_in_both_roles() {
+    for passive in [false, true] {
+        let mut net = Network::new(passive);
+        net.a.set_link_mtu(Some(320));
+        net.b.set_link_mtu(Some(320));
+        net.open();
+        assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_none());
+        loop {
+            net.step();
+            if let Some(data) = net.b.read() {
+                assert_eq!(data.as_ref(), PAYLOAD);
+                break;
+            }
+            assert_eq!(net.b.state(), State::Open);
+        }
+    }
+}
+
+#[test]
 fn impossible_mtu_refuses_even_the_first_ice_check() {
     let mut net = Network::new(false);
     net.a.set_link_mtu(Some(48));
@@ -663,6 +682,45 @@ fn clean_eof_drains_bytes_and_releases_the_receive_grant() {
     }
     assert_eq!(&received[..], sent.as_ref());
     assert!(pool.reserve(Class::Receive, 64 << 20).is_some());
+}
+
+#[test]
+fn dtls_rotation_drains_the_current_message_and_closes_orderly() {
+    for sending in [true, false] {
+        let mut net = Network::new(false);
+        net.open();
+        let Peer::Live(peer) = &mut net.a.0 else {
+            panic!()
+        };
+        peer.dtls.one_record_before_rotation(sending);
+        let payload = Bytes::from(vec![0x68; 4096]);
+        assert!(net.a.write(payload.clone()).is_none());
+        while net.a.state() == State::Open {
+            net.step();
+        }
+        assert_eq!(net.a.state(), State::Closing);
+        assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_some());
+        while !matches!(net.a.state(), State::Closed(_))
+            || !matches!(net.b.state(), State::Closed(_))
+        {
+            net.step();
+        }
+        for peer in [&net.a, &net.b] {
+            assert!(
+                matches!(
+                    peer.state(),
+                    State::Closed(Reason::PeerClosed | Reason::Shutdown)
+                ),
+                "{:?}",
+                peer.state()
+            );
+        }
+        let mut delivered = Vec::new();
+        while let Some(bytes) = net.b.read() {
+            delivered.extend_from_slice(&bytes);
+        }
+        assert_eq!(delivered, payload);
+    }
 }
 
 #[test]

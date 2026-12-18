@@ -21,14 +21,21 @@ mod tests;
 pub(super) struct Flight {
     pub records: Vec<(u8, Zeroizing<Vec<u8>>)>,
     pub cursor: usize,
-    pub sent: usize,
+    pub offset: usize,
+    // Furthest position sent in this flight, even across a partial retry.
+    pub sent: (usize, usize),
 }
 
 impl Flight {
     pub fn clear(&mut self) {
         self.records.clear();
+        self.rewind();
+        self.sent = (0, 0);
+    }
+
+    pub fn rewind(&mut self) {
         self.cursor = 0;
-        self.sent = 0;
+        self.offset = 0;
     }
 }
 
@@ -136,8 +143,7 @@ impl Transcript {
         message.extend_from_slice(bytes);
         self.seq += 1;
         self.digest.update(&message);
-        // All our own handshake messages (including the fixed leaf and a
-        // repeated ClientHello with a 255-byte cookie) fit one datagram.
+        // Cache the canonical message. Each send fragments it to the path MTU.
         flight.records.push((HANDSHAKE, message));
     }
 }

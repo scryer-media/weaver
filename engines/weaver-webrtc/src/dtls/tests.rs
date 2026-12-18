@@ -410,6 +410,36 @@ fn fragments() {
 }
 
 #[test]
+fn fragmented_flight_restarts_with_fresh_record_numbers_after_a_partial_send() {
+    let now = Instant::now();
+    let (mut c, mut s) = peers(now);
+    let mut first = Vec::new();
+    assert!(c.transmit_bounded(&mut first, 80).unwrap());
+    assert_eq!(first.len(), 80);
+    assert_eq!(&first[19..22], &[0; 3]);
+    feed(&mut s, vec![first.clone()], now).unwrap();
+
+    let retry = c.deadline().unwrap();
+    c.timeout(retry).unwrap();
+    let mut packet = Vec::new();
+    assert!(c.transmit_bounded(&mut packet, 80).unwrap());
+    assert_ne!(packet[3..11], first[3..11]);
+    assert_eq!(packet[13..], first[13..]);
+    let mut packets = vec![packet.clone()];
+    while c.transmit_bounded(&mut packet, 80).unwrap() {
+        assert!(packet.len() <= 80);
+        packets.push(packet.clone());
+    }
+    assert_eq!(c.retransmissions, 1);
+    packets.reverse();
+    feed(&mut s, packets, retry).unwrap();
+    feed(&mut c, drain(&mut s), retry).unwrap();
+    feed(&mut s, drain(&mut c), retry).unwrap();
+    feed(&mut c, drain(&mut s), retry).unwrap();
+    assert!(c.is_connected() && s.is_connected());
+}
+
+#[test]
 fn recover_each_handshake_flight_independently() {
     for lost in 0..4 {
         let mut now = Instant::now();

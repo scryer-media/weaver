@@ -66,13 +66,36 @@ pub(super) struct PlainCounter(u64);
 
 impl PlainCounter {
     pub fn write(&mut self, out: &mut Vec<u8>, kind: u8, body: &[u8]) -> Result<(), Error> {
-        if self.0 >= EPOCH || body.len() > MAX_PLAINTEXT {
-            return Err(Error::Spent);
-        }
-        out.extend_from_slice(&header(kind, self.0, body.len()));
-        self.0 += 1;
+        self.start(out, kind, body.len())?;
         out.extend_from_slice(body);
         Ok(())
+    }
+
+    fn start(&mut self, out: &mut Vec<u8>, kind: u8, size: usize) -> Result<(), Error> {
+        if self.0 >= EPOCH || size > MAX_PLAINTEXT {
+            return Err(Error::Spent);
+        }
+        out.extend_from_slice(&header(kind, self.0, size));
+        self.0 += 1;
+        Ok(())
+    }
+
+    // Retain the message's type, total length and sequence. Only the
+    // fragment offset and length change (RFC 6347 §4.2.3).
+    pub fn fragment(
+        &mut self,
+        out: &mut Vec<u8>,
+        message: &[u8],
+        offset: usize,
+        limit: usize,
+    ) -> Result<usize, Error> {
+        let body = &message[12..];
+        let end = (offset + (limit - 13 - 12)).min(body.len());
+        self.start(out, HANDSHAKE, 12 + end - offset)?;
+        out.extend_from_slice(&message[..6]);
+        out.extend_from_slice(&(offset as u32).to_be_bytes()[1..]);
+        super::wire::put24(out, &body[offset..end]);
+        Ok(if end == body.len() { 0 } else { end })
     }
 }
 
@@ -212,6 +235,22 @@ impl Keys {
 }
 
 #[cfg(test)]
+impl super::Dtls {
+    pub(crate) fn one_record_before_rotation(&mut self, sending: bool) {
+        let super::State::Connected(keys) = &mut self.state else {
+            panic!("expected an established connection");
+        };
+        let count = if sending {
+            &mut keys.sent
+        } else {
+            &mut keys.received
+        };
+        *count = MAX_RECORDS - 1025;
+        assert!(!keys.needs_rotation());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -284,6 +323,29 @@ mod tests {
             receiver.open(Record::take(&mut packet).unwrap().0),
             Err(Error::Spent)
         );
+    }
+
+    #[test]
+    fn last_received_record_is_accepted_once_before_the_hard_limit() {
+        let (mut sender, mut receiver) = pair();
+        receiver.received = MAX_RECORDS - 1;
+        assert!(receiver.needs_rotation());
+        let mut last = vec![0; HEADROOM + 1];
+        sender.seal(APPLICATION, &mut last).unwrap();
+        assert_eq!(
+            receiver
+                .open(Record::take(&mut last).unwrap().0)
+                .unwrap()
+                .unwrap(),
+            &[0]
+        );
+        let mut next = vec![0; HEADROOM + 1];
+        sender.seal(APPLICATION, &mut next).unwrap();
+        assert_eq!(
+            receiver.open(Record::take(&mut next).unwrap().0),
+            Err(Error::Spent)
+        );
+        assert_eq!(receiver.received, MAX_RECORDS);
     }
 
     #[test]

@@ -857,6 +857,16 @@ const DTLS: &[Requirement] = &[
         Unit("fragments"),
     ),
     (
+        "6347 §4.2.3",
+        "Fragment both certificate flights to fit the route MTU",
+        Unit("small_mtu_carries_fragmented_certificates_in_both_roles"),
+    ),
+    (
+        "6347 §§4.2.3–4.2.4",
+        "Restart a partially sent fragmented flight with fresh record numbers",
+        Unit("fragmented_flight_restarts_with_fresh_record_numbers_after_a_partial_send"),
+    ),
+    (
         "6347 §4.2.4",
         "Retransmit a flight with new record numbers",
         Unit("lost_flight"),
@@ -1008,6 +1018,11 @@ const RECORD: &[Requirement] = &[
         "WebRTC key lifetime",
         "Stop at the encryption and authentication-failure limits",
         Unit("limits_are_terminal_and_never_wrap"),
+    ),
+    (
+        "WebRTC key lifetime",
+        "Accept the last authenticated record once and stop at the receive limit",
+        Unit("last_received_record_is_accepted_once_before_the_hard_limit"),
     ),
 ];
 
@@ -1288,6 +1303,11 @@ fn ice_and_consent_references() {
                 "8842 §§5.2–5.4",
                 "Negotiate both DTLS roles",
                 Unit("encrypted_channel_in_both_dtls_roles_and_orderly_shutdown"),
+            ),
+            (
+                "WebRTC key lifetime",
+                "Drain the current message and close before the DTLS record limit",
+                Unit("dtls_rotation_drains_the_current_message_and_closes_orderly"),
             ),
             (
                 "8445 §5",

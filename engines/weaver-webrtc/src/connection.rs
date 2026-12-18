@@ -626,7 +626,11 @@ impl Live {
         let Some(path) = self.ice.path(self.now) else {
             return Ok(None);
         };
-        if self.dtls.transmit(out).map_err(Reason::Dtls)? {
+        if self
+            .dtls
+            .transmit_bounded(out, self.datagram_limit)
+            .map_err(Reason::Dtls)?
+        {
             return Ok(Some(path));
         }
         if !self.dtls.is_connected() {

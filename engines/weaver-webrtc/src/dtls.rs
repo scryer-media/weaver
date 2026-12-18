@@ -146,7 +146,7 @@ impl Dtls {
             return self.fail(Error::Timeout);
         }
         if self.retry.is_some_and(|deadline| deadline <= now) {
-            self.flight.cursor = 0;
+            self.flight.rewind();
             self.rto = (self.rto * 2).min(HANDSHAKE_LIMIT);
             self.arm(now);
         }
@@ -171,7 +171,19 @@ impl Dtls {
     /// Write one pending handshake record or closing alert. A flight retains
     /// the plaintext for retransmission, never the original encrypted record.
     pub fn transmit(&mut self, out: &mut Vec<u8>) -> Result<bool, Error> {
+        self.transmit_bounded(out, MAX_DATAGRAM)
+    }
+
+    pub(crate) fn transmit_bounded(
+        &mut self,
+        out: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<bool, Error> {
         out.clear();
+        // The smallest supported path carries an encrypted Finished in full.
+        if limit < OVERHEAD + 24 {
+            return Err(Error::Length);
+        }
         if let State::Closing(keys) = &mut self.state {
             out.resize(HEADROOM, 0);
             out.extend_from_slice(&[1, 0]);
@@ -186,7 +198,7 @@ impl Dtls {
             return self.fail(Error::Budget);
         }
         self.packets += 1;
-        self.flight.cursor += 1;
+        let previous = (self.flight.cursor, self.flight.offset);
         if *kind == HANDSHAKE && body.first() == Some(&FINISHED) {
             let keys = match &mut self.state {
                 State::Connecting(hs) => hs.pending_keys().ok_or(Error::Unexpected)?,
@@ -198,15 +210,21 @@ impl Dtls {
             if let Err(e) = keys.seal(HANDSHAKE, out) {
                 return self.fail(e);
             }
+        } else if *kind == HANDSHAKE && (self.flight.offset != 0 || 13 + body.len() > limit) {
+            self.flight.offset = self.plain.fragment(out, body, self.flight.offset, limit)?;
         } else {
             self.plain.write(out, *kind, body)?;
         }
-        // A retry may rewind a partially transmitted flight.
-        if self.flight.cursor <= self.flight.sent {
-            self.retransmissions = self.retransmissions.saturating_add(1);
-        } else {
-            self.flight.sent = self.flight.cursor;
+        if self.flight.offset == 0 {
+            self.flight.cursor += 1;
         }
+        if previous < self.flight.sent {
+            self.retransmissions = self.retransmissions.saturating_add(1);
+        }
+        self.flight.sent = self
+            .flight
+            .sent
+            .max((self.flight.cursor, self.flight.offset));
         Ok(true)
     }
 
@@ -301,7 +319,7 @@ impl Dtls {
                         // The server's last flight may have been lost. Repeat
                         // only for an authenticated retransmission, never on
                         // an unauthenticated copy of an earlier handshake.
-                        self.flight.cursor = 0;
+                        self.flight.rewind();
                     }
                     _ => return Err(Error::Unexpected),
                 }
