@@ -157,6 +157,17 @@ fn setup_crypto_work_for_both_dtls_roles() {
         // side authenticates one additional nomination. Every check succeeds.
         let sample = work::take();
         eprintln!("{PAIRS} pairs, passive={passive}, {sample:?}");
+        // One setup key and two short-term integrity keys per endpoint.
+        // Both roles take one EMS snapshot and two Finished snapshots.
+        // The server also verifies the client's CertificateVerify.
+        assert_eq!(
+            (
+                sample.setup_key.calls,
+                sample.integrity_key.calls,
+                sample.transcript.calls
+            ),
+            (2 * PAIRS, 4 * PAIRS, 7 * PAIRS)
+        );
         assert_eq!(sample.request.calls, 3 * PAIRS);
         assert_eq!(sample.reply.calls, sample.request.calls);
         assert_eq!(sample.agree.calls, 2 * PAIRS);
@@ -727,7 +738,7 @@ fn setup_timeout_preserves_ice_progress_after_releasing_the_transport() {
     *packet.last_mut().unwrap() ^= 1;
     net.b.receive(&mut packet, net.from_a, net.now);
     expired(&mut net.b, net.now, IceProgress::NoBinding);
-    stun::role_conflict(&mut packet, tx, &net.answer.password);
+    stun::role_conflict(&mut packet, tx, net.answer.integrity());
     net.a.receive(&mut packet, net.from_b, net.now);
     expired(&mut net.a, net.now, IceProgress::ErrorOnly);
 
@@ -832,7 +843,7 @@ fn migration_requires_consent_and_preserves_the_admitted_ip() {
             &mut packet,
             [step as u8; 12],
             &username,
-            &net.answer.password,
+            net.answer.integrity(),
             Some((true, 7)),
             true,
         );
@@ -848,7 +859,7 @@ fn migration_requires_consent_and_preserves_the_admitted_ip() {
             while net.b.transmit(&mut packet, net.now).is_some() {}
         }
         let tx = stun::transaction(&packet).unwrap();
-        stun::reply(&mut packet, tx, net.from_b.addr(), &net.offer.password);
+        stun::reply(&mut packet, tx, net.from_b.addr(), net.offer.integrity());
         net.b.receive(&mut packet, address, net.now);
         assert_eq!(net.b.counters().address_changes, 1);
         if step == 0 {

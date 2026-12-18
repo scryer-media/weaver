@@ -113,11 +113,12 @@ pub fn binding_response(data: &[u8], tx: Tx) -> Option<SocketAddr> {
 
 #[cfg(test)]
 pub(crate) fn authenticate<'a>(data: &'a [u8], password: &str) -> Option<Message<'a>> {
-    authenticate_if(data, password, |_| true)
+    let key = integrity_key(password);
+    authenticate_if(data, || &key, |_| true)
 }
-pub(crate) fn authenticate_if<'a>(
+pub(crate) fn authenticate_if<'a, 'k>(
     data: &'a [u8],
-    password: &str,
+    key: impl FnOnce() -> &'k hmac::Key,
     permit: impl FnOnce(&Message<'_>) -> bool,
 ) -> Option<Message<'a>> {
     transaction(data)?;
@@ -187,8 +188,7 @@ pub(crate) fn authenticate_if<'a>(
     } else {
         crate::budget::work::measure(|w| &mut w.reply)
     };
-    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes());
-    hmac::verify(&key, &signed[..end], tag).ok()?;
+    hmac::verify(key(), &signed[..end], tag).ok()?;
     Some(m)
 }
 fn start(buf: &mut Vec<u8>, kind: u16, tx: Tx) {
@@ -208,10 +208,14 @@ fn length(buf: &mut [u8], extra: usize) {
     let n = buf.len() + extra - 20;
     buf[2..4].copy_from_slice(&(n as u16).to_be_bytes());
 }
-fn sign(buf: &mut Vec<u8>, password: &str) {
+pub(crate) fn integrity_key(password: &str) -> hmac::Key {
+    #[cfg(test)]
+    let _probe = crate::budget::work::measure(|w| &mut w.integrity_key);
+    hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes())
+}
+fn sign(buf: &mut Vec<u8>, key: &hmac::Key) {
     length(buf, 24);
-    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes());
-    let tag = hmac::sign(&key, buf);
+    let tag = hmac::sign(key, buf);
     attr(buf, INTEGRITY, tag.as_ref());
     length(buf, 8);
     let crc = crc32fast::hash(buf) ^ XOR;
@@ -221,7 +225,7 @@ pub(crate) fn request(
     buf: &mut Vec<u8>,
     tx: Tx,
     user: &str,
-    password: &str,
+    key: &hmac::Key,
     role: Option<(bool, u64)>,
     nominate: bool,
 ) {
@@ -238,22 +242,22 @@ pub(crate) fn request(
             attr(buf, 0x25, &[])
         }
     }
-    sign(buf, password)
+    sign(buf, key)
 }
-pub(crate) fn unknown_attributes(buf: &mut Vec<u8>, tx: Tx, password: &str, types: &[u8]) {
+pub(crate) fn unknown_attributes(buf: &mut Vec<u8>, tx: Tx, key: &hmac::Key, types: &[u8]) {
     start(buf, 0x111, tx);
     attr(buf, 9, b"\x00\x00\x04\x14Unknown Attribute");
     attr(buf, 10, types);
-    sign(buf, password);
+    sign(buf, key);
 }
 
-pub(crate) fn role_conflict(buf: &mut Vec<u8>, tx: Tx, password: &str) {
+pub(crate) fn role_conflict(buf: &mut Vec<u8>, tx: Tx, key: &hmac::Key) {
     start(buf, 0x111, tx);
     attr(buf, 9, b"\x00\x00\x04\x57Role Conflict");
-    sign(buf, password);
+    sign(buf, key);
 }
 
-pub(crate) fn reply(buf: &mut Vec<u8>, tx: Tx, from: SocketAddr, password: &str) {
+pub(crate) fn reply(buf: &mut Vec<u8>, tx: Tx, from: SocketAddr, key: &hmac::Key) {
     start(buf, 0x101, tx);
     let mut value = vec![0, if from.is_ipv4() { 1 } else { 2 }];
     value.extend((from.port() ^ 0x2112).to_be_bytes());
@@ -265,7 +269,7 @@ pub(crate) fn reply(buf: &mut Vec<u8>, tx: Tx, from: SocketAddr, password: &str)
         *x ^= *b
     }
     attr(buf, 0x20, &value);
-    sign(buf, password)
+    sign(buf, key)
 }
 
 #[cfg(test)]
@@ -280,7 +284,7 @@ pub(crate) fn signed_fixture(
     for &(code, value) in attributes {
         attr(&mut bytes, code, value);
     }
-    sign(&mut bytes, password);
+    sign(&mut bytes, &integrity_key(password));
     bytes
 }
 
@@ -305,7 +309,7 @@ mod tests {
     fn short_term(bytes: &[u8]) -> Message<'_> {
         assert_eq!(transaction(bytes), Some(TRANSACTION));
         let mut rebuilt = bytes[..bytes.len() - 32].to_vec();
-        sign(&mut rebuilt, PASSWORD);
+        sign(&mut rebuilt, &integrity_key(PASSWORD));
         assert_eq!(rebuilt, bytes);
         authenticate(bytes, PASSWORD).unwrap()
     }
@@ -446,7 +450,7 @@ mod tests {
                     &mut packet,
                     tx,
                     &user,
-                    PASSWORD,
+                    &integrity_key(PASSWORD),
                     Some((controlling, tie)),
                     nominate,
                 );
@@ -471,7 +475,7 @@ mod tests {
             let v4 = ([192, 0, 2, n], port).into();
             let v6 = ([0x2001, 0xdb8, 1, 2, 3, 4, 5, u16::from(n)], port).into();
             for address in [v4, v6] {
-                reply(&mut packet, tx, address, PASSWORD);
+                reply(&mut packet, tx, address, &integrity_key(PASSWORD));
                 assert_eq!(transaction(&packet), Some(tx));
                 let message = authenticate(&packet, PASSWORD).unwrap();
                 assert_eq!(message.mapped, Some(address));
@@ -485,7 +489,7 @@ mod tests {
         for value in ["8.8.8.8:9000", "[2606:4700:4700::1111]:5555"] {
             let addr = value.parse().unwrap();
             let mut b = Vec::new();
-            reply(&mut b, [8; 12], addr, "secret");
+            reply(&mut b, [8; 12], addr, &integrity_key("secret"));
             assert_eq!(authenticate(&b, "secret").unwrap().mapped, Some(addr));
         }
     }

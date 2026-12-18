@@ -67,6 +67,7 @@ pub struct Candidate {
 pub struct Description {
     pub(crate) ufrag: String,
     pub(crate) password: Zeroizing<String>,
+    integrity: std::sync::OnceLock<aws_lc_rs::hmac::Key>,
     pub fingerprint: [u8; 32],
     pub setup: Setup,
     pub port: u16,
@@ -123,6 +124,13 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 impl Description {
+    // Reuse the prepared key for this credential only. Inbound packets
+    // must pass the authentication budget before the first preparation.
+    pub(crate) fn integrity(&self) -> &aws_lc_rs::hmac::Key {
+        self.integrity
+            .get_or_init(|| crate::stun::integrity_key(&self.password))
+    }
+
     pub fn local(
         random: [u8; 24],
         fingerprint: [u8; 32],
@@ -137,6 +145,7 @@ impl Description {
         Self {
             ufrag: hex(&random[..8]),
             password: Zeroizing::new(hex(&random[8..])),
+            integrity: Default::default(),
             fingerprint,
             setup,
             port: 5000,
@@ -261,6 +270,7 @@ impl Description {
         Ok(Self {
             ufrag,
             password,
+            integrity: Default::default(),
             fingerprint,
             setup,
             port,

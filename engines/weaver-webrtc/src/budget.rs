@@ -338,6 +338,9 @@ pub(crate) mod work {
 
     #[derive(Clone, Copy, Default, Debug)]
     pub struct Work {
+        pub setup_key: Sample,
+        pub integrity_key: Sample,
+        pub transcript: Sample,
         pub request: Sample,
         pub reply: Sample,
         pub agree: Sample,

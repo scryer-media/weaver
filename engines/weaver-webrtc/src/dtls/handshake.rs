@@ -131,6 +131,8 @@ struct Transcript {
 
 impl Transcript {
     fn hash(&self) -> digest::Digest {
+        #[cfg(test)]
+        let _probe = crate::budget::work::measure(|w| &mut w.transcript);
         self.digest.clone().finish()
     }
 
@@ -165,10 +167,9 @@ impl ClientProof {
         exchange.extend_from_slice(key.compute_public_key()?.as_ref());
         transcript.send(flight, CLIENT_EXCHANGE, &exchange);
         // EMS covers the transcript up to and including ClientKeyExchange.
-        let master = self
-            .randoms
-            .master(key, &self.ephemeral, transcript.hash())?;
-        let signature = self.local.sign(&transcript.hash())?;
+        let hash = transcript.hash();
+        let master = self.randoms.master(key, &self.ephemeral, hash)?;
+        let signature = self.local.sign(&hash)?;
         let mut verify = Vec::new();
         put_signature(&mut verify, signature.as_ref());
         transcript.send(flight, CERTIFICATE_VERIFY, &verify);

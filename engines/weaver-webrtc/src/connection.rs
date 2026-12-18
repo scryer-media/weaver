@@ -67,11 +67,18 @@ impl Drop for Setup<'_> {
     }
 }
 
-impl Setup<'_> {
+struct SetupKey(hmac::Key);
+
+impl SetupKey {
+    fn new(setup: &Setup<'_>) -> Self {
+        #[cfg(test)]
+        let _probe = crate::budget::work::measure(|w| &mut w.setup_key);
+        Self(hmac::Key::new(hmac::HMAC_SHA256, &setup.entropy))
+    }
+
     fn derive<const N: usize>(&self, label: &[u8]) -> [u8; N] {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.entropy);
         let mut output = [0; N];
-        output.copy_from_slice(&hmac::sign(&key, label).as_ref()[..N]);
+        output.copy_from_slice(&hmac::sign(&self.0, label).as_ref()[..N]);
         output
     }
 }
@@ -212,13 +219,21 @@ impl Connection {
         setup: Setup<'_>,
         permit: impl Fn(SocketAddr) -> bool,
     ) -> Result<(Self, Description), Reason> {
+        let key = SetupKey::new(&setup);
         let answer = Description::local(
-            setup.derive(b"ice credentials"),
+            key.derive(b"ice credentials"),
             setup.identity.fingerprint(),
             Some(&offer),
             addresses,
         );
-        let peer = Self::new(SentOffer::new(answer.clone()), offer, false, setup, permit)?;
+        let peer = Self::new(
+            SentOffer::new(answer.clone()),
+            offer,
+            false,
+            setup,
+            key,
+            permit,
+        )?;
         Ok((peer, answer))
     }
 
@@ -228,7 +243,8 @@ impl Connection {
         setup: Setup<'_>,
         permit: impl Fn(SocketAddr) -> bool,
     ) -> Result<Self, Reason> {
-        Self::new(sent, answer, true, setup, permit)
+        let key = SetupKey::new(&setup);
+        Self::new(sent, answer, true, setup, key, permit)
     }
 
     fn new(
@@ -236,6 +252,7 @@ impl Connection {
         remote: Description,
         offerer: bool,
         setup: Setup<'_>,
+        key: SetupKey,
         permit: impl Fn(SocketAddr) -> bool,
     ) -> Result<Self, Reason> {
         if sent.description.fingerprint != setup.identity.fingerprint() {
@@ -259,7 +276,7 @@ impl Connection {
             setup.identity,
             remote.fingerprint,
             now,
-            setup.derive(b"dtls hello"),
+            key.derive(b"dtls hello"),
         )
         .map_err(Reason::Dtls)?;
         let mut association = Association::new(
@@ -269,7 +286,7 @@ impl Connection {
                 local_port: sent.description.port,
                 remote_port: remote.port,
                 max_message_size: remote.max_message_size,
-                entropy: setup.derive(b"sctp association"),
+                entropy: key.derive(b"sctp association"),
             },
             now,
         )
@@ -279,7 +296,7 @@ impl Connection {
             sent,
             remote,
             offerer,
-            setup.derive(b"ice transactions"),
+            key.derive(b"ice transactions"),
             now,
             setup.budget.clone(),
             permit,

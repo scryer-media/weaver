@@ -66,7 +66,12 @@ fn consent_revocation_requires_authenticated_matching_response() {
     assert_eq!(a.consent(&mut packet, at), Some(addr));
     let tx = stun::transaction(&packet).unwrap();
     let mut response = Vec::new();
-    stun::reply(&mut response, tx, addr.addr(), "wrong");
+    stun::reply(
+        &mut response,
+        tx,
+        addr.addr(),
+        &stun::integrity_key("wrong"),
+    );
     a.receive(&response, addr, at, &mut packet);
     assert_eq!(a.pairs[0].consent, Some(now + EXPIRY));
     let password = a.remote.password.to_string();
@@ -100,7 +105,7 @@ fn consent_keeps_a_role_requiring_peer_open_for_over_a_minute() {
                         &mut reply,
                         stun::transaction(&packet).unwrap(),
                         ours.local.candidates[0].address,
-                        &ours.remote.password,
+                        ours.remote.integrity(),
                     );
                     ours.receive(&reply, peer, at, &mut packet);
                 }
@@ -228,7 +233,12 @@ fn mixed_stun_authentication_is_bounded_across_live_peers_and_early_offers() {
                 a.choose(0, start);
                 assert_eq!(a.consent(&mut check, now), Some(from));
                 let tx = stun::transaction(&check).unwrap();
-                stun::reply(&mut bad, tx, candidate(1).addr(), "wrong");
+                stun::reply(
+                    &mut bad,
+                    tx,
+                    candidate(1).addr(),
+                    &stun::integrity_key("wrong"),
+                );
                 let forbidden = stun::signed_fixture(0x111, tx, &[(9, b"\0\0\x04\x03")], "wrong");
                 b.check(&mut check, now).unwrap();
                 let mut offer = SentOffer::new(a.local.clone());
@@ -347,7 +357,12 @@ fn reply_pressure_preserves_consent_transactions_and_revocation_capacity() {
         let from = candidate(source);
         let (mut a, tx) = selected(from);
         let mut wrong = vec![];
-        stun::reply(&mut wrong, tx, candidate(1).addr(), "wrong");
+        stun::reply(
+            &mut wrong,
+            tx,
+            candidate(1).addr(),
+            &stun::integrity_key("wrong"),
+        );
         for _ in 0..125 {
             a.receive(&wrong, from, now, &mut out);
         }
@@ -359,7 +374,7 @@ fn reply_pressure_preserves_consent_transactions_and_revocation_capacity() {
     let from = candidate(21);
     let (mut a, tx) = selected(from);
     let mut valid = vec![];
-    stun::reply(&mut valid, tx, candidate(1).addr(), &a.remote.password);
+    stun::reply(&mut valid, tx, candidate(1).addr(), a.remote.integrity());
     let refill = now + Duration::from_secs(1);
     a.receive(&valid, from, refill - Duration::from_nanos(1), &mut out);
     assert_eq!(crate::budget::work::take().reply.calls, 0);
@@ -445,7 +460,7 @@ fn inbound_check_preempts_backoff_but_respects_pacing() {
         &mut request,
         [7; 12],
         &b.username,
-        &a.local.password,
+        a.local.integrity(),
         Some((false, b.tie)),
         false,
     );
@@ -505,7 +520,7 @@ fn inbound_conflict_switches_role_when_the_peer_wins() {
             &mut req,
             [6; 12],
             &b.username,
-            &a.local.password,
+            a.local.integrity(),
             Some((controlling, if controlling { 6 } else { 4 })),
             false,
         );
@@ -540,7 +555,7 @@ fn incoming_checks_cannot_refresh_consent() {
             &mut packet,
             [tick as u8; 12],
             &b.username,
-            &b.remote.password,
+            b.remote.integrity(),
             None,
             false,
         );
@@ -602,7 +617,12 @@ fn triggered_check_runs_first_but_higher_priority_pair_wins_nomination() {
         let at = now + PACE * i as u32;
         assert_eq!(ice.check(&mut check, at), Some(addr));
         let tx = stun::transaction(&check).unwrap();
-        stun::reply(&mut response, tx, candidate(1).addr(), &ice.remote.password);
+        stun::reply(
+            &mut response,
+            tx,
+            candidate(1).addr(),
+            ice.remote.integrity(),
+        );
         ice.receive(&response, addr, at, &mut check);
     }
     assert_eq!(ice.check(&mut check, now + PACE * 2), Some(candidate(2)));
@@ -626,7 +646,7 @@ fn expired_consent_transaction_cannot_extend_a_later_grant() {
         &mut stale,
         stun::transaction(&check).unwrap(),
         candidate(1).addr(),
-        &b.local.password,
+        b.local.integrity(),
     );
     let second = a.refresh;
     a.consent(&mut check, second).unwrap();
@@ -634,7 +654,7 @@ fn expired_consent_transaction_cannot_extend_a_later_grant() {
         &mut fresh,
         stun::transaction(&check).unwrap(),
         candidate(1).addr(),
-        &b.local.password,
+        b.local.integrity(),
     );
     a.receive(&fresh, candidate(2), second, &mut vec![]);
     a.receive(&stale, candidate(2), first + EXPIRY, &mut vec![]);
@@ -659,7 +679,7 @@ fn full_checklist_allows_rebinding_only_after_a_fresh_check() {
         &mut packet,
         [7; 12],
         &a.username,
-        &a.remote.password,
+        a.remote.integrity(),
         Some((true, 3)),
         true,
     );
@@ -671,7 +691,7 @@ fn full_checklist_allows_rebinding_only_after_a_fresh_check() {
         &mut out,
         stun::transaction(&packet).unwrap(),
         candidate(2).addr(),
-        &a.local.password,
+        a.local.integrity(),
     );
     b.receive(&out, rebound, now, &mut packet);
     assert_eq!(b.selected(now), Some(rebound));
@@ -691,7 +711,7 @@ fn late_success_does_not_change_an_in_flight_nomination() {
         &mut reply,
         stun::transaction(&out).unwrap(),
         candidate(1).addr(),
-        &b.local.password,
+        b.local.integrity(),
     );
     a.receive(&reply, candidate(3), now + PACE, &mut out);
     assert_eq!(a.check(&mut out, now + 2 * PACE), Some(candidate(3)));
@@ -701,7 +721,7 @@ fn late_success_does_not_change_an_in_flight_nomination() {
             .nominate
     );
     let nominate = out.clone();
-    stun::reply(&mut reply, late, candidate(1).addr(), &b.local.password);
+    stun::reply(&mut reply, late, candidate(1).addr(), b.local.integrity());
     a.receive(&reply, candidate(2), now + 3 * PACE, &mut out);
     let retry = a.deadline(now + 3 * PACE).unwrap();
     assert_eq!(a.check(&mut out, retry), Some(candidate(3)));

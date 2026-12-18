@@ -53,13 +53,17 @@ impl SentOffer {
         let Some(tx) = stun::transaction(data) else {
             return false;
         };
-        let Some(m) = stun::authenticate_if(data, &self.description.password, |m| {
-            m.kind == 1
-                && m.username
-                    .and_then(|u| u.split_once(':'))
-                    .is_some_and(|(ours, _)| ours == self.description.ufrag)
-                && budget.request(from.addr().ip(), false, now)
-        }) else {
+        let Some(m) = stun::authenticate_if(
+            data,
+            || self.description.integrity(),
+            |m| {
+                m.kind == 1
+                    && m.username
+                        .and_then(|u| u.split_once(':'))
+                        .is_some_and(|(ours, _)| ours == self.description.ufrag)
+                    && budget.request(from.addr().ip(), false, now)
+            },
+        ) else {
             return false;
         };
         let Some((our, their)) = m.username.and_then(|u| u.split_once(':')) else {
@@ -77,7 +81,7 @@ impl SentOffer {
             return false;
         }
         if !m.unknown.is_empty() {
-            stun::unknown_attributes(out, tx, &self.description.password, &m.unknown);
+            stun::unknown_attributes(out, tx, self.description.integrity(), &m.unknown);
             return true;
         }
         if !self.early.iter().any(|(a, _, _)| *a == from) {
@@ -102,7 +106,7 @@ impl SentOffer {
             }
             self.early.push((from, their.into(), priority));
         }
-        stun::reply(out, tx, from.addr(), &self.description.password);
+        stun::reply(out, tx, from.addr(), self.description.integrity());
         true
     }
 }
@@ -481,7 +485,7 @@ impl Ice {
             out,
             check.id,
             &self.username,
-            &self.remote.password,
+            self.remote.integrity(),
             Some((self.controlling, self.tie)),
             nominate,
         );
@@ -501,7 +505,7 @@ impl Ice {
             out,
             tx,
             &self.username,
-            &self.remote.password,
+            self.remote.integrity(),
             Some((self.controlling, self.tie)),
             false,
         );
@@ -527,17 +531,23 @@ impl Ice {
             return Binding::Dropped;
         };
         if data[..2] == [0, 1] {
-            let Some(m) = stun::authenticate_if(data, &self.local.password, |m| {
-                m.username == Some(self.expected.as_str())
-                    && self
-                        .budget
-                        .request(addr.addr().ip(), self.selected(now) == Some(addr), now)
-            }) else {
+            let Some(m) = stun::authenticate_if(
+                data,
+                || self.local.integrity(),
+                |m| {
+                    m.username == Some(self.expected.as_str())
+                        && self.budget.request(
+                            addr.addr().ip(),
+                            self.selected(now) == Some(addr),
+                            now,
+                        )
+                },
+            ) else {
                 return Binding::Dropped;
             };
             if !m.unknown.is_empty() {
                 self.progress = self.progress.max(IceProgress::ErrorOnly);
-                stun::unknown_attributes(out, tx, &self.local.password, &m.unknown);
+                stun::unknown_attributes(out, tx, self.local.integrity(), &m.unknown);
                 return Binding::Reply;
             }
             if m.controlling.is_some() != m.priority.is_some()
@@ -549,7 +559,7 @@ impl Ice {
                 if controlling == self.controlling {
                     if controlling == (self.tie >= m.tie) {
                         self.progress = self.progress.max(IceProgress::ErrorOnly);
-                        stun::role_conflict(out, tx, &self.local.password);
+                        stun::role_conflict(out, tx, self.local.integrity());
                         return Binding::Reply;
                     }
                     self.switch_role(now);
@@ -572,7 +582,7 @@ impl Ice {
                 return Binding::Dropped;
             }
             self.progress = self.progress.max(IceProgress::RequestOnly);
-            stun::reply(out, tx, addr.addr(), &self.local.password);
+            stun::reply(out, tx, addr.addr(), self.local.integrity());
             return Binding::Reply;
         }
         let Some(i) = self.pairs.iter().position(|p| p.addr == addr) else {
@@ -595,16 +605,18 @@ impl Ice {
         }
         // RFC 8489 §9.1.4: charge each attempted MAC, but leave the UDP
         // transaction pending on a bad MAC or a rate-limited packet.
-        let Some(m) =
-            stun::authenticate_if(data, &self.remote.password, |m| match (m.kind, m.error) {
+        let Some(m) = stun::authenticate_if(
+            data,
+            || self.remote.integrity(),
+            |m| match (m.kind, m.error) {
                 (0x111, Some(403)) => self.budget.reply(now, true, &mut self.revocation_end),
                 (0x111, Some(487)) => self.budget.reply(now, false, &mut self.reply_end),
                 (0x101, None) if m.mapped.is_some() => {
                     self.budget.reply(now, false, &mut self.reply_end)
                 }
                 _ => false,
-            })
-        else {
+            },
+        ) else {
             return Binding::Dropped;
         };
         if m.kind == 0x111 && m.error == Some(487) {
