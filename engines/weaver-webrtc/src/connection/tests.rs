@@ -32,8 +32,22 @@ impl Network {
     }
 
     fn with_addresses(passive: bool, from_a: Allowed, from_b: Allowed) -> Self {
-        let now = Instant::now();
-        let pool = Arc::new(Budget::default());
+        Self::with_pool(
+            passive,
+            from_a,
+            from_b,
+            Arc::new(Budget::default()),
+            Instant::now(),
+        )
+    }
+
+    fn with_pool(
+        passive: bool,
+        from_a: Allowed,
+        from_b: Allowed,
+        pool: Arc<Budget>,
+        now: Instant,
+    ) -> Self {
         let left = Identity::generate(1_800_000_000).unwrap();
         let right = Identity::generate(1_800_000_000).unwrap();
         let mut offer = Description::local([1; 24], left.fingerprint(), None, &[from_a]);
@@ -155,6 +169,77 @@ fn ipv6_candidates_keep_consent_and_carry_encrypted_data() {
     assert_eq!(received.as_ref(), PAYLOAD);
     assert_eq!(net.a.counters().address_changes, 0);
     assert_eq!(net.b.counters().address_changes, 0);
+}
+
+#[test]
+#[ignore = "explicit, 500 live endpoints and one complete turnover in each layout"]
+fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
+    const PAIRS: usize = 250;
+    const CAP: usize = 64 << 20;
+    for count in [1, 8] {
+        let pool = Arc::new(Budget::default());
+        let sessions: Vec<_> = (0..count).map(|_| pool.session()).collect();
+        let mut now = Instant::now();
+        let mut open = |i: usize| {
+            let port = 1000 + 2 * i as u16;
+            let mut pair = Network::with_pool(
+                false,
+                addr(1, port),
+                addr(2, port + 1),
+                sessions[i % count].clone(),
+                now,
+            );
+            pair.open();
+            now = pair.now;
+            // 476 x 128 KiB and 24 x 192 KiB spend exactly 64 MiB per direction.
+            let size = if i % PAIRS < 12 {
+                3 * MIN_GRANT
+            } else {
+                2 * MIN_GRANT
+            };
+            for peer in [&mut pair.a, &mut pair.b] {
+                assert_eq!(peer.grant(size, size), (size, size));
+            }
+            pair
+        };
+        let full = || {
+            assert!(pool.reserve(Class::Receive, 1).is_none());
+            assert!(pool.reserve(Class::Send, 1).is_none());
+            assert!(pool.reserve(Class::Handshake, 16 << 20).is_some());
+        };
+        let mut live: VecDeque<_> = (0..PAIRS).map(&mut open).collect();
+        full();
+        for pair in &mut live {
+            for peer in [&mut pair.a, &mut pair.b] {
+                assert!(peer.write(Bytes::from(vec![0x37; MIN_GRANT])).is_none());
+            }
+            // Leave received data queued on both sides until all endpoints
+            // have written and all outstanding grants are held together.
+            while Network::send(&mut pair.a, &mut pair.b, pair.from_a, pair.from_b, pair.now)
+                || Network::send(&mut pair.b, &mut pair.a, pair.from_b, pair.from_a, pair.now)
+            {
+            }
+        }
+        full();
+        for i in PAIRS..2 * PAIRS {
+            let mut old = live.pop_front().unwrap();
+            for peer in [&mut old.a, &mut old.b] {
+                let mut received = 0;
+                while let Some(bytes) = peer.read() {
+                    assert!(bytes.iter().all(|b| *b == 0x37));
+                    received += bytes.len();
+                }
+                assert_eq!(received, MIN_GRANT);
+            }
+            drop(old);
+            live.push_back(open(i));
+            full();
+        }
+        drop(live);
+        for class in [Class::Receive, Class::Send] {
+            assert!(pool.reserve(class, CAP).is_some());
+        }
+    }
 }
 
 #[test]
