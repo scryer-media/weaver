@@ -848,7 +848,10 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
                 peers: vec![("established", 3), ("connecting", 2)],
                 connects: vec![("tcp", "v4", [7, 3, 1, 1, 2, 0])],
                 dht: None,
-                webrtc: vec![("offers_sent", 3)],
+                webrtc: vec![(
+                    crate::torrents::metrics::WebRtcMetric::Event("offers_sent"),
+                    3,
+                )],
                 ..SessionSeries::default()
             }],
         }),

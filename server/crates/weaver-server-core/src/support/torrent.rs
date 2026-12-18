@@ -1156,7 +1156,11 @@ impl SessionFigures {
             peers: session.peers.clone(),
             connects: session.connects.clone(),
             dht: session.dht,
-            webrtc: session.webrtc.clone(),
+            webrtc: session
+                .webrtc
+                .iter()
+                .map(|(metric, n)| (metric.name(), *n))
+                .collect(),
         }
     }
 

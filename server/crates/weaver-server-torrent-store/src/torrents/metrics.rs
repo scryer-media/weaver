@@ -26,6 +26,7 @@ pub use weaver_torrent::session_stats::snapshot::{UtpCloseReason, UtpStatsSnapsh
 pub use weaver_torrent::session_stats::swarm;
 pub use weaver_torrent::session_stats::tracker;
 pub use weaver_torrent::session_stats::web_seed;
+pub use weaver_torrent::session_stats::webrtc::{WebRtcFamily, WebRtcMetric};
 
 pub use super::files::{FileCallsSnapshot, FileStatsSnapshot};
 
@@ -491,7 +492,7 @@ pub struct SessionSeries {
     /// runs none.
     pub dht_counts: dht::DhtSnapshot,
     /// Fixed engine labels and counts only. No signalling data or addresses.
-    pub webrtc: Vec<(&'static str, u64)>,
+    pub webrtc: Vec<(WebRtcMetric, u64)>,
     /// How the connections peers opened to it ended their way in, counted
     /// since it opened.
     pub incoming: incoming::IncomingSnapshot,
@@ -552,10 +553,16 @@ impl SessionSeries {
         let connections = &stats.connections;
         let connects = connects(&stats);
         let external_ips = session.external_ips();
-        let mut webrtc = session.webrtc_metrics();
+        let mut webrtc = session.webrtc_snapshot();
         if !webrtc.is_empty() {
-            webrtc.push(("unreadable_messages", stats.trackers.unreadable_messages));
-            webrtc.push(("unassigned_refusals", stats.trackers.unassigned_refusals));
+            webrtc.push((
+                WebRtcMetric::Event("unreadable_messages"),
+                stats.trackers.unreadable_messages,
+            ));
+            webrtc.push((
+                WebRtcMetric::Event("unassigned_refusals"),
+                stats.trackers.unassigned_refusals,
+            ));
         }
         Self {
             route: route.to_owned(),

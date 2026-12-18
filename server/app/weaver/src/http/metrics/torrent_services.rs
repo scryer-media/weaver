@@ -18,7 +18,7 @@ use weaver_server_core::torrents::metrics::network::{HolepunchEvent, PortMapResu
 use weaver_server_core::torrents::metrics::swarm::Transport;
 use weaver_server_core::torrents::metrics::tracker::{AnnounceEvent, TrackerKind, TrackerResult};
 use weaver_server_core::torrents::metrics::web_seed::WebSeedResult;
-use weaver_server_core::torrents::metrics::{CheckSeries, SessionSeries};
+use weaver_server_core::torrents::metrics::{CheckSeries, SessionSeries, WebRtcFamily};
 
 use super::catalog as f;
 use super::encode::Encoder;
@@ -67,13 +67,16 @@ pub(super) fn render(out: &mut Encoder, routes: &[SessionSeries]) {
         }
     }
     for session in open() {
-        for &(name, count) in &session.webrtc {
-            let (family, label) = if let Some(state) = name.strip_prefix("connections_") {
-                (&f::TORRENT_WEBRTC_CONNECTIONS, ("state", state))
-            } else if let Some(source) = name.strip_prefix("address_") {
-                (&f::TORRENT_WEBRTC_CANDIDATES, ("source", source))
-            } else {
-                (&f::TORRENT_WEBRTC_EVENTS, ("event", name))
+        for &(metric, count) in &session.webrtc {
+            let (name, series) = metric.descriptor();
+            let (family, label) = match series {
+                WebRtcFamily::Connection(state) => {
+                    (&f::TORRENT_WEBRTC_CONNECTIONS, ("state", state))
+                }
+                WebRtcFamily::Candidate(source) => {
+                    (&f::TORRENT_WEBRTC_CANDIDATES, ("source", source))
+                }
+                WebRtcFamily::Event => (&f::TORRENT_WEBRTC_EVENTS, ("event", name)),
             };
             out.sample(family, &[("route", session.route.as_str()), label], count);
         }

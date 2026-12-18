@@ -4,12 +4,15 @@
 //! Route-local WebRTC counters, failure classification and snapshot.
 use super::*;
 
-const STATES: [&str; 5] = [
-    "connections_checking",
-    "connections_securing",
-    "connections_opening",
-    "connections_open",
-    "connections_closing",
+use crate::session_stats::webrtc::WebRtcMetric;
+use WebRtcMetric::Event;
+
+const STATES: [WebRtcMetric; 5] = [
+    WebRtcMetric::Checking,
+    WebRtcMetric::Securing,
+    WebRtcMetric::Opening,
+    WebRtcMetric::Open,
+    WebRtcMetric::Closing,
 ];
 const ENDS: [&str; 10] = [
     "ended_budget",
@@ -178,66 +181,66 @@ impl Metrics {
     }
 }
 
+fn events<const N: usize>(
+    names: [&'static str; N],
+    counts: &[AtomicU64; N],
+) -> impl Iterator<Item = (WebRtcMetric, u64)> {
+    names
+        .into_iter()
+        .map(Event)
+        .zip(counts.each_ref().map(|n| n.load(Relaxed)))
+}
+
 impl Endpoint {
-    pub(super) fn snapshot(&self) -> Vec<(&'static str, u64)> {
+    pub(super) fn snapshot(&self) -> Vec<(WebRtcMetric, u64)> {
         let m = &self.metrics;
         let mut out = vec![
-            ("offers_sent", self.signal.offers_sent.load(Relaxed)),
-            ("answers_sent", self.signal.answers_sent.load(Relaxed)),
-            ("offers_expired", self.signal.expires()),
-            ("offers_answered", m.answered.load(Relaxed)),
-            ("packets_dropped", m.dropped.load(Relaxed)),
-            ("resends", m.resends.load(Relaxed)),
-            ("peer_address_changes", m.moves.load(Relaxed)),
+            (Event("offers_sent"), self.signal.offers_sent.load(Relaxed)),
+            (
+                Event("answers_sent"),
+                self.signal.answers_sent.load(Relaxed),
+            ),
+            (Event("offers_expired"), self.signal.expires()),
+            (Event("offers_answered"), m.answered.load(Relaxed)),
+            (Event("packets_dropped"), m.dropped.load(Relaxed)),
+            (Event("resends"), m.resends.load(Relaxed)),
+            (Event("peer_address_changes"), m.moves.load(Relaxed)),
         ];
         #[cfg(test)]
-        out.push(("driver_unparks", m.unparks.load(Relaxed)));
+        out.push((Event("driver_unparks"), m.unparks.load(Relaxed)));
         out.extend(
             STATES
                 .into_iter()
                 .zip(m.states.each_ref().map(|v| v.load(Relaxed))),
         );
-        out.extend(
-            ENDS.into_iter()
-                .zip(m.ended.each_ref().map(|v| v.load(Relaxed))),
-        );
-        out.extend(
-            EXITS
-                .into_iter()
-                .zip(m.exits.each_ref().map(|v| v.load(Relaxed))),
-        );
-        out.extend(
-            TIMEOUTS
-                .into_iter()
-                .zip(m.timeouts.each_ref().map(|v| v.load(Relaxed))),
-        );
-        out.extend(
-            ICE_TIMEOUTS
-                .into_iter()
-                .zip(m.ice_progress.each_ref().map(|v| v.load(Relaxed))),
-        );
-        out.extend(
-            SCTP_ENDS
-                .into_iter()
-                .zip(m.sctp.each_ref().map(|v| v.load(Relaxed))),
-        );
+        out.extend(events(ENDS, &m.ended));
+        out.extend(events(EXITS, &m.exits));
+        out.extend(events(TIMEOUTS, &m.timeouts));
+        out.extend(events(ICE_TIMEOUTS, &m.ice_progress));
+        out.extend(events(SCTP_ENDS, &m.sctp));
         // Cause 12 is a subset of peer aborts. Keep both original totals.
-        out.push(("sctp_peer_user_abort", m.user_abort.load(Relaxed)));
-        out.push(("sctp_before_open", m.before_open.load(Relaxed)));
-        out.push(("sctp_after_open", m.after_open.load(Relaxed)));
+        out.push((Event("sctp_peer_user_abort"), m.user_abort.load(Relaxed)));
+        out.push((Event("sctp_before_open"), m.before_open.load(Relaxed)));
+        out.push((Event("sctp_after_open"), m.after_open.load(Relaxed)));
         out.extend([
-            ("setup_timeout_ice_silent", m.ice_input[0].load(Relaxed)),
-            ("setup_timeout_ice_with_input", m.ice_input[1].load(Relaxed)),
             (
-                "sctp_peer_abort_before_open",
+                Event("setup_timeout_ice_silent"),
+                m.ice_input[0].load(Relaxed),
+            ),
+            (
+                Event("setup_timeout_ice_with_input"),
+                m.ice_input[1].load(Relaxed),
+            ),
+            (
+                Event("sctp_peer_abort_before_open"),
                 m.abort_stage[0].load(Relaxed),
             ),
             (
-                "sctp_peer_abort_before_bt_check",
+                Event("sctp_peer_abort_before_bt_check"),
                 m.abort_stage[1].load(Relaxed),
             ),
             (
-                "sctp_peer_abort_after_bt_check",
+                Event("sctp_peer_abort_after_bt_check"),
                 m.abort_stage[2].load(Relaxed),
             ),
         ]);
@@ -259,10 +262,10 @@ impl Endpoint {
             .unwrap_or_default();
         out.extend(
             [
-                "address_route",
-                "address_mapping",
-                "address_dht",
-                "address_stun",
+                WebRtcMetric::Route,
+                WebRtcMetric::Mapping,
+                WebRtcMetric::Dht,
+                WebRtcMetric::Stun,
             ]
             .into_iter()
             .zip(counts),
@@ -295,7 +298,11 @@ mod tests {
         metrics.ended(Reason::Sctp(Sctp::Channel), Stage::Opening);
         metrics.ended(Reason::Sctp(Sctp::PeerAbort), Stage::Open);
         metrics.ended(Reason::Sctp(Sctp::PeerUserAbort), Stage::Open);
-        let report: HashMap<_, _> = endpoint.metrics().into_iter().collect();
+        let report: HashMap<_, _> = endpoint
+            .metrics()
+            .into_iter()
+            .map(|(metric, count)| (metric.name(), count))
+            .collect();
         for (name, count) in [
             ("ended_setup_timeout", 7),
             ("ended_sctp", 5),

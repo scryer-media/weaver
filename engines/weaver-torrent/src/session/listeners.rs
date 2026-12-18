@@ -33,12 +33,25 @@ use super::{
 impl Session {
     /// Route-local counters and gauges with a fixed vocabulary and no peer identifiers.
     pub fn webrtc_metrics(&self) -> Vec<(&'static str, u64)> {
+        self.webrtc_snapshot()
+            .into_iter()
+            .map(|(metric, n)| (metric.name(), n))
+            .collect()
+    }
+
+    pub fn webrtc_snapshot(&self) -> Vec<(crate::session_stats::webrtc::WebRtcMetric, u64)> {
+        use crate::session_stats::webrtc::WebRtcMetric::Event;
         let Some(rtc) = &self.rtc else {
             return Vec::new();
         };
         let mut metrics = rtc.metrics();
-        metrics.extend(self.stats.incoming.rtc_admission());
-        metrics.extend(self.stats.swarm.rtc_ends());
+        let events = self
+            .stats
+            .incoming
+            .rtc_admission()
+            .into_iter()
+            .chain(self.stats.swarm.rtc_ends());
+        metrics.extend(events.map(|(name, n)| (Event(name), n)));
         metrics
     }
 

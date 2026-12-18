@@ -1746,6 +1746,7 @@ fn sample_dht_counts() -> weaver_server_core::torrents::metrics::dht::DhtSnapsho
 }
 
 fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMetrics {
+    use weaver_server_core::torrents::metrics::WebRtcMetric;
     use weaver_server_core::torrents::metrics::{
         FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
         TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason, UtpStatsSnapshot,
@@ -1934,9 +1935,9 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         trackers: sample_trackers(),
         dht_counts: sample_dht_counts(),
         webrtc: vec![
-            ("offers_sent", 4),
-            ("connections_open", 2),
-            ("address_stun", 1),
+            (WebRtcMetric::Event("offers_sent"), 4),
+            (WebRtcMetric::Open, 2),
+            (WebRtcMetric::Stun, 1),
         ],
         incoming: sample_incoming(),
         unchoke_slots_held: 87,

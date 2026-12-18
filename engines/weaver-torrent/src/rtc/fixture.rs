@@ -42,7 +42,7 @@ impl<T: Fixture> RtcEndpoint for T {
     fn trackers(&self) -> TrackerAccess<'_> {
         self.signal().trackers()
     }
-    fn metrics(&self) -> Vec<(&'static str, u64)> {
+    fn metrics(&self) -> Vec<(crate::session_stats::webrtc::WebRtcMetric, u64)> {
         Vec::new()
     }
     fn offers(&self, hash: Id20, tracker: &Url, count: usize) -> anyhow::Result<Vec<LocalOffer>> {

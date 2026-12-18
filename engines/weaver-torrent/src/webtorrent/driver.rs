@@ -463,7 +463,7 @@ impl RtcEndpoint for Endpoint {
         });
     }
 
-    fn metrics(&self) -> Vec<(&'static str, u64)> {
+    fn metrics(&self) -> Vec<(crate::session_stats::webrtc::WebRtcMetric, u64)> {
         self.snapshot()
     }
 }

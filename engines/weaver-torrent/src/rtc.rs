@@ -73,7 +73,7 @@ pub(crate) trait RtcEndpoint: PeerAcceptor {
         offer: Remote,
     ) -> BoxFuture<'a, Option<Description>>;
     fn answered(&self, hash: Id20, tracker: &Url, answer: Remote) -> bool;
-    fn metrics(&self) -> Vec<(&'static str, u64)>;
+    fn metrics(&self) -> Vec<(crate::session_stats::webrtc::WebRtcMetric, u64)>;
     #[cfg(test)]
     fn signalling(&self) -> &Signalling;
     /// None for a route without UDP, zero when every slot is in use.
