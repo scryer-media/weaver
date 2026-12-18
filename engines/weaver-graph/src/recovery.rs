@@ -36,24 +36,27 @@ pub trait Hashing: Send + Sync {
     fn hash(&self, offset: u64, bytes: &[u8]) -> Hashed;
 }
 
-// What a `Hashing` made of some bytes, for its object alone. It is only
-// ever moved, never read in place, so it can cross threads behind a shared
-// reference: the lock is never contended.
-pub struct Hashed(std::sync::Mutex<Box<dyn Any + Send>>);
+// What a `Hashing` made of some bytes, for its object alone, or nothing
+// when the hasher had nothing to do for them.
+pub struct Hashed(Option<Box<dyn Any + Send + Sync>>);
 
 impl Hashed {
-    pub fn new<T: Any + Send>(value: T) -> Self {
-        Self(std::sync::Mutex::new(Box::new(value)))
+    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
+        Self(Some(Box::new(value)))
     }
 
-    // The value, when it is of the type the object made it as.
+    // Nothing made: the hasher was asked while it was off.
+    pub fn empty() -> Self {
+        Self(None)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    // The value, when there is one of the type the object made it as.
     pub fn take<T: Any>(self) -> Option<T> {
-        self.0
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .downcast()
-            .ok()
-            .map(|value| *value)
+        self.0?.downcast().ok().map(|value| *value)
     }
 }
 
@@ -398,7 +401,10 @@ pub trait Recovery {
     }
 
     // A value that changes whenever `hashing` may answer otherwise for some
-    // member. An object that never hashes keeps 0.
+    // member: the object bound, or what vouches for its sets changed. A
+    // member's hasher turned off and on again leaves it where it is: the
+    // hasher answers `Hashed::empty` while off. An object that never hashes
+    // keeps 0.
     fn hashing_version(&self) -> u64 {
         0
     }
