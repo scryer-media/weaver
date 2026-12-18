@@ -16,11 +16,32 @@ async fn congested_address_retains_joined_frames_across_cancelled_drains() {
     let (sender, mut rx) = mpsc::channel(1);
     sender.try_send(Input::Published).unwrap();
     let mut backlog = Backlog::default();
-    let wire = Bytes::from(vec![42; 2048]);
+    let mut data = vec![42; 2028];
+    data[..4].copy_from_slice(&2024u32.to_be_bytes());
+    let wire = Bytes::from(
+        Message {
+            kind: MessageType::Garlic,
+            id: 1,
+            expiration_ms: 12345,
+            payload: &data,
+        }
+        .encode(Header::Standard, 2048)
+        .unwrap(),
+    );
+    let mut bad = wire.to_vec();
+    bad[Header::Standard.size() - 1] ^= 1;
+    let charge = budget.charge(Class::Reassembly, bad.len()).unwrap();
+    assert!(Incoming::joined(&Bytes::from(bad), charge).is_err());
+    assert_eq!(budget.used(Class::Reassembly), 0);
+    let expected = Message::parse(Header::Standard, &wire, 2048).unwrap();
     for _ in 0..PENDING {
         let charge = budget.charge(Class::Reassembly, wire.len()).unwrap();
-        let (packet, held) = Incoming::Joined(&wire, charge).retain(&budget).unwrap();
+        let (packet, held) = Incoming::joined(&wire, charge)
+            .unwrap()
+            .retain(&budget)
+            .unwrap();
         assert_eq!(packet.as_ptr(), wire.as_ptr());
+        assert!(packet.message() == expected);
         backlog
             .push(&budget, &sender, Input::Packet(packet, held))
             .unwrap();

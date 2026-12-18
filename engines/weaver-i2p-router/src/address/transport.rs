@@ -254,7 +254,7 @@ pub struct Outgoing {
     owner: Owner,
     first: RouterHash,
     delivery: Delivery,
-    wire: Bytes,
+    wire: crate::tunnels::Standard,
     _charge: Charge,
 }
 
@@ -316,7 +316,7 @@ impl Outgoing {
         self.first
     }
     pub fn packets<'a>(&'a self, pool: &'a Pool, now: Instant) -> Result<Packets<'a>> {
-        pool.packets(self.owner, self.via, now, self.delivery, &self.wire)
+        pool.standard_packets(self.owner, self.via, now, self.delivery, &self.wire)
             .map_err(|_| Error::Unreachable)
     }
 }
@@ -626,8 +626,7 @@ impl Transport {
             };
             self.counts.streams.queued(packet.wire.len());
             let lease = u64::from(packet.gateway.expires) * 1000;
-            let expiry = Message::parse(Header::Standard, &packet.wire, 65535)
-                .map_or(0, |msg| msg.expiration_ms.min(lease));
+            let expiry = packet.wire.message().expiration_ms.min(lease);
             let wall = crate::tcp::wall(env).unwrap_or(u64::MAX);
             let until = now + Duration::from_millis(expiry.saturating_sub(wall));
             return Ok(Some(Outgoing {
@@ -810,10 +809,8 @@ impl Transport {
                 .budget
                 .charge(Class::Reassembly, msg.payload.len() + 16)
                 .map_err(|_| Error::Busy)?;
-            let wire = msg
-                .encode(Header::Standard, 65535)
-                .map_err(|_| Error::Unreachable)?;
-            (wire.into(), charge)
+            let wire = crate::tunnels::Standard::encode(msg).map_err(|_| Error::Unreachable)?;
+            (wire, charge)
         };
         let input = Input::Packet(wire, charge);
         let sender = &self.port.input;

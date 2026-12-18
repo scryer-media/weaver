@@ -12,13 +12,10 @@ use super::{
 };
 use crate::{Env, streaming::Streams, tcp::worker::Workers};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant, UNIX_EPOCH},
 };
-use weaver_i2p_proto::{
-    i2np::{Header, Message},
-    lease::Lease,
-};
+use weaver_i2p_proto::lease::Lease;
 
 #[cfg(test)]
 mod tests;
@@ -31,7 +28,7 @@ pub(super) enum Out {
 
 pub(super) enum Input {
     Lookup(DestHash, Result<Box<Validated>>),
-    Packet(Bytes, Charge),
+    Packet(crate::tunnels::Standard, Charge),
     Leases(Vec<Lease>),
     Published,
 }
@@ -50,7 +47,9 @@ pub(super) struct Pump<E> {
     counts: Arc<crate::driver::metrics::AddressBytes>,
     workers: Arc<Workers>,
     env: Option<E>,
-    crypto: Option<Crypto>,
+    // Transfer ownership on each worker handoff without copying the
+    // session indices and key material through the job and reply queues.
+    crypto: Option<Box<Crypto>>,
     streams: Streams,
     outbound: watch::Receiver<Arc<[crate::tunnels::TunnelId]>>,
     endpoint: Endpoint,
@@ -66,6 +65,7 @@ pub(super) struct Pump<E> {
     reply: Option<oneshot::Sender<Result<Bytes>>>,
     output: mpsc::Sender<Out>,
     input: mpsc::Receiver<Input>,
+    buffered: VecDeque<Input>,
     _charge: Charge,
 }
 
@@ -146,7 +146,7 @@ impl<E: Env + Sync> Pump<E> {
                 counts,
                 workers,
                 env: Some(env),
-                crypto: Some(crypto),
+                crypto: Some(Box::new(crypto)),
                 streams,
                 outbound,
                 endpoint: open.endpoint,
@@ -162,6 +162,7 @@ impl<E: Env + Sync> Pump<E> {
                 reply: Some(open.reply),
                 output,
                 input: rx,
+                buffered: VecDeque::new(),
                 _charge: charge,
             },
             Port {
@@ -366,36 +367,121 @@ impl<E: Env + Sync> Pump<E> {
             return Ok(());
         }
         let result = self
-            .work(move |crypto, env, now| {
-                let mut packet =
-                    crypto.send(env, peer, data.as_ref().map(|item| item.data.as_ref()), now)?;
-                if let Some(path) = path {
-                    packet.via = Some(path.via);
-                    if path.lease.expires > now && crypto.cache.leases(peer).contains(&path.lease) {
-                        packet.gateway = path.lease;
-                    }
-                }
-                Ok(packet)
-            })
+            .work(move |crypto, env, now| Self::seal(crypto, env, now, peer, data, path))
             .await;
         match result {
-            Ok(packet) => {
-                let charge = self
-                    .crypto
-                    .as_ref()
-                    .unwrap()
-                    .budget
-                    .wait(Class::Links, packet.wire.len())
-                    .await
-                    .map_err(|_| Error::Busy)?;
-                self.output
-                    .send(Out::Packet(packet, charge))
-                    .await
-                    .map_err(|_| Error::Down)
-            }
+            Ok(packet) => self.enqueue(packet).await,
             Err(Error::Down) => Err(Error::Down),
             Err(_) => Ok(()), // Stream retransmission handles dropped packets.
         }
+    }
+
+    fn seal(
+        crypto: &mut Crypto,
+        env: &mut E,
+        now: u32,
+        peer: DestHash,
+        data: Option<crate::streaming::Outbound>,
+        path: Option<crate::streaming::Path>,
+    ) -> Result<Delivery> {
+        let mut packet =
+            crypto.send(env, peer, data.as_ref().map(|item| item.data.as_ref()), now)?;
+        if let Some(path) = path {
+            packet.via = Some(path.via);
+            if path.lease.expires > now && crypto.cache.leases(peer).contains(&path.lease) {
+                packet.gateway = path.lease;
+            }
+        }
+        Ok(packet)
+    }
+
+    async fn enqueue(&mut self, packet: Delivery) -> Result<()> {
+        let charge = self
+            .crypto
+            .as_ref()
+            .unwrap()
+            .budget
+            .wait(Class::Links, packet.wire.len())
+            .await
+            .map_err(|_| Error::Busy)?;
+        self.output
+            .send(Out::Packet(packet, charge))
+            .await
+            .map_err(|_| Error::Down)
+    }
+
+    // Amortize worker handoffs across already-admitted messages. Never wait
+    // for another message to fill the batch or bypass the stream pacer.
+    async fn send_turn(&mut self) -> Result<bool> {
+        use futures::FutureExt;
+        let first = self.next_stream().await?;
+        self.finish();
+        let Some(first) = first else { return Ok(false) };
+        let limit = self.output.capacity().clamp(1, 8);
+        let mut items = Vec::with_capacity(limit);
+        items.push(first);
+        let mut more = true;
+        while items.len() < limit {
+            // A pending signature or budget wait leaves the stream ready.
+            let Some(next) = self.next_stream().now_or_never() else {
+                break;
+            };
+            self.finish();
+            let Some(item) = next? else {
+                more = false;
+                break;
+            };
+            items.push(item);
+        }
+        self.send_batch(items).await?;
+        Ok(more)
+    }
+
+    async fn send_batch(
+        &mut self,
+        items: Vec<(crate::streaming::Outbound, Option<crate::streaming::Path>)>,
+    ) -> Result<()> {
+        let mut rest = items.into_iter();
+        if rest.len() > 1 {
+            let (ready, blocked, tail) = self
+                .work(move |crypto, env, now| {
+                    let mut ready = Vec::with_capacity(rest.len());
+                    let mut blocked = None;
+                    while let Some((item, _)) = rest.as_slice().first() {
+                        if crypto.cache.get(item.peer, now).is_none() {
+                            break;
+                        }
+                        let (item, path) = rest.next().unwrap();
+                        let packet = match Self::seal(crypto, env, now, item.peer, Some(item), path)
+                        {
+                            Ok(packet) => packet,
+                            Err(Error::Down) => return Err(Error::Down),
+                            Err(_) => continue,
+                        };
+                        let Ok(charge) = crypto.budget.charge(Class::Links, packet.wire.len())
+                        else {
+                            blocked = Some(packet);
+                            break;
+                        };
+                        ready.push(Out::Packet(packet, charge));
+                    }
+                    Ok((ready, blocked, rest))
+                })
+                .await?;
+            for out in ready {
+                self.output.send(out).await.map_err(|_| Error::Down)?;
+            }
+            // Publish charged packets before waiting for space. A missed
+            // lease takes the normal lookup path, in original send order.
+            if let Some(packet) = blocked {
+                self.enqueue(packet).await?;
+            }
+            rest = tail;
+        }
+        for (item, path) in rest {
+            self.transmit_on(item.peer, Some(item), path).await?;
+        }
+        Ok(())
     }
 
     async fn event(&mut self, event: Input) -> Result<()> {
@@ -486,63 +572,99 @@ impl<E: Env + Sync> Pump<E> {
                 }
             }
             Input::Packet(wire, charge) => {
-                let bytes = wire.len();
-                let result = self
+                // Drain only the ready prefix. Keep the original charge for
+                // every input and stop at a control or session reply boundary.
+                let mut queue = std::mem::take(&mut self.buffered);
+                queue.push_front(Input::Packet(wire, charge));
+                while queue.len() < 8 && matches!(queue.back(), Some(Input::Packet(..))) {
+                    let Ok(event) = self.input.try_recv() else {
+                        break;
+                    };
+                    queue.push_back(event);
+                }
+                let (frames, tail) = self
                     .work(move |crypto, _, now| {
-                        let msg = Message::parse(Header::Standard, &wire, 65535)
-                            .map_err(|_| Error::Unreachable)?;
-                        let mut received = crypto.receive(msg, now)?;
-                        // In the usual single-clove case, authenticate and
-                        // decompress on this worker pass. A signed close or
-                        // reset may still require the previous stream key.
-                        let decoded = match received.data.as_slice() {
-                            [data] => crate::streaming::Decoded::standalone(
-                                data,
-                                received.peer,
-                                crypto.keys.hash,
-                                now,
-                            ),
-                            _ => None,
-                        };
-                        if decoded.is_some() {
-                            received.data.clear();
+                        let mut frames = Vec::with_capacity(queue.len());
+                        while let Some(Input::Packet(wire, _)) = queue.front() {
+                            let bytes = wire.len();
+                            // Keep large or multi-clove decodes on their own
+                            // pass within the usual worker scratch allowance.
+                            if !frames.is_empty() && bytes > 4096 {
+                                break;
+                            }
+                            let Some(Input::Packet(wire, charge)) = queue.pop_front() else {
+                                unreachable!()
+                            };
+                            let mut received = match crypto.receive(wire.message(), now) {
+                                Ok(received) => received,
+                                Err(error) => {
+                                    frames.push((bytes, Err(error)));
+                                    if error == Error::Down {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            };
+                            // In the usual single-clove case, authenticate and
+                            // decompress on this worker pass. A signed close or
+                            // reset may still require the previous stream key.
+                            let decoded = match received.data.as_slice() {
+                                [data] => crate::streaming::Decoded::standalone(
+                                    data,
+                                    received.peer,
+                                    crypto.keys.hash,
+                                    now,
+                                ),
+                                _ => None,
+                            };
+                            if decoded.is_some() {
+                                received.data.clear();
+                            }
+                            let stop = received.reply || decoded.is_none() || bytes > 4096;
+                            frames.push((bytes, Ok((received, decoded, charge))));
+                            if stop {
+                                break;
+                            }
                         }
-                        Ok((received, decoded, charge))
+                        Ok((frames, queue))
                     })
-                    .await;
-                let (received, decoded, charge) = match result {
-                    Ok(item) => item,
-                    Err(error) => {
-                        self.counts.unclassified.discarded(bytes);
-                        return match error {
-                            Error::Down => Err(Error::Down),
-                            _ => Ok(()),
-                        };
-                    }
-                };
-                self.counts.streams.received(bytes);
-                if let Some(frame) = decoded {
-                    let _ = self
-                        .streams
-                        .decoded(self.env.as_mut().unwrap(), received.peer, frame);
-                }
-                for data in received.data {
-                    let _ = self
-                        .streams
-                        .input(self.env.as_mut().unwrap(), received.peer, data)
-                        .await;
-                }
-                drop(charge);
-                self.finish();
-                if received.reply {
-                    if let Some((item, path)) = self.next_stream().await? {
-                        let matched = item.peer == received.peer;
-                        self.transmit_on(item.peer, Some(item), path).await?;
-                        if matched {
-                            return Ok(());
+                    .await?;
+                self.buffered = tail;
+                for (bytes, result) in frames {
+                    let (received, decoded, charge) = match result {
+                        Ok(item) => item,
+                        Err(error) => {
+                            self.counts.unclassified.discarded(bytes);
+                            if error == Error::Down {
+                                return Err(error);
+                            }
+                            continue;
                         }
+                    };
+                    self.counts.streams.received(bytes);
+                    if let Some(frame) = decoded {
+                        let _ =
+                            self.streams
+                                .decoded(self.env.as_mut().unwrap(), received.peer, frame);
                     }
-                    self.transmit(received.peer, None).await?;
+                    for data in received.data {
+                        let _ = self
+                            .streams
+                            .input(self.env.as_mut().unwrap(), received.peer, data)
+                            .await;
+                    }
+                    drop(charge);
+                    self.finish();
+                    if received.reply {
+                        if let Some((item, path)) = self.next_stream().await? {
+                            let matched = item.peer == received.peer;
+                            self.transmit_on(item.peer, Some(item), path).await?;
+                            if matched {
+                                return Ok(());
+                            }
+                        }
+                        self.transmit(received.peer, None).await?;
+                    }
                 }
             }
         }
@@ -555,14 +677,8 @@ impl<E: Env + Sync> Pump<E> {
             self.route.check()?;
             self.expire_dials(self.env.as_ref().unwrap().now());
             self.finish();
-            for turn in 0..8 {
-                let item = self.next_stream().await?;
-                self.finish();
-                let Some((item, path)) = item else { break };
-                self.transmit_on(item.peer, Some(item), path).await?;
-                if turn == 7 {
-                    ready.notify_one()
-                }
+            if self.send_turn().await? {
+                ready.notify_one();
             }
             let env = self.env.as_ref().unwrap();
             let now = seconds(env)?;
@@ -589,7 +705,12 @@ impl<E: Env + Sync> Pump<E> {
                 .chain(self.wake)
                 .min();
             tokio::select! {
-                event=self.input.recv()=>self.event(event.ok_or(Error::Down)?).await?,
+                event=async {
+                    match self.buffered.pop_front() {
+                        Some(event) => Some(event),
+                        None => self.input.recv().await,
+                    }
+                }=>self.event(event.ok_or(Error::Down)?).await?,
                 cmd=self.endpoint.commands.recv()=>self.command(cmd.ok_or(Error::Down)?,now).await?,
                 _=ready.notified()=>{},
                 _=async {

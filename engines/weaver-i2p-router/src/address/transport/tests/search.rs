@@ -564,7 +564,7 @@ async fn a_burst_spans_turns_and_retains_charges_across_a_path_gap() {
                 tunnel: 77,
                 expires: NOW + 30,
             },
-            wire: msg.encode(Header::Standard, 4096).unwrap().into(),
+            wire: crate::tunnels::Standard::encode(msg).unwrap(),
         };
         let charge = f
             .addr
@@ -653,7 +653,8 @@ async fn sticky_outbound_fails_over_and_address_expires_with_its_paths() {
                 tunnel: 77,
                 expires: NOW + 600,
             },
-            wire: Bytes::from_static(&[2]),
+            wire: crate::tunnels::Standard::encode(message(MessageType::DeliveryStatus, &[0; 12]))
+                .unwrap(),
         };
         f.addr.queued = Some(Out::Packet(
             packet,

@@ -83,7 +83,7 @@ pub(super) struct Delivery {
     pub peer: DestHash,
     pub via: Option<crate::tunnels::TunnelId>,
     pub gateway: Lease,
-    pub wire: Bytes,
+    pub wire: crate::tunnels::Standard,
 }
 
 pub(super) fn draw(env: &mut impl Env) -> u32 {
@@ -562,20 +562,13 @@ impl Crypto {
         };
         let length = (wire.len() - PREFIX) as u32;
         wire[Header::Standard.size()..PREFIX].copy_from_slice(&length.to_be_bytes());
-        Message::finish(
-            Header::Standard,
-            MessageType::Garlic,
-            draw(env),
-            expiry,
-            &mut wire,
-            65535,
-        )
-        .map_err(|_| Error::Unreachable)?;
+        let wire = crate::tunnels::Standard::garlic(wire, draw(env), expiry)
+            .map_err(|_| Error::Unreachable)?;
         Ok(Delivery {
             peer,
             via: None,
             gateway,
-            wire: wire.into(),
+            wire,
         })
     }
 }

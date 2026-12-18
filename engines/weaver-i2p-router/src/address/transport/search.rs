@@ -267,7 +267,8 @@ impl Transport {
                 owner,
                 first: gateway.router,
                 delivery: Delivery::Router(router),
-                wire: wire.into(),
+                wire: crate::tunnels::Standard::parse(wire.into())
+                    .map_err(|_| Error::Unreachable)?,
                 _charge: charge,
             };
             if first_packet.is_none() {

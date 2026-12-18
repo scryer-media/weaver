@@ -7,6 +7,7 @@ use crate::{
     sim::{SimEnv, Simulation},
 };
 use std::task::{Context, Waker};
+use weaver_i2p_proto::i2np::{Header, Message, MessageType};
 
 const NOW: u32 = 1_800_000_000;
 
@@ -91,10 +92,35 @@ impl Fixture {
 #[tokio::test]
 async fn unreadable_packets_never_count_as_stream_traffic() {
     let mut f = Fixture::new().await;
-    let wire = Bytes::from_static(&[0; 16]);
-    let charge = f.budget.charge(Class::Reassembly, wire.len()).unwrap();
-    f.pump.event(Input::Packet(wire, charge)).await.unwrap();
-    assert_eq!(f.pump.counts.unclassified.read().discarded, 16);
+    let wire = || {
+        crate::tunnels::Standard::encode(Message {
+            kind: MessageType::Garlic,
+            id: 1,
+            expiration_ms: u64::from(NOW) * 1000,
+            payload: &[0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0],
+        })
+        .unwrap()
+    };
+    let len = wire().len();
+    let packet = || Input::Packet(wire(), f.budget.charge(Class::Reassembly, len).unwrap());
+    let baseline = f.budget.used(Class::Reassembly);
+    for _ in 0..9 {
+        f.port.input.try_send(packet()).unwrap();
+    }
+    f.port.input.try_send(Input::Published).unwrap();
+    f.port.input.try_send(packet()).unwrap();
+    f.pump.event(packet()).await.unwrap();
+    assert_eq!(f.pump.counts.unclassified.read().discarded, 8 * len as u64);
+    assert_eq!(f.budget.used(Class::Reassembly), baseline + 3 * len);
+    let next = f.pump.input.try_recv().unwrap();
+    f.pump.event(next).await.unwrap();
+    assert_eq!(f.pump.counts.unclassified.read().discarded, 10 * len as u64);
+    assert!(matches!(
+        f.pump.buffered.pop_front(),
+        Some(Input::Published)
+    ));
+    assert!(matches!(f.pump.input.try_recv(), Ok(Input::Packet(..))));
+    assert_eq!(f.budget.used(Class::Reassembly), baseline);
     assert_eq!(f.pump.counts.streams.read().received, 0);
     assert_eq!(f.pump.counts.directory.read().received, 0);
 }
@@ -141,6 +167,64 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
         .await
         .unwrap();
     assert!(matches!(retry.await, Ok(Err(Error::Unreachable))));
+}
+
+#[tokio::test]
+async fn batching_preserves_seeded_packet_order_and_link_charges() {
+    for batch in [true, false] {
+        let mut f = Fixture::new().await;
+        let mut dials = Vec::new();
+        let mut items = Vec::new();
+        let mut expected = Vec::new();
+        for seed in 311..315 {
+            let keys = Keys::generate(&mut f.sim.env(seed)).unwrap();
+            let wire = keys.sign(&lease(NOW + 600), NOW).unwrap();
+            let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+                .unwrap()
+                .verify(NOW)
+                .unwrap();
+            f.pump
+                .crypto
+                .as_mut()
+                .unwrap()
+                .cache
+                .insert(&f.budget, &record, NOW)
+                .unwrap();
+            dials.push(f.dial(keys.hash).await);
+            let item = f.pump.next_stream().await.unwrap().unwrap();
+            expected.push((
+                keys.hash,
+                item.0.data.clone(),
+                Crypto::new(keys, f.budget.clone()).unwrap(),
+            ));
+            items.push(item);
+        }
+        let before = f.budget.used(Class::Links);
+        if batch {
+            f.pump.send_batch(items).await.unwrap();
+        } else {
+            for (item, path) in items {
+                f.pump
+                    .transmit_on(item.peer, Some(item), path)
+                    .await
+                    .unwrap();
+            }
+        }
+        let charged = f.budget.used(Class::Links) - before;
+        let mut bytes = 0;
+        for (peer, data, mut receiver) in expected {
+            let Out::Packet(packet, _) = f.port.out.try_recv().unwrap() else {
+                panic!("missing packet")
+            };
+            assert_eq!(packet.peer, peer);
+            assert_eq!(packet.gateway, lease(NOW + 600)[0]);
+            bytes += packet.wire.len();
+            let message = Message::parse(Header::Standard, &packet.wire, 65535).unwrap();
+            assert_eq!(receiver.receive(message, NOW).unwrap().data, [data]);
+        }
+        assert_eq!(charged, bytes);
+        assert_eq!(f.budget.used(Class::Links), before);
+    }
 }
 
 #[tokio::test]

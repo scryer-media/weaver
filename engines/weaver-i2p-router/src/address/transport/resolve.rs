@@ -345,7 +345,7 @@ impl Transport {
                     owner,
                     first,
                     delivery: Delivery::Router(hint.source),
-                    wire,
+                    wire: crate::tunnels::Standard::parse(wire).map_err(|_| Error::Unreachable)?,
                     _charge: charge,
                 })
             };

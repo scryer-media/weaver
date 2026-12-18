@@ -9,8 +9,8 @@ mod reassembly;
 pub mod select;
 #[cfg(test)]
 mod tests;
-pub(crate) use data::Incoming;
 pub use data::Packets;
+pub(crate) use data::{Incoming, Standard};
 
 use crate::{
     DestHash, Env, Generation, RouterHash,

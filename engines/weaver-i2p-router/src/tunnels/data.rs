@@ -8,19 +8,103 @@ use tunnel::{FOLLOW_HEADER, Fragment, MAX_FRAGMENTS_BYTES};
 
 /// Dispatch borrows single fragments. Only an asynchronous consumer needs
 /// to keep them. Joined packets already own both storage and capacity.
-pub(crate) enum Incoming<'a> {
-    Single(&'a [u8]),
-    Joined(&'a Bytes, Charge),
+pub(crate) struct Incoming<'a> {
+    wire: &'a [u8],
+    owned: Option<(&'a Bytes, Charge)>,
+    msg: Message<'a>,
 }
 
-impl Incoming<'_> {
-    pub(crate) fn retain(self, budget: &Budget) -> Result<(Bytes, Charge)> {
-        match self {
-            Self::Single(wire) => {
-                let charge = budget.charge(Class::Reassembly, wire.len())?;
-                Ok((Bytes::copy_from_slice(wire), charge))
+impl<'a> Incoming<'a> {
+    fn single(wire: &'a [u8]) -> Result<Self> {
+        let msg = Message::parse(Header::Standard, wire, 65535).map_err(|_| Error::Message)?;
+        Ok(Self {
+            wire,
+            owned: None,
+            msg,
+        })
+    }
+
+    pub(crate) fn joined(wire: &'a Bytes, charge: Charge) -> Result<Self> {
+        Ok(Self {
+            owned: Some((wire, charge)),
+            ..Self::single(wire)?
+        })
+    }
+
+    pub(crate) fn retain(self, budget: &Budget) -> Result<(Standard, Charge)> {
+        let (wire, charge) = match self.owned {
+            None => {
+                let charge = budget.charge(Class::Reassembly, self.wire.len())?;
+                (Bytes::copy_from_slice(self.wire), charge)
             }
-            Self::Joined(wire, charge) => Ok((wire.clone(), charge)),
+            Some((wire, charge)) => (wire.clone(), charge),
+        };
+        Ok((Standard::from_message(wire, self.msg), charge))
+    }
+}
+
+/// Immutable standard I2NP frame. Only a successful checksum verification
+/// or local encoding can bind these fields to the retained bytes.
+pub(crate) struct Standard {
+    wire: Bytes,
+    kind: MessageType,
+    id: u32,
+    expiry: u64,
+}
+
+impl std::ops::Deref for Standard {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.wire
+    }
+}
+
+impl Standard {
+    fn from_message(wire: Bytes, msg: Message<'_>) -> Self {
+        Self {
+            wire,
+            kind: msg.kind,
+            id: msg.id,
+            expiry: msg.expiration_ms,
+        }
+    }
+
+    pub(crate) fn parse(wire: Bytes) -> Result<Self> {
+        let msg = Message::parse(Header::Standard, &wire, 65535).map_err(|_| Error::Message)?;
+        let (kind, id, expiry) = (msg.kind, msg.id, msg.expiration_ms);
+        Ok(Self {
+            wire,
+            kind,
+            id,
+            expiry,
+        })
+    }
+
+    pub(crate) fn encode(msg: Message<'_>) -> Result<Self> {
+        let wire = msg
+            .encode(Header::Standard, 65535)
+            .map_err(|_| Error::Message)?;
+        Ok(Self::from_message(wire.into(), msg))
+    }
+
+    pub(crate) fn garlic(mut wire: Vec<u8>, id: u32, expiry: u64) -> Result<Self> {
+        let kind = MessageType::Garlic;
+        Message::finish(Header::Standard, kind, id, expiry, &mut wire, 65535)
+            .map_err(|_| Error::Message)?;
+        Ok(Self {
+            wire: wire.into(),
+            kind,
+            id,
+            expiry,
+        })
+    }
+
+    pub(crate) fn message(&self) -> Message<'_> {
+        Message {
+            kind: self.kind,
+            id: self.id,
+            expiration_ms: self.expiry,
+            payload: &self.wire[Header::Standard.size()..],
         }
     }
 }
@@ -47,11 +131,33 @@ impl Pool {
     ) -> Result<Packets<'a>> {
         let path = self.path(id, owner, false, now)?;
         let msg = Message::parse(Header::Standard, wire, 65535).map_err(|_| Error::Message)?;
+        self.cursor(path, delivery, wire, msg.id)
+    }
+
+    pub(crate) fn standard_packets<'a>(
+        &'a self,
+        owner: Owner,
+        id: TunnelId,
+        now: Instant,
+        delivery: Delivery,
+        wire: &'a Standard,
+    ) -> Result<Packets<'a>> {
+        let path = self.path(id, owner, false, now)?;
+        self.cursor(path, delivery, wire, wire.id)
+    }
+
+    fn cursor<'a>(
+        &'a self,
+        path: &'a Path,
+        delivery: Delivery,
+        wire: &'a [u8],
+        id: u32,
+    ) -> Result<Packets<'a>> {
         let first = MAX_FRAGMENTS_BYTES - delivery.header_len(true);
         if wire.len() > first + 63 * (MAX_FRAGMENTS_BYTES - FOLLOW_HEADER) {
             return Err(Error::TooLong);
         }
-        if msg.id == 0 && wire.len() > MAX_FRAGMENTS_BYTES - delivery.header_len(false) {
+        if id == 0 && wire.len() > MAX_FRAGMENTS_BYTES - delivery.header_len(false) {
             return Err(Error::Message);
         }
         Ok(Packets {
@@ -59,7 +165,7 @@ impl Pool {
             path,
             wire,
             delivery,
-            id: msg.id,
+            id,
             number: 0,
         })
     }
@@ -109,15 +215,15 @@ impl Pool {
                 continue;
             };
             let joined;
-            let (wire, incoming) = match (item.wire, item.charge) {
-                (Cow::Borrowed(wire), None) => (wire, Incoming::Single(wire)),
+            let incoming = match (item.wire, item.charge) {
+                (Cow::Borrowed(wire), None) => Incoming::single(wire)?,
                 (Cow::Owned(wire), Some(charge)) => {
                     joined = Bytes::from(wire);
-                    (joined.as_ref(), Incoming::Joined(&joined, charge))
+                    Incoming::joined(&joined, charge)?
                 }
                 _ => return Err(Error::Fragment),
             };
-            let msg = Message::parse(Header::Standard, wire, 65535).map_err(|_| Error::Message)?;
+            let msg = incoming.msg;
             if weaver_i2p_proto::i2np::expired(msg.expiration_ms, ms) {
                 return Err(Error::Message);
             }
