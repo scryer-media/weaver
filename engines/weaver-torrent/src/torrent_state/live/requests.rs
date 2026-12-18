@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
+    collections::VecDeque,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -19,7 +20,7 @@ use tracing::{debug, trace};
 use crate::{
     Error,
     peer_connection::WriterRequest,
-    piece_tracker::{AcquireRequest, AcquireResult, PickOptions},
+    piece_tracker::{AcquireRequest, AcquireResult, Ask, PickOptions},
     session_stats::swarm::{self},
     type_aliases::PeerHandle,
 };
@@ -345,16 +346,18 @@ impl PeerHandler {
         let released = self
             .live_mut("snub", |live| {
                 live.snub();
+                let mut g = self.state.lock_write("snub");
+                let pieces = g.get_pieces_mut()?;
+                // A block it took of another peer's piece is no longer
+                // held for it.
+                pieces.lapse_blocks_taken_by(self.addr);
                 if on_parole {
                     return Ok(None);
                 }
                 Ok::<_, Error>(
-                    self.state
-                        .lock_write("snub")
-                        .get_pieces_mut()?
-                        .release_piece_blocked_by(self.addr, |chunk| {
-                            live.has_inflight_request(chunk)
-                        }),
+                    pieces.release_piece_blocked_by(self.addr, |chunk| {
+                        live.has_inflight_request(chunk)
+                    }),
                 )
             })
             .transpose()?
@@ -480,9 +483,13 @@ impl PeerHandler {
                 .lock_read("missing chunks")
                 .get_pieces()?
                 .chunks_to_request(next, self.addr)
-                .collect::<Vec<_>>();
+                .map(|chunk| (chunk, false))
+                .collect::<VecDeque<_>>();
+            let mut missing = missing;
 
-            for chunk in missing {
+            // A block another peer took while no one was asked for it is
+            // walked again, after every other block of the piece.
+            while let Some((chunk, last)) = missing.pop_front() {
                 let request = Request {
                     index: next.get(),
                     begin: chunk.offset,
@@ -498,21 +505,44 @@ impl PeerHandler {
                 }
 
                 match self.live_mut("add chunk request", |live| {
-                    // Only the piece's owner requests its chunks. The check
-                    // and the request are one step under this peer's lock,
-                    // so a steal either comes after and cancels the request,
-                    // or comes first and this peer stops requesting.
-                    let owned = self
+                    // Only a peer the block is still for requests it: the
+                    // piece's owner, or the peer that took the block in
+                    // the end game. The check and the request are one step
+                    // under this peer's lock, so a steal either comes after
+                    // and cancels the request, or comes first and this peer
+                    // stops requesting.
+                    let ask = self
                         .state
                         .lock_read("add chunk request")
                         .get_pieces()
-                        .is_ok_and(|pieces| pieces.may_request(next, self.addr));
-                    owned.then(|| live.add_inflight_request(chunk))
+                        .map_or(Ask::NotOurs, |pieces| {
+                            if last {
+                                pieces.ask_last(next, self.addr, &chunk)
+                            } else {
+                                pieces.ask(next, self.addr, &chunk)
+                            }
+                        });
+                    (ask, ask == Ask::Request && live.add_inflight_request(chunk))
                 }) {
-                    Some(Some(true)) => {}
+                    Some((Ask::Request, true)) => {}
                     // Stolen or released: the piece is no longer ours to request.
-                    Some(None) => break,
-                    Some(Some(false)) => {
+                    Some((Ask::NotOurs, _)) => break,
+                    // A copy arrived since the piece's missing blocks were
+                    // listed: it is not asked for.
+                    Some((Ask::Arrived, _)) => {
+                        trace!(?chunk, "arrived already, not asked");
+                        continue;
+                    }
+                    // A peer with nothing else to ask took the block while
+                    // no one was asked for it. It is asked of this peer
+                    // last, by when that peer's copy may have arrived
+                    // (libtorrent `request_a_block` picks a block asked of
+                    // another peer only once no free block is left).
+                    Some((Ask::Taken, _)) => {
+                        missing.push_back((chunk, true));
+                        continue;
+                    }
+                    Some((Ask::Request, false)) => {
                         // The block is asked of the peer already, and is not
                         // asked again: the peer doubled it in the end game
                         // before the piece came back to the queue and to it
