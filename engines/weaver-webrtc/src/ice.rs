@@ -15,6 +15,7 @@ use std::{
 const EXPIRY: Duration = Duration::from_secs(30);
 const PACE: Duration = Duration::from_millis(50);
 const MAX_PAIRS: usize = crate::sdp::MAX_CANDIDATES;
+const MAX_CHECKS: u8 = 7;
 
 #[cfg(test)]
 mod tests;
@@ -79,12 +80,23 @@ impl SentOffer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Check {
+    id: Tx,
+    nominate: bool,
+    expires: Instant,
+}
+
 struct Pair {
     addr: Allowed,
     remote_priority: u32,
     attempt: u8,
+    sent: u8,
+    // RFC 8445 §7.3.1.4 allows a reply after retransmissions stop.
+    // At most MAX_CHECKS - 1 checks can have been superseded.
+    superseded: Vec<(Tx, Instant)>,
     due: Instant,
-    pending: Option<(Tx, bool)>,
+    pending: Option<Check>,
     consent: Option<Instant>,
     nominated: bool,
 }
@@ -210,6 +222,8 @@ impl Ice {
             addr,
             remote_priority,
             attempt: 0,
+            sent: 0,
+            superseded: Vec::new(),
             due: now,
             pending: None,
             consent: None,
@@ -279,6 +293,8 @@ impl Ice {
         for p in &mut self.pairs {
             p.nominated = false;
             p.pending = None;
+            p.superseded.clear();
+            p.sent = 0;
             p.attempt = 0;
             p.due = now;
         }
@@ -301,7 +317,7 @@ impl Ice {
     }
     fn trigger(&mut self, i: usize, now: Instant) {
         let pair = &mut self.pairs[i];
-        if pair.valid(now) || self.triggered.contains(&i) {
+        if pair.valid(now) || pair.sent >= MAX_CHECKS || self.triggered.contains(&i) {
             return;
         }
         pair.attempt = 0;
@@ -315,6 +331,7 @@ impl Ice {
         self.triggered.clear();
         for pair in &mut self.pairs {
             pair.pending = None;
+            pair.superseded.clear();
             pair.nominated = false;
             pair.attempt = 0;
             pair.due = now;
@@ -334,9 +351,9 @@ impl Ice {
             .pairs
             .iter()
             .enumerate()
-            .find(|(_, p)| matches!(p.pending, Some((_, true))))
+            .find(|(_, p)| p.pending.is_some_and(|c| c.nominate))
         {
-            return (p.attempt < 7).then_some((i, p.due, true));
+            return (p.sent < MAX_CHECKS).then_some((i, p.due, true));
         }
         if self.controlling
             && self.chosen.is_none()
@@ -354,7 +371,7 @@ impl Ice {
                 Some(*i) != self.chosen
                     && (self.chosen.is_none() || p.nominated)
                     && !p.valid(now)
-                    && p.attempt < 7
+                    && p.sent < MAX_CHECKS
             })
             .min_by_key(|(_, p)| (p.attempt != 0, p.due, std::cmp::Reverse(self.priority(p))))
             .map(|(i, p)| (i, p.due, false))
@@ -381,21 +398,29 @@ impl Ice {
         self.pace = now + PACE;
         if self.triggered.front() == Some(&i) {
             self.triggered.pop_front();
-            self.pairs[i].pending = None;
+            let pair = &mut self.pairs[i];
+            if let Some(check) = pair.pending.take() {
+                pair.superseded.push((check.id, check.expires));
+            }
         }
-        let tx = if let Some((tx, _)) = self.pairs[i].pending.filter(|(_, n)| *n == nominate) {
+        let check = if let Some(check) = self.pairs[i].pending.filter(|c| c.nominate == nominate) {
             self.retransmissions = self.retransmissions.saturating_add(1);
-            tx
+            check
         } else {
-            self.nonce()
+            Check {
+                id: self.nonce(),
+                nominate,
+                expires: now + EXPIRY,
+            }
         };
         let pair = &mut self.pairs[i];
-        pair.pending = Some((tx, nominate));
+        pair.pending = Some(check);
+        pair.sent += 1;
         pair.due = now + Duration::from_millis(500 << pair.attempt.min(6));
         pair.attempt = pair.attempt.saturating_add(1);
         stun::request(
             out,
-            tx,
+            check.id,
             &self.username,
             &self.remote.password,
             Some((self.controlling, self.tie)),
@@ -491,13 +516,19 @@ impl Ice {
         let Some(i) = self.pairs.iter().position(|p| p.addr == addr) else {
             return Binding::Dropped;
         };
-        let pending = self.pairs[i].pending.filter(|(id, _)| *id == tx);
+        let pending = self.pairs[i]
+            .pending
+            .filter(|c| c.id == tx && now < c.expires);
         let refresh = self
             .outstanding
             .iter()
             .position(|slot| slot.is_some_and(|(id, until)| id == tx && until > now))
             .filter(|_| self.chosen == Some(i));
-        if pending.is_none() && refresh.is_none() {
+        let superseded = self.pairs[i]
+            .superseded
+            .iter()
+            .any(|&(id, until)| id == tx && now < until);
+        if pending.is_none() && refresh.is_none() && !superseded {
             return Binding::Dropped;
         }
         let Some(m) = stun::authenticate(data, &self.remote.password) else {
@@ -525,13 +556,15 @@ impl Ice {
         if let Some(slot) = refresh {
             self.outstanding[slot] = None;
         }
-        if pending.is_some() {
+        if pending.is_some() || superseded {
             self.pairs[i].pending = None;
+            self.pairs[i].superseded.clear();
+            self.pairs[i].sent = 0;
         }
         self.triggered.retain(|index| *index != i);
         self.pairs[i].consent = Some(now + EXPIRY);
         self.pairs[i].attempt = 0;
-        if pending.is_some_and(|(_, nom)| nom) || self.pairs[i].nominated {
+        if pending.is_some_and(|c| c.nominate) || self.pairs[i].nominated {
             self.choose(i, now)
         }
         Binding::Handled

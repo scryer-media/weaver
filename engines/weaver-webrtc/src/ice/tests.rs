@@ -111,6 +111,66 @@ fn consent_keeps_a_role_requiring_peer_open_for_over_a_minute() {
 }
 
 #[test]
+fn crossed_checks_keep_the_original_signed_success() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now);
+    let (mut left, mut right) = (vec![], vec![]);
+    // Independent endpoints have separate global pacers.
+    b.budget = Arc::default();
+    let (mut to_a, mut to_b) = (vec![], vec![]);
+    a.check(&mut left, now).unwrap();
+    b.check(&mut right, now).unwrap();
+    let crossed = now + PACE;
+    assert!(a.receive(&right, candidate(2), crossed, &mut to_b));
+    assert!(b.receive(&left, candidate(1), crossed, &mut to_a));
+    // Both drivers send the triggered check before either original
+    // reply makes the return trip.
+    a.check(&mut left, crossed).unwrap();
+    b.check(&mut right, crossed).unwrap();
+    let later = crossed + PACE;
+    a.receive(&to_a, candidate(2), later, &mut vec![]);
+    b.receive(&to_b, candidate(1), later, &mut vec![]);
+    assert_eq!(a.path(later), Some(candidate(2)));
+    assert_eq!(b.path(later), Some(candidate(1)));
+    a.check(&mut left, later).unwrap();
+    assert!(b.receive(&left, candidate(1), later, &mut to_a));
+    a.receive(&to_a, candidate(2), later, &mut vec![]);
+    assert_eq!(a.selected(later), Some(candidate(2)));
+    assert_eq!(b.selected(later), Some(candidate(1)));
+}
+
+#[test]
+fn superseded_check_expires_from_its_own_send_time() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now);
+    let (mut out, mut reply) = (vec![], vec![]);
+    a.check(&mut out, now).unwrap();
+    assert!(b.receive(&out, candidate(1), now, &mut reply));
+    let later = now + PACE;
+    b.check(&mut out, later).unwrap();
+    assert!(a.receive(&out, candidate(2), later, &mut vec![]));
+    a.check(&mut out, later + PACE).unwrap();
+    a.receive(&reply, candidate(2), now + EXPIRY, &mut vec![]);
+    assert_eq!(a.path(now + EXPIRY), None);
+}
+
+#[test]
+fn repeated_inbound_checks_do_not_restart_the_unanswered_budget() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now);
+    let (mut request, mut out) = (vec![], vec![]);
+    b.check(&mut request, now).unwrap();
+    let mut sent = 0;
+    for n in 0..20 {
+        let at = now + PACE * n;
+        assert!(a.receive(&request, candidate(2), at, &mut out));
+        sent += usize::from(a.check(&mut out, at).is_some());
+    }
+    assert_eq!(sent, 7);
+    assert_eq!(a.path(now + PACE * 20), None);
+}
+
+#[test]
 fn inbound_check_preempts_backoff_but_respects_pacing() {
     let now = Instant::now();
     let (mut a, b) = pair(now);
