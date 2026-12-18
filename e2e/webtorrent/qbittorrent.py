@@ -34,11 +34,25 @@ def blocks(size):
 
 
 class Discovery(asyncio.DatagramProtocol):
+    def __init__(self):
+        self.wait_for_tracker = False
+        self.pending = {}
+
+    def tracker_ready(self):
+        self.wait_for_tracker = False
+        for addr, data in self.pending.items():
+            self.datagram_received(data, addr)
+        self.pending.clear()
+
     def connection_made(self, transport):
         self.transport = transport
 
     def datagram_received(self, data, addr):
         if addr[0] == HOST and len(data) >= 20 and data[:2] == b"\0\1":
+            if self.wait_for_tracker:
+                if len(self.pending) < 8:
+                    self.pending[addr] = data[:20]
+                return
             mapped = struct.pack(">HHHHI", 32, 8, 1, addr[1] ^ 0x2112, 0x7f000001 ^ 0x2112a442)
             self.transport.sendto(b"\x01\x01\0\x0c" + data[4:20] + mapped, addr)
 
@@ -166,7 +180,9 @@ async def main(pair=None):
     done = loop.create_future()
     relay = Relay(pair.send) if pair else Relay()
     await loop.create_datagram_endpoint(lambda: relay, local_addr=(HOST, 0))
-    await loop.create_datagram_endpoint(Discovery, local_addr=(HOST, 3478))
+    discovery = Discovery()
+    discovery.wait_for_tracker = anacrolix
+    await loop.create_datagram_endpoint(lambda: discovery, local_addr=(HOST, 3478))
     peer = bytes.fromhex(cfg["peer"]).decode("latin1")
     offered = False
     pump = None
@@ -179,8 +195,15 @@ async def main(pair=None):
             accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
             writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                          b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+            # anacrolix clears pre-connect offers on WebSocket setup.
+            # A pong proves its receive loop has passed that point.
+            if anacrolix:
+                send(writer, b"ready", 9)
             while True:
                 opcode, data = await receive(stream)
+                if opcode == 10 and data == b"ready" and anacrolix:
+                    discovery.tracker_ready()
+                    continue
                 if opcode == 8:
                     break
                 if opcode == 9:

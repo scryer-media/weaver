@@ -12,6 +12,21 @@ import qbittorrent
 
 
 class RelayTests(unittest.IsolatedAsyncioTestCase):
+    def test_go_peer_gathers_its_candidate_only_after_tracker_ready(self):
+        discovery = qbittorrent.Discovery()
+        discovery.connection_made(MagicMock())
+        discovery.wait_for_tracker = True
+        source = (qbittorrent.HOST, 41234)
+        request = b"\0\1\0\0\x21\x12\xa4\x42" + bytes(range(12))
+        discovery.datagram_received(request, source)
+        discovery.transport.sendto.assert_not_called()
+        discovery.tracker_ready()
+        reply, addr = discovery.transport.sendto.call_args.args
+        self.assertEqual(addr, source)
+        self.assertEqual(reply[4:20], request[4:20])
+        discovery.datagram_received(request, source)
+        self.assertEqual(discovery.transport.sendto.call_count, 2)
+
     async def test_buffered_transfer_services_return_traffic(self):
         loop = asyncio.get_running_loop()
         events = []
