@@ -457,7 +457,9 @@ fn a_flat_job_posts_every_name_as_it_is() {
             nzb.retain(|name| !name.contains(".par"));
             assert_eq!(nzb, sorted);
             // The PAR2 set is the one made before PAR2 was given each
-            // file's set name: pinned from a run of that build.
+            // file's set name: pinned from a run of that build, which wrote
+            // no BLAKE3 index packet. Each file now carries one, left out of
+            // its digest.
             if recovery == Recovery::Par2 {
                 let pinned: Vec<(String, String)> = FLAT_PAR2
                     .iter()
@@ -480,7 +482,8 @@ const FLAT_PAR2: [(&str, &str); 2] = [
     ),
 ];
 
-// Each PAR2 file in `folder`, by name, with the BLAKE3 hash of its bytes.
+// Each PAR2 file in `folder`, by name, with the BLAKE3 hash of its packets
+// other than the BLAKE3 index, which each file holds once.
 fn par2_digests(folder: &Path) -> Vec<(String, String)> {
     let mut digests: Vec<(String, String)> = std::fs::read_dir(folder)
         .unwrap()
@@ -488,10 +491,22 @@ fn par2_digests(folder: &Path) -> Vec<(String, String)> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "par2"))
         .map(|path| {
             let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-            let hash = blake3::hash(&std::fs::read(&path).unwrap())
-                .to_hex()
-                .to_string();
-            (name, hash)
+            let bytes = std::fs::read(&path).unwrap();
+            let mut hasher = blake3::Hasher::new();
+            let mut indexes = 0;
+            let mut at = 0;
+            while at < bytes.len() {
+                let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap());
+                let packet = &bytes[at..at + usize::try_from(length).unwrap()];
+                if packet[48..64] == par2_rs::Blake3Verifier::PACKET_TYPE {
+                    indexes += 1;
+                } else {
+                    hasher.update(packet);
+                }
+                at += packet.len();
+            }
+            assert_eq!(indexes, 1, "{name}");
+            (name, hasher.finalize().to_hex().to_string())
         })
         .collect();
     digests.sort();

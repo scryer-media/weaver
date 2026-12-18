@@ -343,6 +343,7 @@ mod tests {
                 name: name.clone(),
                 size: 4096,
                 blake3: [0; 32],
+                par2_blake3_pin: None,
             });
         }
         assert_eq!(staging_left(&plan, Some(&checkpoint), dir), 0);

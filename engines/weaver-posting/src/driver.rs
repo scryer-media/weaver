@@ -45,7 +45,7 @@ use weaver_nntp::transfer::StableServerId;
 use weaver_nzb::{
     INCOMPLETE_META, INCOMPLETE_META_VALUE, Nzb, NzbCheckFault, NzbError, NzbFile, NzbMeta,
     NzbSegment, PostedFile, PostedManifest, PostedPart, check_nzb_well_formed, check_posted_nzb,
-    file_hash_tags, parse_nzb, write_nzb,
+    file_hash_tags, par2_pin_tags, parse_nzb, write_nzb,
 };
 use weaver_yenc::BodyEncoder;
 
@@ -853,7 +853,10 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             *slot = self.accepted_nzb(&shared.lock());
         }
         match ended {
-            Ok(files) => self.finish(files, accepted).map_err(Halt::Post),
+            Ok(files) => {
+                let pins = staged_pins(&shared.lock().staging);
+                self.finish(files, &pins, accepted).map_err(Halt::Post)
+            }
             Err(Ended::Stopped(error)) => Err(Halt::Post(error)),
             Err(Ended::WorkerFailed) => match worker_error {
                 Some(error) => Err(Halt::Worker(error)),
@@ -942,11 +945,14 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
     }
 
     // The delivered files, their NZB, and the check that it describes them.
-    // An NZB that fails the check goes to `accepted`, marked incomplete, when
-    // it is well formed.
+    // `pins` are the BLAKE3 index pins of the PAR2 index files the job made,
+    // by name; the head carries each after the whole-file hashes. An NZB that
+    // fails the check goes to `accepted`, marked incomplete, when it is well
+    // formed.
     fn finish(
         &self,
         files: Vec<FinishedFile>,
+        pins: &[(String, [u8; 32])],
         accepted: Option<&mut Option<Vec<u8>>>,
     ) -> Result<PostedJob, PostJobError> {
         let job = self.job;
@@ -989,6 +995,10 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
                 article_size: job.article_bytes,
                 crc32: done.hashes.crc32,
                 blake3: done.hashes.blake3,
+                par2_blake3_pin: pins
+                    .iter()
+                    .find(|(name, _)| *name == file.name)
+                    .map(|&(_, pin)| pin),
                 parts: message_ids
                     .iter()
                     .zip(&done.encoded_bytes)
@@ -1010,10 +1020,16 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             .iter()
             .map(|file| (file.name.as_str(), file.crc32, file.blake3))
             .collect();
+        let pin_entries: Vec<(&str, [u8; 32])> = manifest
+            .iter()
+            .filter_map(|file| Some((file.name.as_str(), file.par2_blake3_pin?)))
+            .collect();
+        let mut tags = file_hash_tags(&hash_entries);
+        tags.extend(par2_pin_tags(&pin_entries));
         let nzb = Nzb {
             meta: NzbMeta {
                 title: job.title.clone(),
-                tags: file_hash_tags(&hash_entries),
+                tags,
                 ..NzbMeta::default()
             },
             files: nzb_files,
@@ -1036,6 +1052,15 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             nzb: bytes,
         })
     }
+}
+
+// The BLAKE3 index pins of the files the job made in staging, by name: one
+// for a PAR2 set written with the index, none otherwise.
+fn staged_pins(staging: &[RecoveryFile]) -> Vec<(String, [u8; 32])> {
+    staging
+        .iter()
+        .filter_map(|file| Some((file.name.clone(), file.par2_blake3_pin?)))
+        .collect()
 }
 
 // `nzb` written as a failed job's NZB: `INCOMPLETE_META` as the head's first

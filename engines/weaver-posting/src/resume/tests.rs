@@ -68,11 +68,13 @@ pub(crate) fn checkpoint() -> PostCheckpoint {
                 name: "set.par2".into(),
                 size: 40_000,
                 blake3: [0xa5; 32],
+                par2_blake3_pin: Some([0xc3; 32]),
             },
             RecoveryFile {
                 name: "set.vol0+1.par2".into(),
                 size: 760_000,
                 blake3: [0x5a; 32],
+                par2_blake3_pin: None,
             },
         ],
         files: vec![
@@ -132,31 +134,23 @@ fn a_plan_and_a_checkpoint_each_decode_to_themselves() {
     assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), fresh);
 }
 
-// A checkpoint saved before owed checks were listed (format 2) still loads:
-// its file lists none, so its checks go to any server.
+// A BLAKE3 index pin is kept only for the job's PAR2 index file: on a
+// volume, or on any file of a job that makes no PAR2 set, it is refused.
 #[test]
-fn a_format_2_checkpoint_loads_with_no_owed_checks() {
-    let plan = plan();
-    let mut file = checkpoint().files.remove(0);
-    file.owed.clear();
-    let current = PostCheckpoint {
-        staging: Vec::new(),
-        files: vec![file],
-        archive: None,
-    };
-    let bytes = current.encode().unwrap();
-    // Format 2 is format 3 less the file's owed-server count (the four zero
-    // bytes before the archive's option byte).
-    let (head, tail) = bytes.split_at(bytes.len() - 5);
-    assert_eq!(tail, [0, 0, 0, 0, 0]);
-    let mut old = head.to_vec();
-    old.push(0);
-    old[4..6].copy_from_slice(&2u16.to_le_bytes());
-    assert_eq!(PostCheckpoint::decode(&old, &plan).unwrap(), current);
-    // Format 3 bytes read as format 2 are refused, not misread.
-    let mut misread = bytes.clone();
-    misread[4..6].copy_from_slice(&2u16.to_le_bytes());
-    assert!(PostCheckpoint::decode(&misread, &plan).is_err());
+fn a_pin_on_a_file_other_than_the_par2_index_is_refused() {
+    let refused = Err(ResumeError::Value(
+        "a BLAKE3 index pin on a file other than the PAR2 index",
+    ));
+    let mut on_volume = checkpoint();
+    on_volume.staging[1].par2_blake3_pin = Some([1; 32]);
+    let bytes = on_volume.encode().unwrap();
+    assert_eq!(PostCheckpoint::decode(&bytes, &plan()), refused);
+
+    let mut no_par2 = plan();
+    no_par2.par2 = None;
+    no_par2.settings.recovery = Recovery::None;
+    let bytes = checkpoint().encode().unwrap();
+    assert_eq!(PostCheckpoint::decode(&bytes, &no_par2), refused);
 }
 
 // A checkpoint lists at most `MAX_OWED_CHECKS` owed checks over its files.
@@ -488,7 +482,7 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
     assert_eq!(plan_bytes[4..6], 6u16.to_le_bytes());
-    assert_eq!(checkpoint_bytes[4..6], 3u16.to_le_bytes());
+    assert_eq!(checkpoint_bytes[4..6], 4u16.to_le_bytes());
     // A plan of format 2, saved before PAR3 had a shape of its own, is
     // refused rather than read under the new shape. Format 3 is read (see
     // `a_format_3_plan_reads_each_file_from_its_name`), and so is format 4
@@ -498,11 +492,11 @@ fn an_older_newer_or_unknown_version_is_refused() {
         let refused = ResumeError::Version { found, expected: 6 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
     }
-    // A checkpoint of format 2 is read (see
-    // `a_format_2_checkpoint_loads_with_no_owed_checks`).
-    for found in [0u16, 1, 4] {
+    // A checkpoint of an earlier format, saved before a PAR2 index file
+    // kept its pin, is refused rather than read without one.
+    for found in [0u16, 1, 2, 3, 5] {
         checkpoint_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 3 };
+        let refused = ResumeError::Version { found, expected: 4 };
         assert_eq!(
             PostCheckpoint::decode(&checkpoint_bytes, &plan).unwrap_err(),
             refused
@@ -573,6 +567,7 @@ fn a_staged_name_outside_staging_is_refused() {
         name: "../elsewhere.par2".into(),
         size: 1,
         blake3: [0; 32],
+        par2_blake3_pin: None,
     }];
     let bytes = checkpoint.encode().unwrap();
     assert_eq!(
