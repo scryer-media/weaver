@@ -81,6 +81,13 @@ impl Arrival {
     }
 }
 
+// What the root sets' hashers made of an article of a root member, as the
+// decoder hashed it.
+struct HashedArrival {
+    member: MemberId,
+    hashes: crate::pipeline::ArticleHashes,
+}
+
 // What a write places, carried with it down the tree. New bytes reach the
 // sets over every member that takes them, at any depth, once; bytes placed
 // again from where they went reach none twice.
@@ -474,6 +481,9 @@ pub struct NamespaceWriter {
     // The set whose repair is being acknowledged: only its certified writes
     // retain its settled ruling.
     pub acknowledging: Option<Acknowledging>,
+    // What the root sets' hashers made of the article being delivered, for
+    // the delivery that places it fresh where it was hashed, and no other.
+    hashed: Option<HashedArrival>,
     // A repair's return being applied a slice at a time, until its reader
     // is done.
     applying: Option<Applying>,
@@ -698,6 +708,7 @@ impl NamespaceWriter {
             segments: Vec::new(),
             effects: Vec::new(),
             acknowledging: None,
+            hashed: None,
             applying: None,
             tail: None,
             release_owed: None,
@@ -801,6 +812,47 @@ impl NamespaceWriter {
         self.envelopes
             .write_through(Some(Arc::clone(disk.working())));
         self.disk = Some(disk);
+    }
+
+    // The article about to be delivered to the root's `member` was hashed
+    // as it was decoded: what was made of it goes to each set right after
+    // the set is fed those bytes, fresh, at the offset they were hashed at
+    // (`NamespaceWriter::feed`). Whatever no such feed takes is dropped at
+    // `hashed_arrival_done`.
+    pub fn hashed_arrival(&mut self, member: MemberId, hashes: crate::pipeline::ArticleHashes) {
+        self.hashed = (!hashes.is_empty()).then_some(HashedArrival { member, hashes });
+    }
+
+    pub fn hashed_arrival_done(&mut self) {
+        self.hashed = None;
+    }
+
+    // Hand the set what its hasher made of the fresh bytes of `arrival`,
+    // when they are the bytes it hashed, where it hashed them.
+    fn hand_hashed(&mut self, tree: &mut Tree, set: NodeId, arrival: &Arrival) {
+        let Some(hashed) = self.hashed.as_mut() else {
+            return;
+        };
+        if arrival.node != NodeId::ROOT
+            || arrival.member != hashed.member
+            || arrival.provenance != Provenance::Fresh
+            || arrival.offset != hashed.hashes.offset
+            || arrival.bytes.len() as u64 != hashed.hashes.len
+        {
+            return;
+        }
+        let mut at = 0;
+        while at < hashed.hashes.results.len() {
+            let (to, ..) = &hashed.hashes.results[at];
+            if *to == set {
+                let (_, member_hashed, range, made) = hashed.hashes.results.swap_remove(at);
+                if member_hashed == arrival.member {
+                    tree.hashed(set, member_hashed, range, made);
+                }
+            } else {
+                at += 1;
+            }
+        }
     }
 
     // Before the next piece an object asked for is said again, or the next
@@ -1410,7 +1462,10 @@ impl NamespaceWriter {
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
         let write = Write::new(&arrival, LoopSite::LeafWrite);
-        self.arrive(tree, builder, segments, write, arrival, out)?;
+        let arrived = self.arrive(tree, builder, segments, write, arrival, out);
+        // Bytes released from a hold are not the article's fresh bytes.
+        self.hashed = None;
+        arrived?;
         self.release_held(tree, builder, segments, out)
     }
 

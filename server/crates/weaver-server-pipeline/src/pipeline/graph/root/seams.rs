@@ -219,6 +219,7 @@ impl Pipeline {
         declared_end: Option<u64>,
         segments: Vec<weaver_yenc::Segment>,
         header_name: &str,
+        hashed: crate::pipeline::ArticleHashes,
     ) -> bool {
         let job_id = segment_id.file_id.job_id;
         let limit = self.graph_job_slot_limit(job_id);
@@ -244,7 +245,7 @@ impl Pipeline {
             segments,
         );
         let committed = decoded.bytes.len() as u64;
-        let result = graph.intake(decoded, &mut self.graph_status.repairs, limit);
+        let result = graph.intake_hashed(decoded, hashed, &mut self.graph_status.repairs, limit);
         // A copy the root dropped committed nothing.
         if let Ok(true) = result {
             graph.pending().delivered(committed);

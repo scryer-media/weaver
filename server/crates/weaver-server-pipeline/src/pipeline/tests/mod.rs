@@ -2229,6 +2229,7 @@ async fn submit_decoded_segment_declaring(
                 yenc_name: filename.to_string(),
                 checkpoint_plan: checkpoint_plan(pipeline, file_id),
                 segments,
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: PoolServers::stamped(

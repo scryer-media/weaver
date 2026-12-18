@@ -17,6 +17,7 @@ use super::*;
 use crate::pipeline::graph::lines::Lines;
 
 mod again;
+mod article_hashes;
 mod disk_start;
 mod held_release;
 mod read_back;
@@ -413,6 +414,9 @@ struct Seen {
     // binds reached it, while gated.
     took: Vec<u64>,
     binds: usize,
+    // What the decoder's hashes it was handed came to: the member, the
+    // range, and the value the hash carried.
+    hashed: Vec<(MemberId, ByteRange, u64)>,
 }
 
 // The repair the pretend set makes: read the named member, write a fix.
@@ -601,6 +605,15 @@ impl Recovery for Par {
 
     fn feed(&mut self, _: MemberId, segments: &[Segment]) {
         self.seen.lock().unwrap().fed.extend_from_slice(segments);
+    }
+
+    fn hashed(&mut self, member: MemberId, range: ByteRange, hashed: weaver_graph::Hashed) {
+        let value = hashed.take::<u64>().expect("the pretend set's own hash");
+        self.seen
+            .lock()
+            .unwrap()
+            .hashed
+            .push((member, range, value));
     }
 
     fn verdicts(&self, _: MemberId, _: &mut Vec<SliceVerdict>) {}

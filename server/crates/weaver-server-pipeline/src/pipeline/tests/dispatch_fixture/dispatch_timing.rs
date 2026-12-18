@@ -45,6 +45,7 @@ impl DispatchFixture {
             pressure_clear: true,
             repeated: None,
             works: vec![work],
+            hashing: None,
         });
         self.set_active_connections(1);
         self.set_job_active_connections(job_id, 1);

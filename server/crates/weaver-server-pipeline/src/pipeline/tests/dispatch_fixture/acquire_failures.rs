@@ -54,6 +54,7 @@ fn lease_for(pipeline: &mut Pipeline, job_id: JobId) -> DownloadBatchLease {
         pressure_clear: true,
         repeated: None,
         works,
+        hashing: None,
     }
 }
 

@@ -149,6 +149,7 @@ fn decoded_article(
             len,
             crc32: crc,
         }],
+        hashed: Default::default(),
     }
 }
 
@@ -2279,6 +2280,7 @@ async fn decode_declaring(
                     len,
                     crc32: crc,
                 }],
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: crate::pipeline::PoolServers::stamped(

@@ -61,6 +61,7 @@ fn lease_works_to_new_lane(
         pressure_clear: true,
         repeated: None,
         works,
+        hashing: None,
     };
     pipeline.activate_download_batch_lease(&lease, &Pipeline::activation_items(&lease), true);
     lease
@@ -121,6 +122,7 @@ fn decoded_whole_file(
             yenc_name: filename.to_string(),
             checkpoint_plan: weaver_yenc::CheckpointPlan::None,
             segments: Vec::new(),
+            hashed: Default::default(),
         })),
         attempts: Vec::new(),
         lane_observation: None,

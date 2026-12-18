@@ -242,6 +242,11 @@ pub struct GraphJob {
     // What the root still fetches unasked, kept between reads and brought
     // up to date by `refresh_coming`.
     coming_kept: super::namespace::recovery::ComingKept,
+    // The root sets' hashers by posted file, for leases to carry, and the
+    // `hashing_version` of each root set it was made at. Made again only
+    // when a version changes; `None` while no set hashes anything.
+    hashing: Option<Arc<crate::pipeline::HashingSnapshot>>,
+    hashing_seen: Vec<(NodeId, u64)>,
 }
 
 // Something a step of the job did that the job's events say.
@@ -363,6 +368,8 @@ impl GraphJob {
             moved: 0,
             indexes_kept: None,
             coming_kept: Default::default(),
+            hashing: None,
+            hashing_seen: Vec::new(),
         };
         // What the announcements released may stand for room.
         job.pay_release();
@@ -1645,10 +1652,76 @@ impl GraphJob {
         Ok(took)
     }
 
+    // `intake` for an article whose bytes the root sets' hashers hashed as
+    // it was decoded: each set hears what its hasher made right after the
+    // bytes are fed to it, if they are placed fresh where they were hashed.
+    pub fn intake_hashed(
+        &mut self,
+        decoded: Decoded,
+        hashed: crate::pipeline::ArticleHashes,
+        slots: &mut RepairSlots,
+        limit: usize,
+    ) -> Result<bool, GraphError> {
+        let took = self.take_in_hashed(decoded, hashed, limit)?;
+        if took {
+            self.lend(slots, limit)?;
+        }
+        Ok(took)
+    }
+
+    // The root sets' hashers by posted file, as the job holds them now.
+    pub fn hashing(&self) -> Option<Arc<crate::pipeline::HashingSnapshot>> {
+        self.hashing.clone()
+    }
+
+    // Make the hashers' snapshot again when a root set's
+    // `hashing_version` moved. A set on loan cannot be asked: the snapshot
+    // stands until it is back. Nothing is written and nothing is said.
+    fn refresh_hashing(&mut self) {
+        let sets = self.tree.recovery_nodes(NodeId::ROOT);
+        let mut same = sets.len() == self.hashing_seen.len();
+        let mut seen = Vec::with_capacity(sets.len());
+        for (at, set) in sets.iter().enumerate() {
+            let Some(version) = self.tree.hashing_version(*set) else {
+                return;
+            };
+            same &= self.hashing_seen.get(at) == Some(&(*set, version));
+            seen.push((*set, version));
+        }
+        if same {
+            return;
+        }
+        let mut snapshot = crate::pipeline::HashingSnapshot::default();
+        let mut members = Vec::new();
+        for &(set, version) in &seen {
+            let Some(recovery) = self.tree.recovery(set).filter(|_| version != 0) else {
+                continue;
+            };
+            members.clear();
+            recovery.covered_members(&mut members);
+            for member in &members {
+                if let Some(hashing) = recovery.hashing(*member) {
+                    snapshot.push(member.0, set, hashing);
+                }
+            }
+        }
+        self.hashing = (!snapshot.is_empty()).then(|| Arc::new(snapshot));
+        self.hashing_seen = seen;
+    }
+
     // The article taken in and the runs stepped, with no lend: a caller
     // whose repair slots are shared lends after, holding them only for
     // that. True when the root took the article.
     pub fn take_in(&mut self, decoded: Decoded, limit: usize) -> Result<bool, GraphError> {
+        self.take_in_hashed(decoded, crate::pipeline::ArticleHashes::default(), limit)
+    }
+
+    pub fn take_in_hashed(
+        &mut self,
+        decoded: Decoded,
+        hashed: crate::pipeline::ArticleHashes,
+        limit: usize,
+    ) -> Result<bool, GraphError> {
         let volume = decoded.volume;
         let member = MemberId(volume.0);
         let length = self.root.accepted_length(&decoded);
@@ -1665,14 +1738,18 @@ impl GraphJob {
                 &mut out,
             )?;
         }
-        self.writer.deliver(
+        self.writer.hashed_arrival(member, hashed);
+        let delivered = self.writer.deliver(
             &mut self.tree,
             &mut *self.builder,
             &self.root,
             arrival,
             &mut out,
-        )?;
+        );
+        self.writer.hashed_arrival_done();
+        delivered?;
         self.heard(out)?;
+        self.refresh_hashing();
         self.mark_damage()?;
         self.after_member(volume)?;
         self.step_runs(Vec::new(), limit)?;

@@ -2094,6 +2094,7 @@ impl NamespaceWriter {
                 tree.feed_proven(set, member, &self.segments);
             } else {
                 tree.feed(set, member, &self.segments);
+                self.hand_hashed(tree, set, arrival);
             }
         }
         for set in covering {

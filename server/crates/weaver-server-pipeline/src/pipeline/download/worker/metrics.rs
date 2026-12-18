@@ -1129,6 +1129,7 @@ impl Pipeline {
                             } else {
                                 Vec::new()
                             },
+                            hashed: Default::default(),
                         }
                     }
                     // uuencode declares no offsets, no size and no checksum, so
@@ -1161,6 +1162,7 @@ impl Pipeline {
                             yenc_name: outcome.filename.unwrap_or_default(),
                             checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                             segments: Vec::new(),
+                            hashed: Default::default(),
                         }
                     }
                 }))

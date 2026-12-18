@@ -688,6 +688,10 @@ impl Pipeline {
                 .effective_exclude_servers(job_id, weaver_nntp::ServerSet::EMPTY),
             dial_exclude_servers,
             checkpoint_plans,
+            hashing: self
+                .graph_jobs
+                .get(&job_id)
+                .and_then(|graph| graph.hashing()),
             pressure_clear: pressure.state == DownloadPressureState::Clear,
             repeated: self.repeated_articles.get(&job_id).cloned(),
             works: reserved,

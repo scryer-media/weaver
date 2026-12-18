@@ -143,6 +143,7 @@ pub async fn deliver_declared(
                     len,
                     crc32: par2_rs::checksum::crc32(bytes),
                 }],
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: PoolServers::stamped(
@@ -214,6 +215,7 @@ pub async fn deliver_unanchored_status(
                 // No grid may be published against a position the article
                 // could not state.
                 segments: Vec::new(),
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: PoolServers::stamped(
@@ -293,6 +295,7 @@ pub async fn deliver_damaged_declaring(
                 yenc_name,
                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                 segments: Vec::new(),
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: PoolServers::stamped(

@@ -6,7 +6,9 @@
 // beside it; it verifies them from evidence the namespace hands it as bytes
 // pass, and repairs them by asking up for its recovery data.
 
+use std::any::Any;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::engine::Budget;
 use crate::member::{MemberId, Namespace};
@@ -23,6 +25,42 @@ pub struct Segment {
     // Whether the bytes passed an independent checksum upstream. Only
     // verified segments are evidence; a damaged one marks its slices.
     pub verified: bool,
+}
+
+// A recovery object's hasher for one member's fresh bytes: run where an
+// article is decoded, off the owner's thread, on bytes that sit at `offset`
+// of the member. What it returns is the object's own and opaque to everyone
+// else; it reaches the object through `Recovery::hashed` only when the same
+// bytes are placed fresh at that offset.
+pub trait Hashing: Send + Sync {
+    fn hash(&self, offset: u64, bytes: &[u8]) -> Hashed;
+}
+
+// What a `Hashing` made of some bytes, for its object alone. It is only
+// ever moved, never read in place, so it can cross threads behind a shared
+// reference: the lock is never contended.
+pub struct Hashed(std::sync::Mutex<Box<dyn Any + Send>>);
+
+impl Hashed {
+    pub fn new<T: Any + Send>(value: T) -> Self {
+        Self(std::sync::Mutex::new(Box::new(value)))
+    }
+
+    // The value, when it is of the type the object made it as.
+    pub fn take<T: Any>(self) -> Option<T> {
+        self.0
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .downcast()
+            .ok()
+            .map(|value| *value)
+    }
+}
+
+impl std::fmt::Debug for Hashed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Hashed")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +389,25 @@ pub trait Recovery {
     // taken back for its input: bytes said again keep it when they are what
     // it read. Forgetting input says nothing to a set.
     fn feed(&mut self, member: MemberId, segments: &[Segment]);
+
+    // The hasher for fresh bytes of a covered member, when the object wants
+    // them hashed as they are decoded. `None` when it does not, which is
+    // most objects and most members.
+    fn hashing(&self, _member: MemberId) -> Option<Arc<dyn Hashing>> {
+        None
+    }
+
+    // A value that changes whenever `hashing` may answer otherwise for some
+    // member. An object that never hashes keeps 0.
+    fn hashing_version(&self) -> u64 {
+        0
+    }
+
+    // What `hashing` made of the fresh bytes `range` of the member, handed
+    // over right after `feed` was told of those same bytes. A hasher the
+    // object has since dropped or replaced may still answer: the object
+    // ignores what it no longer waits for.
+    fn hashed(&mut self, _member: MemberId, _range: ByteRange, _hashed: Hashed) {}
 
     // Evidence published while acknowledging this object's own repair.
     // It establishes the ruling's new input rather than invalidating it.

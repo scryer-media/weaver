@@ -151,6 +151,8 @@ impl GraphJob {
             moved: 0,
             indexes_kept: None,
             coming_kept: Default::default(),
+            hashing: None,
+            hashing_seen: Vec::new(),
         };
         for (node, index) in &snapshot.passwords {
             job.offer_again(*node, *index)?;

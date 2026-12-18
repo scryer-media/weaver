@@ -110,6 +110,7 @@ impl DispatchFixture {
             pressure_clear: true,
             repeated: None,
             works: vec![work],
+            hashing: None,
         };
         pipeline.active_download_connections = 1;
         pipeline

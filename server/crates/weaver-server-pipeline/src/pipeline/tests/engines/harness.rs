@@ -2129,6 +2129,7 @@ pub(in crate::pipeline::tests) fn article_decoded(
             },
             checkpoint_plan: weaver_yenc::CheckpointPlan::None,
             segments: Vec::new(),
+            hashed: Default::default(),
         };
     }
     // The part end the header declares is the posted one, whatever of it
@@ -2187,6 +2188,7 @@ pub(in crate::pipeline::tests) fn article_decoded(
         },
         checkpoint_plan,
         segments,
+        hashed: Default::default(),
     }
 }
 
