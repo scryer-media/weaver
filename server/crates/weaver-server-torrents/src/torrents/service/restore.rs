@@ -1238,7 +1238,7 @@ impl TorrentService {
             return;
         }
         if let Some(session) = self.inner.sessions.running_session(&plan).await {
-            self.read_sessions().await;
+            self.inner.sessions.read_attached(&plan.key).await;
             if let Some(joining) = self.joining(job_id, false).await {
                 self.join(job_id, joining, session).await;
             }

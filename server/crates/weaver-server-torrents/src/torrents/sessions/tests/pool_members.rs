@@ -15,6 +15,131 @@ use weaver_server_settings::categories::persistence::CategoriesPersistenceQuerie
 // The category whose torrents route on their own.
 const TV: TorrentScope = TorrentScope::Category(1);
 
+#[test]
+fn placements_share_the_route_and_skip_unneeded_load_reads() {
+    let routes = FakeRoutes::default();
+    routes.route_pool(TV, 1, &[4, 2, 3, 1]);
+    routes.set_member_down(1, true);
+    let route = routes.plan(TV);
+    let reads = std::cell::Cell::new(0);
+    let (placed, pin) = route.place(None, None, |_| {
+        reads.set(reads.get() + 1);
+        0
+    });
+    assert_eq!(pin, Some(2));
+    assert!(
+        std::ptr::eq(route.exits.as_ptr(), placed.exits.as_ptr()),
+        "placing a torrent copied the entire route"
+    );
+    assert_eq!(reads.get(), 1, "lowest live id with zero load wins");
+    let (kept, kept_pin) = route.place(Some(&placed.key), pin, |_| panic!("already pinned"));
+    assert_eq!(kept_pin, pin);
+    assert_eq!(kept.key, placed.key);
+}
+
+#[test]
+fn placements_match_the_linear_walk_across_overlapping_pools() {
+    let routes = FakeRoutes::default();
+    routes.route_ladder(
+        TV,
+        &[
+            FakeExit::Pool(1, vec![3, 2, 1]),
+            FakeExit::Proxy(5),
+            FakeExit::Pool(2, vec![4, 3]),
+        ],
+    );
+    let mut seed = 191u32;
+    for mask in 0..32u32 {
+        for id in 1..=4 {
+            routes.set_member_down(id, mask & (1 << (id - 1)) != 0);
+        }
+        routes.set_proxy_down(5, mask & 16 != 0);
+        let plan = routes.plan(TV);
+        let exits = &plan.exits;
+        let unknown = proxy_key(6);
+        for current in plan.keys().map(Some).chain([None, Some(&unknown)]) {
+            for pin in [None, Some(1), Some(2), Some(3), Some(4), Some(9)] {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let load =
+                    |key: &RouteKey| (seed as usize ^ key.as_str().as_bytes()[0] as usize) % 5;
+                let on = exits.iter().find(|e| {
+                    Some(&e.key) == current || e.members.iter().any(|m| Some(&m.key) == current)
+                });
+                let exit = on
+                    .filter(|e| e.down.is_none())
+                    .or_else(|| exits.iter().find(|e| e.down.is_none()))
+                    .or(on)
+                    .unwrap_or(&exits[0]);
+                let held = exit
+                    .members
+                    .iter()
+                    .find(|m| Some(m.id) == pin)
+                    .or_else(|| exit.members.iter().find(|m| Some(&m.key) == current));
+                let best = held
+                    .filter(|m| m.down.is_none())
+                    .or_else(|| {
+                        exit.members
+                            .iter()
+                            .filter(|m| m.down.is_none())
+                            .min_by_key(|m| (load(&m.key), m.id))
+                    })
+                    .or(held);
+                let expected_pin = if exit.members.is_empty() {
+                    pin.filter(|id| exits.iter().any(|e| e.members.iter().any(|m| m.id == *id)))
+                } else {
+                    best.map(|m| m.id)
+                };
+                let (placed, actual) = plan.place(current, pin, load);
+                assert_eq!(actual, expected_pin);
+                assert_eq!(placed.exit, exit.position);
+                assert_eq!(&placed.key, best.map_or(&exit.key, |m| &m.key));
+                assert_eq!(&placed.down, best.map_or(&exit.down, |m| &m.down));
+                assert_eq!(placed.names, best.map_or(exit.names, |m| m.names));
+            }
+        }
+    }
+}
+
+#[test]
+fn placements_refresh_changed_members_only_across_ten_thousand_torrents() {
+    let routes = FakeRoutes::default();
+    routes.route_pool(TV, 1, &(1..=16).rev().collect::<Vec<_>>());
+    routes.route_pool(TorrentScope::Default, 2, &(5..=20).collect::<Vec<_>>());
+    let plans = [routes.plan(TV), routes.plan(TorrentScope::Default)];
+    let mut loads = std::collections::HashMap::new();
+    let mut placements = Placements::new(loads.clone());
+    let mut assigned = Vec::new();
+    let mut seed = 191u32;
+    for _ in 0..10_000 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let plan = &plans[(seed >> 31) as usize];
+        let pin = seed.is_multiple_of(7).then_some(11);
+        let (expected, expected_pin) =
+            plan.place(None, pin, |key| loads.get(key).copied().unwrap_or(0));
+        let (placed, actual) = placements.place(plan, None, pin);
+        assert_eq!((actual, &placed.key), (expected_pin, &expected.key));
+        *loads.entry(placed.key.clone()).or_default() += 1;
+        assigned.push(placed.key);
+    }
+    // Each pool reads each member once, then at most once per move
+    // affecting it, even when those moves take place on another pool.
+    assert!(placements.refreshed <= 32 + 2 * 10_000);
+
+    // Moving these torrents to new scopes also drops the old member's
+    // load. A shared member can become the next pool's best choice.
+    for key in &assigned {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let plan = &plans[(seed >> 31) as usize];
+        let pin = seed.is_multiple_of(5).then_some(13);
+        let (expected, expected_pin) = plan.place(Some(key), pin, |k| loads[k]);
+        let (placed, actual) = placements.place(plan, Some(key), pin);
+        assert_eq!((actual, &placed.key), (expected_pin, &expected.key));
+        *loads.get_mut(key).unwrap() -= 1;
+        *loads.entry(placed.key).or_default() += 1;
+    }
+    assert!(placements.refreshed <= 32 + 6 * 10_000);
+}
+
 // Proxies 1 to 3, each at a loopback port of its own, a category routed on
 // its own, and the default scope's route on a network whose one leg is a pool
 // of `members`: the legs `routes` opens are that route's, each held to its

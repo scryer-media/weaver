@@ -35,7 +35,7 @@ use crate::settings::{Client, Config, Leaf, TorrentEncryption, TransportRule};
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Heard as IntakeHeard;
 use crate::torrents::layout::PieceLayout;
-use crate::torrents::metrics::{Counters, Published, SessionSeries, TorrentMetrics};
+use crate::torrents::metrics::{Counters, Published, TorrentMetrics};
 use crate::torrents::rate::limit_kind;
 use crate::torrents::sessions::{
     NetworkRoutes, RouteKey, SessionEnv, SessionError, Sessions, encryption_policy,
@@ -1039,10 +1039,6 @@ pub struct Inner {
     // them: a publish of some torrents puts theirs in place. Held while the
     // published torrents are written.
     published_at: Mutex<HashMap<JobId, usize>>,
-    // Each route's session as last read. The tick reads them, and turning
-    // torrents on or off, under the sessions' lock each takes anyway: a
-    // publish from an action never waits on a session that is opening.
-    sessions_read: Mutex<Vec<SessionSeries>>,
     pub counters: Counters,
     // The place in the download queue the next torrent added takes: past
     // every one kept (libtorrent puts a new torrent last in the queue).
@@ -1185,7 +1181,6 @@ impl TorrentService {
                 releases: Default::default(),
                 published: watch::channel(Arc::default()).0,
                 published_at: Mutex::default(),
-                sessions_read: Mutex::default(),
                 counters: Counters::default(),
                 next_queue_position: AtomicI64::new(0),
                 // An empty queue: every slot free.

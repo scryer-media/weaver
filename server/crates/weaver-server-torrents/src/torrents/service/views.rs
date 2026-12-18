@@ -30,7 +30,7 @@ use crate::torrents::{
 use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
 
@@ -710,12 +710,7 @@ impl TorrentService {
             })
             .await;
         self.note_downloading(downloading);
-        let sessions = self
-            .inner
-            .sessions_read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let sessions = self.inner.sessions.series();
         let mut torrents = Vec::with_capacity(listed.len());
         let mut rows = Vec::with_capacity(listed.len());
         for (view, series, totals) in listed {

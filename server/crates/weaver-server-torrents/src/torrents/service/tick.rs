@@ -10,7 +10,7 @@ use crate::settings::SeedingPolicy;
 use crate::torrents::metrics::FetchOutcome;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::sessions::{
-    OPENING, RouteFailure, RouteKey, RoutePlan, SessionError, SessionView,
+    OPENING, Placements, RouteFailure, RouteKey, RoutePlan, SessionError, SessionView,
 };
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::store::TorrentStore;
@@ -108,13 +108,9 @@ pub struct TorrentRoute {
 
 impl TorrentService {
     // Each route's session as it stands, for the exporter: read by the tick,
-    // wherever sessions open or close outside it, and as a torrent is given
-    // its session.
+    // and whenever sessions open or close outside it.
     pub(super) async fn read_sessions(&self) {
-        self.inner
-            .sessions
-            .read_into(&self.inner.sessions_read)
-            .await;
+        self.inner.sessions.refresh_series().await;
     }
 
     // `plan`'s route's open session, opened for `opener` when it is not, and
@@ -126,7 +122,7 @@ impl TorrentService {
         opener: &Identity,
     ) -> Result<Arc<Session>, SessionError> {
         let session = self.inner.sessions.session(plan, opener).await?;
-        self.read_sessions().await;
+        self.inner.sessions.read_attached(&plan.key).await;
         Ok(session)
     }
 
@@ -632,7 +628,7 @@ impl TorrentService {
             }
             // A torrent placed on a pool member this pass counts there for
             // the next one placed.
-            let mut load = load_of(live.values());
+            let mut placements = Placements::new(load_of(live.values()));
             for torrent in live.values_mut() {
                 // An intent in flight delays a move, but a magnet must
                 // still release its hash before we retire the session.
@@ -646,12 +642,11 @@ impl TorrentService {
                 let job_id = torrent.record.job_id;
                 let rule = torrent.rule(&rules);
                 let scope = settings.scope(torrent.record.category_id, rule);
-                let (plan, pin) = plans
+                let route = plans
                     .entry(scope)
-                    .or_insert_with(|| self.inner.sessions.routes().plan(scope))
-                    .place(torrent.route.key(), torrent.record.pool_member, |key| {
-                        load.get(key).copied().unwrap_or(0)
-                    });
+                    .or_insert_with(|| self.inner.sessions.routes().plan(scope));
+                let (plan, pin) =
+                    placements.place(route, torrent.route.key(), torrent.record.pool_member);
                 if !busy {
                     if torrent.record.pool_member != pin {
                         pins.push((job_id, pin));
@@ -667,12 +662,6 @@ impl TorrentService {
                     if torrent.i2p_pending {
                         i2p.push(job_id);
                     }
-                }
-                if torrent.route.key() != Some(&plan.key) {
-                    if let Some(count) = torrent.route.key().and_then(|key| load.get_mut(key)) {
-                        *count = count.saturating_sub(1);
-                    }
-                    *load.entry(plan.key.clone()).or_default() += 1;
                 }
                 if torrent.layout.is_none() {
                     let moved = matches!(
