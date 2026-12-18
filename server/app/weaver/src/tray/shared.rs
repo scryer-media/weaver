@@ -142,7 +142,7 @@ pub(crate) fn is_http_url(url: &str) -> bool {
 // is not byte-for-byte (case-insensitively) the same origin — a different
 // port, a host alias, userinfo smuggled into the authority — is correctly
 // treated as somewhere else.
-fn http_origin(url: &str) -> Option<&str> {
+pub(crate) fn http_origin(url: &str) -> Option<&str> {
     let (scheme, rest) = url.split_once("://")?;
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;

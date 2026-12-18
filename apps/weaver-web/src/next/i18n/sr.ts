@@ -884,6 +884,10 @@ export const nextSr: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver тражи ново издање сваких шест сати.",
   "next.general.checkNow": "Провери сада",
+  "next.general.defaultApp": "Подразумевана апликација за .nzb датотеке",
+  "next.general.defaultAppTorrents":
+    "Подразумевана апликација за .nzb, .torrent и magnet везе",
+  "next.general.makeDefault": "Постави као подразумевану",
   "next.general.checking": "Провера…",
   "next.general.updateFound": "Доступна је v{{version}}",
   "next.general.upToDate": "Ажурно · последња провера {{time}}",

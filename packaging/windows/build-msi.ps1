@@ -30,10 +30,12 @@ $componentGuids = @{
   x64 = @{
     applicationFiles = "{248CAD44-E568-4FCF-8372-A238EA9ED001}"
     startMenuShortcuts = "{EA708F49-D1FA-46BB-8035-EDB0F0CD2ECD}"
+    fileAssociations = "{6E46024E-176C-4094-B8A7-8166657D7032}"
   }
   arm64 = @{
     applicationFiles = "{A52D4F1B-9043-4C4B-ADD6-8A221CD1A158}"
     startMenuShortcuts = "{7A0A64E8-F1C1-41D3-A201-04772ED043BC}"
+    fileAssociations = "{71101B25-446A-4A9D-969E-1CD20835BC24}"
   }
 }
 
@@ -42,7 +44,14 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 }
 
 $stageDir = (Resolve-Path -LiteralPath $StageDir).Path
-foreach ($required in @("weaver.exe", "weaver-tray.exe", "weaver.ico", "LICENSE")) {
+
+# The document icon for .nzb and .torrent files is installed beside the
+# executables. It is part of the MSI only, not of the portable payload staged
+# before this script runs.
+$documentIcon = Join-Path $PSScriptRoot "..\..\server\app\weaver\resources\windows\document.ico"
+Copy-Item -LiteralPath $documentIcon -Destination $stageDir
+
+foreach ($required in @("weaver.exe", "weaver-tray.exe", "weaver.ico", "document.ico", "LICENSE")) {
   if (-not (Test-Path (Join-Path $stageDir $required))) {
     throw "MSI staging directory is missing ${required}: $stageDir"
   }
@@ -68,6 +77,7 @@ New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
   -d "UpgradeCode=$($upgradeCodes[$Architecture])" `
   -d "ApplicationFilesComponentGuid=$($componentGuids[$Architecture].applicationFiles)" `
   -d "StartMenuShortcutsComponentGuid=$($componentGuids[$Architecture].startMenuShortcuts)" `
+  -d "FileAssociationsComponentGuid=$($componentGuids[$Architecture].fileAssociations)" `
   -o $outputPath `
   $source
 if ($LASTEXITCODE -ne 0) {
