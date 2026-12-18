@@ -549,12 +549,22 @@ impl Streams {
                 self.remove(id, Some(ErrorKind::ConnectionAborted));
                 continue;
             }
-            let repair = flow.tx.repair(now);
+            let mut repair = flow.tx.repair(now);
+            let mut probe = false;
+            if matches!(repair, Some((_, _, false)))
+                && flow.lane.coalesce_until.is_some_and(|at| now < at)
+                && flow.tx.can_probe(now)
+                && !flow.rx.has_gaps()
+                && flow.queued_data_size().is_some()
+            {
+                probe = true;
+                repair = None;
+            }
             let size = repair.map(|(bytes, ..)| bytes).or_else(|| {
                 if flow.remote == 0 || !flow.tx.room(now) {
                     return None;
                 }
-                flow.mail.lock().outgoing.front().map(|c| c.bytes.len())
+                flow.queued_data_size()
             });
             let admitted = if let Some(bytes) = size {
                 let old = flow.lane.path;
@@ -579,7 +589,7 @@ impl Streams {
                 true
             };
             let path = flow.lane.path;
-            let resend = if admitted {
+            let resend = if admitted && !probe {
                 flow.tx.retransmit(now)
             } else {
                 Ok(None)
@@ -617,6 +627,9 @@ impl Streams {
             let close = out.packet.close;
             let kind = out.kind;
             if matches!(kind, Kind::Data) {
+                if probe {
+                    flow.tx.probed(now);
+                }
                 flow.lane.reserved = None;
             }
             let peer = flow.peer;
@@ -731,6 +744,16 @@ struct Prepared {
 }
 
 impl Flow {
+    fn queued_data_size(&self) -> Option<usize> {
+        // Match the encoded size used for repairs and ACK credit without
+        // building a packet before admission. Data uses a stored block
+        // (27 bytes including the length prefix), a 22-byte Streaming
+        // header and at most one two-byte delay option. NACKs go alone.
+        let payload = self.mail.lock().outgoing.front()?.bytes.len();
+        let delay = if self.rx.blocked || self.choked { 2 } else { 0 };
+        Some(payload + 27 + 22 + delay)
+    }
+
     fn input(&mut self, packet: Packet, now: Instant, budget: &Budget) -> Result<()> {
         if packet.ack.is_some_and(|through| through >= self.tx.next) {
             return Err(Error::Sequence);
@@ -760,16 +783,16 @@ impl Flow {
         // During recovery, combine in-order ACKs within the original
         // delay bound. Never postpone the first deadline or a gap report.
         self.unacked = self.unacked.saturating_add(1);
-        let batch = if self.lane.coalesce_until.is_some_and(|until| now < until) {
-            4
+        let (batch, delay) = if self.lane.coalesce_until.is_some_and(|until| now < until) {
+            (4, self.tx.ack_delay())
         } else {
-            2
+            (2, ACK_DELAY)
         };
         self.ack = Some(
             if requested || immediate || self.unacked >= batch || self.rx.blocked {
                 now
             } else {
-                self.ack.unwrap_or(now + ACK_DELAY)
+                self.ack.unwrap_or(now + delay)
             },
         );
         Ok(())

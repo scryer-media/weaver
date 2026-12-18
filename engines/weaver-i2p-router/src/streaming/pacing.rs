@@ -17,6 +17,12 @@ const MIN: u64 = 4 * 1024;
 const MAX: u64 = 64 * 1024 * 1024;
 const CELL: u64 = 1024;
 
+// Include garlic and fragmentation overhead. Measure delivery in the
+// same units as reservations, even when a final packet is tiny.
+pub(super) fn cost(bytes: usize) -> u64 {
+    (bytes as u64 + 160).div_ceil(CELL) * CELL
+}
+
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 enum Hop {
     Local(TunnelId),
@@ -48,6 +54,7 @@ struct Meter {
     loss: Option<Instant>,
     probe: Instant,
     dispatch: Instant,
+    inserted: Duration,
     previous: u64,
     sustained: u64,
     loss_rate: Option<u64>,
@@ -70,6 +77,7 @@ impl Meter {
             loss: None,
             probe: now,
             dispatch: now,
+            inserted: Duration::ZERO,
             previous: 0,
             sustained: 0,
             loss_rate: None,
@@ -122,9 +130,16 @@ impl Meter {
             // Small, infrequent probes near the last loss. Accelerate
             // after multiple clean intervals with sustained demand.
             if self.clean >= 2 && self.sustained >= self.rate * 2 / 3 {
-                // A cut can put the estimate below the opening rate.
-                // That does not make a known path a new path again.
-                let step = if self.loss_rate.is_some() {
+                // A relay can drop an entire later flight. Wait for
+                // feedback near a recent loss and avoid a large step
+                // while repairs still account for substantial traffic.
+                let step = if let Some(failed) = self.loss_rate {
+                    if self.rate >= failed * 15 / 16 && self.clean <= 8 && delivery < self.rate {
+                        128
+                    } else {
+                        32
+                    }
+                } else if self.repair_debt > 32 * 4 * CELL {
                     32
                 } else if self.clean >= 12 {
                     2
@@ -133,13 +148,22 @@ impl Meter {
                 } else {
                     32
                 };
-                self.rate = (self.rate + self.rate / step).min(MAX);
+                // Several paced senders can spend a fractional increase
+                // waiting for the next whole cell. Probe one extra cell
+                // per interval across the entire shared path, never per
+                // stream. Bound the probe on very slow paths.
+                let mut increase = self.rate / step;
+                if self.users > 1 && self.sustained >= self.rate * 3 / 4 {
+                    let cell_rate = CELL * 1_000 / INTERVAL.as_millis() as u64;
+                    increase = increase.max(cell_rate.min(self.rate / 8));
+                }
+                self.rate = (self.rate + increase).min(MAX);
             }
         } else {
             self.clean = 0;
         }
-        #[cfg(all(test, feature = "test-support"))]
-        self.trace("ack", delivery);
+        #[cfg(test)]
+        self.trace(now, "ack", delivery);
         self.start = now;
         self.delivered = 0;
     }
@@ -148,7 +172,6 @@ impl Meter {
         // Account even for repairs coalesced into the same rate cut.
         // Bound the history so a blackout cannot suppress growth forever.
         self.repair_debt = (self.repair_debt + 32 * bytes as u64).min(512 * CELL);
-        self.clean = 0;
         // Multiple NACKs and timeouts in one delayed loss interval are
         // evidence about a single flight, even across different streams.
         if self
@@ -157,6 +180,7 @@ impl Meter {
         {
             return;
         }
+        self.clean = 0;
         // Retain only capacity already demonstrated across two intervals.
         // A fresh sample after this repair can confirm it at a lower rate.
         // Repeated loss or an ACK blackout invalidates that history.
@@ -171,7 +195,16 @@ impl Meter {
             self.previous.clamp(INITIAL, MAX)
         } else if gap || self.rate > INITIAL {
             self.loss_rate = Some(self.rate);
-            (self.rate * 7 / 8).max(MIN)
+            // A timeout with continuing delivery can be a lost return
+            // ACK. Hold the clock for one observation, still charging
+            // every repair. A selective gap confirms forward loss.
+            let productive =
+                now.duration_since(self.last_ack) < INTERVAL && self.sustained >= self.rate * 2 / 3;
+            match (productive, gap) {
+                (true, false) => self.rate,
+                (true, true) => (self.rate - self.rate / 16).max(MIN),
+                (false, _) => (self.rate - self.rate / 8).max(MIN),
+            }
         } else {
             // A missing return ACK is not proof of forward congestion.
             // Silence still admits only probes. Selective gaps can lower
@@ -180,24 +213,32 @@ impl Meter {
         };
         self.sustained = 0;
         self.loss = Some(now);
-        #[cfg(all(test, feature = "test-support"))]
-        self.trace(if gap { "gap" } else { "timeout" }, 0);
+        #[cfg(test)]
+        self.trace(now, if gap { "gap" } else { "timeout" }, 0);
         self.start = now;
         self.delivered = 0;
     }
 
-    #[cfg(all(test, feature = "test-support"))]
-    fn trace(&self, event: &str, delivery: u64) {
-        if std::env::var_os("WEAVER_I2P_TRACE_PACING").is_some() {
+    #[cfg(test)]
+    fn trace(&self, now: Instant, event: &str, delivery: u64) {
+        static TRACE: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("WEAVER_I2P_TRACE_PACING").is_some());
+        if *TRACE {
             eprintln!(
-                "pacing {event} users={} delivery={delivery} rate={} clean={} debt={} last_loss_rate={:?}",
-                self.users, self.rate, self.clean, self.repair_debt, self.loss_rate
+                "pacing {event} users={} delivery={delivery} rate={} clean={} debt={} last_loss_rate={:?} interval_ms={} ack_age_ms={}",
+                self.users,
+                self.rate,
+                self.clean,
+                self.repair_debt,
+                self.loss_rate,
+                now.duration_since(self.start).as_millis(),
+                now.duration_since(self.last_ack).as_millis()
             );
         }
     }
 
-    fn available(&self, now: Instant) -> Instant {
-        if self.loss.is_none() {
+    fn available(&self, now: Instant, repair: bool) -> Instant {
+        if self.loss.is_none() && !repair {
             // Allow at most half an interval of startup credit, bounded
             // even on a fast link or after a scheduler stall.
             let credit = Duration::from_micros(8 * CELL * 1_000_000 / self.rate).min(INTERVAL);
@@ -235,8 +276,8 @@ pub(super) struct Pacing {
 pub(super) struct Lane {
     pub path: Option<Path>,
     pub reserved: Option<Instant>,
-    booked: [bool; 2],
-    repair: bool,
+    booked: [Option<Duration>; 2],
+    adjacent: Option<(Instant, u8)>,
     pub coalesce_until: Option<Instant>,
     pub repairing_since: Option<Instant>,
 }
@@ -244,6 +285,7 @@ pub(super) struct Lane {
 impl Pacing {
     pub fn release(&mut self, lane: &mut Lane) {
         lane.reserved = None;
+        lane.adjacent = None;
         lane.coalesce_until = None;
         if let Some(path) = lane.path.take() {
             for hop in path.hops() {
@@ -341,47 +383,84 @@ impl Pacing {
     ) -> bool {
         let Some(path) = lane.path else { return true };
         if lane.reserved.is_none() {
-            lane.booked = [false; 2];
-            lane.repair = false;
+            lane.booked = [None; 2];
         } else if lane.reserved.is_some_and(|at| at > now) {
             return false;
         }
         let hops = path.hops();
+        // With several senders sharing a slow path, spacing every single
+        // packet across all streams can solicit a whole return cell per
+        // packet. Let one cumulative ACK cover a small group. Never take
+        // more than half an interval from other senders on either clock.
+        if let Some((first, remaining)) = lane.adjacent.take()
+            && lane.reserved.is_none()
+            && repair.is_none()
+            && now.duration_since(first) <= Duration::from_millis(2)
+            && hops.iter().all(|hop| {
+                let m = &self.meters[hop];
+                let gap = Duration::from_micros(cost(bytes) * 1_000_000 / m.rate);
+                m.dispatch > now
+                    && m.dispatch + gap <= first + INTERVAL / 2
+                    && m.probe <= now
+                    && now.duration_since(m.last_ack) < INTERVAL
+            })
+        {
+            for hop in &hops {
+                let m = self.meters.get_mut(hop).unwrap();
+                let gap = Duration::from_micros(cost(bytes) * 1_000_000 / m.rate);
+                m.next += gap;
+                m.dispatch += gap;
+                m.inserted += gap;
+            }
+            if remaining > 1 {
+                lane.adjacent = Some((first, remaining - 1));
+            }
+            lane.reserved = Some(now);
+            return true;
+        }
         let mut due = [now; 2];
         for (i, hop) in hops.iter().enumerate() {
+            let meter = &self.meters[hop];
+            if let Some(offset) = lane.booked[i] {
+                // Shift existing bookings together. Otherwise two waiters
+                // can end up racing for the same dispatch time after a pair.
+                let shift = meter.inserted - offset;
+                due[i] = now.max(lane.reserved.unwrap() + shift);
+                lane.booked[i] = Some(meter.inserted);
+            } else {
+                due[i] = now.max(meter.available(now, repair.is_some()));
+            }
+            due[i] = due[i].max(meter.dispatch).max(meter.probe);
+        }
+        let at = due[0].max(due[1]);
+        if at == now && repair.is_some() {
+            lane.repairing_since.get_or_insert(now);
+        }
+        let cost = cost(bytes);
+        for (i, hop) in hops.iter().enumerate() {
             let meter = self.meters.get_mut(hop).unwrap();
-            if let Some((sent, gap)) = repair
-                && !lane.repair
+            // An ACK can retire a queued repair and let fresh data use
+            // its reservation. Charge loss only for a dispatched repair.
+            if at == now
+                && let Some((sent, gap)) = repair
             {
                 meter.loss(now, sent, gap, bytes);
             }
             if meter.loss.is_some() {
                 lane.coalesce_until = Some(now + INTERVAL * 2);
             }
-            if !lane.booked[i] {
-                due[i] = now.max(meter.available(now));
-            }
-            due[i] = due[i].max(meter.dispatch).max(meter.probe);
-        }
-        if repair.is_some() && !lane.repair {
-            lane.repairing_since.get_or_insert(now);
-        }
-        lane.repair |= repair.is_some();
-        let at = due[0].max(due[1]);
-        // Include the garlic and tunnel fragmentation overhead. Even a
-        // tiny packet consumes a complete tunnel cell.
-        let cost = (bytes as u64 + 160).div_ceil(CELL) * CELL;
-        for (i, hop) in hops.iter().enumerate() {
-            let meter = self.meters.get_mut(hop).unwrap();
             // Reserve only the limiting clock. A slow destination must
             // not park unrelated traffic using the same outbound tunnel.
-            if due[i] == at && !lane.booked[i] {
+            if due[i] == at && lane.booked[i].is_none() {
                 meter.next =
                     meter.next.max(at) + Duration::from_micros(cost * 1_000_000 / meter.rate);
-                lane.booked[i] = true;
+                lane.booked[i] = Some(meter.inserted);
             }
             if at == now {
                 meter.sent(now, cost);
+                if repair.is_none() && meter.users > 1 && meter.loss.is_some() && meter.clean > 0 {
+                    lane.adjacent = Some((now, 2));
+                }
             }
         }
         lane.reserved = Some(at);
@@ -462,6 +541,39 @@ mod tests {
             assert_eq!(lanes[1].reserved, Some(due));
             assert!(pacing.admit(&mut lanes[2], now, 1700, None));
             assert!(pacing.admit(&mut lanes[1], due, 1700, None));
+        }
+    }
+
+    #[test]
+    fn a_late_ack_can_replace_a_queued_repair_without_charging_loss() {
+        let now = Instant::now();
+        for cancelled in [false, true] {
+            let mut pacing = Pacing::default();
+            let mut lanes = [Lane::default(), Lane::default()];
+            for lane in &mut lanes {
+                pacing.select(lane, &[TunnelId::fixture(1)], &[lease(1)], 0, 1, now);
+            }
+            assert!(pacing.admit(&mut lanes[0], now, 1700, None));
+            let repair = Some((now, false));
+            let lane = &mut lanes[1];
+            assert!(!pacing.admit(lane, now, 1700, repair));
+            let due = lane.reserved.unwrap();
+            let hop = lane.path.unwrap().hops()[0];
+            let booked = pacing.meters[&hop].next;
+            assert!(!pacing.admit(lane, now + ACK_DELAY, 1700, repair));
+            assert_eq!(pacing.meters[&hop].next, booked);
+            assert!(lane.repairing_since.is_none());
+            assert!(pacing.meters.values().all(|m| m.loss.is_none()));
+            if cancelled {
+                pacing.ack(lane, now + ACK_DELAY, 2 * CELL);
+            }
+            let pending = if cancelled { None } else { repair };
+            assert!(pacing.admit(lane, due, 1700, pending));
+            assert_eq!(lane.repairing_since.is_some(), !cancelled);
+            for meter in pacing.meters.values() {
+                assert_eq!(meter.loss.is_some(), !cancelled);
+                assert_eq!(meter.repair_debt, if cancelled { 0 } else { 32 * 1700 });
+            }
         }
     }
 
@@ -559,6 +671,29 @@ mod tests {
     }
 
     #[test]
+    fn productive_intervals_soften_the_cut_but_do_not_immediately_retry_the_failed_rate() {
+        let start = Instant::now();
+        for cells in [3, 12] {
+            let mut meter = Meter::new(start);
+            for _ in 0..6 {
+                meter.loss(start, start, true, 1861);
+            }
+            let cut = start + INTERVAL * 2;
+            meter.ack(start + INTERVAL, cells * CELL);
+            meter.ack(cut, cells * CELL);
+            let failed = meter.rate;
+            meter.loss(cut, cut - INTERVAL, true, 1861);
+            let reduced = meter.rate;
+            assert_eq!(reduced, failed * if cells == 12 { 15 } else { 14 } / 16);
+            for i in 1..=8 {
+                meter.ack(cut + INTERVAL * i, 11 * CELL);
+            }
+            assert!(meter.rate > reduced);
+            assert!(meter.rate < failed);
+        }
+    }
+
+    #[test]
     fn a_return_blackout_and_old_flight_do_not_compound_the_forward_cut() {
         let start = Instant::now();
         let mut meter = Meter::new(start);
@@ -574,6 +709,42 @@ mod tests {
         let now = first + INTERVAL * 12;
         meter.loss(now, now - INTERVAL, true, 1700);
         assert!(meter.rate < INITIAL);
+    }
+
+    #[test]
+    fn shared_probe_is_one_cell_per_interval_independent_of_sender_count() {
+        let start = Instant::now();
+        for users in [2, 3, 32] {
+            let mut meter = Meter::new(start);
+            meter.users = users;
+            for _ in 0..6 {
+                meter.loss(start, start, false, 1861);
+            }
+            meter.ack(start + INTERVAL, 12 * CELL);
+            assert_eq!(meter.rate, INITIAL);
+            meter.ack(start + INTERVAL * 2, 12 * CELL);
+            assert_eq!(meter.rate, INITIAL + 2 * CELL);
+        }
+    }
+
+    #[test]
+    fn a_timeout_during_sustained_delivery_needs_fresh_evidence_to_hold_again() {
+        let start = Instant::now();
+        let mut meter = Meter::new(start);
+        for _ in 0..6 {
+            meter.loss(start, start, false, 1861);
+        }
+        meter.ack(start + INTERVAL, 12 * CELL);
+        let at = start + INTERVAL * 2;
+        meter.ack(at, 12 * CELL);
+        let before = meter.rate;
+        assert!(before > INITIAL);
+        meter.loss(at, at - INTERVAL, false, 1861);
+        assert_eq!(meter.rate, before);
+        assert_eq!(meter.loss_rate, Some(before));
+        assert!(meter.repair_debt > 0);
+        meter.loss(at + INTERVAL * 2, at + INTERVAL, false, 1861);
+        assert!(meter.rate < before);
     }
 
     #[test]
@@ -594,6 +765,70 @@ mod tests {
         assert!(!pacing.admit(&mut slow, now, 1700, None));
         assert_eq!(pacing.meters[&Hop::Local(via[0])].next, now);
         assert!(pacing.admit(&mut other, now, 1700, None));
+    }
+
+    #[test]
+    fn adjacent_send_preserves_order_of_existing_reservations() {
+        let now = Instant::now();
+        let mut pacing = Pacing::default();
+        let mut lanes = [Lane::default(), Lane::default(), Lane::default()];
+        for lane in &mut lanes {
+            pacing.select(lane, &[TunnelId::fixture(1)], &[lease(1)], 0, 1, now);
+        }
+        for meter in pacing.meters.values_mut() {
+            meter.loss(now, now, true, 1800);
+            meter.clean = 1;
+        }
+        assert!(pacing.admit(&mut lanes[0], now, 1800, None));
+        for lane in &mut lanes[1..] {
+            assert!(!pacing.admit(lane, now, 1800, None));
+        }
+        let first = lanes[1].reserved.unwrap();
+        let second = lanes[2].reserved.unwrap();
+        lanes[0].reserved = None;
+        assert!(pacing.admit(&mut lanes[0], now, 1800, None));
+        assert!(!pacing.admit(&mut lanes[1], first, 1800, None));
+        assert!(!pacing.admit(&mut lanes[2], second, 1800, None));
+        assert_eq!(lanes[1].reserved, Some(second));
+        assert!(lanes[2].reserved.unwrap() > second);
+        assert!(pacing.admit(&mut lanes[1], second, 1800, None));
+    }
+
+    #[test]
+    fn adjacent_data_charges_both_hops_and_never_bursts_repairs() {
+        let now = Instant::now();
+        for (rate, limit, repair) in [
+            (INITIAL, 3, false),
+            (INITIAL * 2, 3, false),
+            (INITIAL * 3 / 4, 2, false),
+            (MIN, 1, false),
+            (INITIAL, 1, true),
+        ] {
+            let mut pacing = Pacing::default();
+            let mut lanes = [Lane::default(), Lane::default()];
+            for lane in &mut lanes {
+                pacing.select(lane, &[TunnelId::fixture(1)], &[lease(1)], 0, 1, now);
+            }
+            let hops = lanes[0].path.unwrap().hops();
+            for hop in hops {
+                let meter = pacing.meters.get_mut(&hop).unwrap();
+                meter.loss(now, now, true, 1800);
+                meter.rate = rate;
+                meter.clean = 1;
+            }
+            assert!(pacing.admit(&mut lanes[0], now, 1800, None));
+            for _ in 1..limit {
+                lanes[0].reserved = None;
+                assert!(pacing.admit(&mut lanes[0], now, 1800, None));
+            }
+            for hop in hops {
+                let gap = Duration::from_micros(2 * CELL * 1_000_000 / rate);
+                assert_eq!(pacing.meters[&hop].next, now + gap * limit);
+            }
+            lanes[0].reserved = None;
+            assert!(!pacing.admit(&mut lanes[0], now, 1800, repair.then_some((now, true))));
+            assert!(!pacing.admit(&mut lanes[1], now, 1800, None));
+        }
     }
 
     #[test]

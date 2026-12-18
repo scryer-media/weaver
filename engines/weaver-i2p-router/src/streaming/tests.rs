@@ -121,7 +121,7 @@ async fn invalid_outbound_packet_retires_only_its_stream() {
 
 #[tokio::test]
 async fn congested_ack_batches_keep_the_first_deadline_and_report_gaps_immediately() {
-    for (batch, recovering) in [(2, false), (4, true)] {
+    for (batch, recovering, delay) in [(2, false, ACK_DELAY), (4, true, Duration::from_millis(5))] {
         let mut pair = Pair::new();
         let (_left, _right) = pair.connect().await;
         let flow = pair.a.flows.values_mut().next().unwrap();
@@ -143,7 +143,7 @@ async fn congested_ack_batches_keep_the_first_deadline_and_report_gaps_immediate
                 Some(if seq == batch {
                     now
                 } else {
-                    start + Duration::from_millis(1) + ACK_DELAY
+                    start + Duration::from_millis(1) + delay
                 })
             );
         }
@@ -167,6 +167,21 @@ async fn congested_ack_batches_keep_the_first_deadline_and_report_gaps_immediate
 }
 
 #[tokio::test]
+async fn reservations_match_encoded_size_at_the_tunnel_cell_boundary() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    for (payload, choked, cells) in [(815, false, 1), (815, true, 2), (816, false, 2)] {
+        left.write_all(&vec![0; payload]).await.unwrap();
+        let flow = pair.a.flows.values_mut().next().unwrap();
+        flow.choked = choked;
+        let size = flow.queued_data_size().unwrap();
+        let sent = pair.a.output(&pair.env).await.unwrap().unwrap();
+        assert_eq!(size, sent.data.len());
+        assert_eq!(pacing::cost(size), cells * 1024);
+    }
+}
+
+#[tokio::test]
 async fn close_cannot_overtake_data_waiting_for_tunnel_capacity() {
     let mut pair = Pair::new();
     let (mut left, mut right) = pair.connect().await;
@@ -179,6 +194,59 @@ async fn close_cannot_overtake_data_waiting_for_tunnel_capacity() {
     let mut data = [0; 4];
     right.read_exact(&mut data).await.unwrap();
     assert_eq!(&data, b"last");
+}
+
+#[tokio::test]
+async fn one_fresh_segment_probes_a_missing_tail_ack_before_repair() {
+    for (lost, count) in [
+        (false, 1),
+        (true, 1),
+        (false, 2),
+        (true, 2),
+        (false, 3),
+        (true, 3),
+    ] {
+        let mut pair = Pair::new();
+        let (mut left, _right) = pair.connect().await;
+        left.write_all(b"first").await.unwrap();
+        let first = pair.a.output(&pair.env).await.unwrap().unwrap();
+        if !lost {
+            pair.b
+                .input(&mut pair.env, pair.a.local.hash(), first.data.clone())
+                .await
+                .unwrap();
+        }
+        for _ in 1..count {
+            left.write_all(b"adjacent").await.unwrap();
+            assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        }
+        let flow = pair.a.flows.values_mut().next().unwrap();
+        flow.lane.coalesce_until = Some(pair.env.now() + Duration::from_secs(2));
+        let delay = Duration::from_millis(250);
+        flow.tx.rto = delay;
+        pair.sim.advance(delay);
+        left.write_all(b"second").await.unwrap();
+        let next = pair
+            .a
+            .output_observed(&pair.env, |_| panic!("premature resend"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(next.data, first.data);
+        assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+        pair.b
+            .input(&mut pair.env, pair.a.local.hash(), next.data)
+            .await
+            .unwrap();
+        pair.sim.advance(ACK_DELAY);
+        assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+        if lost {
+            let repair = pair.a.output(&pair.env).await.unwrap().unwrap();
+            assert_eq!(repair.data, first.data);
+        } else {
+            assert!(pair.a.flows.values().next().unwrap().tx.empty());
+        }
+    }
 }
 
 #[tokio::test]
@@ -288,6 +356,69 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
     report.nacks.clear();
     tx.acknowledge(&report, deadline).unwrap();
     assert!(tx.empty());
+}
+
+#[test]
+fn delayed_ack_uses_the_measured_rtt_with_a_floor_and_ceiling() {
+    let pair = Pair::new();
+    let start = pair.env.now();
+    for (sample, expected) in [(1, 5), (80, 20), (400, 50)] {
+        let mut tx = SendWindow::new();
+        assert_eq!(tx.ack_delay(), ACK_DELAY);
+        tx.remember(
+            Outbound {
+                peer: pair.b.local.hash(),
+                data: Bytes::new(),
+                _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
+            },
+            start,
+            false,
+        );
+        tx.acknowledge(
+            &Packet {
+                ack: Some(0),
+                ..Packet::default()
+            },
+            start + Duration::from_millis(sample),
+        )
+        .unwrap();
+        assert_eq!(tx.ack_delay(), Duration::from_millis(expected));
+    }
+}
+
+#[test]
+fn a_repaired_flight_is_credited_once_and_does_not_delay_the_next_flight() {
+    let pair = Pair::new();
+    let mut tx = SendWindow::new();
+    let message = |len| Outbound {
+        peer: pair.b.local.hash(),
+        data: Bytes::from(vec![0; len]),
+        _charge: Arc::new(pair.budget.charge(Class::Streams, len).unwrap()),
+    };
+    let ack = |seq| Packet {
+        ack: Some(seq),
+        ..Packet::default()
+    };
+    let start = pair.env.now();
+    let now = start + Duration::from_millis(100);
+    tx.remember(message(1), start, false);
+    tx.acknowledge(&ack(0), now).unwrap();
+    let measured = tx.rto;
+    tx.remember(message(1861), now, false);
+    tx.remember(message(201), now, false);
+    let retry = now + measured;
+    for _ in 0..2 {
+        assert!(tx.retransmit(retry).unwrap().is_some());
+    }
+    let received = retry + ACK_DELAY;
+    tx.acknowledge(&ack(1), received).unwrap();
+    assert_eq!(tx.rto, measured * 2);
+    assert_eq!(tx.delivered, 2 * 1024);
+    tx.acknowledge(&ack(2), received).unwrap();
+    tx.acknowledge(&ack(2), received).unwrap();
+    assert_eq!(tx.delivered, 3 * 1024);
+    tx.remember(message(1861), received, false);
+    assert_eq!(tx.deadline(received), Some(received + measured));
 }
 
 #[test]

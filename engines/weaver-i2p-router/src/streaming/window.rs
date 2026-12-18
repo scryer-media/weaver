@@ -182,6 +182,7 @@ pub(super) struct SendWindow {
     pub rto: Duration,
     order: [Order; 2],
     recovery: Option<(Instant, Duration)>,
+    probe: Option<(u32, Instant)>,
     fast_recovery: bool,
     pause: Option<Instant>,
     pub finished: bool,
@@ -204,6 +205,7 @@ impl SendWindow {
             rto: Duration::from_secs(9),
             order: [Order::default(); 2],
             recovery: None,
+            probe: None,
             fast_recovery: false,
             pause: None,
             finished: false,
@@ -274,6 +276,19 @@ impl SendWindow {
             }
         };
         self.smoothed = Some(mean);
+        self.reset_rto(mean);
+    }
+
+    // Keep ACKs close enough to the sender's delivery clock to avoid
+    // adding a fixed 50 ms to every short round trip. Leave a small
+    // coalescing window even when a sample rounds down to zero.
+    pub fn ack_delay(&self) -> Duration {
+        self.smoothed.map_or(super::ACK_DELAY, |rtt| {
+            (rtt / 4).clamp(Duration::from_millis(5), super::ACK_DELAY)
+        })
+    }
+
+    fn reset_rto(&mut self, mean: Duration) {
         // A paced sender may have only one packet outstanding. Allow a
         // delayed ACK (up to 200 ms on i2pd) before declaring a timeout.
         self.rto =
@@ -336,7 +351,7 @@ impl SendWindow {
             // Late ACKs still free their slots. They must not inflate
             // the rate learned by a replacement path.
             if seq >= self.path_start {
-                self.delivered += sent.message.data.len() as u64;
+                self.delivered += super::pacing::cost(sent.message.data.len());
             }
             if sent.retries == 0 {
                 sample = Some(now.saturating_duration_since(sent.sent));
@@ -354,6 +369,15 @@ impl SendWindow {
         if let Some(sample) = sample {
             self.sample(sample);
         }
+        if self.empty()
+            && self.recovery.take().is_some()
+            && let Some(mean) = self.smoothed
+        {
+            // An ACK for a retransmission is ambiguous for RTT sampling.
+            // Once the whole flight drains, the next one can use the
+            // last unambiguous estimate instead of inheriting backoff.
+            self.reset_rto(mean);
+        }
         Ok(())
     }
 
@@ -364,16 +388,40 @@ impl SendWindow {
         }
         let due = if self.order[FAST].head.is_none() {
             let seq = self.order[SENT].head.unwrap();
-            let sent = self.slots[slot(seq)].as_ref().unwrap().sent;
+            let packet = self.slots[slot(seq)].as_ref().unwrap();
+            let sent = packet.sent;
             let delay = self
                 .recovery
                 .filter(|&(at, _)| sent < at)
                 .map_or(self.rto, |(_, rto)| rto);
-            sent + delay
+            let due = sent + delay;
+            self.probe
+                .filter(|&(tail, _)| tail == seq && packet.nacks == 0)
+                .map_or(due, |(_, until)| due.max(until))
         } else {
             now
         };
         Some(pause.map_or(due, |until| until.max(due)))
+    }
+
+    /// An unconfirmed group can be a lost ACK on a shared return
+    /// tunnel. Use one fresh segment to solicit a cumulative ACK. Never
+    /// defer a known hole, a retry, or a second timeout for this sequence.
+    pub fn can_probe(&self, now: Instant) -> bool {
+        (1..=3).contains(&(self.next - self.base))
+            && self.base != 0
+            && self.room(now)
+            && self.rto <= Duration::from_millis(500)
+            && self.probe.is_none_or(|(seq, _)| seq != self.base)
+            && (self.base..self.next).all(|seq| {
+                self.slots[slot(seq)]
+                    .as_ref()
+                    .is_some_and(|s| s.retries == 0 && s.nacks == 0)
+            })
+    }
+
+    pub fn probed(&mut self, now: Instant) {
+        self.probe = Some((self.base, now + self.rto));
     }
 
     pub fn repair(&self, now: Instant) -> Option<(usize, Instant, bool)> {
