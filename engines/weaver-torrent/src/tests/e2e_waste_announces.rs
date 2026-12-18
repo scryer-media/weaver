@@ -485,6 +485,13 @@ async fn test_the_download_cap_is_charged_the_bytes_that_crossed_and_not_the_pad
         .watch_download_granted();
     let session = run.session.ratelimits.watch_download_granted();
     run.session.pause(&run.handle).await?;
+    // A connection gives back the quota it holds as its task ends, which
+    // the pause does not wait for: the run's tasks are waited for here, or
+    // have ended already and are named no longer.
+    let ending = run.handle.shared.ending_run.lock().clone();
+    if let Some(tasks) = ending {
+        tasks.wait().await;
+    }
     let crossed = run.bad.wrote.load(Ordering::SeqCst) + run.good.wrote.load(Ordering::SeqCst);
     assert_eq!(*torrent.borrow(), crossed);
     assert_eq!(*session.borrow(), crossed);
