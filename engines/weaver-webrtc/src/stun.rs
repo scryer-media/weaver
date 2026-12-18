@@ -146,7 +146,11 @@ pub(crate) fn authenticate_if<'a>(
             }
             0x20 if m.mapped.is_none() => m.mapped = Some(address(body, &data[4..20])?),
             9 if len >= 4 && m.error.is_none() => {
-                m.error = Some((body[2] & 7) as u16 * 100 + body[3] as u16)
+                let class = body[2] & 7;
+                if !(3..=6).contains(&class) || body[3] > 99 {
+                    return None;
+                }
+                m.error = Some(u16::from(class) * 100 + u16::from(body[3]));
             }
             INTEGRITY if len == 20 => mac = Some((offset, body)),
             FINGERPRINT if len == 4 && offset + 8 == data.len() => {

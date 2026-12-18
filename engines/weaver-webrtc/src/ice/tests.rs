@@ -351,8 +351,14 @@ fn unusable_reply_shapes_do_not_spend_a_mac_or_retire_the_check() {
     let missing_mapping = stun::signed_fixture(0x101, id, &[], &key);
     let unsupported =
         stun::signed_fixture(0x111, id, &[(9, b"\0\0\x04\x14Unknown Attribute")], &key);
+    // An out-of-range two-digit number must not carry into the class.
+    let invalid_number = stun::signed_fixture(0x111, id, &[(9, &[0, 0, 3, 103])], &key);
     crate::budget::work::take();
-    for packet in [missing_mapping, unsupported] {
+    assert!(matches!(
+        a.receive_binding(&response, candidate(3), now, &mut request),
+        Binding::Dropped
+    ));
+    for packet in [missing_mapping, unsupported, invalid_number] {
         assert!(matches!(
             a.receive_binding(&packet, candidate(2), now, &mut request),
             Binding::Dropped
