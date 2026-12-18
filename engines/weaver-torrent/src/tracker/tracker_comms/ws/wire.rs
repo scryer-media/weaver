@@ -218,6 +218,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generated_tracker_replies_preserve_optional_counts_and_intervals() {
+        let hash = std::array::from_fn(|i| (i * 13) as u8);
+        let values = [None, Some(0), Some(1), Some(u32::MAX)];
+        for interval in [0, 60, 300, u32::MAX] {
+            for minimum in values {
+                for seeders in values {
+                    for leechers in values {
+                        let mut msg = serde_json::json!({
+                            "action": "announce", "info_hash": binary(&hash), "interval": interval
+                        });
+                        for (name, value) in [
+                            ("min interval", minimum),
+                            ("complete", seeders),
+                            ("incomplete", leechers),
+                        ] {
+                            if let Some(n) = value {
+                                msg[name] = n.into();
+                            }
+                        }
+                        let Some(Incoming::Reply(id, Ok(reply))) = decode(&msg.to_string()) else {
+                            panic!("expected an announce acknowledgement");
+                        };
+                        assert_eq!(id.0, hash);
+                        assert_eq!(reply.interval, interval);
+                        assert_eq!(reply.minimum, minimum.unwrap_or(0));
+                        assert_eq!(reply.seeders, seeders);
+                        assert_eq!(reply.leechers, leechers);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tracker_and_endpoint_agree_on_the_sdp_byte_limit() {
         use weaver_webrtc::sdp::Description;
 

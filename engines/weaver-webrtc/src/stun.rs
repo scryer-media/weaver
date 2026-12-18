@@ -463,6 +463,24 @@ mod tests {
     }
 
     #[test]
+    fn generated_binding_replies_preserve_addresses_across_transaction_masks() {
+        let mut packet = Vec::new();
+        for n in 0..=u8::MAX {
+            let tx = std::array::from_fn(|i| n.wrapping_add(i as u8));
+            let port = u16::from_be_bytes([n, !n]);
+            let v4 = ([192, 0, 2, n], port).into();
+            let v6 = ([0x2001, 0xdb8, 1, 2, 3, 4, 5, u16::from(n)], port).into();
+            for address in [v4, v6] {
+                reply(&mut packet, tx, address, PASSWORD);
+                assert_eq!(transaction(&packet), Some(tx));
+                let message = authenticate(&packet, PASSWORD).unwrap();
+                assert_eq!(message.mapped, Some(address));
+                assert_eq!(message.kind, 0x101);
+            }
+        }
+    }
+
+    #[test]
     fn mapped_ipv4_and_ipv6() {
         for value in ["8.8.8.8:9000", "[2606:4700:4700::1111]:5555"] {
             let addr = value.parse().unwrap();

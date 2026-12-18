@@ -172,6 +172,26 @@ fn pair(now: Instant, client: bool) -> (Association, Association) {
 }
 
 #[test]
+fn generated_binary_messages_preserve_bytes_across_packet_boundaries() {
+    let now = Instant::now();
+    for client in [true, false] {
+        for limit in [1, MTU - 28, MTU, 2 * (MTU - 28)] {
+            for len in limit..limit + 4 {
+                let (mut a, mut b) = pair(now, client);
+                let payload: Vec<_> = (0..len).map(|i| (i % 251) as u8).collect();
+                assert!(a.write(Bytes::copy_from_slice(&payload)).is_none());
+                let mut buf = [0; MTU];
+                while let Some(n) = a.transmit(&mut buf, now) {
+                    b.receive(&mut buf[..n], now);
+                }
+                let received: Vec<u8> = std::iter::from_fn(|| b.read()).flatten().collect();
+                assert_eq!(received, payload);
+            }
+        }
+    }
+}
+
+#[test]
 fn asymmetric_stream_counts() {
     let now = Instant::now();
     for (sends, receives) in [(3, 7), (7, 3), (2048, 4096)] {

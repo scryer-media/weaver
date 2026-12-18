@@ -314,6 +314,41 @@ impl Description {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_offers_and_answers_preserve_candidate_order_and_limits() {
+        let mut addresses = Vec::new();
+        for n in 1..=8u8 {
+            let port = 5000 + u16::from(n);
+            let address = if n.is_multiple_of(2) {
+                ([0x2600, 1, 0, 0, 0, 0, 0, u16::from(n)], port).into()
+            } else {
+                ([11, 1, 2, n], port).into()
+            };
+            addresses.push(Allowed::check(address, |_| true).unwrap());
+            let offer = Description::local([n; 24], [n; 32], None, &addresses);
+            let answer = Description::local([!n; 24], [!n; 32], Some(&offer), &addresses);
+            for (mut local, answering) in [(offer, false), (answer, true)] {
+                for limit in [0, 1, 16_384, 65_536, 262_144] {
+                    local.max_message_size = limit;
+                    local.port = port;
+                    let encoded = local.encode();
+                    let parsed = Description::parse(&encoded, answering).unwrap();
+                    assert_eq!(parsed.max_message_size, limit);
+                    assert_eq!(parsed.port, port);
+                    assert!(
+                        parsed
+                            .candidates
+                            .iter()
+                            .map(|c| c.address)
+                            .eq(addresses.iter().map(|c| c.addr()))
+                    );
+                    assert!(parsed.encode() == encoded);
+                }
+            }
+        }
+    }
+
     #[test]
     fn offer_and_passive_answer() {
         let a = Allowed::check("8.8.8.8:4444".parse().unwrap(), |_| true).unwrap();

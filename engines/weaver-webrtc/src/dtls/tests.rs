@@ -379,6 +379,33 @@ fn fragment(message: &[u8], from: usize, to: usize) -> Vec<u8> {
 }
 
 #[test]
+fn generated_handshake_record_groupings_preserve_the_transcript() {
+    let now = Instant::now();
+    for group in 1..=5 {
+        let (mut client, mut server) = peers(now);
+        feed(&mut server, drain(&mut client), now).unwrap();
+        let records = drain(&mut server);
+        let mut datagrams = Vec::new();
+        for chunk in records.chunks(group) {
+            let datagram = chunk.concat();
+            assert!(datagram.len() <= MAX_DATAGRAM);
+            datagrams.push(datagram);
+        }
+        feed(&mut client, datagrams, now).unwrap();
+        feed(&mut server, drain(&mut client), now).unwrap();
+        feed(&mut client, drain(&mut server), now).unwrap();
+        assert!(client.is_connected() && server.is_connected());
+        let payload = [group as u8; 32];
+        let mut record = seal(&mut server, &payload);
+        let mut received = Vec::new();
+        client
+            .receive(&mut record, now, |bytes| received.extend_from_slice(bytes))
+            .unwrap();
+        assert_eq!(received, payload);
+    }
+}
+
+#[test]
 fn fragments() {
     let now = Instant::now();
     let (mut c, mut s) = peers(now);
