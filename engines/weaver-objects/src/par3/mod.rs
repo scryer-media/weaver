@@ -25,6 +25,7 @@ pub(crate) mod facts;
 mod hashing;
 mod identity;
 mod rebuild;
+mod refused;
 mod volumes;
 
 #[cfg(test)]
@@ -37,7 +38,7 @@ use bytes::Bytes;
 use par3_rs::layout::{BlockLayout, FileLayout};
 use par3_rs::runtime::ExecutionOptions;
 use par3_rs::{
-    ChunkDescription, Fingerprint, HEADER_SIZE, MAGIC, Packet, PacketBody, PacketHeader,
+    ChunkDescription, HEADER_SIZE, MAGIC, Packet, PacketBody, PacketHeader,
     PacketType, Par3File, Par3Set, ScanLimits,
 };
 use serde::{Deserialize, Serialize};
@@ -535,6 +536,10 @@ pub struct Par3 {
     hashers: hashing::Hashers,
     // Bound paths whose member changed since the hashers last took them.
     hashing_paths: BTreeSet<String>,
+    // The paths each covered member is bound to.
+    bound_by: BTreeMap<MemberId, BTreeSet<String>>,
+    // The sets' whole blocks, for counting what refusals lose.
+    refusing: refused::Refusing,
 }
 
 // A read that found every set settled: each readable volume as `repaired`
@@ -591,6 +596,8 @@ impl Par3 {
             quiet: None,
             hashers: hashing::Hashers::default(),
             hashing_paths: BTreeSet::new(),
+            bound_by: BTreeMap::new(),
+            refusing: refused::Refusing::default(),
         }
     }
 
@@ -611,6 +618,13 @@ impl Par3 {
             }
         }
         self.bound = bound;
+        self.bound_by.clear();
+        for (path, member) in &self.bound {
+            self.bound_by
+                .entry(*member)
+                .or_default()
+                .insert(path.clone());
+        }
         if covered != self.covered {
             self.covered_changes += 1;
             return Some(std::mem::replace(&mut self.covered, covered));
@@ -656,58 +670,6 @@ impl Par3 {
 
     fn coming(&self) -> bool {
         self.volumes.iter().any(|volume| !volume.closed)
-    }
-
-    // The input blocks whose whole-block extents in the bound files a
-    // refused range touches, each once. A file's last, partial block may be
-    // packed with another file's, so it is left out: the count never runs
-    // ahead of the blocks really lost. Nor is a block whose fingerprint a
-    // whole block of a bound file nothing refused carries: equal
-    // fingerprints are equal bytes, and the rebuild copies them.
-    // Counted by cohort as well: a block of index `i` is in cohort `i` round
-    // the set's cohorts, and only recovery of its own cohort rebuilds it.
-    fn count_refused(&mut self, sets: &[Par3Set]) {
-        let mut blocks = 0u64;
-        let mut rows = 0u64;
-        self.cohorts = sets.iter().map(cohorts).max().unwrap_or(1);
-        for set in sets {
-            let size = set.block_size();
-            if size == 0 {
-                continue;
-            }
-            let refused = |member: &MemberId, range: ByteRange| {
-                self.shown.refusals.get(member).is_some_and(|ranges| {
-                    ranges
-                        .iter()
-                        .any(|refused| refused.intersect(range).is_some_and(|at| !at.is_empty()))
-                })
-            };
-            let fingerprint = |index: u64| set.block_checksum(index).map(|sum| sum.fingerprint);
-            let (lost, kept): (Vec<_>, Vec<_>) = set
-                .files()
-                .iter()
-                .filter_map(|file| Some((self.bound.get(file.path())?, file)))
-                .flat_map(|(member, file)| {
-                    whole_blocks(file, size).map(move |(range, index)| (member, range, index))
-                })
-                .partition(|(member, range, _)| refused(member, *range));
-            if lost.is_empty() {
-                continue;
-            }
-            let held: BTreeSet<Fingerprint> = kept
-                .iter()
-                .filter_map(|(_, _, index)| fingerprint(*index))
-                .collect();
-            let lost: BTreeSet<u64> = lost
-                .iter()
-                .map(|(_, _, index)| *index)
-                .filter(|index| fingerprint(*index).is_none_or(|sum| !held.contains(&sum)))
-                .collect();
-            blocks += lost.len() as u64;
-            rows += most_in_a_cohort(lost.iter().copied(), cohorts(set));
-        }
-        self.refused_blocks = blocks;
-        self.refused_rows = rows;
     }
 
     // The rows the volumes can still bring, by what their names say: so
