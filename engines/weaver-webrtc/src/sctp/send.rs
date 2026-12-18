@@ -34,15 +34,16 @@ struct Piece {
     sent: Instant,
     retries: u8,
     missing: u8,
-    gap_acked: bool,
     in_flight: bool,
     resend: bool,
 }
 
-// The server memory plan sets aside half the send grant for these
-// three descriptor queues. Each has at most one slot per BYTES_PER_SLOT.
-const _: () =
-    assert!(size_of::<Message>() + size_of::<Piece>() + size_of::<Tsn>() <= BYTES_PER_SLOT / 2);
+// The three queues charge at most one slot each per BYTES_PER_SLOT.
+// Include the fixed gap bitmap in the metadata reserve even at minimum grant.
+const _: () = {
+    let slot = size_of::<Message>() + size_of::<Piece>() + size_of::<Tsn>();
+    assert!(slot * (MIN_GRANT / BYTES_PER_SLOT) + size_of::<Gaps>() <= MIN_GRANT / 2);
+};
 
 impl Piece {
     fn encode(&self, out: &mut [u8], tsn: Tsn) -> usize {
@@ -135,6 +136,57 @@ impl Path {
     }
 }
 
+// Each set bit marks a gap-acknowledged TSN, relative to the latest
+// cumulative acknowledgement. Only the first `end` bits are live.
+struct Gaps {
+    bits: [u64; MAX_PIECES / 64],
+    end: usize,
+}
+
+impl Gaps {
+    fn contains(&self, i: usize) -> bool {
+        i < self.end && self.bits[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    // Align the previous report after the cumulative TSN has advanced.
+    fn word(&self, start: usize) -> u64 {
+        if start >= self.end {
+            return 0;
+        }
+        let i = start / 64;
+        let shift = start % 64;
+        let mut bits = self.bits[i] >> shift;
+        if shift != 0 && (i + 1) * 64 < self.end {
+            bits |= self.bits[i + 1] << (64 - shift);
+        }
+        bits
+    }
+
+    // Intersect [start, end) with the word starting at base. The caller
+    // guarantees at least one bit overlaps, so both shifts are below 64.
+    fn mask(base: usize, start: usize, end: usize) -> u64 {
+        (u64::MAX << start.saturating_sub(base)) & (u64::MAX >> (base + 64).saturating_sub(end))
+    }
+
+    fn take_word(base: usize, ranges: &mut &[[u8; 4]]) -> u64 {
+        let mut bits = 0;
+        while let Some((gap, rest)) = ranges.split_first() {
+            // Convert the wire's 1-based, inclusive offsets to a Rust range.
+            let first = usize::from(u16_at(gap, 0)) - 1;
+            if first >= base + 64 {
+                break;
+            }
+            let end = usize::from(u16_at(gap, 2));
+            bits |= Self::mask(base, first, end);
+            if end > base + 64 {
+                break;
+            }
+            *ranges = rest;
+        }
+        bits
+    }
+}
+
 pub(super) struct Sender {
     pub retransmissions: u64,
     pub first: Tsn,
@@ -151,8 +203,7 @@ pub(super) struct Sender {
     // Outstanding prefix sent before the most recent ICE path change.
     old_path: usize,
     cumulative: Tsn,
-    // Last reported gap end relative to cumulative, including TSN wrap.
-    gap_end: usize,
+    gaps: Gaps,
     queued: VecDeque<Tsn>,
     held: usize,
     acked_prefix: usize,
@@ -172,7 +223,8 @@ impl Sender {
             payload,
             self.pending.capacity() * size_of::<Message>()
                 + self.pieces.capacity() * size_of::<Piece>()
-                + self.queued.capacity() * size_of::<Tsn>(),
+                + self.queued.capacity() * size_of::<Tsn>()
+                + size_of::<Gaps>(),
         )
     }
 
@@ -196,7 +248,10 @@ impl Sender {
             pieces: VecDeque::new(),
             old_path: 0,
             cumulative: first.prev(),
-            gap_end: 0,
+            gaps: Gaps {
+                bits: [0; MAX_PIECES / 64],
+                end: 0,
+            },
             queued: VecDeque::new(),
             held: 0,
             acked_prefix: 0,
@@ -314,7 +369,7 @@ impl Sender {
                 continue;
             };
             piece.resend = false;
-            if piece.gap_acked {
+            if self.gaps.contains(index) {
                 continue;
             }
             if !piece.in_flight {
@@ -397,7 +452,6 @@ impl Sender {
             sent: now,
             retries: 0,
             missing: 0,
-            gap_acked: false,
             in_flight: true,
             resend: false,
         };
@@ -492,52 +546,71 @@ impl Sender {
             }
             self.deadline = (!self.pieces.is_empty()).then_some(now + self.path.rto);
         }
-        // Ranges have already been checked for order and overlap. A repeated
-        // report with no newly acknowledged chunk is not evidence of loss.
-        let mut newest = 0;
-        let mut gaps = ack.gaps.as_chunks::<4>().0.iter();
-        let mut gap = gaps.next();
-        // A receiver can renege on the last gap block, including by
-        // reporting no gaps. Restore the outstanding charge for everything
-        // omitted from this report, not just holes below the new high TSN.
-        let covered = high.max(self.gap_end.saturating_sub(count));
-        self.gap_end = high;
-        for (i, piece) in self.pieces.iter_mut().take(covered).enumerate() {
-            let index = i + 1;
-            if gap.is_some_and(|g| index > usize::from(u16_at(g, 2))) {
-                gap = gaps.next();
-            }
-            let present = gap.is_some_and(|g| index >= usize::from(u16_at(g, 0)));
-            if present && !piece.gap_acked {
-                if piece.in_flight {
-                    self.flight -= piece.bytes.len();
-                    piece.in_flight = false;
-                    if index > self.old_path {
-                        acked += piece.bytes.len();
-                    }
-                }
-                newest = index;
-            } else if !present && piece.gap_acked {
-                piece.in_flight = true;
-                self.flight += piece.bytes.len();
-            }
-            piece.gap_acked = present;
-        }
-        for (i, piece) in self.pieces.iter_mut().take(newest).enumerate() {
-            if piece.gap_acked || piece.resend || piece.retries != 0 {
-                continue;
-            }
-            piece.missing = piece.missing.saturating_add(1);
-            if piece.missing >= 3 {
-                piece.resend = true;
-                self.queued.push_back(self.cumulative.plus(i + 1));
-                self.path.lost(self.last, false);
-            }
+        let covered = high.max(self.gaps.end.saturating_sub(count));
+        if covered != 0 {
+            acked += self.selective(ack.gaps, count, high, covered);
+        } else {
+            self.gaps.end = 0;
         }
         if count > 0 {
             self.path.delivered(acked, before);
         }
         Ok(())
+    }
+
+    // Gap blocks are ordered, disjoint and bounded by outstanding TSNs.
+    // Build the bitmap one word at a time. Only changed bits and missing
+    // chunks below the newest acknowledgement need a descriptor visit.
+    fn selective(&mut self, ranges: &[u8], count: usize, high: usize, covered: usize) -> usize {
+        let mut ranges = ranges.as_chunks::<4>().0;
+        let mut newest = 0;
+        let mut acked = 0;
+        for w in 0..covered.div_ceil(64) {
+            let base = w * 64;
+            let bits = Gaps::take_word(base, &mut ranges);
+            // Left-to-right replacement reads only current and later words.
+            let mut changed = self.gaps.word(base + count) ^ bits;
+            self.gaps.bits[w] = bits;
+            while changed != 0 {
+                let bit = changed.trailing_zeros() as usize;
+                changed &= changed - 1;
+                let i = base + bit;
+                let piece = &mut self.pieces[i];
+                if bits & (1 << bit) != 0 {
+                    if piece.in_flight {
+                        self.flight -= piece.bytes.len();
+                        piece.in_flight = false;
+                        if i >= self.old_path {
+                            acked += piece.bytes.len();
+                        }
+                    }
+                    newest = i + 1;
+                } else {
+                    // Reneged, including a block omitted from the tail.
+                    piece.in_flight = true;
+                    self.flight += piece.bytes.len();
+                }
+            }
+        }
+        self.gaps.end = high;
+        for w in 0..newest.div_ceil(64) {
+            let mut holes = !self.gaps.bits[w] & Gaps::mask(w * 64, 0, newest);
+            while holes != 0 {
+                let i = w * 64 + holes.trailing_zeros() as usize;
+                holes &= holes - 1;
+                let piece = &mut self.pieces[i];
+                if piece.resend || piece.retries != 0 {
+                    continue;
+                }
+                piece.missing = piece.missing.saturating_add(1);
+                if piece.missing >= 3 {
+                    piece.resend = true;
+                    self.queued.push_back(self.cumulative.plus(i + 1));
+                    self.path.lost(self.last, false);
+                }
+            }
+        }
+        acked
     }
 
     pub fn timeout(&mut self, now: Instant) -> Result<(), super::Reason> {
@@ -560,7 +633,7 @@ impl Sender {
         for (index, chunk) in self.pieces.iter_mut().enumerate() {
             chunk.in_flight = false;
             chunk.missing = 0;
-            chunk.resend = !chunk.gap_acked;
+            chunk.resend = !self.gaps.contains(index);
             if chunk.resend {
                 self.queued.push_back(self.cumulative.plus(index + 1));
             }
@@ -575,6 +648,79 @@ impl Sender {
 mod tests {
     use super::*;
     use crate::WEBRTC_QUEUE;
+
+    #[test]
+    fn gap_reports_match_scalar_sender_across_tsn_wrap() {
+        let now = Instant::now();
+        let mut tx = Sender::new(Tsn(u32::MAX - 96), 0);
+        tx.grant(MAX_WINDOW);
+        tx.path.cwnd = MAX_WINDOW;
+        tx.window = MAX_WINDOW;
+        let mut out = [0; MTU];
+        for _ in 0..MAX_PIECES {
+            assert!(tx.write(Bytes::from_static(b"x")).is_none());
+            tx.fresh(&mut out, now, WEBRTC_QUEUE).unwrap();
+        }
+
+        // Scalar reference: retain a flag and missing count per TSN. Mix
+        // repeats, withdrawals and advances on either side of word boundaries.
+        let mut seed = 0xa594_ee11u32;
+        let mut previous = vec![false; MAX_PIECES];
+        let mut missing = vec![0; MAX_PIECES];
+        let mut queued = VecDeque::new();
+        for step in 0..96 {
+            let count = [0, 0, 1, 63, 64, 65, 0, 0][step % 8];
+            previous.drain(..count);
+            missing.drain(..count);
+            let cumulative = tx.cumulative.plus(count);
+            let mut present = vec![false; previous.len()];
+            let mut ranges = Vec::new();
+            let mut first = 1;
+            while first < present.len() && step % 8 != 6 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let end = (first + 1 + (seed as usize % 180)).min(present.len());
+                present[first..end].fill(true);
+                ranges.extend_from_slice(&((first + 1) as u16).to_be_bytes());
+                ranges.extend_from_slice(&(end as u16).to_be_bytes());
+                first = end + 1 + (seed >> 28) as usize;
+            }
+            let newest = present
+                .iter()
+                .zip(&previous)
+                .rposition(|(&now, &old)| now && !old);
+            if let Some(last) = newest {
+                for (i, misses) in missing[..last].iter_mut().enumerate() {
+                    if !present[i] && *misses < 3 {
+                        *misses += 1;
+                        if *misses == 3 {
+                            queued.push_back(cumulative.plus(i + 1));
+                        }
+                    }
+                }
+            }
+            let ack = Sack {
+                cumulative,
+                window: MAX_WINDOW,
+                gaps: &ranges,
+            };
+            for _ in 0..2 {
+                tx.sack(ack, now).unwrap();
+                assert_eq!(tx.flight, present.iter().filter(|&&p| !p).count());
+                assert_eq!(tx.queued, queued);
+                for (i, piece) in tx.pieces.iter().enumerate() {
+                    assert_eq!(tx.gaps.contains(i), present[i]);
+                    assert_eq!(piece.in_flight, !present[i]);
+                    assert_eq!(piece.missing, missing[i]);
+                    assert_eq!(piece.resend, missing[i] == 3);
+                }
+            }
+            previous = present;
+        }
+        tx.timeout(tx.deadline.unwrap()).unwrap();
+        for (i, piece) in tx.pieces.iter().enumerate() {
+            assert_eq!(piece.resend, !previous[i]);
+        }
+    }
 
     #[test]
     fn bulk_flight_accounts_for_the_supplied_transport_overhead() {
