@@ -38,6 +38,7 @@ pub(super) enum Input {
 
 pub(super) struct Port {
     pub owner: DestHash,
+    pub outbound: watch::Sender<Arc<[crate::tunnels::TunnelId]>>,
     pub input: mpsc::Sender<Input>,
     pub out: mpsc::Receiver<Out>,
     #[cfg(any(test, feature = "test-support"))]
@@ -51,6 +52,7 @@ pub(super) struct Pump<E> {
     env: Option<E>,
     crypto: Option<Crypto>,
     streams: Streams,
+    outbound: watch::Receiver<Arc<[crate::tunnels::TunnelId]>>,
     endpoint: Endpoint,
     incoming: Option<mpsc::Sender<(DestHash, Stream)>>,
     listening: watch::Sender<bool>,
@@ -135,6 +137,7 @@ impl<E: Env + Sync> Pump<E> {
         handle.route.check()?;
         let (input, rx) = mpsc::channel(PENDING);
         let (output, out) = mpsc::channel(PENDING);
+        let (paths, outbound) = watch::channel(Arc::from([]));
         let (listening, _status) = watch::channel(false);
         let owner = crypto.keys.hash;
         Ok((
@@ -145,6 +148,7 @@ impl<E: Env + Sync> Pump<E> {
                 env: Some(env),
                 crypto: Some(crypto),
                 streams,
+                outbound,
                 endpoint: open.endpoint,
                 incoming: None,
                 listening,
@@ -162,6 +166,7 @@ impl<E: Env + Sync> Pump<E> {
             },
             Port {
                 owner,
+                outbound: paths,
                 input,
                 out,
                 #[cfg(any(test, feature = "test-support"))]
@@ -306,10 +311,37 @@ impl<E: Env + Sync> Pump<E> {
         Ok(())
     }
 
+    async fn next_stream(
+        &mut self,
+    ) -> Result<Option<(crate::streaming::Outbound, Option<crate::streaming::Path>)>> {
+        let outbound = self.outbound.borrow().clone();
+        let cache = &self.crypto.as_ref().unwrap().cache;
+        let env = self.env.as_ref().unwrap();
+        self.streams
+            .output_routed(
+                env,
+                |n| self.counts.stream_resend(n),
+                &outbound,
+                seconds(env)?,
+                |peer| cache.leases(peer),
+            )
+            .await
+            .map_err(|_| Error::Busy)
+    }
+
     async fn transmit(
         &mut self,
         peer: DestHash,
         data: Option<crate::streaming::Outbound>,
+    ) -> Result<()> {
+        self.transmit_on(peer, data, None).await
+    }
+
+    async fn transmit_on(
+        &mut self,
+        peer: DestHash,
+        data: Option<crate::streaming::Outbound>,
+        path: Option<crate::streaming::Path>,
     ) -> Result<()> {
         let now = seconds(self.env.as_ref().unwrap())?;
         if self.crypto.as_mut().unwrap().cache.get(peer, now).is_none() {
@@ -335,7 +367,15 @@ impl<E: Env + Sync> Pump<E> {
         }
         let result = self
             .work(move |crypto, env, now| {
-                crypto.send(env, peer, data.as_ref().map(|item| item.data.as_ref()), now)
+                let mut packet =
+                    crypto.send(env, peer, data.as_ref().map(|item| item.data.as_ref()), now)?;
+                if let Some(path) = path {
+                    packet.via = Some(path.via);
+                    if path.lease.expires > now && crypto.cache.leases(peer).contains(&path.lease) {
+                        packet.gateway = path.lease;
+                    }
+                }
+                Ok(packet)
             })
             .await;
         match result {
@@ -495,16 +535,9 @@ impl<E: Env + Sync> Pump<E> {
                 drop(charge);
                 self.finish();
                 if received.reply {
-                    let outgoing = self
-                        .streams
-                        .output_observed(self.env.as_ref().unwrap(), |n| {
-                            self.counts.stream_resend(n)
-                        })
-                        .await
-                        .map_err(|_| Error::Busy)?;
-                    if let Some(item) = outgoing {
+                    if let Some((item, path)) = self.next_stream().await? {
                         let matched = item.peer == received.peer;
-                        self.transmit(item.peer, Some(item)).await?;
+                        self.transmit_on(item.peer, Some(item), path).await?;
                         if matched {
                             return Ok(());
                         }
@@ -523,14 +556,10 @@ impl<E: Env + Sync> Pump<E> {
             self.expire_dials(self.env.as_ref().unwrap().now());
             self.finish();
             for turn in 0..8 {
-                let item = self
-                    .streams
-                    .output_observed(self.env.as_ref().unwrap(), |n| self.counts.stream_resend(n))
-                    .await
-                    .map_err(|_| Error::Busy)?;
+                let item = self.next_stream().await?;
                 self.finish();
-                let Some(item) = item else { break };
-                self.transmit(item.peer, Some(item)).await?;
+                let Some((item, path)) = item else { break };
+                self.transmit_on(item.peer, Some(item), path).await?;
                 if turn == 7 {
                     ready.notify_one()
                 }

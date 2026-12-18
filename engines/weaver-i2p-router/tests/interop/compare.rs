@@ -320,22 +320,35 @@ fn run_comparison(echo: Echo) {
 #[test]
 #[ignore = "three simultaneous streams over one tunnel pair in the stock up-multi lab"]
 fn private_shared_tunnel() {
-    stream_pool::<3, 8>(1);
+    stream_pool::<3, 8>(1, false);
 }
 
 #[test]
 #[ignore = "one stream with three available tunnel pairs in the stock up-multi lab"]
 fn private_single_stream_pool() {
-    stream_pool::<1, 24>(3);
+    stream_pool::<1, 24>(3, false);
 }
 
-fn stream_pool<const STREAMS: usize, const WAVES: usize>(quantity: u8) {
+#[test]
+#[ignore = "three streams, three local tunnel pairs, one stock remote pair on network 77"]
+fn private_shared_pool() {
+    stream_pool::<3, 8>(3, false);
+}
+
+#[test]
+#[ignore = "stock remote bottleneck, pinned local relays on network 77"]
+fn private_shared_remote_limit() {
+    stream_pool::<3, 8>(1, true);
+}
+
+fn stream_pool<const STREAMS: usize, const WAVES: usize>(quantity: u8, pinned: bool) {
     use futures::future::join_all;
 
     assert_eq!(NETWORK, 77);
-    multi::observe_driver(
+    multi::observe_peers(
         None,
         crate::udp::fixture::Carrier::Sidecar,
+        |name| !pinned || matches!(name, "west" | "north"),
         |handle, mut status| async move {
             let (mut peer, _, target) = receiver(Echo::EastViaJava).await;
             let shape = Shape {
@@ -394,9 +407,8 @@ fn stream_pool<const STREAMS: usize, const WAVES: usize>(quantity: u8) {
                                 )
                             }));
                             assert!(echo == frame, "shared echo mismatch");
-                            if wave + 1 == start + count {
-                                eprintln!("stream={i} verified_waves={}", wave + 1);
-                            }
+                            eprintln!("stream={i} verified_waves={} max_gap_s={:.3} sampled_resend_bytes={}",
+                                wave + 1, gap.as_secs_f64(), status.borrow().stream_resend_bytes);
                         }
                         (began.elapsed().as_secs_f64(), gap.as_secs_f64())
                     }

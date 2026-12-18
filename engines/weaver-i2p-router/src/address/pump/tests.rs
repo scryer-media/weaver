@@ -144,6 +144,41 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
 }
 
 #[tokio::test]
+async fn stream_path_can_only_override_the_gateway_with_a_current_signed_lease() {
+    let mut f = Fixture::new().await;
+    let keys = Keys::generate(&mut f.sim.env(311)).unwrap();
+    let first = lease(NOW + 600)[0];
+    let second = Lease { tunnel: 3, ..first };
+    let wire = keys.sign(&[first, second], NOW).unwrap();
+    let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+        .unwrap()
+        .verify(NOW)
+        .unwrap();
+    let crypto = f.pump.crypto.as_mut().unwrap();
+    crypto.cache.insert(&f.budget, &record, NOW).unwrap();
+    let via = crate::tunnels::TunnelId::fixture(123);
+    for requested in [first, second, Lease { tunnel: 4, ..first }] {
+        let path = crate::streaming::Path {
+            via,
+            lease: requested,
+        };
+        f.pump
+            .transmit_on(keys.hash, None, Some(path))
+            .await
+            .unwrap();
+        let Out::Packet(packet, _) = f.port.out.try_recv().unwrap() else {
+            panic!("missing garlic packet")
+        };
+        assert!(packet.via == Some(via));
+        if requested.tunnel == 4 {
+            assert!([first, second].contains(&packet.gateway));
+        } else {
+            assert_eq!(packet.gateway, requested);
+        }
+    }
+}
+
+#[tokio::test]
 async fn expired_lease_refreshes_once_and_deferred_send_survives_control_pressure() {
     let mut f = Fixture::new().await;
     let keys = Keys::generate(&mut f.sim.env(311)).unwrap();

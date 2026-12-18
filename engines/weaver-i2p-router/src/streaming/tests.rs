@@ -119,6 +119,127 @@ async fn invalid_outbound_packet_retires_only_its_stream() {
     assert_eq!(&data, b"ok");
 }
 
+#[tokio::test]
+async fn congested_ack_batches_keep_the_first_deadline_and_report_gaps_immediately() {
+    for (batch, recovering) in [(2, false), (4, true)] {
+        let mut pair = Pair::new();
+        let (_left, _right) = pair.connect().await;
+        let flow = pair.a.flows.values_mut().next().unwrap();
+        let start = pair.env.now();
+        flow.lane.coalesce_until = recovering.then_some(start + Duration::from_secs(1));
+        for seq in 1..=batch {
+            let now = start + Duration::from_millis(u64::from(seq));
+            flow.input(
+                Packet {
+                    seq,
+                    ..Packet::default()
+                },
+                now,
+                &pair.budget,
+            )
+            .unwrap();
+            assert_eq!(
+                flow.ack,
+                Some(if seq == batch {
+                    now
+                } else {
+                    start + Duration::from_millis(1) + ACK_DELAY
+                })
+            );
+        }
+        pair.sim.advance(ACK_DELAY);
+        let now = pair.env.now();
+        pair.a.ready.push(flow.id);
+        assert!(pair.a.output(&pair.env).await.unwrap().is_some());
+        let flow = pair.a.flows.values_mut().next().unwrap();
+        assert_eq!(flow.unacked, 0);
+        flow.input(
+            Packet {
+                seq: batch + 2,
+                ..Packet::default()
+            },
+            now,
+            &pair.budget,
+        )
+        .unwrap();
+        assert_eq!(flow.ack, Some(now));
+    }
+}
+
+#[tokio::test]
+async fn close_cannot_overtake_data_waiting_for_tunnel_capacity() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    left.write_all(b"last").await.unwrap();
+    assert!(once(left.shutdown()).is_pending());
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    assert!(flow.mail.lock().shutdown);
+    assert!(flow.prepare(pair.env.now(), false).unwrap().is_none());
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    let mut data = [0; 4];
+    right.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data, b"last");
+}
+
+#[tokio::test]
+async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    let via = [crate::tunnels::TunnelId::fixture(1)];
+    let leases = [weaver_i2p_proto::lease::Lease {
+        gateway: crate::RouterHash::new([3; 32]),
+        tunnel: 9,
+        expires: 600,
+    }];
+    left.write_all(&[1; MTU * 3]).await.unwrap();
+    for _ in 0..3 {
+        let (_, path) = pair
+            .a
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(path.unwrap().via == via[0]);
+    }
+    pair.sim.advance(Duration::from_secs(10));
+    let mut repairs = 0;
+    for expected in [true, false] {
+        let item = pair
+            .a
+            .output_routed(&pair.env, |_| repairs += 1, &via, 1, |_| &leases)
+            .await
+            .unwrap();
+        assert_eq!(item.is_some(), expected);
+    }
+    assert_eq!(repairs, 1);
+    let retry = pair.a.next_deadline().unwrap();
+    assert!(retry > pair.env.now());
+    right.write_all(b"reverse").await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    pair.sim.advance(ACK_DELAY);
+    assert!(pair.env.now() < retry);
+    let (ack, _) = pair
+        .a
+        .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
+        .await
+        .unwrap()
+        .unwrap();
+    pair.b
+        .input(&mut pair.env, pair.a.local.hash(), ack.data)
+        .await
+        .unwrap();
+    assert!(pair.b.flows.values().next().unwrap().tx.empty());
+    pair.sim.advance(retry - pair.env.now());
+    assert!(
+        pair.a
+            .output_routed(&pair.env, |_| repairs += 1, &via, 1, |_| &leases)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(repairs, 2);
+}
+
 #[test]
 fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
     let pair = Pair::new();

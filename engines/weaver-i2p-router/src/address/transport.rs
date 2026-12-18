@@ -457,6 +457,7 @@ impl Transport {
         }
         if self.inbound == inbound {
             self.paths_until = live_until;
+            self.port.outbound.send_replace(Arc::from(outbound));
             self.outbound = outbound.to_vec();
             return Ok(());
         }
@@ -466,6 +467,7 @@ impl Transport {
             .map_err(admission)?;
         self.paths_until = live_until;
         self.inbound = inbound.to_vec();
+        self.port.outbound.send_replace(Arc::from(outbound));
         self.outbound = outbound.to_vec();
         self.published = None;
         self.acknowledged = false;
@@ -607,7 +609,11 @@ impl Transport {
         let usable = |id| pool.details(id, owner, false, now).is_ok();
         if let Out::Packet(packet, charge) = attempt.item {
             let seed = u32::from_be_bytes(*packet.peer.as_bytes().first_chunk().unwrap());
-            let Ok(via) = choose(&self.outbound, seed, usable) else {
+            let Some(via) = packet
+                .via
+                .filter(|id| self.outbound.contains(id) && usable(*id))
+                .or_else(|| choose(&self.outbound, seed, usable).ok())
+            else {
                 self.queued = Some(Out::Packet(packet, charge));
                 return Err(Error::Unreachable);
             };

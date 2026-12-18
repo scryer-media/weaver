@@ -182,6 +182,12 @@ impl Cache {
         }
     }
 
+    pub fn leases(&self, hash: DestHash) -> &[Lease] {
+        self.rows
+            .get(&hash)
+            .map_or(&[], |peer| peer.leases.as_slice())
+    }
+
     pub fn get(&mut self, hash: DestHash, now: u32) -> Option<&Peer> {
         while let Some(key) = self.expiry.fire(now) {
             self.remove(key);

@@ -171,6 +171,8 @@ pub(super) struct SendWindow {
     slots: Vec<Option<Box<Sent>>>,
     base: u32,
     pub next: u32,
+    pub delivered: u64,
+    pub path_start: u32,
     count: usize,
     window: usize,
     threshold: usize,
@@ -191,6 +193,8 @@ impl SendWindow {
             slots: ring(),
             base: 0,
             next: 0,
+            delivered: 0,
+            path_start: 1,
             count: 0,
             window: 10,
             threshold: WINDOW,
@@ -270,8 +274,10 @@ impl SendWindow {
             }
         };
         self.smoothed = Some(mean);
+        // A paced sender may have only one packet outstanding. Allow a
+        // delayed ACK (up to 200 ms on i2pd) before declaring a timeout.
         self.rto =
-            (mean + self.variance * 4).clamp(Duration::from_millis(100), Duration::from_secs(45));
+            (mean + self.variance * 4).clamp(Duration::from_millis(250), Duration::from_secs(45));
     }
 
     pub fn acknowledge(&mut self, packet: &Packet, now: Instant) -> Result<()> {
@@ -327,6 +333,11 @@ impl SendWindow {
             }
             self.unlink(SENT, seq);
             let sent = self.slots[i].take().unwrap();
+            // Late ACKs still free their slots. They must not inflate
+            // the rate learned by a replacement path.
+            if seq >= self.path_start {
+                self.delivered += sent.message.data.len() as u64;
+            }
             if sent.retries == 0 {
                 sample = Some(now.saturating_duration_since(sent.sent));
             }
@@ -363,6 +374,16 @@ impl SendWindow {
             now
         };
         Some(pause.map_or(due, |until| until.max(due)))
+    }
+
+    pub fn repair(&self, now: Instant) -> Option<(usize, Instant, bool)> {
+        let seq = self.order[FAST].head.or(self.order[SENT].head)?;
+        let sent = self.slots[slot(seq)].as_ref().unwrap();
+        (seq != 0 && self.deadline(now)? <= now).then_some((
+            sent.message.data.len(),
+            sent.sent,
+            self.order[FAST].head.is_some(),
+        ))
     }
 
     pub fn retransmit(&mut self, now: Instant) -> Result<Option<Outbound>> {

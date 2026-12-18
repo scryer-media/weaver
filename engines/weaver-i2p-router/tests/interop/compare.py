@@ -26,7 +26,7 @@ def command(pipe, action):
         args.extend([lab.HOPS["east"], lab.router_key((lab.STATE / "java.dat").read_bytes())])
     elif action == "east":
         args.append(lab.HOPS["east"])
-    elif action == "matched-origin":
+    elif action in ("matched-origin", "shared-origin"):
         args.append(",".join(lab.router_key((lab.STATE / f"{name}.dat").read_bytes())
                              for name in ("west", "north")))
     return args
@@ -58,11 +58,20 @@ def java_drops(identity):
                                      "sh", "-c", script).split()))
 
 
+def missing_outbound(identity):
+    # These sends failed before reaching any transit bandwidth meter.
+    return int(lab.podman("exec", identity, "awk",
+                          "/Streaming: No outbound tunnels in the pool/ {n++} END {print n+0}",
+                          "/tmp/interop/router.log"))
+
+
 def measure(role, identity):
     sample = host if role == "weaver" else lambda: hop(role, identity)
     java = lab.owned("java")[0] if os.getenv("WEAVER_I2P_TRACE_DROPS") == "1" else None
+    east = lab.owned("east")[0] if java else None
     require(exact(sys.stdin.buffer, 1) == b"+", "missing warmup completion")
     if java:
+        unavailable = missing_outbound(east)
         before = java_drops(java)
     load_start = os.getloadavg()[0]
     threads, first = sample()
@@ -74,6 +83,9 @@ def measure(role, identity):
     load_end = os.getloadavg()[0]
     if java:
         after = java_drops(java)
+        missing = missing_outbound(east) - unavailable
+        require(missing >= 0, "echo peer log rotated")
+        print(f"origin={role} east_missing_outbound={missing}", file=sys.stderr)
         delta = [b - a for a, b in zip(before, after, strict=True)]
         require(len(delta) == 5 and min(delta) >= 0, "invalid Java drop counters")
         fields = ("per_tunnel", "shared", "gateway", "endpoint", "participant")
@@ -119,12 +131,50 @@ def smoke(pipe):
     print("i2pd two-hop origin verified 32768 echoed bytes on network 77")
 
 
+def shared(pipe):
+    """Reference side of private_shared_remote_limit on the same pinned lab."""
+    from contextlib import ExitStack
+
+    def start(args):
+        return stack.enter_context(subprocess.Popen(args, stdin=subprocess.PIPE,
+                                                    stdout=subprocess.PIPE, bufsize=0))
+
+    def ready(process):
+        require(exact(process.stdout, 1) == b"+", "missing reference signal")
+
+    with ExitStack() as stack:
+        peer = start(command(pipe, "transit"))
+        remote = line(peer.stdout)
+        key = base64.b32encode(destination(remote)).lower().rstrip(b"=")
+        subprocess.run([sys.executable, "-B", lab.HERE / "lab.py", "published-multi"],
+                       input=key, check=True)
+        origin = start(command(pipe, "shared-origin"))
+        origin.stdin.write(remote + b"\n")
+        peer.stdin.write(b"SHARED 12\n")
+        for _ in range(3):
+            ready(peer)
+            origin.stdin.write(b"+")
+        ready(origin)
+        sampler = start([sys.executable, "-B", __file__, "i2pd"])
+        sampler.stdin.write(b"+")
+        ready(sampler)
+        origin.stdin.write(b"+")
+        verified = exact(origin.stdout, 8)
+        require(int.from_bytes(verified, "big") == 3 * 8 * 32768, "missing shared waves")
+        sampler.stdin.write(verified)
+        require(sampler.wait() == 0, "reference sample failed")
+        origin.stdin.write(b"+")
+        ready(peer)
+        peer.stdin.write(b"QUIT\n")
+        require(origin.wait() == 0 and peer.wait() == 0, "shared reference failed")
+
+
 def checked(action):
     # Verify the entire topology at startup. A long transfer launches its
     # sampler later, when the next lab configuration may already be on disk.
     # The sampler only needs the existing network and its own endpoint.
     lab.check_network()
-    if action in ("check", "receiver", "transit", "east", "smoke"):
+    if action in ("check", "receiver", "transit", "east", "smoke", "shared"):
         peers = ("i2pd", "java", *lab.HOPS)
         for name in peers:
             if not (lab.STATE / f"{name}.dat").is_file():
@@ -144,7 +194,7 @@ def checked(action):
 
 if __name__ == "__main__":
     sessions = ("origin", "java-origin", "matched-origin", "receiver", "transit", "east")
-    if len(sys.argv) != 2 or sys.argv[1] not in (*sessions, "check", "i2pd", "java", "weaver", "smoke"):
+    if len(sys.argv) != 2 or sys.argv[1] not in (*sessions, "check", "i2pd", "java", "weaver", "smoke", "shared"):
         sys.exit("Invalid comparison action")
     action = sys.argv[1]
     ids = checked(action)
@@ -152,6 +202,8 @@ if __name__ == "__main__":
         print("Verified the private fixture IDs and public records")
     elif action == "smoke":
         smoke(ids["pipe"])
+    elif action == "shared":
+        shared(ids["pipe"])
     elif action in sessions:
         os.execvp("podman", command(ids["pipe"], action))
     else:

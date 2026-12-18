@@ -557,6 +557,7 @@ async fn a_burst_spans_turns_and_retains_charges_across_a_path_gap() {
         let mut msg = message(MessageType::DeliveryStatus, &[0; 12]);
         msg.id = id;
         let packet = crate::address::sessions::Delivery {
+            via: None,
             peer: DestHash::new([0; 32]),
             gateway: Lease {
                 gateway: RouterHash::new([45; 32]),
@@ -633,11 +634,19 @@ async fn sticky_outbound_fails_over_and_address_expires_with_its_paths() {
         .attach(&f.pool, &f.env, &[f.inbound], &[f.outbound, fallback])
         .unwrap();
     assert!(f.addr.is_published());
-    for expected in [f.outbound, f.outbound, fallback] {
-        if expected == fallback {
+    for (via, expected, retire) in [
+        (None, f.outbound, false),
+        (None, f.outbound, false),
+        (Some(fallback), fallback, false),
+        (Some(f.inbound), f.outbound, false),
+        (Some(f.outbound), fallback, true),
+        (None, fallback, false),
+    ] {
+        if retire {
             f.pool.remove(f.outbound);
         }
         let packet = crate::address::sessions::Delivery {
+            via,
             peer: DestHash::new([0; 32]),
             gateway: Lease {
                 gateway: RouterHash::new([45; 32]),

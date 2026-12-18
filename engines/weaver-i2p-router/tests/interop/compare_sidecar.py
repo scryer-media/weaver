@@ -39,13 +39,28 @@ def shared_echo(host, handle, waves):
     # Only one pending SAM accept per destination. Start the next accept
     # after this one has a peer, then echo all three independently.
     from concurrent.futures import ThreadPoolExecutor
+    import time
 
-    def echo(stream):
+    def echo(index, stream):
+        # Separate forward delivery from time between an echo and the
+        # next request. Never subtract timestamps from different hosts.
+        previous = None
+        longest_body = longest_turn = (0.0, 0)
         with closing(stream):
-            for _ in range(waves):
-                stream.write(exact(stream, WAVE))
+            for wave in range(1, waves + 1):
+                first = exact(stream, 1)
+                began = time.monotonic()
+                body = exact(stream, WAVE - 1)
+                if wave > 4:  # paired four-wave warmup in both origins
+                    longest_body = max(longest_body, (time.monotonic() - began, wave))
+                    if wave > 5:  # exclude the sampler barrier
+                        longest_turn = max(longest_turn, (began - previous, wave))
+                stream.write(first + body)
                 stream.flush()
+                previous = time.monotonic()
             require(exact(stream, 1) == b"+", "missing shared echo acknowledgement")
+        return (f"echo_stream={index} max_request_body_s_wave={longest_body} "
+                f"max_echo_to_next_request_s_wave={longest_turn}")
 
     with ThreadPoolExecutor(max_workers=3) as workers:
         tasks = []
@@ -54,9 +69,9 @@ def shared_echo(host, handle, waves):
             request(stream, b"STREAM ACCEPT " + handle + b" SILENT=false", b"STREAM STATUS")
             print("+", end="", flush=True)
             destination(line(stream).split(b" ")[0])
-            tasks.append(workers.submit(echo, stream))
+            tasks.append(workers.submit(echo, len(tasks), stream))
         for task in tasks:
-            task.result()
+            print(task.result(), file=sys.stderr)
 
 
 def receiver():
@@ -102,6 +117,72 @@ def receiver():
             print("+", end="", flush=True)
 
 
+def shared_origin():
+    """Same session, relays, payload and per-stream barrier as private_shared_remote_limit."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import ExitStack
+    import hashlib
+    import time
+
+    host = PEERS["i2pd"]
+    remote = line(sys.stdin.buffer)
+    destination(remote)
+    data = b"".join(hashlib.sha256(i.to_bytes(4, "big")).digest() for i in range(WAVE // 32))
+
+    def transfer(index, stream, start, count):
+        gap = 0
+        frame = bytearray(data)
+        frame[4] = index
+        for wave in range(start, start + count):
+            frame[:4] = wave.to_bytes(4, "big")
+            last = time.monotonic()
+            stream.write(frame)
+            stream.flush()
+            echo = bytearray()
+            while len(echo) < WAVE:
+                chunk = stream.read1(WAVE - len(echo))
+                require(chunk, "short shared reference echo")
+                now = time.monotonic()
+                gap = max(gap, now - last)
+                last = now
+                echo.extend(chunk)
+            require(echo == frame, "shared reference echo mismatch")
+        return time.monotonic() - began, gap
+
+    with ExitStack() as stack:
+        control = stack.enter_context(closing(sam(host)))
+        handle = session(control, 2, sys.argv[2])
+        streams = []
+        for _ in range(3):
+            require(exact(sys.stdin.buffer, 1) == b"+", "missing receiver accept")
+            stream = stack.enter_context(closing(sam(host)))
+            request(stream, b"STREAM CONNECT " + handle + b" SILENT=false DESTINATION=" + remote,
+                    b"STREAM STATUS")
+            streams.append(stream)
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            for start, count in ((0, 4), (4, 8)):
+                if start:
+                    print("+", end="", flush=True)
+                    require(exact(sys.stdin.buffer, 1) == b"+", "missing sampler start")
+                began = time.monotonic()
+                tasks = [workers.submit(transfer, i, s, start, count) for i, s in enumerate(streams)]
+                results = [task.result() for task in tasks]
+                elapsed = time.monotonic() - began
+                if start:
+                    verified = WAVE * count * len(streams)
+                    print(f"origin=i2pd shared streams=3 quantity=1 verified_bytes={verified} "
+                          f"goodput_KiB_s={verified / 1024 / elapsed:.3f} "
+                          f"per_stream_elapsed_gap_s={results}", file=sys.stderr)
+                    sys.stdout.buffer.write(verified.to_bytes(8, "big"))
+                    sys.stdout.buffer.flush()
+        require(exact(sys.stdin.buffer, 1) == b"+", "missing sampler stop")
+        for stream in streams:
+            stream.write(b"+")
+            stream.flush()
+        for stream in streams:
+            require(stream.read(1) == b"", "unexpected trailing data")
+
+
 def origin():
     host = PEERS["java" if sys.argv[1] == "java-origin" else "i2pd"]
     remote = line(sys.stdin.buffer)
@@ -136,6 +217,7 @@ require(len(rows) == 1 and rows[0][1:3] == ["00004C0A", "00000000"]
         and rows[0][7] == "0000FCFF", "expected only the isolated multi-hop lab route")
 try:
     {"receiver": receiver, "transit": receiver, "east": receiver,
+     "shared-origin": shared_origin,
      "origin": origin, "java-origin": origin, "matched-origin": origin}[sys.argv[1]]()
 except KeyboardInterrupt:
     pass

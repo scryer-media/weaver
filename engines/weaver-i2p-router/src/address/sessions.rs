@@ -81,6 +81,7 @@ pub(super) struct Received {
 
 pub(super) struct Delivery {
     pub peer: DestHash,
+    pub via: Option<crate::tunnels::TunnelId>,
     pub gateway: Lease,
     pub wire: Bytes,
 }
@@ -572,6 +573,7 @@ impl Crypto {
         .map_err(|_| Error::Unreachable)?;
         Ok(Delivery {
             peer,
+            via: None,
             gateway,
             wire: wire.into(),
         })
