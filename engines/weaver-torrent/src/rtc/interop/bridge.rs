@@ -165,12 +165,15 @@ async fn offline_client() {
         signal(&endpoint.receive_offer(hash, &url, peer).await.unwrap());
     }
     let mut relay = upstream.as_ref().map(|(_, _, addr)| *addr);
+    // The Linux idle measurement releases the TCP seed only after it
+    // observes consent responses on the established WebRTC connection.
+    let mut held = relay.is_some() && std::env::var_os("RTC_HOLD_RELAY").is_some();
     let mut done = seed;
     let completion = handle.wait_until_completed();
     tokio::pin!(completion);
     loop {
         tokio::select! {
-            () = async { acceptance::start_relay(&handle, relay.unwrap()).await }, if relay.is_some() => {
+            () = async { acceptance::start_relay(&handle, relay.unwrap()).await }, if relay.is_some() && !held => {
                 relay = None;
             }
             Some((bytes, source)) = outgoing.recv() => {
@@ -180,6 +183,11 @@ async fn offline_client() {
             data = input.recv() => {
                 let data = data.unwrap_or_default();
                 assert!(!data.is_empty() && data != b"CLOSED", "peer exited before verification {:?}", session.webrtc_metrics());
+                if held && data == b"START_RELAY" {
+                    assert_eq!(handle.totals().downloaded_bytes, 0);
+                    held = false;
+                    continue;
+                }
                 if data == b"VERIFIED" {
                     assert!(done);
                     break;

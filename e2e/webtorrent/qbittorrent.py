@@ -46,15 +46,20 @@ class Discovery(asyncio.DatagramProtocol):
 class Relay(asyncio.DatagramProtocol):
     target = None
 
+    def __init__(self, output=emit):
+        self.output = output
+
     def connection_made(self, transport):
         self.transport = transport
         self.port = transport.get_extra_info("sockname")[1]
 
     def datagram_received(self, data, sender):
         if sender == self.target and len(data) <= 1500:
-            emit(data)
+            self.output(data)
 
     async def pump(self, reader, done):
+        loop = asyncio.get_running_loop()
+        turn = asyncio.Event()
         try:
             while True:
                 data = await frame(reader)
@@ -63,6 +68,11 @@ class Relay(asyncio.DatagramProtocol):
                     return
                 assert len(data) <= 1500
                 self.transport.sendto(data, self.target)
+                # A buffered readexactly can complete synchronously for
+                # the whole flight. Give UDP replies a turn on the loop.
+                loop.call_soon(turn.set)
+                await turn.wait()
+                turn.clear()
         except Exception as error:
             if not done.done():
                 done.set_exception(error)
@@ -138,10 +148,13 @@ WebUI\Address=127.0.0.1
     return command
 
 
-async def main():
+async def main(pair=None):
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader()
-    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+    if pair is None:
+        reader = asyncio.StreamReader()
+        await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+    else:
+        reader = pair.weaver.stdout
     cfg = json.loads(await frame(reader))
     anacrolix = sys.argv[1:2] == ["--anacrolix"]
     if sys.argv[1:2] == ["--webtorrent"]:
@@ -151,7 +164,7 @@ async def main():
     else:
         command = qbittorrent_command(cfg["seed"])
     done = loop.create_future()
-    relay = Relay()
+    relay = Relay(pair.send) if pair else Relay()
     await loop.create_datagram_endpoint(lambda: relay, local_addr=(HOST, 0))
     await loop.create_datagram_endpoint(Discovery, local_addr=(HOST, 3478))
     peer = bytes.fromhex(cfg["peer"]).decode("latin1")
@@ -185,7 +198,7 @@ async def main():
                     done.set_result("completed")
                 if "answer" in msg:
                     assert msg["offer_id"] == TICKET and pump is None
-                    emit(relay.local_description(msg["answer"]["sdp"]))
+                    relay.output(relay.local_description(msg["answer"]["sdp"]))
                     pump = asyncio.create_task(relay.pump(reader, done))
                     continue
                 send(writer, dict(base, interval=3600, complete=1, incomplete=1))
@@ -201,7 +214,7 @@ async def main():
                         raise RuntimeError("cached client did not supply a WebRTC offer")
                     offered = True
                     offer = msg["offers"][0]
-                    emit(relay.local_description(offer["offer"]["sdp"]))
+                    relay.output(relay.local_description(offer["offer"]["sdp"]))
                     answer = relay.remote_description(await frame(reader))
                     send(writer, dict(base, offer_id=offer["offer_id"], peer_id=peer,
                                       to_peer_id=msg["peer_id"], answer=dict(type="answer", sdp=answer)))
@@ -230,6 +243,8 @@ async def main():
     # tracker does not send a completed event for this transfer.
     complete = None
     try:
+        if pair:
+            pair.remote = process
         exited = asyncio.create_task(process.wait())
         waiting = [exited, done]
         if anacrolix and cfg["seed"]:
@@ -243,13 +258,15 @@ async def main():
             done.set_result("completed")
         result = done.result()
         assert relay.target and result == ("completed" if cfg["seed"] else "verified")
+        if pair:
+            pair.finish(relay.port)
         if cfg["seed"]:
             with path.open("rb") as received:
                 for block in blocks(cfg["size"]):
                     assert received.read(len(block)) == block
                 assert not received.read(1)
         relay.target = None
-        emit(b"VERIFIED")
+        relay.output(b"VERIFIED")
     finally:
         server.close()
         if complete:

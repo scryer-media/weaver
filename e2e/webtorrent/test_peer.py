@@ -1,15 +1,53 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline runner tests. No browser, test executable or container required."""
+import asyncio
 import io
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
+import linux_pair
 import peer
 import qbittorrent
 
 
+class RelayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_buffered_transfer_services_return_traffic(self):
+        loop = asyncio.get_running_loop()
+        events = []
+        relay = qbittorrent.Relay(events.append)
+        relay.target = ("127.0.0.1", 9000)
+        relay.transport = MagicMock()
+
+        def deliver(data, target):
+            events.append(data)
+            loop.call_soon(relay.datagram_received, b"ack", target)
+
+        relay.transport.sendto.side_effect = deliver
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"\0\0\0\x01x" * 64 + b"\0\0\0\x08VERIFIED")
+        done = loop.create_future()
+        await relay.pump(reader, done)
+        self.assertEqual(done.result(), "verified")
+        self.assertIn(b"ack", events[:16])
+
+
 class RunnerTests(unittest.TestCase):
+    def test_idle_window_requires_consent_but_no_further_payload(self):
+        pair = linux_pair.Pair(MagicMock(), "idle", 100)
+        pair.write = MagicMock()
+        sample = (0.0, {"1": 2})
+        pair.sample = MagicMock(side_effect=[(0, sample, sample), (20_000_000_000, sample, sample)])
+        response = b"\x01\x01\0\0\x21\x12\xa4\x42"
+        pair.send(response + bytes(12))
+        pair.send(b"\x17")
+        for i in range(5):
+            self.assertIsNone(pair.result)
+            pair.send(response + bytes([i]) * 12)
+        pair.write.assert_called_with(b"START_RELAY")
+        self.assertEqual(pair.result["consent_intervals"], 4)
+        self.assertEqual(pair.result["incoming_application_packets"], 0)
+
     def test_anacrolix_is_mounted_read_only_in_the_isolated_tracker(self):
         import tempfile
 
