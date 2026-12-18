@@ -109,10 +109,14 @@ test("P03 a black-holed pin fails over to the next fastest member", async ({ req
   await pinned(request, view, connect1.id, "connect1 pinned");
   const flowStart = await flowMark(request);
   await addToxic(request, "connect1", { name: "p03-blackhole", type: "timeout", attributes: { timeout: 0 } });
+  // One failed dial is enough: the dial falls through to the next member,
+  // and the pin follows the connection it opens. Nothing dials connect1
+  // again after that, so its count stays where the move left it.
   const moved = await flowAfter(request, flowStart, flow => {
     const pool = view(flow);
-    return pool?.pinnedMember !== connect1.id && (member(pool, connect1.id)?.failures ?? 0) >= 2;
-  }, "pin moved off connect1 after two failures");
+    return pool !== undefined && pool.pinnedMember !== null && pool.pinnedMember !== connect1.id
+      && (member(pool, connect1.id)?.failures ?? 0) >= 1;
+  }, "pin moved off connect1 once it failed");
   expect(view(moved)!.pinnedMember).toBe(connect2.id);
   expect(FAILED_STATES).toContain(member(view(moved), connect1.id)!.state);
   await removeToxic(request, "connect1", "p03-blackhole");
