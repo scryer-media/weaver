@@ -16,8 +16,8 @@ struct Frame {
 }
 struct Queues {
     scheduled: bool,
-    lanes: [VecDeque<Frame>; 3],
-    storage: [Option<Charge>; 3],
+    lanes: [VecDeque<Frame>; Priority::ORDER.len()],
+    storage: [Option<Charge>; Priority::ORDER.len()],
     budget: Budget,
     _charge: Charge,
 }
@@ -27,7 +27,10 @@ impl Queues {
             scheduled: false,
             lanes: Default::default(),
             storage: Default::default(),
-            _charge: budget.charge(Class::Links, 1024)?,
+            _charge: budget.charge(
+                Class::Links,
+                1024 + size_of::<VecDeque<Frame>>() + size_of::<Option<Charge>>(),
+            )?,
             budget,
         })
     }
@@ -42,7 +45,7 @@ impl Queues {
         if lane.len() >= priority.link_capacity() {
             return Err(tunnels::Error::Full);
         }
-        let class = if priority == Priority::Transit {
+        let class = if priority.relayed() {
             Class::Relay
         } else {
             Class::Links
@@ -74,17 +77,14 @@ pub(super) struct Port {
 }
 impl Priority {
     fn link_lane(self) -> usize {
-        match self {
-            Self::Control => 0,
-            Self::Own => 1,
-            Self::Transit => 2,
-        }
+        self as usize
     }
 
     fn link_capacity(self) -> usize {
         match self {
             Self::Control => 16,
             Self::Own => 96,
+            Self::Build => 8,
             Self::Transit => 32,
         }
     }
@@ -157,11 +157,8 @@ impl Port {
         };
         // A sealed frame cannot be preempted. Recheck local demand after
         // each transit message, including on a rate-limited socket.
-        let limit = if index == Priority::Transit.link_lane() {
-            1
-        } else {
-            16
-        };
+        let priority = Priority::ORDER[index];
+        let limit = if priority.relayed() { 1 } else { 16 };
         let mut payloads = [const { Bytes::new() }; 16];
         let first = queue.pop_front().ok_or(Error::Route)?;
         let mut charge = first._charge;
@@ -185,7 +182,7 @@ impl Port {
         for (block, bytes) in blocks.iter_mut().zip(&payloads[..count]) {
             *block = Block::I2np(bytes);
         }
-        let transit = (index == Priority::Transit.link_lane()).then_some(now);
+        let transit = priority.relayed().then_some((now, priority));
         link.queue_reserved(&blocks[..count], Some(charge), transit)?;
         self.wake.notify_one();
         Ok(link.writing())
@@ -641,10 +638,10 @@ impl Links {
                 port.locked().ok()?.scheduled = false;
                 continue;
             };
-            let transit = i == Priority::Transit.link_lane();
-            match link.queue_frame(env, &frame.bytes, transit) {
+            let priority = Priority::ORDER[i];
+            match link.queue_frame(env, &frame.bytes, priority) {
                 Ok(()) => {}
-                Err(udp::Error::Data(udp::data::Error::Full)) if !transit => {
+                Err(udp::Error::Data(udp::data::Error::Full)) if !priority.relayed() => {
                     port.locked().ok()?.lanes[i].push_front(frame);
                     net.hub.wait_writable(id);
                     continue;
@@ -696,6 +693,7 @@ fn link_growth_charges_both_allocations_and_retains_storage_after_drain() {
     let mut queues = Queues::new(budget.clone()).unwrap();
     for (priority, class) in [
         (Priority::Own, Class::Links),
+        (Priority::Build, Class::Relay),
         (Priority::Transit, Class::Relay),
     ] {
         let i = priority.link_lane();

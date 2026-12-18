@@ -18,9 +18,17 @@ const MIN_WINDOW: usize = 2 * MSS;
 const BODY: usize = MIN_UDP - OVERHEAD - 8;
 const MAX_RTO: Duration = Duration::from_secs(16);
 
+fn lane(priority: Priority) -> usize {
+    match priority {
+        Priority::Control | Priority::Own => 0,
+        Priority::Build => 1,
+        Priority::Transit => 2,
+    }
+}
+
 struct Piece {
     bytes: Vec<u8>,
-    transit: bool,
+    priority: Priority,
     expires: Instant,
     wall_ms: u64,
     retries: u8,
@@ -104,7 +112,7 @@ impl Deadlines {
 
 pub(super) struct Sender {
     next: u32,
-    queued: [VecDeque<Box<Piece>>; 2],
+    queued: [VecDeque<Box<Piece>>; 3],
     transit_sent: usize,
     sent: Vec<Option<Box<Sent>>>,
     deadlines: Deadlines,
@@ -155,16 +163,17 @@ impl Sender {
         budget: &Budget,
         msg: Message<'_>,
         bytes: &[u8],
-        transit: bool,
+        priority: Priority,
         now: Instant,
         wall_ms: u64,
     ) -> Result<()> {
         let count = bytes.len().div_ceil(BODY);
         // Reserve admission for local work even when no ACK ever arrives
         // for transit. One full 65,535-byte message fits in a quarter ring.
-        if self.queued[0].len() + self.queued[1].len() + usize::from(self.deadlines.count) + count
-            > WINDOW
-            || (transit && self.queued[1].len() + self.transit_sent + count > WINDOW / 4)
+        let transit = priority.relayed();
+        let forwarded = self.queued[1].len() + self.queued[2].len();
+        if self.queued[0].len() + forwarded + usize::from(self.deadlines.count) + count > WINDOW
+            || (transit && forwarded + self.transit_sent + count > WINDOW / 4)
         {
             return Err(Error::Full);
         }
@@ -172,7 +181,7 @@ impl Sender {
         let charge = Arc::new(budget.charge(class, bytes.len() + count * 384)?);
         let deadline = weaver_i2p_proto::i2np::deadline_ms(msg.expiration_ms).saturating_add(1);
         let expires = now + Duration::from_millis(deadline.saturating_sub(wall_ms));
-        let queue = &mut self.queued[usize::from(transit)];
+        let queue = &mut self.queued[lane(priority)];
         let before = queue.len();
         // The receiver learns the total fragment count from the last one.
         for (i, chunk) in bytes.chunks(BODY).enumerate().rev() {
@@ -194,7 +203,7 @@ impl Sender {
             };
             queue.push_back(Box::new(Piece {
                 bytes,
-                transit,
+                priority,
                 expires,
                 wall_ms: deadline,
                 retries: 0,
@@ -204,18 +213,20 @@ impl Sender {
         Ok(())
     }
 
-    pub fn front(&self) -> Option<(&[u8], bool)> {
-        let piece = self.queued[0].front().or_else(|| self.queued[1].front())?;
+    pub fn front(&self) -> Option<(&[u8], Priority)> {
+        let piece = self.queued.iter().find_map(VecDeque::front)?;
         // Even at the two-packet congestion floor retain one full packet
         // for a local send. A transit retry stays behind local traffic.
-        let reserve = if piece.transit { MSS } else { 0 };
+        let reserve = if piece.priority.relayed() { MSS } else { 0 };
         (self.inflight + piece.bytes.len() + OVERHEAD + reserve <= self.window)
-            .then_some((&piece.bytes, piece.transit))
+            .then_some((&piece.bytes, piece.priority))
     }
 
     pub fn shed_transit(&mut self) {
-        self.dropped = self.dropped.saturating_add(self.queued[1].len() as u64);
-        self.queued[1].clear();
+        for queue in &mut self.queued[1..] {
+            self.dropped = self.dropped.saturating_add(queue.len() as u64);
+            queue.clear();
+        }
     }
 
     pub fn issue(&mut self, now: Instant) -> Result<u32> {
@@ -248,12 +259,12 @@ impl Sender {
         number: u32,
         now: Instant,
         size: usize,
-        transit: bool,
+        priority: Priority,
     ) -> (bool, bool) {
-        let fragment = self.queued[usize::from(transit)]
+        let fragment = self.queued[lane(priority)]
             .pop_front()
             .expect("selected data packet");
-        self.transit_sent += usize::from(transit);
+        self.transit_sent += usize::from(priority.relayed());
         let delay = (self.rto() * (1 << fragment.retries)).min(MAX_RTO);
         let due = (now + delay).min(fragment.expires);
         let resent = fragment.retries > 0;
@@ -268,7 +279,7 @@ impl Sender {
         self.deadlines.insert(&self.sent, number);
         (
             resent
-                || self.queued[usize::from(transit)].is_empty()
+                || self.queued[lane(priority)].is_empty()
                 || self.inflight * 3 >= self.window * 2,
             resent,
         )
@@ -282,7 +293,7 @@ impl Sender {
         let sent = slot.take()?;
         self.deadlines.remove(&self.sent, number);
         self.inflight -= sent.size;
-        self.transit_sent -= usize::from(sent.fragment.transit);
+        self.transit_sent -= usize::from(sent.fragment.priority.relayed());
         Some(sent)
     }
 
@@ -297,7 +308,7 @@ impl Sender {
         }
         if fragment.retries >= RETRIES {
             self.dropped = self.dropped.saturating_add(1);
-            if fragment.transit {
+            if fragment.priority.relayed() {
                 return Ok(());
             }
             return Err(Error::Timeout);
@@ -309,7 +320,7 @@ impl Sender {
             self.recovery = self.next;
         }
         fragment.retries += 1;
-        let queue = &mut self.queued[usize::from(fragment.transit)];
+        let queue = &mut self.queued[lane(fragment.priority)];
         if urgent {
             queue.push_front(fragment);
         } else {
@@ -416,13 +427,13 @@ fn packet_ring_deadlines_match_ordered_set_under_ack_expiry_and_slot_reuse() {
         let due = start + Duration::from_millis(u64::from((random >> 8) & 31));
         sender.queued[0].push_back(Box::new(Piece {
             bytes: vec![1],
-            transit: false,
+            priority: Priority::Own,
             expires: due,
             wall_ms: 1,
             retries: 0,
             _charge: charge.clone(),
         }));
-        sender.commit(number, start, 1, false);
+        sender.commit(number, start, 1, Priority::Own);
         ordered.insert((due, number));
         assert_eq!(
             sender.deadlines.first(&sender.sent),

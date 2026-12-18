@@ -72,10 +72,14 @@ impl Peer {
     }
 
     fn reply(&self, code: u8) -> Vec<u8> {
+        self.reply_with_capacity(code, 0)
+    }
+
+    fn reply_with_capacity(&self, code: u8, available: u32) -> Vec<u8> {
         let request = Message::parse(Header::Short, &self.wire, 2048).unwrap();
         let output = participate::Request::open(&request, self.peer(), &self.key, NOW)
             .unwrap()
-            .respond(code, &[23; 199], NOW)
+            .respond_with_bandwidth(code, &[23; 199], NOW, available)
             .unwrap();
         Message {
             kind: output.kind,
@@ -173,6 +177,7 @@ fn starting_a_build_leaves_due_timers_for_owner_notifications() {
             &[&record],
             BuildRoute::Bootstrap,
             &mut link,
+            0,
         )
         .unwrap();
     assert_eq!(pool.next_expiry(), Some(env.now()));
@@ -351,6 +356,7 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
                 inbound: false,
                 until: env.now() + LIFETIME,
                 layers: vec![layer()],
+                grant: None,
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
             },
         );
@@ -361,22 +367,23 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
                 ADDRESS,
                 &[&gateway],
                 BuildRoute::Bootstrap,
-                &mut last
+                &mut last,
+                0
             ),
             Err(Error::Scope)
         ));
         assert!(matches!(
-            pool.build_routed(&mut env, ADDRESS, &[&gateway], route, &mut last),
+            pool.build_routed(&mut env, ADDRESS, &[&gateway], route, &mut last, 0),
             Err(Error::Path)
         ));
         if scope == ADDRESS {
             assert!(matches!(
-                pool.build_routed(&mut env, Owner::Router, &[&gateway], route, &mut carrier),
+                pool.build_routed(&mut env, Owner::Router, &[&gateway], route, &mut carrier, 0),
                 Err(Error::Scope)
             ));
         }
         let pending = pool
-            .build_routed(&mut env, ADDRESS, &[&gateway], route, &mut carrier)
+            .build_routed(&mut env, ADDRESS, &[&gateway], route, &mut carrier, 50_000)
             .unwrap();
         let packet = msg(&carrier.wire);
         assert_eq!(packet.kind, MessageType::TunnelData);
@@ -395,7 +402,7 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
         let request = Message::parse(Header::Standard, data, 2048).unwrap();
         assert_eq!(request.kind, MessageType::Garlic);
         last.wire = request.encode(Header::Short, 2048).unwrap();
-        let reply = last.reply(0);
+        let reply = last.reply_with_capacity(0, 55);
         pool.remove(outbound);
         assert!(matches!(
             pool.finish(&env, &carrier, None, &msg(&reply)),
@@ -407,6 +414,10 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
         ));
         assert!(pool.pending(pending));
         assert!(pool.finish(&env, &last, None, &msg(&reply)).unwrap() == pending);
+        assert_eq!(
+            pool.bandwidth(pending, ADDRESS, true, env.now()).unwrap(),
+            Some(55_000)
+        );
         assert_eq!(
             pool.gateway(pending, ADDRESS, env.now()).unwrap().router,
             gateway.hash()

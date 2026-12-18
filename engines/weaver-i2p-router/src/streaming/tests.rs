@@ -9,6 +9,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::*;
 use crate::sim::{SimEnv, Simulation};
 
+mod termination;
+
 fn once<T>(future: impl Future<Output = T>) -> Poll<T> {
     std::pin::pin!(future)
         .as_mut()
@@ -170,6 +172,69 @@ async fn congested_ack_batches_keep_the_first_deadline_and_report_gaps_immediate
 }
 
 #[tokio::test]
+async fn standalone_ack_does_not_spend_the_next_streams_grant() {
+    let via = [crate::tunnels::TunnelId::fixture(1)];
+    let grants = [(via[0], 8192)];
+    let leases = [weaver_i2p_proto::lease::Lease {
+        gateway: crate::RouterHash::new([3; 32]),
+        tunnel: 9,
+        expires: 600,
+    }];
+    for resume in [false, true] {
+        let mut pair = Pair::new();
+        let (mut first, _right) = pair.connect().await;
+        let id = *pair.a.flows.keys().next().unwrap();
+        let (mut second, _other) = pair.connect().await;
+        let now = pair.env.now();
+        let flow = pair.a.flows.get_mut(&id).unwrap();
+        if resume {
+            flow.resume_at = Some(now);
+        } else {
+            flow.input(
+                Packet {
+                    seq: 2,
+                    ..Packet::default()
+                },
+                now,
+                &pair.budget,
+            )
+            .unwrap();
+        }
+        first.write_all(&[1; MTU]).await.unwrap();
+        second.write_all(&[2; MTU]).await.unwrap();
+        let (ack, token) = pair
+            .a
+            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(token.is_none());
+        let packet = Decoded::standalone(&ack.data, pair.a.local.hash(), pair.b.local.hash(), 1)
+            .unwrap()
+            .received
+            .packet;
+        assert_eq!(packet.seq, 0);
+        if resume {
+            assert_eq!(packet.delay, Some(0));
+        } else {
+            assert_eq!(packet.nacks, [1]);
+        }
+
+        // The first stream has not sent its data. The second must have
+        // the entire grant available without advancing the clock.
+        let (data, token) = pair
+            .a
+            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap()
+            .unwrap();
+        token.unwrap().sent(now);
+        assert_ne!(wire::decode(&data.data).unwrap().receive_id(), id);
+        assert_eq!(pair.a.flows[&id].mail.lock().outgoing.len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn reservations_match_encoded_size_at_the_tunnel_cell_boundary() {
     let mut pair = Pair::new();
     let (mut left, _right) = pair.connect().await;
@@ -265,6 +330,7 @@ impl Pair {
                 &self.env,
                 |_| {},
                 if local { &via } else { &[] },
+                &[],
                 1,
                 |_| &leases,
             )
@@ -385,6 +451,88 @@ async fn receipt_pressure_parks_before_sequence_assignment_and_fences_retired_id
 }
 
 #[tokio::test]
+async fn temporary_path_pause_keeps_the_original_repairs_loss_evidence() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    left.write_all(&[1; MTU]).await.unwrap();
+    let (_, token) = pair.routed(true, 600).await.unwrap();
+    token.unwrap().sent(pair.env.now());
+    assert!(pair.routed(true, 600).await.is_none());
+    pair.sim
+        .advance(pair.a.next_deadline().unwrap() - pair.env.now());
+
+    assert!(pair.routed(false, 600).await.is_none());
+    pair.a.paths_changed();
+    assert!(pair.routed(true, 1).await.is_none());
+    pair.a.leases_changed(pair.b.local.hash());
+    let (repair, token) = pair.routed(true, 700).await.unwrap();
+    let flow = pair.a.flows.values().next().unwrap();
+    assert!(flow.lane.parked.is_none());
+    assert!(flow.lane.coalesce_until.is_some());
+    token.unwrap().sent(pair.env.now());
+    pair.b
+        .input(&mut pair.env, pair.a.local.hash(), repair.data)
+        .await
+        .unwrap();
+    pair.sim.advance(ACK_DELAY);
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    let flow = pair.a.flows.values().next().unwrap();
+    assert_eq!(flow.tx.delivered, 2 * 1024);
+    assert_eq!(flow.tx.migrated_acks, 0);
+}
+
+#[tokio::test]
+async fn replacement_drains_a_lost_flight_without_fresh_data_or_false_stalls() {
+    use crate::tunnels::TunnelId;
+    use weaver_i2p_proto::lease::Lease;
+
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    left.write_all(&[1; MTU * 5]).await.unwrap();
+    for _ in 0..5 {
+        let (_, token) = pair.routed(true, 600).await.unwrap();
+        token.unwrap().sent(pair.env.now());
+    }
+    assert!(pair.routed(true, 600).await.is_none());
+    pair.sim
+        .advance(pair.a.next_deadline().unwrap() - pair.env.now());
+
+    let via = [2, 3].map(TunnelId::fixture);
+    let grants = [(via[0], 4000)];
+    let leases = [Lease {
+        gateway: crate::RouterHash::new([3; 32]),
+        tunnel: 10,
+        expires: 600,
+    }];
+    // Withhold every original. Deliver and ACK only the replacement's
+    // repairs, spanning the two-second stalled-path threshold.
+    for n in 1..=5 {
+        let local = if n == 1 { &via[..1] } else { &via[..] };
+        let (packet, token) = pair
+            .a
+            .output_routed(&pair.env, |_| {}, local, &grants, 1, |_| &leases)
+            .await
+            .unwrap()
+            .unwrap();
+        let token = token.unwrap();
+        assert!(token.path.via == via[0]);
+        token.sent(pair.env.now());
+        pair.b
+            .input(&mut pair.env, pair.a.local.hash(), packet.data)
+            .await
+            .unwrap();
+        pair.sim.advance(ACK_DELAY);
+        assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+        let flow = pair.a.flows.values().next().unwrap();
+        assert!(flow.lane.repairing_since.is_none());
+        assert_eq!(flow.tx.migrated_acks, n);
+        assert_eq!(flow.tx.delivered, 0);
+        pair.sim.advance(Duration::from_millis(550));
+    }
+    assert!(pair.a.flows.values().next().unwrap().tx.empty());
+}
+
+#[tokio::test]
 async fn dispatch_starts_the_timer_and_late_ack_cancels_queued_repair() {
     let mut pair = Pair::new();
     let (mut left, _right) = pair.connect().await;
@@ -432,6 +580,123 @@ async fn dispatch_starts_the_timer_and_late_ack_cancels_queued_repair() {
 }
 
 #[tokio::test]
+async fn measured_choices_count_live_gateway_tunnel_pairs_on_fresh_sends() {
+    use weaver_i2p_proto::lease::Lease;
+
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let via = [crate::tunnels::TunnelId::fixture(1)];
+    let base = Lease {
+        gateway: crate::RouterHash::new([3; 32]),
+        tunnel: 9,
+        expires: 600,
+    };
+    let leases = [
+        base,
+        Lease {
+            expires: 700,
+            ..base
+        },
+        Lease { tunnel: 10, ..base },
+        Lease {
+            gateway: crate::RouterHash::new([4; 32]),
+            ..base
+        },
+        Lease {
+            tunnel: 11,
+            expires: 1,
+            ..base
+        },
+    ];
+    left.write_all(&[7; MTU * 2]).await.unwrap();
+    measure_paths();
+    for choices in [&leases[..1], &leases[..]] {
+        let (_, token) = pair
+            .a
+            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| choices)
+            .await
+            .unwrap()
+            .unwrap();
+        token.unwrap().sent(pair.env.now());
+    }
+    // A sticky flow still uses only the original path.
+    assert_eq!(observed_paths(), (1, 1, 1, 3));
+}
+
+#[tokio::test]
+async fn retired_paths_wake_pacing_sleepers_before_the_old_booking() {
+    use crate::tunnels::TunnelId;
+    use weaver_i2p_proto::lease::Lease;
+
+    for retire_local in [true, false] {
+        let mut pair = Pair::new();
+        let (mut left, _right) = pair.connect().await;
+        let mut via = [TunnelId::fixture(1)];
+        let mut leases = [Lease {
+            gateway: crate::RouterHash::new([3; 32]),
+            tunnel: 9,
+            expires: 600,
+        }];
+        let limit = [(via[0], 8192)];
+        let grants = if retire_local { &limit[..] } else { &[] };
+        pair.a.attached(&via, grants);
+        measure_paths();
+        left.write_all(&[1; MTU]).await.unwrap();
+        let (_, token) = pair
+            .a
+            .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+            .await
+            .unwrap()
+            .unwrap();
+        token.unwrap().sent(pair.env.now());
+        assert!(
+            pair.a
+                .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        if !retire_local {
+            // Model a reservation held only by the old remote lease.
+            let flow = pair.a.flows.values_mut().next().unwrap();
+            flow.lane.reserved = Some(pair.env.now() + Duration::from_secs(1));
+        }
+        left.write_all(&[2; MTU]).await.unwrap();
+        assert!(
+            pair.a
+                .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let booking = pair.a.flows.values().next().unwrap().lane.reserved.unwrap();
+        assert!(booking > pair.env.now());
+        assert_eq!(pair.a.next_deadline(), Some(booking));
+
+        if retire_local {
+            via[0] = TunnelId::fixture(2);
+            pair.a.attached(&via, &[]);
+        } else {
+            leases[0].tunnel += 1;
+            pair.a.leases_changed(pair.b.local.hash());
+        }
+        let (_, token) = pair
+            .a
+            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
+            .await
+            .unwrap()
+            .unwrap();
+        let token = token.unwrap();
+        assert!(token.path.via == via[0]);
+        assert_eq!(token.path.lease, leases[0]);
+        token.sent(pair.env.now());
+        let (local, remote, min, max) = observed_paths();
+        assert_eq!((local, remote), if retire_local { (2, 1) } else { (1, 2) });
+        assert_eq!((min, max), (1, 1));
+    }
+}
+
+#[tokio::test]
 async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     let mut pair = Pair::new();
     let (mut left, mut right) = pair.connect().await;
@@ -445,7 +710,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     for _ in 0..3 {
         let (_, dispatch) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -458,7 +723,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     for expected in [true, false] {
         let item = pair
             .a
-            .output_routed(&pair.env, |_| repairs += 1, &via, 1, |_| &leases)
+            .output_routed(&pair.env, |_| repairs += 1, &via, &[], 1, |_| &leases)
             .await
             .unwrap();
         assert_eq!(item.is_some(), expected);
@@ -475,7 +740,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     assert!(pair.env.now() < retry);
     let (ack, _) = pair
         .a
-        .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
+        .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
         .await
         .unwrap()
         .unwrap();
@@ -487,7 +752,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     pair.sim.advance(retry - pair.env.now());
     assert!(
         pair.a
-            .output_routed(&pair.env, |_| repairs += 1, &via, 1, |_| &leases)
+            .output_routed(&pair.env, |_| repairs += 1, &via, &[], 1, |_| &leases)
             .await
             .unwrap()
             .is_some()
@@ -692,6 +957,44 @@ fn selective_acks_unlink_retries_across_window_wrap() {
     tx.acknowledge(&ack, now).unwrap();
     assert!(tx.empty());
     assert!(tx.deadline(now).is_none());
+}
+
+#[tokio::test]
+async fn a_lost_resume_gets_one_retry_and_progress_cancels_it() {
+    for lost in [true, false] {
+        let mut pair = Pair::new();
+        let (mut left, mut right) = pair.connect().await;
+        for i in 0..pipe::CHUNKS {
+            left.write_u8(i as u8).await.unwrap();
+            assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+            let _ = forward(&mut pair.env, &mut pair.b, &mut pair.a).await;
+        }
+        left.write_u8(99).await.unwrap();
+        assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+        assert_eq!(
+            pair.a.next_deadline(),
+            Some(pair.env.now() + Duration::from_millis(60_001))
+        );
+        let mut bytes = [0; pipe::CHUNKS];
+        right.read_exact(&mut bytes).await.unwrap();
+        let resume = pair.b.output(&pair.env).await.unwrap().unwrap();
+        assert!(pair.b.output(&pair.env).await.unwrap().is_none());
+        let at = pair.b.next_deadline().unwrap();
+        assert_eq!(at, pair.env.now() + Duration::from_millis(500));
+        if lost {
+            pair.sim.advance(at - pair.env.now());
+            assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+            assert!(pair.b.flows.values().next().unwrap().resume_at.is_none());
+        } else {
+            pair.a
+                .input(&mut pair.env, pair.b.local.hash(), resume.data)
+                .await
+                .unwrap();
+        }
+        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        assert_eq!(right.read_u8().await.unwrap(), 99);
+        assert!(pair.b.flows.values().next().unwrap().resume_at.is_none());
+    }
 }
 
 #[test]

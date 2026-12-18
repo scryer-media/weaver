@@ -13,10 +13,12 @@ use super::{
 use crate::{
     Env,
     streaming::{Dispatch, Outbound, Streams},
+    tunnels::TunnelId,
     worker::Workers,
 };
 use std::{
     collections::{HashMap, VecDeque},
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::{Duration, Instant},
 };
 use weaver_i2p_proto::lease::Lease;
@@ -44,11 +46,21 @@ enum LeaseState {
     Published,
 }
 
+// A pressure update can hide a path without changing its authenticated
+// grant. Publish both together so the first packet observes the limit.
+#[derive(Clone, Default)]
+pub(super) struct Offer {
+    pub attached: Arc<[TunnelId]>,
+    pub ids: Vec<TunnelId>,
+    pub grants: Vec<(TunnelId, u64)>,
+}
+
 pub(super) struct Port {
     pub owner: DestHash,
     // The driver can still own queued output after the pump has exited.
     _charge: Arc<Charge>,
-    pub outbound: watch::Sender<Arc<[crate::tunnels::TunnelId]>>,
+    pub outbound: watch::Sender<Arc<Offer>>,
+    received_cells: Arc<AtomicU64>,
     leases: watch::Sender<LeaseState>,
     revision: u64,
     pub input: mpsc::Sender<Input>,
@@ -58,6 +70,10 @@ pub(super) struct Port {
 }
 
 impl Port {
+    pub(super) fn received_bytes(&self) -> u64 {
+        self.received_cells.load(Relaxed).saturating_mul(1024)
+    }
+
     pub(super) fn renew(&mut self, leases: Vec<Lease>) -> Result<()> {
         let revision = self.revision.checked_add(1).ok_or(Error::Down)?;
         self.leases
@@ -83,8 +99,9 @@ type Segments = std::vec::IntoIter<Segment>;
 const CRYPTO_SCRATCH: usize = crate::budget::WORKER_SCRATCH;
 // Pump mailboxes and one blocked seal, lookup retry metadata, and the
 // driver's retained per-hop FIFO slots. Wire bytes have separate permits.
-pub(super) const PUMP_BYTES: usize =
-    64 * 1024 + PENDING * (2048 + FIFO_SLACK * size_of::<transport::Outgoing>());
+pub(super) const PUMP_BYTES: usize = 64 * 1024
+    + 2 * (64 + MAX_QUANTITY as usize * size_of::<TunnelId>())
+    + PENDING * (2048 + FIFO_SLACK * size_of::<transport::Outgoing>());
 
 struct Sealed {
     ready: Vec<Out>,
@@ -101,6 +118,7 @@ struct Refresh {
 pub(super) struct Pump<E> {
     route: Route,
     counts: Arc<crate::driver::metrics::AddressBytes>,
+    received_cells: Arc<AtomicU64>,
     workers: Arc<Workers>,
     env: Option<E>,
     // Transfer ownership on each worker handoff without copying the
@@ -109,7 +127,8 @@ pub(super) struct Pump<E> {
     streams: Streams,
     #[cfg(any(test, feature = "test-support"))]
     loopback: bool,
-    outbound: watch::Receiver<Arc<[crate::tunnels::TunnelId]>>,
+    outbound: watch::Receiver<Arc<Offer>>,
+    attached: Arc<[TunnelId]>,
     endpoint: Endpoint,
     incoming: Option<mpsc::Sender<(DestHash, Stream)>>,
     listening: watch::Sender<bool>,
@@ -193,7 +212,8 @@ impl<E: Env + Sync> Pump<E> {
         let (input, rx) = mpsc::channel(PENDING);
         let (output, out) = mpsc::channel(PENDING);
         let (leases, updates) = watch::channel(LeaseState::Idle);
-        let (paths, outbound) = watch::channel(Arc::from([]));
+        let (paths, outbound) = watch::channel(Arc::new(Offer::default()));
+        let received_cells = Arc::new(AtomicU64::new(0));
         let (listening, _status) = watch::channel(false);
         let owner = crypto.keys.hash;
         let charge = Arc::new(charge);
@@ -201,6 +221,7 @@ impl<E: Env + Sync> Pump<E> {
             Self {
                 route: handle.route.clone(),
                 counts,
+                received_cells: received_cells.clone(),
                 workers,
                 env: Some(env),
                 crypto: Some(Box::new(crypto)),
@@ -208,6 +229,7 @@ impl<E: Env + Sync> Pump<E> {
                 #[cfg(any(test, feature = "test-support"))]
                 loopback: false,
                 outbound,
+                attached: Arc::default(),
                 endpoint: open.endpoint,
                 incoming: None,
                 listening,
@@ -229,6 +251,7 @@ impl<E: Env + Sync> Pump<E> {
                 owner,
                 _charge: charge,
                 outbound: paths,
+                received_cells,
                 leases,
                 revision: 0,
                 input,
@@ -375,8 +398,22 @@ impl<E: Env + Sync> Pump<E> {
         Ok(())
     }
 
+    // The output batch can observe a new attachment before the idle
+    // watch branch runs. Apply retirements before admitting any packet.
+    fn observe_paths(&mut self, notified: bool) -> Arc<Offer> {
+        let offer = self.outbound.borrow_and_update();
+        if notified || offer.has_changed() {
+            if !Arc::ptr_eq(&self.attached, &offer.attached) {
+                self.streams.attached(&offer.attached, &offer.grants);
+                self.attached = offer.attached.clone();
+            }
+            self.streams.paths_changed();
+        }
+        offer.clone()
+    }
+
     async fn next_stream(&mut self) -> Result<Option<Segment>> {
-        let outbound = self.outbound.borrow().clone();
+        let outbound = self.observe_paths(false);
         let cache = &self.crypto.as_ref().unwrap().cache;
         let env = self.env.as_ref().unwrap();
         #[cfg(any(test, feature = "test-support"))]
@@ -392,7 +429,8 @@ impl<E: Env + Sync> Pump<E> {
             .output_routed(
                 env,
                 |n| self.counts.stream_resend(n),
-                &outbound,
+                &outbound.ids,
+                &outbound.grants,
                 seconds(env)?,
                 |peer| cache.leases(peer),
             )
@@ -751,6 +789,10 @@ impl<E: Env + Sync> Pump<E> {
                         }
                     };
                     self.counts.streams.received(bytes);
+                    // Estimate inbound demand only after authentication,
+                    // including the padding of the final tunnel cell.
+                    let cells = bytes.div_ceil(weaver_i2p_proto::tunnel::MAX_FRAGMENTS_BYTES);
+                    self.received_cells.fetch_add(cells as u64, Relaxed);
                     if received.learned {
                         self.streams.leases_changed(received.peer);
                     }
@@ -838,7 +880,7 @@ impl<E: Env + Sync> Pump<E> {
                 cmd=self.endpoint.commands.recv()=>self.command(cmd.ok_or(Error::Down)?,now).await?,
                 changed=self.outbound.changed()=>{
                     changed.map_err(|_| Error::Down)?;
-                    self.streams.paths_changed();
+                    self.observe_paths(true);
                 },
                 _=ready.notified()=>{},
                 _=async {

@@ -8,6 +8,42 @@ mod deferred;
 mod probes;
 
 const RENEW: Duration = Duration::from_secs(90);
+
+/// Sample only this address's traffic, separately by direction. Builds
+/// in one renewal burst share a sample but get independent wire options.
+struct Demand {
+    since: Instant,
+    received: u64,
+    per_tunnel: [u32; 2],
+}
+
+impl Demand {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            received: 0,
+            per_tunnel: [0; 2],
+        }
+    }
+
+    fn sample(&mut self, now: Instant, received: u64, inbound: usize, busiest: u64) {
+        let elapsed = now.saturating_duration_since(self.since).as_nanos().max(1);
+        // A stream stays on one outbound tunnel. Dividing its traffic
+        // by idle paths would lower its grant on every renewal. Inbound
+        // traffic is authenticated at the address, across all its leases.
+        let rate = |bytes: u64, count: usize| {
+            let total = u128::from(bytes) * 1_000_000_000 / elapsed;
+            (total / count.max(1) as u128).min(u128::from(u32::MAX)) as u32
+        };
+        self.per_tunnel = [
+            rate(received.saturating_sub(self.received), inbound),
+            rate(busiest, 1),
+        ];
+        self.since = now;
+        self.received = received;
+    }
+}
+
 struct Build {
     id: TunnelId,
     inbound: bool,
@@ -23,6 +59,7 @@ pub(super) struct Paths {
     pub address: Option<Address>,
     owner: Owner,
     live: [Vec<TunnelId>; 2],
+    demand: Demand,
     builds: Vec<Build>,
     failures: u8,
     selected: Option<Selection>,
@@ -38,6 +75,7 @@ impl Paths {
             owner: address.as_ref().map_or(Owner::Router, Address::owner),
             address,
             live: Default::default(),
+            demand: Demand::new(now),
             builds: Vec::new(),
             failures: 0,
             selected: None,
@@ -162,6 +200,12 @@ impl Paths {
             Address::options,
         );
         let shapes = [options.inbound, options.outbound];
+        if let Some(address) = &self.address
+            && let Some(busiest) = self.probes.outbound_sample(now)
+        {
+            self.demand
+                .sample(now, address.received_bytes(), self.live[0].len(), busiest);
+        }
         let mut i = 0;
         while i < self.builds.len() {
             if a.tunnels.pending(self.builds[i].id) {
@@ -186,6 +230,9 @@ impl Paths {
                 self.dirty = true;
                 self.due = now;
             } else {
+                // A concurrent success on the opposite path may reset
+                // backoff, but cannot make this minimum feasible again.
+                self.demand.per_tunnel[usize::from(!b.inbound)] = 0;
                 self.due = now + self.failed_build(retry)
             }
         }
@@ -305,6 +352,23 @@ impl Paths {
                 shape.length
             };
             let count = min + ((random(env) % u32::from(shape.length + delta - min + 1)) as u8);
+            let live = &self.live[usize::from(!inbound)];
+            let slots = live.len() + self.builds.len();
+            let Ok(_scratch) = a.owner.budget.charge(Class::Control, 128 + slots * 96) else {
+                return Ok(());
+            };
+            let mut occupied = std::collections::HashSet::with_capacity(slots);
+            for &id in live {
+                if let Ok((gateway, _, _)) = a.tunnels.details(id, self.owner, inbound, now) {
+                    occupied.insert(gateway.router);
+                }
+            }
+            occupied.extend(
+                self.builds
+                    .iter()
+                    .filter(|b| b.inbound == inbound)
+                    .map(|b| b.observed),
+            );
             let candidates = if inbound && count == 1 && !opposite.is_empty() {
                 tunnels::select::one_hop_inbound(
                     &a.directory,
@@ -317,6 +381,7 @@ impl Paths {
                         .copied()
                         .filter(|h| !links.banned(*h, now)),
                     opposite,
+                    &occupied,
                 )
             } else {
                 tunnels::select::choose_avoiding(
@@ -328,6 +393,7 @@ impl Paths {
                     |h| a.run.profile(&h, seconds),
                     tunnels::select::Avoid {
                         opposite,
+                        occupied: &occupied,
                         cooling: |h| links.banned(h, now),
                     },
                 )
@@ -369,9 +435,17 @@ impl Paths {
         else {
             return Ok(());
         };
+        // Retry without a minimum after refusal or timeout. A congested
+        // pool must still be able to replace its failing tunnels.
+        let direction = usize::from(!inbound);
+        let demand = if self.failures == 0 && !self.live[direction].is_empty() {
+            self.demand.per_tunnel[direction]
+        } else {
+            0
+        };
         if let Ok(id) = a
             .tunnels
-            .build_routed(env, self.owner, &peers, route, &mut link)
+            .build_routed(env, self.owner, &peers, route, &mut link, demand)
         {
             self.builds.push(Build {
                 id,
@@ -490,10 +564,23 @@ impl Paths {
                     .retry(first, packet, now + Duration::from_millis(50));
                 continue;
             }
-            self.probes.flow(packet.via());
+            // A failed batch rolls back its prefix. Count it only on
+            // success, at the same boundary as the Streaming receipt.
+            self.probes
+                .flow(packet.via(), packet.stream_cells(&packets));
             packet.sent(env.now());
         }
     }
+}
+
+#[test]
+fn renewal_demand_is_per_direction_and_decays_on_idle_samples() {
+    let now = Instant::now();
+    let mut demand = Demand::new(now);
+    demand.sample(now + Duration::from_secs(40), 1_600_000, 2, 120_000);
+    assert_eq!(demand.per_tunnel, [20_000, 3000]);
+    demand.sample(now + Duration::from_secs(80), 1_600_000, 2, 0);
+    assert_eq!(demand.per_tunnel, [0, 0]);
 }
 
 #[test]

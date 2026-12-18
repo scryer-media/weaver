@@ -784,6 +784,45 @@ async fn a_burst_spans_turns_and_retains_charges_across_a_path_gap() {
 }
 
 #[tokio::test]
+async fn stream_demand_counts_only_complete_batches_including_fragment_headers() {
+    let mut f = Fixture::new().await;
+    // The raw message fits in one cell until the tunnel delivery header.
+    let mut payload = [0; 980];
+    payload[..4].copy_from_slice(&976u32.to_be_bytes());
+    let wire = crate::tunnels::Standard::encode(message(MessageType::Data, &payload)).unwrap();
+    let charge = f.addr.budget.charge(Class::Links, wire.len()).unwrap();
+    f.addr.queued = Some(Out::Packet(
+        crate::address::sessions::Delivery {
+            receipt: None,
+            via: Some(f.outbound),
+            peer: DestHash::new([0; 32]),
+            gateway: Lease {
+                gateway: RouterHash::new([45; 32]),
+                tunnel: 77,
+                expires: NOW + 600,
+            },
+            wire,
+        },
+        charge,
+    ));
+    let queued = f.next().unwrap();
+    let mut hop = Hop::new(32);
+    let mut partial = queued.packets(&f.pool, f.env.now()).unwrap();
+    partial.queue_next(&mut f.env, &mut hop).unwrap();
+    let budget = &f.addr.budget;
+    let free = budget.general_limit(Class::Links) - budget.used(Class::Links);
+    let pressure = budget.charge(Class::Links, free).unwrap();
+    assert!(partial.queue_next(&mut f.env, &mut hop).is_err());
+    assert_eq!(queued.stream_cells(&partial), 0);
+    drop(pressure);
+    let mut retry = queued.packets(&f.pool, f.env.now()).unwrap();
+    while !retry.is_empty() {
+        retry.queue_next(&mut f.env, &mut hop).unwrap();
+    }
+    assert_eq!(queued.stream_cells(&retry), 2);
+}
+
+#[tokio::test]
 async fn paced_packets_do_not_move_to_an_uncharged_alternative() {
     let mut f = Fixture::new().await;
     let owner = f.addr.owner();
@@ -816,11 +855,16 @@ async fn paced_packets_do_not_move_to_an_uncharged_alternative() {
         .route(&f.addr, &f.pool, f.env.now(), |_| false)
         .unwrap();
     assert!(queued.via == path.via);
+    assert_eq!(f.addr.received_bytes(), 0);
+    f.addr.port.outbound.send_modify(|offer| {
+        Arc::make_mut(offer).grants = vec![(f.outbound, 8192)];
+    });
     f.addr.offer_paths(|id| id == other);
-    assert!(&**f.addr.port.outbound.borrow() == &[other]);
+    assert!(f.addr.port.outbound.borrow().ids == [other]);
     assert!(queued.current(&f.addr, f.env.now()));
     f.addr.offer_paths(|_| true);
-    assert!(&**f.addr.port.outbound.borrow() == &[f.outbound, other]);
+    assert!(f.addr.port.outbound.borrow().ids == [f.outbound, other]);
+    assert!(f.addr.port.outbound.borrow().grants == [(f.outbound, 8192)]);
     f.pool.remove(path.via);
     f.addr
         .attach(&f.pool, &f.env, &[f.inbound], &[other])

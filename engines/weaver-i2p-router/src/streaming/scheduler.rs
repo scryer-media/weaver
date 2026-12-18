@@ -48,7 +48,32 @@ impl Streams {
         }
     }
 
+    // Only a new attachment generation can retire a tunnel. Pressure
+    // updates change the offer without walking sleepers or losing debt.
+    pub(crate) fn attached(&mut self, local: &[TunnelId], grants: &[(TunnelId, u64)]) {
+        self.pacing.retain_grants(grants);
+        for flow in self.flows.values() {
+            if flow.lane.reserved.is_some()
+                && flow
+                    .lane
+                    .path
+                    .is_some_and(|path| !local.contains(&path.via))
+            {
+                self.ready.push(flow.id);
+            }
+        }
+    }
+
     pub(crate) fn leases_changed(&mut self, peer: DestHash) {
+        // Only this destination's reservations need to recheck their
+        // gateway. A surviving lease keeps its original booking.
+        if let Some(ids) = self.per_peer.get(&peer) {
+            for &id in ids {
+                if self.flows[&id].lane.reserved.is_some() {
+                    self.ready.push(id);
+                }
+            }
+        }
         self.scheduler.requests.remove(&peer);
         if let Some(lookup) = self.scheduler.remote.remove(&peer) {
             for id in lookup.streams {
@@ -64,6 +89,7 @@ impl Streams {
 
 pub(super) struct Routes<'a> {
     pub local: &'a [TunnelId],
+    pub grants: &'a [(TunnelId, u64)],
     pub remote: &'a [Lease],
     pub wall: u32,
 }
@@ -142,27 +168,28 @@ impl Scheduler {
         routes: Routes<'_>,
         now: Instant,
         bytes: usize,
-        repair: Option<(Instant, bool)>,
+        repair: Option<window::Repair>,
     ) -> std::result::Result<(Path, dispatch::Permit), Option<Instant>> {
-        let old = flow.lane.path;
-        pacing.select(
-            &mut flow.lane,
-            routes.local,
-            routes.remote,
-            routes.wall,
-            flow.id,
-            now,
-        );
+        let active = flow.lane.path;
+        let old = active.or(flow.lane.parked);
+        pacing.route(&mut flow.lane, &routes, flow.tx.empty(), flow.id, now);
         let Some(path) = flow.lane.path else {
             return Err(self.park(flow, routes.local, now));
         };
         self.remove_path_wait(flow.id, flow.peer);
-        if old.is_none_or(|p| {
-            p.via != path.via
-                || p.lease.gateway != path.lease.gateway
-                || p.lease.tunnel != path.lease.tunnel
-        }) {
-            flow.tx.path_start = flow.tx.next;
+        let local = old.is_none_or(|p| p.via != path.via);
+        let remote = old.is_none_or(|p| {
+            p.lease.gateway != path.lease.gateway || p.lease.tunnel != path.lease.tunnel
+        });
+        if local || remote {
+            flow.tx.change_path(local, remote);
+        }
+        // A temporary pause releases the active meter, even when the
+        // replacement has the same identity and keeps its loss evidence.
+        if (active.is_none() || local)
+            && let Some(&(_, rate)) = routes.grants.iter().find(|(id, _)| *id == path.via)
+        {
+            pacing.limit(path.via, rate);
         }
         // An ACK can wake a flow ahead of its existing booking.
         if flow.lane.reserved.is_some_and(|at| at > now) {
@@ -175,7 +202,8 @@ impl Scheduler {
             self.full.push(flow.id);
             return Err(None);
         };
-        if !pacing.admit(&mut flow.lane, now, bytes, repair) {
+        let loss = repair.map(|r| (r.sent, r.gap, r.losses(&flow.tx)));
+        if !pacing.reserve(&mut flow.lane, now, bytes, loss) {
             return Err(flow.lane.reserved);
         }
         Ok((path, permit))
@@ -189,9 +217,10 @@ impl Scheduler {
         now: Instant,
         ready: &Ready,
     ) -> Result<Decision> {
+        flow.refresh_receive(now);
         let retry = flow.tx.retry_pending(now);
         let mut repair = flow.tx.repair(now);
-        let probe = matches!(repair, Some((_, _, false)))
+        let probe = repair.is_some_and(|r| !r.gap)
             && flow.lane.coalesce_until.is_some_and(|at| now < at)
             && flow.tx.can_probe(now)
             && !flow.rx.has_gaps()
@@ -199,27 +228,35 @@ impl Scheduler {
         if probe {
             repair = None;
         }
+        // A standalone ACK or opening SYN takes precedence over fresh
+        // data. Leave any existing booking intact and spend no new grant.
+        if retry.is_none()
+            && repair.is_none()
+            && (flow.tx.next == 0 || flow.standalone_ack(now))
+            && let Some(packet) = flow.prepare(now, false)?
+        {
+            return Ok(Decision::Fresh(packet, None));
+        }
         let size = retry
             .as_ref()
             .map(|(_, msg)| msg.data.len())
-            .or_else(|| repair.map(|(bytes, ..)| bytes))
+            .or_else(|| repair.map(|r| r.bytes))
             .or_else(|| {
                 if flow.remote == 0 || !flow.tx.room(now) {
                     return None;
                 }
                 flow.queued_data_size()
             });
+        #[cfg(test)]
+        let mut candidates = None;
         let slot = if let Some(bytes) = size
             && let Some(routes) = routes(flow.peer)
         {
-            match self.admit(
-                flow,
-                pacing,
-                routes,
-                now,
-                bytes,
-                repair.map(|(_, sent, gap)| (sent, gap)),
-            ) {
+            #[cfg(test)]
+            {
+                candidates = Some((routes.remote, routes.wall));
+            }
+            match self.admit(flow, pacing, routes, now, bytes, repair) {
                 Ok(slot) => Some(slot),
                 Err(at) => {
                     return Ok(match flow.prepare(now, false)? {
@@ -242,7 +279,21 @@ impl Scheduler {
                 } else {
                     flow.retired.clone()
                 };
-                Dispatch::new(path, id, seq, permit, ready.notify.clone(), cancelled)
+                Dispatch::new(
+                    path,
+                    id,
+                    seq,
+                    permit,
+                    ready.notify.clone(),
+                    cancelled,
+                    #[cfg(test)]
+                    if repair {
+                        None
+                    } else {
+                        let (leases, wall) = candidates.unwrap();
+                        dispatch::live_choices(leases, wall)
+                    },
+                )
             })
         };
         if let Some((seq, msg)) = retry {

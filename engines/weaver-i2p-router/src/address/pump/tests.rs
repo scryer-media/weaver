@@ -138,6 +138,7 @@ async fn unreadable_packets_never_count_as_stream_traffic() {
     assert!(matches!(f.pump.input.try_recv(), Ok(Input::Packet(..))));
     assert_eq!(f.budget.used(Class::Reassembly), baseline);
     assert_eq!(f.pump.counts.streams.read().received, 0);
+    assert_eq!(f.port.received_bytes(), 0);
     assert_eq!(f.pump.counts.directory.read().received, 0);
 }
 

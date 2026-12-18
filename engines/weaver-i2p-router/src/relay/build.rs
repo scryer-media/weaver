@@ -10,6 +10,7 @@ const PER_PEER: usize = 8;
 pub(crate) struct Checked {
     from: RouterHash,
     request: Request,
+    direct_bytes: Option<usize>,
     expires: u64,
     memory: Charge,
 }
@@ -92,6 +93,8 @@ impl Relay {
         let workers = self.workers.clone();
         let shared = self.shared.clone();
         let expires = message.expiration_ms;
+        let direct_bytes = (!via_tunnel).then_some(bytes.len());
+        let gateway_only = via_tunnel || message.kind == MessageType::Garlic;
         Ok(Box::pin(async move {
             let route = &shared.route;
             let (request, memory) = route
@@ -102,12 +105,13 @@ impl Relay {
                 }))
                 .await??;
             let request = request.map_err(|_| Error::Invalid)?;
-            if via_tunnel && request.role() != Role::Gateway {
+            if gateway_only && request.role() != Role::Gateway {
                 return Err(Error::Peer);
             }
             Ok(Box::new(Checked {
                 from,
                 request,
+                direct_bytes,
                 expires,
                 memory,
             }))
@@ -123,6 +127,7 @@ impl Relay {
         let Checked {
             from,
             request,
+            direct_bytes,
             expires,
             memory: _memory,
         } = checked;
@@ -151,13 +156,17 @@ impl Relay {
         }
         let id = request.receive_id();
         let bandwidth = request.bandwidth();
+        // The outer tunnel packets already paid for a nested request.
+        // A valid direct build over share can still receive a refusal.
+        let within_share = direct_bytes.is_none_or(|n| self.input.admit_build(now, n + 64));
         let mut permit = None;
         if self.policy.is_some_and(|p| {
             let total = usize::from(p.max_tunnels);
             // Allow small private networks to use both directions.
             let per_peer = total.div_ceil(8).clamp(4, 64);
             self.table.len() < total && self.previous.get(&from).copied().unwrap_or(0) < per_peer
-        }) && self.shutdown.is_none()
+        }) && within_share
+            && self.shutdown.is_none()
             && request.supported()
             && bandwidth.minimum.unwrap_or(0) <= self.available
             && !self.queues.congested()
@@ -178,7 +187,7 @@ impl Relay {
             let state = if let Some(charge) = permit {
                 let layer = forward.layer.take().ok_or(Error::Invalid)?;
                 let hop = data::Hop::new(id, forward.role, next, forward.next_id, layer)?;
-                let limit = Bucket::new(now, bandwidth.limit.map(|v| u64::from(v) * 1024));
+                let limit = Bucket::new(now, bandwidth.limit.map(|v| u64::from(v) * BUILD_KB));
                 Some(Transit {
                     hop,
                     limit,

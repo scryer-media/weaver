@@ -14,6 +14,73 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc};
 
+#[cfg(test)]
+mod measurement {
+    use std::{cell::RefCell, collections::HashSet};
+
+    use crate::{RouterHash, tunnels::TunnelId};
+    use weaver_i2p_proto::lease::Lease;
+
+    #[derive(Default)]
+    struct Paths {
+        local: HashSet<TunnelId>,
+        remote: HashSet<(RouterHash, u32)>,
+        live: HashSet<(RouterHash, u32)>,
+        min: Option<u8>,
+        max: u8,
+    }
+
+    thread_local! {
+        static PATHS: RefCell<Option<Paths>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn measure_paths() {
+        PATHS.set(Some(Paths::default()));
+    }
+
+    pub(crate) fn observed_paths() -> (usize, usize, u8, u8) {
+        let paths = PATHS.take().unwrap();
+        (
+            paths.local.len(),
+            paths.remote.len(),
+            paths.min.unwrap_or_default(),
+            paths.max,
+        )
+    }
+
+    // Snapshot the scheduler's view, reusing scratch storage for the
+    // bounded LeaseSet. Commit the sample only if fresh data is sent.
+    pub(in crate::streaming) fn live_choices(leases: &[Lease], wall: u32) -> Option<u8> {
+        PATHS.with_borrow_mut(|measurement| {
+            let paths = measurement.as_mut()?;
+            paths.live.clear();
+            paths.live.extend(
+                leases
+                    .iter()
+                    .filter(|lease| lease.expires > wall)
+                    .map(|lease| (lease.gateway, lease.tunnel)),
+            );
+            Some(u8::try_from(paths.live.len()).unwrap())
+        })
+    }
+
+    pub(super) fn observe(via: TunnelId, gateway: RouterHash, id: u32, choices: u8) {
+        PATHS.with_borrow_mut(|measurement| {
+            if let Some(paths) = measurement {
+                paths.local.insert(via);
+                paths.remote.insert((gateway, id));
+                paths.min = Some(paths.min.map_or(choices, |min| min.min(choices)));
+                paths.max = paths.max.max(choices);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+pub(super) use measurement::live_choices;
+#[cfg(test)]
+pub(crate) use measurement::{measure_paths, observed_paths};
+
 pub(super) struct Completion {
     pub id: u32,
     pub seq: u32,
@@ -57,6 +124,8 @@ pub(crate) struct Dispatch {
 pub(crate) struct Receipt {
     id: u32,
     seq: u32,
+    #[cfg(test)]
+    fresh_choices: Option<u8>,
     permit: Option<Permit>,
     notify: Arc<Notify>,
     cancelled: Arc<AtomicBool>,
@@ -73,6 +142,7 @@ impl Dispatch {
             receipts.reserve().unwrap(),
             Arc::new(Notify::new()),
             Arc::default(),
+            None,
         )
     }
 
@@ -83,12 +153,15 @@ impl Dispatch {
         permit: Permit,
         notify: Arc<Notify>,
         cancelled: Arc<AtomicBool>,
+        #[cfg(test)] fresh_choices: Option<u8>,
     ) -> Self {
         Self {
             path,
             receipt: Receipt {
                 id,
                 seq,
+                #[cfg(test)]
+                fresh_choices,
                 permit: Some(permit),
                 notify,
                 cancelled,
@@ -98,6 +171,11 @@ impl Dispatch {
 
     #[cfg(test)]
     pub(crate) fn sent(self, at: Instant) {
+        self.receipt.observe(
+            self.path.via,
+            self.path.lease.gateway,
+            self.path.lease.tunnel,
+        );
         self.receipt.sent(at);
     }
 
@@ -107,6 +185,18 @@ impl Dispatch {
 }
 
 impl Receipt {
+    #[cfg(test)]
+    pub(crate) fn observe(
+        &self,
+        via: crate::tunnels::TunnelId,
+        gateway: crate::RouterHash,
+        id: u32,
+    ) {
+        if let Some(choices) = self.fresh_choices {
+            measurement::observe(via, gateway, id, choices);
+        }
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }

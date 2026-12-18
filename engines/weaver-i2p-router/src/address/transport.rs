@@ -275,10 +275,22 @@ impl Outgoing {
         self.receipt.is_some()
     }
 
+    pub(crate) fn stream_cells(&self, packets: &Packets<'_>) -> u8 {
+        if matches!(self.pending, Pending::Stream(_)) {
+            packets.queued_cells()
+        } else {
+            0
+        }
+    }
+
     /// A successful, complete batch on the chosen link is the transmission
     /// boundary. Dropping the packet earlier returns it for local replanning.
     pub fn sent(self, at: Instant) {
         if let Some(receipt) = self.receipt {
+            #[cfg(test)]
+            if let Delivery::Tunnel { gateway, id } = self.delivery {
+                receipt.observe(self.via, gateway, id);
+            }
             receipt.sent(at);
         }
     }
@@ -392,6 +404,10 @@ impl Transport {
         self.options
     }
 
+    pub(crate) fn received_bytes(&self) -> u64 {
+        self.port.received_bytes()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.pump.is_none() || self.port.input.is_closed() || self.route.check().is_err()
     }
@@ -416,10 +432,10 @@ impl Transport {
     pub(crate) fn offer_paths(&self, available: impl Fn(TunnelId) -> bool) {
         let paths = self.outbound.iter().copied().filter(|&id| available(id));
         self.port.outbound.send_if_modified(|old| {
-            if paths.clone().eq(old.iter().copied()) {
+            if paths.clone().eq(old.ids.iter().copied()) {
                 return false;
             }
-            *old = paths.collect();
+            Arc::make_mut(old).ids = paths.collect();
             true
         });
     }
@@ -470,6 +486,7 @@ impl Transport {
         let wall = seconds(env)?;
         let mut seen = HashSet::new();
         let mut leases = Vec::new();
+        let mut grants = Vec::new();
         let mut live_until = None;
         for (ids, shape, receiving) in [
             (inbound, self.options.inbound, true),
@@ -496,21 +513,30 @@ impl Transport {
                         tunnel: gateway.tunnel.get().get(),
                         expires,
                     });
+                } else if let Some(rate) = pool
+                    .bandwidth(id, self.owner(), false, now)
+                    .map_err(|_| Error::Unreachable)?
+                {
+                    grants.push((id, rate));
                 }
             }
             live_until = Some(live_until.map_or(latest, |at: Instant| at.min(latest)));
         }
-        if self.inbound == inbound {
-            self.paths_until = live_until;
-            self.port.outbound.send_replace(Arc::from(outbound));
-            self.outbound = outbound.to_vec();
+        let renew = self.inbound != inbound;
+        if renew {
+            self.port.renew(leases)?;
+        }
+        self.paths_until = live_until;
+        self.port.outbound.send_replace(Arc::new(pump::Offer {
+            attached: Arc::from(outbound),
+            ids: outbound.to_vec(),
+            grants,
+        }));
+        self.outbound = outbound.to_vec();
+        if !renew {
             return Ok(());
         }
-        self.port.renew(leases)?;
-        self.paths_until = live_until;
         self.inbound = inbound.to_vec();
-        self.port.outbound.send_replace(Arc::from(outbound));
-        self.outbound = outbound.to_vec();
         self.published = None;
         self.acknowledged = false;
         self.ready.retain(|a| !matches!(a.item, Out::Store(..)));

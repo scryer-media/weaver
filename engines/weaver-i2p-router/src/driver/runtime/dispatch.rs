@@ -11,12 +11,12 @@ impl StateLoop {
         env: &impl Env,
         port: &Port,
         msg: &Message<'_>,
-        gateway: bool,
+        nested: bool,
     ) {
         let bytes = msg.payload.len() + Header::Short.size();
         let encrypted = msg.kind == MessageType::Garlic;
         if self.links.builds < 16
-            && let Ok(job) = a.relay.prepare(env, &mut a.tunnels, port, msg, gateway)
+            && let Ok(job) = a.relay.prepare(env, &mut a.tunnels, port, msg, nested)
         {
             self.links.builds += 1;
             let tcp = a.tcp.clone();
@@ -24,7 +24,10 @@ impl StateLoop {
                 let checked = job.await.ok();
                 let metrics = &tcp.shared.metrics;
                 if checked.is_some() {
-                    metrics.transit.received(bytes);
+                    // Nested builds were counted with their outer tunnel packet.
+                    if !nested {
+                        metrics.transit.received(bytes);
+                    }
                 } else if encrypted {
                     metrics.unclassified.discarded(bytes);
                 } else {
@@ -106,7 +109,7 @@ impl StateLoop {
                     metrics.direct_directory.discarded(bytes);
                 }
             }
-            MessageType::Garlic => self.build(a, env, port, &msg, true),
+            MessageType::Garlic => self.build(a, env, port, &msg, false),
             MessageType::VariableTunnelBuild | MessageType::TunnelBuild => {
                 self.build(a, env, port, &msg, false);
             }

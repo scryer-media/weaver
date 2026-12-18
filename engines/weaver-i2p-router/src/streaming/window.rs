@@ -21,6 +21,7 @@ use super::{
 use crate::budget::{Budget, Charge, Class};
 
 pub(super) const WINDOW: usize = 512;
+const INITIAL_RTO: Duration = Duration::from_secs(9);
 
 fn slot(n: u32) -> usize {
     n as usize % WINDOW
@@ -189,11 +190,31 @@ pub(super) fn send_bytes() -> usize {
     super::wire::data_size(super::MTU, true) + size_of::<Sent>() + size_of::<Charge>() + 96
 }
 
+// Local tunnel and remote lease can be replaced independently. A
+// generation changes only for the side that moved.
+type Generations = [u64; 2];
+
+#[derive(Clone, Copy)]
+pub(super) struct Repair {
+    pub bytes: usize,
+    pub sent: Instant,
+    pub gap: bool,
+    path: Generations,
+}
+
+impl Repair {
+    pub fn losses(self, window: &SendWindow) -> [bool; 2] {
+        std::array::from_fn(|i| self.path[i] == window.path[i])
+    }
+}
+
 struct Sent {
     links: [Links; 2],
     message: Outbound,
     // Keep the previous transmission while a repair waits for its link.
     sent: Option<Instant>,
+    path: Generations,
+    pending_path: Generations,
     phase: Phase,
     cancel: Option<Arc<AtomicBool>>,
     // Repeated gap reports for the previous flight cannot establish
@@ -213,12 +234,21 @@ impl Drop for Sent {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Recovery {
+    started: Instant,
+    prior_rto: Duration,
+    end: u32,
+}
+
 pub(super) struct SendWindow {
     slots: Vec<Option<Box<Sent>>>,
     base: u32,
     pub next: u32,
     pub delivered: u64,
-    pub path_start: u32,
+    pub migrated_acks: u32,
+    path_start: u32,
+    path: Generations,
     count: usize,
     window: usize,
     threshold: usize,
@@ -228,7 +258,7 @@ pub(super) struct SendWindow {
     pub rto: Duration,
     order: [Order; 3],
     fast_count: usize,
-    recovery: Option<(Instant, Duration)>,
+    recovery: Option<Recovery>,
     probe: Option<(u32, Instant)>,
     fast_recovery: bool,
     pause: Option<Instant>,
@@ -242,14 +272,16 @@ impl SendWindow {
             base: 0,
             next: 0,
             delivered: 0,
+            migrated_acks: 0,
             path_start: 1,
+            path: [0; 2],
             count: 0,
             window: 10,
             threshold: WINDOW,
             credits: 0,
             smoothed: None,
             variance: Duration::ZERO,
-            rto: Duration::from_secs(9),
+            rto: INITIAL_RTO,
             order: [Order::default(); 3],
             fast_count: 0,
             recovery: None,
@@ -258,6 +290,12 @@ impl SendWindow {
             pause: None,
             finished: false,
         }
+    }
+
+    pub fn change_path(&mut self, local: bool, remote: bool) {
+        self.path_start = self.next;
+        self.path[0] += u64::from(local);
+        self.path[1] += u64::from(remote);
     }
 
     pub fn empty(&self) -> bool {
@@ -310,6 +348,8 @@ impl SendWindow {
             links: [Links::default(); 2],
             message,
             sent: None,
+            path: self.path,
+            pending_path: self.path,
             phase: Phase::Pending,
             cancel: None,
             fast_from: 0,
@@ -420,12 +460,14 @@ impl SendWindow {
                 Phase::Pending => {}
             }
             let sent = self.slots[i].take().unwrap();
-            // Late ACKs still free their slots. They must not inflate
-            // the rate learned by a replacement path.
+            // An ACK for a completed repair on a replacement path shows
+            // progress but cannot prove which transmission got through.
             if seq >= self.path_start {
                 self.delivered += super::pacing::cost(sent.message.data.len());
+            } else if seq != 0 && sent.path == self.path {
+                self.migrated_acks += 1;
             }
-            if sent.retries == 0 {
+            if sent.retries == 0 && sent.path == self.path {
                 sample = Some(now.saturating_duration_since(stamp));
             }
             self.count -= 1;
@@ -441,14 +483,16 @@ impl SendWindow {
         if let Some(sample) = sample {
             self.sample(sample);
         }
-        if self.empty()
-            && self.recovery.take().is_some()
-            && let Some(mean) = self.smoothed
-        {
-            // An ACK for a retransmission is ambiguous for RTT sampling.
-            // Once the whole flight drains, the next one can use the
-            // last unambiguous estimate instead of inheriting backoff.
-            self.reset_rto(mean);
+        if self.recovery.is_some_and(|flight| self.base >= flight.end) {
+            // A paced stream can refill the window before the repaired
+            // flight drains. Newer packets should not inherit its backoff.
+            // A repaired SYN has no unambiguous RTT sample yet.
+            self.recovery = None;
+            if let Some(mean) = self.smoothed {
+                self.reset_rto(mean);
+            } else {
+                self.rto = INITIAL_RTO;
+            }
         }
         Ok(())
     }
@@ -465,8 +509,8 @@ impl SendWindow {
         let sent = packet.sent.expect("in flight");
         let delay = self
             .recovery
-            .filter(|&(at, _)| sent < at)
-            .map_or(self.rto, |(_, rto)| rto);
+            .filter(|flight| sent < flight.started)
+            .map_or(self.rto, |flight| flight.prior_rto);
         let due = sent + delay;
         let due = self
             .probe
@@ -504,10 +548,15 @@ impl SendWindow {
         (sent.sent.is_some() && self.deadline(now)? <= now).then_some(seq)
     }
 
-    pub fn repair(&self, now: Instant) -> Option<(usize, Instant, bool)> {
+    pub fn repair(&self, now: Instant) -> Option<Repair> {
         let seq = self.due_repair(now)?;
         let sent = self.slots[slot(seq)].as_ref().unwrap();
-        (seq != 0).then_some((sent.message.data.len(), sent.sent?, sent.nacks >= 2))
+        (seq != 0).then_some(Repair {
+            bytes: sent.message.data.len(),
+            sent: sent.sent?,
+            gap: sent.nacks >= 2,
+            path: sent.path,
+        })
     }
 
     #[cfg(test)]
@@ -530,7 +579,13 @@ impl SendWindow {
     pub fn requeue(&mut self, seq: u32) {
         debug_assert_eq!(self.order[LOCAL].head, Some(seq));
         self.unlink(LOCAL, seq);
-        self.slots[slot(seq)].as_mut().unwrap().phase = Phase::Pending;
+        self.queue_on_path(seq);
+    }
+
+    fn queue_on_path(&mut self, seq: u32) {
+        let packet = self.slots[slot(seq)].as_mut().unwrap();
+        packet.pending_path = self.path;
+        packet.phase = Phase::Pending;
     }
 
     pub fn retransmit_pending(&mut self, now: Instant) -> Result<Option<(u32, Outbound)>> {
@@ -548,7 +603,7 @@ impl SendWindow {
                 self.unlink(FAST, seq);
             }
             self.unlink(SENT, seq);
-            self.slots[slot(seq)].as_mut().unwrap().phase = Phase::Pending;
+            self.queue_on_path(seq);
         }
         Ok(Some((
             seq,
@@ -584,6 +639,7 @@ impl SendWindow {
             return true;
         };
         packet.phase = Phase::InFlight;
+        packet.path = packet.pending_path;
         if let Some(previous) = packet.sent.replace(now) {
             let fast = packet.nacks >= 2;
             packet.retries += 1;
@@ -598,14 +654,21 @@ impl SendWindow {
     fn repaired(&mut self, now: Instant, previous: Instant, fast: bool) {
         // Keep the old deadlines for the rest of this flight. Back off
         // once for its loss, even when packets were sent slightly apart.
-        let timeout = !fast && self.recovery.is_none_or(|(at, _)| previous >= at);
+        let timeout = !fast
+            && self
+                .recovery
+                .is_none_or(|flight| previous >= flight.started);
         if timeout || fast && !self.fast_recovery {
             self.threshold = (self.window / 2).max(3);
             self.window = if timeout { 3 } else { self.threshold };
             self.credits = 0;
         }
         if timeout {
-            self.recovery = Some((now, self.rto));
+            self.recovery = Some(Recovery {
+                started: now,
+                prior_rto: self.rto,
+                end: self.next,
+            });
             self.rto = (self.rto * 2).min(Duration::from_secs(45));
         }
         if fast {
@@ -658,6 +721,33 @@ mod tests {
     }
 
     #[test]
+    fn repair_backoff_ends_when_the_original_flight_is_acked() {
+        let mut tx = SendWindow::new();
+        let start = Instant::now();
+        tx.remember(message(), start, false);
+        let now = start + INITIAL_RTO;
+        assert!(tx.retransmit(now).unwrap().is_some());
+        tx.acknowledge(&ack(0), now).unwrap();
+        assert_eq!(tx.rto, INITIAL_RTO);
+        assert!(tx.smoothed.is_none());
+
+        tx.remember(message(), now, false);
+        let sent = now + Duration::from_millis(100);
+        tx.acknowledge(&ack(1), sent).unwrap();
+        let measured = tx.rto;
+        tx.remember(message(), sent, false);
+        let retry = sent + measured;
+        assert!(tx.retransmit(retry).unwrap().is_some());
+        assert_eq!(tx.rto, measured * 2);
+        tx.remember(message(), retry, false);
+        tx.acknowledge(&ack(2), retry + Duration::from_millis(50))
+            .unwrap();
+        assert!(!tx.empty());
+        assert_eq!(tx.deadline(retry), Some(retry + measured));
+        assert_eq!(tx.smoothed, Some(Duration::from_millis(100)));
+    }
+
+    #[test]
     fn a_local_retry_preserves_sequence_and_waits_for_resume() {
         let mut tx = SendWindow::new();
         let now = Instant::now();
@@ -683,6 +773,35 @@ mod tests {
         assert_eq!(tx.deadline(at), None);
         assert!(tx.complete(seq, Some(at)));
         assert_eq!(tx.slots[slot(seq)].as_ref().unwrap().retries, 0);
+    }
+
+    #[test]
+    fn only_completed_repairs_belong_to_the_selected_path() {
+        let now = Instant::now();
+        for local in [false, true] {
+            for completed in [false, true] {
+                let mut tx = SendWindow::new();
+                tx.remember(message(), now, false);
+                tx.acknowledge(&ack(0), now).unwrap();
+                tx.remember(message(), now, false);
+                let due = now + tx.rto;
+                // Selection can change the route after peeking the repair.
+                let repair = tx.repair(due).unwrap();
+                tx.change_path(local, !local);
+                assert_eq!(repair.losses(&tx), [!local, local]);
+                let (seq, _) = tx.retransmit_pending(due).unwrap().unwrap();
+                assert!(tx.complete(seq, None));
+                assert_eq!(tx.repair(due).unwrap().losses(&tx), [!local, local]);
+                tx.retransmit_pending(due).unwrap().unwrap();
+                if completed {
+                    assert!(tx.complete(seq, Some(due)));
+                    assert_eq!(tx.repair(due + tx.rto).unwrap().losses(&tx), [true; 2]);
+                }
+                tx.acknowledge(&ack(seq), due).unwrap();
+                assert_eq!(tx.delivered, 0);
+                assert_eq!(tx.migrated_acks, u32::from(completed));
+            }
+        }
     }
 
     #[test]

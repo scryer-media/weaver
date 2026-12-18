@@ -150,11 +150,12 @@ impl Data {
         std::mem::take(&mut self.fragments.evictions)
     }
 
-    pub(super) fn process(
+    pub(super) fn process_limited(
         &mut self,
         env: &mut impl Env,
         hop: &Hop,
         message: &Message<'_>,
+        limit: &mut super::Bucket,
     ) -> Result<Vec<Forward>> {
         let ms = tcp::wall(env).map_err(|_| Error::Expired)?;
         fresh(message, ms)?;
@@ -173,9 +174,7 @@ impl Data {
                 if usize::from(u16::from_be_bytes(*len)) != wire.len() {
                     return Err(Error::Message);
                 }
-                let inner = standard(wire, ms)?;
-                self.replay.message(env, hop.receive_id, wire)?;
-                self.gateway(env, hop, wire, inner.id, ms)
+                self.gateway(env, hop, wire, ms, limit)
             }
             (Role::Participant | Role::Endpoint, MessageType::TunnelData) => {
                 let mut body: [u8; 1024] = rest.try_into().map_err(|_| Error::Message)?;
@@ -211,13 +210,14 @@ impl Data {
     }
 
     fn gateway(
-        &self,
+        &mut self,
         env: &mut impl Env,
         hop: &Hop,
         wire: &[u8],
-        id: u32,
         ms: u64,
+        limit: &mut super::Bucket,
     ) -> Result<Vec<Forward>> {
+        let id = standard(wire, ms)?.id;
         let delivery = Delivery::Local;
         let split = wire.len() > MAX_FRAGMENTS_BYTES - delivery.header_len(false);
         let (head, rest) = wire.split_at(
@@ -226,6 +226,10 @@ impl Data {
         );
         let pieces = rest.chunks(MAX_FRAGMENTS_BYTES - FOLLOW_HEADER);
         let count = pieces.len();
+        if !limit.admit_gateway(env.now(), 1 + count) {
+            return Err(Error::Full);
+        }
+        self.replay.message(env, hop.receive_id, wire)?;
         let first = Fragment::First {
             delivery,
             id: split.then_some(id),

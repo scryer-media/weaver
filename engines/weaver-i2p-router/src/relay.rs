@@ -44,10 +44,12 @@ impl WireLimit {
             bucket.apply(now, rate);
         }
     }
-    pub(crate) fn admit(&self, now: Instant, bytes: usize) -> bool {
-        self.0
-            .lock()
-            .is_ok_and(|mut bucket| bucket.admit(now, bytes))
+    pub(crate) fn admit(&self, now: Instant, bytes: usize, priority: Priority) -> bool {
+        self.0.lock().is_ok_and(|mut bucket| match priority {
+            Priority::Build => bucket.admit_build(now, bytes),
+            Priority::Transit => bucket.admit(now, bytes),
+            Priority::Control | Priority::Own => true,
+        })
     }
 }
 
@@ -94,6 +96,8 @@ pub struct Counters {
 const LIFE: Duration = Duration::from_secs(600);
 const REFRESH: Duration = Duration::from_secs(39 * 60);
 const MAX_TUNNELS: u16 = 25_000;
+// Tunnel build options use decimal KB/s. Operator limits are in KiB/s.
+const BUILD_KB: u64 = 1000;
 const TRANSIT_BYTES: usize = 1536 + size_of::<data::Hop>();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,19 +146,23 @@ impl Options {
     fn share(self, limit: Option<u32>) -> Option<u64> {
         limit.map(|k| u64::from(k) * 1024 * u64::from(self.share_percent) / 100)
     }
-    fn available(self, limits: Limits) -> u32 {
+    fn capacity(self, limits: Limits) -> Option<u64> {
         let cap = limits
             .inbound_kib
             .into_iter()
             .chain(limits.outbound_kib)
             .min();
-        self.share(cap).map_or(u32::MAX, |n| (n / 1024) as u32)
+        self.share(cap)
+    }
+    fn available(self, limits: Limits) -> u32 {
+        self.capacity(limits)
+            .map_or(u32::MAX, |n| (n / BUILD_KB) as u32)
     }
     pub(crate) fn tier(self, limits: Limits) -> u8 {
         if self.max_tunnels < 20 {
             return b'L';
         }
-        match self.available(limits) {
+        match self.capacity(limits).map_or(u64::MAX, |n| n / 1024) {
             0..12 => b'K',
             12..=48 => b'L',
             49..=64 => b'M',
@@ -483,17 +491,9 @@ impl Relay {
         if entry.hop.role != Role::Gateway && from != entry.from {
             return Err(Error::Peer);
         }
-        if !entry.limit.admit(now, message.payload.len() + 9) {
-            self.shared
-                .metrics
-                .transit
-                .discarded(message.payload.len() + Header::Short.size());
-            self.stats.dropped += 1;
-            return Ok(Vec::new());
-        }
         let mut builds = Vec::new();
         let data = self.data.as_mut().ok_or(Error::Stopped)?;
-        let result = data.process(env, &entry.hop, message);
+        let result = data.process_limited(env, &entry.hop, message, &mut entry.limit);
         self.stats.dropped += data.take_evictions();
         let batch = match result {
             Err(data::Error::Full | data::Error::Budget(_)) => {

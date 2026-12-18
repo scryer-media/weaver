@@ -57,6 +57,8 @@ pub struct Verified {
     hash: RouterHash,
     published_ms: u64,
     floodfill: bool,
+    low_bandwidth: bool,
+    severe_congestion: bool,
     info: weaver_i2p_proto::record::SignedRecord,
 }
 
@@ -68,6 +70,8 @@ impl Verified {
             hash: self.hash,
             published_ms: self.published_ms,
             floodfill: self.floodfill,
+            low_bandwidth: self.low_bandwidth,
+            severe_congestion: self.severe_congestion,
             info: self.info.clone(),
         }
     }
@@ -93,15 +97,21 @@ impl Verified {
         if !fresh(published_ms, now_ms) {
             return Err(Error::Date);
         }
-        let floodfill = props
-            .get(b"caps")
-            .is_some_and(|caps| caps.contains(&b'f') && !caps.contains(&b'H'));
+        let caps = props.get(b"caps").unwrap_or_default();
         Ok(Self {
             hash: ri.hash(),
             published_ms,
-            floodfill,
+            floodfill: caps.contains(&b'f') && !caps.contains(&b'H'),
+            low_bandwidth: caps.contains(&b'K'),
+            severe_congestion: caps.contains(&b'E'),
             info: ri.retain(),
         })
+    }
+
+    /// Avoid reparsing signed records for every peer in a bounded draw.
+    pub(crate) fn constrained(&self, now_ms: u64) -> bool {
+        self.low_bandwidth
+            || self.severe_congestion && now_ms.saturating_sub(self.published_ms) < 15 * 60 * 1000
     }
 
     pub fn hash(&self) -> RouterHash {

@@ -14,6 +14,7 @@ use weaver_i2p_proto::{
 };
 
 use crate::budget::{Budget, Charge, Class};
+use crate::relay::Priority;
 
 mod ack;
 mod assemble;
@@ -148,13 +149,13 @@ impl Data {
     }
 
     pub fn queue(&mut self, bytes: Bytes, now: Instant, wall_ms: u64) -> Result<()> {
-        self.enqueue(&bytes, false, now, wall_ms)
+        self.enqueue(&bytes, Priority::Own, now, wall_ms)
     }
 
     pub(super) fn enqueue(
         &mut self,
         bytes: &[u8],
-        transit: bool,
+        priority: Priority,
         now: Instant,
         wall_ms: u64,
     ) -> Result<()> {
@@ -162,7 +163,7 @@ impl Data {
             &self.budget,
             message(bytes, wall_ms)?,
             bytes,
-            transit,
+            priority,
             now,
             wall_ms,
         )
@@ -256,14 +257,14 @@ impl Data {
 
     /// Drain until None after input, local sends and timer expiry.
     pub fn output(&mut self, now: Instant, wall_ms: u64) -> Result<Option<Output>> {
-        self.output_with(now, wall_ms, |_| true)
+        self.output_with(now, wall_ms, |_, _| true)
     }
 
     pub(super) fn output_with(
         &mut self,
         now: Instant,
         wall_ms: u64,
-        transit_credit: impl FnOnce(usize) -> bool,
+        transit_credit: impl FnOnce(usize, Priority) -> bool,
     ) -> Result<Option<Output>> {
         self.assembly.expire(now);
         self.send.expire(now, wall_ms)?;
@@ -282,13 +283,16 @@ impl Data {
         if let Some((bytes, _)) = piece {
             payload.extend_from_slice(bytes);
         }
-        let mut reliable = piece.map(|(_, transit)| transit);
+        let mut reliable = piece.map(|(_, priority)| priority);
         let data_len = payload.len();
         let room = self.limit - OVERHEAD - payload.len();
         if room >= 8 && self.receive.due().is_some() {
             self.receive.append(&mut payload, room)?;
         }
-        if reliable == Some(true) && !transit_credit(payload.len() + OVERHEAD) {
+        if let Some(priority) = reliable
+            && priority.relayed()
+            && !transit_credit(payload.len() + OVERHEAD, priority)
+        {
             // Shed the bounded transit backlog before assigning sequence
             // numbers. A piggybacked ACK must still reach the peer.
             self.send.shed_transit();
@@ -299,9 +303,9 @@ impl Data {
             reliable = None;
         }
         let number = self.send.issue(now)?;
-        let (immediate, resent) = if let Some(transit) = reliable {
+        let (immediate, resent) = if let Some(priority) = reliable {
             self.send
-                .commit(number, now, payload.len() + OVERHEAD, transit)
+                .commit(number, now, payload.len() + OVERHEAD, priority)
         } else {
             (false, false)
         };

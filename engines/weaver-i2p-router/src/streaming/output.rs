@@ -30,12 +30,14 @@ impl Streams {
         env: &impl Env,
         on_resend: impl FnOnce(usize),
         outbound: &[crate::tunnels::TunnelId],
+        grants: &[(crate::tunnels::TunnelId, u64)],
         wall: u32,
         leases: impl Fn(DestHash) -> &'a [weaver_i2p_proto::lease::Lease],
     ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
         self.output_inner(env, on_resend, |peer| {
             Some(scheduler::Routes {
                 local: outbound,
+                grants,
                 remote: leases(peer),
                 wall,
             })

@@ -31,7 +31,7 @@ use weaver_i2p_proto::{
 };
 use zeroize::Zeroizing;
 
-const LIFETIME: Duration = Duration::from_secs(600);
+pub(crate) const LIFETIME: Duration = Duration::from_secs(600);
 // Match i2pd's creation window. A lost reply must leave time for a
 // fresh path and publication within the address opening deadline.
 const BUILD_LIMIT: Duration = Duration::from_secs(30);
@@ -168,6 +168,7 @@ pub struct Gateway {
 
 struct Path {
     owner: Owner,
+    grant: Option<u64>,
     gateway: Gateway,
     hops: Vec<RouterHash>,
     inbound: bool,
@@ -455,6 +456,17 @@ impl Pool {
         Ok(&self.path(id, owner, inbound, now)?.hops)
     }
 
+    /// Lowest authenticated grant in bytes per second, scoped to this path.
+    pub(crate) fn bandwidth(
+        &self,
+        id: TunnelId,
+        owner: Owner,
+        inbound: bool,
+        now: Instant,
+    ) -> Result<Option<u64>> {
+        Ok(self.path(id, owner, inbound, now)?.grant)
+    }
+
     pub(crate) fn details(
         &self,
         id: TunnelId,
@@ -477,7 +489,7 @@ impl Pool {
         link: &mut impl Transport,
     ) -> Result<TunnelId> {
         let route = via.map_or(BuildRoute::Fixture, BuildRoute::Outbound);
-        self.build_routed(env, owner, peers, route, link)
+        self.build_routed(env, owner, peers, route, link, 0)
     }
 
     pub(crate) fn build_routed(
@@ -487,9 +499,10 @@ impl Pool {
         peers: &[&Verified],
         route: BuildRoute,
         link: &mut impl Transport,
+        demand: u32,
     ) -> Result<TunnelId> {
         self.stats.attempted = self.stats.attempted.saturating_add(1);
-        let result = self.start(env, owner, peers, route, link);
+        let result = self.start(env, owner, peers, route, link, demand);
         if result.is_err() {
             self.stats.other_errors = self.stats.other_errors.saturating_add(1);
         }
@@ -503,6 +516,7 @@ impl Pool {
         peers: &[&Verified],
         route: BuildRoute,
         link: &mut impl Transport,
+        demand: u32,
     ) -> Result<TunnelId> {
         let now = env.now();
         // Only driver maintenance can notify every affected owner. Leave
@@ -589,9 +603,16 @@ impl Pool {
         };
         let mut entropy = Zeroizing::new([0; build::ENTROPY_LEN]);
         env.fill(&mut entropy[..]);
-        let (request, payload) =
-            Request::create(&hops, direction, ms / 1000, reply, size, &entropy)
-                .map_err(Error::Build)?;
+        let (request, payload) = Request::create_with_bandwidth(
+            &hops,
+            direction,
+            ms / 1000,
+            reply,
+            size,
+            &entropy,
+            demand,
+        )
+        .map_err(Error::Build)?;
         let tag = request.garlic_tag();
         if tag.is_some_and(|t| self.tags.contains_key(&t)) {
             return Err(Error::Random);
@@ -631,6 +652,7 @@ impl Pool {
         };
         let path = Path {
             owner,
+            grant: None,
             gateway,
             hops: hops.iter().map(|hop| hop.hash).collect(),
             inbound: via.is_none(),
@@ -755,9 +777,9 @@ impl Pending {
         if self.expires <= now {
             return Err(Error::Expired);
         }
-        let keys = self
+        let (keys, grant) = self
             .request
-            .finish(reply, wall(env)?)
+            .finish_with_bandwidth(reply, wall(env)?)
             .inspect_err(|error| {
                 // The protocol authenticates every reply slot before
                 // attributing a refusal to an individual participant.
@@ -768,6 +790,7 @@ impl Pending {
                 }
             })
             .map_err(Error::Build)?;
+        self.path.grant = grant.map(|kb| u64::from(kb) * 1000);
         for k in keys.iter().rev() {
             self.path.layers.push(Layer::new(&k.layer_key, &k.iv_key)?);
         }

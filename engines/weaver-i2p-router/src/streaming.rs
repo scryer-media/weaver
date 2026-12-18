@@ -34,6 +34,8 @@ mod tests;
 mod window;
 
 pub(crate) use dispatch::{Dispatch, Receipt};
+#[cfg(test)]
+pub(crate) use dispatch::{measure_paths, observed_paths};
 use flow::{Kind, Prepared};
 pub(crate) use pacing::Path;
 use pipe::{Mail, Ready};
@@ -122,6 +124,7 @@ struct Flow {
     ack: Option<Instant>,
     unacked: u8,
     choked: bool,
+    resume_at: Option<Instant>,
     timer: Option<u32>,
     backlog: Option<(Instant, u32)>,
     linger: Option<Instant>,
@@ -149,7 +152,7 @@ pub struct Streams {
     listener: Option<u16>,
     // Retired flows release their charge even when the map retains its buckets.
     flows: HashMap<u32, Box<Flow>>,
-    per_peer: HashMap<DestHash, usize>,
+    per_peer: HashMap<DestHash, Vec<u32>>,
     unreported: HashSet<u32>,
     completed: VecDeque<u32>,
     incoming: HashMap<(DestHash, u32), u32>,
@@ -177,10 +180,11 @@ impl Streams {
         if limit == 0 {
             return Err(Error::Full);
         }
-        // Bound retained hash-table capacity and pending listener replies.
+        // Include retained per-peer ID vectors, their bucket slack, grant
+        // clocks and pending listener replies, even with no active streams.
         let bytes = limit
-            .checked_mul(1024)
-            .and_then(|n| n.checked_add(8192 + wire::MAX_PACKET * 2))
+            .checked_mul(1024 + 64 + PER_PEER * size_of::<u32>())
+            .and_then(|n| n.checked_add(8192 + wire::MAX_PACKET * 2 + pacing::GRANT_BYTES))
             .ok_or(Error::Full)?;
         let charge = budget.charge(Class::Control, bytes)?;
         let transient = Arc::new(budget.charge(Class::Control, TRANSIENT_SLOTS * ACK_BYTES)?);
@@ -263,7 +267,10 @@ impl Streams {
     // closes. Reserve two meters per stream, including bucket slack.
     fn reserve_meters(&mut self) -> Result<()> {
         if self.meter_charge.is_none() {
-            self.meter_charge = Some(self.budget.charge(Class::Streams, self.limit * 1024)?);
+            self.meter_charge = Some(
+                self.budget
+                    .charge(Class::Streams, self.limit * pacing::METER_BYTES)?,
+            );
         }
         Ok(())
     }
@@ -285,7 +292,7 @@ impl Streams {
         let id = flow.id;
         let handle = flow.mail.handle();
         self.unreported.insert(id);
-        *self.per_peer.entry(flow.peer).or_default() += 1;
+        self.per_peer.entry(flow.peer).or_default().push(id);
         self.flows.insert(id, Box::new(flow));
         self.ready.push(id);
         Ok((id, handle))
@@ -306,7 +313,7 @@ impl Streams {
 
     fn allocate(&self, env: &mut impl Env, verifier: Verifier, from: u16, to: u16) -> Result<Flow> {
         if self.flows.len() >= self.limit
-            || self.per_peer.get(&verifier.hash()).copied().unwrap_or(0) >= PER_PEER
+            || self.per_peer.get(&verifier.hash()).map_or(0, Vec::len) >= PER_PEER
         {
             return Err(Error::Full);
         }
@@ -346,6 +353,7 @@ impl Streams {
             linger: None,
             idle: env.now() + IDLE,
             choked: false,
+            resume_at: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
             _charge: charge,
         })
@@ -443,12 +451,17 @@ impl Streams {
                 flow.verifier = received.signer.ok_or(Error::Peer)?;
             }
             let before = flow.tx.delivered;
+            let migrated = flow.tx.migrated_acks;
             let received = flow.input(packet, now, &self.budget);
             // An established stream can process the peer's ACK even if
             // another waiter claims the freed bytes before rx does.
             if received.is_ok() || (!opening && matches!(received, Err(Error::Budget(_)))) {
-                self.pacing
-                    .ack(&mut flow.lane, now, flow.tx.delivered - before);
+                if flow.tx.delivered != before {
+                    self.pacing
+                        .ack(&mut flow.lane, now, flow.tx.delivered - before);
+                } else if flow.tx.migrated_acks != migrated {
+                    self.pacing.migrated_progress(&mut flow.lane, now);
+                }
                 self.ready.push(id);
             }
             received?;
@@ -463,7 +476,7 @@ impl Streams {
             if self.listener.is_none_or(|port| port != 0 && port != to)
                 || self.flows.len() >= self.limit
                 || self.incoming.len() >= self.limit.div_ceil(2)
-                || self.per_peer.get(&peer).copied().unwrap_or(0) >= PER_PEER / 2
+                || self.per_peer.get(&peer).map_or(0, Vec::len) >= PER_PEER / 2
             {
                 self.queue_reset(Reply {
                     peer,
@@ -480,7 +493,7 @@ impl Streams {
             flow.backlog = Some((now, id));
             self.backlog.insert((now, id));
             self.incoming.insert((peer, remote), id);
-            *self.per_peer.entry(peer).or_default() += 1;
+            self.per_peer.entry(peer).or_default().push(id);
             self.flows.insert(id, Box::new(flow));
             self.ready.push(id);
         }
@@ -511,12 +524,12 @@ impl Streams {
             self.scheduler.remove(id, flow.peer);
             self.pacing.release(&mut flow.lane);
             if self.flows.is_empty() {
-                self.pacing = pacing::Pacing::default();
+                self.pacing.idle();
                 self.meter_charge = None;
             }
-            let count = self.per_peer.get_mut(&flow.peer).unwrap();
-            *count -= 1;
-            if *count == 0 {
+            let ids = self.per_peer.get_mut(&flow.peer).unwrap();
+            ids.swap_remove(ids.iter().position(|&stream| stream == id).unwrap());
+            if ids.is_empty() {
                 self.per_peer.remove(&flow.peer);
             }
             if flow.remote == 0 {

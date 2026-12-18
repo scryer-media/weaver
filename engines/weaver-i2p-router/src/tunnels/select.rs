@@ -11,11 +11,15 @@ use crate::{
     directory::{Directory, Verified},
     recovery::Profile,
 };
-use std::net::IpAddr;
+use std::{collections::HashSet, net::IpAddr};
 use weaver_i2p_proto::routing::MAX_PEERS;
 
 const HOPS: usize = 8;
-const TIERS: usize = 5;
+const OCCUPIED: usize = 3;
+const FAILED: usize = 4;
+const CONSTRAINED: usize = 5;
+const SHARED: usize = 6;
+const TIERS: usize = SHARED + 1;
 
 /// Prefer successful, responsive peers. Cold peers remain available for
 /// bootstrap, ahead of peers with more failures than successes. Random
@@ -23,7 +27,7 @@ const TIERS: usize = 5;
 fn tier(profile: Option<Profile>) -> usize {
     let profile = profile.unwrap_or_default();
     if profile.failures > profile.successes {
-        3
+        FAILED
     } else if profile.successes == 0 {
         2
     } else if profile.last_response_ms.is_some_and(|ms| ms <= 1_000) {
@@ -59,6 +63,7 @@ pub fn choose<'a>(
         profile,
         Avoid {
             opposite: &[],
+            occupied: &HashSet::new(),
             cooling: |_| false,
         },
     )
@@ -72,22 +77,27 @@ pub(crate) fn one_hop_inbound<'a>(
     env: &mut impl Env,
     linked: impl Iterator<Item = RouterHash>,
     opposite: &[RouterHash],
+    occupied: &HashSet<RouterHash>,
 ) -> Result<Vec<&'a Verified>> {
     let now = wall(env)?;
     let mut choice = None;
-    let mut allow_shared = true;
+    let mut best = (true, true, true);
     let mut seen = 0;
     for hash in linked.take(128) {
         if hash == local || opposite.first() == Some(&hash) {
             continue;
         }
         let Some(peer) = dir.get(&hash) else { continue };
-        let shared = opposite.contains(&hash);
-        if shared && !allow_shared || !eligible(peer, now) {
+        let rank = (
+            opposite.contains(&hash),
+            peer.constrained(now),
+            occupied.contains(&hash),
+        );
+        if rank > best || !eligible(peer, now) {
             continue;
         }
-        if allow_shared && !shared {
-            allow_shared = false;
+        if rank < best {
+            best = rank;
             seen = 0;
         }
         seen += 1;
@@ -100,6 +110,7 @@ pub(crate) fn one_hop_inbound<'a>(
 
 pub(crate) struct Avoid<'a, F> {
     pub opposite: &'a [RouterHash],
+    pub occupied: &'a HashSet<RouterHash>,
     pub cooling: F,
 }
 
@@ -112,7 +123,11 @@ pub(crate) fn choose_avoiding<'a>(
     env: &mut impl Env,
     budget: &Budget,
     profile: impl Fn(RouterHash) -> Option<Profile>,
-    Avoid { opposite, cooling }: Avoid<'_, impl Fn(RouterHash) -> bool>,
+    Avoid {
+        opposite,
+        occupied,
+        cooling,
+    }: Avoid<'_, impl Fn(RouterHash) -> bool>,
 ) -> Result<Vec<&'a Verified>> {
     if !(1..=HOPS).contains(&count) || count > dir.len() || dir.len() > MAX_PEERS {
         return Err(Error::Path);
@@ -137,7 +152,11 @@ pub(crate) fn choose_avoiding<'a>(
         let hash = peer.hash();
         if hash != local && !cooling(hash) {
             let rank = if opposite.contains(&hash) {
-                TIERS - 1
+                SHARED
+            } else if peer.constrained(now) {
+                CONSTRAINED
+            } else if count == 1 && occupied.contains(&hash) {
+                tier(profile(hash)).max(OCCUPIED)
             } else {
                 tier(profile(hash))
             };
@@ -159,10 +178,18 @@ pub(crate) fn choose_avoiding<'a>(
                     for last in (1..count).rev() {
                         path.swap(last, index(env, last + 1));
                     }
-                    if opposite.first() == Some(&path[0].hash()) {
-                        path.swap(0, 1 + index(env, count - 1));
+                    // Spread parallel gateways across the shuffled path.
+                    // Reuse is allowed only as a preference fallback.
+                    let usable = |p: &&Verified| opposite.first() != Some(&p.hash());
+                    if let Some(first) = path
+                        .iter()
+                        .position(|p| usable(p) && !occupied.contains(&p.hash()))
+                        .or_else(|| path.iter().position(usable))
+                    {
+                        path.swap(0, first);
+                        return Ok(path);
                     }
-                    return Ok(path);
+                    return Err(Error::Path);
                 }
             }
         }
@@ -336,13 +363,71 @@ mod tests {
         }
         let mut env = env();
         let mut pick = |links: &[RouterHash]| {
-            one_hop_inbound(&dir, LOCAL, &mut env, links.iter().copied(), &opposite)
-                .map(|path| path[0].hash())
+            one_hop_inbound(
+                &dir,
+                LOCAL,
+                &mut env,
+                links.iter().copied(),
+                &opposite,
+                &HashSet::new(),
+            )
+            .map(|path| path[0].hash())
         };
         assert!(matches!(pick(&[opposite[0]]), Err(Error::Path)));
         assert_eq!(pick(&opposite).unwrap(), opposite[1]);
         assert_eq!(pick(&[opposite[1], other]).unwrap(), other);
         assert_eq!(pick(&[other, opposite[1]]).unwrap(), other);
+    }
+
+    #[test]
+    fn parallel_gateways_prefer_fresh_capacity_but_reuse_before_congested_fallback() {
+        let budget = Budget::new(64).unwrap();
+        let mut dir = Directory::new(budget.clone()).unwrap();
+        let busy = peer(1, &["192.0.2.1"], b"", b"XR");
+        let free = peer(2, &["198.51.100.1"], b"", b"XR");
+        let severe = peer(3, &["203.0.113.1"], b"", b"XER");
+        let limited = peer(4, &["198.18.0.1"], b"", b"KR");
+        assert!(severe.constrained(NOW));
+        assert!(!severe.constrained(NOW + 15 * 60 * 1000));
+        assert!(limited.constrained(NOW + 15 * 60 * 1000));
+        let (a, b, c, d) = (busy.hash(), free.hash(), severe.hash(), limited.hash());
+        for record in [busy, free, severe, limited] {
+            dir.direct(record).unwrap();
+        }
+        let mut env = env();
+        let occupied = HashSet::from([a]);
+        let mut pick = |count, blocked: &[RouterHash]| {
+            choose_avoiding(
+                &dir,
+                LOCAL,
+                count,
+                &mut env,
+                &budget,
+                |h| {
+                    (h != b).then_some(Profile {
+                        successes: 5,
+                        failures: 0,
+                        last_response_ms: Some(50),
+                    })
+                },
+                Avoid {
+                    opposite: &[],
+                    occupied: &occupied,
+                    cooling: |h| blocked.contains(&h),
+                },
+            )
+            .unwrap()[0]
+                .hash()
+        };
+        assert_eq!(pick(1, &[]), b);
+        assert_eq!(pick(2, &[]), b);
+        assert_eq!(pick(1, &[b]), a);
+        assert_eq!(pick(1, &[a, b, d]), c);
+        for (links, expected) in [(vec![a, b, c, d], b), (vec![c, a], a), (vec![d], d)] {
+            let path =
+                one_hop_inbound(&dir, LOCAL, &mut env, links.into_iter(), &[], &occupied).unwrap();
+            assert_eq!(path[0].hash(), expected);
+        }
     }
 
     #[test]
@@ -363,6 +448,7 @@ mod tests {
                 |_| None,
                 Avoid {
                     opposite: &opposite,
+                    occupied: &HashSet::new(),
                     cooling: |_| false,
                 },
             )
@@ -401,6 +487,7 @@ mod tests {
                 },
                 Avoid {
                     opposite: &opposite,
+                    occupied: &HashSet::new(),
                     cooling: |hash| blocked.contains(&hash),
                 },
             )

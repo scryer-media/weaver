@@ -119,7 +119,7 @@ impl Link {
         &mut self,
         blocks: &[Block<'_>],
         reserved: Option<Charge>,
-        transit: Option<Instant>,
+        transit: Option<(Instant, crate::relay::Priority)>,
     ) -> Result<()> {
         self.io.route.check()?;
         if self.stream.is_none() {
@@ -129,7 +129,7 @@ impl Link {
             return Err(Error::Busy);
         }
         let len = frame::wire_len(blocks)? + 2;
-        if transit.is_some_and(|now| !self.io.transit.admit(now, len)) {
+        if transit.is_some_and(|(now, priority)| !self.io.transit.admit(now, len, priority)) {
             // Only drop before sealing, while the nonce is unchanged.
             self.io.metrics.discard(len);
             for block in blocks {

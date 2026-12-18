@@ -80,6 +80,40 @@ fn pass(
     state.process(env, hop, &message(MessageType::TunnelData, &packet))
 }
 
+impl Data {
+    fn process(
+        &mut self,
+        env: &mut impl Env,
+        hop: &Hop,
+        message: &Message<'_>,
+    ) -> Result<Vec<Forward>> {
+        let mut unlimited = crate::relay::Bucket::new(env.now(), None);
+        self.process_limited(env, hop, message, &mut unlimited)
+    }
+}
+
+#[test]
+fn gateway_limit_debits_whole_tunnel_packets_and_retries_after_refill() {
+    let (sim, mut env, mut data) = setup();
+    let gateway = hop(Role::Gateway, 7);
+    let mut limit = crate::relay::Bucket::new(env.now(), Some(1000));
+    let mut send = |size| {
+        let payload = wrapped(7, &standard_wire(size));
+        let msg = message(MessageType::TunnelGateway, &payload);
+        data.process_limited(&mut env, &gateway, &msg, &mut limit)
+            .map(|frames| frames.len())
+    };
+    // Two frames exceed the initial 1500 bytes. The next tiny message
+    // must wait for both the 548 byte deficit and its own 1024 byte frame.
+    assert_eq!(send(1001), Ok(2));
+    assert_eq!(send(24), Err(Error::Full));
+    sim.advance(Duration::from_millis(1571));
+    assert_eq!(send(24), Err(Error::Full));
+    sim.advance(Duration::from_millis(1));
+    assert_eq!(send(24), Ok(1));
+    assert_eq!(send(25), Err(Error::Full));
+}
+
 #[test]
 fn inbound_gateway_and_participant_restore_every_byte_at_fragment_boundaries() {
     let (_, mut env, mut data) = setup();

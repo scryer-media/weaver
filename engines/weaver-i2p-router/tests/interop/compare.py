@@ -21,7 +21,10 @@ def command(pipe, action):
     code = ("import sys, types\npeer = sys.modules['peer'] = types.ModuleType('peer')\n"
             f"exec({support!r}, peer.__dict__)\n"
             + (lab.HERE / "compare_sidecar.py").read_text())
-    args = ["podman", "exec", "-i", pipe, "python3", "-B", "-u", "-c", code, action]
+    args = ["podman", "exec", "-i"]
+    if os.environ.get("WEAVER_I2P_TRACE_WAVES") == "1":
+        args.extend(["--env", "WEAVER_I2P_TRACE_WAVES=1"])
+    args.extend([pipe, "python3", "-B", "-u", "-c", code, action])
     if action == "transit":
         args.extend([lab.HOPS["east"], lab.router_key((lab.STATE / "java.dat").read_bytes())])
     elif action == "east":
@@ -65,11 +68,84 @@ def java_drops(identity, *, sizes=False):
     return counters if sizes else counters[:5]
 
 
+def java_timeline(identity, before, after):
+    """Group the measured dispatcher decisions by UTC second, without exporting raw logs."""
+    if os.environ.get("WEAVER_I2P_TRACE_WAVES") != "1":
+        return
+    first, last = sum(before[:2]), sum(after[:2])
+    require(0 <= first <= last, "Java counter reset")
+    if first == last:
+        return
+    # The stock lab logs 12-hour UTC with a narrow no-break space before
+    # AM/PM. Count the same decisions as java_drops and stop at its cut.
+    script = r"""
+    set -eu
+    cd /tmp/interop
+    test ! -f logs/log-1.txt
+    awk -v first="$1" -v last="$2" '
+      function flush() {
+        if (n) print stamp,gateway+0,endpoint+0,participant+0,shared+0
+        n=gateway=endpoint=participant=shared=0
+      }
+      /Drop .*part\. msg\./ {
+        if (++seen <= first) next
+        if ($4 !~ /^[0-9]+:[0-9][0-9]:[0-9][0-9].*(AM|PM)$/) exit 1
+        split($4,t,":")
+        s=((t[1]%12 + ($4 ~ /PM$/ ? 12 : 0))*60+t[2])*60+substr(t[3],1,2)
+        if (n && s != stamp) flush()
+        stamp=s
+        n++
+        if (/ IBGW /) gateway++
+        if (/ OBEP /) endpoint++
+        if (/ PARTICIPANT /) participant++
+        if (!/per-tunnel/) shared++
+        if (seen == last) exit
+      }
+      END { if (seen != last) exit 1; flush() }' logs/log-0.txt
+    """
+    raw = lab.podman("exec", "--user", "i2p", identity, "sh", "-c", script,
+                     "trace", str(first), str(last))
+    totals = [0] * 4
+    for row in raw.splitlines():
+        second, gateway, endpoint, participant, shared = map(int, row.split())
+        values = gateway, endpoint, participant, shared
+        totals = [x + y for x, y in zip(totals, values, strict=True)]
+        print(f"java_drop_utc_s={second} gateway={gateway} endpoint={endpoint} "
+              f"participant={participant} shared={shared}", file=sys.stderr)
+    require(totals == [after[i] - before[i] for i in (2, 3, 4, 1)], "Java trace mismatch")
+
+
+def east_snapshot(identity, *, since=None):
+    # Separate an echo sender's tunnel/lease changes from transit drops.
+    # Only return seconds and retry numbers. Logs also contain stream IDs.
+    trace = since is not None and os.environ.get("WEAVER_I2P_TRACE_WAVES") == "1"
+    script = r"""
+    /Streaming: No outbound tunnels in the pool/ {missing++}
+    /Streaming: Resend #[0-9]+,/ {
+      if (++retries <= skip || !trace) next
+      if ($1 !~ /^[0-9]+:[0-9][0-9]:[0-9][0-9]/) exit 1
+      split($1,t,":")
+      match($0,/Resend #[0-9]+,/)
+      print (t[1]*60+t[2])*60+substr(t[3],1,2),substr($0,RSTART+8,RLENGTH-9)+0
+    }
+    END {print missing+0,retries+0}
+    """
+    output = lab.podman("exec", identity, "awk", "-v", f"skip={since or 0}",
+                        "-v", f"trace={int(trace)}", script, "/tmp/interop/router.log")
+    *rows, last = output.splitlines()
+    missing, retries = map(int, last.split())
+    if since is not None:
+        require(retries >= since, "echo sender log rotated")
+    if trace:
+        require(len(rows) == retries - since, "incomplete echo retry trace")
+        for row in rows:
+            second, attempt = map(int, row.split())
+            print(f"echo_retry_utc_s={second} attempt={attempt}", file=sys.stderr)
+    return missing, retries
+
+
 def missing_outbound(identity):
-    # These sends failed before reaching any transit bandwidth meter.
-    return int(lab.podman("exec", identity, "awk",
-                          "/Streaming: No outbound tunnels in the pool/ {n++} END {print n+0}",
-                          "/tmp/interop/router.log"))
+    return east_snapshot(identity)[0]
 
 
 def measure(role, identity):
@@ -174,6 +250,23 @@ def shared(pipe):
         ready(peer)
         peer.stdin.write(b"QUIT\n")
         require(origin.wait() == 0 and peer.wait() == 0, "shared reference failed")
+
+
+def require_stock(ids):
+    """Refuse provisioned up-load fixtures in stock endpoint comparisons."""
+    # Read only the configured profile flags. Never copy an entire router
+    # configuration (which may include keys) to the controller.
+    script = r"""
+    /^[[:space:]]*(netid|router\.networkID)[[:space:]]*=[[:space:]]*77[[:space:]]*$/ {network++}
+    /^[[:space:]]*(bandwidth[[:space:]]*=|i2np\.bandwidth\.)/ {limits++}
+    END {print network+0,limits+0}
+    """
+    for name in ("i2pd", "java", *lab.HOPS):
+        user, config = ("i2p", "router.config") if name == "java" else ("i2pd", "i2pd.conf")
+        flags = lab.podman("exec", "--user", user, ids[name], "awk", script,
+                           f"/tmp/interop/{config}")
+        require(flags.split() == [b"1", b"0"], f"Expected stock network 77 limits for {name}")
+    print("profile=stock network=77", flush=True)
 
 
 def checked(action):

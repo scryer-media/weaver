@@ -30,7 +30,7 @@ async fn dead_build_target_and_busy_link_cannot_block_ready_peers() {
         r.queues.build(now, DEAD, status(9, 30)),
         Err(Error::Full)
     ));
-    assert_eq!(r.next(now), Some((Priority::Control, DEAD)));
+    assert_eq!(r.next(now), Some((Priority::Build, DEAD)));
     r.enqueue(&l.env, PEER, true, status(10, 30)).unwrap();
     r.enqueue(&l.env, OTHER, false, status(11, 30)).unwrap();
     assert_eq!(r.next_ready(now, |_| true), Some((Priority::Control, PEER)));

@@ -98,10 +98,12 @@ fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
     let baseline = budget.used(Class::Links);
     let now = epoch();
     for id in 0..64 {
-        sender.enqueue(&wire(id, 1024), true, now, 0).unwrap();
+        sender
+            .enqueue(&wire(id, 1024), Priority::Transit, now, 0)
+            .unwrap();
     }
     assert!(matches!(
-        sender.enqueue(&wire(64, 1024), true, now, 0),
+        sender.enqueue(&wire(64, 1024), Priority::Transit, now, 0),
         Err(Error::Full)
     ));
     assert_eq!(budget.used(Class::Links), baseline);
@@ -115,7 +117,8 @@ fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
     // offering a local packet and again when the lost packets are due.
     let mut transit = 0;
     let mut debited = 0usize;
-    let mut credit = |bytes| {
+    let mut credit = |bytes, priority| {
+        assert_eq!(priority, Priority::Transit);
         debited += bytes;
         true
     };
@@ -127,7 +130,7 @@ fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
     for (id, at) in [(100, now), (101, due)] {
         let local = wire(id, 1024);
         sender.queue(local.clone(), at, 0).unwrap();
-        let mut encrypted = seal(sender.output_with(at, 0, |_| false).unwrap().unwrap());
+        let mut encrypted = seal(sender.output_with(at, 0, |_, _| false).unwrap().unwrap());
         assert_eq!(encrypted.len(), local.len() + 3 + OVERHEAD);
         let packet = key.open(&mut encrypted).unwrap();
         let received = receiver
@@ -148,22 +151,87 @@ fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
 }
 
 #[test]
+fn one_fragmented_build_fits_the_minimum_share_and_repays_its_wire_bytes() {
+    let budget = Budget::configured(64).unwrap();
+    let now = epoch();
+    let mut sender = Data::new(budget.clone(), MIN_UDP, 0, 0).unwrap();
+    let mut receiver = data(&budget);
+    let limit = crate::relay::WireLimit::new(now);
+    limit.apply(now, Some(512));
+    let build = Message {
+        kind: MessageType::TunnelBuild,
+        id: 12,
+        payload: &[23; 8 * 528],
+        expiration_ms: 120_000,
+    }
+    .encode(Header::Short, MAX_MESSAGE)
+    .unwrap();
+    let local = wire(13, 100);
+    sender
+        .enqueue(&wire(11, 1024), Priority::Transit, now, 0)
+        .unwrap();
+    sender.enqueue(&build, Priority::Build, now, 0).unwrap();
+    sender.queue(local.clone(), now, 0).unwrap();
+    let first = sender
+        .output_with(now, 0, |_, _| panic!("local traffic charged"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(transfer(&mut receiver, &first, now)[0].bytes, local);
+    let mut charged = 0;
+    let mut received = Vec::new();
+    for _ in 0..4 {
+        let out = sender
+            .output_with(now, 0, |bytes, priority| {
+                assert_eq!(priority, Priority::Build);
+                charged += bytes;
+                limit.admit(now, bytes, priority)
+            })
+            .unwrap()
+            .unwrap();
+        received.extend(transfer(&mut receiver, &out, now));
+    }
+    assert_eq!(received.len(), 1);
+    assert_eq!(&received[0].bytes[..], &build);
+    assert!(
+        sender
+            .output_with(now, 0, |bytes, priority| {
+                assert_eq!(priority, Priority::Transit);
+                limit.admit(now, bytes, priority)
+            })
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(sender.discarded(), 1);
+    let remaining = 4 * MAX_UDP - charged;
+    assert!(!limit.admit(now, remaining + 1, Priority::Build));
+    assert!(limit.admit(now, remaining, Priority::Build));
+    let later = now + Duration::from_secs(1);
+    assert!(!limit.admit(later, 1, Priority::Transit));
+    assert!(!limit.admit(later, 513, Priority::Build));
+    assert!(limit.admit(later, 512, Priority::Build));
+}
+
+#[test]
 fn spent_transit_credit_preserves_ack_and_local_sequence_space() {
     let budget = Budget::configured(64).unwrap();
     let now = epoch();
     let mut sender = data(&budget);
     let limit = crate::relay::WireLimit::new(now);
     limit.apply(now, Some(512));
-    sender.enqueue(&wire(1, 1024), true, now, 0).unwrap();
-    sender.enqueue(&wire(2, 1024), true, now, 0).unwrap();
+    sender
+        .enqueue(&wire(1, 1024), Priority::Transit, now, 0)
+        .unwrap();
+    sender
+        .enqueue(&wire(2, 1024), Priority::Transit, now, 0)
+        .unwrap();
     let first = sender
-        .output_with(now, 0, |n| limit.admit(now, n))
+        .output_with(now, 0, |n, p| limit.admit(now, n, p))
         .unwrap()
         .unwrap();
     assert_eq!(first.number, 0);
     sender.confirmed(now);
     let ack = sender
-        .output_with(now, 0, |n| limit.admit(now, n))
+        .output_with(now, 0, |n, p| limit.admit(now, n, p))
         .unwrap()
         .unwrap();
     assert_eq!(ack.number, 1);
@@ -171,7 +239,7 @@ fn spent_transit_credit_preserves_ack_and_local_sequence_space() {
     assert_eq!(sender.discarded(), 1);
     sender.queue(wire(3, 1024), now, 0).unwrap();
     let local = sender
-        .output_with(now, 0, |_| panic!("local packet used transit credit"))
+        .output_with(now, 0, |_, _| panic!("local packet used transit credit"))
         .unwrap()
         .unwrap();
     assert_eq!(local.number, 2);

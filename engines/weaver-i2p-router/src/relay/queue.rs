@@ -8,12 +8,12 @@ use super::*;
 pub(super) struct Bucket {
     rate: Option<u64>,
     last: Instant,
-    credit: u128,
-    burst: u128,
+    credit: i128,
+    burst: i128,
 }
 impl Bucket {
     pub fn new(now: Instant, rate: Option<u64>) -> Self {
-        let burst = u128::from((rate.unwrap_or(0) / 4).max(1500)) * 1_000_000_000;
+        let burst = i128::from((rate.unwrap_or(0) / 4).max(1500)) * 1_000_000_000;
         Self {
             rate,
             last: now,
@@ -33,19 +33,40 @@ impl Bucket {
         *self = updated;
     }
     pub fn admit(&mut self, now: Instant, bytes: usize) -> bool {
+        self.debit(now, bytes, 0)
+    }
+
+    /// A 4352-byte build fits in four SSU2 datagrams. Only builds may
+    /// spend this larger burst. Both classes repay the same debt.
+    pub(super) fn admit_build(&mut self, now: Instant, bytes: usize) -> bool {
+        let burst = 4 * weaver_i2p_proto::ssu2::packet::MAX_PACKET;
+        self.debit(now, bytes, burst)
+    }
+
+    fn debit(&mut self, now: Instant, bytes: usize, burst_bytes: usize) -> bool {
         let Some(rate) = self.rate else { return true };
         let added = now
             .saturating_duration_since(self.last)
             .as_nanos()
-            .saturating_mul(u128::from(rate));
-        self.last = now;
+            .saturating_mul(u128::from(rate))
+            .min(i128::MAX as u128) as i128;
+        self.last = self.last.max(now);
         self.credit = self.credit.saturating_add(added).min(self.burst);
-        let amount = bytes as u128 * 1_000_000_000;
-        if amount > self.credit {
+        let amount = bytes as i128 * 1_000_000_000;
+        let floor = (self.burst - burst_bytes as i128 * 1_000_000_000).min(0);
+        if self.credit - amount < floor {
             return false;
         }
         self.credit -= amount;
         true
+    }
+
+    /// A gateway must forward all fragments of a message or none. If the
+    /// burst is smaller than one complete message, spend the full bucket
+    /// and repay the excess before refilling it. At most 64 packets accrue.
+    pub(super) fn admit_gateway(&mut self, now: Instant, packets: usize) -> bool {
+        let bytes = packets * 1024;
+        self.debit(now, bytes, bytes)
     }
 }
 
@@ -53,7 +74,16 @@ impl Bucket {
 pub enum Priority {
     Control,
     Own,
+    Build,
     Transit,
+}
+
+impl Priority {
+    pub(crate) const ORDER: [Self; 4] = [Self::Control, Self::Own, Self::Build, Self::Transit];
+
+    pub(crate) fn relayed(self) -> bool {
+        matches!(self, Self::Build | Self::Transit)
+    }
 }
 
 const LIFE_SPAN: Duration = Duration::from_secs(10);
@@ -61,12 +91,7 @@ const CONTROL: usize = 0;
 const OWN: usize = 1;
 const BUILD: usize = 2;
 const TRANSIT: usize = 3;
-const ORDER: [Priority; 4] = [
-    Priority::Control,
-    Priority::Own,
-    Priority::Control,
-    Priority::Transit,
-];
+const ORDER: [Priority; 4] = Priority::ORDER;
 
 struct Item {
     bytes: Bytes,
@@ -144,23 +169,25 @@ impl Queues {
         let lane = match kind {
             Priority::Control => CONTROL,
             Priority::Own => OWN,
+            Priority::Build => BUILD,
             Priority::Transit => TRANSIT,
         };
-        self.insert(lane, to, bytes, now + ttl.min(LIFE_SPAN))
+        self.insert(now, lane, to, bytes, ttl.min(LIFE_SPAN))
     }
 
     pub fn build(&mut self, now: Instant, to: RouterHash, bytes: Bytes) -> Result<()> {
         let len = bytes.len();
-        self.insert(BUILD, to, bytes, now + LIFE_SPAN)
+        self.insert(now, BUILD, to, bytes, LIFE_SPAN)
             .inspect_err(|_| self.transit.discarded(len))
     }
 
     fn insert(
         &mut self,
+        now: Instant,
         lane: usize,
         to: RouterHash,
         bytes: Bytes,
-        expires: Instant,
+        ttl: Duration,
     ) -> Result<()> {
         // Forwarded requests never consume the local control queue.
         let (class, limit, per_peer) = match lane {
@@ -180,6 +207,12 @@ impl Queues {
         }
         // Include the peer tree's first node even for a single queued item.
         let charge = self.budget.charge(class, bytes.len() + 1536)?;
+        // Reserve the build share before the relay installs a hop. A
+        // busy link may retry the queued forward without paying twice.
+        if lane == BUILD && !self.output.admit_build(now, bytes.len() + 64) {
+            return Err(Error::Full);
+        }
+        let expires = now + ttl;
         if matches!(lane, BUILD | TRANSIT) {
             self.transit.queued(bytes.len());
         }

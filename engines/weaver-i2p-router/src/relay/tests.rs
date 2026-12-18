@@ -42,6 +42,21 @@ impl Transport for Capture {
     }
 }
 
+#[test]
+fn build_bandwidth_offer_uses_decimal_kilobytes_of_the_smaller_share() {
+    let policy = Options {
+        share_percent: 50,
+        ..Options::default()
+    };
+    let limits = Limits {
+        links: 8,
+        inbound_kib: Some(125),
+        outbound_kib: Some(256),
+    };
+    assert_eq!(policy.available(limits), 64);
+    assert_eq!(policy.tier(limits), b'M');
+}
+
 struct Lab {
     sim: Simulation,
     env: SimEnv,
@@ -202,6 +217,71 @@ async fn build_memory_follows_queued_and_checked_work_and_preserves_retries() {
 }
 
 #[tokio::test]
+async fn a_nested_build_uses_the_outer_input_credit_and_forwards_once() {
+    let mut l = Lab::new(Some(Options {
+        share_percent: 10,
+        ..Options::default()
+    }))
+    .await;
+    let now = l.env.now();
+    let burst = 4 * weaver_i2p_proto::ssu2::packet::MAX_PACKET;
+    assert!(l.relay.input.admit_build(now, burst));
+    l.request(80, false).await;
+    let (request, payload) = l.make_request(81);
+    let message = Message {
+        kind: MessageType::ShortTunnelBuild,
+        id: 222,
+        expiration_ms: NOW * 1000 + 60_000,
+        payload: &payload,
+    };
+    assert!(
+        l.relay
+            .build(&mut l.env, &mut l.pool, &l.link, &message, true)
+            .await
+            .unwrap()
+    );
+    l.link.busy = true;
+    assert!(matches!(
+        l.relay.send(&l.env, &mut l.link),
+        Err(Error::Full)
+    ));
+    l.link.busy = false;
+    assert!(l.relay.send(&l.env, &mut l.link).unwrap());
+    let bytes = l.link.writes.pop().unwrap();
+    let reply = Message::parse(Header::Short, &bytes, 2048).unwrap();
+    assert!(request.finish(&reply, NOW * 1000).is_ok());
+    let remaining = burst - 2 * (bytes.len() + 64);
+    assert!(l.relay.queues.output.admit_build(now, remaining));
+    assert!(!l.relay.queues.output.admit_build(now, 1));
+}
+
+#[tokio::test]
+async fn exhausted_build_output_cannot_leave_an_orphaned_tunnel() {
+    let mut l = Lab::new(Some(Options::default())).await;
+    let burst = 4 * weaver_i2p_proto::ssu2::packet::MAX_PACKET;
+    assert!(l.relay.queues.output.admit_build(l.env.now(), burst));
+    let (_, payload) = l.make_request(82);
+    let message = Message {
+        kind: MessageType::ShortTunnelBuild,
+        id: 223,
+        expiration_ms: NOW * 1000 + 60_000,
+        payload: &payload,
+    };
+    assert!(matches!(
+        l.relay
+            .request(&mut l.env, &mut l.pool, &l.link, &message)
+            .await,
+        Err(Error::Full)
+    ));
+    assert_eq!(l.relay.active(), 0);
+    assert!(
+        l.pool
+            .reserve_transit(l.relay.local, l.link.generation(), 82)
+    );
+    l.pool.release_transit(82);
+}
+
+#[tokio::test]
 async fn hidden_refuses_without_publication_or_relay_memory() {
     let mut l = Lab::new(None).await;
     l.request(21, false).await;
@@ -302,6 +382,8 @@ async fn publish_signed_record_and_drain_only_to_operator_limit() {
 async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
     let mut l = Lab::new(Some(Options::default())).await;
     l.request(7, true).await;
+    // Start the transit saturation check after the build debit refills.
+    l.sim.advance(Duration::from_secs(1));
     let now = l.env.now();
     let relay = &mut l.relay;
     let initial = relay.shared.metrics.transit.read();

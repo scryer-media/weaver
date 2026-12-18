@@ -92,16 +92,16 @@ impl Link {
         self.endpoint.limit
     }
     pub fn queue(&mut self, env: &impl Env, bytes: Bytes) -> Result<()> {
-        self.queue_frame(env, &bytes, false)
+        self.queue_frame(env, &bytes, crate::relay::Priority::Own)
     }
     pub(crate) fn queue_frame(
         &mut self,
         env: &impl Env,
         bytes: &[u8],
-        transit: bool,
+        priority: crate::relay::Priority,
     ) -> Result<()> {
         self.shared.route.check().map_err(|_| Error::Route)?;
-        self.data.enqueue(bytes, transit, env.now(), wall(env)?)?;
+        self.data.enqueue(bytes, priority, env.now(), wall(env)?)?;
         Ok(())
     }
     // A new source is considered only after AEAD and packet replay checks.
@@ -770,8 +770,8 @@ impl Core {
                     continue;
                 }
             }
-            match link.data.output_with(now, ms, |bytes| {
-                let admitted = link.shared.transit.admit(now, bytes);
+            match link.data.output_with(now, ms, |bytes, priority| {
+                let admitted = link.shared.transit.admit(now, bytes, priority);
                 if !admitted {
                     link.shared.metrics.discard(bytes);
                 }

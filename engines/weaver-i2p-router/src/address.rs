@@ -51,6 +51,8 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+pub(crate) const MAX_QUANTITY: u8 = 16;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shape {
     pub quantity: u8,
@@ -68,7 +70,7 @@ impl Default for Shape {
 }
 impl Shape {
     fn validate(self, max_hops: u8) -> Result<()> {
-        if !(1..=16).contains(&self.quantity)
+        if !(1..=MAX_QUANTITY).contains(&self.quantity)
             || self.length == 0
             || self.length.saturating_add(self.variance.unsigned_abs()) > max_hops
         {

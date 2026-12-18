@@ -81,6 +81,11 @@ impl Flow {
             self.rx.insert(&packet, budget)?
         };
         self.rx.deliver(&self.mail);
+        if !immediate || self.rx.closed || self.rx.blocked {
+            // New in-order data shows progress. An old duplicate or
+            // standalone ACK does not establish that a resume arrived.
+            self.resume_at = None;
+        }
         // A standalone ACK uses a whole cell on the same path as data.
         // During recovery, combine in-order ACKs within the original
         // delay bound. Never postpone the first deadline or a gap report.
@@ -100,10 +105,20 @@ impl Flow {
         Ok(())
     }
 
-    pub(super) fn prepare(&mut self, now: Instant, admitted: bool) -> Result<Option<Prepared>> {
+    // Deliver before deciding what to reserve. Draining a previously
+    // full receive queue can expose a gap and require a selective ACK.
+    pub(super) fn refresh_receive(&mut self, now: Instant) {
         if self.rx.deliver(&self.mail) {
             self.ack = Some(now);
         }
+    }
+
+    pub(super) fn standalone_ack(&self, now: Instant) -> bool {
+        self.resume_at.is_some_and(|at| at <= now)
+            || self.rx.has_gaps() && self.ack.is_some_and(|at| at <= now)
+    }
+
+    pub(super) fn prepare(&mut self, now: Instant, admitted: bool) -> Result<Option<Prepared>> {
         let app = self.mail.lock();
         if (self.rx.closed || app.dropped)
             && self.tx.finished
@@ -122,7 +137,7 @@ impl Flow {
             packet.syn = true;
             packet.mtu = Some(MTU as u16);
             (Kind::Control, None)
-        } else if self.rx.has_gaps() && self.ack.is_some_and(|at| at <= now) {
+        } else if self.standalone_ack(now) {
             // A full reverse-direction packet would omit the selective ACK.
             packet.seq = 0;
             (Kind::Ack, None)
@@ -150,8 +165,10 @@ impl Flow {
         let selective = matches!(kind, Kind::Ack);
         (packet.ack, packet.nacks) = self.rx.ack(selective);
         if self.rx.blocked {
-            packet.delay = Some(61_000);
-        } else if self.choked {
+            // Java recognizes a choke above 60 s. The exact value 61 s
+            // also identifies a Java peer to i2pd and changes its limits.
+            packet.delay = Some(60_001);
+        } else if self.choked || self.resume_at.is_some_and(|at| at <= now) {
             packet.delay = Some(0);
         }
         Ok(Some(Prepared {
@@ -171,6 +188,18 @@ impl Flow {
     ) {
         self.ack = None;
         self.unacked = 0;
+        // A lost window update can silence the peer for the entire
+        // choke interval. Repeat it once if no data follows.
+        if self.choked && !self.rx.blocked && !self.rx.closed {
+            self.resume_at = Some(
+                now + self
+                    .tx
+                    .rto
+                    .clamp(Duration::from_millis(500), Duration::from_secs(3)),
+            );
+        } else if self.rx.blocked || self.resume_at.is_some_and(|at| at <= now) {
+            self.resume_at = None;
+        }
         self.choked = self.rx.blocked;
         if matches!(kind, Kind::Ack) {
             return;
@@ -199,6 +228,7 @@ impl Flow {
         [
             tx,
             self.ack,
+            self.resume_at,
             self.backlog.map(|(at, _)| at + BACKLOG_AGE),
             self.linger,
             Some(self.idle),

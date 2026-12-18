@@ -10,9 +10,13 @@ use weaver_tunnel::{
     pipe::{DialedStream, Egress},
 };
 
+mod bridge;
+mod recovery;
+
 struct Pinned {
     relay: SocketAddr,
     caps: watch::Sender<Capabilities>,
+    gate: Option<Arc<recovery::Gate>>,
 }
 
 fn egress() -> Egress {
@@ -41,9 +45,14 @@ impl RouterNet for Pinned {
                 return Err(io::ErrorKind::PermissionDenied.into());
             };
             stream.set_nodelay(true)?;
+            let value: crate::Stream = if let Some(gate) = &self.gate {
+                Box::new(recovery::Link::new(stream, gate))
+            } else {
+                Box::new(stream)
+            };
             Ok(Routed {
                 generation: Generation(1),
-                value: Box::new(stream) as crate::Stream,
+                value,
             })
         })
     }
@@ -65,17 +74,25 @@ fn private_native_origin() {
     assert_eq!(&route[1..3], &["00004C0A", "00000000"]);
     assert_eq!(route[7], "0000FCFF");
     assert!(rows.next().is_none());
-    let count = match std::env::var("LAB_STREAMS").unwrap().as_str() {
-        "1" => 1,
-        "3" => 3,
-        _ => panic!("bad stream count"),
+    let case = std::env::var("LAB_CASE").unwrap_or_default();
+    let count = match (
+        case.as_str(),
+        std::env::var("LAB_STREAMS").unwrap().as_str(),
+    ) {
+        ("" | "duplex" | "replacement" | "blackout", "1") => 1,
+        ("" | "parallel", "3") => 3,
+        ("mixed", "4") => 4,
+        _ => panic!("bad comparison shape"),
     };
-    let hash = crate::DestHash::new(
-        std::fs::read("destination.bin")
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    );
+    let targets = std::fs::read("destination.bin").unwrap();
+    assert_eq!(targets.len(), if count == 4 { 64 } else { 32 });
+    let hash = crate::DestHash::new(targets[..32].try_into().unwrap());
+    let mut hashes = vec![hash; count];
+    if count == 4 {
+        hashes[3] = crate::DestHash::new(targets[32..].try_into().unwrap());
+        assert!(hashes[3] != hash);
+    }
+    let gate = (case == "blackout").then(|| Arc::new(recovery::Gate::default()));
     let routers = [("west", 79, 6), ("north", 76, 7)]
         .into_iter()
         .map(|(name, prefix, id)| {
@@ -89,7 +106,11 @@ fn private_native_origin() {
                 }),
                 ipv6: None,
             });
-            let net = Arc::new(Pinned { relay, caps }) as Arc<dyn RouterNet>;
+            let net = Arc::new(Pinned {
+                relay,
+                caps,
+                gate: gate.clone(),
+            }) as Arc<dyn RouterNet>;
             let wire = std::fs::read(format!("{name}.dat")).unwrap();
             (name, relay, (net, wire))
         })
@@ -99,9 +120,10 @@ fn private_native_origin() {
         None,
         crate::udp::fixture::Carrier::Sidecar,
         |handle, mut status| async move {
+            let parallel = case == "parallel";
             let shape = Shape {
-                length: 2,
-                quantity: 1,
+                length: if parallel { 1 } else { 2 },
+                quantity: if parallel { 2 } else { 1 },
                 variance: 0,
             };
             let address = handle
@@ -111,12 +133,19 @@ fn private_native_origin() {
                 })
                 .await
                 .unwrap();
+            // The private driver has two exploratory tunnels each way
+            // and exactly one application destination.
+            let ready = 2 + usize::from(shape.quantity);
             status
-                .wait_for(|s| s.builds.inbound == 3 && s.builds.outbound == 3)
+                .wait_for(|s| {
+                    s.builds.inbound == ready
+                        && s.builds.outbound == ready
+                        && (!parallel || s.builds.pending == 0)
+                })
                 .await
                 .unwrap();
             let mut streams = Vec::new();
-            for _ in 0..count {
+            for hash in hashes {
                 let dialed = egress()
                     .connect_address(SocketAddr::from(([10, 77, 190, 4], 17656)))
                     .await
@@ -127,14 +156,57 @@ fn private_native_origin() {
                 client.set_nodelay(true).unwrap();
                 assert_eq!(client.read_u8().await.unwrap(), b'+');
                 let stream = address.connect_hash(hash, 0).await.unwrap();
-                client.write_all(b"+").await.unwrap();
+                client
+                    .write_all(if parallel { b"P" } else { b"+" })
+                    .await
+                    .unwrap();
                 streams.push((client, stream));
             }
-            futures::future::try_join_all(streams.iter_mut().map(|(client, stream)| {
-                tokio::io::copy_bidirectional_with_sizes(client, stream, 32768, 32768)
-            }))
-            .await
-            .unwrap();
+            if matches!(case.as_str(), "replacement" | "blackout") {
+                recovery::exercise(&mut streams[0], &mut status, gate).await;
+            } else {
+                use futures::future::try_join_all;
+                let mut waves: u64 = std::env::var("LAB_WAVES").unwrap().parse().unwrap();
+                assert!((5..=65536).contains(&waves));
+                if parallel {
+                    try_join_all(
+                        streams
+                            .iter_mut()
+                            .map(|(client, stream)| bridge::payload(client, stream, 4 * 32768)),
+                    )
+                    .await
+                    .unwrap();
+                    waves -= 4;
+                    crate::streaming::measure_paths();
+                }
+                // Duplex adds one start or receipt byte per direction.
+                let bytes = waves * (32768 + u64::from(case == "duplex"));
+                try_join_all(
+                    streams
+                        .iter_mut()
+                        .map(|(client, stream)| bridge::payload(client, stream, bytes)),
+                )
+                .await
+                .unwrap();
+                let observed = parallel.then(crate::streaming::observed_paths);
+                try_join_all(
+                    streams
+                        .iter_mut()
+                        .map(|(client, stream)| bridge::finish(client, stream)),
+                )
+                .await
+                .unwrap();
+                if let Some((via, leases, min, max)) = observed {
+                    eprintln!(
+                        "native_ready_inbound={ready} native_ready_outbound={ready} fresh_via={via} fresh_leases={leases} live_lease_choices_min={min} live_lease_choices_max={max} parallel_observed={}",
+                        via >= 2 && leases >= 2
+                    );
+                    assert!(
+                        via > 0 && leases > 0 && min > 0,
+                        "missing path observations"
+                    );
+                }
+            }
             eprintln!(
                 "session_stream_resend_bytes={}",
                 status.borrow().stream_resend_bytes
