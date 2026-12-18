@@ -315,7 +315,8 @@ impl OpenLeg {
                 KernelSockets::new(kind.bind_device()).map_err(|error| format!("{error:#}"))?;
             (Arc::new(kernel), None)
         } else {
-            let sockets = LegSockets::new(Arc::clone(&dialer), &kind);
+            let stage = leg.as_ref().map(|leg| Arc::clone(&leg.stage));
+            let sockets = LegSockets::on_stage(Arc::clone(&dialer), &kind, stage);
             let tunnels = sockets.tunnels();
             (Arc::new(sockets), Some(tunnels))
         };

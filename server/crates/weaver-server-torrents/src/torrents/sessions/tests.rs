@@ -7,6 +7,7 @@ use weaver_server_settings::categories::persistence::CategoriesPersistenceQuerie
 mod i2p_leg;
 mod outgoing_utp;
 mod pool_members;
+mod rtc_path;
 mod system_utp;
 mod tcp_want;
 
@@ -75,6 +76,61 @@ async fn a_route_whose_leg_is_revoked_opens_again_on_the_new_leg() {
     assert_eq!(sessions.view(&plan.key).await.unwrap().held, None);
     assert!(sessions.outdated().await.is_empty());
     sessions.stop_all().await;
+    network.shutdown().await;
+}
+
+// WebRTC uses a dedicated port or shares uTP's. A saved change of exit
+// must end even a read already waiting on either one.
+#[tokio::test]
+async fn a_saved_socks5_change_ends_the_old_webrtc_socket() {
+    use weaver_tunnel::test_support::{loopback, proxy::ProxyServerDouble};
+
+    let routes = FakeRoutes::default();
+    let (db, network) = on_network(&routes);
+    routes.through_legs.store(true, Ordering::SeqCst);
+    let plan = routes.plan(TorrentScope::Default);
+    let open = async |port, revision| {
+        db.save_proxy_profile(&crate::proxies::ProxyProfile {
+            revision,
+            ..loopback_proxy(port)
+        })
+        .unwrap();
+        network.reload().await.unwrap();
+        routes.open(&plan, 8).await.unwrap()
+    };
+    let peer = loopback::bind_udp(([127, 0, 0, 1], 0)).await.unwrap();
+    let target = peer.local_addr().unwrap();
+    let bind = SocketAddr::from(([0, 0, 0, 0], 0));
+    let first = ProxyServerDouble::start_udp(None, false).await;
+    let second = ProxyServerDouble::start_udp(None, false).await;
+    let old = open(first.addr.port(), 2).await;
+    let socket = old.factory.bind_udp(bind).await.unwrap();
+    let mut bytes = [0; 64];
+    rtc_path::exchange(&*socket, &peer, &first, 1).await;
+    assert!(second.relay_outbound().is_none());
+
+    let shared = old.factory.bind_utp(bind, 1024).await.unwrap();
+    let mut sender = shared.sender().unwrap();
+    let mut shared_bytes = [0; 64];
+    let mut shared_read = shared.recv_from(&mut shared_bytes);
+    let mut reading = socket.recv_from(&mut bytes);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(reading.as_mut().poll(&mut cx).is_pending());
+    assert!(shared_read.as_mut().poll(&mut cx).is_pending());
+    let new = open(second.addr.port(), 3).await;
+    assert!(old.leg.as_ref().unwrap().stage.is_revoked());
+    assert!(socket.send_to(b"stale", target).await.is_err());
+    assert!(reading.await.is_err());
+    assert!(shared_read.await.is_err());
+    assert!(matches!(
+        sender.poll_send_to(&mut cx, b"stale", target),
+        std::task::Poll::Ready(Err(_))
+    ));
+    assert!(old.factory.bind_udp(bind).await.is_err());
+    assert!(old.names.resolve("127.0.0.1", 3478).await.is_err());
+
+    let replacement = new.factory.bind_udp(bind).await.unwrap();
+    rtc_path::exchange(&*replacement, &peer, &second, 2).await;
     network.shutdown().await;
 }
 
