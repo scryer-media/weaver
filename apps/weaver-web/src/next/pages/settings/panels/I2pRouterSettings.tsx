@@ -335,18 +335,21 @@ function RouterForm({
           }),
         ]
       : []),
-    toggle("relay", t("next.i2p.relay"), !!r, (enabled) =>
-      edit({
-        relay: enabled
-          ? (saved.relay ?? {
-              family: draft.ipv4 ? "IPV4" : "IPV6",
-              sharePercent: 80,
-              maxTunnels: 1000,
-              stopAfterMs: 600000,
-            })
-          : null,
-      }),
-    ),
+    {
+      ...toggle("relay", t("next.i2p.relay"), !!r, (enabled) =>
+        edit({
+          relay: enabled
+            ? (saved.relay ?? {
+                family: draft.ipv4 ? "IPV4" : "IPV6",
+                sharePercent: 80,
+                maxTunnels: 1000,
+                stopAfterMs: 600000,
+              })
+            : null,
+        }),
+      ),
+      help: t("next.i2p.risk"),
+    },
   ];
   if (r)
     fields.push(
@@ -402,6 +405,7 @@ function RouterForm({
             {
               id: "routerDns",
               label: "DNS · HTTPS",
+              help: t("next.i2p.dnsHelp"),
               control: {
                 kind: "select",
                 value: String(draft.dnsProfileId ?? ""),
@@ -428,20 +432,14 @@ function RouterForm({
             },
           ]}
         />
-        <p className="px-4 py-2 text-[12.5px] text-wv-muted sm:px-6">
-          <span
-            role={mismatch ? "alert" : undefined}
-            className={mismatch ? "text-wv-error-text" : undefined}
+        {dns && choices.length === 0 && (
+          <p
+            role="status"
+            className="px-4 py-2 text-[12.5px] text-wv-muted sm:px-6"
           >
-            {t("next.i2p.dnsHelp")}
-          </span>
-          {dns && choices.length === 0 && (
-            <span className="block">
-              {t("next.dns.nameProfiles.title")} ·{" "}
-              {t("next.rail.noneConfigured")}
-            </span>
-          )}
-        </p>
+            {t("next.dns.nameProfiles.title")} · {t("next.rail.noneConfigured")}
+          </p>
+        )}
         <details>
           <summary
             data-testid={testIds.tableAction("i2p-limits")}
@@ -450,14 +448,16 @@ function RouterForm({
             {t("next.bandwidth.limits")} · IP · {t("next.i2p.relay")}
           </summary>
           <FieldRows fields={fields} />
-          <p className="px-4 py-2 text-[12.5px] text-wv-secondary sm:px-6">
-            {t("next.i2p.risk")}
-          </p>
         </details>
         <div className="flex flex-wrap items-center justify-end gap-3 px-4 py-3 text-[13px] sm:px-6">
           {error && (
             <p role="alert" className="text-wv-error-text">
               {error}
+            </p>
+          )}
+          {mismatch && (
+            <p role="alert" className="text-wv-error-text">
+              {t("next.i2p.dnsHelp")}
             </p>
           )}
           {success && <p role="status">{t("next.settings.saved")}</p>}

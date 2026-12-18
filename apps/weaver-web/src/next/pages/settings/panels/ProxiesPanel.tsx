@@ -1114,18 +1114,10 @@ export function ProxyEditor({
     ...(isWireguard
       ? []
       : builtIn
-        ? endpointFields.filter((field) => field.id === "proxyDnsProfile")
+        ? endpointFields
+            .filter((field) => field.id === "proxyDnsProfile")
+            .map((field) => ({ ...field, help: t("next.i2p.dnsHelp") }))
         : endpointFields),
-    ...(builtIn
-      ? [
-          {
-            id: "i2pBootstrapDns",
-            label: t("next.i2p.list"),
-            control: { kind: "static" as const, value: t("next.i2p.dnsHelp") },
-            stacked: true,
-          },
-        ]
-      : []),
     {
       id: "timeoutSeconds",
       label: t("next.proxies.timeout"),

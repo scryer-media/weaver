@@ -229,7 +229,7 @@ export function I2pStarterList({
             <span>{t("next.i2p.trust")}</span>
           </div>
           {dnsProfileId === null && (
-            <p role="status">{t("next.i2p.dnsHelp")}</p>
+            <p role="status">DNS · HTTPS · {t("next.rail.noneConfigured")}</p>
           )}
           <div className="flex justify-end gap-2">
             <SecondaryButton
