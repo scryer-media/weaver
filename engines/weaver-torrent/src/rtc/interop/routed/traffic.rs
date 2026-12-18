@@ -5,6 +5,9 @@ use super::*;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+#[cfg(target_os = "linux")]
+mod benchmark;
+
 struct Observed {
     socket: Arc<dyn DatagramSocket>,
     local: SocketAddr,
