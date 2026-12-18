@@ -38,7 +38,7 @@ use url::Url;
 use weaver_webrtc::{
     connection::{Connection, Reason, Setup, State},
     dtls::Identity,
-    ice::SentOffer,
+    ice::{IceProgress, SentOffer},
     sctp::Reason as Sctp,
     sdp::{Allowed, Description},
 };
@@ -107,6 +107,12 @@ const TIMEOUTS: [&str; 4] = [
     "setup_timeout_dtls",
     "setup_timeout_opening",
 ];
+const ICE_TIMEOUTS: [&str; 4] = [
+    "setup_timeout_ice_no_binding",
+    "setup_timeout_ice_error_only",
+    "setup_timeout_ice_request_only",
+    "setup_timeout_ice_no_nomination",
+];
 const SCTP_ENDS: [&str; 8] = [
     "sctp_invalid_config",
     "sctp_timeout",
@@ -128,6 +134,7 @@ pub(super) struct Metrics {
     user_abort: AtomicU64,
     abort_stage: [AtomicU64; 3],
     ice_input: [AtomicU64; 2],
+    ice_progress: [AtomicU64; ICE_TIMEOUTS.len()],
     before_open: AtomicU64,
     after_open: AtomicU64,
     dropped: AtomicU64,
@@ -143,6 +150,19 @@ impl Metrics {
     }
     pub fn drop_packet(&self) {
         self.dropped.fetch_add(1, Relaxed);
+    }
+    fn setup_timeout(&self, stage: Stage, progress: IceProgress) {
+        self.ended(Reason::SetupTimeout, stage);
+        let idx = match (stage, progress) {
+            (Stage::IceWithInput, IceProgress::NoBinding) => 0,
+            (Stage::IceWithInput, IceProgress::ErrorOnly) => 1,
+            (Stage::IceWithInput, IceProgress::RequestOnly) => 2,
+            // DTLS and SCTP can advance on a valid pair before nomination.
+            // Count this across phases without changing the phase totals.
+            (_, IceProgress::Valid) => 3,
+            _ => return,
+        };
+        self.ice_progress[idx].fetch_add(1, Relaxed);
     }
     fn ended(&self, reason: Reason, stage: Stage) {
         let idx = match reason {
@@ -614,6 +634,11 @@ impl RtcEndpoint for Endpoint {
             TIMEOUTS
                 .into_iter()
                 .zip(m.timeouts.each_ref().map(|v| v.load(Relaxed))),
+        );
+        out.extend(
+            ICE_TIMEOUTS
+                .into_iter()
+                .zip(m.ice_progress.each_ref().map(|v| v.load(Relaxed))),
         );
         out.extend(
             SCTP_ENDS
@@ -1254,6 +1279,13 @@ impl Drop for Peer {
             self.metrics.states[old].fetch_sub(1, Relaxed);
         }
         match self.reason {
+            Ok(Reason::SetupTimeout) => {
+                if let Some(progress) = self.channel.core.lock().timeout_ice() {
+                    self.metrics.setup_timeout(self.stage, progress);
+                } else {
+                    self.metrics.ended(Reason::SetupTimeout, self.stage);
+                }
+            }
             Ok(reason) => self.metrics.ended(reason, self.stage),
             Err(exit) => self.metrics.exit(exit),
         }
@@ -1300,8 +1332,13 @@ mod tests {
             None,
         );
         let metrics = &endpoint.metrics;
-        metrics.ended(Reason::SetupTimeout, Stage::Ice);
-        metrics.ended(Reason::SetupTimeout, Stage::IceWithInput);
+        metrics.setup_timeout(Stage::Ice, IceProgress::NoBinding);
+        metrics.setup_timeout(Stage::IceWithInput, IceProgress::NoBinding);
+        metrics.setup_timeout(Stage::IceWithInput, IceProgress::ErrorOnly);
+        metrics.setup_timeout(Stage::IceWithInput, IceProgress::RequestOnly);
+        metrics.setup_timeout(Stage::Dtls, IceProgress::Valid);
+        metrics.setup_timeout(Stage::Opening, IceProgress::Valid);
+        metrics.setup_timeout(Stage::Opening, IceProgress::Nominated);
         metrics.ended(Reason::Sctp(Sctp::PeerAbort), Stage::Opening);
         metrics.ended(Reason::Sctp(Sctp::PeerAbort), Stage::Checked);
         metrics.ended(Reason::Sctp(Sctp::Channel), Stage::Opening);
@@ -1309,12 +1346,17 @@ mod tests {
         metrics.ended(Reason::Sctp(Sctp::PeerUserAbort), Stage::Open);
         let report: HashMap<_, _> = endpoint.metrics().into_iter().collect();
         for (name, count) in [
-            ("ended_setup_timeout", 2),
+            ("ended_setup_timeout", 7),
             ("ended_sctp", 5),
-            ("setup_timeout_ice", 2),
+            ("setup_timeout_ice", 4),
             ("setup_timeout_ice_silent", 1),
-            ("setup_timeout_ice_with_input", 1),
-            ("setup_timeout_dtls", 0),
+            ("setup_timeout_ice_with_input", 3),
+            ("setup_timeout_ice_no_binding", 1),
+            ("setup_timeout_ice_error_only", 1),
+            ("setup_timeout_ice_request_only", 1),
+            ("setup_timeout_ice_no_nomination", 2),
+            ("setup_timeout_dtls", 1),
+            ("setup_timeout_opening", 2),
             ("sctp_before_open", 2),
             ("sctp_after_open", 3),
             ("sctp_channel", 1),

@@ -707,6 +707,57 @@ fn unselected_pairs_remain_candidates_until_retired() {
 }
 
 #[test]
+fn setup_timeout_preserves_ice_progress_after_releasing_the_transport() {
+    use crate::{ice::IceProgress, stun};
+
+    let expired = |peer: &mut Connection, start, progress| {
+        assert_eq!(peer.timeout_ice(), None);
+        peer.timeout(start + SETUP_TIME);
+        assert_eq!(peer.state(), State::Closed(Reason::SetupTimeout));
+        assert_eq!(peer.timeout_ice(), Some(progress));
+    };
+    let mut net = Network::new(false);
+    let mut packet = Vec::new();
+    assert_eq!(net.a.check(&mut packet, net.now), Some(net.from_b));
+    let tx = stun::transaction(&packet).unwrap();
+    *packet.last_mut().unwrap() ^= 1;
+    net.b.receive(&mut packet, net.from_a, net.now);
+    expired(&mut net.b, net.now, IceProgress::NoBinding);
+    stun::role_conflict(&mut packet, tx, &net.answer.password);
+    net.a.receive(&mut packet, net.from_b, net.now);
+    expired(&mut net.a, net.now, IceProgress::ErrorOnly);
+
+    for nominate in [false, true] {
+        let mut net = Network::new(false);
+        let mut at = net.now;
+        loop {
+            assert_eq!(net.a.check(&mut packet, at), Some(net.from_b));
+            net.b.receive(&mut packet, net.from_a, at);
+            assert_eq!(net.b.transmit(&mut packet, at), Some(net.from_a));
+            net.a.receive(&mut packet, net.from_b, at);
+            if !nominate || net.a.remote().is_some() {
+                break;
+            }
+            at = net.a.deadline().unwrap();
+        }
+        // A can start DTLS before nomination. B answered the checks but
+        // never received a success for a check of its own.
+        assert_eq!(net.a.state(), State::Securing);
+        assert_eq!(net.b.state(), State::Checking);
+        expired(&mut net.b, net.now, IceProgress::RequestOnly);
+        expired(
+            &mut net.a,
+            net.now,
+            if nominate {
+                IceProgress::Nominated
+            } else {
+                IceProgress::Valid
+            },
+        );
+    }
+}
+
+#[test]
 fn slow_ice_does_not_spend_the_first_dtls_retry() {
     let mut net = Network::new(true);
     let mut packet = Vec::new();

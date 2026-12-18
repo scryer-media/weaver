@@ -111,7 +111,19 @@ pub(crate) enum Binding {
     Reply,
 }
 
+/// Furthest authenticated progress during setup, independent of the DTLS
+/// phase. A binding error never counts as an accepted request or check.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum IceProgress {
+    NoBinding,
+    ErrorOnly,
+    RequestOnly,
+    Valid,
+    Nominated,
+}
+
 pub struct Ice {
+    pub(crate) progress: IceProgress,
     pub(crate) retransmissions: u64,
     local: Description,
     remote: Description,
@@ -165,6 +177,7 @@ impl Ice {
             outstanding: [None; 8],
             seq: 0,
             retransmissions: 0,
+            progress: IceProgress::NoBinding,
             budget,
             closed: false,
             admitted: false,
@@ -175,6 +188,7 @@ impl Ice {
                 && permit(addr.addr())
                 && let Some(i) = this.add(addr, priority, now)
             {
+                this.progress = IceProgress::RequestOnly;
                 this.trigger(i, now);
             }
         }
@@ -292,6 +306,7 @@ impl Ice {
             return;
         }
         self.chosen = Some(i);
+        self.progress = IceProgress::Nominated;
         self.ticket = None;
         self.triggered.clear();
         self.outstanding.fill(None);
@@ -487,6 +502,7 @@ impl Ice {
                 return Binding::Dropped;
             };
             if !m.unknown.is_empty() {
+                self.progress = self.progress.max(IceProgress::ErrorOnly);
                 stun::unknown_attributes(out, tx, &self.local.password, &m.unknown);
                 return Binding::Reply;
             }
@@ -498,6 +514,7 @@ impl Ice {
             if let (Some(controlling), Some(priority)) = (m.controlling, m.priority) {
                 if controlling == self.controlling {
                     if controlling == (self.tie >= m.tie) {
+                        self.progress = self.progress.max(IceProgress::ErrorOnly);
                         stun::role_conflict(out, tx, &self.local.password);
                         return Binding::Reply;
                     }
@@ -520,6 +537,7 @@ impl Ice {
             } else if !self.pairs.iter().any(|p| p.addr == addr) {
                 return Binding::Dropped;
             }
+            self.progress = self.progress.max(IceProgress::RequestOnly);
             stun::reply(out, tx, addr.addr(), &self.local.password);
             return Binding::Reply;
         }
@@ -550,6 +568,7 @@ impl Ice {
             return Binding::Dropped;
         };
         if m.kind == 0x111 && m.error == Some(487) {
+            self.progress = self.progress.max(IceProgress::ErrorOnly);
             // Old-role transaction ids are retired together so a delayed
             // conflict cannot reverse the switch a second time.
             self.switch_role(now);
@@ -575,6 +594,7 @@ impl Ice {
         }
         self.triggered.retain(|index| *index != i);
         self.pairs[i].consent = Some(now + EXPIRY);
+        self.progress = self.progress.max(IceProgress::Valid);
         self.pairs[i].attempt = 0;
         if pending.is_some_and(|c| c.nominate) || self.pairs[i].nominated {
             self.choose(i, now)

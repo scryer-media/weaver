@@ -18,7 +18,7 @@ use zeroize::Zeroize;
 use crate::{
     budget::{Budget, Class, Grant},
     dtls::{self, Dtls, Identity, Role},
-    ice::{Binding, Ice, SentOffer},
+    ice::{Binding, Ice, IceProgress, SentOffer},
     sctp::{self, Association},
     sdp::{self, Allowed, Description},
 };
@@ -170,6 +170,7 @@ enum Peer {
         bytes: VecDeque<Bytes>,
         receive: Grant,
     },
+    TimedOut(IceProgress),
     Closed(Reason),
 }
 
@@ -311,7 +312,17 @@ impl Connection {
     pub fn state(&self) -> State {
         match &self.0 {
             Peer::Closed(reason) | Peer::Draining { reason, .. } => State::Closed(*reason),
+            Peer::TimedOut(_) => State::Closed(Reason::SetupTimeout),
             Peer::Live(peer) => peer.state(),
+        }
+    }
+
+    /// Only the ICE milestone survives a setup timeout, without addresses
+    /// or credentials from the retired ICE agent.
+    pub fn timeout_ice(&self) -> Option<IceProgress> {
+        match self.0 {
+            Peer::TimedOut(progress) => Some(progress),
+            _ => None,
         }
     }
 
@@ -341,7 +352,7 @@ impl Connection {
         match &mut self.0 {
             Peer::Live(peer) => peer.grants.set(&mut peer.association, receive, send),
             Peer::Draining { receive, .. } => (receive.amount(), 0),
-            Peer::Closed(_) => (0, 0),
+            Peer::Closed(_) | Peer::TimedOut(_) => (0, 0),
         }
     }
 
@@ -383,6 +394,10 @@ impl Connection {
         let Peer::Live(mut peer) = std::mem::replace(&mut self.0, Peer::Closed(reason)) else {
             return;
         };
+        if reason == Reason::SetupTimeout {
+            self.0 = Peer::TimedOut(peer.ice.progress);
+            return;
+        }
         if peer.grants.handshake.is_some()
             || !matches!(reason, Reason::Shutdown | Reason::PeerClosed)
         {
