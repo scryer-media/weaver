@@ -431,6 +431,7 @@ func TestFullPhaseContextsIncludeContainerAndManagedRestarts(t *testing.T) {
 		{name: "Torrents", command: "release-gate", datastore: "sqlite", skipSeed: true},
 		{name: "UNIT3D Tracker", command: "release-gate", datastore: "sqlite", skipSeed: true},
 		{name: "Public Swarm", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "WebTorrent", command: "release-gate", datastore: "sqlite", skipSeed: true},
 		{name: "Torrent Upload", command: "release-gate", datastore: "sqlite", skipSeed: true},
 	}
 	if len(got) != len(want) {
@@ -1112,6 +1113,7 @@ func TestFullPhasesStartFunctionalFirstThenSlowestFirst(t *testing.T) {
 		"Torrents",
 		"UNIT3D Tracker",
 		"Public Swarm",
+		"WebTorrent",
 		"Torrent Upload",
 	}
 	got := make([]string, 0, len(fullPhaseDefinitions))
@@ -1142,7 +1144,7 @@ func TestFullPhaseQueuesKeepTheListedOrderPerPool(t *testing.T) {
 		}
 		return out
 	}
-	gates := []string{"Product Behavior Gate", "Torrents", "UNIT3D Tracker", "Public Swarm", "Torrent Upload"}
+	gates := []string{"Product Behavior Gate", "Torrents", "UNIT3D Tracker", "Public Swarm", "WebTorrent", "Torrent Upload"}
 	if got := names(queues[slots.gate]); !slices.Equal(got, gates) {
 		t.Fatalf("gate queue = %q, want the release gates %q", got, gates)
 	}
@@ -1163,10 +1165,11 @@ func TestFullPhaseQueuesKeepTheListedOrderPerPool(t *testing.T) {
 func TestFullRunSetsTenReleaseFlowsUnlessTheOperatorSetsAWidth(t *testing.T) {
 	t.Setenv("E2E_WEAVER_RELEASE_GATE_JOBS", "")
 	want := map[string]string{
-		"Product Behavior Gate": "5",
+		"Product Behavior Gate": "4",
 		"Torrents":              "2",
 		"UNIT3D Tracker":        "1",
 		"Public Swarm":          "1",
+		"WebTorrent":            "1",
 		"Torrent Upload":        "1",
 	}
 	total := 0

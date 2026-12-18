@@ -46,6 +46,17 @@ func TestWeaverPlaywrightAuditUsesOwnedProject(t *testing.T) {
 	}
 }
 
+func TestWebTorrentGate(t *testing.T) {
+	flow, ok := weaverReleaseFlowSpecFor("webtorrent")
+	if !ok || !slices.Equal(flow.ComposeFiles, []string{"docker-compose.webtorrent.yml"}) ||
+		!slices.Contains(flow.Services, "wt-tracker") || !slices.Contains(flow.Artifacts, "webtorrent") {
+		t.Fatalf("missing isolated WebTorrent flow: %+v", flow)
+	}
+	if !slices.Contains(fullOwnRowReleaseFlows, flow.Name) {
+		t.Fatal("WebTorrent would run twice in the full gate")
+	}
+}
+
 func TestWeaverReleaseFlowRegistryIsUniqueAndSelectable(t *testing.T) {
 	if len(weaverReleaseFlowSpecs) == 0 {
 		t.Fatal("Weaver release flow registry is empty")
@@ -251,7 +262,7 @@ func TestWeaverReleaseFlowDatastoreMatrix(t *testing.T) {
 
 		switch spec.Name {
 		case "adaptive-dispatch", "advanced-networking-no-net-raw", "advanced-networking-extended", "scheduling-dst",
-			"tracker-unit3d", "tracker-ocelot", "swarm-public", "torrent-upload":
+			"tracker-unit3d", "tracker-ocelot", "swarm-public", "webtorrent", "torrent-upload":
 			if !reflect.DeepEqual(spec.Datastores, []weaverDatastore{weaverDatastoreSQLite}) {
 				t.Fatalf("%s datastores = %v, want SQLite only", spec.Name, spec.Datastores)
 			}

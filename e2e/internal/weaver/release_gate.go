@@ -121,6 +121,7 @@ var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
 	trackerReleaseFlow("tracker-unit3d", "private-tracker-unit3d", false, 150*time.Minute),
 	trackerReleaseFlow("tracker-ocelot", "private-tracker-ocelot", true, 180*time.Minute),
 	swarmPublicReleaseFlow(),
+	webTorrentReleaseFlow(),
 	torrentUploadReleaseFlow(),
 	encryptionKeyReleaseFlow(),
 	behaviorReleaseFlow("duplicate-and-queue-policy", 7*time.Minute),
@@ -606,6 +607,11 @@ func assignWeaverReleaseNetworkSubnets(
 		}
 		if usesTrackerRig(phase.Flow) {
 			if err := writeTrackerFlowOverride(phase); err != nil {
+				return err
+			}
+		}
+		if phase.Flow == webTorrentFlow {
+			if err := prepareWebTorrentFlow(phase); err != nil {
 				return err
 			}
 		}
@@ -1298,7 +1304,7 @@ func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datas
 		case "adaptive-dispatch":
 			cmdAdaptiveDispatchTest()
 			return nil
-		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, torrentUploadFlow:
+		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, webTorrentFlow, torrentUploadFlow:
 			return runWeaverBrowserReleaseFlow(ctx, spec, datastore)
 		default:
 			return fmt.Errorf("release flow %s has no command runner", spec.Name)
@@ -1367,6 +1373,9 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 	}
 	if isTrackerFlow(spec.Name) {
 		return runWeaverTrackerReleaseFlow(ctx, spec, datastore, artifactsDir)
+	}
+	if spec.Name == webTorrentFlow {
+		return runWebTorrentFlow(ctx, spec, datastore, artifactsDir)
 	}
 	if isSwarmFlow(spec.Name) {
 		return runWeaverSwarmReleaseFlow(ctx, spec, datastore, artifactsDir)

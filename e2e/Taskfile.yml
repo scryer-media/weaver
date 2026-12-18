@@ -180,6 +180,13 @@ tasks:
     cmds:
       - "{{.E2E_BIN}} release-gate {{.CLI_ARGS}}"
 
+  webtorrent:
+    desc: Run the closed WebTorrent and qBittorrent WebRTC swarms
+    dir: "{{.TASKFILE_DIR}}"
+    deps: [build]
+    cmds:
+      - "{{.E2E_BIN}} release-gate webtorrent {{.CLI_ARGS}}"
+
   posting:
     desc: Run the Usenet posting gate (part of full, not of release-gate)
     dir: "{{.TASKFILE_DIR}}"
