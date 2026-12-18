@@ -1731,6 +1731,9 @@ impl NetworkingMutation {
         let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
         let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
         let db = ctx.data::<Database>()?;
+        let _guard = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
+            .lock()
+            .await;
         let bandwidth = input.into_bandwidth(config.read().await.bandwidth);
         handle
             .save_bandwidth(db, config, bandwidth)

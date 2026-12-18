@@ -1840,6 +1840,9 @@ impl SchedulerHandle {
         config: &crate::settings::SharedConfig,
         download_bps: Option<u64>,
     ) -> Result<crate::proxies::Bandwidth, SchedulerError> {
+        let _guard = crate::settings::service::SETTINGS_MUTATION_GUARD
+            .lock()
+            .await;
         let bandwidth = crate::proxies::Bandwidth {
             download_bps,
             ..config.read().await.bandwidth
