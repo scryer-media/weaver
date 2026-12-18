@@ -6673,6 +6673,78 @@ async fn every_torrent_stopped_or_started_here_ends_a_timed_pause() {
     }
 }
 
+#[tokio::test]
+async fn preferences_and_bans_rollback_combined_preferences_on_failure() {
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let rig = rig().await;
+    let before = rig.db.load_config().unwrap();
+    let config = rig.config.read().await.clone();
+    let store = rig.db.datastore();
+    SqlRuntime::run_in_transaction(&store, "test.reject_share_limit", |tx| {
+        Box::pin(async move {
+            tx.execute(
+                "CREATE TRIGGER reject_share_limit BEFORE INSERT ON settings
+                 WHEN NEW.key LIKE 'seeding.%'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                &[],
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+    let status = rig
+        .set_preferences(r#"{"webtorrent_stun_server":"","max_ratio":1.5,"dl_limit":6789}"#)
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let disk = rig.db.load_config().unwrap();
+    assert_eq!(disk.torrent, before.torrent);
+    assert_eq!(disk.bandwidth, before.bandwidth);
+    assert_eq!(disk.seeding, before.seeding);
+    let live = rig.config.read().await;
+    assert_eq!(live.torrent, config.torrent);
+    assert_eq!(live.bandwidth, config.bandwidth);
+    assert_eq!(live.seeding, config.seeding);
+}
+
+#[tokio::test]
+async fn preferences_and_bans_keep_config_readable_while_persisting() {
+    let rig = rig().await;
+    // Hold the same mutation guard GraphQL holds between its commit and publication.
+    let updating = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
+        .lock()
+        .await;
+    let snapshot = rig.config.read().await;
+    let mut changed = snapshot.torrent.clone();
+    changed.webrtc = !changed.webrtc;
+    rig.db.save_torrent_config(&changed).unwrap();
+    let ips = ["192.0.2.10".parse().unwrap()];
+    let mut banning = std::pin::pin!(ban_session_wide(&rig.context, &ips));
+    std::future::poll_fn(|cx| {
+        assert!(banning.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(
+        rig.config.try_read().is_ok(),
+        "queued a write before saving"
+    );
+    drop(snapshot);
+    rig.config.write().await.torrent = changed.clone();
+    drop(updating);
+    banning.await.unwrap();
+    assert_eq!(
+        rig.set_preferences(r#"{"webtorrent_stun_server":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    let disk = rig.db.load_config().unwrap().torrent;
+    assert_eq!(disk.webrtc, changed.webrtc);
+    assert!(disk.banned_ips.contains(&ips[0].to_string()));
+    assert!(disk.stun_server.is_empty());
+    assert_eq!(rig.config.read().await.torrent.banned_ips, disk.banned_ips);
+}
+
 // The global share limits are written as qBittorrent's `setPreferences`
 // takes them and read back as written; a goal switched off, or negative, is
 // none, and an action past 3 is stop. Several keys land together or not at

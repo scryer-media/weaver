@@ -1210,6 +1210,34 @@ async fn an_unpinned_torrent_port_reads_as_not_pinned() {
     assert_eq!(torrent["basePortPinned"], false);
 }
 
+#[tokio::test]
+async fn failed_combined_settings_save_leaves_disk_and_runtime_unchanged() {
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let h = TestHarness::new().await;
+    let before_disk = h.db.load_config().unwrap().torrent;
+    let before_live = h.config.read().await.torrent.clone();
+    let datastore = h.db.datastore();
+    SqlRuntime::run_in_transaction(&datastore, "test.reject_retention", |tx| {
+        Box::pin(async move {
+            tx.execute(
+                "CREATE TRIGGER reject_retention BEFORE INSERT ON settings
+             WHEN NEW.key = 'history_retention_days'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                &[],
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+    let response = h.execute(
+        "mutation { updateSettings(input: { torrent: { maxActiveDownloads: 39 }, historyRetentionDays: 14 }) { historyRetentionDays } }",
+    ).await;
+    assert_has_errors(&response);
+    assert_eq!(h.db.load_config().unwrap().torrent, before_disk);
+    assert_eq!(h.config.read().await.torrent, before_live);
+}
+
 // While the environment pins the listen port, it is the port read, and a
 // save that names that same port is taken without writing the saved port.
 #[tokio::test]

@@ -303,8 +303,105 @@ fn collision(
     })
 }
 
+// Consumers need the complete policy. Fetch it in primary-key order in
+// bounded pages, with the hosts for each page in the same read snapshot.
+const RULE_PAGE: usize = 128;
+type HostInstaller<T> = fn(&mut [T], Vec<SqlRow>) -> Result<(), StateError>;
+
+fn install_hosts(rules: &mut [TrackerRule], hosts: Vec<SqlRow>) -> Result<(), StateError> {
+    let mut rows = rules.iter_mut().peekable();
+    for host in hosts {
+        let id = host.i64("rule_id")?;
+        while rows.peek().is_some_and(|r| i64::from(r.id) < id) {
+            rows.next();
+        }
+        if let Some(row) = rows.peek_mut().filter(|r| i64::from(r.id) == id) {
+            row.host_patterns.push(host.text("pattern")?);
+        }
+    }
+    Ok(())
+}
+
+fn read_rules<T: Send + 'static>(
+    db: &Database,
+    columns: &str,
+    filter: &str,
+    decode: impl Fn(&SqlRow) -> Result<T, StateError> + Send + Sync + 'static,
+    hosts: Option<HostInstaller<T>>,
+) -> Result<Vec<T>, StateError> {
+    let store = db.datastore();
+    let sql = format!(
+        "SELECT {columns} FROM tracker_rules WHERE id > {{}} {filter} ORDER BY id LIMIT {RULE_PAGE}"
+    );
+    let decode = std::sync::Arc::new(decode);
+    db.run_sql_blocking_read(async move {
+        SqlRuntime::run_read_transaction(&store, "read_tracker_rules", |tx| {
+            let sql = sql.clone();
+            let decode = decode.clone();
+            Box::pin(async move {
+                if matches!(tx, SqlTx::Postgres(_)) {
+                    tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
+                        .await?;
+                }
+                let mut after = -1;
+                let mut rules = Vec::new();
+                loop {
+                    let rows = tx.fetch_all(&sql, &[SqlArg::I64(after)]).await?;
+                    let Some(last) = rows.last() else { break };
+                    let through = last.i64("id")?;
+                    let start = rules.len();
+                    for row in &rows {
+                        rules.push(decode(row)?);
+                    }
+                    if let Some(install) = hosts {
+                        // Older tracker-file imports could put more than the
+                        // present host maximum on a rule. Never truncate them.
+                        const PAGE: i64 = (RULE_PAGE * TrackerRule::MAX_PATTERNS) as i64;
+                        let mut offset = 0;
+                        loop {
+                            let hosts = tx
+                                .fetch_all(
+                                    "SELECT rule_id, pattern FROM tracker_rule_hosts
+                                 WHERE rule_id > {} AND rule_id <= {}
+                                 ORDER BY rule_id, position LIMIT {} OFFSET {}",
+                                    &[
+                                        SqlArg::I64(after),
+                                        SqlArg::I64(through),
+                                        SqlArg::I64(PAGE),
+                                        SqlArg::I64(offset),
+                                    ],
+                                )
+                                .await?;
+                            let more = hosts.len() as i64 == PAGE;
+                            install(&mut rules[start..], hosts)?;
+                            if !more {
+                                break;
+                            }
+                            offset += PAGE;
+                        }
+                    }
+                    if rows.len() < RULE_PAGE {
+                        break;
+                    }
+                    after = through;
+                }
+                Ok(rules)
+            })
+        })
+        .await
+    })
+}
+
 pub trait SettingsRepositoryQueries {
     fn list_tracker_rules(&self) -> Result<Vec<TrackerRule>, StateError>;
+    fn tracker_rules_for_display(
+        &self,
+        hosts: bool,
+        certificate: bool,
+        passwords: bool,
+    ) -> Result<Vec<TrackerRule>, StateError>;
+    fn tracker_rule_exists(&self, id: u32) -> Result<bool, StateError>;
+    fn routed_tracker_rules(&self) -> Result<Vec<(u32, String)>, StateError>;
     fn insert_tracker_rule(
         &self,
         rule: &TrackerRule,
@@ -325,43 +422,74 @@ pub trait SettingsRepositoryQueries {
         file: &super::tracker_file::TrackerFile,
         now_ms: i64,
     ) -> Result<TrackerRule, StateError>;
+    fn apply_tracker_file_to_snapshot(
+        &self,
+        file: &super::tracker_file::TrackerFile,
+        now_ms: i64,
+        rules: &mut Vec<TrackerRule>,
+    ) -> Result<TrackerRule, StateError>;
     fn unbind_tracker_rule(&self, id: u32, now_ms: i64) -> Result<bool, StateError>;
 }
 
 impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T {
     fn list_tracker_rules(&self) -> Result<Vec<TrackerRule>, StateError> {
+        self.tracker_rules_for_display(true, true, true)
+    }
+
+    fn tracker_rule_exists(&self, id: u32) -> Result<bool, StateError> {
         let db = self.borrow();
-        let datastore = db.datastore();
-        let key = db.encryption_key().cloned();
+        let store = db.datastore();
         db.run_sql_blocking_read(async move {
-            let rows = SqlRuntime::fetch_all(
-                datastore.read_exec(),
-                &format!("SELECT {TRACKER_RULE_COLUMNS} FROM tracker_rules ORDER BY id"),
-                &[],
+            Ok(SqlRuntime::fetch_optional(
+                store.read_exec(),
+                "SELECT 1 FROM tracker_rules WHERE id = {}",
+                &[SqlArg::I64(i64::from(id))],
             )
-            .await?;
-            let mut rules = rows
-                .iter()
-                .map(|row| tracker_rule_from_row(row, key.as_ref()))
-                .collect::<Result<Vec<_>, _>>()?;
-            let hosts = SqlRuntime::fetch_all(
-                datastore.read_exec(),
-                "SELECT rule_id, pattern FROM tracker_rule_hosts ORDER BY rule_id, position",
-                &[],
-            )
-            .await?;
-            let at: std::collections::HashMap<i64, usize> = rules
-                .iter()
-                .enumerate()
-                .map(|(place, rule)| (i64::from(rule.id), place))
-                .collect();
-            for host in hosts {
-                if let Some(&place) = at.get(&host.i64("rule_id")?) {
-                    rules[place].host_patterns.push(host.text("pattern")?);
-                }
-            }
-            Ok(rules)
+            .await?
+            .is_some())
         })
+    }
+
+    fn routed_tracker_rules(&self) -> Result<Vec<(u32, String)>, StateError> {
+        read_rules(
+            self.borrow(),
+            "id, name",
+            "AND torrent_route",
+            |row| {
+                let id = u32::try_from(row.i64("id")?)
+                    .map_err(|_| StateError::Database("invalid tracker rule id".into()))?;
+                Ok((id, row.text("name")?))
+            },
+            None,
+        )
+    }
+
+    fn tracker_rules_for_display(
+        &self,
+        hosts: bool,
+        certificate: bool,
+        passwords: bool,
+    ) -> Result<Vec<TrackerRule>, StateError> {
+        let db = self.borrow();
+        let key = db.encryption_key().cloned();
+        let columns = TRACKER_RULE_COLUMNS
+            .split(", ")
+            .map(|column| match column {
+                "ssl_certificate" | "ssl_private_key" if !certificate => {
+                    format!("CAST(NULL AS TEXT) AS {column}")
+                }
+                "archive_passwords" if !passwords => format!("CAST(NULL AS TEXT) AS {column}"),
+                _ => column.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        read_rules(
+            db,
+            &columns,
+            "",
+            move |row| tracker_rule_from_row(row, key.as_ref()),
+            hosts.then_some(install_hosts),
+        )
     }
 
     // Add `rule` under the next free id, which it returns with.
@@ -484,8 +612,9 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         keeps_passwords: bool,
         now_ms: i64,
     ) -> Result<Result<Vec<TrackerRule>, TrackerRuleRefusal>, StateError> {
-        let rules = self.list_tracker_rules()?;
-        let existing = id.and_then(|id| rules.iter().find(|other| other.id == id));
+        let mut rules = self.list_tracker_rules()?;
+        let at = id.and_then(|id| rules.binary_search_by_key(&id, |r| r.id).ok());
+        let existing = at.map(|i| &rules[i]);
         if keeps_ssl {
             rule.ssl = existing.and_then(|other| other.ssl.clone());
         }
@@ -502,16 +631,19 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         if let Some(refusal) = collision(&rules, id, &rule) {
             return Ok(Err(refusal));
         }
-        match id {
-            Some(_) if !self.update_tracker_rule(&rule, now_ms)? => {
-                return Ok(Err(TrackerRuleRefusal::NotFound(rule.id)));
+        rule.seeding = SeedingPolicy::kept(rule.seeding);
+        match (id, at) {
+            (Some(id), Some(i)) => {
+                rule.id = id;
+                if !self.update_tracker_rule(&rule, now_ms)? {
+                    return Ok(Err(TrackerRuleRefusal::NotFound(id)));
+                }
+                rules[i] = rule;
             }
-            Some(_) => {}
-            None => {
-                self.insert_tracker_rule(&rule, now_ms)?;
-            }
+            (Some(id), None) => return Ok(Err(TrackerRuleRefusal::NotFound(id))),
+            (None, _) => rules.push(self.insert_tracker_rule(&rule, now_ms)?),
         }
-        self.list_tracker_rules().map(Ok)
+        Ok(Ok(rules))
     }
 
     // Fill the rule that holds one of the file's hosts, or a new one, from
@@ -522,19 +654,37 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         file: &super::tracker_file::TrackerFile,
         now_ms: i64,
     ) -> Result<TrackerRule, StateError> {
-        let rules = self.list_tracker_rules()?;
-        let existing = file.rule_in(&rules).map_err(StateError::Conflict)?;
-        let rule = file.apply(existing, now_ms);
-        if let Some(refusal) = collision(&rules, existing.map(|rule| rule.id), &rule) {
+        self.apply_tracker_file_to_snapshot(file, now_ms, &mut self.list_tracker_rules()?)
+    }
+
+    // The settings writer holds the same snapshot from fingerprint verification
+    // to publication. Change it only once the rule and its hosts have committed.
+    fn apply_tracker_file_to_snapshot(
+        &self,
+        file: &super::tracker_file::TrackerFile,
+        now_ms: i64,
+        rules: &mut Vec<TrackerRule>,
+    ) -> Result<TrackerRule, StateError> {
+        let existing = file.rule_in(rules).map_err(StateError::Conflict)?;
+        let mut rule = file.apply(existing, now_ms);
+        if let Some(refusal) = collision(rules, existing.map(|rule| rule.id), &rule) {
             return Err(StateError::Conflict(refusal.to_string()));
         }
-        match existing {
-            Some(_) => {
-                self.update_tracker_rule(&rule, now_ms)?;
-                Ok(rule)
+        rule.seeding = SeedingPolicy::kept(rule.seeding);
+        if let Some(existing) = existing {
+            let id = existing.id;
+            let at = rules
+                .binary_search_by_key(&id, |rule| rule.id)
+                .map_err(|_| StateError::Conflict("stale preview".into()))?;
+            if !self.update_tracker_rule(&rule, now_ms)? {
+                return Err(StateError::Conflict("stale preview".into()));
             }
-            None => self.insert_tracker_rule(&rule, now_ms),
+            rules[at] = rule.clone();
+        } else {
+            rule = self.insert_tracker_rule(&rule, now_ms)?;
+            rules.push(rule.clone());
         }
+        Ok(rule)
     }
 
     // Release the rule `id` names from the tracker file that filled it,

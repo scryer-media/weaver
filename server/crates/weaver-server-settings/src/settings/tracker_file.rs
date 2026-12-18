@@ -307,10 +307,11 @@ impl TrackerFile {
     // hosts, or none for a new rule. A file whose hosts two rules hold is
     // refused, naming them.
     pub fn rule_in<'r>(&self, rules: &'r [TrackerRule]) -> Result<Option<&'r TrackerRule>, String> {
+        let hosts: std::collections::HashSet<_> = self.host_patterns.iter().collect();
         let mut held = rules.iter().filter(|rule| {
             rule.host_patterns
                 .iter()
-                .any(|pattern| self.host_patterns.contains(pattern))
+                .any(|pattern| hosts.contains(pattern))
         });
         let Some(one) = held.next() else {
             return Ok(None);
@@ -320,7 +321,20 @@ impl TrackerFile {
                 "The tracker file's hosts are covered by two rules, {} and {}; remove the hosts from one of them first.",
                 one.name, other.name
             )),
-            None => Ok(Some(one)),
+            None => {
+                let kept = one
+                    .host_patterns
+                    .iter()
+                    .filter(|p| !hosts.contains(*p))
+                    .count();
+                if kept + hosts.len() > TrackerRule::MAX_PATTERNS {
+                    return Err(format!(
+                        "The combined tracker rule exceeds {} hosts.",
+                        TrackerRule::MAX_PATTERNS
+                    ));
+                }
+                Ok(Some(one))
+            }
         }
     }
 }

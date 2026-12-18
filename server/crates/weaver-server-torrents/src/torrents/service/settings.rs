@@ -478,7 +478,14 @@ impl TorrentService {
     /// whose rule now names another client goes through its session again
     /// on the tick this wakes.
     pub async fn reload_tracker_rules(&self) -> Result<(), String> {
-        self.load_rules().await?;
+        let rules = self.read_rules().await?;
+        self.apply_tracker_rules(rules).await;
+        Ok(())
+    }
+
+    /// Apply the snapshot already returned by the settings write.
+    pub async fn apply_tracker_rules(&self, saved: Vec<TrackerRule>) {
+        self.install_rules(saved);
         let rules = self.rules();
         {
             let mut live = self.inner.live.lock().await;
@@ -508,7 +515,6 @@ impl TorrentService {
         self.publish().await;
         // The tick follows what changed for each torrent's route and terms.
         self.inner.settings_changed.notify_one();
-        Ok(())
     }
 
     /// Apply the same rule precedence as intake to a redacted support report.
@@ -533,16 +539,23 @@ impl TorrentService {
     }
 
     pub async fn load_rules(&self) -> Result<(), String> {
-        let rules = self
-            .db(|db| db.list_tracker_rules())
+        self.install_rules(self.read_rules().await?);
+        Ok(())
+    }
+
+    async fn read_rules(&self) -> Result<Vec<TrackerRule>, String> {
+        self.db(|db| db.list_tracker_rules())
             .await
-            .map_err(state_error)?;
+            .map_err(state_error)
+    }
+
+    fn install_rules(&self, rules: Vec<TrackerRule>) {
+        let rules = Arc::new(super::live::Rules::new(rules));
         *self
             .inner
             .rules
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(super::live::Rules::new(rules));
-        Ok(())
+            .unwrap_or_else(PoisonError::into_inner) = rules;
     }
 
     /// The torrents the schedule's pause leaves seeding, by the tracker

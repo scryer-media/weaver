@@ -1860,7 +1860,7 @@ impl NetworkingMutation {
                     .iter()
                     .any(|category| category.id == id),
                 core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
-                    db.list_tracker_rules()?.iter().any(|rule| rule.id == id)
+                    db.tracker_rule_exists(id)?
                 }
             };
             if !exists {

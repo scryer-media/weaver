@@ -608,6 +608,53 @@ fn clearing_the_global_seeding_policy_removes_it() {
 }
 
 #[test]
+fn tracker_rule_edit_returns_the_snapshot_without_a_second_list_read() {
+    let db = Database::open_in_memory().unwrap();
+    let mut expected = (0..129)
+        .map(|id| {
+            db.insert_tracker_rule(
+                &TrackerRule {
+                    name: format!("Rule {id}"),
+                    torrent_route: id % 2 == 0,
+                    host_patterns: vec![format!("a{id}.example"), format!("b{id}.example")],
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    expected[65].webrtc = Some(false);
+    let edit = expected[65].clone();
+    let before = db.datastore_takes();
+    let saved = db
+        .save_tracker_rule(Some(edit.id), edit, true, true, 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved, expected);
+    assert_eq!(
+        db.datastore_takes() - before,
+        2,
+        "one snapshot and one save"
+    );
+    assert_eq!(db.list_tracker_rules().unwrap(), expected);
+    assert_eq!(
+        db.tracker_rules_for_display(true, false, false).unwrap(),
+        expected
+    );
+    assert!(db.tracker_rule_exists(saved[128].id).unwrap());
+    assert!(!db.tracker_rule_exists(saved[128].id + 1).unwrap());
+    assert_eq!(
+        db.routed_tracker_rules().unwrap(),
+        expected
+            .iter()
+            .filter(|r| r.torrent_route)
+            .map(|r| (r.id, r.name.clone()))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn tracker_rules_crud() {
     use crate::settings::model::TrackerRule;
     use crate::settings::{
@@ -879,6 +926,20 @@ fn tracker_file(text: &str, subject: Option<&str>) -> crate::settings::tracker_f
         ssl.unwrap_or_default()
     );
     crate::settings::tracker_file::read(text.as_bytes(), None).unwrap()
+}
+
+#[test]
+fn tracker_file_refuses_oversized_merged_hosts_atomically() {
+    let db = Database::open_in_memory().unwrap();
+    let mut file = tracker_file("revision = \"1\"", None);
+    file.host_patterns = (0..TrackerRule::MAX_PATTERNS)
+        .map(|i| format!("t{i}.example"))
+        .collect();
+    let original = db.apply_tracker_file(&file, 1).unwrap();
+    let mut more = tracker_file("revision = \"2\"\n[required]\nwebrtc = false", None);
+    more.host_patterns = vec![file.host_patterns[0].clone(), "extra.example".into()];
+    assert!(db.apply_tracker_file(&more, 2).is_err());
+    assert_eq!(db.list_tracker_rules().unwrap(), [original]);
 }
 
 #[test]
