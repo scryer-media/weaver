@@ -7,6 +7,7 @@ mod columns;
 mod elimination;
 mod facts;
 mod grant;
+mod hashing;
 mod indexes;
 #[cfg(unix)]
 mod measure;

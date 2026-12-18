@@ -5,9 +5,10 @@
 // member, it claims the others as further volumes, and the namespace keeps
 // every volume's bytes in the member's own file.
 //
-// It declines the segment feed. A PAR3 block is checked by a BLAKE3
-// fingerprint, not a CRC32, so the segment checksums fold into nothing it
-// can compare; it reads members back to verify them instead. It keeps the
+// A PAR3 block is checked by a BLAKE3 fingerprint, not a CRC32, so the
+// segment checksums fold into nothing it can compare. Its bound members'
+// articles are hashed as they are decoded instead (`hashing`), and it reads
+// back only the extents they left unknown. It keeps the
 // front of each volume to learn early which members it describes, and reads
 // every arrived run of each volume back when it repairs, a piece at a time,
 // leaving its data and recovery blocks where they lie until the rebuild
@@ -21,6 +22,7 @@
 
 mod columns;
 pub(crate) mod facts;
+mod hashing;
 mod identity;
 mod rebuild;
 mod volumes;
@@ -528,6 +530,9 @@ pub struct Par3 {
     // then, and each set it described. While they hold the same, a repair
     // rules from `settled` without reading them. Not kept across a restart.
     quiet: Option<Quiet>,
+    // The bound members' extents checked as their articles are decoded.
+    // Not kept across a restart.
+    hashers: hashing::Hashers,
 }
 
 // A read that found every set settled: each readable volume as `repaired`
@@ -582,6 +587,7 @@ impl Par3 {
             searches: Searches::default(),
             scans: volumes::Scans::default(),
             quiet: None,
+            hashers: hashing::Hashers::default(),
         }
     }
 
@@ -1391,6 +1397,7 @@ impl Recovery for Par3 {
             }
         }
         self.count_refused(&sets);
+        self.hashers.bind(&self.bound, &sets);
     }
 
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {
@@ -1443,6 +1450,9 @@ impl Recovery for Par3 {
     }
 
     fn feed(&mut self, member: MemberId, segments: &[Segment]) {
+        // Bytes said again otherwise where the member's articles were
+        // already ruled void what they ruled.
+        self.hashers.fed(member, segments);
         if self.covers(member) && !self.input.matches(member, segments) {
             self.last = None;
             self.settled
@@ -1452,10 +1462,12 @@ impl Recovery for Par3 {
         self.feed_proven(member, segments);
     }
 
-    // TODO: record what arrives on the set's blocks, as PAR2 does on its
-    // slices (`block_sizes`, and the grid at each block size), so a damaged
-    // member names its bad blocks without a read-back. Only the whole
-    // member's CRC32 is kept here.
+    // Only the whole member's CRC32 is kept here. The set's blocks are
+    // ruled by the articles hashed as they are decoded (`hashed`): an extent
+    // they ruled is known, and a ruling reads back only the extents they
+    // left unknown, each by its own range, and of those only what arrived.
+    // A damaged or lost article so names its own blocks without a read of
+    // the rest of the member.
     fn feed_proven(&mut self, member: MemberId, segments: &[Segment]) {
         self.input.offer_all(member, crate::grid::WHOLE, segments);
     }
@@ -1470,6 +1482,18 @@ impl Recovery for Par3 {
         }
         let sets = self.front_sets();
         self.count_refused(&sets);
+    }
+
+    fn hashing(&self, member: MemberId) -> Option<Arc<dyn weaver_graph::Hashing>> {
+        self.hashers.hashing(member)
+    }
+
+    fn hashing_version(&self) -> u64 {
+        self.hashers.version()
+    }
+
+    fn hashed(&mut self, member: MemberId, range: ByteRange, hashed: weaver_graph::Hashed) {
+        self.hashers.hashed(member, range, hashed);
     }
 
     // Nothing is known before a readback.
@@ -1712,13 +1736,14 @@ impl Par3 {
                     vouched: false,
                 }
             } else {
+                let memory_bytes = Some(self.workspace(&budget));
                 rebuild::repair_set(
                     (&set, &mut payloads, &volumes),
                     &self.bound,
-                    &self.input,
+                    (&self.input, &mut self.hashers),
                     coming,
                     weaver_graph::Budget {
-                        memory_bytes: Some(self.workspace(&budget)),
+                        memory_bytes,
                         window_bytes: budget.window_bytes,
                         window_reserved: budget.window_reserved,
                         threads: budget.threads,
