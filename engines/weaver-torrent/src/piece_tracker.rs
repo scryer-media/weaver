@@ -142,6 +142,21 @@ impl FromIterator<Option<PeerHandle>> for Senders {
 /// this many times the peer's average piece time.
 const TAKE_OVER_AFTER: u32 = 3;
 
+/// Whether a peer is to request a block it was handed ([`PieceTracker::ask`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// It requests the block.
+    Request,
+    /// A copy arrived since the block was listed: it is not asked for.
+    Arrived,
+    /// Another peer took the block while it was asked of no one: its
+    /// piece's owner asks for it last ([`PieceTracker::ask_last`]).
+    Taken,
+    /// The piece is no longer the peer's to request: it was taken over or
+    /// given back, or the block the peer took of it arrived.
+    NotOurs,
+}
+
 /// Result of attempting to acquire a piece.
 #[derive(Debug)]
 pub enum AcquireResult {
@@ -398,7 +413,8 @@ impl PieceTracker {
         // once the download queue holds every piece wanted, and only by a
         // peer whose queues are empty). A piece held three times as long as
         // the peer takes to download one goes over whole; otherwise the
-        // peer doubles a block.
+        // peer takes a block no one is asked for, or, none left, doubles
+        // one.
         let end_game = req.outstanding_requests == 0 && self.chunks.every_queued_piece_started();
         if may_steal && end_game {
             if let Some(result) = self.try_steal(&req) {
@@ -417,11 +433,17 @@ impl PieceTracker {
     }
 
     /// The end game's pick for the peer `req` asks for, after libtorrent
-    /// `piece_picker::pick_pieces` past its "end-game mode" mark: a random
-    /// piece the peer has that another peer is downloading, then a random
-    /// block of it neither received, nor being written, nor asked of a
-    /// third peer already. Each block is asked of one peer besides its
-    /// owner at most.
+    /// `request_a_block`: a block of a piece in flight that is asked of no
+    /// one, while any piece the peer has holds one; only when none does, a
+    /// block asked of its piece's owner and of no second peer (the busy
+    /// block, picked only once no free block is left). The piece is a
+    /// random one of those that hold such a block, the block a random one
+    /// of them. A block is neither received nor being written, and is
+    /// asked of one peer besides its owner at most.
+    ///
+    /// A free block of another peer's piece becomes this peer's to fetch
+    /// first: its owner asks for every other block of the piece before it
+    /// ([`Self::ask`], [`Self::ask_last`]).
     fn double_a_block<I, P, A, S>(
         &mut self,
         req: &AcquireRequest<'_, I, P, A, S>,
@@ -443,30 +465,42 @@ impl PieceTracker {
         let slots: &PieceSlots = slots;
         // Each candidate's lock is held across the pick, so no block of it
         // starts being written or arrives between the look and the doubling.
-        let mut pieces: Vec<(ValidPieceIndex, slots::Slot<'_>, Vec<ChunkInfo>)> = inflight
+        // A piece's free blocks, and its busy ones.
+        type Candidate<'a> = (
+            ValidPieceIndex,
+            slots::Slot<'a>,
+            Vec<ChunkInfo>,
+            Vec<ChunkInfo>,
+        );
+        let mut pieces: Vec<Candidate<'_>> = inflight
             .iter()
             .filter(|(piece, info)| info.peer != req.peer && (req.peer_has_piece)(**piece))
             .filter_map(|(piece, _)| {
                 let slot = slots.lock_also(*piece);
                 let held = slot.as_deref()?;
-                let free: Vec<_> = chunks
+                let (busy, free): (Vec<_>, Vec<_>) = chunks
                     .iter_missing_chunks(*piece)
                     .filter(|c| {
                         !held.writing.contains(&c.chunk_index)
                             && !held.duplicates.iter().any(|(b, _)| *b == c.chunk_index)
                     })
-                    .collect();
-                Some((*piece, slot, free))
+                    .partition(|c| held.asked.contains(&c.chunk_index));
+                Some((*piece, slot, free, busy))
             })
-            .filter(|(_, _, free)| !free.is_empty())
+            .filter(|(_, _, free, busy)| !free.is_empty() || !busy.is_empty())
             .collect();
+        let any_free = pieces.iter().any(|(_, _, free, _)| !free.is_empty());
+        if any_free {
+            pieces.retain(|(_, _, free, _)| !free.is_empty());
+        }
         // In index order, so the pick follows the rng alone.
-        pieces.sort_unstable_by_key(|(piece, _, _)| piece.get());
+        pieces.sort_unstable_by_key(|(piece, _, _, _)| piece.get());
         if pieces.is_empty() {
             return None;
         }
-        let (piece, mut slot, free) = pieces.swap_remove(rng.random_range(0..pieces.len()));
-        let chunk = free[rng.random_range(0..free.len())];
+        let (piece, mut slot, free, busy) = pieces.swap_remove(rng.random_range(0..pieces.len()));
+        let from = if any_free { free } else { busy };
+        let chunk = from[rng.random_range(0..from.len())];
         slot.as_deref_mut()?
             .duplicates
             .push((chunk.chunk_index, req.peer));
@@ -602,6 +636,8 @@ impl PieceTracker {
         *self.slots.lock_also(piece) = Some(Box::new(PieceSlot {
             owner: peer,
             duplicates: Vec::new(),
+            asked: Vec::new(),
+            lapsed: Vec::new(),
             room: false,
             writing,
             senders: self.senders.remove(&piece),
@@ -653,6 +689,8 @@ impl PieceTracker {
         info.started = Instant::now();
         held.owner = req.peer;
         held.duplicates.retain(|(_, peer)| *peer != req.peer);
+        // The requests of the peer it is taken from are cancelled.
+        held.asked.clear();
 
         Some(AcquireResult::Stolen {
             piece,
@@ -726,6 +764,46 @@ impl PieceTracker {
         self.chunks.mark_piece_broken_if_not_have(piece);
     }
 
+    /// The blocks `peer` took of other peers' pieces in the end game are
+    /// its no longer: one asked of the owner too is the owner's alone
+    /// again, any other is free to be taken (libtorrent
+    /// `piece_picker::abort_download`, from `peer_connection::snub_peer`
+    /// and on disconnect). Its requests stay outstanding, and a block it
+    /// still sends is kept.
+    pub fn release_blocks_taken_by(&mut self, peer: PeerHandle) {
+        let slots = &self.slots;
+        self.doubled.retain(|piece| {
+            let mut slot = slots.lock_also(*piece);
+            slot.as_deref_mut().is_some_and(|held| {
+                held.duplicates.retain(|(_, holder)| *holder != peer);
+                !held.duplicates.is_empty()
+            })
+        });
+    }
+
+    /// [`Self::release_blocks_taken_by`] for a peer whose requests timed
+    /// out: its requests stand, so it is still sent a cancel for a block
+    /// once another peer's copy of it arrives.
+    pub fn lapse_blocks_taken_by(&mut self, peer: PeerHandle) {
+        let slots = &self.slots;
+        self.doubled.retain(|piece| {
+            let mut slot = slots.lock_also(*piece);
+            slot.as_deref_mut().is_some_and(|held| {
+                let PieceSlot {
+                    duplicates, lapsed, ..
+                } = held;
+                duplicates.retain(|taken| {
+                    let its = taken.1 == peer;
+                    if its {
+                        lapsed.push(*taken);
+                    }
+                    !its
+                });
+                !duplicates.is_empty()
+            })
+        });
+    }
+
     /// Release all pieces owned by a peer: it died, choked us, or rejected
     /// a request.
     ///
@@ -739,16 +817,7 @@ impl PieceTracker {
             .filter(|(_, info)| info.peer == peer)
             .map(|(p, _)| *p)
             .collect();
-        // The blocks it doubled in the end game are asked of their owners
-        // alone again.
-        let slots = &self.slots;
-        self.doubled.retain(|piece| {
-            let mut slot = slots.lock_also(*piece);
-            slot.as_deref_mut().is_some_and(|held| {
-                held.duplicates.retain(|(_, holder)| *holder != peer);
-                !held.duplicates.is_empty()
-            })
-        });
+        self.release_blocks_taken_by(peer);
         self.requeue(owned)
     }
 
@@ -939,8 +1008,65 @@ impl PieceTracker {
     /// Whether `peer` requests chunks of `piece`: it owns it, or asks for a
     /// block of it in the end game that has not arrived. A peer whose piece
     /// was stolen stops requesting it.
+    #[cfg(test)]
     pub fn may_request(&self, piece: ValidPieceIndex, peer: PeerHandle) -> bool {
         self.is_owned_by(piece, peer) || !self.doubled_by(piece, peer).is_empty()
+    }
+
+    /// `peer` is about to request `chunk` of `piece`, and is told whether
+    /// to. The piece's owner asks for a block it lacks, but passes over one
+    /// another peer took while it was asked of no one; a peer that took a
+    /// block in the end game asks for that block. The block is recorded as
+    /// asked of the owner, so that it is doubled only as a busy block.
+    pub fn ask(&self, piece: ValidPieceIndex, peer: PeerHandle, chunk: &ChunkInfo) -> Ask {
+        self.ask_in(piece, peer, chunk, false)
+    }
+
+    /// [`Self::ask`] for a block the owner passed over as [`Ask::Taken`],
+    /// once it has asked for every other block of the piece: it asks for
+    /// the block too unless a copy arrived, the block now a busy one and
+    /// the owner a peer with no free block left to ask for (libtorrent
+    /// `request_a_block` picks a busy block once it finds no free one).
+    pub fn ask_last(&self, piece: ValidPieceIndex, peer: PeerHandle, chunk: &ChunkInfo) -> Ask {
+        self.ask_in(piece, peer, chunk, true)
+    }
+
+    fn ask_in(
+        &self,
+        piece: ValidPieceIndex,
+        peer: PeerHandle,
+        chunk: &ChunkInfo,
+        last: bool,
+    ) -> Ask {
+        let mut slot = self.slots.lock(piece);
+        let Some(held) = slot.as_deref_mut() else {
+            return Ask::NotOurs;
+        };
+        let taken = held
+            .duplicates
+            .iter()
+            .find(|(block, _)| *block == chunk.chunk_index)
+            .map(|(_, by)| *by);
+        if held.owner != peer {
+            return if taken == Some(peer) {
+                Ask::Request
+            } else {
+                Ask::NotOurs
+            };
+        }
+        if self.slots.received().get(chunk.absolute_index as usize)
+            || held.writing.contains(&chunk.chunk_index)
+        {
+            return Ask::Arrived;
+        }
+        if held.asked.contains(&chunk.chunk_index) {
+            return Ask::Request;
+        }
+        if taken.is_some() && !last {
+            return Ask::Taken;
+        }
+        held.asked.push(chunk.chunk_index);
+        Ask::Request
     }
 
     // The blocks of `piece` `peer` doubles in the end game, by index.
@@ -1116,6 +1242,8 @@ mod tests {
     use std::cell::Cell;
     use std::collections::BTreeSet;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    // The local `Ask` names a pick request.
+    use super::Ask as Answer;
 
     const PIECE_LENGTH: u32 = CHUNK_SIZE * 4;
 
@@ -2142,6 +2270,9 @@ mod tests {
         let (owner, idle) = (peer(1), peer(2));
         assert_eq!(reserved(tracker.acquire_piece(ask(owner, all, one))), 0);
         deliver_from(&mut tracker, owner, 0, 0);
+        for chunk in 1..4 {
+            assert_eq!(told(&tracker, owner, 0, chunk), Answer::Request);
+        }
 
         // Every wanted piece is in flight and the idle peer has no request
         // outstanding: it asks for one block the owner has not delivered,
@@ -2150,6 +2281,9 @@ mod tests {
         assert_ne!(chunk.chunk_index, 0);
         let piece = index(&tracker, 0);
         assert!(tracker.may_request(piece, idle));
+        assert_eq!(tracker.ask(piece, idle, &chunk), Answer::Request);
+        // The owner asked for it first, and still asks for it.
+        assert_eq!(tracker.ask(piece, owner, &chunk), Answer::Request);
         assert_eq!(
             tracker.chunks_to_request(piece, idle).collect::<Vec<_>>(),
             [chunk]
@@ -2274,6 +2408,213 @@ mod tests {
         };
         cancel.sort_unstable();
         assert_eq!(cancel, vec![owner, next]);
+    }
+
+    /// What `who` is told as it is about to request chunk `chunk` of piece
+    /// `piece`.
+    fn told(tracker: &PieceTracker, who: PeerHandle, piece: u32, chunk: u32) -> Answer {
+        tracker.ask(index(tracker, piece), who, &chunk_of(tracker, piece, chunk))
+    }
+
+    /// The piece and block of an end game pick.
+    fn end_game(result: AcquireResult) -> (u32, u32) {
+        match result {
+            AcquireResult::EndGame { piece, chunk } => (piece.get(), chunk.chunk_index),
+            other => panic!("expected EndGame, got {other:?}"),
+        }
+    }
+
+    // libtorrent `request_a_block`: a block asked of no one is picked before
+    // a busy one, and its piece's owner leaves it to the peer that took it.
+    #[test]
+    fn an_idle_peer_takes_a_block_the_owner_has_not_asked_for_and_the_owner_leaves_it() {
+        for seed in 0..32 {
+            let mut tracker = seeded(1, seed);
+            let (owner, idle, other) = (peer(1), peer(2), peer(3));
+            assert_eq!(reserved(tracker.acquire_piece(ask(owner, all, one))), 0);
+            assert_eq!(told(&tracker, owner, 0, 0), Answer::Request);
+
+            // Blocks 1 to 3 are asked of no one: the idle peer takes one of
+            // them, not block 0, which the owner asked for.
+            let taken = doubled(&mut tracker, idle).unwrap().chunk_index;
+            assert_ne!(taken, 0, "seed {seed}");
+            assert_eq!(told(&tracker, idle, 0, taken), Answer::Request);
+            assert_eq!(told(&tracker, owner, 0, taken), Answer::Taken);
+            // The owner still asks for the rest, and the block it asked
+            // for already.
+            for chunk in (0..4).filter(|c| *c != taken) {
+                assert_eq!(told(&tracker, owner, 0, chunk), Answer::Request);
+            }
+            // The idle peer asks for nothing else of the piece, and a third
+            // peer for nothing of it.
+            let rest = (taken + 1) % 4;
+            assert_eq!(told(&tracker, idle, 0, rest), Answer::NotOurs);
+            assert_eq!(told(&tracker, other, 0, rest), Answer::NotOurs);
+        }
+    }
+
+    #[test]
+    fn a_busy_block_is_picked_only_when_no_piece_the_peer_has_holds_a_free_one() {
+        for seed in 0..32 {
+            let mut tracker = seeded(2, seed);
+            let (first, second, idle, lacks_1, last) =
+                (peer(1), peer(2), peer(3), peer(4), peer(5));
+            let only = |want: u32| move |p: ValidPieceIndex| p.get() == want;
+            assert_eq!(reserved(tracker.acquire_piece(ask(first, only(0), one))), 0);
+            assert_eq!(
+                reserved(tracker.acquire_piece(ask(second, only(1), one))),
+                1
+            );
+            // Every block of piece 0 is asked of its owner; block 3 of piece
+            // 1 is asked of no one.
+            for chunk in 0..4 {
+                assert_eq!(told(&tracker, first, 0, chunk), Answer::Request);
+            }
+            for chunk in 0..3 {
+                assert_eq!(told(&tracker, second, 1, chunk), Answer::Request);
+            }
+
+            // A peer that lacks piece 1 has no free block to take: it
+            // doubles a busy block of piece 0.
+            let (piece, chunk) = end_game(tracker.acquire_piece(ask(lacks_1, only(0), one)));
+            assert_eq!(piece, 0, "seed {seed}");
+            assert_eq!(told(&tracker, first, 0, chunk), Answer::Request);
+
+            // A peer with both takes the free block, whatever the seed.
+            assert_eq!(
+                end_game(tracker.acquire_piece(ask(idle, all, one))),
+                (1, 3),
+                "seed {seed}"
+            );
+            assert_eq!(told(&tracker, second, 1, 3), Answer::Taken);
+
+            // None is left free: the next doubles a busy block, one its
+            // owner still asks for.
+            let (piece, chunk) = end_game(tracker.acquire_piece(ask(last, all, one)));
+            let owner = if piece == 0 { first } else { second };
+            assert!(piece == 0 || chunk < 3, "seed {seed}: {piece}.{chunk}");
+            assert_eq!(told(&tracker, owner, piece, chunk), Answer::Request);
+        }
+    }
+
+    #[test]
+    fn the_owner_does_not_ask_for_a_block_that_arrived_after_it_listed_its_piece() {
+        let mut tracker = tracker(1);
+        let (owner, stranger) = (peer(1), peer(2));
+        assert_eq!(reserved(tracker.acquire_piece(ask(owner, all, one))), 0);
+        let listed: Vec<u32> = tracker
+            .chunks_to_request(index(&tracker, 0), owner)
+            .map(|c| c.chunk_index)
+            .collect();
+        assert_eq!(listed, [0, 1, 2, 3]);
+        assert_eq!(told(&tracker, owner, 0, 0), Answer::Request);
+
+        // Block 2 arrives from a peer it was not asked of: being written,
+        // and once written, it is not asked for.
+        let second = chunk_of(&tracker, 0, 2);
+        assert!(matches!(
+            tracker.block_arrived(&second, stranger),
+            Arrival::Write { .. }
+        ));
+        assert_eq!(told(&tracker, owner, 0, 2), Answer::Arrived);
+        deliver_from(&mut tracker, stranger, 0, 2);
+        assert_eq!(told(&tracker, owner, 0, 2), Answer::Arrived);
+        // Block 3 is received.
+        deliver_from(&mut tracker, stranger, 0, 3);
+        assert_eq!(told(&tracker, owner, 0, 3), Answer::Arrived);
+        // Block 1 is still asked for.
+        assert_eq!(told(&tracker, owner, 0, 1), Answer::Request);
+    }
+
+    // libtorrent `piece_picker::abort_download`, from `snub_peer` and on
+    // disconnect: a block the peer took and had not sent is free again.
+    #[test]
+    fn a_snubbed_peer_is_still_sent_a_cancel_for_the_block_it_took() {
+        let mut tracker = tracker(1);
+        let (owner, helper, next) = (peer(1), peer(2), peer(3));
+        assert_eq!(reserved(tracker.acquire_piece(ask(owner, all, one))), 0);
+        let taken = doubled(&mut tracker, helper).unwrap();
+
+        // Its requests timed out and stand: the block is another peer's to
+        // take, and that peer's copy cancels the request of both.
+        tracker.lapse_blocks_taken_by(helper);
+        assert_eq!(doubled(&mut tracker, next).unwrap(), taken);
+        let Arrival::Write { mut cancel } = tracker.block_arrived(&taken, owner) else {
+            panic!("the owner's copy was not written");
+        };
+        cancel.sort_unstable();
+        assert_eq!(cancel, vec![helper, next]);
+        // The copy it sends after all is one we have.
+        assert_eq!(tracker.block_arrived(&taken, helper), Arrival::Discard);
+    }
+
+    #[test]
+    fn a_block_a_snubbed_peer_took_is_free_again_and_the_owner_asks_for_a_taken_block_last() {
+        let mut tracker = tracker(1);
+        let (owner, helper, next) = (peer(1), peer(2), peer(3));
+        assert_eq!(reserved(tracker.acquire_piece(ask(owner, all, one))), 0);
+        for chunk in 0..3 {
+            assert_eq!(told(&tracker, owner, 0, chunk), Answer::Request);
+        }
+        assert_eq!(doubled(&mut tracker, helper).unwrap().chunk_index, 3);
+        assert_eq!(told(&tracker, owner, 0, 3), Answer::Taken);
+
+        // The helper is snubbed: the block is free, and the next idle peer
+        // takes it rather than a busy one.
+        tracker.lapse_blocks_taken_by(helper);
+        assert_eq!(told(&tracker, helper, 0, 3), Answer::NotOurs);
+        assert_eq!(doubled(&mut tracker, next).unwrap().chunk_index, 3);
+        assert_eq!(told(&tracker, owner, 0, 3), Answer::Taken);
+
+        // The owner has asked for every other block: it asks for this one
+        // too, a busy block now, and the first copy cancels the rest.
+        let last = chunk_of(&tracker, 0, 3);
+        assert_eq!(
+            tracker.ask_last(index(&tracker, 0), owner, &last),
+            Answer::Request
+        );
+        // Asked of two peers, it is doubled by no third.
+        assert_ne!(doubled(&mut tracker, peer(4)).unwrap().chunk_index, 3);
+        let Arrival::Write { mut cancel } = tracker.block_arrived(&last, next) else {
+            panic!("the copy was not written");
+        };
+        cancel.sort_unstable();
+        assert_eq!(cancel, vec![owner, helper]);
+        assert_eq!(
+            tracker.ask_last(index(&tracker, 0), owner, &last),
+            Answer::Arrived
+        );
+    }
+
+    #[test]
+    fn a_piece_taken_over_has_no_block_asked_of_its_new_owner() {
+        for seed in 0..32 {
+            let mut tracker = seeded(1, seed);
+            let (slow, fast, idle) = (peer(1), peer(2), peer(3));
+            assert_eq!(reserved(tracker.acquire_piece(ask(slow, all, one))), 0);
+            for chunk in 0..4 {
+                assert_eq!(told(&tracker, slow, 0, chunk), Answer::Request);
+            }
+            let mut request = ask(fast, all, one);
+            request.peer_avg_time = Some(Duration::ZERO);
+            assert!(matches!(
+                tracker.acquire_piece(request),
+                AcquireResult::Stolen { .. }
+            ));
+            assert_eq!(told(&tracker, slow, 0, 0), Answer::NotOurs);
+
+            // The new owner asks for three blocks; the fourth is free, not
+            // busy for the old owner's requests, and the idle peer takes it.
+            for chunk in 0..3 {
+                assert_eq!(told(&tracker, fast, 0, chunk), Answer::Request);
+            }
+            assert_eq!(
+                doubled(&mut tracker, idle).unwrap().chunk_index,
+                3,
+                "seed {seed}"
+            );
+            assert_eq!(told(&tracker, fast, 0, 3), Answer::Taken);
+        }
     }
 
     /// The pick order catches up with the counts `counts` gives, `moved`

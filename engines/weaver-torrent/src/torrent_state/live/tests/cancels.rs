@@ -8,6 +8,7 @@
 //! it writes a block, so the order is that of the peer's own queue.
 
 use super::*;
+use crate::piece_tracker::Ask;
 
 /// What a watched peer's queue held, or the storage did, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,9 +125,17 @@ impl TorrentStorage for Watched {
 }
 
 impl Harness {
-    // The peer adds the request for `chunk` to its own, as its requester
-    // does when it asks for it.
+    // The peer is told to ask for `chunk` and adds the request to its own,
+    // as its requester does when it asks for it.
     fn asks(&self, peer: &PeerHandler, chunk: ChunkInfo) {
+        assert_eq!(
+            self.live.lock_read("test").get_pieces().unwrap().ask(
+                chunk.piece_index,
+                peer.addr,
+                &chunk
+            ),
+            Ask::Request
+        );
         assert_eq!(
             self.peers
                 .with_live_mut(peer.addr, "test", |live| live.add_inflight_request(chunk)),
@@ -156,26 +165,21 @@ async fn a_block_asked_of_two_peers_is_cancelled_with_the_other_before_it_is_wri
     tokio::time::pause();
     let (owner, owner_rx) = h.peer("127.0.0.1:6881");
     let (doubler, doubler_rx) = h.peer("127.0.0.2:6881");
-    // Each peer takes one of the two pieces: none is left queued, so the
-    // end game is on.
+    // The owner takes both pieces and asks for every block of them: none is
+    // left queued, so the end game is on, and no block is free.
     owner.on_i_am_unchoked();
     doubler.on_i_am_unchoked();
-    let owned = owner.acquire_next_piece().unwrap().piece().unwrap().get();
-    let other = doubler.acquire_next_piece().unwrap().piece().unwrap().get();
-    assert_ne!(owned, other);
-    assert!(h.owned_by(owned, &owner));
-    assert!(h.owned_by(other, &doubler));
+    for _ in 0..PIECES {
+        let piece = owner.acquire_next_piece().unwrap().piece().unwrap().get();
+        for chunk in 0..CHUNKS_PER_PIECE {
+            h.asks(&owner, h.chunk(piece, chunk));
+        }
+    }
+    assert!((0..PIECES).all(|piece| h.owned_by(piece, &owner)));
 
     // With nothing outstanding and no piece time to take a piece over by,
-    // the doubler is handed one block of the owner's piece to ask for too.
-    assert_eq!(
-        doubler
-            .acquire_next_piece()
-            .unwrap()
-            .piece()
-            .map(|p| p.get()),
-        Some(owned)
-    );
+    // the doubler is handed one block of the owner's to ask for too.
+    let owned = doubler.acquire_next_piece().unwrap().piece().unwrap().get();
     let doubled: Vec<ChunkInfo> = h
         .lock_read("test")
         .get_pieces()
@@ -188,8 +192,6 @@ async fn a_block_asked_of_two_peers_is_cancelled_with_the_other_before_it_is_wri
     // Both peers asked for it, and the owner for one more the doubler sends
     // unasked.
     let unasked = h.chunk(owned, (doubled.chunk_index + 1) % CHUNKS_PER_PIECE);
-    h.asks(&owner, doubled);
-    h.asks(&owner, unasked);
     h.asks(&doubler, doubled);
     {
         let mut watch = storage.watch.lock();
@@ -234,5 +236,131 @@ async fn a_block_asked_of_two_peers_is_cancelled_with_the_other_before_it_is_wri
         !h.peers
             .with_live(doubler.addr, |live| live.has_inflight_request(&doubled))
             .unwrap()
+    );
+}
+
+// libtorrent `request_a_block`: a peer with nothing else to ask takes a block
+// asked of no one before it doubles one. The owner listed the block when it
+// took the piece, and passes over it when it comes to it, to ask for it
+// last; its copy has arrived by then: the block is asked of one peer,
+// written once, and no copy is wasted.
+#[tokio::test]
+async fn the_owner_does_not_ask_for_a_block_an_idle_peer_took_and_delivered() {
+    let storage = WatchedFactory::default();
+    let add = AddTorrentOptions {
+        storage_factory: Some(storage.clone_box()),
+        // One request out at a time, so the owner lists the piece's blocks
+        // and asks for them one by one.
+        peer_opts: Some(crate::PeerConnectionOptions {
+            max_request_window: Some(1),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let h = Harness::build_added(
+        "taken_block_asked_once",
+        1,
+        0x00,
+        isolated_session_opts(false),
+        add,
+    )
+    .await;
+    tokio::time::pause();
+    let (owner, mut owner_rx) = h.peer("127.0.0.1:6881");
+    let (helper, _helper_rx) = h.peer("127.0.0.2:6881");
+    owner.on_i_am_unchoked();
+    helper.on_i_am_unchoked();
+    let request = |msg: Message<'static>| match msg {
+        Message::Request(r) => (r.index, r.begin),
+        other => panic!("expected a request, got {other:?}"),
+    };
+
+    // The owner takes the one piece and asks for its first block.
+    let mut requester: Task<'_> = Box::pin(owner.request_chunks());
+    let first = request(next_message(&mut requester, &mut owner_rx).await);
+    assert!(h.owned_by(0, &owner));
+
+    // The helper, with nothing outstanding, takes a block the owner has not
+    // asked for yet.
+    assert_eq!(
+        helper
+            .acquire_next_piece()
+            .unwrap()
+            .piece()
+            .map(|p| p.get()),
+        Some(0)
+    );
+    let taken: Vec<ChunkInfo> = h
+        .lock_read("test")
+        .get_pieces()
+        .unwrap()
+        .chunks_to_request(h.piece(0), helper.addr)
+        .collect();
+    let [taken] = taken[..] else {
+        panic!("one block taken, got {taken:?}");
+    };
+    let taken_at = (0, taken.offset);
+    assert_ne!(taken_at, first);
+    h.asks(&helper, taken);
+    {
+        let mut watch = storage.watch.lock();
+        watch.drain();
+        watch.seen.clear();
+    }
+
+    // The owner's blocks arrive one at a time; it asks for each of the
+    // others, and never for the one taken.
+    let mut asked = BTreeSet::from([first]);
+    let mut next = first;
+    while asked.len() < CHUNKS_PER_PIECE as usize - 1 {
+        h.deliver(&owner, next).await;
+        next = request(next_message(&mut requester, &mut owner_rx).await);
+        assert_ne!(next, taken_at);
+        assert!(asked.insert(next), "{next:?} asked twice");
+    }
+    h.deliver(&owner, next).await;
+    h.deliver(&helper, taken_at).await;
+    drop(requester);
+
+    // Nor is it asked for later, or told to cancel a request.
+    while let Ok(sent) = owner_rx.try_recv() {
+        match sent {
+            WriterRequest::Message(Message::Request(r)) => {
+                assert_ne!((r.index, r.begin), taken_at);
+            }
+            WriterRequest::Message(Message::Cancel(r)) => panic!("the owner was told {r:?}"),
+            _ => {}
+        }
+    }
+    assert!(
+        h.lock_read("test")
+            .get_chunks()
+            .unwrap()
+            .is_piece_have(h.piece(0))
+    );
+    assert_eq!(h.get_redundant_bytes(), 0);
+    let mut watch = storage.watch.lock();
+    watch.drain();
+    let written: Vec<(u32, u32)> = watch
+        .seen
+        .iter()
+        .filter_map(|seen| match seen {
+            Seen::Write(piece, begin) => Some((*piece, *begin)),
+            _ => None,
+        })
+        .collect();
+    let mut every = written.clone();
+    every.sort_unstable();
+    every.dedup();
+    assert_eq!(
+        written.len(),
+        every.len(),
+        "a block written twice: {written:?}"
+    );
+    assert_eq!(
+        every,
+        (0..CHUNKS_PER_PIECE)
+            .map(|c| (0, c * CHUNK_SIZE))
+            .collect::<Vec<_>>()
     );
 }
