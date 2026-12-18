@@ -19,13 +19,55 @@ pub(crate) const OUTGOING: usize = 16 << 10;
 // One complete inbound message, one outbound announce and the codec's read buffer.
 pub(crate) const SOCKET_SPACE: usize = INCOMING + OUTGOING + 8192;
 
-static PROCESS: LazyLock<Arc<Budget>> = LazyLock::new(Default::default);
+/// A standalone session uses the same process pool as other standalone sessions.
+pub(crate) static PROCESS: LazyLock<Resources> =
+    LazyLock::new(|| Resources::new(Budget::default()));
+
+#[derive(Clone)]
+pub(crate) struct Resources {
+    budget: Arc<Budget>,
+    setups: Arc<tokio::sync::Semaphore>,
+}
+
+impl Resources {
+    pub(crate) fn new(budget: Budget) -> Self {
+        let slots = budget.maximum(weaver_webrtc::budget::Class::Handshake) / (64 << 10);
+        Self {
+            budget: Arc::new(budget),
+            setups: Arc::new(tokio::sync::Semaphore::new(slots)),
+        }
+    }
+}
+
+#[test]
+fn eight_exits_share_the_fitted_window_and_setup_budget() {
+    use weaver_webrtc::budget::Class;
+    let resources = Resources::new(Budget::with_limits(1 << 20, 8 << 20, 2 << 20, 2 << 20));
+    let exits: Vec<_> = (0..8)
+        .map(|_| Signalling::with_resources(&resources))
+        .collect();
+    let held: Vec<_> = exits
+        .iter()
+        .map(|s| {
+            (
+                s.budget.reserve(Class::Receive, 1 << 20).unwrap(),
+                s.setups.try_acquire_many(4).unwrap(),
+            )
+        })
+        .collect();
+    assert!(exits[0].budget.reserve(Class::Receive, 1).is_none());
+    assert!(exits[7].setups.try_acquire().is_err());
+    drop(held);
+    assert_eq!(exits[0].setups.available_permits(), 32);
+    assert!(exits[7].budget.reserve(Class::Receive, 8 << 20).is_some());
+}
 
 pub(crate) struct Signalling {
     pub hub: Hub,
     offers_sent: std::sync::atomic::AtomicU64,
     answers_sent: std::sync::atomic::AtomicU64,
     pub budget: Arc<Budget>,
+    setups: Arc<tokio::sync::Semaphore>,
     book: Arc<Mutex<offers::Book>>,
 }
 
@@ -71,11 +113,18 @@ impl TrackerAccess<'_> {
 
 impl Default for Signalling {
     fn default() -> Self {
+        Self::with_resources(&PROCESS)
+    }
+}
+
+impl Signalling {
+    fn with_resources(resources: &Resources) -> Self {
         Self {
             hub: Hub::default(),
             offers_sent: Default::default(),
             answers_sent: Default::default(),
-            budget: PROCESS.session(),
+            budget: resources.budget.session(),
+            setups: resources.setups.clone(),
             book: Default::default(),
         }
     }

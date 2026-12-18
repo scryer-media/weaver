@@ -166,14 +166,11 @@ const REFRESH_SPACING: Duration = BOOTSTRAP_RETRY_MIN;
 
 // The rest after a failed read on the DHT's socket: doubling from the first,
 // up to the most, back to the first once a datagram arrives.
-const DHT_RECV_RETRY_FIRST: Duration = Duration::from_millis(100);
 const DHT_RECV_RETRY_MAX: Duration = Duration::from_secs(5);
 
 // The rest after the `failures`th read in a row to fail.
 fn dht_recv_retry_wait(failures: u32) -> Duration {
-    DHT_RECV_RETRY_FIRST
-        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
-        .min(DHT_RECV_RETRY_MAX)
+    crate::core::net::datagram_retry_wait(failures, DHT_RECV_RETRY_MAX)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

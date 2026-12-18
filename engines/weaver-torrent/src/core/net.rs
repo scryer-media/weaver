@@ -24,6 +24,7 @@ use std::{
     pin::Pin,
     sync::{Arc, OnceLock},
     task::{Context, Poll},
+    time::Duration,
 };
 
 /// A boxed future that is both `Send` and `Sync`, as required by the uTP
@@ -49,6 +50,13 @@ pub(crate) fn is_datagram_error(e: &std::io::Error) -> bool {
                 e.raw_os_error(),
                 Some(WSAEMSGSIZE | WSAENETRESET | WSAECONNRESET)
             )
+}
+
+/// Back off a failing datagram reader without stalling its writer.
+pub(crate) fn datagram_retry_wait(failures: u32, maximum: Duration) -> Duration {
+    Duration::from_millis(100)
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(maximum)
 }
 
 // The read errors of a socket that will never read again: a tunnel that has

@@ -51,6 +51,7 @@ struct Wire {
     observation: Option<mpsc::Sender<(SocketAddr, u8)>>,
     block_first_check: std::sync::atomic::AtomicBool,
     fail_next_bind: std::sync::atomic::AtomicBool,
+    gate_bind: std::sync::atomic::AtomicBool,
     hold_when_open: std::sync::OnceLock<std::sync::Weak<Session>>,
     alerts: Mutex<HashSet<SocketAddr>>,
     sent: Mutex<HashSet<(SocketAddr, u8)>>,
@@ -116,6 +117,13 @@ impl SocketFactory for Route {
                 .swap(false, std::sync::atomic::Ordering::Relaxed)
             {
                 return Err(io::ErrorKind::AddrInUse.into());
+            }
+            if self
+                .wire
+                .gate_bind
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                self.wire.release.acquire().await.unwrap().forget();
             }
             let mut ports = self.wire.ports.lock();
             let port = if addr.port() == 0 {
@@ -211,6 +219,12 @@ impl DatagramSocket for Socket {
                 .recv()
                 .await
                 .ok_or(io::ErrorKind::BrokenPipe)?;
+            if bytes.as_slice() == [23] {
+                self.wire.held.notify_one();
+            }
+            if bytes.len() > buf.len() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             if self.wire.hold == Some(self.outside)
                 && bytes.first() == Some(&23)
                 && self.wire.hold_when_open.get().is_none_or(|s| {
@@ -479,6 +493,7 @@ impl Wire {
             observation: None,
             block_first_check: Default::default(),
             fail_next_bind: Default::default(),
+            gate_bind: Default::default(),
             hold_when_open: Default::default(),
             alerts: Default::default(),
             sent: Default::default(),
@@ -712,6 +727,103 @@ async fn two_torrents_on_one_route_pair_use_distinct_dtls_paths() {
     tokio::join!(first.verify(), second.verify());
     a.stop().await;
     b.stop().await;
+}
+
+#[tokio::test]
+async fn lifecycle_pause_revokes_a_preparation_queued_behind_another_bind() {
+    let dir = TempDir::new().unwrap();
+    let wire = Wire::new(None);
+    let session = session(&dir, &wire, 1, Mode::Dedicated).await;
+    let first = TestTorrent::new("binding", 32768, 16384).await.unwrap();
+    let second = TestTorrent::new("queued", 65536, 16384).await.unwrap();
+    let first = add(&session, &first, &MemoryStorageFactory::default()).await;
+    let second = add(&session, &second, &MemoryStorageFactory::default()).await;
+    let endpoint = session.rtc.as_ref().unwrap();
+    let id = rtc_peer_id(session.identity().peer_id);
+    wire.gate_bind
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut binding = endpoint.prepare(first.info_hash(), id);
+    assert!(futures::poll!(&mut binding).is_pending());
+    let mut queued = endpoint.prepare(second.info_hash(), id);
+    assert!(futures::poll!(&mut queued).is_pending());
+    session.pause(&second).await.unwrap();
+    wire.release.add_permits(1);
+    binding.await.unwrap();
+    assert_eq!(queued.await, Err(crate::rtc::Unavailable::Moved));
+    endpoint.finish(first.info_hash());
+    assert!(endpoint.capacity().is_none());
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn lifecycle_one_datagram_error_keeps_the_reader_and_its_offers() {
+    let dir = TempDir::new().unwrap();
+    let wire = Wire::new(None);
+    let session = session(&dir, &wire, 1, Mode::Dedicated).await;
+    let torrent = TestTorrent::new("recover", 32768, 16384).await.unwrap();
+    let handle = add(&session, &torrent, &MemoryStorageFactory::default()).await;
+    let hash = handle.info_hash();
+    let endpoint = session.rtc.as_ref().unwrap();
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    endpoint
+        .prepare(hash, rtc_peer_id(session.identity().peer_id))
+        .await
+        .unwrap();
+    let offer = endpoint.offers(hash, &tracker, 1).unwrap().pop().unwrap();
+    let addr = offer.description.candidates[0].address;
+    let tx = wire.ports.lock()[&addr].tx.clone();
+    tx.try_send((vec![0; 1600], addr)).unwrap();
+    tx.try_send((vec![23], addr)).unwrap();
+    loop {
+        tokio::select! {
+            _ = wire.held.notified() => break,
+            _ = tokio::task::yield_now() => assert!(endpoint.capacity().is_some(), "one datagram ended the route"),
+        }
+    }
+    assert!(
+        endpoint
+            .signalling()
+            .take(hash, &tracker, offer.id)
+            .is_some()
+    );
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn lifecycle_shared_dht_reader_loss_revokes_udp_readiness() {
+    use crate::rtc::RtcEndpoint;
+    let dir = TempDir::new().unwrap();
+    let wire = Wire::new(None);
+    let session = session(&dir, &wire, 1, Mode::Dedicated).await;
+    let torrent = TestTorrent::new("shared", 32768, 16384).await.unwrap();
+    let handle = add(&session, &torrent, &MemoryStorageFactory::default()).await;
+    let hash = handle.info_hash();
+    let id = rtc_peer_id(session.identity().peer_id);
+    let addr: SocketAddr = "11.0.0.1:6881".parse().unwrap();
+    let factory = Arc::new(Route {
+        local: addr.ip(),
+        public: addr.ip(),
+        mapping: None,
+        wire: wire.clone(),
+    });
+    let (shared, reader) =
+        crate::webtorrent::Shared::over_dht(factory.bind_udp(addr).await.unwrap());
+    let endpoint = crate::webtorrent::Endpoint::new(factory, Some(shared), String::new(), None);
+    endpoint.attach(&session);
+    endpoint.watch_udp(tokio::sync::watch::channel(crate::tracker::ToldPorts::both(None)).1);
+    endpoint.prepare(hash, id).await.unwrap();
+    assert!(endpoint.capacity().is_some());
+    assert!(wire.ports.lock().remove(&addr).is_some());
+    assert_eq!(
+        reader.recv_from(&mut [0; 16]).await.unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert!(endpoint.capacity().is_none());
+    assert_eq!(
+        endpoint.prepare(hash, id).await,
+        Err(crate::rtc::Unavailable::NoUdp)
+    );
+    session.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

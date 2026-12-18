@@ -24,7 +24,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     sync::{
-        Arc, LazyLock, OnceLock, Weak,
+        Arc, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
@@ -54,7 +54,7 @@ thread_local! {
 pub(crate) fn on_driver_thread() -> bool {
     DRIVER.get()
 }
-static SETUPS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(256)));
+
 struct Torrent {
     id: Id20,
     stop: CancellationToken,
@@ -104,11 +104,22 @@ pub(crate) struct Endpoint {
     links: tokio::sync::Mutex<mpsc::Receiver<Link>>,
 }
 impl Endpoint {
+    #[cfg(test)]
     pub fn new(
         factory: Arc<dyn SocketFactory>,
         shared: Option<Shared>,
         server: String,
         forwarded: Option<u16>,
+    ) -> Arc<Self> {
+        Self::with_resources(factory, shared, server, forwarded, &super::PROCESS)
+    }
+
+    pub fn with_resources(
+        factory: Arc<dyn SocketFactory>,
+        shared: Option<Shared>,
+        server: String,
+        forwarded: Option<u16>,
+        resources: &super::Resources,
     ) -> Arc<Self> {
         let (accept, links) = mpsc::channel(64);
         Arc::new(Self {
@@ -120,7 +131,7 @@ impl Endpoint {
             links: tokio::sync::Mutex::new(links),
             session: OnceLock::new(),
             mappings: OnceLock::new(),
-            signal: Default::default(),
+            signal: Arc::new(Signalling::with_resources(resources)),
             metrics: Default::default(),
             active: Default::default(),
             starting: Default::default(),
@@ -130,23 +141,9 @@ impl Endpoint {
         let _ = self.session.set(Arc::downgrade(session));
     }
 
-    async fn activate(&self, hash: Id20, id: Id20) -> Result<(), Unavailable> {
-        // Bind failures are shared by the entire route. A new torrent or
-        // another tracker must neither bypass the wait nor restart its timer.
-        let mut retry = self.starting.lock().await;
-        if retry
-            .as_ref()
-            .is_some_and(|wait| wait.clone().now_or_never().is_none())
-        {
-            return Err(Unavailable::NoUdp);
-        }
-        let result = self.start(hash, id).await;
-        *retry = (result == Err(Unavailable::NoUdp))
-            .then(|| tokio::time::sleep(Duration::from_secs(30)).boxed().shared());
-        result
-    }
-
-    async fn start(&self, hash: Id20, id: Id20) -> Result<(), Unavailable> {
+    // Publish this generation before the first await. A pause can then
+    // revoke it even while a sibling torrent is still opening the route.
+    fn claim(&self, hash: Id20, id: Id20) -> Result<(Arc<Session>, Arc<Torrent>), Unavailable> {
         let session = self
             .session
             .get()
@@ -166,7 +163,7 @@ impl Endpoint {
             let sibling = hashes
                 .ids20()
                 .find_map(|h| active.torrents.get(&h).cloned());
-            let torrent = active
+            active
                 .torrents
                 .entry(hash)
                 .or_insert_with(|| {
@@ -182,19 +179,42 @@ impl Endpoint {
                         cert: sibling.map(|t| t.cert.clone()).unwrap_or_default(),
                     })
                 })
-                .clone();
+                .clone()
+        };
+        Ok((session, torrent))
+    }
+
+    async fn activate(&self, session: Arc<Session>, torrent: &Torrent) -> Result<(), Unavailable> {
+        // Bind failures are shared by the entire route. A new torrent or
+        // another tracker must neither bypass the wait nor restart its timer.
+        let mut retry = self.starting.lock().await;
+        if retry
+            .as_ref()
+            .is_some_and(|wait| wait.clone().now_or_never().is_none())
+        {
+            return Err(Unavailable::NoUdp);
+        }
+        {
+            let mut active = self.active.lock();
             if active.run.as_ref().is_some_and(|r| !r.stop.is_cancelled()) {
                 return Ok(());
             }
             active.run = None;
             // The old runtime no longer has tasks to retire these.
             active.closing.clear();
-            torrent
-        };
+        }
+        let result = self.start(session, torrent).await;
+        *retry = (result == Err(Unavailable::NoUdp))
+            .then(|| tokio::time::sleep(Duration::from_secs(30)).boxed().shared());
+        result
+    }
+
+    async fn start(&self, session: Arc<Session>, torrent: &Torrent) -> Result<(), Unavailable> {
         let bind = session
             .listen_addr()
             .unwrap_or_else(|| crate::dht::dht_listen_addr(None, None, session.ipv4_only));
         let socket = match &self.shared {
+            Some(s) if s.closed() => return Err(Unavailable::NoUdp),
             Some(s) => s.socket.clone(),
             None => self
                 .factory
@@ -261,6 +281,13 @@ impl Endpoint {
         if torrent.stop.is_cancelled() || torrent.finish.is_cancelled() {
             return Err(Unavailable::Moved);
         }
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|shared| !shared.register(&run))
+        {
+            return Err(Unavailable::NoUdp);
+        }
         guard.disarm();
         {
             let _enter = run.handle.enter();
@@ -288,7 +315,7 @@ impl Endpoint {
         }
         let slots = Slots {
             _torrent: torrent.slots.clone().try_acquire_owned().ok()?,
-            _process: SETUPS.clone().try_acquire_owned().ok()?,
+            _process: self.signal.setups.clone().try_acquire_owned().ok()?,
             reservation: run.session.upgrade()?.reserve_rtc(hash, Some(peer))?,
         };
         Some((run, torrent, slots))
@@ -322,16 +349,19 @@ impl RtcEndpoint for Endpoint {
     }
     fn prepare(&self, hash: Id20, peer: Id20) -> BoxFuture<'_, Result<(), Unavailable>> {
         Box::pin(async move {
-            self.activate(hash, peer).await?;
-            let torrent = self
-                .active
-                .lock()
-                .torrents
-                .get(&hash)
-                .cloned()
-                .ok_or(Unavailable::Moved)?;
-            torrent.cert.current().await.ok_or(Unavailable::Identity)?;
-            Ok(())
+            let (session, torrent) = self.claim(hash, peer)?;
+            let shutdown = session.cancellation_token().clone();
+            tokio::select! {
+                biased;
+                () = torrent.finish.cancelled() => Err(Unavailable::Moved),
+                () = torrent.stop.cancelled() => Err(Unavailable::Moved),
+                () = shutdown.cancelled() => Err(Unavailable::Moved),
+                result = async {
+                    self.activate(session, &torrent).await?;
+                    torrent.cert.current().await.ok_or(Unavailable::Identity)?;
+                    Ok(())
+                } => result,
+            }
         })
     }
     fn watch_udp(&self, ports: ListenPort) {
@@ -348,10 +378,18 @@ impl RtcEndpoint for Endpoint {
             .run
             .as_ref()
             .filter(|r| !r.stop.is_cancelled())
-            .map(|_| SETUPS.available_permits().min(self.accept.capacity()))
+            .map(|_| {
+                self.signal
+                    .setups
+                    .available_permits()
+                    .min(self.accept.capacity())
+            })
     }
     fn wait_for_udp(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if self.shared.as_ref().is_some_and(Shared::closed) {
+                return std::future::pending().await;
+            }
             let retry = self.starting.lock().await.clone();
             if let Some(wait) = retry {
                 wait.await;
@@ -365,7 +403,7 @@ impl RtcEndpoint for Endpoint {
             .torrents
             .get(&hash)
             .is_some_and(|t| t.id != peer && t.slots.available_permits() > 0);
-        room && SETUPS.available_permits() > 0
+        room && self.signal.setups.available_permits() > 0
             && self
                 .session
                 .get()

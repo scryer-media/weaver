@@ -432,13 +432,17 @@ impl Session {
             let started = tokio::time::Instant::now();
             let external_ips = Arc::new(ExternalIps::new(started));
             let driver = webrtc.then(|| {
-                crate::webtorrent::Endpoint::new(
+                crate::webtorrent::Endpoint::with_resources(
                     datagram_sockets,
                     rtc_socket,
                     opts.stun_server,
                     listen_result
                         .as_ref()
                         .and_then(|l| l.announce_port.filter(|_| l.announce_port_set)),
+                    opts.shared_limits
+                        .as_ref()
+                        .map(|limits| &limits.rtc)
+                        .unwrap_or(&crate::webtorrent::PROCESS),
                 )
             });
             let rtc = driver

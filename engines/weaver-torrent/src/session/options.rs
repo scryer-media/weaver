@@ -523,17 +523,34 @@ pub struct SessionLimits {
 /// Setting a sharing session's limits sets them for all.
 #[derive(Clone)]
 pub struct SharedLimits {
+    pub(super) rtc: crate::webtorrent::Resources,
     pub(super) slots: Arc<ConnectionSlots>,
     pub(super) checks: Arc<tokio::sync::Semaphore>,
     pub(super) http_announces: HttpAnnounces,
 }
 
 impl SharedLimits {
+    /// Fit all exits to one machine allowance, in bytes. Each direction
+    /// gets a separate window. Each concurrent setup consumes 64 KiB.
+    pub fn with_webrtc_budget(
+        mut self,
+        packets: usize,
+        window: usize,
+        handshakes: usize,
+        signalling: usize,
+    ) -> Self {
+        self.rtc = crate::webtorrent::Resources::new(weaver_webrtc::budget::Budget::with_limits(
+            packets, window, handshakes, signalling,
+        ));
+        self
+    }
+
     /// Connections within `limits`, the slack past them as
     /// [`SessionOptions::connections_slack`], and `concurrent_checks`
     /// torrents hashing their files at once (at least one).
     pub fn new(limits: SessionLimits, connections_slack: usize, concurrent_checks: usize) -> Self {
         Self {
+            rtc: crate::webtorrent::PROCESS.clone(),
             slots: Arc::new(ConnectionSlots::new(
                 limits.connections_limit,
                 connections_slack,

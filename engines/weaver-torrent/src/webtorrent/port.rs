@@ -7,6 +7,7 @@ use super::{Signalling, addresses::RouteAddresses, driver::Metrics};
 use crate::{
     Session,
     core::hash_id::Id20,
+    core::net::{datagram_retry_wait, is_closed_socket_error, is_datagram_error},
     network::{BoxFuture, DatagramSocket, DatagramTap, DhtTap},
 };
 use parking_lot::Mutex;
@@ -52,22 +53,61 @@ impl DatagramTap for Tap {
 pub(crate) struct Shared {
     pub socket: Arc<dyn DatagramSocket>,
     tap: Arc<Tap>,
+    reader: Option<Arc<DhtOwner>>,
     pub dht: bool,
 }
 impl Shared {
     pub fn new(socket: Arc<dyn DatagramSocket>, classifier: &DhtTap, dht: bool) -> Self {
         let tap = Arc::new(Tap::default());
         assert!(classifier.rtc.set(tap.clone()).is_ok());
-        Self { socket, tap, dht }
+        Self {
+            socket,
+            tap,
+            dht,
+            reader: None,
+        }
     }
 
     pub fn over_dht(socket: Arc<dyn DatagramSocket>) -> (Self, Arc<dyn DatagramSocket>) {
         let classifier = DhtTap::default();
-        let shared = Self::new(socket.clone(), &classifier, true);
-        (shared, Arc::new(DhtReader(socket, classifier)))
+        let mut shared = Self::new(socket.clone(), &classifier, true);
+        let reader = Arc::new(DhtOwner(Mutex::new(Some(Weak::new()))));
+        shared.reader = Some(reader.clone());
+        (shared, Arc::new(DhtReader(socket, classifier, reader)))
+    }
+
+    // Register under the active-run lock. A permanently closed reader must
+    // not be reused by a later activation on the same session.
+    pub(super) fn register(&self, run: &Arc<super::driver::Run>) -> bool {
+        let Some(reader) = &self.reader else {
+            return true;
+        };
+        let mut current = reader.0.lock();
+        let Some(owner) = current.as_mut() else {
+            return false;
+        };
+        *owner = Arc::downgrade(run);
+        true
+    }
+
+    pub(super) fn closed(&self) -> bool {
+        self.reader
+            .as_ref()
+            .is_some_and(|reader| reader.0.lock().is_none())
     }
 }
-struct DhtReader(Arc<dyn DatagramSocket>, DhtTap);
+
+struct DhtOwner(Mutex<Option<Weak<super::driver::Run>>>);
+impl DhtOwner {
+    fn close(&self) {
+        let owner = self.0.lock().take();
+        if let Some(run) = owner.and_then(|run| run.upgrade()) {
+            run.invalidate(true);
+        }
+    }
+}
+
+struct DhtReader(Arc<dyn DatagramSocket>, DhtTap, Arc<DhtOwner>);
 impl DatagramSocket for DhtReader {
     fn bind_addr(&self) -> SocketAddr {
         self.0.bind_addr()
@@ -78,7 +118,11 @@ impl DatagramSocket for DhtReader {
     ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
         Box::pin(async move {
             loop {
-                let (n, addr) = self.0.recv_from(buf).await?;
+                let (n, addr) = self.0.recv_from(buf).await.inspect_err(|error| {
+                    if is_closed_socket_error(error) {
+                        self.2.close();
+                    }
+                })?;
                 if !self.1.take_rtc(&buf[..n], &[], addr) {
                     return Ok((n, addr));
                 }
@@ -179,6 +223,7 @@ impl Ingress {
         known: bool,
         len: usize,
     ) -> Option<(bytes::BytesMut, Arc<Grant>)> {
+        let headroom = self.budget.maximum(Class::Packet) / 8;
         if known {
             if let Some(buf) = batches.current.as_mut().and_then(Slab::take) {
                 return Some(buf);
@@ -190,7 +235,7 @@ impl Ingress {
             batches.current = None;
             if let Some(grant) =
                 self.budget
-                    .reserve_with_headroom(Class::Packet, 8 * (1500 + 64), 1 << 20)
+                    .reserve_with_headroom(Class::Packet, 8 * (1500 + 64), headroom)
             {
                 return batches
                     .current
@@ -204,7 +249,7 @@ impl Ingress {
         let grant = self.budget.reserve_with_headroom(
             Class::Packet,
             len + 64,
-            if known { 0 } else { 1 << 20 },
+            if known { 0 } else { headroom },
         )?;
         Some((bytes::BytesMut::with_capacity(len), Arc::new(grant)))
     }
@@ -408,19 +453,39 @@ impl Port {
             tokio::spawn(async move {
                 let mut buf = [0; 1501];
                 let mut batches = Batches::default();
+                let mut failures = 0u32;
                 loop {
-                    tokio::select! {
+                    let msg = tokio::select! {
                         biased;
-                        _=cancelled.cancelled()=>break,
-                        msg=reader.recv_from(&mut buf)=>match msg {
-                            Ok((n,addr)) if n>0 && n<=1500 && matches!(buf[0],0|1|20..=26)=>gate.take(&mut batches,&buf[..n],&[],addr),
-                            Ok(_)=>{},
-                            Err(_)=>{
-                                if primary {
-                                    if let Some(run)=owner.upgrade(){run.invalidate(true)}
-                                } else {cancelled.cancel()}
-                                break
-                            },
+                        () = cancelled.cancelled() => break,
+                        msg = reader.recv_from(&mut buf) => msg,
+                    };
+                    match msg {
+                        Ok((n, addr)) => {
+                            failures = 0;
+                            if (1..=1500).contains(&n) && matches!(buf[0], 0 | 1 | 20..=26) {
+                                gate.take(&mut batches, &buf[..n], &[], addr);
+                            }
+                        }
+                        Err(error) if is_datagram_error(&error) => gate.metrics.drop_packet(),
+                        Err(error) if is_closed_socket_error(&error) => {
+                            if primary {
+                                if let Some(run) = owner.upgrade() {
+                                    run.invalidate(true);
+                                }
+                            } else {
+                                cancelled.cancel();
+                            }
+                            break;
+                        }
+                        Err(_) => {
+                            failures = failures.saturating_add(1);
+                            let wait =
+                                datagram_retry_wait(failures, std::time::Duration::from_secs(5));
+                            tokio::select! {
+                                () = cancelled.cancelled() => break,
+                                () = tokio::time::sleep(wait) => {}
+                            }
                         }
                     }
                 }
@@ -764,6 +829,18 @@ mod tests {
         let reclaimed = charge.upgrade().expect("the first batch was recycled");
         assert!(third.iter().all(|p| Arc::ptr_eq(&p._space, &reclaimed)));
         assert!(!Arc::ptr_eq(&second[0]._space, &reclaimed));
+    }
+
+    #[test]
+    fn a_small_packet_pool_still_admits_ice_with_headroom_for_known_peers() {
+        let (mut gate, _) = known_ingress(SocketAddr::from(([11, 0, 1, 1], 5001)));
+        let gate = Arc::get_mut(&mut gate).unwrap();
+        gate.budget = Arc::new(Budget::with_limits(1 << 20, 8 << 20, 2 << 20, 2 << 20));
+        let mut batches = Batches::default();
+        assert!(gate.buffer(&mut batches, false, 1500).is_some());
+        let _held = gate.budget.reserve(Class::Packet, 7 << 17).unwrap();
+        assert!(gate.buffer(&mut batches, false, 1500).is_none());
+        assert!(gate.buffer(&mut batches, true, 1500).is_some());
     }
 
     #[test]
