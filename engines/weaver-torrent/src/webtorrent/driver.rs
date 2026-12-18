@@ -39,6 +39,7 @@ use weaver_webrtc::{
     connection::{Connection, Reason, Setup, State},
     dtls::Identity,
     ice::SentOffer,
+    sctp::Reason as Sctp,
     sdp::{Allowed, Description},
 };
 
@@ -68,10 +69,42 @@ const ENDS: [&str; 10] = [
     "ended_peer_closed",
     "ended_shutdown",
 ];
+// Keep the last setup stage through Closing, including an abort before
+// the data channel opened. A successful admission is never a setup loss.
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+    NoCandidate,
+    Ice,
+    Dtls,
+    Opening,
+    Open,
+}
+
+const TIMEOUTS: [&str; 4] = [
+    "setup_timeout_no_candidate",
+    "setup_timeout_ice",
+    "setup_timeout_dtls",
+    "setup_timeout_opening",
+];
+const SCTP_ENDS: [&str; 8] = [
+    "sctp_invalid_config",
+    "sctp_timeout",
+    "sctp_retransmissions",
+    "sctp_channel",
+    "sctp_text",
+    "sctp_protocol",
+    "sctp_peer_abort",
+    "sctp_shutdown",
+];
+
 #[derive(Default)]
 pub(super) struct Metrics {
     states: [AtomicU64; 5],
-    ended: [AtomicU64; 10],
+    ended: [AtomicU64; ENDS.len()],
+    timeouts: [AtomicU64; TIMEOUTS.len()],
+    sctp: [AtomicU64; SCTP_ENDS.len()],
+    before_open: AtomicU64,
+    after_open: AtomicU64,
     dropped: AtomicU64,
     resends: AtomicU64,
     moves: AtomicU64,
@@ -81,16 +114,43 @@ impl Metrics {
     pub fn drop_packet(&self) {
         self.dropped.fetch_add(1, Relaxed);
     }
-    fn ended(&self, reason: Reason) {
+    fn ended(&self, reason: Reason, stage: Stage) {
         let idx = match reason {
             Reason::Budget => 0,
             Reason::Consent => 1,
-            Reason::SetupTimeout => 2,
+            Reason::SetupTimeout => {
+                let phase = match stage {
+                    Stage::NoCandidate => 0,
+                    Stage::Ice => 1,
+                    Stage::Dtls => 2,
+                    Stage::Opening | Stage::Open => 3,
+                };
+                self.timeouts[phase].fetch_add(1, Relaxed);
+                2
+            }
             Reason::Role => 3,
             Reason::LocalIdentity => 4,
             Reason::LinkMtu => 5,
             Reason::Dtls(_) => 6,
-            Reason::Sctp(_) => 7,
+            Reason::Sctp(cause) => {
+                let kind = match cause {
+                    Sctp::InvalidConfig => 0,
+                    Sctp::Timeout => 1,
+                    Sctp::Retransmissions => 2,
+                    Sctp::Channel => 3,
+                    Sctp::Text => 4,
+                    Sctp::Protocol => 5,
+                    Sctp::PeerAbort => 6,
+                    Sctp::Shutdown => 7,
+                };
+                self.sctp[kind].fetch_add(1, Relaxed);
+                if matches!(stage, Stage::Open) {
+                    self.after_open.fetch_add(1, Relaxed);
+                } else {
+                    self.before_open.fetch_add(1, Relaxed);
+                }
+                7
+            }
             Reason::PeerClosed => 8,
             Reason::Shutdown => 9,
         };
@@ -417,6 +477,18 @@ impl RtcEndpoint for Endpoint {
             ENDS.into_iter()
                 .zip(m.ended.each_ref().map(|v| v.load(Relaxed))),
         );
+        out.extend(
+            TIMEOUTS
+                .into_iter()
+                .zip(m.timeouts.each_ref().map(|v| v.load(Relaxed))),
+        );
+        out.extend(
+            SCTP_ENDS
+                .into_iter()
+                .zip(m.sctp.each_ref().map(|v| v.load(Relaxed))),
+        );
+        out.push(("sctp_before_open", m.before_open.load(Relaxed)));
+        out.push(("sctp_after_open", m.after_open.load(Relaxed)));
         let counts = self
             .active
             .lock()
@@ -615,7 +687,7 @@ impl Run {
         let (mut core, user, answer) = match built {
             Ok(v) => v,
             Err(reason) => {
-                self.metrics.ended(reason);
+                self.metrics.ended(reason, Stage::NoCandidate);
                 return;
             }
         };
@@ -653,6 +725,7 @@ impl Run {
             channel: Channel::new(core),
             metrics: self.metrics.clone(),
             state: None,
+            stage: Stage::NoCandidate,
             slots: Some(slots),
             marked: None,
             reason: Reason::Shutdown,
@@ -679,6 +752,7 @@ struct Peer {
     channel: Arc<Channel>,
     metrics: Arc<Metrics>,
     state: Option<usize>,
+    stage: Stage,
     slots: Option<Slots>,
     marked: Option<SocketAddr>,
     reason: Reason,
@@ -740,6 +814,16 @@ impl Peer {
                 return false;
             }
         };
+        if self.slots.is_some() {
+            self.stage = match state {
+                State::Checking if self.addresses.is_empty() => Stage::NoCandidate,
+                State::Checking => Stage::Ice,
+                State::Securing => Stage::Dtls,
+                State::Opening => Stage::Opening,
+                State::Open => Stage::Open,
+                State::Closing | State::Closed(_) => self.stage,
+            };
+        }
         if self.state != Some(idx) {
             if let Some(old) = self.state.replace(idx) {
                 self.metrics.states[old].fetch_sub(1, Relaxed);
@@ -839,7 +923,7 @@ impl Drop for Peer {
         if let Some(old) = self.state {
             self.metrics.states[old].fetch_sub(1, Relaxed);
         }
-        self.metrics.ended(self.reason);
+        self.metrics.ended(self.reason, self.stage);
         if let Some(addr) = self.marked {
             self.port.mark(addr, false)
         }
@@ -853,6 +937,39 @@ impl Drop for Peer {
             {
                 routes.addresses.remove(addr);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_failures_report_the_stage_and_sctp_reason() {
+        let endpoint = Endpoint::new(
+            crate::test_support::socket_factory(),
+            None,
+            String::new(),
+            None,
+        );
+        let metrics = &endpoint.metrics;
+        metrics.ended(Reason::SetupTimeout, Stage::Ice);
+        metrics.ended(Reason::Sctp(Sctp::Channel), Stage::Opening);
+        metrics.ended(Reason::Sctp(Sctp::PeerAbort), Stage::Open);
+        let report: HashMap<_, _> = endpoint.metrics().into_iter().collect();
+        for (name, count) in [
+            ("ended_setup_timeout", 1),
+            ("ended_sctp", 2),
+            ("setup_timeout_ice", 1),
+            ("setup_timeout_dtls", 0),
+            ("sctp_before_open", 1),
+            ("sctp_after_open", 1),
+            ("sctp_channel", 1),
+            ("sctp_peer_abort", 1),
+            ("sctp_protocol", 0),
+        ] {
+            assert_eq!(report.get(name), Some(&count), "{name}");
         }
     }
 }
