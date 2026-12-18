@@ -187,6 +187,12 @@ impl Keys {
     }
 
     pub fn seal(&mut self, kind: u8, packet: &mut Vec<u8>) -> Result<(), Error> {
+        let tag = self.seal_record(kind, packet)?;
+        packet.extend_from_slice(tag.as_ref());
+        Ok(())
+    }
+
+    pub fn seal_record(&mut self, kind: u8, packet: &mut [u8]) -> Result<aead::Tag, Error> {
         let size = packet.len().checked_sub(HEADROOM).ok_or(Error::Length)?;
         if size > MAX_PLAINTEXT {
             return Err(Error::Length);
@@ -199,13 +205,11 @@ impl Keys {
         let explicit = number.to_be_bytes();
         packet[..13].copy_from_slice(&header(kind, number, size + 24));
         packet[13..HEADROOM].copy_from_slice(&explicit);
-        let tag = self.send.key.seal_in_place_separate_tag(
+        Ok(self.send.key.seal_in_place_separate_tag(
             self.send.nonce(&explicit),
             aad(kind, number, size),
             &mut packet[HEADROOM..],
-        )?;
-        packet.extend_from_slice(tag.as_ref());
-        Ok(())
+        )?)
     }
 
     pub fn open<'a>(&mut self, record: Record<'a>) -> Result<Option<&'a mut [u8]>, Error> {

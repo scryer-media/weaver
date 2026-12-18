@@ -309,7 +309,7 @@ impl Peer {
         mut rx: mpsc::Receiver<Packet>,
         finish: &CancellationToken,
     ) {
-        let mut buf = Vec::with_capacity(1500);
+        let mut single = Vec::new();
         let mut closing = false;
         loop {
             run.packets.take().await;
@@ -342,22 +342,21 @@ impl Peer {
             {
                 let port = self.port.clone();
                 let mut batch = (port.batch_size > 1).then(|| port.batch.lock());
-                if let Some(bytes) = &mut batch {
-                    bytes.clear();
-                }
+                // Encode straight into the retained port slab or a single
+                // datagram. Only the occupied prefix may leave this turn.
+                let bytes = batch.as_deref_mut().unwrap_or(&mut single);
+                bytes.resize(port.batch_size * weaver_webrtc::dtls::MAX_DATAGRAM, 0);
+                let mut used = 0;
                 let mut parts = arrayvec::ArrayVec::<_, 16>::new();
                 for n in 0..64 {
                     if n != 0 && !run.packets.try_take() {
                         break;
                     }
-                    buf.clear();
-                    let next = {
-                        let mut core = self.channel.core.lock();
-                        let now = Instant::now();
-                        core.check(&mut buf, now)
-                            .or_else(|| core.transmit(&mut buf, now))
-                    };
-                    let Some(target) = next else {
+                    let slot = bytes[used..]
+                        .first_chunk_mut()
+                        .expect("one slot per datagram");
+                    let next = self.channel.core.lock().poll_datagram(slot, Instant::now());
+                    let Some((target, len)) = next else {
                         full = false;
                         break;
                     };
@@ -373,22 +372,21 @@ impl Peer {
                         self.reason = Err(Exit::AddressConflict);
                         return;
                     }
-                    if let Some(bytes) = &mut batch {
-                        bytes.extend_from_slice(&buf);
-                        parts.push((buf.len(), addr));
+                    if port.batch_size > 1 {
+                        used += len;
+                        parts.push((len, addr));
                         if parts.len() == port.batch_size {
                             break;
                         }
-                    } else if port.send(&buf, addr).is_err() {
+                    } else if port.send(&bytes[..len], addr).is_err() {
                         self.reason = Err(Exit::Send);
                         return;
                     }
                 }
-                if let Some(bytes) = batch
-                    && !parts.is_empty()
+                if !parts.is_empty()
                     && !self.dest.stop.is_cancelled()
                     && !run.stop.is_cancelled()
-                    && port.send_batch(&bytes, &parts).is_err()
+                    && port.send_batch(&bytes[..used], &parts).is_err()
                 {
                     self.reason = Err(Exit::Send);
                     return;

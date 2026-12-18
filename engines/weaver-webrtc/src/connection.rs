@@ -328,7 +328,7 @@ impl Connection {
         if limit < dtls::OVERHEAD + 32 {
             self.finish(Reason::LinkMtu);
         } else if let Peer::Live(peer) = &mut self.0 {
-            peer.datagram_limit = limit;
+            peer.datagram_limit = limit.min(dtls::MAX_DATAGRAM);
         }
     }
 
@@ -515,10 +515,26 @@ impl Connection {
     }
 
     pub fn transmit(&mut self, out: &mut Vec<u8>, now: Instant) -> Option<Allowed> {
-        self.drive(now, |peer| {
-            let target = peer.transmit(out)?;
-            peer.check_length(out, target)
-        })
+        out.resize(dtls::MAX_DATAGRAM, 0);
+        let packet = out.first_chunk_mut().expect("one complete datagram");
+        let result = self.drive(now, |peer| peer.transmit(packet));
+        out.truncate(result.map_or(0, |(_, size)| size));
+        result.map(|(address, _)| address)
+    }
+
+    /// One paced connectivity check or transport packet. Reuse initialized
+    /// storage across calls, sending only the returned prefix.
+    pub fn poll_datagram(
+        &mut self,
+        packet: &mut [u8; dtls::MAX_DATAGRAM],
+        now: Instant,
+    ) -> Option<(Allowed, usize)> {
+        let mut check = Vec::new();
+        if let Some(address) = self.check(&mut check, now) {
+            packet[..check.len()].copy_from_slice(&check);
+            return Some((address, check.len()));
+        }
+        self.drive(now, |peer| peer.transmit(packet))
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -691,30 +707,46 @@ impl Live {
         self.ice.consent(out, self.now)
     }
 
-    fn transmit(&mut self, out: &mut Vec<u8>) -> Result<Option<Allowed>, Reason> {
+    fn control(
+        &self,
+        packet: &mut [u8; dtls::MAX_DATAGRAM],
+        address: Allowed,
+        data: &[u8],
+    ) -> Result<Option<(Allowed, usize)>, Reason> {
+        self.check_length(data, Some(address))?;
+        packet[..data.len()].copy_from_slice(data);
+        Ok(Some((address, data.len())))
+    }
+
+    fn transmit(
+        &mut self,
+        packet: &mut [u8; dtls::MAX_DATAGRAM],
+    ) -> Result<Option<(Allowed, usize)>, Reason> {
+        // Only control traffic needs a growable writer. SCTP writes straight
+        // into the caller's storage, including the final DTLS tag.
+        let mut out = Vec::new();
         let closing = self.association.state() == sctp::State::Closing;
         if !closing
             && self.alert.is_none()
-            && let Some(address) = self.stun(out)
+            && let Some(address) = self.stun(&mut out)
         {
-            return Ok(Some(address));
+            return self.control(packet, address, &out);
         }
         let Some(path) = self.ice.path(self.now) else {
             return Ok(None);
         };
         if self
             .dtls
-            .transmit_bounded(out, self.datagram_limit)
+            .transmit_bounded(&mut out, self.datagram_limit)
             .map_err(Reason::Dtls)?
         {
-            return Ok(Some(path));
+            return self.control(packet, path, &out);
         }
         if !self.dtls.is_connected() {
             return Ok(None);
         }
-        out.resize(dtls::HEADROOM + sctp::PROBE_MTU, 0);
         let Some(n) = self.association.transmit_bounded(
-            &mut out[dtls::HEADROOM..],
+            &mut packet[dtls::HEADROOM..dtls::HEADROOM + sctp::PROBE_MTU],
             self.now,
             self.datagram_limit - dtls::OVERHEAD,
             crate::WEBRTC_QUEUE,
@@ -722,10 +754,18 @@ impl Live {
             out.clear();
             // During shutdown prioritize the final SCTP packets over queued
             // binding replies, while still servicing ICE between flights.
-            return Ok(if closing { self.stun(out) } else { None });
+            if closing && let Some(address) = self.stun(&mut out) {
+                return self.control(packet, address, &out);
+            }
+            return Ok(None);
         };
-        out.truncate(dtls::HEADROOM + n);
-        self.dtls.seal(out).map_err(Reason::Dtls)?;
-        Ok(Some(path))
+        let end = dtls::OVERHEAD + n;
+        if end > self.datagram_limit {
+            return Err(Reason::LinkMtu);
+        }
+        self.dtls
+            .seal_datagram(&mut packet[..end])
+            .map_err(Reason::Dtls)?;
+        Ok(Some((path, end)))
     }
 }

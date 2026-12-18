@@ -422,7 +422,7 @@ fn gigabyte_echo(loss: bool) {
     let block = Bytes::from((0..MIN_GRANT).map(|i| (i % 251) as u8).collect::<Vec<_>>());
     let mut pending = None;
     let (mut sent, mut read, mut packets, mut lost) = (0usize, 0usize, 0usize, 0usize);
-    let mut buf = Vec::with_capacity(1500);
+    let mut buf = [0; dtls::MAX_DATAGRAM];
     let mut large = false;
     while read < TOTAL {
         assert_eq!(net.a.state(), State::Open, "echo stopped at {read}");
@@ -444,18 +444,15 @@ fn gigabyte_echo(loss: bool) {
             } else {
                 (&mut net.a, &mut net.b, net.from_a, net.from_b)
             };
-            while let Some(addr) = sender
-                .check(&mut buf, net.now)
-                .or_else(|| sender.transmit(&mut buf, net.now))
-            {
+            while let Some((addr, size)) = sender.poll_datagram(&mut buf, net.now) {
                 assert_eq!(addr, to);
-                assert!(buf.len() <= 1500);
-                large |= buf.len() > 1408;
+                assert!(size <= dtls::MAX_DATAGRAM);
+                large |= size > 1408;
                 packets += 1;
                 if loss && packets.is_multiple_of(20) {
                     lost += 1;
                 } else {
-                    receiver.receive(&mut buf, from, net.now);
+                    receiver.receive(&mut buf[..size], from, net.now);
                 }
             }
         }
@@ -632,6 +629,16 @@ fn impossible_mtu_refuses_even_the_first_ice_check() {
 }
 
 #[test]
+fn jumbo_links_keep_the_datagram_storage_limit() {
+    let mut net = Network::new(false);
+    net.a.set_link_mtu(Some(u16::MAX));
+    let Peer::Live(sender) = &net.a.0 else {
+        panic!()
+    };
+    assert_eq!(sender.datagram_limit, dtls::MAX_DATAGRAM);
+}
+
+#[test]
 fn each_sctp_fragment_occupies_one_application_record() {
     let mut net = Network::new(false);
     net.open();
@@ -663,6 +670,60 @@ fn each_sctp_fragment_occupies_one_application_record() {
     }
     assert_eq!(records, [sctp::MTU, sctp::MTU, 32]);
     assert_eq!(result, payload);
+}
+
+#[test]
+fn reused_datagrams_match_fresh_packets_including_padding() {
+    fn data_records(reuse: bool) -> Vec<Vec<u8>> {
+        let mut net = Network::new(false);
+        net.open();
+        // The same setup seeds produce the same SCTP wire bytes. Compare
+        // them after authentication, as DTLS uses fresh keys each time.
+        for n in 1..=4 {
+            assert!(net.a.write(Bytes::from(vec![n; n as usize])).is_none());
+        }
+        let Peer::Live(receiver) = &mut net.b.0 else {
+            panic!()
+        };
+        let mut storage = [0xa5; dtls::MAX_DATAGRAM];
+        let mut records = Vec::new();
+        loop {
+            let mut fresh;
+            let packet = if reuse {
+                let Some((to, n)) = net.a.poll_datagram(&mut storage, net.now) else {
+                    break;
+                };
+                assert_eq!(to, net.from_b);
+                &mut storage[..n]
+            } else {
+                let Some(data) = Network::packet(&mut net.a, net.from_b, net.now) else {
+                    break;
+                };
+                fresh = data;
+                &mut fresh[..]
+            };
+            if packet[0] == 23 {
+                receiver
+                    .dtls
+                    .receive(packet, net.now, |plain| {
+                        if plain[12] == 0 {
+                            records.push(plain.to_vec());
+                        }
+                    })
+                    .unwrap();
+            }
+        }
+        records
+    }
+
+    let records = data_records(true);
+    assert_eq!(records, data_records(false));
+    assert_eq!(records.len(), 4);
+    for (n, data) in (1..=4).zip(records) {
+        assert_eq!(data.len(), 32);
+        assert_eq!(&data[28..28 + n], vec![n as u8; n]);
+        assert!(data[28 + n..].iter().all(|b| *b == 0));
+    }
 }
 
 #[test]

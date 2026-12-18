@@ -22,7 +22,8 @@ use wire::{CLIENT_HELLO, FINISHED, Reader, SERVER_DONE, VERIFY_REQUEST};
 const INITIAL_RTO: Duration = Duration::from_secs(1);
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
 const MAX_PACKETS: u16 = 256;
-pub(crate) const MAX_DATAGRAM: usize = 1500;
+/// Upper bound for one outbound UDP payload, including DTLS framing.
+pub const MAX_DATAGRAM: usize = 1500;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {
@@ -231,6 +232,23 @@ impl Dtls {
     /// The first HEADROOM bytes are reserved. Encrypt the remaining SCTP
     /// datagram in place and append its tag. Drain transmit first.
     pub fn seal(&mut self, packet: &mut Vec<u8>) -> Result<(), Error> {
+        let tag = self.seal_payload(packet)?;
+        packet.extend_from_slice(tag.as_ref());
+        Ok(())
+    }
+
+    /// Like seal, with tail space for the tag already included in the slice.
+    pub(crate) fn seal_datagram(&mut self, packet: &mut [u8]) -> Result<(), Error> {
+        let n = packet
+            .len()
+            .checked_sub(OVERHEAD - HEADROOM)
+            .ok_or(Error::Length)?;
+        let (payload, tag) = packet.split_at_mut(n);
+        tag.copy_from_slice(self.seal_payload(payload)?.as_ref());
+        Ok(())
+    }
+
+    fn seal_payload(&mut self, packet: &mut [u8]) -> Result<aws_lc_rs::aead::Tag, Error> {
         let State::Connected(keys) = &mut self.state else {
             return Err(Error::Unexpected);
         };
@@ -242,7 +260,7 @@ impl Dtls {
         if packet.len() > MAX_DATAGRAM - (OVERHEAD - HEADROOM) {
             return Err(Error::Length);
         }
-        match keys.seal(APPLICATION, packet) {
+        match keys.seal_record(APPLICATION, packet) {
             Err(Error::Spent) => self.fail(Error::Spent),
             result => result,
         }
