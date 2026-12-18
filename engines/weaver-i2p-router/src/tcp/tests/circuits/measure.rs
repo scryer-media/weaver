@@ -1,14 +1,62 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Manual paired observation, never a timing assertion. The client and
-//! hop do different work. Throughput belongs to the whole path.
+//! Manual two-tunnel measurement. The endpoint and gateway are distinct
+//! routers. Throughput belongs to the whole path.
 use super::*;
-use std::process::Stdio;
+use crate::{BoxFuture, Datagrams, Family, Listener, MayOpen, tunnels};
+use std::{io, process::Stdio};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
 };
+
+// Both existing providers check the exact lab address before connecting.
+pub(super) struct Peers(pub Arc<dyn RouterNet>, pub Arc<dyn RouterNet>);
+
+impl RouterNet for Peers {
+    fn capabilities(&self) -> watch::Receiver<Capabilities> {
+        self.0.capabilities()
+    }
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+        if to == SocketAddr::from(([10, 78, 190, 5], 19777)) {
+            self.1.connect(to)
+        } else {
+            self.0.connect(to)
+        }
+    }
+    fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn udp(&self, _: Family) -> BoxFuture<'_, MayOpen<dyn Datagrams>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+// Three fragments per message. Packing 16 blocks per frame like the
+// driver puts two of the sixteen messages across frame boundaries.
+struct Batch<'a> {
+    link: &'a Link,
+    packets: Vec<Vec<u8>>,
+}
+
+impl tunnels::sealed::Authenticated for Batch<'_> {}
+
+impl tunnels::Transport for Batch<'_> {
+    fn generation(&self) -> Generation {
+        self.link.generation()
+    }
+    fn peer(&self) -> RouterHash {
+        self.link.peer()
+    }
+    fn enqueue(&mut self, _: &impl Env, wire: Vec<u8>) -> std::result::Result<(), tunnels::Error> {
+        if self.packets.len() >= WINDOW as usize * 3 {
+            return Err(tunnels::Error::Full);
+        }
+        self.packets.push(wire);
+        Ok(())
+    }
+}
 
 fn sampler() -> Command {
     let mut cmd = Command::new("python3");
@@ -48,57 +96,220 @@ pub(super) async fn idle(net: Arc<dyn RouterNet>) {
 }
 
 const MESSAGES: u32 = 1024;
+const WINDOW: u32 = 16;
+const FIRST: u32 = 1000;
+const WARMUP: u32 = FIRST - WINDOW;
+const MAX_PROBES: u32 = 32;
 
-async fn transfer(
-    pool: &mut Pool,
-    link: &mut Link,
-    inbound: TunnelId,
-    gateway: TunnelId,
-    ids: std::ops::Range<u32>,
-) {
-    let mut env = Lab;
-    let mut data = [0u8; 2804];
-    data[..4].copy_from_slice(&2800u32.to_be_bytes());
-    env.fill(&mut data[4..]);
-    for id in ids {
-        data[4..8].copy_from_slice(&id.to_be_bytes());
-        let wire = Message {
-            kind: MessageType::Garlic,
-            id,
-            expiration_ms: wall(&env).unwrap() + 60_000,
-            payload: &data,
+struct Receipts {
+    payload: [u8; 2804],
+    seen: [bool; (WINDOW + MESSAGES) as usize],
+    verified: u32,
+    late: u32,
+    duplicates: u32,
+    probes: u32,
+    exhausted: u32,
+    meter: Meter,
+}
+
+impl Receipts {
+    fn new() -> Self {
+        let mut payload = [0; 2804];
+        payload[..4].copy_from_slice(&2800u32.to_be_bytes());
+        Lab.fill(&mut payload[8..]);
+        Self {
+            payload,
+            seen: [false; (WINDOW + MESSAGES) as usize],
+            verified: 0,
+            late: 0,
+            duplicates: 0,
+            probes: 0,
+            exhausted: 0,
+            meter: Meter::new(Lab.now(), Some(5)).unwrap(),
         }
-        .encode(Header::Standard, 4096)
-        .unwrap();
-        // Put a complete message at the real gateway. Its three encrypted
-        // tunnel packets must all return and reassemble at the owner.
-        let mut body = Vec::with_capacity(wire.len() + 6);
-        body.extend_from_slice(&gateway.get().get().to_be_bytes());
-        body.extend_from_slice(&(wire.len() as u16).to_be_bytes());
-        body.extend_from_slice(&wire);
-        let packet = Message {
-            kind: MessageType::TunnelGateway,
-            id: id + MESSAGES,
-            expiration_ms: wall(&env).unwrap() + 60_000,
-            payload: &body,
-        }
-        .encode(Header::Short, 4096)
-        .unwrap();
-        link.queue(&[Block::I2np(&packet)]).unwrap();
-        link.flush(&env).await.unwrap();
-        let reply = tunneled(pool, link, inbound).await;
-        let msg = Message::parse(Header::Standard, &reply, 4096).unwrap();
+    }
+
+    fn data(&mut self, id: u32) -> &[u8] {
+        self.payload[4..8].copy_from_slice(&id.to_be_bytes());
+        &self.payload
+    }
+
+    fn record(&mut self, msg: Message<'_>, start: u32) {
         assert_eq!(msg.kind, MessageType::Garlic);
-        assert_eq!(msg.id, id);
-        assert!(msg.payload == data);
+        assert!((WARMUP..start + WINDOW).contains(&msg.id));
+        assert!(msg.payload == self.data(msg.id));
+        let seen = &mut self.seen[(msg.id - WARMUP) as usize];
+        if msg.id >= FIRST {
+            if *seen {
+                self.duplicates += 1;
+            } else {
+                self.verified += 1;
+                self.late += u32::from(msg.id < start);
+            }
+        }
+        *seen = true;
+    }
+
+    fn pending(&mut self, start: u32, initial_probes: u32) -> bool {
+        let offset = (start - WARMUP) as usize;
+        if !self.seen[offset..offset + WINDOW as usize].contains(&false) {
+            return false;
+        }
+        if self.probes - initial_probes >= MAX_PROBES {
+            self.exhausted += 1;
+            return false;
+        }
+        true
     }
 }
 
-pub(super) async fn run(pool: &mut Pool, link: &mut Link, inbound: TunnelId, gateway: TunnelId) {
-    transfer(pool, link, inbound, gateway, 984..1000).await;
-    eprintln!("verified warmup");
+struct Path<'a> {
+    pool: &'a mut Pool,
+    send: &'a mut Link,
+    link: &'a mut Link,
+    inbound: TunnelId,
+    outbound: TunnelId,
+    destination: Delivery,
+}
+
+impl Path<'_> {
+    fn queue(&self, batch: &mut Batch<'_>, msg: Message<'_>, count: usize) {
+        let wire = msg.encode(Header::Standard, 4096).unwrap();
+        let mut packets = self
+            .pool
+            .packets(
+                Owner::Router,
+                self.outbound,
+                Lab.now(),
+                self.destination,
+                &wire,
+            )
+            .unwrap();
+        for _ in 0..count {
+            packets.queue_next(&mut Lab, batch).unwrap();
+        }
+        assert!(packets.is_empty());
+    }
+
+    async fn transfer(&mut self, receipts: &mut Receipts, start: u32) {
+        let mut batch = Batch {
+            link: self.send,
+            packets: Vec::with_capacity(WINDOW as usize * 3),
+        };
+        for id in start..start + WINDOW {
+            self.queue(
+                &mut batch,
+                Message {
+                    kind: MessageType::Garlic,
+                    id,
+                    expiration_ms: wall(&Lab).unwrap() + 60_000,
+                    payload: receipts.data(id),
+                },
+                3,
+            );
+        }
+        for frame in batch.packets.chunks(16) {
+            let blocks: Vec<_> = frame.iter().map(|bytes| Block::I2np(bytes)).collect();
+            self.send.queue(&blocks).unwrap();
+            self.send.flush(&Lab).await.unwrap();
+        }
+
+        // A small series of independently shaped markers shares the data
+        // route. A marker can overtake data or itself be lost. If the
+        // entire window disappears the last probe write opens the next.
+        let initial_probes = receipts.probes;
+        while receipts.pending(start, initial_probes) {
+            let mut payload = [0; 12];
+            payload[..4].copy_from_slice(&start.to_be_bytes());
+            payload[4..].copy_from_slice(&wall(&Lab).unwrap().to_be_bytes());
+            let mut probe = Batch {
+                link: self.send,
+                packets: Vec::with_capacity(1),
+            };
+            self.queue(
+                &mut probe,
+                Message {
+                    kind: MessageType::DeliveryStatus,
+                    id: FIRST + MESSAGES + receipts.probes,
+                    expiration_ms: wall(&Lab).unwrap() + 60_000,
+                    payload: &payload,
+                },
+                1,
+            );
+            let packet = probe.packets.pop().unwrap();
+            let mut shaped = Vec::with_capacity(packet.len());
+            loop {
+                tokio::select! {
+                    biased;
+                    frames = next(self.link, MessageType::TunnelData) => {
+                        if self.receive(frames, receipts, start) || !receipts.pending(start, initial_probes) {
+                            return;
+                        }
+                    }
+                    result = receipts.meter.write(&Lab, &mut shaped, &packet) => {
+                        assert_eq!(result.unwrap(), packet.len());
+                        self.send.queue(&[Block::I2np(&shaped)]).unwrap();
+                        self.send.flush(&Lab).await.unwrap();
+                        receipts.probes += 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn receive(&mut self, frames: Vec<Vec<u8>>, receipts: &mut Receipts, start: u32) -> bool {
+        let mut marked = false;
+        for frame in frames {
+            let data = Message::parse(Header::Short, &frame, 1037).unwrap();
+            let mut body: [u8; 1028] = data.payload.try_into().unwrap();
+            self.pool
+                .receive(&Lab, self.link, &mut body, |owner, id, msg| {
+                    assert_eq!(owner, Owner::Router);
+                    assert!(id == self.inbound);
+                    if msg.kind == MessageType::DeliveryStatus {
+                        let marker = u32::from_be_bytes(msg.payload[..4].try_into().unwrap());
+                        marked |= marker == start;
+                    } else {
+                        receipts.record(msg, start);
+                    }
+                })
+                .unwrap();
+        }
+        marked
+    }
+}
+
+pub(super) async fn run(
+    name: &str,
+    pool: &mut Pool,
+    send: &mut Link,
+    link: &mut Link,
+    inbound: TunnelId,
+    outbound: TunnelId,
+    destination: Delivery,
+) {
+    assert_ne!(send.peer(), link.peer());
+    let mut path = Path {
+        pool,
+        send,
+        link,
+        inbound,
+        outbound,
+        destination,
+    };
+    let mut receipts = Receipts::new();
+    path.transfer(&mut receipts, WARMUP).await;
+    let warmup = receipts.seen[..WINDOW as usize]
+        .iter()
+        .filter(|&&seen| seen)
+        .count();
+    eprintln!("warmup verified {warmup}/{WINDOW}");
+    let probes = receipts.probes;
+    let exhausted = receipts.exhausted;
     let mut monitor = sampler()
         .arg(MESSAGES.to_string())
+        .arg(name)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -110,12 +321,58 @@ pub(super) async fn run(pool: &mut Pool, link: &mut Link, inbound: TunnelId, gat
         b'+'
     );
     let start = Lab.now();
-    transfer(pool, link, inbound, gateway, 1000..1000 + MESSAGES).await;
+    for id in (FIRST..FIRST + MESSAGES).step_by(WINDOW as usize) {
+        path.transfer(&mut receipts, id).await;
+        let sent = id + WINDOW - FIRST;
+        if sent.is_multiple_of(128) {
+            eprintln!("verified {}/{sent}", receipts.verified);
+        }
+    }
     let seconds = start.elapsed().as_secs_f64();
-    control.write_all(b"-").await.unwrap();
+    let verified = receipts.verified;
+    control.write_u32(verified).await.unwrap();
     assert!(monitor.wait().await.unwrap().success());
     eprintln!(
-        "{MESSAGES} verified 2800-byte round trips in {seconds:.6} s, {:.1} payload KiB/s each way",
-        f64::from(MESSAGES) * 2800.0 / 1024.0 / seconds
+        "{verified}/{MESSAGES} verified 2800-byte round trips in {seconds:.6} s, {:.1} payload KiB/s each way, missing_at_close={} late={} duplicates={} probes={} exhausted_windows={}",
+        f64::from(verified) * 2800.0 / 1024.0 / seconds,
+        MESSAGES - verified,
+        receipts.late,
+        receipts.duplicates,
+        receipts.probes - probes,
+        receipts.exhausted - exhausted
     );
+    assert_ne!(verified, 0);
+}
+
+#[test]
+fn a_lost_window_advances_and_late_data_counts_once() {
+    let mut receipts = Receipts::new();
+    for _ in 0..MAX_PROBES {
+        assert!(receipts.pending(FIRST, 0));
+        receipts.probes += 1;
+    }
+    assert!(!receipts.pending(FIRST, 0));
+    assert_eq!(receipts.exhausted, 1);
+    let start = FIRST + WINDOW;
+    let probes = receipts.probes;
+    for id in [WARMUP, FIRST, FIRST]
+        .into_iter()
+        .chain((start..start + WINDOW).rev())
+    {
+        assert!(receipts.pending(start, probes));
+        let payload = receipts.data(id).to_vec();
+        receipts.record(
+            Message {
+                kind: MessageType::Garlic,
+                id,
+                expiration_ms: 0,
+                payload: &payload,
+            },
+            start,
+        );
+    }
+    assert!(!receipts.pending(start, probes));
+    assert_eq!(receipts.verified, WINDOW + 1);
+    assert_eq!(receipts.late, 1);
+    assert_eq!(receipts.duplicates, 1);
 }

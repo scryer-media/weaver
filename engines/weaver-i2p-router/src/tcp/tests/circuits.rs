@@ -11,31 +11,65 @@ use weaver_i2p_proto::tunnel::Delivery;
 #[test]
 #[ignore = "requires the isolated reference routers"]
 fn private_tunnels_i2pd() {
-    circuit("i2pd", false)
+    circuit("i2pd", Mode::Probe)
 }
 
 #[test]
 #[ignore = "requires the isolated reference routers"]
 fn private_tunnels_java() {
-    circuit("java", false)
+    circuit("java", Mode::Probe)
 }
 
 mod measure;
 
 #[test]
-#[ignore = "manual paired measurements on isolated network 77"]
+#[ignore = "manual paired measurements with up-multi on isolated network 77"]
 fn private_measure_i2pd() {
-    circuit("i2pd", true)
+    circuit("i2pd", Mode::Burst)
 }
 
-fn circuit(name: &'static str, measure: bool) {
+#[test]
+#[ignore = "manual paired measurements with up-multi on isolated network 77"]
+fn private_measure_java() {
+    circuit("java", Mode::Paced)
+}
+
+#[test]
+#[ignore = "manual loss measurement with up-multi on isolated network 77"]
+fn private_measure_java_burst() {
+    circuit("java", Mode::Burst)
+}
+
+enum Mode {
+    Probe,
+    Paced,
+    Burst,
+}
+
+fn circuit(name: &'static str, mode: Mode) {
     let (net, wire) = pipe::peer(name);
     let peer = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
+    let (net, gateway) = if !matches!(mode, Mode::Probe) {
+        let (east, wire) = pipe::peer("east");
+        let gateway = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
+        assert_ne!(gateway.hash(), peer.hash());
+        (
+            Arc::new(measure::Peers(net, east)) as Arc<dyn RouterNet>,
+            Some(gateway),
+        )
+    } else {
+        (net, None)
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(exercise(name, net, peer, measure));
+    let mut limits = Limits::default();
+    if matches!(mode, Mode::Paced) {
+        limits.outbound_kib = Some(16);
+        eprintln!("Java transit with a 16 KiB/s sender limit");
+    }
+    runtime.block_on(exercise(name, net, peer, gateway, limits));
 }
 
 pub(super) async fn next(link: &mut Link, kind: MessageType) -> Vec<Vec<u8>> {
@@ -76,6 +110,7 @@ async fn tunneled(pool: &mut Pool, link: &mut Link, inbound: TunnelId) -> Vec<u8
             pool.receive(&Lab, link, &mut body, |owner, id, msg| {
                 assert_eq!(owner, Owner::Router);
                 assert!(id == inbound);
+                assert!(result.is_none(), "multiple replies to one request");
                 result = Some(msg.encode(Header::Standard, 65535).unwrap());
             })
             .unwrap();
@@ -84,30 +119,29 @@ async fn tunneled(pool: &mut Pool, link: &mut Link, inbound: TunnelId) -> Vec<u8
     result.unwrap()
 }
 
-async fn exercise(name: &str, net: Arc<dyn RouterNet>, peer: Verified, measure: bool) {
-    if measure {
+async fn exercise(
+    name: &str,
+    net: Arc<dyn RouterNet>,
+    peer: Verified,
+    gateway: Option<Verified>,
+    limits: Limits,
+) {
+    if gateway.is_some() && name == "i2pd" {
         measure::idle(net.clone()).await;
     }
     let mut env = Lab;
     let (local, key) = identity(&mut env, None);
     let budget = Budget::new(64).unwrap();
-    let tcp = Tcp::new(
-        net,
-        ROUTE,
-        &env,
-        budget.clone(),
-        Limits::default(),
-        local,
-        key,
-    )
-    .await
-    .unwrap();
+    let tcp = Tcp::new(net, ROUTE, &env, budget.clone(), limits, local, key)
+        .await
+        .unwrap();
     let entropy = Entropy::draw(&mut env);
-    let mut link = tcp.connect_verified(&env, &peer, entropy).await.unwrap();
+    let first = gateway.as_ref().unwrap_or(&peer);
+    let mut link = tcp.connect_verified(&env, first, entropy).await.unwrap();
     let mut pool = Pool::new(tcp.hash(), link.generation(), budget, 8).unwrap();
     let owner = Owner::Router;
     let inbound = pool
-        .build(&mut env, owner, &[&peer], None, &mut link)
+        .build(&mut env, owner, &[first], None, &mut link)
         .unwrap();
     link.flush(&env).await.unwrap();
     let wire = next(&mut link, MessageType::ShortTunnelBuild)
@@ -116,11 +150,19 @@ async fn exercise(name: &str, net: Arc<dyn RouterNet>, peer: Verified, measure: 
         .unwrap();
     let reply = Message::parse(Header::Short, &wire, 2048).unwrap();
     assert!(pool.finish(&env, &link, None, &reply).unwrap() == inbound);
-    eprintln!("{name} accepted inbound build");
+    let mut endpoint = if gateway.is_some() {
+        eprintln!("east accepted inbound build");
+        let entropy = Entropy::draw(&mut env);
+        Some(tcp.connect_verified(&env, &peer, entropy).await.unwrap())
+    } else {
+        eprintln!("{name} accepted inbound build");
+        None
+    };
+    let send = endpoint.as_mut().unwrap_or(&mut link);
     let outbound = pool
-        .build(&mut env, owner, &[&peer], Some(inbound), &mut link)
+        .build(&mut env, owner, &[&peer], Some(inbound), send)
         .unwrap();
-    link.flush(&env).await.unwrap();
+    send.flush(&env).await.unwrap();
     let response = tunneled(&mut pool, &mut link, inbound).await;
     let reply = Message::parse(Header::Standard, &response, 2048).unwrap();
     assert!(pool.finish(&env, &link, Some(inbound), &reply).unwrap() == outbound);
@@ -130,8 +172,17 @@ async fn exercise(name: &str, net: Arc<dyn RouterNet>, peer: Verified, measure: 
         gateway: back.router,
         id: back.tunnel.get().get(),
     };
-    if measure {
-        return measure::run(&mut pool, &mut link, inbound, back.tunnel).await;
+    if let Some(mut send) = endpoint {
+        return measure::run(
+            name,
+            &mut pool,
+            &mut send,
+            &mut link,
+            inbound,
+            outbound,
+            destination,
+        )
+        .await;
     }
     let mut payload = [0; 12];
     env.fill(&mut payload[..4]);

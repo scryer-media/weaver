@@ -12,7 +12,9 @@ on:
       - "engines/weaver-i2p-*/**"
       - "engines/weaver-tunnel/**"
       - "server/crates/**/i2p*/**"
+      - "server/crates/**/i2p*.rs"
       - "server/crates/**/network_*rs"
+      - "apps/weaver-web/**/I2p*"
 permissions:
   contents: read
 
@@ -32,8 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nasm
           cargo fetch --locked
-      - name: Prepare digest-pinned lab images on request
-        if: github.event_name == 'workflow_dispatch'
+      - name: Prepare digest-pinned lab images
         run: |
           sudo apt-get install -y podman
           python3 -B - <<'PY'
@@ -43,15 +44,18 @@ jobs:
           PY
       - name: Check production dependency direction offline
         run: python3 ci/i2p-dependencies.py
-      - name: Build offline before starting the private network
+      - name: Run offline tests before starting the private network
         run: |
           cargo test --frozen -p weaver-tunnel --lib i2p::built_in
-          cargo test --frozen -p weaver-i2p-router --features test-support --lib --no-run
+          cargo test --frozen --no-fail-fast -p weaver-i2p-router -p weaver-i2p-proto --features weaver-i2p-router/test-support --lib
+      - name: Verify relay builds from each reference router on network 77
+        run: cargo test --frozen -p weaver-i2p-router --features test-support --lib tcp::tests::relay::private_relay -- --ignored --exact --nocapture
       - name: Run Java and i2pd multi-hop TCP and NAT tests on network 77
-        if: github.event_name == 'workflow_dispatch'
         run: |
           python3 -B "$LAB" up-multi
           cargo test --frozen -p weaver-i2p-router --features test-support --lib tcp::tests::torrent::multi:: -- --ignored --test-threads=1 --nocapture
       - name: Tear down owned fixtures
-        if: always() && github.event_name == 'workflow_dispatch'
-        run: python3 -B "$LAB" down
+        if: always()
+        run: |
+          python3 -B engines/weaver-i2p-router/tests/interop/relay.py down
+          python3 -B "$LAB" down
