@@ -1321,6 +1321,16 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Integrat",
   "next.i2p.shared": "Router I2P partajat",
   "next.i2p.list": "Listă inițială I2P",
+  "next.i2p.outboundOnly": "Doar conexiuni de ieșire",
+  "next.i2p.nameRisk":
+    "Verificați numele trackerelor. O adresă greșită poate trimite anunțuri unui impostor.",
+  "next.i2p.hopRisk":
+    "Tunelurile mai scurte oferă mai puțină confidențialitate.",
+  "next.i2p.fetchList": "Descarcă lista semnată de pe GitHub",
+  "next.i2p.singleSource": "O singură gazdă va alege toate ruterele inițiale.",
+  "next.i2p.editSources":
+    "Editează sursele HTTPS sau folosește un fișier SU3 local",
+  "next.i2p.httpsLines": "Surse HTTPS, câte un URL pe rând",
   "next.i2p.dnsHelp":
     "Înainte de import, salvează același profil DNS personalizat pe proxy și pe router.",
   "next.i2p.signers": "Semnatari de încredere",

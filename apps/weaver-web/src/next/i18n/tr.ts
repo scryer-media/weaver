@@ -1258,6 +1258,16 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Yerleşik",
   "next.i2p.shared": "Paylaşılan I2P yönlendiricisi",
   "next.i2p.list": "I2P başlangıç listesi",
+  "next.i2p.outboundOnly": "Yalnızca giden",
+  "next.i2p.nameRisk":
+    "İzleyici adlarını doğrulayın. Yanlış adres, duyuruları sahte bir izleyiciye gönderebilir.",
+  "next.i2p.hopRisk": "Kısa tüneller daha az gizlilik sağlar.",
+  "next.i2p.fetchList": "İmzalı listeyi GitHub’dan al",
+  "next.i2p.singleSource":
+    "İlk yönlendiricilerin tümünü tek bir sunucu seçecek.",
+  "next.i2p.editSources":
+    "HTTPS kaynaklarını düzenle veya yerel SU3 dosyası kullan",
+  "next.i2p.httpsLines": "HTTPS kaynakları, satır başına bir URL",
   "next.i2p.dnsHelp":
     "İçe aktarmadan önce aynı özel DNS profilini hem vekil sunucuda hem de yönlendiricide kaydedin.",
   "next.i2p.signers": "Güvenilir imzalayanlar",

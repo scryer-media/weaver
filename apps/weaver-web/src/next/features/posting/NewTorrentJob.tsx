@@ -112,7 +112,10 @@ export function NewTorrentJob() {
     variables: { after: pages.at(-1) ?? null },
     pause: !admin || !draft.i2pOnly,
   });
-  const names = fetching ? undefined : page?.i2pNames;
+  const names =
+    admin && draft.i2pOnly && !fetching ? page?.i2pNames : undefined;
+  const selected =
+    names && new Set(draft.trackers.split(/\r?\n/).map((line) => line.trim()));
   const badTrackers = badUrlLines(draft.trackers, draft.i2pOnly);
   const badWebSeeds = draft.i2pOnly ? [] : badUrlLines(draft.webSeeds);
   const notUrl = (lines: number[], example: string) =>
@@ -209,6 +212,7 @@ export function NewTorrentJob() {
           {
             id: "torrent-i2p",
             label: t("next.posting.torrent.i2p"),
+            help: t("next.i2p.nameRisk"),
             control: {
               kind: "toggle",
               value: !!draft.i2pOnly,
@@ -220,7 +224,7 @@ export function NewTorrentJob() {
           } satisfies FieldSpec,
         ]
       : []),
-    ...(draft.i2pOnly && names && names.items.length
+    ...(names && (names.items.length || pages.length)
       ? [
           {
             id: "torrent-i2p-names",
@@ -237,7 +241,7 @@ export function NewTorrentJob() {
                         size="compact"
                         key={name}
                         testId={testIds.row("i2p-trackers", name)}
-                        disabled={draft.trackers.split(/\r?\n/).includes(url)}
+                        disabled={selected?.has(url)}
                         onClick={() =>
                           change({
                             trackers: [draft.trackers.trim(), url]

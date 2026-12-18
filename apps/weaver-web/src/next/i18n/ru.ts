@@ -1318,6 +1318,15 @@ export const nextRu: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Встроенный",
   "next.i2p.shared": "Общий маршрутизатор I2P",
   "next.i2p.list": "Начальный список I2P",
+  "next.i2p.outboundOnly": "Только исходящие",
+  "next.i2p.nameRisk":
+    "Проверьте имена трекеров. Неверный адрес может отправить анонсы поддельному трекеру.",
+  "next.i2p.hopRisk": "Короткие туннели хуже защищают конфиденциальность.",
+  "next.i2p.fetchList": "Получить подписанный список с GitHub",
+  "next.i2p.singleSource": "Один сервер выберет все начальные маршрутизаторы.",
+  "next.i2p.editSources":
+    "Изменить источники HTTPS или использовать локальный файл SU3",
+  "next.i2p.httpsLines": "Источники HTTPS, один URL в строке",
   "next.i2p.dnsHelp":
     "Перед импортом сохраните одинаковый пользовательский профиль DNS для прокси и маршрутизатора.",
   "next.i2p.signers": "Доверенные подписанты",

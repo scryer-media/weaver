@@ -6,6 +6,7 @@ import { useClient, useMutation, useQuery } from "urql";
 import {
   I2P_ACCEPT_MUTATION,
   I2P_BOOTSTRAP_QUERY,
+  I2P_FETCH_MUTATION,
   I2P_NAMES_QUERY,
   I2P_PREVIEW_QUERY,
   I2P_REMOVE_NAME_MUTATION,
@@ -13,12 +14,13 @@ import {
   I2P_SAVE_NAME_MUTATION,
 } from "@/graphql/i2p";
 import {
+  editI2pSources,
   listConfirmation,
   readI2pList,
+  reviewedList,
   type I2pBootstrap,
   type I2pName,
   type I2pPreview,
-  type ReviewedList,
 } from "@/lib/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
@@ -34,15 +36,41 @@ import { testIds } from "@/next/testids";
 
 // List contents are untrusted. Display inert text and isolate each value
 // from surrounding labels, including when the text direction changes.
-function Sources({ list }: { list: I2pBootstrap | I2pPreview }) {
+function Sources({
+  list,
+  destinations,
+}: {
+  list: I2pBootstrap | I2pPreview;
+  destinations?: readonly string[];
+}) {
   const t = useTranslate();
+  const hosts = new Set(
+    list.sources.map((url) => new URL(url).hostname.replace(/\.$/, "")),
+  );
   return (
     <div className="max-h-56 overflow-auto border border-wv-hairline p-3">
-      <p className="font-medium">HTTPS · {list.sources.length}</p>
+      {list.su3Sha256 ? (
+        <p className="font-mono text-[12px] break-all" dir="ltr">
+          #1 · SU3 · SHA-256 · {list.su3Sha256}
+        </p>
+      ) : (
+        <p className="font-medium">HTTPS · {list.sources.length}</p>
+      )}
+      {hosts.size === 1 && (
+        <p
+          data-testid={testIds.sectionNote(
+            "sha256" in list ? "i2p-proposal" : "i2p-saved",
+          )}
+          className="my-1 text-wv-error-text"
+          role="status"
+        >
+          {t("next.i2p.singleSource")}
+        </p>
+      )}
       <ul className="font-mono text-[12px] break-all">
-        {list.sources.map((url) => (
+        {list.sources.map((url, index) => (
           <li key={url}>
-            <bdi dir="ltr">{url}</bdi>
+            #{index + 1} · <bdi dir="ltr">{url}</bdi>
           </li>
         ))}
       </ul>
@@ -61,15 +89,23 @@ function Sources({ list }: { list: I2pBootstrap | I2pPreview }) {
           </li>
         ))}
       </ul>
-      {"names" in list && (
+      {"names" in list && destinations && (
         <>
           <p className="mt-3 font-medium">
             {t("next.i2p.names")} · {list.names.length}
           </p>
+          {list.names.length > 0 && (
+            <p className="my-1 text-wv-secondary">{t("next.i2p.nameRisk")}</p>
+          )}
           <ul className="font-mono text-[12px] break-all">
-            {list.names.map((name) => (
+            {list.names.map((name, index) => (
               <li key={name}>
-                <bdi>{name}</bdi>
+                <details>
+                  <summary className="cursor-pointer">
+                    <bdi>{name}</bdi>
+                  </summary>
+                  <bdi dir="ltr">{destinations[index]}</bdi>
+                </details>
               </li>
             ))}
           </ul>
@@ -89,6 +125,9 @@ export function I2pStarterList({
   const t = useTranslate();
   const client = useClient();
   const fileInput = useRef<HTMLInputElement>(null);
+  const su3Input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [signed, setSigned] = useState(false);
   const [read, refresh] = useQuery<{ i2pBootstrap: I2pBootstrap }>({
     query: I2P_BOOTSTRAP_QUERY,
     requestPolicy: "network-only",
@@ -97,22 +136,42 @@ export function I2pStarterList({
   const [{ fetching: clearing }, revoke] = useMutation(I2P_REVOKE_MUTATION);
   const [confirm, setConfirm] = useState(false);
   const [reading, setReading] = useState(false);
-  const [review, setReview] = useState<ReviewedList | null>(null);
+  const [review, setReview] = useState<ReturnType<typeof reviewedList> | null>(
+    null,
+  );
   const [trusted, setTrusted] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const current = read.data?.i2pBootstrap;
   const busy = reading || accepting || clearing || read.fetching;
-  const input = listConfirmation(review, trusted, dnsProfileId);
+  const input =
+    draft === null ? listConfirmation(review, trusted, dnsProfileId) : null;
 
-  const inspect = async (file: File) => {
+  const inspect = async (proposal?: () => Promise<string>) => {
+    if (busy) return;
     setReading(true);
     setSaved(false);
     setError(null);
-    setReview(null);
+    if (draft === null) setReview(null);
     setTrusted(null);
+    setSigned(false);
     try {
-      const json = await readI2pList(file);
+      let json: string;
+      if (proposal) {
+        json = await proposal();
+      } else {
+        const fetched = await client
+          .mutation<{ fetchI2pList: string }>(I2P_FETCH_MUTATION, {})
+          .toPromise();
+        if (fetched.error || !fetched.data) {
+          setError(
+            fetched.error?.graphQLErrors[0]?.message ??
+              t("next.networking.loadFailed"),
+          );
+          return;
+        }
+        json = fetched.data.fetchI2pList;
+      }
       const result = await client
         .query<{ previewI2pList: I2pPreview }>(
           I2P_PREVIEW_QUERY,
@@ -125,7 +184,9 @@ export function I2pStarterList({
           result.error?.graphQLErrors[0]?.message ?? t("next.i2p.invalid"),
         );
       } else {
-        setReview({ json, preview: result.data.previewI2pList });
+        setReview(reviewedList(json, result.data.previewI2pList));
+        setDraft(null);
+        setSigned(!proposal);
       }
     } catch {
       setError(t("next.i2p.invalid"));
@@ -148,6 +209,7 @@ export function I2pStarterList({
       return;
     }
     setReview(null);
+    setDraft(null);
     setSaved(true);
     refresh({ requestPolicy: "network-only" });
     onChanged();
@@ -161,13 +223,14 @@ export function I2pStarterList({
         >
           {t("next.networking.retry")}
         </SecondaryButton>
-      ) : current && current.sources.length > 0 ? (
+      ) : current && (current.sources.length > 0 || current.su3Sha256) ? (
         <details>
           <summary
             data-testid={testIds.tableAction("i2p-sources")}
             className="cursor-pointer"
           >
-            {t("next.settings.saved")} · HTTPS × {current.sources.length}
+            {t("next.settings.saved")} ·{" "}
+            {current.su3Sha256 ? "SU3" : `HTTPS × ${current.sources.length}`}
           </summary>
           <Sources list={current} />
           <DangerButton
@@ -185,6 +248,13 @@ export function I2pStarterList({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
+        <SecondaryButton
+          testId={testIds.tableAction("i2p-fetch-list")}
+          disabled={busy}
+          onClick={() => void inspect()}
+        >
+          {t("next.i2p.fetchList")}
+        </SecondaryButton>
         <input
           data-testid={testIds.field("i2p-list")}
           className="hidden"
@@ -196,7 +266,7 @@ export function I2pStarterList({
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
-            if (file) void inspect(file);
+            if (file) void inspect(() => readI2pList(file));
           }}
         />
         <SecondaryButton
@@ -215,20 +285,76 @@ export function I2pStarterList({
             className="font-mono text-[12px] break-all"
             dir="ltr"
           >
-            v{review.preview.version} · SHA-256 · {review.preview.sha256}
+            {signed && `Weaver · Sigstore ✓ · `}v{review.preview.version} ·
+            SHA-256 · {review.preview.sha256}
           </p>
-          <Sources list={review.preview} />
+          <Sources list={review.preview} destinations={review.destinations} />
+          {draft === null ? (
+            <SecondaryButton
+              testId={testIds.tableAction("i2p-edit-sources")}
+              disabled={busy}
+              onClick={() => {
+                setDraft(review.preview.sources.join("\n"));
+                setTrusted(null);
+                setSigned(false);
+              }}
+            >
+              {t("next.i2p.editSources")}
+            </SecondaryButton>
+          ) : (
+            <>
+              <TextArea
+                testId={testIds.field("i2p-https-sources")}
+                label={t("next.i2p.httpsLines")}
+                value={draft}
+                placeholder="https://"
+                onChange={setDraft}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <SecondaryButton
+                  testId={testIds.tableAction("i2p-preview-edits")}
+                  disabled={busy || !draft.trim()}
+                  onClick={() =>
+                    void inspect(() => editI2pSources(review, draft))
+                  }
+                >
+                  {t("next.posting.preview")} · HTTPS
+                </SecondaryButton>
+                <input
+                  data-testid={testIds.field("i2p-su3")}
+                  className="hidden"
+                  ref={su3Input}
+                  type="file"
+                  accept=".su3"
+                  disabled={busy}
+                  aria-label="SU3"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file)
+                      void inspect(() => editI2pSources(review, "", file));
+                  }}
+                />
+                <SecondaryButton
+                  disabled={busy}
+                  onClick={() => su3Input.current?.click()}
+                >
+                  {t("next.files.choose")} · SU3 ≤ 512 KiB
+                </SecondaryButton>
+              </div>
+            </>
+          )}
           <div className="flex items-start gap-2">
             <CheckBox
               testId={testIds.field("i2p-trust")}
               label={t("next.i2p.trust")}
               checked={trusted === review.preview.sha256}
-              disabled={busy}
+              disabled={busy || draft !== null}
               onChange={(ok) => setTrusted(ok ? review.preview.sha256 : null)}
             />
             <span>{t("next.i2p.trust")}</span>
           </div>
-          {dnsProfileId === null && (
+          {dnsProfileId === null && !review.preview.su3Sha256 && (
             <p role="status">DNS · HTTPS · {t("next.rail.noneConfigured")}</p>
           )}
           <div className="flex justify-end gap-2">
@@ -236,6 +362,7 @@ export function I2pStarterList({
               disabled={busy}
               onClick={() => {
                 setReview(null);
+                setDraft(null);
                 setTrusted(null);
               }}
             >
@@ -311,6 +438,7 @@ export function I2pNames({ onChanged }: { onChanged: () => void }) {
   };
   return (
     <div className="flex flex-col gap-2 px-4 py-3 text-[13px] sm:px-6">
+      <p className="text-wv-secondary">{t("next.i2p.nameRisk")}</p>
       <TextField
         label={t("next.files.name")}
         value={draft.name}

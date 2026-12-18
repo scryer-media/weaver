@@ -1294,6 +1294,15 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Ενσωματωμένος",
   "next.i2p.shared": "Κοινόχρηστος δρομολογητής I2P",
   "next.i2p.list": "Αρχική λίστα I2P",
+  "next.i2p.outboundOnly": "Μόνο εξερχόμενες",
+  "next.i2p.nameRisk":
+    "Ελέγξτε τα ονόματα των tracker. Μια λάθος διεύθυνση μπορεί να στείλει αναγγελίες σε πλαστό tracker.",
+  "next.i2p.hopRisk": "Οι μικρότερες σήραγγες παρέχουν λιγότερη ιδιωτικότητα.",
+  "next.i2p.fetchList": "Λήψη υπογεγραμμένης λίστας από το GitHub",
+  "next.i2p.singleSource":
+    "Ένας μόνο διακομιστής θα επιλέξει όλους τους αρχικούς δρομολογητές.",
+  "next.i2p.editSources": "Επεξεργασία πηγών HTTPS ή χρήση τοπικού αρχείου SU3",
+  "next.i2p.httpsLines": "Πηγές HTTPS, ένα URL ανά γραμμή",
   "next.i2p.dnsHelp":
     "Αποθηκεύστε το ίδιο προσαρμοσμένο προφίλ DNS στον μεσολαβητή και τον δρομολογητή πριν από την εισαγωγή.",
   "next.i2p.signers": "Έμπιστοι υπογράφοντες",

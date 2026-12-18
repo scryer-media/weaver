@@ -1248,6 +1248,14 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Inbyggd",
   "next.i2p.shared": "Delad I2P-router",
   "next.i2p.list": "I2P-startlista",
+  "next.i2p.outboundOnly": "Endast utgående",
+  "next.i2p.nameRisk":
+    "Kontrollera trackernamnen. Fel adress kan skicka meddelanden till en falsk tracker.",
+  "next.i2p.hopRisk": "Kortare tunnlar ger sämre integritetsskydd.",
+  "next.i2p.fetchList": "Hämta signerad lista från GitHub",
+  "next.i2p.singleSource": "En enda värd väljer alla dina första routrar.",
+  "next.i2p.editSources": "Redigera HTTPS-källor eller använd en lokal SU3-fil",
+  "next.i2p.httpsLines": "HTTPS-källor, en URL per rad",
   "next.i2p.dnsHelp":
     "Spara samma anpassade DNS-profil för proxyn och routern före import.",
   "next.i2p.signers": "Betrodda undertecknare",

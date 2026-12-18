@@ -36,6 +36,12 @@ export const I2P_STATUS_QUERY = gql`
     i2pRouterStatus {
       state
       reason
+      supported
+      outboundOnly
+      sourceIssues {
+        position
+        reason
+      }
       counters {
         knownRouters
         tcpLinks
@@ -58,10 +64,17 @@ export const I2P_BOOTSTRAP_QUERY = gql`
   query I2pBootstrap {
     i2pBootstrap {
       sources
+      su3Sha256
       signers {
         name
       }
     }
+  }
+`;
+
+export const I2P_FETCH_MUTATION = gql`
+  mutation FetchI2pList {
+    fetchI2pList
   }
 `;
 
@@ -71,6 +84,7 @@ export const I2P_PREVIEW_QUERY = gql`
       version
       sha256
       sources
+      su3Sha256
       signers {
         name
         fingerprintSha256

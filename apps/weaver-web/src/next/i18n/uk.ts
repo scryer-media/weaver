@@ -1345,6 +1345,15 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Вбудований",
   "next.i2p.shared": "Спільний маршрутизатор I2P",
   "next.i2p.list": "Початковий список I2P",
+  "next.i2p.outboundOnly": "Лише вихідні з’єднання",
+  "next.i2p.nameRisk":
+    "Перевірте назви трекерів. Хибна адреса може спрямувати анонси на підроблений трекер.",
+  "next.i2p.hopRisk": "Коротші тунелі гірше захищають приватність.",
+  "next.i2p.fetchList": "Отримати підписаний список з GitHub",
+  "next.i2p.singleSource": "Один сервер вибере всі початкові маршрутизатори.",
+  "next.i2p.editSources":
+    "Редагувати джерела HTTPS або використати локальний файл SU3",
+  "next.i2p.httpsLines": "Джерела HTTPS, одна URL-адреса на рядок",
   "next.i2p.dnsHelp":
     "Перед імпортом збережіть однаковий власний профіль DNS для проксі й маршрутизатора.",
   "next.i2p.signers": "Довірені підписувачі",

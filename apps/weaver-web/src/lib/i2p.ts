@@ -8,6 +8,15 @@ import {
   type ProxyProfile,
 } from "./proxies.ts";
 
+/** Preserve a restored local route until the operator explicitly switches to SAM. */
+export function i2pModeChoices(mode: I2pMode, supported: boolean | undefined) {
+  const choices = [{ value: "EXTERNAL" as I2pMode, disabled: false }];
+  if (supported || mode === "BUILT_IN") {
+    choices.push({ value: "BUILT_IN", disabled: !supported });
+  }
+  return choices;
+}
+
 /** Only the external mode has a SAM endpoint. */
 export function i2pProxyInput(
   mode: I2pMode,
@@ -106,6 +115,9 @@ export interface I2pSettings {
 export interface I2pStatus {
   state: string;
   reason: string | null;
+  supported: boolean;
+  outboundOnly: boolean | null;
+  sourceIssues: { position: number; reason: string }[];
   counters: {
     knownRouters: number;
     tcpLinks: number;
@@ -118,6 +130,7 @@ export interface I2pStatus {
 
 export interface I2pBootstrap {
   sources: string[];
+  su3Sha256: string | null;
   signers: { name: string }[];
 }
 
@@ -125,6 +138,7 @@ export interface I2pPreview {
   version: number;
   sha256: string;
   sources: string[];
+  su3Sha256: string | null;
   signers: { name: string; fingerprintSha256: string }[];
   names: string[];
 }
@@ -167,7 +181,12 @@ export function settingsPatch(
   if (endpoint !== saved.publicEndpoint || (endpoint && rebind)) {
     changes.publicEndpoint = endpoint;
   }
-  if (draft.relay !== saved.relay) {
+  if (
+    draft.relay?.family !== saved.relay?.family ||
+    draft.relay?.sharePercent !== saved.relay?.sharePercent ||
+    draft.relay?.maxTunnels !== saved.relay?.maxTunnels ||
+    draft.relay?.stopAfterMs !== saved.relay?.stopAfterMs
+  ) {
     if (draft.relay) {
       // Drop GraphQL metadata before sending an input object.
       const { family, sharePercent, maxTunnels, stopAfterMs } = draft.relay;
@@ -193,6 +212,56 @@ export interface ReviewedList {
   preview: I2pPreview;
 }
 
+// Keep the exact submitted destinations available for the admin's review.
+// The server validates the records and returns canonical names in input order.
+export function reviewedList(json: string, preview: I2pPreview) {
+  const { names } = JSON.parse(json) as { names: I2pName[] };
+  if (!Array.isArray(names) || names.length !== preview.names.length)
+    throw new TypeError();
+  const destinations = names.map(({ name, addressBase64 }, index) => {
+    if (
+      name.toLowerCase() !== preview.names[index] ||
+      typeof addressBase64 !== "string" ||
+      !addressBase64
+    )
+      throw new TypeError();
+    return addressBase64;
+  });
+  return { json, preview, destinations };
+}
+
+// Editing is only offered for an already parsed proposal. Keep the signer
+// keys and tracker destinations, then submit new bytes for a fresh review.
+export async function editI2pSources(
+  review: ReviewedList,
+  sources: string,
+  upload?: Blob,
+) {
+  const document = JSON.parse(review.json);
+  if (upload) {
+    if (!upload.size || upload.size > 512 * 1024) throw new RangeError();
+    const bytes = new Uint8Array(await upload.arrayBuffer());
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    document.sources = [];
+    document.su3Base64 = btoa(text);
+  } else {
+    delete document.su3Base64;
+    document.sources = sources
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!document.sources.length || document.sources.length > 32)
+      throw new RangeError();
+  }
+  const json = JSON.stringify(document);
+  if (new TextEncoder().encode(json).length > 1024 * 1024)
+    throw new RangeError();
+  return json;
+}
+
 export function listConfirmation(
   review: ReviewedList | null,
   trustedDigest: string | null,
@@ -200,8 +269,8 @@ export function listConfirmation(
 ) {
   if (
     !review ||
-    dnsProfileId === null ||
-    dnsProfileId <= 0 ||
+    (!review.preview.su3Sha256 &&
+      (dnsProfileId === null || dnsProfileId <= 0)) ||
     !trustedDigest ||
     trustedDigest !== review.preview.sha256
   )

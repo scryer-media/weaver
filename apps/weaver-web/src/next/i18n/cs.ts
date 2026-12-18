@@ -1278,6 +1278,14 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Vestavěný",
   "next.i2p.shared": "Sdílený směrovač I2P",
   "next.i2p.list": "Počáteční seznam I2P",
+  "next.i2p.outboundOnly": "Pouze odchozí",
+  "next.i2p.nameRisk":
+    "Ověřte názvy trackerů. Chybná adresa může posílat hlášení falešnému trackeru.",
+  "next.i2p.hopRisk": "Kratší tunely poskytují méně soukromí.",
+  "next.i2p.fetchList": "Stáhnout podepsaný seznam z GitHubu",
+  "next.i2p.singleSource": "Všechny počáteční směrovače vybere jediný server.",
+  "next.i2p.editSources": "Upravit zdroje HTTPS nebo použít místní soubor SU3",
+  "next.i2p.httpsLines": "Zdroje HTTPS, jedna adresa URL na řádek",
   "next.i2p.dnsHelp":
     "Před importem uložte pro proxy i směrovač stejný vlastní profil DNS.",
   "next.i2p.signers": "Důvěryhodní podepisující",

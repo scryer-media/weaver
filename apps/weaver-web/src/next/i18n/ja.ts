@@ -1255,6 +1255,14 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "内蔵",
   "next.i2p.shared": "共有 I2P ルーター",
   "next.i2p.list": "I2P 初期リスト",
+  "next.i2p.outboundOnly": "送信のみ",
+  "next.i2p.nameRisk":
+    "トラッカー名を確認してください。アドレスが誤っていると、偽のトラッカーに通知を送るおそれがあります。",
+  "next.i2p.hopRisk": "トンネルが短いほどプライバシー保護が弱くなります。",
+  "next.i2p.fetchList": "GitHub から署名済みリストを取得",
+  "next.i2p.singleSource": "最初のルーターはすべて 1 つのホストが選びます。",
+  "next.i2p.editSources": "HTTPS ソースを編集するかローカル SU3 ファイルを使用",
+  "next.i2p.httpsLines": "HTTPS ソース（1 行に 1 URL）",
   "next.i2p.dnsHelp":
     "インポート前に、プロキシとルーターで同じカスタム DNS プロファイルを保存してください。",
   "next.i2p.signers": "信頼する署名者",

@@ -39,7 +39,12 @@ function RouterStatus({ status }: { status: I2pStatus }) {
   return (
     <div className="min-w-0 text-[13px]">
       <p className="font-medium break-words">
-        {[status.state, status.reason]
+        {[
+          status.state,
+          status.reason,
+          status.supported === false && t("next.download.reason.unsupported"),
+          status.outboundOnly && t("next.i2p.outboundOnly"),
+        ]
           .filter(Boolean)
           .join(" · ")
           .replaceAll("_", " ")}
@@ -54,6 +59,11 @@ function RouterStatus({ status }: { status: I2pStatus }) {
           {t("next.i2p.relay")} {c.relayedTunnels}
         </p>
       )}
+      {status.sourceIssues?.map((issue) => (
+        <p key={issue.position} className="mt-1 text-wv-error-text">
+          {t("next.i2p.list")} #{issue.position} · {issue.reason}
+        </p>
+      ))}
     </div>
   );
 }
@@ -66,13 +76,15 @@ export function I2pRouterSettings({
   onClose: () => void;
 }) {
   const t = useTranslate();
-  const [read, reload] = useQuery<{ i2pRouterSettings: I2pSettings }>({
-    query: I2P_SETTINGS_QUERY,
-    requestPolicy: "network-only",
-  });
   const [status, refresh] = useQuery<{ i2pRouterStatus: I2pStatus }>({
     query: I2P_STATUS_QUERY,
     requestPolicy: "network-only",
+  });
+  const supported = status.data?.i2pRouterStatus.supported;
+  const [read, reload] = useQuery<{ i2pRouterSettings: I2pSettings }>({
+    query: I2P_SETTINGS_QUERY,
+    requestPolicy: "network-only",
+    pause: !supported,
   });
   const refreshStatus = () => refresh({ requestPolicy: "network-only" });
   return (
@@ -104,7 +116,12 @@ export function I2pRouterSettings({
           {t("action.refresh")}
         </SecondaryButton>
       </div>
-      {read.error ? (
+      {supported === false ? (
+        <>
+          <SectionHeader label={t("next.i2p.names")} sticky={false} />
+          <I2pNames onChanged={refreshStatus} />
+        </>
+      ) : supported === undefined ? null : read.error ? (
         <SecondaryButton
           onClick={() => reload({ requestPolicy: "network-only" })}
         >

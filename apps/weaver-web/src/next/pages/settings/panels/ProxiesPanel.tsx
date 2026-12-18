@@ -5,6 +5,7 @@ import { useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "urql";
 import {
   DELETE_PROXY_MUTATION,
+  I2P_SUPPORT_QUERY,
   PROXY_PROFILES_QUERY,
   RESET_PROXY_TRUST_MUTATION,
   SAVE_PROXY_MUTATION,
@@ -20,7 +21,7 @@ import {
   type VpnProxyLink,
 } from "@/lib/vpn-accounts";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import { i2pProxyInput, tunnelRanges } from "@/lib/i2p";
+import { i2pModeChoices, i2pProxyInput, tunnelRanges } from "@/lib/i2p";
 import {
   I2P_DEFAULT_TUNNELS,
   I2P_SAM_PORT,
@@ -736,6 +737,9 @@ export function ProxyEditor({
   const [form, setForm] = useState<ProxyForm>(() =>
     editing ? formFor(editing) : NEW_PROXY,
   );
+  const [{ data: support }] = useQuery<{
+    i2pRouterStatus: { supported: boolean };
+  }>({ query: I2P_SUPPORT_QUERY, pause: form.kind !== "I2P" });
   // A stored profile opens on its details; a new one on the file most people have them in.
   const [start, setStart] = useState<WireguardStart>(
     editing ? "manual" : "upload",
@@ -995,6 +999,7 @@ export function ProxyEditor({
   const isSsh = form.kind === "SSH";
   const isI2p = form.kind === "I2P";
   const builtIn = isI2p && form.i2pMode === "BUILT_IN";
+  const supported = support?.i2pRouterStatus.supported;
   /** A WireGuard profile's details stay shut until it is known where they come from. */
   const detailsOpen = !isWireguard || start === "manual";
 
@@ -1086,18 +1091,20 @@ export function ProxyEditor({
             id: "i2pMode",
             label: t("next.proxies.i2pMode"),
             control: {
-              kind: "select" as const,
+              kind:
+                builtIn && !supported
+                  ? ("segmented" as const)
+                  : ("select" as const),
               value: form.i2pMode,
-              options: [
-                {
-                  value: "EXTERNAL",
-                  label: t("next.proxies.i2pModeExternal"),
-                },
-                {
-                  value: "BUILT_IN",
-                  label: t("next.proxies.i2pModeBuiltIn"),
-                },
-              ],
+              options: i2pModeChoices(form.i2pMode, supported).map(
+                (option) => ({
+                  ...option,
+                  label:
+                    option.value === "EXTERNAL"
+                      ? t("next.proxies.i2pModeExternal")
+                      : t("next.proxies.i2pModeBuiltIn"),
+                }),
+              ),
               onChange: (next: string) =>
                 patch({
                   i2pMode: next as I2pMode,
@@ -1339,6 +1346,7 @@ export function ProxyEditor({
   const i2pField = (key: keyof I2pTunnels, label: string): FieldSpec => ({
     id: key,
     label,
+    help: key.endsWith("Length") ? t("next.i2p.hopRisk") : undefined,
     control: {
       kind: "number",
       value: form.i2p[key],
@@ -1566,9 +1574,13 @@ export function ProxyEditor({
         testId={testIds.dialog("proxy")}
         width={620}
         sections={sections}
-        error={error}
+        error={
+          builtIn && supported === false
+            ? t("next.refusal.I2P_BUILTIN_UNAVAILABLE")
+            : error
+        }
         busy={busy}
-        saveDisabled={!detailsOpen}
+        saveDisabled={!detailsOpen || (builtIn && !supported)}
         onSave={() => void save()}
         onDismiss={onClose}
         onDelete={editing ? () => setConfirmRemove(editing) : undefined}

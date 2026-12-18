@@ -1284,6 +1284,14 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Уграђени",
   "next.i2p.shared": "Дељени I2P рутер",
   "next.i2p.list": "Почетни I2P списак",
+  "next.i2p.outboundOnly": "Само одлазне везе",
+  "next.i2p.nameRisk":
+    "Проверите називе трекера. Погрешна адреса може усмерити најаве ка лажном трекеру.",
+  "next.i2p.hopRisk": "Краћи тунели нуде мање приватности.",
+  "next.i2p.fetchList": "Преузми потписани списак са GitHub-а",
+  "next.i2p.singleSource": "Један сервер ће изабрати све почетне рутере.",
+  "next.i2p.editSources": "Уреди HTTPS изворе или користи локалну SU3 датотеку",
+  "next.i2p.httpsLines": "HTTPS извори, један URL по реду",
   "next.i2p.dnsHelp":
     "Пре увоза сачувајте исти прилагођени DNS профил за прокси и рутер.",
   "next.i2p.signers": "Поуздани потписници",

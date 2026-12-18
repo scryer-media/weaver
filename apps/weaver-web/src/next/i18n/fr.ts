@@ -1282,6 +1282,15 @@ export const nextFr: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Intégré",
   "next.i2p.shared": "Routeur I2P partagé",
   "next.i2p.list": "Liste de démarrage I2P",
+  "next.i2p.outboundOnly": "Sortant uniquement",
+  "next.i2p.nameRisk":
+    "Vérifiez les noms des trackers. Une mauvaise adresse peut envoyer les annonces à un imposteur.",
+  "next.i2p.hopRisk": "Les tunnels plus courts protègent moins la vie privée.",
+  "next.i2p.fetchList": "Récupérer la liste signée sur GitHub",
+  "next.i2p.singleSource": "Un seul hôte choisira tous les routeurs initiaux.",
+  "next.i2p.editSources":
+    "Modifier les sources HTTPS ou utiliser un fichier SU3 local",
+  "next.i2p.httpsLines": "Sources HTTPS, une URL par ligne",
   "next.i2p.dnsHelp":
     "Avant l’import, enregistrez le même profil DNS personnalisé pour le proxy et le routeur.",
   "next.i2p.signers": "Signataires de confiance",

@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { dirname, join } from "node:path";
+import { buildSchema, graphql } from "graphql";
+import { createServer } from "vite";
+import { testIds } from "../../src/next/testids/settings.ts";
+
+const { chromium } = await import(
+  process.env.PLAYWRIGHT_MODULE_PATH ?? "playwright"
+);
+const { expect } = await import(
+  process.env.PLAYWRIGHT_MODULE_PATH
+    ? join(dirname(process.env.PLAYWRIGHT_MODULE_PATH), "test.mjs")
+    : "playwright/test"
+);
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const schema = buildSchema(
+  await readFile(
+    new URL("../../../../api/graphql/schema.graphql", import.meta.url),
+    "utf8",
+  ),
+);
+
+async function open(t, dns) {
+  const server = await createServer({
+    cacheDir: "node_modules/.vite/browser-i2p",
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  t.after(() => server.close());
+  await server.listen();
+  const root = `http://127.0.0.1:${server.httpServer.address().port}`;
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const calls = [];
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  const destination = Buffer.alloc(391, 7);
+  destination.set([5, 0, 4, 0, 7, 0, 0], 384);
+  const proposal = {
+    version: 1,
+    sources: ["https://seed.invalid/"],
+    names: [
+      { name: "TEST.i2p", addressBase64: destination.toString("base64") },
+    ],
+    signers: [
+      {
+        name: "fixture",
+        modulusBase64: Buffer.alloc(512, 129).toString("base64"),
+      },
+    ],
+  };
+  let saved = { sources: [], signers: [], su3Sha256: null };
+  await page.route("**/*", (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== root) {
+      errors.push("Unexpected network request");
+      return route.abort();
+    }
+    if (url.pathname !== "/graphql") return route.continue();
+    const { query, operationName, variables } = req.postDataJSON();
+    calls.push({ operationName, variables });
+    // Exercise production selection sets against the checked-in schema.
+    // Verification and storage are covered separately by the daemon tests.
+    const reply = async (rootValue) => {
+      const result = await graphql({
+        schema,
+        rootValue,
+        source: query,
+        operationName,
+        variableValues: variables,
+      });
+      if (result.errors) errors.push(...result.errors.map((e) => e.message));
+      return route.fulfill({ json: result });
+    };
+    if (operationName === "I2pBootstrap") return reply({ i2pBootstrap: saved });
+    if (operationName === "FetchI2pList")
+      return reply({ fetchI2pList: JSON.stringify(proposal) });
+    const doc = JSON.parse(variables.json);
+    const view = {
+      version: doc.version,
+      sources: doc.sources,
+      names: doc.names.map(({ name }) => name.toLowerCase()),
+      signers: doc.signers.map(({ name, modulusBase64 }) => ({
+        name,
+        fingerprintSha256: digest(Buffer.from(modulusBase64, "base64")),
+      })),
+      sha256: digest(variables.json),
+      su3Sha256: doc.su3Base64
+        ? digest(Buffer.from(doc.su3Base64, "base64"))
+        : null,
+    };
+    if (operationName === "PreviewI2pList")
+      return reply({ previewI2pList: view });
+    assert.equal(operationName, "AcceptI2pList");
+    assert.equal(variables.sha256, view.sha256);
+    assert.equal(variables.trusted, true);
+    saved = view;
+    return reply({ acceptI2pList: true });
+  });
+  await page.goto(root + "/tests/browser/i2p.html" + (dns ? "?dns" : ""));
+  const action = (name) => page.getByTestId(testIds.tableAction("i2p-" + name));
+  const field = (name) => page.getByTestId(testIds.field("i2p-" + name));
+  await page.getByTestId(testIds.tableEmpty("i2p-sources")).waitFor();
+  assert.deepEqual(
+    calls.map((c) => c.operationName),
+    ["I2pBootstrap"],
+  );
+  await action("fetch-list").click();
+  await page.getByTestId(testIds.sectionNote("i2p-proposal")).waitFor();
+  await field("trust").click();
+  await action("edit-sources").click();
+  return { page, action, field, calls, proposal };
+}
+
+test("a changed proposal requires a fresh review before replacing trust", async (t) => {
+  const { page, action, field, calls, proposal } = await open(t, true);
+  await field("https-sources").fill(
+    "https://other.invalid/\nhttps://second.invalid/",
+  );
+  await action("preview-edits").click();
+  await page
+    .getByTestId(testIds.sectionNote("i2p-proposal"))
+    .waitFor({ state: "detached" });
+  await expect(
+    action("accept"),
+    "a new source set needs fresh consent",
+  ).toBeDisabled();
+  assert.equal(
+    calls.some((c) => c.operationName === "AcceptI2pList"),
+    false,
+  );
+  await field("trust").click();
+  await action("accept").click();
+  await action("sources").waitFor();
+  // Secondary evidence: editing the sources preserved all destination bindings.
+  const accepted = calls.find((c) => c.operationName === "AcceptI2pList");
+  assert.deepEqual(JSON.parse(accepted.variables.json).names, proposal.names);
+  assert.deepEqual(
+    JSON.parse(accepted.variables.json).signers,
+    proposal.signers,
+  );
+  assert.deepEqual(JSON.parse(accepted.variables.json).sources, [
+    "https://other.invalid/",
+    "https://second.invalid/",
+  ]);
+});
+
+test("a local SU3 replaces HTTPS and can be accepted without DNS", async (t) => {
+  const { action, field, calls } = await open(t, false);
+  const buffer = Buffer.from([0, 1, 2, 255]);
+  await field("su3").setInputFiles({
+    name: "file.su3",
+    mimeType: "application/octet-stream",
+    buffer,
+  });
+  await action("edit-sources").waitFor();
+  await field("trust").click();
+  await action("accept").click();
+  await action("sources").waitFor();
+  // Secondary evidence: the exact bytes replaced every remote source.
+  const accepted = calls.find((c) => c.operationName === "AcceptI2pList");
+  const doc = JSON.parse(accepted.variables.json);
+  assert.equal(doc.su3Base64, buffer.toString("base64"));
+  assert.deepEqual(doc.sources, []);
+});

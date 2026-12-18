@@ -1271,6 +1271,16 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Sisäänrakennettu",
   "next.i2p.shared": "Jaettu I2P-reititin",
   "next.i2p.list": "I2P-aloitusluettelo",
+  "next.i2p.outboundOnly": "Vain lähtevät",
+  "next.i2p.nameRisk":
+    "Varmista seurantapalvelinten nimet. Väärä osoite voi ohjata ilmoitukset huijarille.",
+  "next.i2p.hopRisk": "Lyhyemmät tunnelit suojaavat yksityisyyttä heikommin.",
+  "next.i2p.fetchList": "Hae allekirjoitettu luettelo GitHubista",
+  "next.i2p.singleSource":
+    "Yksi palvelin valitsee kaikki ensimmäiset reitittimet.",
+  "next.i2p.editSources":
+    "Muokkaa HTTPS-lähteitä tai käytä paikallista SU3-tiedostoa",
+  "next.i2p.httpsLines": "HTTPS-lähteet, yksi URL-osoite riville",
   "next.i2p.dnsHelp":
     "Tallenna sama mukautettu DNS-profiili välityspalvelimelle ja reitittimelle ennen tuontia.",
   "next.i2p.signers": "Luotetut allekirjoittajat",

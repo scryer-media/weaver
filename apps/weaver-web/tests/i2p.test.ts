@@ -6,14 +6,32 @@ import assert from "node:assert/strict";
 import { I2P_DEFAULT_TUNNELS, I2P_SAM_PORT } from "../src/lib/proxies.ts";
 import {
   compatibleDns,
+  editI2pSources,
+  i2pModeChoices,
   i2pProxyInput,
   tunnelRanges,
   listConfirmation,
   readI2pList,
+  reviewedList,
   settingsPatch,
   type I2pSettings,
   type ReviewedList,
 } from "../src/lib/i2p.ts";
+
+test("the picker offers local routing only with confirmed server support", () => {
+  const external = { value: "EXTERNAL", disabled: false };
+  for (const supported of [undefined, false]) {
+    assert.deepEqual(i2pModeChoices("EXTERNAL", supported), [external]);
+    assert.deepEqual(i2pModeChoices("BUILT_IN", supported), [
+      external,
+      { value: "BUILT_IN", disabled: true },
+    ]);
+  }
+  assert.deepEqual(i2pModeChoices("EXTERNAL", true), [
+    external,
+    { value: "BUILT_IN", disabled: false },
+  ]);
+});
 
 test("switching to built-in drops the SAM endpoint and GraphQL metadata", () => {
   const received = { ...I2P_DEFAULT_TUNNELS, __typename: "I2pTunnels" };
@@ -128,6 +146,21 @@ test("relay can be turned off and GraphQL metadata never enters an input object"
     stopAfterMs: 0,
   };
   const enabled = { ...saved, relay: { ...options, __typename: "I2pRelay" } };
+  assert.deepEqual(
+    settingsPatch(enabled, { ...saved, relay: { ...options } }, false),
+    {},
+  );
+  for (const change of [
+    { family: "IPV6" as const },
+    { sharePercent: 70 },
+    { maxTunnels: 500 },
+    { stopAfterMs: 1000 },
+  ]) {
+    const relay = { ...options, ...change };
+    assert.deepEqual(settingsPatch(enabled, { ...saved, relay }, false), {
+      relay,
+    });
+  }
   assert.deepEqual(settingsPatch(saved, enabled, false), { relay: options });
   assert.deepEqual(settingsPatch(enabled, saved, false), { relay: null });
 });
@@ -157,12 +190,35 @@ test("starter list reads only bounded UTF-8 without normalization", async () => 
   await assert.rejects(readI2pList(huge), RangeError);
 });
 
+test("review pairs each canonical tracker name with its submitted destination", () => {
+  const json = JSON.stringify({
+    names: [
+      { name: "First.i2p", addressBase64: "A" },
+      { name: "second.i2p", addressBase64: "B" },
+    ],
+  });
+  const preview = {
+    version: 1,
+    sha256: "a".repeat(64),
+    su3Sha256: null,
+    sources: [],
+    names: ["first.i2p", "second.i2p"],
+    signers: [],
+  };
+  assert.deepEqual(reviewedList(json, preview).destinations, ["A", "B"]);
+  assert.throws(() => reviewedList(json, { ...preview, names: [] }));
+  assert.throws(() =>
+    reviewedList(json, { ...preview, names: preview.names.toReversed() }),
+  );
+});
+
 test("list acceptance requires saved DNS and trust in the current digest", () => {
   const review: ReviewedList = {
     json: "{ }\n",
     preview: {
       version: 1,
       sha256: "a".repeat(64),
+      su3Sha256: null,
       sources: [],
       names: [],
       signers: [],
@@ -179,4 +235,49 @@ test("list acceptance requires saved DNS and trust in the current digest", () =>
     sha256: digest,
     trusted: true,
   });
+  review.preview.su3Sha256 = "c".repeat(64);
+  assert.ok(listConfirmation(review, digest, null));
+  assert.equal(listConfirmation(review, "b".repeat(64), null), null);
+});
+
+test("editing a reviewed list replaces only the sources and bounds SU3 before reading", async () => {
+  const original = {
+    version: 1,
+    sources: ["https://seed.invalid"],
+    signers: [{ name: "key" }],
+    names: [],
+  };
+  const review: ReviewedList = {
+    json: JSON.stringify(original),
+    preview: {
+      ...original,
+      signers: [],
+      sha256: "a".repeat(64),
+      su3Sha256: null,
+    },
+  };
+  const json = await editI2pSources(
+    review,
+    "",
+    new Blob([new Uint8Array([0, 255])]),
+  );
+  assert.deepEqual(JSON.parse(json), {
+    ...original,
+    sources: [],
+    su3Base64: "AP8=",
+  });
+  assert.deepEqual(
+    JSON.parse(
+      await editI2pSources({ ...review, json }, " https://other.invalid\n"),
+    ),
+    {
+      ...original,
+      sources: ["https://other.invalid"],
+    },
+  );
+  const huge = new Blob([new Uint8Array(512 * 1024 + 1)]);
+  huge.arrayBuffer = async () => assert.fail("must bound before reading");
+  await assert.rejects(editI2pSources(review, "", huge), RangeError);
+  await assert.rejects(editI2pSources(review, "a\n".repeat(33)), RangeError);
+  assert.equal(review.json, JSON.stringify(original));
 });

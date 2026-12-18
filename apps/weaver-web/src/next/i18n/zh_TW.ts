@@ -1189,6 +1189,14 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "內建",
   "next.i2p.shared": "共用 I2P 路由器",
   "next.i2p.list": "I2P 初始清單",
+  "next.i2p.outboundOnly": "僅限傳出",
+  "next.i2p.nameRisk":
+    "請核對各個 Tracker 的名稱。位址錯誤可能會將通告傳送給冒充者。",
+  "next.i2p.hopRisk": "通道越短，隱私保護越弱。",
+  "next.i2p.fetchList": "從 GitHub 取得已簽署的清單",
+  "next.i2p.singleSource": "所有初始路由器將由單一主機選擇。",
+  "next.i2p.editSources": "編輯 HTTPS 來源或使用本機 SU3 檔案",
+  "next.i2p.httpsLines": "HTTPS 來源，每行一個網址",
   "next.i2p.dnsHelp":
     "匯入前，請為代理伺服器和路由器儲存相同的自訂 DNS 設定檔。",
   "next.i2p.signers": "信任的簽署者",

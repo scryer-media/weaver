@@ -1232,6 +1232,14 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "내장",
   "next.i2p.shared": "공유 I2P 라우터",
   "next.i2p.list": "I2P 시작 목록",
+  "next.i2p.outboundOnly": "발신 전용",
+  "next.i2p.nameRisk":
+    "트래커 이름을 확인하세요. 주소가 잘못되면 가짜 트래커에 알림이 전송될 수 있습니다.",
+  "next.i2p.hopRisk": "터널이 짧을수록 개인정보 보호 수준이 낮아집니다.",
+  "next.i2p.fetchList": "GitHub에서 서명된 목록 가져오기",
+  "next.i2p.singleSource": "한 호스트가 초기 라우터를 모두 선택합니다.",
+  "next.i2p.editSources": "HTTPS 소스 편집 또는 로컬 SU3 파일 사용",
+  "next.i2p.httpsLines": "HTTPS 소스, 한 줄에 URL 하나",
   "next.i2p.dnsHelp":
     "가져오기 전에 같은 사용자 지정 DNS 프로필을 프록시와 라우터에 저장하세요.",
   "next.i2p.signers": "신뢰하는 서명자",

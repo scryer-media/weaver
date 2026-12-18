@@ -1270,6 +1270,16 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Beépített",
   "next.i2p.shared": "Közös I2P-útválasztó",
   "next.i2p.list": "I2P-indítólista",
+  "next.i2p.outboundOnly": "Csak kimenő",
+  "next.i2p.nameRisk":
+    "Ellenőrizze a trackerek nevét. Hibás cím esetén a bejelentések hamis trackerhez kerülhetnek.",
+  "next.i2p.hopRisk": "A rövidebb alagutak kevésbé védik a magánszférát.",
+  "next.i2p.fetchList": "Aláírt lista lekérése a GitHubról",
+  "next.i2p.singleSource":
+    "Egyetlen kiszolgáló választja ki az összes kezdeti útválasztót.",
+  "next.i2p.editSources":
+    "HTTPS-források szerkesztése vagy helyi SU3-fájl használata",
+  "next.i2p.httpsLines": "HTTPS-források, soronként egy URL",
   "next.i2p.dnsHelp":
     "Importálás előtt mentse ugyanazt az egyéni DNS-profilt a proxyhoz és az útválasztóhoz.",
   "next.i2p.signers": "Megbízható aláírók",
