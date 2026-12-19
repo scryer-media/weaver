@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     Env,
-    events::DatagramLoss,
+    events::{DatagramLoss, DialEnd},
     streaming::{Dispatch, Outbound, Streams},
     tunnels::TunnelId,
     worker::Workers,
@@ -419,7 +419,7 @@ impl<E: Env + Sync> Pump<E> {
                 dial.stream = Some((stream, opened));
                 self.by_stream.insert(stream, id);
             }
-            Err(_) => self.answer(id, Err(Error::Busy)),
+            Err(_) => self.answer(id, DialEnd::Refused, Err(Error::Busy)),
         }
     }
 
@@ -437,8 +437,9 @@ impl<E: Env + Sync> Pump<E> {
         Some(dial)
     }
 
-    fn answer(&mut self, id: u64, result: Result<Opened>) {
+    fn answer(&mut self, id: u64, end: DialEnd, result: Result<Opened>) {
         if let Some(dial) = self.take(id) {
+            self.streams.dialled(end);
             let _ = dial.reply.send(result);
         }
     }
@@ -446,11 +447,11 @@ impl<E: Env + Sync> Pump<E> {
     // Free dial `id` without an answer, resetting a stream whose SYN went
     // out, rather than wait for DIAL_TIMEOUT.
     fn end(&mut self, id: u64) {
-        if let Some(Dial {
-            stream: Some((stream, _)),
-            ..
-        }) = self.take(id)
-        {
+        let Some(dial) = self.take(id) else {
+            return;
+        };
+        self.streams.dialled(DialEnd::Left);
+        if let Some((stream, _)) = dial.stream {
             self.streams.abandon(stream);
         }
     }
@@ -467,13 +468,14 @@ impl<E: Env + Sync> Pump<E> {
             let Some(dial) = self.take(id) else {
                 continue;
             };
-            let cause = match dial.stream {
+            let (end, cause) = match dial.stream {
                 Some((stream, _)) => {
                     self.streams.abandon(stream);
-                    Unreached::Unanswered
+                    (DialEnd::Unanswered, Unreached::Unanswered)
                 }
-                None => Unreached::NoReply,
+                None => (DialEnd::NoReply, Unreached::NoReply),
             };
+            self.streams.dialled(end);
             let _ = dial.reply.send(Err(Error::Open(cause)));
         }
     }
@@ -524,12 +526,16 @@ impl<E: Env + Sync> Pump<E> {
                 && let Some((_, stream)) = dial.stream
             {
                 if !self.streams.is_established(id).unwrap_or(false) {
+                    self.streams.dialled(DialEnd::Unanswered);
                     let _ = dial.reply.send(Err(Error::Open(Unreached::Unanswered)));
                 } else if let Err(Ok(stream)) = dial.reply.send(Ok(stream)) {
                     // The caller left before the answer: never keep the
                     // peer's stream open with no reader.
+                    self.streams.dialled(DialEnd::Left);
                     drop(stream);
                     self.streams.abandon(id);
+                } else {
+                    self.streams.dialled(DialEnd::Opened);
                 }
             }
         }
@@ -580,12 +586,14 @@ impl<E: Env + Sync> Pump<E> {
                     .then(|| self.budget.charge(Class::Control, DIAL_BYTES).ok())
                     .flatten();
                 let Some(charge) = charge else {
+                    self.streams.dialled(DialEnd::Full);
                     let _ = reply.send(Err(Error::Busy));
                     return Ok(());
                 };
                 // The peer's sessions are promised room to grow while the
                 // dial and its stream live; with none left, it is refused.
                 if let Err(error) = self.crypto.as_mut().unwrap().promise(peer) {
+                    self.streams.dialled(DialEnd::Sessions);
                     let _ = reply.send(Err(error));
                     return Ok(());
                 }
@@ -1090,7 +1098,7 @@ impl<E: Env + Sync> Pump<E> {
                 for id in dials {
                     match &result {
                         Ok(dest) => self.dial(dest.clone(), id),
-                        Err(e) => self.answer(id, Err(*e)),
+                        Err(e) => self.answer(id, DialEnd::Lease, Err(*e)),
                     }
                 }
             }

@@ -34,10 +34,12 @@ mod scheduler;
 mod shrink;
 mod tally;
 #[cfg(test)]
+pub(crate) use tally::EVERY as REPORT_EVERY;
+#[cfg(test)]
 mod tests;
 mod window;
 
-use crate::events::{OpenFailure, StreamEnd};
+use crate::events::{DialEnd, OpenFailure, StreamEnd};
 pub(crate) use dispatch::{Dispatch, Receipt};
 #[cfg(test)]
 pub(crate) use dispatch::{measure_paths, measure_resends, observed_paths, observed_resends};
@@ -522,6 +524,12 @@ impl Streams {
             return share.min(cap);
         }
         share
+    }
+
+    /// Count a dial the address's pump ended; it goes with the stream
+    /// counts.
+    pub(crate) fn dialled(&mut self, end: DialEnd) {
+        self.tally.dialled(end);
     }
 
     /// Send the counts that moved, at most once per report interval.

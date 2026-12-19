@@ -14,12 +14,12 @@ use std::sync::{
 };
 
 use weaver_i2p_router::events::{
-    Admission, Attempt, Budget, Build, Built, Class, Datagram, Decline, Dial, Direction, Event,
-    Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseSet, LeaseSource, Link, LinkError,
-    Lookup, LookupEnd, LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathChange,
-    PathHalf, Pool, ROUND_TRIP_BOUNDS_MS, RecordSource, Refusal, Removal, Reseed, ResetCause,
-    STREAM_SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Stream, StreamEnd, StreamSignal,
-    Transport, Trigger, Tunnel,
+    Admission, Attempt, Budget, Build, Built, Class, Datagram, Decline, Dial, DialEnd, Direction,
+    Event, Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseSet, LeaseSource, Link,
+    LinkError, Lookup, LookupEnd, LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass,
+    PathChange, PathHalf, Pool, ROUND_TRIP_BOUNDS_MS, RecordSource, Refusal, Removal, Reseed,
+    ResetCause, STREAM_SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Stream, StreamEnd,
+    StreamSignal, Transport, Trigger, Tunnel,
 };
 
 /// Histogram bucket bounds in milliseconds. The last bucket is open.
@@ -69,6 +69,7 @@ const SOURCE: usize = LeaseSource::VALUES.len();
 const REMOVAL: usize = Removal::VALUES.len();
 const CLASS: usize = Class::VALUES.len();
 const OPEN_FAILURE: usize = OpenFailure::VALUES.len();
+const DIAL_END: usize = DialEnd::VALUES.len();
 const RESET: usize = ResetCause::VALUES.len();
 const END: usize = StreamEnd::VALUES.len();
 const LOSS: usize = LossRule::VALUES.len();
@@ -278,6 +279,7 @@ pub struct Events {
     drained_bytes: Counts<1>,
     budget_exhausted: Counts<CLASS>,
     stream_open_failures: Counts<OPEN_FAILURE>,
+    stream_dials: Counts<DIAL_END>,
     stream_resets_sent: Counts<RESET>,
     streams_closed: Counts<END>,
     stream_bytes: Sizes,
@@ -448,6 +450,7 @@ impl Events {
             drained_bytes: Counts::new(),
             budget_exhausted: Counts::new(),
             stream_open_failures: Counts::new(),
+            stream_dials: Counts::new(),
             stream_resets_sent: Counts::new(),
             streams_closed: Counts::new(),
             stream_bytes: Sizes::new(),
@@ -679,6 +682,10 @@ impl Events {
                 self.stream_open_failures.add(cause.id(), u64::from(count));
                 true
             }
+            Stream::Dialled { end, count } => {
+                self.stream_dials.add(end.id(), u64::from(count));
+                end != DialEnd::Opened
+            }
             Stream::ResetSent { cause, count } => {
                 self.stream_resets_sent.add(cause.id(), u64::from(count));
                 true
@@ -744,6 +751,9 @@ impl Events {
 
     pub fn stream_open_failures(&self, cause: OpenFailure) -> u64 {
         self.stream_open_failures.get(cause.id())
+    }
+    pub fn stream_dials(&self, end: DialEnd) -> u64 {
+        self.stream_dials.get(end.id())
     }
     pub fn stream_resets_sent(&self, cause: ResetCause) -> u64 {
         self.stream_resets_sent.get(cause.id())
@@ -1148,6 +1158,35 @@ mod tests {
         let recent: Vec<_> = events.recent().into_iter().map(|(_, e)| e).collect();
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0], refused);
+    }
+
+    #[test]
+    fn dial_ends_land_in_their_counters_and_only_the_failures_in_the_ring() {
+        let events = Events::new();
+        let dialled = |end, count| Event::Stream(Stream::Dialled { end, count });
+        let lease = dialled(DialEnd::Lease, 2);
+        for event in [
+            dialled(DialEnd::Opened, 5),
+            lease,
+            dialled(DialEnd::Opened, 1),
+        ] {
+            events.record(&event, 1);
+        }
+        for &end in DialEnd::VALUES {
+            let want = match end {
+                DialEnd::Opened => 6,
+                DialEnd::Lease => 2,
+                DialEnd::Full
+                | DialEnd::Sessions
+                | DialEnd::Refused
+                | DialEnd::NoReply
+                | DialEnd::Unanswered
+                | DialEnd::Left => 0,
+            };
+            assert_eq!(events.stream_dials(end), want, "{end:?}");
+        }
+        let recent: Vec<_> = events.recent().into_iter().map(|(_, e)| e).collect();
+        assert_eq!(recent, [lease]);
     }
 
     #[test]

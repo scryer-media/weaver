@@ -9,18 +9,20 @@ use super::limits::Limit;
 use crate::{
     Env,
     events::{
-        Event, Label, LossRule, MoveCause, OpenFailure, PathChange, PathHalf, ROUND_TRIP_BOUNDS_MS,
-        ResetCause, STREAM_SIZE_BOUNDS_BYTES, SendLimit, Stream, StreamEnd, StreamSignal,
+        DialEnd, Event, Label, LossRule, MoveCause, OpenFailure, PathChange, PathHalf,
+        ROUND_TRIP_BOUNDS_MS, ResetCause, STREAM_SIZE_BOUNDS_BYTES, SendLimit, Stream, StreamEnd,
+        StreamSignal,
     },
 };
 
 /// The shortest time between two reports of an address's stream counts.
-pub(super) const EVERY: Duration = Duration::from_secs(10);
+pub(crate) const EVERY: Duration = Duration::from_secs(10);
 
 const END: usize = StreamEnd::VALUES.len();
 const SIZES: usize = STREAM_SIZE_BOUNDS_BYTES.len() + 1;
 const TRIPS: usize = ROUND_TRIP_BOUNDS_MS.len() + 1;
 const FAILURE: usize = OpenFailure::VALUES.len();
+const DIAL: usize = DialEnd::VALUES.len();
 const RESET: usize = ResetCause::VALUES.len();
 const SIGNAL: usize = StreamSignal::VALUES.len();
 const LOSS: usize = LossRule::VALUES.len();
@@ -35,6 +37,7 @@ pub(super) struct Tally {
     sized: [u32; SIZES],
     round_trips: [(u32, u64); TRIPS],
     open_failed: [u32; FAILURE],
+    dialled: [u32; DIAL],
     reset_sent: [u32; RESET],
     reset_received: u32,
     signals: [u32; SIGNAL],
@@ -71,6 +74,11 @@ impl Tally {
 
     pub fn open_failed(&mut self, cause: OpenFailure) {
         add(&mut self.open_failed[cause.id()], 1);
+        self.moved_any = true;
+    }
+
+    pub fn dialled(&mut self, end: DialEnd) {
+        add(&mut self.dialled[end.id()], 1);
         self.moved_any = true;
     }
 
@@ -165,6 +173,14 @@ impl Tally {
             if *count > 0 {
                 emit(Stream::OpenFailed {
                     cause,
+                    count: std::mem::take(count),
+                });
+            }
+        }
+        for (&end, count) in DialEnd::VALUES.iter().zip(&mut self.dialled) {
+            if *count > 0 {
+                emit(Stream::Dialled {
+                    end,
                     count: std::mem::take(count),
                 });
             }

@@ -1041,6 +1041,8 @@ metric_families! {
         "Times an I2P memory class began refusing charges after an interval without refusals.");
     I2P_STREAM_OPEN_FAILURES = ("weaver_i2p_router_stream_open_failures_total", Counter, ["router", "cause"],
         "I2P streams this router opened that ended before an answer, by cause.");
+    I2P_STREAM_DIALS = ("weaver_i2p_router_stream_dials_total", Counter, ["router", "end"],
+        "I2P stream dials this router's addresses took, by how they ended.");
     I2P_STREAM_RESET_CAUSES = ("weaver_i2p_router_stream_resets_sent_by_cause_total", Counter, ["router", "cause"],
         "I2P stream resets this router sent, by cause.");
     I2P_STREAMS_CLOSED = ("weaver_i2p_router_streams_closed_total", Counter, ["router", "end"],

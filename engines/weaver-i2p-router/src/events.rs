@@ -591,6 +591,27 @@ pub enum OpenFailure {
     Invalid,
 }
 
+/// How a dial the address took ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialEnd {
+    /// The stream opened and went to the caller.
+    Opened,
+    /// The address's dial table was full.
+    Full,
+    /// No room was left to promise the peer's sessions.
+    Sessions,
+    /// The peer's lease set could not be had; its lookup says why.
+    Lease,
+    /// The address's stream table refused the open.
+    Refused,
+    /// The deadline passed before the SYN went out.
+    NoReply,
+    /// The SYN went out and no answer opened the stream.
+    Unanswered,
+    /// The caller left before the answer.
+    Left,
+}
+
 /// Why we reset a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetCause {
@@ -760,6 +781,11 @@ pub enum Stream {
         cause: OpenFailure,
         count: u32,
     },
+    /// `count` dials ended this way.
+    Dialled {
+        end: DialEnd,
+        count: u32,
+    },
     ResetSent {
         cause: ResetCause,
         count: u32,
@@ -875,6 +901,7 @@ fieldless! {
     ];
     Ssu2Discard => [Expired, Displaced, Memory, Invalid];
     OpenFailure => [TimedOut, Reset, Abandoned, Invalid];
+    DialEnd => [Opened, Full, Sessions, Lease, Refused, NoReply, Unanswered, Left];
     ResetCause => [Refused, Abandoned, Unaccepted, ListenerClosed];
     StreamEnd => [Closed, Reset, Aborted, Idle, TimedOut, Invalid];
     LossRule => [Time, Tail];
@@ -1134,6 +1161,7 @@ mod tests {
         dense::<FirstFragment>();
         dense::<Ssu2Discard>();
         dense::<OpenFailure>();
+        dense::<DialEnd>();
         dense::<ResetCause>();
         dense::<StreamEnd>();
         dense::<LossRule>();

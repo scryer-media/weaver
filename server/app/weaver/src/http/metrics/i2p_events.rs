@@ -9,12 +9,13 @@
 use super::{catalog as f, encode::Encoder};
 use std::sync::Arc;
 use weaver_server_core::proxies::network_metrics::i2p::events::{
-    ASKED_BOUNDS, Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial, Direction,
-    Events, Garlic, Histogram, IssueReason, Label, LeaseRefusal, LeaseSetType, LeaseSource,
-    LinkError, Lookup, LookupEnd, LookupKind, LossRule, Missed, MoveCause, Near, OpenFailure, Pass,
-    PathChange, PathHalf, Pool, RecordSource, Refusal, Removal, ResetCause, Role,
-    SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd, Termination, Transport,
-    Trigger, admissions, build_results, dial_results, garlic_events, lookup_results, tunnel_tests,
+    ASKED_BOUNDS, Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial, DialEnd,
+    Direction, Events, Garlic, Histogram, IssueReason, Label, LeaseRefusal, LeaseSetType,
+    LeaseSource, LinkError, Lookup, LookupEnd, LookupKind, LossRule, Missed, MoveCause, Near,
+    OpenFailure, Pass, PathChange, PathHalf, Pool, RecordSource, Refusal, Removal, ResetCause,
+    Role, SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd, Termination,
+    Transport, Trigger, admissions, build_results, dial_results, garlic_events, lookup_results,
+    tunnel_tests,
 };
 
 pub(super) fn transport(value: Transport) -> &'static str {
@@ -322,6 +323,19 @@ pub(super) fn open_failure(value: OpenFailure) -> &'static str {
     }
 }
 
+pub(super) fn dial_end(value: DialEnd) -> &'static str {
+    match value {
+        DialEnd::Opened => "opened",
+        DialEnd::Full => "full",
+        DialEnd::Sessions => "sessions",
+        DialEnd::Lease => "lease",
+        DialEnd::Refused => "refused",
+        DialEnd::NoReply => "no_reply",
+        DialEnd::Unanswered => "unanswered",
+        DialEnd::Left => "left",
+    }
+}
+
 pub(super) fn reset_cause(value: ResetCause) -> &'static str {
     match value {
         ResetCause::Refused => "refused",
@@ -449,7 +463,7 @@ fn histogram(
 
 /// Every family [`render_events`] writes.
 #[cfg(test)]
-static FAMILIES: [&super::encode::MetricFamily; 43] = [
+static FAMILIES: [&super::encode::MetricFamily; 44] = [
     &f::I2P_DIALS_STARTED,
     &f::I2P_DIALS,
     &f::I2P_DIAL_DURATION,
@@ -482,6 +496,7 @@ static FAMILIES: [&super::encode::MetricFamily; 43] = [
     &f::I2P_DRAINING_BYTES,
     &f::I2P_MEMORY_EXHAUSTED,
     &f::I2P_STREAM_OPEN_FAILURES,
+    &f::I2P_STREAM_DIALS,
     &f::I2P_STREAM_RESET_CAUSES,
     &f::I2P_STREAMS_CLOSED,
     &f::I2P_STREAM_BYTES,
@@ -745,6 +760,13 @@ fn render_streams(out: &mut Encoder, r: (&'static str, &'static str), events: &E
             events.stream_open_failures(cause),
         );
     }
+    for &end in DialEnd::VALUES {
+        out.sample(
+            &f::I2P_STREAM_DIALS,
+            &[r, ("end", dial_end(end))],
+            events.stream_dials(end),
+        );
+    }
     for &cause in ResetCause::VALUES {
         out.sample(
             &f::I2P_STREAM_RESET_CAUSES,
@@ -855,6 +877,7 @@ mod tests {
         distinct(Removal::VALUES.iter().copied(), removal);
         distinct(Class::VALUES.iter().copied(), class);
         distinct(OpenFailure::VALUES.iter().copied(), open_failure);
+        distinct(DialEnd::VALUES.iter().copied(), dial_end);
         distinct(ResetCause::VALUES.iter().copied(), reset_cause);
         distinct(StreamEnd::VALUES.iter().copied(), stream_end);
         distinct(LossRule::VALUES.iter().copied(), loss_rule);

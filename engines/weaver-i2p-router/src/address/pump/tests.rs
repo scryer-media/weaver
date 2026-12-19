@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::driver::metrics::Discard;
+use crate::events::{Event, Stream};
 use crate::{
     RouteKey, RouterHash,
     sim::{SimEnv, Simulation},
@@ -887,6 +888,70 @@ async fn an_unanswered_syn_moves_to_the_next_lease_and_is_answered_there() {
     let charge = f.budget.charge(Class::Reassembly, wire.len()).unwrap();
     f.pump.event(Input::Packet(wire, charge)).await.unwrap();
     assert!(caller.await.unwrap().is_ok());
+    // The dial's end goes with the stream counts at their next report.
+    f.sim.advance(crate::streaming::REPORT_EVERY);
+    let _ = f.pump.next_stream().await.unwrap();
+    assert!(f.sim.events().contains(&Event::Stream(Stream::Dialled {
+        end: DialEnd::Opened,
+        count: 1
+    })));
+}
+
+// Each way a dial ends is counted once, typed, on the stream counts.
+#[tokio::test]
+async fn each_dial_end_is_counted_by_its_cause() {
+    let mut f = Fixture::new().await;
+    let peer = |n: usize| {
+        let mut hash = [9; 32];
+        hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        DestHash::new(hash)
+    };
+    let drain = |f: &mut Fixture| while f.port.out.try_recv().is_ok() {};
+    // A lookup that fails ends its dial on the lease set.
+    let lost = f.dial(peer(0)).await;
+    drain(&mut f);
+    f.pump
+        .event(Input::Lookup(peer(0), Err(Error::Unreachable)))
+        .await
+        .unwrap();
+    assert!(matches!(lost.await, Ok(Err(Error::Unreachable))));
+    // A caller that leaves ends its dial.
+    drop(f.dial(peer(1)).await);
+    let left = loop {
+        let id = f.pump.gone.next().await.unwrap();
+        if f.pump.dials.contains_key(&id) {
+            break id;
+        }
+    };
+    f.pump.end(left);
+    // Past the sessions' promise room a dial is refused.
+    let room = f.pump.crypto.as_ref().unwrap().promise_room();
+    let mut callers = Vec::new();
+    for n in 0..room {
+        callers.push(f.dial(peer(2 + n)).await);
+        drain(&mut f);
+    }
+    let refused = f.dial(peer(2 + room)).await;
+    assert!(matches!(refused.await, Ok(Err(Error::Sessions))));
+    // The rest reach their deadline with no SYN sent.
+    f.sim.advance(DIAL_TIMEOUT);
+    f.pump.expire_dials(f.pump.env.as_ref().unwrap().now());
+    let _ = f.pump.next_stream().await.unwrap();
+    let dialled: Vec<_> = (f.sim.events().into_iter())
+        .filter_map(|event| match event {
+            Event::Stream(Stream::Dialled { end, count }) => Some((end, count)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        dialled,
+        [
+            (DialEnd::Sessions, 1),
+            (DialEnd::Lease, 1),
+            (DialEnd::NoReply, room as u32),
+            (DialEnd::Left, 1),
+        ]
+    );
 }
 
 mod datagram_ports {

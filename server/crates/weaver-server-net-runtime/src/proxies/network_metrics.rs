@@ -44,12 +44,12 @@ pub mod i2p {
             garlic_events, lookup_results, tunnel_tests,
         };
         pub use weaver_i2p_router::events::{
-            Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, Direction, Event,
-            Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseRefusal, LeaseSet, LeaseSetType,
-            LeaseSource, Link, LinkError, Lookup, LookupEnd, LookupKind, LossRule, Missed,
-            MoveCause, Near, NetDb, OpenFailure, Pass, PathChange, PathHalf, Pool, RecordSource,
-            Refusal, Removal, Reseed, ResetCause, SendLimit, SessionPhase, Side, Stream, StreamEnd,
-            Termination, Transport, Trigger, Tunnel,
+            Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, DialEnd, Direction,
+            Event, Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseRefusal, LeaseSet,
+            LeaseSetType, LeaseSource, Link, LinkError, Lookup, LookupEnd, LookupKind, LossRule,
+            Missed, MoveCause, Near, NetDb, OpenFailure, Pass, PathChange, PathHalf, Pool,
+            RecordSource, Refusal, Removal, Reseed, ResetCause, SendLimit, SessionPhase, Side,
+            Stream, StreamEnd, Termination, Transport, Trigger, Tunnel,
         };
     }
 
