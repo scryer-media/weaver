@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::swarm::{Tally, add, counted, read};
+use super::webrtc::{WebRtcFamily, WebRtcMetric};
 
 counted! {
     /// How a tracker is spoken to.
@@ -56,21 +57,55 @@ counted! {
 counted! {
     /// Socket-level activity, separate from per-hash announce results.
     WebSocketEvent {
-        Dial => "tracker_connect_attempts",
-        Open => "tracker_upgrades",
-        Ping => "tracker_pings",
-        Silent => "tracker_ping_timeouts",
-        Closed => "tracker_remote_closes",
-        Timeout => "tracker_timeouts",
-        Unreadable => "tracker_unreadable_closes",
-        Http => "tracker_http_refusals",
-        Upgrade => "tracker_upgrade_refusals",
-        Reach => "tracker_route_failures",
-        Connect => "tracker_connect_failures",
-        Budget => "tracker_budget_failures",
-        InvalidSdp => "tracker_invalid_sdp",
-        OfferSkipped => "tracker_offers_skipped",
-        AnswerQueueFull => "tracker_answer_queue_full",
+        Dial => "connect_attempts",
+        Open => "upgrades",
+        Ping => "pings",
+        Silent => "ping_timeouts",
+        Closed => "remote_closes",
+        Timeout => "timeouts",
+        Unreadable => "unreadable_closes",
+        Http => "http_refusals",
+        Upgrade => "upgrade_refusals",
+        Reach => "route_failures",
+        Connect => "connect_failures",
+        Budget => "budget_failures",
+        /// A socket ended with nothing left on it, or by its session or
+        /// route, with no failure.
+        Orderly => "orderly_ends",
+        InvalidSdp => "invalid_sdp",
+        /// An offer for a peer the endpoint does not permit a setup with.
+        OfferNoPermit => "offers_skipped_no_permit",
+        /// An offer while the endpoint has no room for another setup.
+        OfferNoCapacity => "offers_skipped_no_capacity",
+        /// An offer for a torrent that wants no more peers.
+        OfferUnwanted => "offers_skipped_no_peers_wanted",
+        AnswerQueueFull => "answer_queue_full",
+    }
+}
+
+impl WebSocketEvent {
+    /// Its diagnostic key.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Dial => "tracker_connect_attempts",
+            Self::Open => "tracker_upgrades",
+            Self::Ping => "tracker_pings",
+            Self::Silent => "tracker_ping_timeouts",
+            Self::Closed => "tracker_remote_closes",
+            Self::Timeout => "tracker_timeouts",
+            Self::Unreadable => "tracker_unreadable_closes",
+            Self::Http => "tracker_http_refusals",
+            Self::Upgrade => "tracker_upgrade_refusals",
+            Self::Reach => "tracker_route_failures",
+            Self::Connect => "tracker_connect_failures",
+            Self::Budget => "tracker_budget_failures",
+            Self::Orderly => "tracker_orderly_ends",
+            Self::InvalidSdp => "tracker_invalid_sdp",
+            Self::OfferNoPermit => "tracker_offers_skipped_no_permit",
+            Self::OfferNoCapacity => "tracker_offers_skipped_no_capacity",
+            Self::OfferUnwanted => "tracker_offers_skipped_no_peers_wanted",
+            Self::AnswerQueueFull => "tracker_answer_queue_full",
+        }
     }
 }
 
@@ -149,6 +184,33 @@ pub struct TrackerSnapshot {
     pub unreadable_messages: u64,
     /// By [`WebSocketEvent`], with no URL, status text or remote identifiers.
     pub websocket: [u64; WebSocketEvent::COUNT],
+}
+
+impl TrackerSnapshot {
+    /// The WebSocket tracker counts as exported metrics.
+    pub fn websocket_metrics(&self) -> impl Iterator<Item = (WebRtcMetric, u64)> + '_ {
+        let series = |key: &'static str, label: &'static str| {
+            WebRtcMetric::Series(key, WebRtcFamily::TrackerSocket(label))
+        };
+        WebSocketEvent::ALL
+            .iter()
+            .map(move |event| {
+                (
+                    series(event.key(), event.as_str()),
+                    self.websocket[*event as usize],
+                )
+            })
+            .chain([
+                (
+                    series("unreadable_messages", "unreadable_messages"),
+                    self.unreadable_messages,
+                ),
+                (
+                    series("unassigned_refusals", "unassigned_refusals"),
+                    self.unassigned_refusals,
+                ),
+            ])
+    }
 }
 
 #[cfg(test)]

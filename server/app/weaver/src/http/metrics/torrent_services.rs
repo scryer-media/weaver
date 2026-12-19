@@ -18,7 +18,9 @@ use weaver_server_core::torrents::metrics::network::{HolepunchEvent, PortMapResu
 use weaver_server_core::torrents::metrics::swarm::Transport;
 use weaver_server_core::torrents::metrics::tracker::{AnnounceEvent, TrackerKind, TrackerResult};
 use weaver_server_core::torrents::metrics::web_seed::WebSeedResult;
-use weaver_server_core::torrents::metrics::{CheckSeries, SessionSeries, WebRtcFamily};
+use weaver_server_core::torrents::metrics::{
+    CheckSeries, SETUP_SECONDS, SessionSeries, SetupRole, WebRtcFamily,
+};
 
 use super::catalog as f;
 use super::encode::Encoder;
@@ -67,30 +69,79 @@ pub(super) fn render(out: &mut Encoder, routes: &[SessionSeries]) {
         }
     }
     for session in open() {
+        let route = ("route", session.route.as_str());
+        // By role: the setup duration buckets, then their sum in nanoseconds.
+        let mut setups = [([0; SETUP_SECONDS.len() + 1], 0); 2];
+        let mut timed = false;
         for &(metric, count) in &session.webrtc {
-            let (name, series) = metric.descriptor();
-            let (family, label) = match series {
+            let (family, label) = match metric.descriptor().1 {
                 WebRtcFamily::Connection(state) => {
                     (&f::TORRENT_WEBRTC_CONNECTIONS, ("state", state))
                 }
                 WebRtcFamily::Candidate(source) => {
                     (&f::TORRENT_WEBRTC_CANDIDATES, ("source", source))
                 }
-                WebRtcFamily::Resource => (&f::TORRENT_WEBRTC_RESOURCES, ("resource", name)),
+                WebRtcFamily::Resource(name) => (&f::TORRENT_WEBRTC_RESOURCES, ("resource", name)),
                 WebRtcFamily::Datagrams(d) => (&f::TORRENT_WEBRTC_DATAGRAMS, ("direction", d)),
                 WebRtcFamily::UdpBytes(d) => (&f::TORRENT_WEBRTC_UDP_BYTES, ("direction", d)),
                 WebRtcFamily::StreamBytes(d) => (&f::TORRENT_WEBRTC_STREAM_BYTES, ("direction", d)),
-                WebRtcFamily::SetupNanos(role) => {
-                    out.sample_f64(
-                        &f::TORRENT_WEBRTC_SETUP_SECONDS,
-                        &[("route", session.route.as_str()), ("role", role)],
-                        seconds(count),
+                WebRtcFamily::Event(event) => (&f::TORRENT_WEBRTC_EVENTS, ("event", event)),
+                WebRtcFamily::ConnectionEnd(reason) => {
+                    (&f::TORRENT_WEBRTC_CONNECTION_ENDS, ("reason", reason))
+                }
+                WebRtcFamily::SetupTimeout(stage) => {
+                    (&f::TORRENT_WEBRTC_SETUP_TIMEOUTS, ("stage", stage))
+                }
+                WebRtcFamily::IceTimeout(progress) => {
+                    (&f::TORRENT_WEBRTC_ICE_TIMEOUTS, ("progress", progress))
+                }
+                WebRtcFamily::SctpEnd { cause, phase } => {
+                    out.sample(
+                        &f::TORRENT_WEBRTC_SCTP_ENDS,
+                        &[route, ("cause", cause), ("phase", phase)],
+                        count,
                     );
                     continue;
                 }
-                WebRtcFamily::Event => (&f::TORRENT_WEBRTC_EVENTS, ("event", name)),
+                WebRtcFamily::PacketDrop(cause) => {
+                    (&f::TORRENT_WEBRTC_PACKET_DROPS, ("cause", cause))
+                }
+                WebRtcFamily::SetupRefusal(reason) => {
+                    (&f::TORRENT_WEBRTC_SETUP_REFUSALS, ("reason", reason))
+                }
+                WebRtcFamily::ChannelsOpened(role) => {
+                    (&f::TORRENT_WEBRTC_CHANNELS_OPENED, ("role", role.as_str()))
+                }
+                WebRtcFamily::StunEvent(event) => {
+                    (&f::TORRENT_WEBRTC_STUN_EVENTS, ("event", event))
+                }
+                WebRtcFamily::SetupDuration { role, bucket } => {
+                    timed = true;
+                    let (buckets, nanos) = &mut setups[role as usize];
+                    match bucket {
+                        Some(bucket) => buckets[bucket] = count,
+                        None => *nanos = count,
+                    }
+                    continue;
+                }
+                WebRtcFamily::TrackerSocket(event) => {
+                    (&f::TORRENT_TRACKER_WEBSOCKET_EVENTS, ("event", event))
+                }
             };
-            out.sample(family, &[("route", session.route.as_str()), label], count);
+            out.sample(family, &[route, label], count);
+        }
+        if timed {
+            for role in SetupRole::ALL {
+                let (buckets, nanos) = &setups[role as usize];
+                out.histogram(
+                    &f::TORRENT_WEBRTC_SETUP_DURATION,
+                    &[route, ("role", role.as_str())],
+                    &SETUP_SECONDS,
+                    buckets,
+                    seconds(*nanos),
+                    buckets.iter().sum(),
+                );
+            }
         }
     }
     // Every WebRTC route uses the same fitted process budget.

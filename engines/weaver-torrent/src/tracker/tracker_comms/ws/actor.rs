@@ -42,6 +42,7 @@ pub(super) fn spawn(
         let tracker = redacted_tracker_url(actor.socket.key.url.as_str());
         match &result {
             Ok(Ended::Orderly) => {
+                actor.counts.websocket(Ws::Orderly);
                 tracing::debug!(%tracker, ended = "orderly", lost, "WebSocket tracker connection ended")
             }
             Ok(Ended::ByTracker) => {
@@ -322,13 +323,20 @@ impl Actor {
                     self.counts.websocket(Ws::AnswerQueueFull);
                     return None;
                 }
-                if !answer
-                    && (!endpoint.permits(hash, peer)
-                        || !endpoint.capacity().is_some_and(|room| room > 0)
-                        || owner.stats.peers_wanted() == 0)
-                {
-                    self.counts.websocket(Ws::OfferSkipped);
-                    return None;
+                if !answer {
+                    let skipped = if !endpoint.permits(hash, peer) {
+                        Some(Ws::OfferNoPermit)
+                    } else if !endpoint.capacity().is_some_and(|room| room > 0) {
+                        Some(Ws::OfferNoCapacity)
+                    } else if owner.stats.peers_wanted() == 0 {
+                        Some(Ws::OfferUnwanted)
+                    } else {
+                        None
+                    };
+                    if let Some(skipped) = skipped {
+                        self.counts.websocket(skipped);
+                        return None;
+                    }
                 }
                 let Ok(description) = weaver_webrtc::sdp::Description::parse(&sdp, answer) else {
                     self.counts.websocket(Ws::InvalidSdp);

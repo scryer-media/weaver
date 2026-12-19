@@ -204,11 +204,7 @@ impl Peer {
             .dropped_packets
             .saturating_sub(self.last.dropped_packets);
         if dropped != 0 {
-            self.metrics
-                .events
-                .drop_protocol
-                .fetch_add(dropped, Relaxed);
-            self.metrics.dropped.fetch_add(dropped, Relaxed);
+            self.metrics.drops.protocol.fetch_add(dropped, Relaxed);
         }
         let resends = totals
             .retransmissions
@@ -440,7 +436,7 @@ impl Peer {
                     if let Some(addr) = Allowed::check(packet.from, |a| permitted(a, self.marked)) {
                         self.receive(run, packet, addr).await;
                     } else {
-                        self.metrics.drop_packet(&self.metrics.events.drop_address_policy);
+                        self.metrics.drop_packet(&self.metrics.drops.address_policy);
                     }
                 }
             }

@@ -83,6 +83,8 @@ pub(super) struct PeerIds(Mutex<Engagements>);
 struct Engagements {
     running: HashMap<Id20, u32>,
     failed: HashMap<Id20, Failure>,
+    // The route's counters: `failed_peers` moves with `failed`.
+    metrics: Arc<Metrics>,
 }
 struct Failure {
     until: Instant,
@@ -113,6 +115,13 @@ pub(super) enum Ending {
     Other,
 }
 impl PeerIds {
+    fn new(metrics: Arc<Metrics>) -> Self {
+        Self(Mutex::new(Engagements {
+            running: HashMap::new(),
+            failed: HashMap::new(),
+            metrics,
+        }))
+    }
     fn refusal(&self, peer: Id20, now: Instant) -> Option<Refusal> {
         self.0.lock().refusal(peer, now)
     }
@@ -140,29 +149,58 @@ impl Engagements {
             None
         }
     }
-    fn record_failure(&mut self, peer: Id20, now: Instant) {
-        if !self.failed.contains_key(&peer) && self.failed.len() >= FAILED_PEERS {
-            self.failed.retain(|_, c| c.until > now);
-            if self.failed.len() >= FAILED_PEERS
-                && let Some(soonest) = self
-                    .failed
-                    .iter()
-                    .min_by_key(|(_, c)| c.until)
-                    .map(|(id, _)| *id)
-            {
-                self.failed.remove(&soonest);
-            }
+    // Moves the route's count of remembered peers by the change `change`
+    // makes to the memory.
+    fn remembering(&mut self, change: impl FnOnce(&mut HashMap<Id20, Failure>)) {
+        let before = self.failed.len();
+        change(&mut self.failed);
+        let after = self.failed.len();
+        let gauge = &self.metrics.failed_peers;
+        if after > before {
+            gauge.fetch_add((after - before) as u64, Relaxed);
+        } else if before > after {
+            gauge.fetch_sub((before - after) as u64, Relaxed);
         }
-        let entry = self.failed.entry(peer).or_insert(Failure {
-            until: now,
-            streak: 0,
-        });
-        let delay = FAILED_FIRST
-            .saturating_mul(1 << entry.streak.min(16))
-            .min(FAILED_MOST);
-        entry.streak = entry.streak.saturating_add(1);
-        entry.until = now + delay;
     }
+    fn forget(&mut self, peer: Id20) {
+        self.remembering(|failed| {
+            failed.remove(&peer);
+        });
+    }
+    fn record_failure(&mut self, peer: Id20, now: Instant) {
+        self.metrics
+            .events
+            .setup_failures_remembered
+            .fetch_add(1, Relaxed);
+        self.remembering(|failed| remember(failed, peer, now));
+    }
+}
+impl Drop for Engagements {
+    fn drop(&mut self) {
+        self.remembering(HashMap::clear);
+    }
+}
+fn remember(failed: &mut HashMap<Id20, Failure>, peer: Id20, now: Instant) {
+    if !failed.contains_key(&peer) && failed.len() >= FAILED_PEERS {
+        failed.retain(|_, c| c.until > now);
+        if failed.len() >= FAILED_PEERS
+            && let Some(soonest) = failed
+                .iter()
+                .min_by_key(|(_, c)| c.until)
+                .map(|(id, _)| *id)
+        {
+            failed.remove(&soonest);
+        }
+    }
+    let entry = failed.entry(peer).or_insert(Failure {
+        until: now,
+        streak: 0,
+    });
+    let delay = FAILED_FIRST
+        .saturating_mul(1 << entry.streak.min(16))
+        .min(FAILED_MOST);
+    entry.streak = entry.streak.saturating_add(1);
+    entry.until = now + delay;
 }
 /// One setup's place in [`PeerIds`], given up when it drops. The ending
 /// set on it is recorded in the same step.
@@ -186,9 +224,7 @@ impl Drop for Engaged {
             }
         }
         match self.ending {
-            Ending::Handshake => {
-                ids.failed.remove(&self.peer);
-            }
+            Ending::Handshake => ids.forget(self.peer),
             Ending::Failed => ids.record_failure(self.peer, Instant::now()),
             Ending::Other => {}
         }
@@ -317,7 +353,7 @@ impl Endpoint {
                         engaged: sibling
                             .as_ref()
                             .map(|t| t.engaged.clone())
-                            .unwrap_or_default(),
+                            .unwrap_or_else(|| Arc::new(PeerIds::new(self.metrics.clone()))),
                         cert: sibling.map(|t| t.cert.clone()).unwrap_or_default(),
                     })
                 })
@@ -484,35 +520,35 @@ impl Endpoint {
         if run.stop.is_cancelled() || peer == torrent.id {
             return None;
         }
-        let events = &self.metrics.events;
+        let refusals = &self.metrics.refusals;
         let engaged = match torrent.engaged.engage(peer, Instant::now()) {
             Ok(engaged) => engaged,
             Err(refusal) => {
                 match refusal {
-                    Refusal::Engaged => &events.setup_peer_limit,
-                    Refusal::Failed => &events.setup_peer_failed,
+                    Refusal::Engaged => &refusals.peer_limit,
+                    Refusal::Failed => &refusals.peer_failed,
                 }
                 .fetch_add(1, Relaxed);
                 return None;
             }
         };
         let Ok(local) = torrent.slots.clone().try_acquire_owned() else {
-            events.setup_torrent_limit.fetch_add(1, Relaxed);
+            refusals.torrent_limit.fetch_add(1, Relaxed);
             return None;
         };
         let Ok(process) = self.signal.setups.clone().try_acquire_owned() else {
             self.signal.setup_denials.fetch_add(1, Relaxed);
-            events.setup_process_limit.fetch_add(1, Relaxed);
+            refusals.process_limit.fetch_add(1, Relaxed);
             return None;
         };
         // The opened channel's place in the accept queue is held from here
         // through ICE and DTLS. A setup never opens without one.
         let Ok(accept) = self.accept.clone().try_reserve_owned() else {
-            events.setup_accept_limit.fetch_add(1, Relaxed);
+            refusals.accept_limit.fetch_add(1, Relaxed);
             return None;
         };
         let Some(reservation) = run.session.upgrade()?.reserve_rtc(hash, Some(peer)) else {
-            events.setup_peer_limit.fetch_add(1, Relaxed);
+            refusals.peer_limit.fetch_add(1, Relaxed);
             return None;
         };
         let slots = Slots {
@@ -522,7 +558,7 @@ impl Endpoint {
             accept,
             reservation,
         };
-        events.setups_started.fetch_add(1, Relaxed);
+        self.metrics.events.setups_started.fetch_add(1, Relaxed);
         Some((run, torrent, slots))
     }
 }
@@ -982,6 +1018,43 @@ mod tests {
         setup.ended(Ending::Other);
         drop(setup);
         assert!(ids.0.lock().failed.is_empty());
+    }
+
+    // The route counts the peer ids its torrents remember, through each
+    // failure, a handshake that forgets one, an eviction at the cap and the
+    // end of a torrent's memory.
+    #[test]
+    fn the_route_counts_the_peers_it_remembers() {
+        let metrics = Arc::new(Metrics::default());
+        let remembered = || metrics.failed_peers.load(Relaxed);
+        let recorded = || metrics.events.setup_failures_remembered.load(Relaxed);
+        let ids = Arc::new(PeerIds::new(metrics.clone()));
+        let other = Arc::new(PeerIds::new(metrics.clone()));
+        let now = Instant::now();
+        let end = |ids: &Arc<PeerIds>, peer: u8, at, ending| {
+            let mut setup = ids.engage(Id20::new([peer; 20]), at).unwrap();
+            setup.ended(ending);
+        };
+        end(&ids, 1, now, Ending::Failed);
+        end(&other, 1, now, Ending::Failed);
+        end(&ids, 2, now, Ending::Failed);
+        assert_eq!((remembered(), recorded()), (3, 3));
+        let later = ids.0.lock().failed[&Id20::new([1; 20])].until;
+        end(&ids, 1, later, Ending::Failed);
+        assert_eq!((remembered(), recorded()), (3, 4));
+        end(&ids, 1, later + FAILED_MOST, Ending::Handshake);
+        end(&ids, 3, now, Ending::Other);
+        assert_eq!((remembered(), recorded()), (2, 4));
+        for n in 0..300u16 {
+            let mut peer = [0; 20];
+            peer[..2].copy_from_slice(&n.to_be_bytes());
+            ids.0.lock().record_failure(Id20::new(peer), now);
+        }
+        assert_eq!(remembered(), FAILED_PEERS as u64 + 1);
+        drop(ids);
+        assert_eq!(remembered(), 1);
+        drop(other);
+        assert_eq!(remembered(), 0);
     }
 
     #[test]

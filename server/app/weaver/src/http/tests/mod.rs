@@ -1750,7 +1750,9 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
         TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason, UtpStatsSnapshot,
     };
-    use weaver_server_core::torrents::metrics::{WebRtcMetric, WebRtcPool};
+    use weaver_server_core::torrents::metrics::{
+        SetupRole, WebRtcFamily, WebRtcMetric, WebRtcPool,
+    };
     use weaver_server_core::torrents::service::TorrentPieces;
     use weaver_server_core::torrents::{FetchPhase, TorrentState, TrackerStatus};
 
@@ -1943,6 +1945,77 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
             (WebRtcMetric::UdpBytesSent, 1234),
             (WebRtcMetric::StreamBytesSent, 987),
             (WebRtcMetric::OffererNanos, 1_500_000_000),
+            (
+                WebRtcMetric::Series(
+                    "setup_offerer_le_250ms",
+                    WebRtcFamily::SetupDuration {
+                        role: SetupRole::Offerer,
+                        bucket: Some(1),
+                    },
+                ),
+                2,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "setup_offerer_le_2500ms",
+                    WebRtcFamily::SetupDuration {
+                        role: SetupRole::Offerer,
+                        bucket: Some(4),
+                    },
+                ),
+                1,
+            ),
+            (
+                WebRtcMetric::Series("ended_sctp", WebRtcFamily::ConnectionEnd("sctp")),
+                5,
+            ),
+            (
+                WebRtcMetric::Series("setup_timeout_ice", WebRtcFamily::SetupTimeout("ice")),
+                3,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "setup_timeout_ice_silent",
+                    WebRtcFamily::IceTimeout("silent"),
+                ),
+                3,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "sctp_peer_abort_before_open",
+                    WebRtcFamily::SctpEnd {
+                        cause: "peer_abort",
+                        phase: "before_open",
+                    },
+                ),
+                5,
+            ),
+            (
+                WebRtcMetric::Series("drop_protocol", WebRtcFamily::PacketDrop("protocol")),
+                6,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "setup_torrent_limit",
+                    WebRtcFamily::SetupRefusal("torrent_limit"),
+                ),
+                8,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "channels_opened_offerer",
+                    WebRtcFamily::ChannelsOpened(SetupRole::Offerer),
+                ),
+                3,
+            ),
+            (
+                WebRtcMetric::Series("stun_bindings", WebRtcFamily::StunEvent("bindings")),
+                9,
+            ),
+            (
+                WebRtcMetric::Series("tracker_upgrades", WebRtcFamily::TrackerSocket("upgrades")),
+                11,
+            ),
         ],
         webrtc_pools: vec![
             WebRtcPool {

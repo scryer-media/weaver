@@ -206,9 +206,9 @@ impl RouteAddresses {
             && address.addr().is_ipv6() == from.is_ipv6()
         {
             learned.stun[index] = Some((address, now));
-            metrics.events.stun_bindings.fetch_add(1, Relaxed);
+            metrics.stun.bindings.fetch_add(1, Relaxed);
         } else {
-            metrics.events.stun_invalid_mappings.fetch_add(1, Relaxed);
+            metrics.stun.invalid_mappings.fetch_add(1, Relaxed);
         }
         true
     }
@@ -234,10 +234,10 @@ impl RouteAddresses {
         if matches!(timeout(PROBE, socket.send_to(&packet, server)).await, Ok(Ok(n)) if n == packet.len())
         {
             metrics.sent(1, packet.len(), 0);
-            metrics.events.stun_probes_sent.fetch_add(1, Relaxed);
+            metrics.stun.probes_sent.fetch_add(1, Relaxed);
             true
         } else {
-            metrics.events.stun_send_failures.fetch_add(1, Relaxed);
+            metrics.stun.send_failures.fetch_add(1, Relaxed);
             false
         }
     }
@@ -273,7 +273,7 @@ impl RouteAddresses {
             let next = Instant::now() + REFRESH;
             if let Some((lookup, servers)) = last.take() {
                 if self.unanswered(&servers) {
-                    stun.failed(lookup);
+                    stun.failed(lookup, metrics);
                 } else {
                     stun.answered();
                 }
@@ -284,7 +284,7 @@ impl RouteAddresses {
                 sent &= self.probe(socket, server, metrics).await;
             }
             if !sent {
-                stun.failed(lookup);
+                stun.failed(lookup, metrics);
             } else {
                 last = Some((lookup, servers));
             }
@@ -377,10 +377,11 @@ impl StunServer {
         &self.names[self.health.lock().index(self.names.len())]
     }
 
-    fn advance(&self) {
+    fn advance(&self, metrics: &Metrics) {
         let old = self.name();
         let step = self.health.lock().advance(self.names.len());
         if step.moved {
+            metrics.stun.server_changes.fetch_add(1, Relaxed);
             tracing::info!(old, new = self.name(), "STUN server in use changed");
         }
         if step.all_failed {
@@ -408,11 +409,8 @@ impl StunServer {
             .await
             .unwrap_or_default();
         if servers.iter().all(Option::is_none) {
-            metrics
-                .events
-                .stun_resolution_failures
-                .fetch_add(1, Relaxed);
-            self.advance();
+            metrics.stun.resolution_failures.fetch_add(1, Relaxed);
+            self.advance(metrics);
             return (self.resolved.lock().0, servers);
         }
         let mut resolved = self.resolved.lock();
@@ -423,11 +421,11 @@ impl StunServer {
     // The addresses of `lookup` failed a probe. Another socket may already
     // have had the name resolved again; then nothing is dropped, so the
     // sockets of a route share one lookup a round.
-    fn failed(&self, lookup: u64) {
+    fn failed(&self, lookup: u64, metrics: &Metrics) {
         let mut resolved = self.resolved.lock();
         if resolved.0 == lookup && resolved.1.take().is_some() {
             drop(resolved);
-            self.advance();
+            self.advance(metrics);
         }
     }
 }
@@ -606,8 +604,8 @@ mod tests {
         assert!(!route.receive(server, &packet, &metrics));
         assert_eq!(route.candidates()[0].addr(), ([8, 8, 8, 8], 80).into());
         assert_eq!(route.source_counts(), [0, 0, 0, 1]);
-        assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 1);
-        assert_eq!(metrics.events.stun_bindings.load(Relaxed), 1);
+        assert_eq!(metrics.stun.probes_sent.load(Relaxed), 1);
+        assert_eq!(metrics.stun.bindings.load(Relaxed), 1);
         tokio::time::advance(STUN_TTL).await;
         assert!(route.candidates().is_empty());
         assert_eq!(route.source_counts(), [0; 4]);
@@ -635,7 +633,7 @@ mod tests {
                 assert!(route.receive(server, &packet, &metrics));
             }
         }
-        assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 6);
+        assert_eq!(metrics.stun.probes_sent.load(Relaxed), 6);
     }
 
     #[tokio::test(start_paused = true)]
@@ -674,8 +672,8 @@ mod tests {
                 assert!(route.receive(server, &packet, &metrics));
             }
         }
-        assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 5);
-        assert_eq!(metrics.events.stun_resolution_failures.load(Relaxed), 2);
+        assert_eq!(metrics.stun.probes_sent.load(Relaxed), 5);
+        assert_eq!(metrics.stun.resolution_failures.load(Relaxed), 2);
     }
 
     #[test]
