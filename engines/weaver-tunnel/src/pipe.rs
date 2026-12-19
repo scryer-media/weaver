@@ -1936,6 +1936,19 @@ impl SessionHop {
         })
     }
 
+    // How long a dial through the hop may take. An I2P open answers with
+    // its cause within the router's bound: the hop waits a little past it,
+    // so that cause, and not this wait, ends the dial.
+    fn window(&self) -> Duration {
+        const I2P_MARGIN: Duration = Duration::from_secs(2);
+        let window = self.inner.budget().saturating_add(self.timeout);
+        match self.provider.kind() {
+            Some(crate::metrics::TunnelKind::I2p) => {
+                window.max(weaver_i2p_router::address::OPEN_BOUND + I2P_MARGIN)
+            }
+            _ => window,
+        }
+    }
     // A wait on the hop that ran out: on a session still coming up, the
     // provider's word for why; otherwise the wait's own.
     fn ran_out(&self) -> DialError {
@@ -2053,9 +2066,7 @@ impl SessionHop {
             });
         }
         let remaining = || {
-            self.inner
-                .budget()
-                .saturating_add(self.timeout)
+            self.window()
                 .saturating_sub(started.elapsed().saturating_sub(resolved))
         };
         let mut tried = "";
@@ -2428,10 +2439,7 @@ impl Dialer for SessionHop {
         Some(Arc::new(inbound::HopI2p { hop: self, leg }))
     }
     fn budget(&self) -> Duration {
-        self.inner
-            .budget()
-            .saturating_add(self.timeout)
-            .saturating_add(self.timeout)
+        self.window().saturating_add(self.timeout)
     }
     // Stops this hop's own session only. The stage beneath may be another
     // session shared with other routes, or one a probe runtime borrowed;

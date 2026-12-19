@@ -5147,3 +5147,68 @@ async fn a_lookup_asked_past_the_hop_that_runs_out_stays_the_names() {
     assert_eq!(http.failing_hop(), None);
     assert_eq!(turns.taken(), Vec::new());
 }
+
+// A tunnel that is the router's I2P, answering every open after `after`
+// with the router's cause.
+struct SlowI2p {
+    after: Duration,
+    cause: weaver_i2p_router::address::Unreached,
+}
+
+#[async_trait::async_trait]
+impl TunnelProvider for SlowI2p {
+    fn kind(&self) -> Option<crate::metrics::TunnelKind> {
+        Some(crate::metrics::TunnelKind::I2p)
+    }
+    async fn dial(&self, _: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
+        tokio::time::sleep(self.after).await;
+        Err(TunnelError::Dial {
+            host: "I2P destination".into(),
+            port,
+            detail: self.cause.to_string(),
+        })
+    }
+    fn describe(&self) -> String {
+        "slow I2P".into()
+    }
+}
+
+fn i2p_hop(provider: Arc<dyn TunnelProvider>) -> SessionHop {
+    SessionHop {
+        sockets: Default::default(),
+        capacity: Default::default(),
+        activity: Default::default(),
+        id: 5,
+        provider,
+        inner: bottom(),
+        transport: None,
+        path: DialPath::default(),
+        endpoint: None,
+        timeout: Duration::from_secs(30),
+        naming: Naming::ProxyOnly { suffix: ".i2p" },
+        tunnel_dns: Vec::new(),
+        resolver: None,
+        forwarding: Default::default(),
+        failure: Default::default(),
+    }
+}
+
+// An I2P open that takes the router's whole bound ends with the router's
+// cause, not the hop's own wait, which is shorter for any other tunnel.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_open_through_a_hop_ends_with_the_routers_cause() {
+    let hop = i2p_hop(Arc::new(SlowI2p {
+        after: weaver_i2p_router::address::OPEN_BOUND,
+        cause: weaver_i2p_router::address::Unreached::Unanswered,
+    }));
+    assert!(hop.budget() > weaver_i2p_router::address::OPEN_BOUND);
+    let Err(DialError::Destination(error)) = hop.dial(&named("tracker.i2p", 80)).await else {
+        panic!("not a destination failure")
+    };
+    assert!(
+        error
+            .to_string()
+            .ends_with("the stream open was not answered"),
+        "{error}"
+    );
+}
