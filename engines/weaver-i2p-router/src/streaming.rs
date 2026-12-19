@@ -61,6 +61,8 @@ pub enum Error {
     Budget(#[from] crate::budget::Error),
     #[error("stream limit reached")]
     Full,
+    #[error("out-of-order hold reached")]
+    Held,
     #[error("stream verification unavailable")]
     Worker,
     #[error("destination closed")]
@@ -157,6 +159,8 @@ pub struct Streams {
     // Retired flows release their charge even when the map retains its buckets.
     flows: HashMap<u32, Box<Flow>>,
     per_peer: HashMap<DestHash, Vec<u32>>,
+    // Bytes each destination's streams hold ahead of their holes.
+    held: HashMap<DestHash, Arc<std::sync::atomic::AtomicUsize>>,
     unreported: HashSet<u32>,
     completed: VecDeque<u32>,
     incoming: HashMap<(DestHash, u32), u32>,
@@ -201,6 +205,7 @@ impl Streams {
             listener: None,
             flows: HashMap::new(),
             per_peer: HashMap::new(),
+            held: HashMap::new(),
             unreported: HashSet::new(),
             completed: VecDeque::new(),
             incoming: HashMap::new(),
@@ -299,6 +304,9 @@ impl Streams {
         trace::opened(id);
         self.unreported.insert(id);
         self.per_peer.entry(flow.peer).or_default().push(id);
+        self.held
+            .entry(flow.peer)
+            .or_insert_with(|| flow.rx.peer_held().clone());
         self.flows.insert(id, Box::new(flow));
         self.ready.push(id);
         Ok((id, handle))
@@ -340,6 +348,7 @@ impl Streams {
             .budget
             .charge(Class::Streams, WINDOW * 2 * size_of::<usize>() + 2048)?;
         let mail = Mail::new(id, self.budget.clone(), self.ready.clone())?;
+        let held = self.held.get(&verifier.hash()).cloned().unwrap_or_default();
         Ok(Flow {
             id,
             peer: verifier.hash(),
@@ -351,7 +360,7 @@ impl Streams {
             retired: Arc::default(),
             tx: SendWindow::new(),
             lane: pacing::Lane::default(),
-            rx: Receive::new(&self.budget)?,
+            rx: Receive::new(&self.budget, held)?,
             ack: None,
             unacked: 0,
             gap_repeats: 0,
@@ -463,7 +472,9 @@ impl Streams {
             let received = flow.input(packet, now, &self.budget);
             // An established stream can process the peer's ACK even if
             // another waiter claims the freed bytes before rx does.
-            if received.is_ok() || (!opening && matches!(received, Err(Error::Budget(_)))) {
+            if received.is_ok()
+                || (!opening && matches!(received, Err(Error::Budget(_) | Error::Held)))
+            {
                 if flow.tx.delivered != before {
                     #[cfg(test)]
                     trace::record(id, now, |bin| {
@@ -511,6 +522,9 @@ impl Streams {
             self.backlog.insert((now, id));
             self.incoming.insert((peer, remote), id);
             self.per_peer.entry(peer).or_default().push(id);
+            self.held
+                .entry(peer)
+                .or_insert_with(|| flow.rx.peer_held().clone());
             self.flows.insert(id, Box::new(flow));
             self.ready.push(id);
         }
@@ -548,6 +562,7 @@ impl Streams {
             ids.swap_remove(ids.iter().position(|&stream| stream == id).unwrap());
             if ids.is_empty() {
                 self.per_peer.remove(&flow.peer);
+                self.held.remove(&flow.peer);
             }
             if flow.remote == 0 {
                 self.completed.push_back(id);

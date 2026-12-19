@@ -10,7 +10,7 @@ mod garlic;
 mod local;
 
 pub use database::{LookupReply, Reply, decode_store, lookup, store};
-pub use garlic::{open_reply, wrap};
+pub use garlic::{Lookup, open_reply, wrap};
 pub use local::{Local, destination};
 
 use crate::noise::MlKem;

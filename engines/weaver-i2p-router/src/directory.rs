@@ -16,7 +16,10 @@ use weaver_i2p_proto::{record::RouterInfo, routing};
 
 pub mod lookup;
 
+/// The oldest record kept, and the oldest loaded from our own store.
 pub const MAX_AGE_SECS: u64 = 30 * 86400;
+/// The oldest record accepted from any other source.
+pub const NETWORK_AGE_SECS: u64 = 27 * 3600;
 const ROUTERS: usize = routing::MAX_PEERS;
 const ADDRESS_ROUTERS: usize = 256;
 const FORMAT: u32 = 1;
@@ -59,6 +62,8 @@ pub struct Verified {
     floodfill: bool,
     low_bandwidth: bool,
     severe_congestion: bool,
+    // Published within NETWORK_AGE_SECS of verification.
+    recent: bool,
     info: weaver_i2p_proto::record::SignedRecord,
 }
 
@@ -72,6 +77,7 @@ impl Verified {
             floodfill: self.floodfill,
             low_bandwidth: self.low_bandwidth,
             severe_congestion: self.severe_congestion,
+            recent: self.recent,
             info: self.info.clone(),
         }
     }
@@ -104,6 +110,7 @@ impl Verified {
             floodfill: caps.contains(&b'f') && !caps.contains(&b'H'),
             low_bandwidth: caps.contains(&b'K'),
             severe_congestion: caps.contains(&b'E'),
+            recent: now_ms.saturating_sub(published_ms) <= NETWORK_AGE_SECS * 1000,
             info: ri.retain(),
         })
     }
@@ -246,6 +253,10 @@ impl Records {
     }
 
     fn insert(&mut self, record: Verified, source: Source) -> Result<bool> {
+        // Only our own store may bring back a record older than a day.
+        if source != Source::Restored && !record.recent {
+            return Err(Error::Date);
+        }
         let hash = record.hash;
         let age_key = (record.published_ms, hash);
         if self

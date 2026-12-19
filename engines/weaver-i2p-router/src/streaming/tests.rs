@@ -100,6 +100,24 @@ impl Pair {
 }
 
 #[tokio::test]
+async fn streams_to_one_destination_share_its_hold_until_the_last_closes() {
+    let mut pair = Pair::new();
+    let first = pair.connect().await;
+    let second = pair.connect().await;
+    let peer = pair.a.local.hash();
+    let flows: Vec<_> = pair.b.flows.values().collect();
+    assert_eq!(flows.len(), 2);
+    assert!(Arc::ptr_eq(flows[0].rx.peer_held(), flows[1].rx.peer_held()));
+    assert!(Arc::ptr_eq(&pair.b.held[&peer], flows[0].rx.peer_held()));
+    drop((first, second));
+    let ids: Vec<_> = pair.b.flows.keys().copied().collect();
+    for id in ids {
+        pair.b.remove(id, None);
+    }
+    assert!(pair.b.held.is_empty());
+}
+
+#[tokio::test]
 async fn invalid_outbound_packet_retires_only_its_stream() {
     let mut pair = Pair::new();
     let (mut broken, _peer) = pair.connect().await;

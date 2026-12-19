@@ -8,7 +8,7 @@
 use super::{Error, Result};
 use crate::{
     DestHash, Env,
-    budget::{Budget, Charge, Class},
+    budget::{Budget, Charge},
     timers::Timers,
 };
 use bytes::Bytes;
@@ -157,6 +157,9 @@ const CAPACITY: usize = 512;
 pub(super) const CACHE_INDICES: usize = 64 * 1024;
 // Public destination, up to eight keys, sixteen leases and table backing.
 pub(super) const PEER_BYTES: usize = 2304;
+// An address's directory floor holds four peers and the record being
+// validated.
+const _: () = assert!(4 * PEER_BYTES + lease::MAX_BYTES <= crate::budget::ADDRESS_DIRECTORY);
 
 pub(super) struct Cache {
     rows: HashMap<DestHash, Peer>,
@@ -284,7 +287,7 @@ impl Cache {
         let charge = if let Some(charge) = self.remove(hash) {
             charge
         } else if self.rows.len() < CAPACITY
-            && let Ok(charge) = budget.charge(Class::Directory, PEER_BYTES)
+            && let Ok(charge) = budget.address_record(PEER_BYTES)
         {
             charge
         } else {
@@ -340,7 +343,7 @@ fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
             DestHash::new(key)
         };
         for i in 0..CAPACITY as u32 {
-            let charge = budget.charge(Class::Directory, PEER_BYTES).unwrap();
+            let charge = budget.address_record(PEER_BYTES).unwrap();
             let end = now + 1 + i % 29;
             let local = i % 5 == 0;
             cache.install(hash(i), Peer::from_record(&record, end, local, charge));
@@ -370,7 +373,10 @@ fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
             }
             cache.expire(at);
             assert_eq!(cache.rows.len(), expiry.len());
-            assert_eq!(budget.used(Class::Directory), expiry.len() * PEER_BYTES);
+            assert_eq!(
+                budget.used(crate::budget::Class::Directory),
+                expiry.len() * PEER_BYTES
+            );
             if expiry.len() <= CAPACITY / 4 {
                 assert!(cache.rows.capacity() < full);
             }
@@ -379,6 +385,56 @@ fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
         assert!(cache.rows.is_empty());
         assert_eq!(cache.rows.capacity(), 0);
         assert_eq!(cache.deadline(), None);
-        assert_eq!(budget.used(Class::Directory), 0);
+        assert_eq!(budget.used(crate::budget::Class::Directory), 0);
+    }
+}
+
+#[test]
+fn a_full_router_directory_leaves_each_address_its_own_floor() {
+    use crate::budget::Class;
+    let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(74);
+    let now = 1_800_000_000;
+    let records: Vec<_> = (0..5)
+        .map(|_| {
+            Keys::generate(&mut env)
+                .unwrap()
+                .sign(
+                    &[Lease {
+                        gateway: crate::RouterHash::new([2; 32]),
+                        tunnel: 5,
+                        expires: now + 600,
+                    }],
+                    now,
+                )
+                .unwrap()
+        })
+        .collect();
+    let budget = Budget::configured(64).unwrap();
+    // The router directory charges general bytes until it is refused.
+    let mut router = Vec::new();
+    let mut size = 1 << 20;
+    while size > 0 {
+        match budget.charge(Class::Directory, size) {
+            Ok(charge) => router.push(charge),
+            Err(_) => size /= 2,
+        }
+    }
+    let record = |i: usize| lease::LeaseSet::parse(&records[i]).unwrap().verify(now).unwrap();
+    // Without a floor, nothing can be learned.
+    assert!(matches!(
+        Cache::default().learn(&budget, &record(0), now, false),
+        Err(Error::Busy)
+    ));
+    // Four destinations per 64 MiB have floors the router cannot charge.
+    let addresses: Vec<_> = (0..4)
+        .map(|_| budget.clone().with_address_directory().unwrap())
+        .collect();
+    assert!(budget.clone().with_address_directory().is_err());
+    for address in &addresses {
+        let mut cache = Cache::default();
+        for i in 0..5 {
+            cache.learn(address, &record(i), now, false).unwrap();
+        }
+        assert_eq!(cache.rows.len(), 5);
     }
 }

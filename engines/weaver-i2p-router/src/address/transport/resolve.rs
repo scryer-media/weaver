@@ -10,7 +10,7 @@ use crate::{
     BoxFuture,
     directory::{
         AddressDirectory, Error as DirectoryError,
-        lookup::{Checked, Tunnel, Tunnels},
+        lookup::{Checked, Seal, Tunnel, Tunnels},
     },
 };
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -50,6 +50,8 @@ pub(super) struct Resolver {
     records: Option<AddressDirectory>,
     queued: VecDeque<Hint>,
     pending: HashMap<RouterHash, Probe>,
+    // Reply tag of each pending probe, to its target.
+    tags: HashMap<[u8; 8], RouterHash>,
     serial: u64,
     retry: Option<Instant>,
     deadlines: BTreeSet<(Instant, RouterHash)>,
@@ -58,6 +60,16 @@ pub(super) struct Resolver {
 }
 
 impl Resolver {
+    #[cfg(test)]
+    pub(super) fn secret(&self, hash: RouterHash) -> ([u8; 32], [u8; 8]) {
+        let request = &self.pending[&hash].request;
+        (request.reply_key(), request.tag())
+    }
+
+    pub(super) fn claims(&self, tag: &[u8; 8]) -> bool {
+        self.tags.contains_key(tag)
+    }
+
     pub(super) fn outstanding(&self, hash: RouterHash, serial: u64, now: Instant) -> bool {
         self.pending
             .get(&hash)
@@ -112,6 +124,7 @@ impl Resolver {
     fn cancel(&mut self, hash: RouterHash) {
         let p = self.pending.remove(&hash).unwrap();
         self.deadlines.remove(&(p.until, hash));
+        self.tags.remove(&p.request.tag());
         let _ = self.records.as_mut().unwrap().cancel_lookup(&p.request);
     }
 
@@ -145,7 +158,7 @@ impl Resolver {
         budget: &Budget,
         path: Tunnels,
         hint: Hint,
-        id: u32,
+        seal: Seal,
         now: Instant,
         now_ms: u64,
     ) -> Result<Bytes> {
@@ -157,7 +170,7 @@ impl Resolver {
         }
         let records = self.records.as_mut().unwrap();
         let request = records
-            .tunnel_lookup(path, hint.source, hint.target, id, now_ms)
+            .tunnel_lookup(path, hint.source, hint.target, seal, now_ms)
             .map_err(|_| Error::Busy)?;
         let (_, wire) = request
             .delivery(path, now_ms)
@@ -166,6 +179,7 @@ impl Resolver {
         self.serial = self.serial.wrapping_add(1);
         let until = hint.expires.min(now + ATTEMPT);
         self.deadlines.insert((until, hint.target));
+        self.tags.insert(request.tag(), hint.target);
         self.pending.insert(
             hint.target,
             Probe {
@@ -183,11 +197,12 @@ impl Resolver {
         &mut self,
         workers: &Arc<Workers>,
         path: (DestHash, Generation, TunnelId),
+        tag: [u8; 8],
         msg: Message<'_>,
         now: Instant,
         now_ms: u64,
     ) -> Result<()> {
-        let hash = RouterHash::new(*msg.payload.first_chunk().ok_or(Error::Unreachable)?);
+        let hash = *self.tags.get(&tag).ok_or(Error::Unreachable)?;
         let probe = self.pending.get_mut(&hash).ok_or(Error::Unreachable)?;
         if probe.until <= now || probe.inbound != path.2 {
             return Err(Error::Unreachable);
@@ -195,12 +210,9 @@ impl Resolver {
         if self.jobs.len() >= MAX_JOBS {
             return Err(Error::Busy);
         }
-        let wire = msg
-            .encode(Header::Standard, 8192)
-            .map_err(|_| Error::Unreachable)?;
         let reply = probe
             .request
-            .reply(path.0, path.1, path.2, &wire, now_ms)
+            .reply(path.0, path.1, path.2, &msg, now_ms)
             .map_err(|_| Error::Unreachable)?;
         let serial = probe.serial;
         let workers = workers.clone();
@@ -224,6 +236,7 @@ impl Resolver {
         }
         let pending = self.pending.remove(&hash).unwrap();
         self.deadlines.remove(&(pending.until, hash));
+        self.tags.remove(&pending.request.tag());
         let records = self.records.as_mut().unwrap();
         match result {
             Ok(checked) if pending.until > now => {
@@ -261,10 +274,10 @@ impl Resolver {
         }
         let (workers, generation, budget, input) = transport;
         let charge = budget
-            .charge(Class::Directory, super::super::records::PEER_BYTES)
+            .address_record(super::super::records::PEER_BYTES)
             .map_err(|_| Error::Busy)?;
         let scratch = budget
-            .charge(Class::Directory, record.len())
+            .address_record(record.len())
             .map_err(|_| Error::Busy)?;
         let workers = workers.clone();
         let input = input.clone();
@@ -322,10 +335,12 @@ impl Transport {
                     .records
                     .as_ref()
                     .is_some_and(|d| d.contains(&hint.target))
-                || self.resolver.key(dir, hint.source, now_ms).is_none()
             {
                 continue;
             }
+            let Some(router_key) = self.resolver.key(dir, hint.source, now_ms) else {
+                continue;
+            };
             let mut make = || -> Result<Outgoing> {
                 let owner = self.owner();
                 let via = choose(&self.outbound, draw(env), |id| {
@@ -354,9 +369,23 @@ impl Transport {
                     .budget
                     .charge(Class::Directory, 512)
                     .map_err(|_| Error::Busy)?;
+                let mut seal = Seal {
+                    router_key,
+                    ephemeral: Zeroizing::new([0; 32]),
+                    key: Zeroizing::new([0; 32]),
+                    tag: [0; 8],
+                    id: draw(env),
+                    padding: draw(env) as u8,
+                };
+                env.fill(&mut seal.ephemeral[..]);
+                env.fill(&mut seal.key[..]);
+                env.fill(&mut seal.tag);
+                if self.lookups.contains_key(&seal.tag) || self.resolver.claims(&seal.tag) {
+                    return Err(Error::Busy);
+                }
                 let wire = self
                     .resolver
-                    .start(&self.budget, path, hint, draw(env), now, now_ms)?;
+                    .start(&self.budget, path, hint, seal, now, now_ms)?;
                 self.counts.directory.queued(wire.len());
                 Ok(Outgoing {
                     receipt: None,

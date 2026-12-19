@@ -32,6 +32,10 @@ use weaver_i2p_proto::{
 use zeroize::Zeroizing;
 
 pub(crate) const LIFETIME: Duration = Duration::from_secs(600);
+/// The version this router publishes, and the oldest a hop may run.
+/// Both are read from here so the two cannot drift apart.
+pub(crate) const ROUTER_VERSION: &str = "0.9.71";
+pub(crate) const MIN_ROUTER_VERSION: [u16; 3] = [0, 9, 62];
 // Match i2pd's creation window. A lost reply must leave time for a
 // fresh path and publication within the address opening deadline.
 const BUILD_LIMIT: Duration = Duration::from_secs(30);
@@ -808,19 +812,18 @@ fn eligible(peer: &Verified, now_ms: u64) -> bool {
     {
         return false;
     }
-    let Some(version) = props
+    props
         .get(b"router.version")
-        .and_then(|v| std::str::from_utf8(v).ok())
-    else {
-        return false;
-    };
-    let mut parts = version.split('.');
+        .and_then(version)
+        .is_some_and(|v| v >= MIN_ROUTER_VERSION)
+}
+
+/// The first three numbers of a dotted version.
+fn version(text: &[u8]) -> Option<[u16; 3]> {
+    let mut parts = std::str::from_utf8(text).ok()?.split('.');
     let mut numbers = [0u16; 3];
     for component in &mut numbers {
-        let Some(number) = parts.next().and_then(|n| n.parse::<u16>().ok()) else {
-            return false;
-        };
-        *component = number;
+        *component = parts.next()?.parse().ok()?;
     }
-    numbers >= [0, 9, 62]
+    Some(numbers)
 }

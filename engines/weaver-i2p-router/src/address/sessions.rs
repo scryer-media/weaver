@@ -15,7 +15,9 @@ use crate::{
 use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
+mod openings;
 mod replay;
+use openings::Openings;
 use replay::Replay;
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType, expired},
@@ -30,6 +32,9 @@ use weaver_i2p_proto::{
 // A tag stores the stable timer slot, one byte for up to 256 owners.
 const MAX_SESSIONS: usize = u8::MAX as usize + 1;
 const PER_PEER: usize = 4;
+// An address may always hold this many ratchets beyond its first from the
+// shared remainder, however many addresses share it.
+const SHARE_FLOOR: usize = 4;
 type Slot = (DestHash, u64);
 // A tag and owner use nine bytes plus a hash table control byte. Allow for
 // table growth and up to twice the live set before shrinking, plus 4 KiB
@@ -58,10 +63,14 @@ pub(super) struct Crypto {
     timers: crate::timers::Timers<u32, Slot>,
     retirement: BTreeSet<(u32, Slot)>,
     previous: HashMap<Slot, (u32, u16)>,
-    lru: crate::timers::Timers<(bool, u64), Slot>,
+    // Evict remote-opened before local, then sessions that never carried
+    // stream data, then the least recently used.
+    lru: crate::timers::Timers<(bool, bool, u64), Slot>,
     tick: u64,
     recent: Replay,
+    openings: Openings,
     updates: BTreeSet<(u32, Slot)>,
+    _address: crate::budget::Address,
     _charge: Charge,
 }
 
@@ -72,6 +81,7 @@ struct State {
     recency: Option<u32>,
     sent: u64,
     local: bool,
+    carried: bool,
     used: u64,
     pending: VecDeque<((u16, u16), u64)>,
     update_due: Option<u32>,
@@ -139,6 +149,7 @@ impl Crypto {
         let charge = budget
             .destination(DESTINATION_RESERVE)
             .map_err(|_| Error::Busy)?;
+        let address = budget.address();
         Ok(Self {
             keys,
             cache: Cache::default(),
@@ -155,12 +166,14 @@ impl Crypto {
             peers: HashMap::new(),
             timers: crate::timers::Timers::new(MAX_SESSIONS),
             recent: Replay::default(),
+            openings: Openings::default(),
             tick: 0,
             lru: crate::timers::Timers::new(MAX_SESSIONS),
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
+            _address: address,
             _charge: charge,
         })
     }
@@ -325,22 +338,25 @@ impl Crypto {
         let victim = if let Some(slots) = self.by_peer.get(&peer)
             && slots.len() == PER_PEER
         {
+            let eligible = |id: &Slot| local || !self.peers[id].local;
             let victim = slots
                 .iter()
                 .rev()
                 .copied()
-                .find(|id| local || !self.peers[id].local)
+                .find(|id| eligible(id) && !self.peers[id].carried)
+                .or_else(|| slots.iter().rev().copied().find(eligible))
                 .ok_or(Error::Busy)?;
             Some(victim)
         } else if self.peers.is_empty() {
             None
         } else if self.peers.len() < MAX_SESSIONS
+            && self.extra.len() < self.budget.session_share(SESSION_RESERVE).max(SHARE_FLOOR)
             && let Ok(charge) = self.budget.charge(Class::Sessions, SESSION_RESERVE)
         {
             self.extra.push(charge);
             None
         } else {
-            let ((protected, _), victim) = self.lru.first().ok_or(Error::Busy)?;
+            let ((protected, _, _), victim) = self.lru.first().ok_or(Error::Busy)?;
             if !local && protected {
                 return Err(Error::Busy);
             }
@@ -361,7 +377,7 @@ impl Crypto {
             }
         }
         let mut recency = None;
-        self.lru.set(&mut recency, (local, self.tick), slot);
+        self.lru.set(&mut recency, (local, false, self.tick), slot);
         self.peers.insert(
             slot,
             State {
@@ -371,6 +387,7 @@ impl Crypto {
                 recency,
                 sent,
                 local,
+                carried: false,
                 used: self.tick,
                 pending: VecDeque::new(),
                 update_due: None,
@@ -380,6 +397,16 @@ impl Crypto {
         debug_assert_eq!(self.extra.len() + 1, self.peers.len());
         self.prefer(slot);
         Ok(slot)
+    }
+
+    fn carried(&mut self, slot: Slot) {
+        let state = self.peers.get_mut(&slot).unwrap();
+        if !state.carried {
+            state.carried = true;
+            self.lru.cancel(state.recency);
+            self.lru
+                .set(&mut state.recency, (state.local, true, state.used), slot);
+        }
     }
 
     fn activate(&mut self, slot: Slot, session: Session, now: u32) -> Result<()> {
@@ -446,8 +473,11 @@ impl Crypto {
         self.lru.cancel(state.recency);
         self.tick = self.tick.wrapping_add(1);
         state.used = self.tick;
-        self.lru
-            .set(&mut state.recency, (state.local, state.used), peer);
+        self.lru.set(
+            &mut state.recency,
+            (state.local, state.carried, state.used),
+            peer,
+        );
         self.timers.cancel(state.timer);
         self.timers
             .set(&mut state.timer, now.saturating_add(600), peer);
@@ -497,7 +527,8 @@ impl Crypto {
             let state = self.peers.get_mut(&id).unwrap();
             self.lru.cancel(state.recency);
             state.local = true;
-            self.lru.set(&mut state.recency, (true, state.used), id);
+            self.lru
+                .set(&mut state.recency, (true, state.carried, state.used), id);
         }
         let state = slot.and_then(|id| self.peers.get(&id));
         let active = state.is_some_and(|s| matches!(s.phase, Phase::Active(_)));
@@ -580,6 +611,9 @@ impl Crypto {
                 }
                 Ok(wire)
             });
+            if wire.is_ok() && data.is_some() {
+                state.carried = true;
+            }
             self.update(slot, (wire.is_ok() && data.is_some()).then_some(now))?;
             wire?
         } else {
@@ -594,6 +628,9 @@ impl Crypto {
                 let result = responder.take().unwrap().reply(ephemeral, &payload);
                 let (session, wire) = result.inspect_err(|_| self.remove(slot))?;
                 self.activate(slot, session, now)?;
+                if data.is_some() {
+                    self.carried(slot);
+                }
                 wire
             } else {
                 let (init, wire) = Initiator::start(
@@ -603,7 +640,7 @@ impl Crypto {
                     ephemeral,
                     &payload,
                 )?;
-                self.install(
+                let slot = self.install(
                     peer,
                     Phase::Opening(Box::new(init)),
                     remote,
@@ -611,6 +648,9 @@ impl Crypto {
                     local,
                     self.revision,
                 )?;
+                if data.is_some() {
+                    self.carried(slot);
+                }
                 wire
             }
         };
@@ -685,7 +725,8 @@ impl Crypto {
         let plain = if let Some(peer) = known {
             self.tagged(peer, tag, wire, now)?
         } else {
-            let key = ratchet::replay_key(wire)?;
+            let mut unknown = ratchet::Opening::new(wire)?;
+            let key = unknown.replay_key();
             if self.recent.contains(&key, now) {
                 return Err(Error::Unreachable);
             }
@@ -702,7 +743,8 @@ impl Crypto {
                 } else {
                     &self.keys.classic
                 };
-                Responder::accept(suite(kem), secret, wire, u64::from(now))
+                unknown
+                    .accept(suite(kem), secret, u64::from(now))
                     .ok()
                     .map(|r| (r, kem))
             })
@@ -802,6 +844,9 @@ impl Crypto {
                 return Err(Error::Unreachable);
             }
             let local = destination.local;
+            if !self.recent.admits(now) || !self.openings.admit(peer, now) {
+                return Err(Error::Busy);
+            }
             let id = self.install(
                 peer,
                 Phase::Answering(Some(Box::new(responder))),
@@ -815,6 +860,9 @@ impl Crypto {
         } else {
             known.ok_or(Error::Unreachable)?
         };
+        if !data.is_empty() {
+            self.carried(slot);
+        }
         if let Phase::Active(s) = &self.peers[&slot].phase {
             reply |= s.needs_reply();
         }
@@ -1050,6 +1098,85 @@ mod tests {
         assert!(busy.owners.iter().all(Option::is_none));
         drop((busy, others));
         assert_eq!(budget.used(Class::Sessions), 0);
+    }
+
+    #[test]
+    fn an_address_holds_its_fair_share_and_evicts_sessions_that_never_carried_data_first() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(43);
+        let budget = Budget::configured(64).unwrap();
+        let mut busy = party_on(&mut env, 1, budget.clone());
+        let _neighbour = party_on(&mut env, 2, budget.clone());
+        let share = budget.general_limit(Class::Sessions) / SESSION_RESERVE / 2;
+        assert!(share >= SHARE_FLOOR);
+        let mut first = party(&mut env, 3);
+        establish(&mut env, &mut busy, &mut first);
+        let packet = busy
+            .send(&mut env, first.keys.hash, Some(b"\0\0\0\x03one"), NOW)
+            .unwrap();
+        assert_eq!(
+            first.receive(parse(&packet), NOW).unwrap().data[0].as_ref(),
+            b"\0\0\0\x03one"
+        );
+        let mut quiet = Vec::new();
+        for _ in 0..=share {
+            let mut other = party(&mut env, 4);
+            establish(&mut env, &mut busy, &mut other);
+            quiet.push(other.keys.hash);
+        }
+        // Half the remainder is left for the neighbour.
+        assert_eq!(busy.extra.len(), share);
+        assert_eq!(busy.peers.len(), share + 1);
+        assert_eq!(
+            budget.used(Class::Sessions),
+            2 * DESTINATION_RESERVE + share * SESSION_RESERVE
+        );
+        // The oldest session carried data, so the oldest idle one went.
+        assert!(busy.primary(first.keys.hash).is_some());
+        assert!(busy.primary(quiet[0]).is_none());
+        assert!(quiet[1..].iter().all(|&q| busy.primary(q).is_some()));
+    }
+
+    #[test]
+    fn a_full_replay_period_refuses_openings_without_recording_them() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(45);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut b, &a);
+        for n in 0..replay::CAP {
+            let mut key = [7; 32];
+            key[..4].copy_from_slice(&n.to_be_bytes());
+            a.recent.insert(&key, NOW);
+        }
+        let open = b.send(&mut env, a.keys.hash, None, NOW).unwrap();
+        let key = ratchet::replay_key(&parse(&open).payload[4..]).unwrap();
+        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert!(!a.recent.contains(&key, NOW));
+        assert!(a.peers.is_empty());
+        // The next period has room again.
+        let later = (NOW / 61 + 1) * 61;
+        let open = b.send(&mut env, a.keys.hash, None, later).unwrap();
+        assert!(a.receive(parse(&open), later).unwrap().reply);
+    }
+
+    #[test]
+    fn a_remote_destination_opens_sessions_at_a_bounded_rate() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(44);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut b, &a);
+        let target = a.keys.hash;
+        let opens: Vec<_> = (0..=openings::BURST)
+            .map(|_| b.send(&mut env, target, None, NOW).unwrap())
+            .collect();
+        let (refused, admitted) = opens.split_last().unwrap();
+        for open in admitted {
+            assert!(a.receive(parse(open), NOW).unwrap().reply);
+        }
+        assert_eq!(a.receive(parse(refused), NOW).err(), Some(Error::Busy));
+        assert_eq!(a.by_peer[&b.keys.hash].len(), PER_PEER);
+        let later = NOW + openings::INTERVAL;
+        let open = b.send(&mut env, target, None, later).unwrap();
+        assert!(a.receive(parse(&open), later).unwrap().reply);
     }
 
     #[test]

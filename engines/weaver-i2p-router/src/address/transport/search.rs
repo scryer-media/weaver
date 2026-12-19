@@ -149,9 +149,11 @@ impl Transport {
         } else {
             None
         };
-        let mut tags = Vec::new();
+        // Nothing is committed to the transport until every packet of the
+        // batch is built: a failure leaves no tag without its batch.
+        let mut queries = Vec::new();
         let mut tokens = Vec::new();
-        let mut first_packet = None;
+        let mut built = Vec::new();
         let mut failed = Error::Unreachable;
         let mut gateways = self
             .inbound
@@ -198,7 +200,8 @@ impl Transport {
                     let mut key = Zeroizing::new([0; 32]);
                     env.fill(&mut tag);
                     env.fill(&mut key[..]);
-                    if self.lookups.contains_key(&tag) {
+                    let taken = queries.iter().any(|q: &(_, _, _, _)| q.0 == tag);
+                    if taken || self.lookups.contains_key(&tag) {
                         continue;
                     }
                     let reply = lease::LookupReply {
@@ -240,27 +243,18 @@ impl Transport {
             ) else {
                 continue;
             };
-
+            let len = wire.len();
+            let Ok(wire) = crate::tunnels::Standard::parse(wire.into()) else {
+                continue;
+            };
             let pending = if let Some((tag, secret)) = pending {
-                self.serial = self.serial.wrapping_add(1);
-                self.lookups.insert(
-                    tag,
-                    Query {
-                        key: Some(secret),
-                        inbound,
-                        target,
-                        router,
-                        serial: self.serial,
-                    },
-                );
-                tags.push(tag);
+                queries.push((tag, secret, inbound, router));
                 Pending::Lookup(tag)
             } else {
                 let token = published.unwrap();
                 tokens.push((token, inbound));
                 Pending::Store(token)
             };
-            self.counts.directory.queued(wire.len());
             let packet = Outgoing {
                 receipt: None,
                 pending,
@@ -268,21 +262,39 @@ impl Transport {
                 owner,
                 first: gateway.router,
                 delivery: Delivery::Router(router),
-                wire: crate::tunnels::Standard::parse(wire.into())
-                    .map_err(|_| Error::Unreachable)?,
+                wire,
                 _charge: charge,
             };
-            if first_packet.is_none() {
-                first_packet = Some(packet);
-            } else {
-                self.parallel.push_back(packet);
-            }
-            attempt.tried.push(router);
-            if tags.len() + tokens.len() == PARALLEL {
+            built.push((router, len, packet));
+            if built.len() == PARALLEL {
                 break;
             }
         }
-        let first = first_packet.ok_or(failed)?;
+        if built.is_empty() {
+            return Err(failed);
+        }
+        let mut tags = Vec::with_capacity(queries.len());
+        for (tag, secret, inbound, router) in queries {
+            self.serial = self.serial.wrapping_add(1);
+            self.lookups.insert(
+                tag,
+                Query {
+                    key: Some(secret),
+                    inbound,
+                    target,
+                    router,
+                    serial: self.serial,
+                },
+            );
+            tags.push(tag);
+        }
+        let mut packets = built.into_iter().map(|(router, len, packet)| {
+            self.counts.directory.queued(len);
+            attempt.tried.push(router);
+            packet
+        });
+        let first = packets.next().unwrap();
+        self.parallel.extend(packets);
         attempt.tries = attempt.tries.saturating_add(1);
         let attempt = std::mem::replace(attempt, Attempt::new(Out::Lookup(target), now));
         let until = now + ATTEMPT;

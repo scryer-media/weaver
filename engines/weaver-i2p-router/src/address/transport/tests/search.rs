@@ -244,13 +244,23 @@ impl Fixture {
     }
 
     fn answer(&mut self, tag: [u8; 8], reply: Message<'_>) -> Result<()> {
-        let q = &self.addr.lookups[&tag];
+        let key = *self.addr.lookups[&tag].key.as_deref().unwrap();
+        self.sealed(&key, tag, reply)
+    }
+
+    /// Answer a RouterInfo probe as a floodfill does, under its reply key.
+    fn probe_answer(&mut self, hash: RouterHash, reply: Message<'_>) -> Result<()> {
+        let (key, tag) = self.addr.resolver.secret(hash);
+        self.sealed(&key, tag, reply)
+    }
+
+    fn sealed(&mut self, key: &[u8; 32], tag: [u8; 8], reply: Message<'_>) -> Result<()> {
         let wire = reply.encode(Header::Short, 8192).unwrap();
         let mut data = vec![11];
         data.extend(((wire.len() + 1) as u16).to_be_bytes());
         data.push(0);
         data.extend(wire);
-        ChaChaPoly::new(q.key.as_deref().unwrap())
+        ChaChaPoly::new(key)
             .unwrap()
             .seal([0; 12], &tag, &mut data)
             .unwrap();
@@ -296,21 +306,39 @@ async fn referrals_require_the_selected_source_tunnel_and_owner_and_stay_private
     let probe = f.next().unwrap();
     assert!(matches!(probe.delivery, Delivery::Router(h) if h==source));
     assert!(probe.via == f.outbound);
+    // The lookup is sealed to the floodfill: the tunnels never see the
+    // record sought.
     let outbound = Message::parse(Header::Standard, &probe.wire, 1024).unwrap();
-    assert_eq!(outbound.kind, MessageType::DatabaseLookup);
-    assert_eq!(&outbound.payload[..32], hash.as_bytes());
-    assert_eq!(outbound.payload[64], 0x09);
+    assert_eq!(outbound.kind, MessageType::Garlic);
+    assert!(!probe.wire.windows(32).any(|w| w == hash.as_bytes()));
     let body = referred.store();
     let msg = message(MessageType::DatabaseStore, &body);
     let owner = f.addr.owner();
+    // A plaintext store confirms nothing, even on the right path.
+    assert!(f.addr.receive(&f.env, owner, f.inbound, msg).is_err());
+    assert!(f.addr.resolver.ready.is_none());
+    let (key, tag) = f.addr.resolver.secret(hash);
+    let wire = msg.encode(Header::Short, 8192).unwrap();
+    let mut data = vec![11];
+    data.extend(((wire.len() + 1) as u16).to_be_bytes());
+    data.push(0);
+    data.extend(wire);
+    ChaChaPoly::new(&key)
+        .unwrap()
+        .seal([0; 12], &tag, &mut data)
+        .unwrap();
+    let mut body = ((8 + data.len()) as u32).to_be_bytes().to_vec();
+    body.extend(tag);
+    body.extend(data);
+    let garlic = message(MessageType::Garlic, &body);
     assert!(
         f.addr
-            .receive(&f.env, Owner::Router, f.inbound, msg)
+            .receive(&f.env, Owner::Router, f.inbound, garlic)
             .is_err()
     );
-    assert!(f.addr.receive(&f.env, owner, f.outbound, msg).is_err());
-    f.addr.receive(&f.env, owner, f.inbound, msg).unwrap();
-    assert!(f.addr.receive(&f.env, owner, f.inbound, msg).is_err());
+    assert!(f.addr.receive(&f.env, owner, f.outbound, garlic).is_err());
+    f.addr.receive(&f.env, owner, f.inbound, garlic).unwrap();
+    assert!(f.addr.receive(&f.env, owner, f.inbound, garlic).is_err());
     f.verified().await;
     assert!(f.addr.resolver.key(&f.dir, hash, MS).is_some());
     assert!(!f.dir.contains(&hash));
@@ -384,9 +412,7 @@ async fn a_refused_probe_retries_once_without_holding_worker_capacity() {
         for attempt in 0..2 {
             let packet = f.next().unwrap();
             assert!(matches!(packet.delivery, Delivery::Router(h) if h == source));
-            f.addr
-                .receive(&f.env, f.addr.owner(), f.inbound, answer)
-                .unwrap();
+            f.probe_answer(hash, answer).unwrap();
             f.verified().await;
             assert!(!packet.current(&f.addr, f.env.now()));
             assert!(f.next().is_none());
@@ -446,13 +472,7 @@ async fn probes_are_bounded_and_late_verification_cannot_install_a_record() {
     }
     assert_eq!(packets, 8);
     let body = hop.store();
-    f.addr
-        .receive(
-            &f.env,
-            f.addr.owner(),
-            f.inbound,
-            message(MessageType::DatabaseStore, &body),
-        )
+    f.probe_answer(hash, message(MessageType::DatabaseStore, &body))
         .unwrap();
     poll_fn(|cx| f.addr.poll_ready(cx)).await;
     assert!(f.addr.resolver.ready.is_some());

@@ -7,7 +7,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -34,10 +34,24 @@ fn ring<T>() -> Vec<Option<Box<T>>> {
 struct Segment {
     chunk: Chunk,
     close: bool,
+    // Arrived ahead of the next expected sequence, and still counted in
+    // the stream's and the destination's held bytes.
+    ahead: bool,
 }
 
 // Include the shared charge and allocation headers for it and the payload.
 const RECEIVE_OVERHEAD: usize = size_of::<Segment>() + size_of::<Charge>() + 64;
+
+/// Segments one stream may hold ahead of a hole.
+pub(super) const HOLD_SEGMENTS: usize = 128;
+/// One stream's full hold fits whatever the pool size.
+const HOLD_FLOOR: usize = HOLD_SEGMENTS * (super::MTU + RECEIVE_OVERHEAD);
+
+/// Bytes all streams to one remote destination may hold ahead of their
+/// holes: one eighth of the Streams pool, never below one stream's hold.
+pub(super) fn destination_hold(budget: &Budget) -> usize {
+    (budget.limit(Class::Streams) / 8).max(HOLD_FLOOR)
+}
 
 pub(super) struct Receive {
     slots: Vec<Option<Box<Segment>>>,
@@ -45,12 +59,29 @@ pub(super) struct Receive {
     bitmap: [u64; WINDOW / 64],
     next: u32,
     highest: u32,
+    ahead: usize,
+    peer_held: Arc<AtomicUsize>,
+    peer_hold: usize,
     pub closed: bool,
     pub blocked: bool,
 }
 
+impl Drop for Receive {
+    fn drop(&mut self) {
+        let bytes = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|segment| segment.ahead)
+            .map(|segment| Self::cost(&segment.chunk.bytes))
+            .sum();
+        self.peer_held.fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
 impl Receive {
-    pub fn new(budget: &Budget) -> Result<Self> {
+    /// `peer_held` is shared by every stream to the same destination.
+    pub fn new(budget: &Budget, peer_held: Arc<AtomicUsize>) -> Result<Self> {
         let progress = budget.charge(Class::Streams, super::wire::MAX_PACKET + RECEIVE_OVERHEAD)?;
         Ok(Self {
             slots: ring(),
@@ -58,9 +89,20 @@ impl Receive {
             bitmap: [0; WINDOW / 64],
             next: 0,
             highest: 0,
+            ahead: 0,
+            peer_hold: destination_hold(budget),
+            peer_held,
             closed: false,
             blocked: false,
         })
+    }
+
+    pub fn peer_held(&self) -> &Arc<AtomicUsize> {
+        &self.peer_held
+    }
+
+    fn cost(payload: &[u8]) -> usize {
+        payload.len() + RECEIVE_OVERHEAD
     }
 
     fn held(&self, seq: u32) -> bool {
@@ -78,6 +120,22 @@ impl Receive {
         if seq == u32::MAX {
             return Err(Error::Sequence);
         }
+        let ahead = seq != self.next;
+        if ahead {
+            // A packet past either hold is dropped unacknowledged, so the
+            // sender repairs it once the hole ahead of it closes.
+            let cost = Self::cost(&packet.payload);
+            if self.ahead >= HOLD_SEGMENTS
+                || self
+                    .peer_held
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                        held.checked_add(cost).filter(|&n| n <= self.peer_hold)
+                    })
+                    .is_err()
+            {
+                return Err(Error::Held);
+            }
+        }
         let i = slot(seq);
         // Out-of-order packets or two full send windows can otherwise
         // consume the last byte needed to make either side readable.
@@ -86,14 +144,25 @@ impl Receive {
         let charge = if seq == self.next && Arc::strong_count(&self.progress) == 1 {
             self.progress.clone()
         } else {
-            Arc::new(budget.charge(Class::Streams, packet.payload.len() + RECEIVE_OVERHEAD)?)
+            match budget.charge(Class::Streams, Self::cost(&packet.payload)) {
+                Ok(charge) => Arc::new(charge),
+                Err(error) => {
+                    if ahead {
+                        self.peer_held
+                            .fetch_sub(Self::cost(&packet.payload), Ordering::Relaxed);
+                    }
+                    return Err(error.into());
+                }
+            }
         };
+        self.ahead += usize::from(ahead);
         self.slots[i] = Some(Box::new(Segment {
             chunk: Chunk {
                 bytes: packet.payload.clone(),
                 charge,
             },
             close: packet.close,
+            ahead,
         }));
         self.bitmap[i / 64] |= 1 << (i % 64);
         self.highest = self.highest.max(seq);
@@ -114,6 +183,11 @@ impl Receive {
             let segment = self.slots[i].take().unwrap();
             self.bitmap[i / 64] &= !(1 << (i % 64));
             self.next += 1;
+            if segment.ahead {
+                self.ahead -= 1;
+                self.peer_held
+                    .fetch_sub(Self::cost(&segment.chunk.bytes), Ordering::Relaxed);
+            }
             if !segment.chunk.bytes.is_empty() && !app.dropped {
                 app.incoming.push_back(segment.chunk);
             }
@@ -241,6 +315,11 @@ struct Recovery {
     end: u32,
 }
 
+/// How long the shortest round trip stays the floor for early ACKs.
+/// Tunnels on either side rotate within ten minutes; a slower minimum must
+/// not hold a stream's growth back once the peer has moved.
+const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
+
 pub(super) struct SendWindow {
     slots: Vec<Option<Box<Sent>>>,
     base: u32,
@@ -256,6 +335,11 @@ pub(super) struct SendWindow {
     threshold: usize,
     credits: usize,
     smoothed: Option<Duration>,
+    // The shortest accepted round trip on this path, and when it was
+    // taken. An ACK sooner than half of it after the send cannot be the
+    // peer's answer to that send. Either side rotates its tunnels, so the
+    // minimum holds for MIN_RTT_WINDOW and a path change drops it.
+    min_rtt: Option<(Duration, Instant)>,
     variance: Duration,
     pub rto: Duration,
     order: [Order; 3],
@@ -283,6 +367,7 @@ impl SendWindow {
             threshold: WINDOW,
             credits: 0,
             smoothed: None,
+            min_rtt: None,
             variance: Duration::ZERO,
             rto: INITIAL_RTO,
             order: [Order::default(); 3],
@@ -297,6 +382,7 @@ impl SendWindow {
 
     pub fn change_path(&mut self, local: bool, remote: bool) {
         self.path_start = self.next;
+        self.min_rtt = None;
         self.path[0] += u64::from(local);
         self.path[1] += u64::from(remote);
     }
@@ -365,7 +451,16 @@ impl SendWindow {
         seq
     }
 
-    fn sample(&mut self, sample: Duration) {
+    fn min_rtt(&self, now: Instant) -> Option<Duration> {
+        self.min_rtt
+            .filter(|&(_, at)| now.saturating_duration_since(at) < MIN_RTT_WINDOW)
+            .map(|(min, _)| min)
+    }
+
+    fn sample(&mut self, sample: Duration, now: Instant) {
+        if self.min_rtt(now).is_none_or(|min| sample <= min) {
+            self.min_rtt = Some((sample, now));
+        }
         let mean = match self.smoothed {
             None => {
                 self.variance = sample / 2;
@@ -465,9 +560,16 @@ impl SendWindow {
                 Phase::Pending => {}
             }
             let sent = self.slots[i].take().unwrap();
+            // Too soon to answer this send: it releases the slot but grows
+            // no meter and gives no round-trip sample.
+            let early = self
+                .min_rtt(now)
+                .is_some_and(|min| now.saturating_duration_since(stamp) < min / 2);
             // An ACK for a completed repair on a replacement path shows
             // progress but cannot prove which transmission got through.
-            if seq >= self.path_start {
+            if early {
+                clean = false;
+            } else if seq >= self.path_start {
                 self.delivered += super::pacing::cost(sent.message.data.len());
             } else if seq != 0 && sent.path == self.path {
                 self.migrated_acks += 1;
@@ -480,7 +582,7 @@ impl SendWindow {
             if clean {
                 self.clean_since = Some(self.clean_since.unwrap_or(stamp).min(stamp));
             }
-            if sent.retries == 0 && sent.path == self.path {
+            if sent.retries == 0 && sent.path == self.path && !early {
                 sample = Some(now.saturating_duration_since(stamp));
             }
             self.count -= 1;
@@ -497,7 +599,7 @@ impl SendWindow {
             self.base += 1;
         }
         if let Some(sample) = sample {
-            self.sample(sample);
+            self.sample(sample, now);
         }
         if self.recovery.is_some_and(|flight| self.base >= flight.end) {
             // A paced stream can refill the window before the repaired
@@ -718,6 +820,72 @@ mod tests {
         }
     }
 
+    fn data(seq: u32, size: usize) -> Packet {
+        Packet {
+            seq,
+            payload: bytes::Bytes::from(vec![seq as u8; size]),
+            ..Packet::default()
+        }
+    }
+
+    #[test]
+    fn a_stream_holds_a_bounded_run_ahead_of_its_hole_and_acks_nothing_past_it() {
+        let budget = Budget::new(64).unwrap();
+        let held = Arc::new(AtomicUsize::new(0));
+        let mut rx = Receive::new(&budget, held.clone()).unwrap();
+        let last = HOLD_SEGMENTS as u32;
+        for seq in 1..=last {
+            assert!(rx.insert(&data(seq, 1000), &budget).unwrap());
+        }
+        assert!(matches!(
+            rx.insert(&data(last + 1, 1000), &budget),
+            Err(Error::Held)
+        ));
+        // The peer hears of every held segment and of the hole, never of
+        // the refused one.
+        assert_eq!(rx.ack(true), (Some(last), vec![0]));
+        assert_eq!(held.load(Ordering::Relaxed), HOLD_SEGMENTS * Receive::cost(&[0; 1000]));
+        let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
+        assert!(!rx.insert(&data(0, 1000), &budget).unwrap());
+        assert!(rx.deliver(&mail));
+        // Delivery releases the hold, so the repair is now admitted.
+        rx.insert(&data(last + 1, 1000), &budget).unwrap();
+        drop(rx);
+        assert_eq!(held.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn streams_to_one_destination_share_one_hold_and_others_keep_theirs() {
+        let budget = Budget::new(64).unwrap();
+        let size = weaver_i2p_proto::streaming::MTU;
+        let hold = destination_hold(&budget);
+        let held = Arc::new(AtomicUsize::new(0));
+        let mut refused = None;
+        let mut streams = Vec::new();
+        'fill: for stream in 0.. {
+            let mut rx = Receive::new(&budget, held.clone()).unwrap();
+            for seq in 1..=HOLD_SEGMENTS as u32 {
+                match rx.insert(&data(seq, size), &budget) {
+                    Ok(_) => {}
+                    Err(Error::Held) => {
+                        refused = Some(stream);
+                        streams.push(rx);
+                        break 'fill;
+                    }
+                    Err(other) => panic!("{other:?}"),
+                }
+            }
+            streams.push(rx);
+        }
+        assert!(refused.is_some_and(|n| n > 0));
+        assert!(held.load(Ordering::Relaxed) <= hold);
+        assert!(held.load(Ordering::Relaxed) + Receive::cost(&vec![0; size]) > hold);
+        let mut other = Receive::new(&budget, Arc::default()).unwrap();
+        other.insert(&data(1, size), &budget).unwrap();
+        drop(streams);
+        assert_eq!(held.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn queued_data_cannot_be_acked_or_expire_before_dispatch() {
         let mut tx = SendWindow::new();
@@ -789,6 +957,56 @@ mod tests {
         assert_eq!(tx.deadline(at), None);
         assert!(tx.complete(seq, Some(at)));
         assert_eq!(tx.slots[slot(seq)].as_ref().unwrap().retries, 0);
+    }
+
+    #[test]
+    fn an_ack_sooner_than_half_the_minimum_round_trip_grows_nothing_and_is_not_a_sample() {
+        let now = Instant::now();
+        let rtt = Duration::from_millis(200);
+        let mut tx = SendWindow::new();
+        tx.remember(message(), now, false);
+        tx.acknowledge(&ack(0), now + rtt).unwrap();
+        assert_eq!(tx.min_rtt(now + rtt), Some(rtt));
+        let (smoothed, rto) = (tx.smoothed, tx.rto);
+        let sent = now + rtt;
+        tx.remember(message(), sent, false);
+        tx.acknowledge(&ack(1), sent + rtt / 2 - Duration::from_millis(1))
+            .unwrap();
+        // The slot is released, but nothing is delivered or measured.
+        assert!(tx.empty());
+        assert_eq!(tx.delivered, 0);
+        assert_eq!(tx.clean_since, None);
+        assert_eq!((tx.smoothed, tx.rto), (smoothed, rto));
+        assert_eq!(tx.min_rtt(sent), Some(rtt));
+        let sent = sent + rtt;
+        tx.remember(message(), sent, false);
+        tx.acknowledge(&ack(2), sent + rtt / 2).unwrap();
+        assert_eq!(tx.delivered, super::super::pacing::cost(7));
+        assert_eq!(tx.min_rtt(sent + rtt / 2), Some(rtt / 2));
+    }
+
+    #[test]
+    fn a_faster_path_is_learned_after_a_change_or_once_the_minimum_ages() {
+        let now = Instant::now();
+        let slow = Duration::from_millis(800);
+        let fast = Duration::from_millis(100);
+        let mut tx = SendWindow::new();
+        tx.remember(message(), now, false);
+        tx.acknowledge(&ack(0), now + slow).unwrap();
+        // The peer moved to a faster tunnel we cannot see: early at first.
+        let sent = now + slow;
+        tx.remember(message(), sent, false);
+        tx.acknowledge(&ack(1), sent + fast).unwrap();
+        assert_eq!(tx.delivered, 0);
+        // Once the minimum ages out, the fast answers count again.
+        let sent = now + slow + MIN_RTT_WINDOW;
+        tx.remember(message(), sent, false);
+        tx.acknowledge(&ack(2), sent + fast).unwrap();
+        assert_eq!(tx.min_rtt(sent + fast), Some(fast));
+        assert!(tx.delivered > 0);
+        // A path change drops the minimum at once.
+        tx.change_path(true, false);
+        assert_eq!(tx.min_rtt(sent + fast), None);
     }
 
     #[test]

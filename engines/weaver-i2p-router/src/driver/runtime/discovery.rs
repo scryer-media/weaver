@@ -7,23 +7,13 @@ use super::*;
 impl StateLoop {
     pub(super) fn connected(
         &mut self,
-        a: &mut Active<'_>,
+        _a: &mut Active<'_>,
         peer: RouterHash,
         env: &impl Env,
     ) -> Result<()> {
         let now = env.now();
-        if let Some(start) = self.links.connecting.remove(&peer) {
-            let rtt = now
-                .saturating_duration_since(start)
-                .as_millis()
-                .min(u32::MAX as u128);
-            a.run.observe(
-                &a.directory,
-                peer,
-                UnixSeconds(tcp::wall(env)? / 1000),
-                Some(rtt as u32),
-            )?;
-        }
+        // A link is not a tunnel. Only build results shape hop history.
+        self.links.connecting.remove(&peer);
         self.links.attempts.remove(&peer);
         self.owners.connected(peer, now);
         Ok(())

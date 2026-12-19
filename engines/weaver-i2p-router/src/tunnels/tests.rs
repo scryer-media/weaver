@@ -232,3 +232,13 @@ fn scope_cancellation_and_ten_minute_lifetime() {
     assert!(pool.owners.is_empty());
     assert_eq!(pool.budget.used(Class::Control), baseline);
 }
+
+#[test]
+fn the_published_version_meets_the_floor_hops_are_held_to() {
+    assert!(
+        super::version(super::ROUTER_VERSION.as_bytes())
+            .is_some_and(|v| v >= super::MIN_ROUTER_VERSION)
+    );
+    assert_eq!(super::version(b"0.9.61.1"), Some([0, 9, 61]));
+    assert_eq!(super::version(b"0.9"), None);
+}

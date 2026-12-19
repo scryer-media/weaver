@@ -61,6 +61,9 @@ pub(crate) const WORKER_SCRATCH: usize = 128 * 1024;
 // A destination keeps the sealed packet until the next link accepts its
 // own frame. Neither side may consume the other's last credit.
 pub(crate) const ADDRESS_PACKETS: usize = 1024 * 1024;
+/// Directory bytes each address holds back for its own peer records, so
+/// the router directory cannot leave it unable to learn any.
+pub(crate) const ADDRESS_DIRECTORY: usize = 16 * 1024;
 
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.
@@ -95,14 +98,23 @@ struct Pool {
     // Worker scratch, address packets, direct lookups or new destinations.
     progress: Option<Arc<Semaphore>>,
     checkpoint: Option<Arc<Semaphore>>,
+    // Address directory floors, outside the general bytes the router
+    // directory charges.
+    floors: Option<Arc<Semaphore>>,
     issued: AtomicUsize,
     high_water: AtomicUsize,
     refusals: AtomicU64,
 }
 
 impl Pool {
-    fn new(limit: usize, reseed: usize, progress: usize, checkpoint: usize) -> Self {
-        let general = limit - reseed - progress - checkpoint;
+    fn new(
+        limit: usize,
+        reseed: usize,
+        progress: usize,
+        checkpoint: usize,
+        floors: usize,
+    ) -> Self {
+        let general = limit - reseed - progress - checkpoint - floors;
         Self {
             _backing: None,
             limit,
@@ -111,6 +123,7 @@ impl Pool {
             reseed: (reseed != 0).then(|| Arc::new(Semaphore::new(reseed))),
             progress: (progress != 0).then(|| Arc::new(Semaphore::new(progress))),
             checkpoint: (checkpoint != 0).then(|| Arc::new(Semaphore::new(checkpoint))),
+            floors: (floors != 0).then(|| Arc::new(Semaphore::new(floors))),
             issued: AtomicUsize::new(0),
             high_water: AtomicUsize::new(0),
             refusals: AtomicU64::new(0),
@@ -137,6 +150,18 @@ impl Pool {
 pub struct Budget {
     pools: [Arc<Pool>; Class::ALL.len()],
     local_packets: Option<Arc<Pool>>,
+    local_directory: Option<Arc<Pool>>,
+    addresses: Arc<AtomicUsize>,
+}
+
+/// One admitted address's claim on the shared session remainder. The
+/// claim ends when the address drops it.
+pub(crate) struct Address(Arc<AtomicUsize>);
+
+impl Drop for Address {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -223,6 +248,8 @@ impl Budget {
         }
         Ok(Self {
             local_packets: None,
+            local_directory: None,
+            addresses: Arc::new(AtomicUsize::new(0)),
             pools: std::array::from_fn(|i| {
                 let limit = limits[i];
                 let progress = match Class::ALL[i] {
@@ -233,8 +260,13 @@ impl Budget {
                     // the shared remainder. Protect the first ratchet and base
                     // state of four destinations per 64 MiB (up to 64).
                     Class::Sessions if reserve[Class::Control as usize] != 0 => {
-                        (mib as usize / 64 * 4).min(64) * crate::address::DESTINATION_RESERVE
+                        protected(mib) * crate::address::DESTINATION_RESERVE
                     }
+                    _ => 0,
+                };
+                // The same destinations keep a directory floor each.
+                let floors = match Class::ALL[i] {
+                    Class::Directory if reserve[i] != 0 => protected(mib) * ADDRESS_DIRECTORY,
                     _ => 0,
                 };
                 let checkpoint = if Class::ALL[i] == Class::Control && reserve[i] != 0 {
@@ -242,7 +274,7 @@ impl Budget {
                 } else {
                     0
                 };
-                Arc::new(Pool::new(limit, reserve[i], progress, checkpoint))
+                Arc::new(Pool::new(limit, reserve[i], progress, checkpoint, floors))
             }),
         })
     }
@@ -258,6 +290,7 @@ impl Budget {
                 .checkpoint
                 .as_ref()
                 .map_or(0, |p| p.available_permits())
+            - pool.floors.as_ref().map_or(0, |p| p.available_permits())
     }
 
     /// Total class capacity, including any private reservations.
@@ -341,16 +374,66 @@ impl Budget {
         }
     }
 
+    pub(crate) fn address(&self) -> Address {
+        self.addresses.fetch_add(1, Relaxed);
+        Address(self.addresses.clone())
+    }
+
+    /// An even share of the general Sessions bytes among the addresses
+    /// holding a claim, counted in reservations of `each` bytes.
+    pub(crate) fn session_share(&self, each: usize) -> usize {
+        let addresses = self.addresses.load(Relaxed).max(1);
+        self.pools[Class::Sessions as usize].general / each / addresses
+    }
+
     /// A destination without a path can pin its whole queue. Give each
     /// admitted destination room for a maximum garlic packet of its own.
     pub(crate) fn for_destination(mut self) -> Result<Self, Error> {
         if self.pools[Class::Links as usize].progress.is_some() {
             const LOCAL: usize = 16 * 1024;
-            let mut pool = Pool::new(LOCAL, 0, 0, 0);
+            let mut pool = Pool::new(LOCAL, 0, 0, 0, 0);
             pool._backing = Some(self.charge(Class::Links, LOCAL)?);
             self.local_packets = Some(Arc::new(pool));
         }
         Ok(self)
+    }
+
+    /// Take an address's directory floor: from the reserved floors while
+    /// they last, then from the general bytes.
+    pub(crate) fn with_address_directory(mut self) -> Result<Self, Error> {
+        let class = Class::Directory;
+        let pool = &self.pools[class as usize];
+        let backing = match pool.floors.as_ref().map(|floors| {
+            floors
+                .clone()
+                .try_acquire_many_owned(ADDRESS_DIRECTORY as u32)
+        }) {
+            Some(Ok(permit)) => pool.issued(permit),
+            _ => self.charge(class, ADDRESS_DIRECTORY)?,
+        };
+        let mut local = Pool::new(ADDRESS_DIRECTORY, 0, 0, 0, 0);
+        local._backing = Some(backing);
+        self.local_directory = Some(Arc::new(local));
+        Ok(self)
+    }
+
+    /// A peer record learned by one address: general bytes first, then
+    /// that address's own floor.
+    pub(crate) fn address_record(&self, bytes: usize) -> Result<Charge, Error> {
+        let class = Class::Directory;
+        let pool = &self.pools[class as usize];
+        let count = u32::try_from(bytes).map_err(|_| pool.refused(class))?;
+        if bytes <= pool.general
+            && let Ok(permit) = pool.permits.clone().try_acquire_many_owned(count)
+        {
+            return Ok(pool.issued(permit));
+        }
+        if let Some(local) = &self.local_directory
+            && let Ok(permit) = local.permits.clone().try_acquire_many_owned(count)
+        {
+            return Ok(local.issued(permit));
+        }
+        Err(pool.refused(class))
     }
 
     pub(crate) fn address_packet(&self, bytes: usize) -> Result<Charge, Error> {
@@ -467,6 +550,12 @@ impl Budget {
             .map(|permit| pool.issued(permit))
             .map_err(|_| pool.refused(class))
     }
+}
+
+/// Destinations whose admission and directory floor are held back, four
+/// per 64 MiB up to 64.
+fn protected(mib: u32) -> usize {
+    (mib as usize / 64 * 4).min(64)
 }
 
 #[cfg(test)]

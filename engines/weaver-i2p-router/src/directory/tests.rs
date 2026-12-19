@@ -68,6 +68,24 @@ fn signed_record_accepts_two_minutes_of_clock_skew_without_extending_maximum_age
 }
 
 #[test]
+fn only_our_own_store_brings_back_a_record_older_than_twenty_seven_hours() {
+    let published = 300_000;
+    let at = |seed, age_ms: u64| {
+        let record = peer(seed, published, b"X");
+        Verified::parse(record.wire().clone(), published + age_ms).unwrap()
+    };
+    let limit = NETWORK_AGE_SECS * 1000;
+    let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+    assert!(dir.direct(at(1, limit)).unwrap());
+    assert!(dir.bootstrap(at(2, limit)).unwrap());
+    assert!(matches!(dir.direct(at(3, limit + 1)), Err(Error::Date)));
+    assert!(matches!(dir.bootstrap(at(4, limit + 1)), Err(Error::Date)));
+    dir.restore(at(5, MAX_AGE_SECS * 1000)).unwrap();
+    assert_eq!(dir.len(), 3);
+    assert!(dir.contains(&peer(5, published, b"X").hash()));
+}
+
+#[test]
 fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
     let budget = Budget::new(64).unwrap();
     let mut dir = Directory(Records::new(budget.clone(), 2, None).unwrap());

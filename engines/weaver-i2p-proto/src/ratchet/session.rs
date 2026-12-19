@@ -240,7 +240,8 @@ impl Session {
         )
     }
 
-    fn seal_message(
+    /// Seal blocks the caller has already checked.
+    pub(super) fn seal_message(
         &mut self,
         headroom: usize,
         count: usize,
@@ -306,6 +307,10 @@ impl Session {
         };
         let mut plain = Zeroizing::new(body.to_vec());
         cipher.open(nonce(number), tag, &mut plain)?;
+        // An authenticated message spends its tag on every outcome, so a
+        // replay of one whose payload is refused is refused by tag too.
+        let id = window.chain.id;
+        window.consume(number, |event| self.journal.push(event))?;
         let mut ack = false;
         let mut reverse = None;
         let mut forward = None;
@@ -315,7 +320,6 @@ impl Session {
             Block::AckRequest => ack = true,
             _ => {}
         })?;
-        let id = window.chain.id;
         if let Some(offer) = forward {
             let next = id.checked_add(1).ok_or(Error::Exhausted)?;
             if offer.id != next / 2
@@ -337,7 +341,6 @@ impl Session {
                 self.forward = None;
             }
         }
-        window.consume(number, |event| self.journal.push(event))?;
         if current {
             self.reverse = None;
         }

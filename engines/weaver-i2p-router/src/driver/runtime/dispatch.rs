@@ -232,9 +232,9 @@ impl StateLoop {
                                 err,
                                 tcp::Error::Busy | tcp::Error::Budget(_) | tcp::Error::Worker
                             ) {
+                                // A dial is not a tunnel. Only build results
+                                // shape hop history.
                                 self.links.failed(&a.owner.budget, peer, env.now());
-                                a.run
-                                    .observe(&a.directory, peer, UnixSeconds(ms / 1000), None)?;
                             }
                         }
                     }
