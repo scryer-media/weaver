@@ -27,7 +27,19 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 STATE = HERE.parents[3] / "target" / "i2p-interop"
-NET = "weaver-ntcp2-77"
+# WEAVER_I2P_LAB_ENGINE selects the container engine: podman (the default)
+# or docker. Docker fixtures carry their own name prefix.
+ENGINE = os.environ.get("WEAVER_I2P_LAB_ENGINE", "podman")
+if ENGINE not in ("podman", "docker"):
+    sys.exit("WEAVER_I2P_LAB_ENGINE must be podman or docker")
+PREFIX = {"podman": "weaver-ntcp2", "docker": "weaver-i2p-lab"}[ENGINE]
+NET = f"{PREFIX}-77"
+# Docker has no switch for these: its containers point their resolver at
+# their own loopback, and nothing proxies an internal network.
+ISOLATION = {
+    "podman": ("--image-volume=ignore", "--http-proxy=false", "--dns=none"),
+    "docker": ("--dns=127.0.0.1",),
+}[ENGINE]
 LABEL = "weaver.interop=ntcp2-77"
 IMAGES = {
     "i2pd": "docker.io/purplei2p/i2pd@sha256:cd608e7f967cf76f87d2e86ef37673bb23132f72b3c8fe486d7e21a8dda89d60",
@@ -122,7 +134,27 @@ exec java -Xmx256m -cp "/i2p/lib/*" -Di2p.dir.base=/i2p -Di2p.dir.config=/tmp/in
 
 
 def podman(*args):
-    return subprocess.check_output(["podman", *args])
+    return subprocess.check_output([ENGINE, *args])
+
+
+def image_present(image):
+    podman("image", "exists" if ENGINE == "podman" else "inspect", image)
+
+
+def network_create(subnet, label, name):
+    dns = ("--disable-dns",) if ENGINE == "podman" else ()
+    podman("network", "create", "--internal", *dns, "--subnet", subnet, "--label", label, name)
+
+
+def network_facts(data):
+    """Id, name, labels, internal and DNS of an inspected network."""
+    if ENGINE == "podman":
+        return data["id"], data["name"], data["labels"], data["internal"], data["dns_enabled"]
+    return data["Id"], data["Name"], data["Labels"] or {}, data["Internal"], False
+
+
+def remove(identity):
+    podman("rm", "-f", identity)
 
 
 def record(name, identity):
@@ -139,11 +171,11 @@ def owned(name):
     kind = "network" if name == "network" else "container"
     data = json.loads(podman(kind, "inspect", identity))[0]
     if kind == "network":
-        if data["id"] != identity or data["name"] != NET:
+        net_id, net_name, labels, _, _ = network_facts(data)
+        if net_id != identity or net_name != NET:
             sys.exit("Network ownership mismatch")
-        labels = data["labels"]
     else:
-        expected = f"weaver-ntcp2-{name}"
+        expected = f"{PREFIX}-{name}"
         if data["Id"] != identity or data["Name"].lstrip("/") != expected:
             sys.exit(f"Container ownership mismatch for {name}")
         labels = data["Config"]["Labels"]
@@ -154,7 +186,8 @@ def owned(name):
 
 def check_network():
     _, network = owned("network")
-    if not network["internal"] or network["dns_enabled"]:
+    _, _, _, internal, dns = network_facts(network)
+    if not internal or dns:
         sys.exit("Refusing a network with external access or DNS")
 
 
@@ -167,11 +200,10 @@ def up(udp=False, multi=False, load=False):
     if any(STATE.glob("*.id")):
         sys.exit("Existing fixture records found. Use refresh or down.")
     for image in IMAGES.values():
-        podman("image", "exists", image)
-    podman("network", "create", "--internal", "--disable-dns", "--subnet",
-           "10.76.0.0/14" if multi else "10.77.190.0/24", "--label", LABEL, NET)
+        image_present(image)
+    network_create("10.76.0.0/14" if multi else "10.77.190.0/24", LABEL, NET)
     network = json.loads(podman("network", "inspect", NET))[0]
-    record("network", network["id"])
+    record("network", network_facts(network)[0])
     check_network()
     images = dict(IMAGES)
     if multi:
@@ -179,10 +211,10 @@ def up(udp=False, multi=False, load=False):
     for number, (name, image) in enumerate(images.items(), start=2):
         identity = podman(
             "run", "-d", "--network", NET, "--label", LABEL, "--pull=never",
-            "--image-volume=ignore", "--http-proxy=false", "--dns=none",
+            *ISOLATION,
             "--cap-drop=all", "--security-opt=no-new-privileges",
             "--entrypoint", "/bin/sh", "--ip", HOPS.get(name, f"10.77.190.{number}"),
-            "--name", f"weaver-ntcp2-{name}", image, "-c", "exec tail -f /dev/null",
+            "--name", f"{PREFIX}-{name}", image, "-c", "exec tail -f /dev/null",
         ).decode().strip()
         record(name, identity)
         routes = podman("exec", identity, "cat", "/proc/net/route").splitlines()[1:]
@@ -298,7 +330,7 @@ def seed(source, target, user):
     info = (STATE / f"{source}.dat").read_bytes()
     key = router_key(info)
     subdir = f"/tmp/interop/netDb/r{key[0]}"
-    subprocess.run(["podman", "exec", "-i", "--user", user, identity, "sh", "-ec",
+    subprocess.run([ENGINE, "exec", "-i", "--user", user, identity, "sh", "-ec",
                     'mkdir -p "$1"; cat > "$1/routerInfo-$2.dat"', "seed", subdir, key],
                    input=info, check=True)
 
@@ -372,7 +404,7 @@ def down():
         if name == "network":
             podman("network", "rm", identity)
         else:
-            podman("rm", "-f", identity)
+            remove(identity)
         path.unlink()
 
 
@@ -393,7 +425,7 @@ def await_publication(names, target):
         for name in names:
             identity, _ = owned(name)
             log = stack.enter_context(subprocess.Popen(
-                ["podman", "exec", identity, "tail", "-n", "+1", "-f", "/tmp/interop/router.log"],
+                [ENGINE, "exec", identity, "tail", "-n", "+1", "-f", "/tmp/interop/router.log"],
                 stdout=subprocess.PIPE))
             reader = Thread(target=observe, args=(log.stdout,), daemon=True)
             reader.start()
@@ -420,7 +452,7 @@ if __name__ == "__main__":
             and (sys.argv[2] in ("java", "i2pd") or sys.argv[1] == "udp" and sys.argv[2] in HOPS)):
         check_network()
         identity, _ = owned("pipe")
-        os.execvp("podman", ["podman", "exec", "-i", identity, "python3", "-u", "-c",
+        os.execvp(ENGINE, [ENGINE, "exec", "-i", identity, "python3", "-u", "-c",
                             (HERE / f"{sys.argv[1]}.py").read_text(), sys.argv[2]])
     actions = {"up": up, "up-udp": lambda: up(udp=True), "refresh": refresh, "down": down}
     actions["up-multi"] = lambda: up(udp=True, multi=True)
