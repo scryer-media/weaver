@@ -25,8 +25,16 @@ pub(super) const WINDOW: usize = 512;
 /// known to take more: Java's `Connection.MAX_WINDOW_SIZE` (128), past
 /// which `MessageInputStream.canAccept` drops a packet.
 pub(super) const SPAN: u32 = 128;
-/// What i2pd accepts: `MAX_WINDOW_SIZE` in Streaming.h.
+/// The span of a peer that writes 9 in its SYN: the ring. i2pd keeps a
+/// packet up to three of its 512-packet windows past its in-order point
+/// (`m_MaxWindowSize*3`, Streaming.cpp:351), but see `WIDE_MISSING`.
 pub(super) const WIDE_SPAN: u32 = WINDOW as u32;
+/// i2pd drops a packet when 256 or more sequences up to and including it
+/// are missing (Streaming.cpp:356-379, and 1323-1328 for its ACK). Every
+/// missing sequence is one this side has not seen acknowledged, so while
+/// the peer reports a hole a wide stream holds fewer than this many
+/// unacknowledged packets before it sends another.
+const WIDE_MISSING: usize = 255;
 const PACKET: u64 = super::pacing::PACKET;
 
 /// The span a peer accepts, read from the resend delay byte of its SYN.
@@ -41,6 +49,13 @@ pub(super) fn span_for(resend_delay: u8) -> u32 {
 const INITIAL_RTO: Duration = Duration::from_secs(9);
 const MIN_RTO: Duration = Duration::from_millis(100);
 const MAX_RTO: Duration = Duration::from_secs(45);
+/// The most a timeout doubles the timer to, unless the measured timer is
+/// already longer. i2pd brings its timer back to 9 s at every timeout and
+/// gives up after ten (`HandleResendTimer`, Streaming.cpp:1818-1849), about
+/// 90 s; Java probes a stream silent for 90 s (`DEFAULT_INACTIVITY_TIMEOUT`,
+/// ConnectionOptions.java:143). Every timeout moves the stream to its next
+/// path, where a longer wait buys nothing.
+pub(super) const MAX_BACKOFF: Duration = INITIAL_RTO;
 /// The ACK delay assumed of a peer until one is seen on the stream: Java
 /// holds an unrequested ACK this long.
 const ASSUMED_ACK_WAIT: Duration = Duration::from_millis(500);
@@ -171,6 +186,25 @@ impl Bits {
 
     fn span(&self, from: u32, to: u32, out: &mut Vec<u32>) {
         self.span_with(true, from, to, usize::MAX, out);
+    }
+
+    /// The lowest sequence in `from..=to` whose bit is set, a word at a time.
+    fn first(&self, from: u32, to: u32) -> Option<u32> {
+        let mut seq = from;
+        while seq <= to {
+            let i = slot(seq);
+            let shift = i % 64;
+            let take = ((64 - shift) as u32).min(to - seq + 1);
+            let mut word = self.0[i / 64] >> shift;
+            if take < 64 {
+                word &= (1u64 << take) - 1;
+            }
+            if word != 0 {
+                return Some(seq + word.trailing_zeros());
+            }
+            seq += take;
+        }
+        None
     }
 
     /// The highest sequence in `from..=to` whose bit is `on`, a word at a
@@ -702,8 +736,10 @@ pub(super) struct SendWindow {
     // A report visits only these and what it newly covers.
     reported: Option<u32>,
     held: Bits,
-    // Packets marked lost and not yet repaired or acknowledged.
+    // Packets marked lost and not yet repaired or acknowledged, and their
+    // slots, so the lowest is repaired first.
     fast_count: usize,
+    lost: Bits,
     recovery: Option<Recovery>,
     newest: Option<Newest>,
     // When the next packet named missing passes its reordering window.
@@ -757,6 +793,7 @@ impl SendWindow {
             reported: None,
             held: Bits::default(),
             fast_count: 0,
+            lost: Bits::default(),
             recovery: None,
             newest: None,
             reorder_due: None,
@@ -778,7 +815,7 @@ impl SendWindow {
             Limit::App
         } else if self.pause.is_some_and(|until| until > now) {
             Limit::Choke
-        } else if self.next - self.base >= self.span {
+        } else if !self.within_span() {
             Limit::Ring
         } else if self.cap_wake.is_some_and(|(_, silent)| silent) {
             Limit::Probe
@@ -824,8 +861,16 @@ impl SendWindow {
     pub fn room(&self, now: Instant) -> bool {
         !self.finished
             && (self.flight == 0 || self.flight + PACKET <= self.cap)
-            && self.next - self.base < self.span
+            && self.within_span()
             && self.pause.is_none_or(|until| until <= now)
+    }
+
+    /// Whether the next sequence is one the peer keeps.
+    fn within_span(&self) -> bool {
+        self.next - self.base < self.span
+            && (self.span <= SPAN
+                || self.reported.is_none_or(|high| high < self.base)
+                || self.count < WIDE_MISSING)
     }
 
     pub fn flight(&self) -> u64 {
@@ -867,6 +912,9 @@ impl SendWindow {
     }
 
     fn enqueue(&mut self, queue: usize, seq: u32) {
+        if queue == FAST {
+            self.lost.set(seq, true);
+        }
         let order = &mut self.order[queue];
         let queue = if queue == LOCAL { SENT } else { queue };
         let prev = order.tail.replace(seq);
@@ -879,6 +927,9 @@ impl SendWindow {
     }
 
     fn unlink(&mut self, queue: usize, seq: u32) {
+        if queue == FAST {
+            self.lost.set(seq, false);
+        }
         let order = &mut self.order[queue];
         let queue = if queue == LOCAL { SENT } else { queue };
         let Links { prev, next } = self.slots.get(seq).unwrap().links[queue];
@@ -1325,9 +1376,13 @@ impl SendWindow {
 
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
         let pause = self.pause.filter(|&until| until > now);
-        if pause.is_none() && (self.order[LOCAL].head.is_some() || self.order[FAST].head.is_some())
-        {
-            return Some(now);
+        // As `due_repair`: a choke holds only a first transmission.
+        match self.local_head() {
+            Some(true) => return Some(now),
+            Some(false) if pause.is_none() => return Some(now),
+            Some(false) => {}
+            None if self.order[FAST].head.is_some() => return Some(now),
+            None => {}
         }
         let Some((_, timeout)) = self.timeout_due() else {
             return pause;
@@ -1349,19 +1404,38 @@ impl SendWindow {
         self.probed = Some(now);
     }
 
+    /// Whether a packet waits for a local retry, and whether that packet
+    /// is a repair rather than a first transmission.
+    fn local_head(&self) -> Option<bool> {
+        let seq = self.order[LOCAL].head?;
+        Some(self.slots.get(seq).unwrap().sent.is_some())
+    }
+
+    // A choke holds fresh data, never a repair: Java resends on its timer
+    // while choked (`ResendPacketEvent`, Connection.java:1716) and i2pd
+    // resends from its oldest packet (`ResendPacket`, Streaming.cpp:1870-
+    // 1885). i2pd's 65534 and 65535 say it dropped a packet, and a repair
+    // is what lifts them. Lost packets go lowest first: i2pd keeps a packet
+    // below the highest it holds only while it is missing at least as many
+    // as lie between them (`receivedSeqn - lastSavedSeq` is unsigned,
+    // Streaming.cpp:373), so the repair of its lowest hole, which it takes
+    // in order, must arrive first.
     fn due_repair(&self, now: Instant) -> Option<(u32, Cause)> {
         let held = self.pause.is_some_and(|until| until > now);
-        if !held {
-            if let Some(seq) = self.order[LOCAL].head {
-                let packet = self.slots.get(seq).unwrap();
-                return packet
-                    .sent
-                    .is_some()
-                    .then_some((seq, packet.cause.unwrap_or(Cause::Timeout)));
+        if let Some(seq) = self.order[LOCAL].head {
+            let packet = self.slots.get(seq).unwrap();
+            if packet.sent.is_some() {
+                return Some((seq, packet.cause.unwrap_or(Cause::Timeout)));
             }
-            if let Some(seq) = self.order[FAST].head {
-                return Some((seq, Cause::Lost));
+            // The first transmission waits for the choke, and goes first.
+            if !held {
+                return None;
             }
+        } else if self.order[FAST].head.is_some() {
+            return self
+                .lost
+                .first(self.base, self.next - 1)
+                .map(|seq| (seq, Cause::Lost));
         }
         let (head, timeout) = self.timeout_due()?;
         if !held
@@ -1506,7 +1580,7 @@ impl SendWindow {
                 original: previous,
                 lost: false,
             });
-            self.rto = (self.rto * 2).min(MAX_RTO);
+            self.rto = (self.rto * 2).min(MAX_BACKOFF.max(self.rto));
             self.signals.timeouts += 1;
             if self.narrow_sign && !self.wide_shown {
                 self.span = SPAN;
@@ -2417,6 +2491,266 @@ mod tests {
         let now = probe + rtt;
         assert_eq!(tx.repair(now).unwrap().cause, Cause::Lost);
         assert_eq!(tx.retransmit_pending(now).unwrap().unwrap().0, 1);
+    }
+
+    // No stream holds unacknowledged data in silence: it can send, has a
+    // repair due, or has a timer no later than its backed-off timeout. A
+    // first transmission held by a choke waits at most for the choke.
+    fn assert_not_silent(tx: &SendWindow, now: Instant) {
+        if tx.empty() || tx.room(now) || tx.repair(now).is_some() {
+            return;
+        }
+        let bound = now + tx.rto.max(MAX_BACKOFF);
+        let at = tx.deadline(now).expect("unacknowledged data has a timer");
+        assert!(
+            at <= bound || tx.pause == Some(at),
+            "the timer is {:?} past the timeout",
+            at - bound
+        );
+    }
+
+    #[test]
+    fn a_choke_holds_fresh_data_while_lost_packets_are_repaired_lowest_first() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut tx = SendWindow::new();
+        tx.set_cap(u64::MAX, None);
+        for _ in 0..10 {
+            tx.remember(message(), start, false);
+        }
+        tx.acknowledge(&ack(0), start + ms(100)).unwrap();
+        // 3 is reported missing and repaired.
+        tx.acknowledge(&nacked(5, &[3]), start + ms(200)).unwrap();
+        let at = start + ms(225);
+        tx.detect_due(at);
+        let (seq, _) = tx.retransmit_pending(at).unwrap().unwrap();
+        assert_eq!(seq, 3);
+        assert!(tx.complete(seq, Some(at)));
+        tx.remember(message(), at, false);
+        // Its repair is lost too, and so is 6. i2pd states 65535 when it
+        // drops a packet it cannot place.
+        let report = Packet {
+            delay: Some(65_535),
+            ..nacked(10, &[3, 6])
+        };
+        tx.acknowledge(&report, start + ms(425)).unwrap();
+        assert_not_silent(&tx, start + ms(425));
+        let now = start + ms(450);
+        tx.detect_due(now);
+        assert!(!tx.room(now));
+        assert_eq!(tx.held(now), super::super::limits::Limit::Choke);
+        // Every unacknowledged packet is lost and none is in flight: a
+        // choke that held repairs left no timer but its own 65.5 s end.
+        assert!(tx.order[SENT].head.is_none());
+        assert_eq!(tx.deadline(now), Some(now));
+        // 6 was found lost first; 3, which i2pd takes in order, goes first.
+        for want in [3, 6] {
+            let repair = tx.repair(now).unwrap();
+            assert_eq!(repair.cause, Cause::Lost);
+            let (seq, _) = tx.retransmit_pending(now).unwrap().unwrap();
+            assert_eq!(seq, want);
+            assert!(tx.complete(seq, Some(now)));
+        }
+        assert!(tx.retransmit_pending(now).unwrap().is_none());
+        assert!(!tx.room(now));
+        assert_not_silent(&tx, now);
+        // An ACK through what was sent before the choke lifts it.
+        let later = now + ms(200);
+        tx.acknowledge(&ack(10), later).unwrap();
+        assert!(tx.room(later));
+    }
+
+    #[test]
+    fn a_repair_refused_locally_is_retried_under_a_choke_and_a_first_send_waits() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut tx = SendWindow::new();
+        for _ in 0..4 {
+            tx.remember(message(), start, false);
+        }
+        tx.acknowledge(&ack(0), start + ms(100)).unwrap();
+        tx.acknowledge(&nacked(3, &[1]), start + ms(200)).unwrap();
+        let now = start + ms(300);
+        tx.detect_due(now);
+        let (seq, _) = tx.retransmit_pending(now).unwrap().unwrap();
+        // No path took it.
+        assert!(tx.complete(seq, None));
+        let choke = Packet {
+            delay: Some(61_000),
+            ..nacked(3, &[1])
+        };
+        tx.acknowledge(&choke, now).unwrap();
+        assert_eq!(tx.deadline(now), Some(now));
+        assert_eq!(tx.repair(now).unwrap().cause, Cause::Lost);
+        let (again, _) = tx.retransmit_pending(now).unwrap().unwrap();
+        assert_eq!(again, seq);
+        assert!(tx.complete(again, Some(now)));
+        assert_not_silent(&tx, now);
+        // A first transmission no path took waits for the choke to lift.
+        let fresh = tx.remember_pending(message(), false);
+        assert!(tx.complete(fresh, None));
+        assert!(tx.retry_pending(now).is_none());
+        assert!(tx.deadline(now).is_some_and(|at| at > now));
+        assert_not_silent(&tx, now);
+    }
+
+    #[test]
+    fn timeouts_back_off_to_nine_seconds_unless_measured_longer_and_end_at_the_tenth() {
+        let (mut tx, mut now) = measured(Duration::from_millis(100));
+        tx.remember(message(), now, false);
+        let started = now;
+        let mut resends = 0;
+        loop {
+            assert_not_silent(&tx, now);
+            let due = tx.deadline(now).unwrap();
+            assert!(due > now && due - now <= MAX_BACKOFF);
+            now = due;
+            match tx.retransmit_pending(now) {
+                Ok(Some((seq, _))) => {
+                    resends += 1;
+                    assert!(tx.complete(seq, Some(now)));
+                }
+                Ok(None) => panic!("the timer fired with nothing to send"),
+                Err(Error::Timeout) => break,
+                Err(other) => panic!("{other:?}"),
+            }
+            assert!(tx.rto <= MAX_BACKOFF);
+        }
+        // Ten resends, the first a tail probe, then the typed timeout:
+        // about i2pd's 90 s, within Java's 90 s of silence before it probes.
+        assert_eq!(resends, 10);
+        assert!(now - started <= MAX_BACKOFF * 10);
+        // A measured timer longer than the backoff bound is not doubled.
+        let (mut tx, now) = measured(Duration::from_secs(12));
+        let rto = tx.rto;
+        assert!(rto > MAX_BACKOFF && rto <= MAX_RTO);
+        tx.remember(message(), now, false);
+        let due = tx.timeout_due().unwrap().1;
+        assert_eq!(tx.repair(due).unwrap().cause, Cause::TailProbe);
+        tx.retransmit(due).unwrap().unwrap();
+        let due = tx.timeout_due().unwrap().1;
+        assert_eq!(tx.repair(due).unwrap().cause, Cause::Timeout);
+        tx.retransmit(due).unwrap().unwrap();
+        assert_eq!(tx.rto, rto);
+    }
+
+    /// i2pd's test for a packet past its in-order point, as written: the
+    /// distance to its highest saved packet is unsigned (Streaming.cpp:
+    /// 351-379).
+    fn i2pd_keeps(last: u32, saved: &std::collections::BTreeSet<u32>, seq: u32) -> bool {
+        if seq == last + 1 {
+            return true;
+        }
+        if seq - last >= 3 * 512 {
+            return false;
+        }
+        let Some(&top) = saved.last() else {
+            return seq - last < 256;
+        };
+        let (mut nacks, mut next) = (0u8, last + 1);
+        for &held in saved {
+            for _ in next..held {
+                nacks = nacks.wrapping_add(1);
+            }
+            next = held + 1;
+        }
+        u32::from(nacks).wrapping_add(seq.wrapping_sub(top)) < 256
+    }
+
+    /// Java's: up to its window, `Connection.MAX_WINDOW_SIZE`, past the
+    /// highest ready block (`canAccept`, MessageInputStream.java:135-136).
+    fn java_keeps(last: u32, _: &std::collections::BTreeSet<u32>, seq: u32) -> bool {
+        seq <= last + SPAN
+    }
+
+    // A peer that loses every other first transmission of a long run and
+    // a burst, answering each round 100 ms later with i2pd's ACK: through
+    // its highest packet, naming every hole. The stream moves path twice.
+    // Every packet the peer does not yet hold is one it keeps.
+    fn sends_only_what_the_peer_keeps(
+        span: u32,
+        keeps: impl Fn(u32, &std::collections::BTreeSet<u32>, u32) -> bool,
+    ) -> bool {
+        const TOTAL: u32 = 1500;
+        let lost =
+            |seq: u32| (40..=70).contains(&seq) || (100..=900).contains(&seq) && seq % 2 == 0;
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut tx = SendWindow::new();
+        tx.span = span;
+        tx.set_cap(u64::MAX, None);
+        // The SYN, answered.
+        tx.remember(message(), start, false);
+        tx.acknowledge(&ack(0), start + ms(100)).unwrap();
+        let (mut last, mut saved) = (0u32, std::collections::BTreeSet::new());
+        let mut first = std::collections::HashSet::new();
+        let mut now = start + ms(100);
+        let mut report: Option<Packet> = None;
+        let mut bounded = false;
+        let arrive = |seq: u32, last: &mut u32, saved: &mut std::collections::BTreeSet<u32>| {
+            if seq <= *last || saved.contains(&seq) {
+                return;
+            }
+            assert!(keeps(*last, saved, seq), "seq {seq} past {last} is dropped");
+            saved.insert(seq);
+            while saved.remove(&(*last + 1)) {
+                *last += 1;
+            }
+        };
+        for round in 0.. {
+            assert!(round < 1000, "the transfer stalls");
+            if let Some(report) = report.take() {
+                tx.acknowledge(&report, now).unwrap();
+            }
+            tx.detect_due(now);
+            match round {
+                5 => tx.change_path(true, false),
+                9 => tx.change_path(false, true),
+                _ => {}
+            }
+            while let Some((seq, _)) = tx.retransmit_pending(now).unwrap() {
+                assert!(tx.complete(seq, Some(now)));
+                arrive(seq, &mut last, &mut saved);
+            }
+            while tx.next < TOTAL && tx.room(now) {
+                let seq = tx.next;
+                tx.remember(message(), now, false);
+                if !(lost(seq) && first.insert(seq)) {
+                    arrive(seq, &mut last, &mut saved);
+                }
+            }
+            if tx.next < TOTAL && !tx.room(now) {
+                bounded |=
+                    tx.held(now) == super::super::limits::Limit::Ring && tx.next - tx.base < span;
+            }
+            assert_not_silent(&tx, now);
+            if tx.next == TOTAL && tx.empty() {
+                break;
+            }
+            let top = saved.last().copied().unwrap_or(last);
+            let holes: Vec<u32> = (last + 1..top).filter(|s| !saved.contains(s)).collect();
+            report = Some(nacked(top, &holes));
+            now += ms(100);
+        }
+        bounded
+    }
+
+    #[test]
+    fn no_packet_goes_where_i2pd_or_java_would_drop_it_through_loss_and_path_moves() {
+        // Holes of every other packet reach i2pd's bound of 255 missing
+        // inside the wide span; the bound holds the stream short of it.
+        assert!(sends_only_what_the_peer_keeps(WIDE_SPAN, i2pd_keeps));
+        // Java's window binds before any hole count does.
+        sends_only_what_the_peer_keeps(SPAN, java_keeps);
+        // Without holes the wide span is the whole ring.
+        let now = Instant::now();
+        let mut tx = SendWindow::new();
+        tx.span = WIDE_SPAN;
+        tx.set_cap(u64::MAX, None);
+        while tx.room(now) {
+            tx.remember(message(), now, false);
+        }
+        assert_eq!(tx.next, WIDE_SPAN);
     }
 
     mod read_mark {

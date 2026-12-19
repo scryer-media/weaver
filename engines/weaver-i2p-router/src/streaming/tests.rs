@@ -1687,6 +1687,37 @@ async fn holes_are_nacked_and_duplicates_never_reach_the_reader() {
 }
 
 #[tokio::test]
+async fn a_peer_that_stops_acknowledging_is_given_up_on_without_spinning() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    left.write_all(b"never acknowledged").await.unwrap();
+    let start = pair.env.now();
+    let mut sent = 0;
+    for turn in 0.. {
+        assert!(turn < 64, "the stream spins");
+        // The peer hears nothing more.
+        while pair.a.output(&pair.env).await.unwrap().is_some() {
+            sent += 1;
+        }
+        if let Poll::Ready(read) = once(left.read_u8()) {
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::TimedOut);
+            break;
+        }
+        // Data in flight always has a timer, and never one backed off past
+        // what i2pd allows itself.
+        let now = pair.env.now();
+        let at = pair.a.next_deadline().expect("a timer for the data");
+        assert!(at > now && at - now <= window::MAX_BACKOFF);
+        pair.sim.advance(at - now);
+    }
+    // The packet, then ten resends.
+    assert_eq!(sent, 11);
+    assert!(pair.env.now() - start <= window::MAX_BACKOFF * 10);
+    assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+    assert_eq!(pair.a.next_deadline(), None);
+}
+
+#[tokio::test]
 async fn lost_syn_retries_on_deadline_and_missing_listener_returns_signed_reset() {
     let mut pair = Pair::new();
     let (id, left) = pair
