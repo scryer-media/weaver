@@ -69,6 +69,12 @@ impl Hub {
         self.actors.len() as u64
     }
 
+    /// The losses in a row remembered for each tracker.
+    #[cfg(test)]
+    pub(super) fn losses_in_a_row(&self) -> Vec<u8> {
+        self.losses.lock().values().map(|l| l.count).collect()
+    }
+
     /// Called after the session has let its permitted stops finish. Serialize
     /// closure with admission so even an upgrade in progress is accounted.
     pub(crate) async fn shutdown(&self) {
