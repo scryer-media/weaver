@@ -1309,6 +1309,11 @@ export const nextNl: LocaleDictionary = {
     "Sla voor de import hetzelfde aangepaste DNS-profiel op voor de proxy en de router.",
   "next.i2p.signers": "Vertrouwde ondertekenaars",
   "next.i2p.names": "Lokale I2P-namen",
+  "next.i2p.nameAdd": "Toegevoegd",
+  "next.i2p.nameUpdate": "Bijgewerkt",
+  "next.i2p.nameSame": "Ongewijzigd",
+  "next.i2p.nameKeptEdited": "Bewerking behouden",
+  "next.i2p.nameKeptRemoved": "Verwijdering behouden",
   "next.i2p.trust":
     "Ik heb dit bestand onafhankelijk gecontroleerd. Vervang alle bronnen en ondertekenaars en werk de vermelde namen bij.",
   "next.i2p.invalid": "Kies een geldige UTF-8 JSON-lijst van maximaal 1 MiB.",

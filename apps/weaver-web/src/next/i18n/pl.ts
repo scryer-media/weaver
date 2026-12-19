@@ -1377,6 +1377,11 @@ export const nextPl: LocaleDictionary = {
     "Przed importem zapisz ten sam własny profil DNS dla proxy i routera.",
   "next.i2p.signers": "Zaufani podpisujący",
   "next.i2p.names": "Lokalne nazwy I2P",
+  "next.i2p.nameAdd": "Dodano",
+  "next.i2p.nameUpdate": "Zaktualizowano",
+  "next.i2p.nameSame": "Bez zmian",
+  "next.i2p.nameKeptEdited": "Edycja zachowana",
+  "next.i2p.nameKeptRemoved": "Usunięcie zachowane",
   "next.i2p.trust":
     "Potwierdzam niezależną weryfikację pliku. Zastąp wszystkie źródła i podpisujących oraz zaktualizuj wymienione nazwy.",
   "next.i2p.invalid": "Wybierz poprawną listę JSON w UTF-8 do 1 MiB.",

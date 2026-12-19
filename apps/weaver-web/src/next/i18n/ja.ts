@@ -1282,6 +1282,11 @@ export const nextJa: LocaleDictionary = {
     "インポート前に、プロキシとルーターで同じカスタム DNS プロファイルを保存してください。",
   "next.i2p.signers": "信頼する署名者",
   "next.i2p.names": "ローカル I2P 名",
+  "next.i2p.nameAdd": "追加",
+  "next.i2p.nameUpdate": "更新",
+  "next.i2p.nameSame": "変更なし",
+  "next.i2p.nameKeptEdited": "編集を保持",
+  "next.i2p.nameKeptRemoved": "削除を保持",
   "next.i2p.trust":
     "このファイルを独自に確認しました。すべての取得元と署名者を置き換え、記載された名前を更新します。",
   "next.i2p.invalid":

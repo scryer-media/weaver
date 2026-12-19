@@ -1280,6 +1280,11 @@ export const nextNb: LocaleDictionary = {
     "Lagre samme egendefinerte DNS-profil for proxy og ruter før import.",
   "next.i2p.signers": "Betrodde underskrivere",
   "next.i2p.names": "Lokale I2P-navn",
+  "next.i2p.nameAdd": "Lagt til",
+  "next.i2p.nameUpdate": "Oppdatert",
+  "next.i2p.nameSame": "Uendret",
+  "next.i2p.nameKeptEdited": "Redigering beholdt",
+  "next.i2p.nameKeptRemoved": "Fjerning beholdt",
   "next.i2p.trust":
     "Jeg har selv verifisert filen. Erstatt alle kilder og underskrivere, og oppdater navnene i listen.",
   "next.i2p.invalid": "Velg en gyldig UTF-8 JSON-liste på høyst 1 MiB.",

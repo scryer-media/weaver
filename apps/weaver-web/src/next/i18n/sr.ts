@@ -1310,6 +1310,11 @@ export const nextSr: LocaleDictionary = {
     "Пре увоза сачувајте исти прилагођени DNS профил за прокси и рутер.",
   "next.i2p.signers": "Поуздани потписници",
   "next.i2p.names": "Локална I2P имена",
+  "next.i2p.nameAdd": "Додато",
+  "next.i2p.nameUpdate": "Ажурирано",
+  "next.i2p.nameSame": "Непромењено",
+  "next.i2p.nameKeptEdited": "Измена задржана",
+  "next.i2p.nameKeptRemoved": "Уклањање задржано",
   "next.i2p.trust":
     "Потврђујем независну проверу датотеке. Замени све изворе и потписнике и ажурирај наведена имена.",
   "next.i2p.invalid": "Изаберите исправан JSON списак у UTF-8 до 1 MiB.",

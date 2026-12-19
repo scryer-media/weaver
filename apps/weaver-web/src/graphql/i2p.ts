@@ -103,6 +103,10 @@ export const I2P_PREVIEW_QUERY = gql`
         fingerprintSha256
       }
       names
+      nameChanges {
+        name
+        change
+      }
     }
   }
 `;

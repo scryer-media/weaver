@@ -1204,6 +1204,11 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.dnsHelp": "导入前，请为代理和路由器保存同一个自定义 DNS 配置。",
   "next.i2p.signers": "受信任的签名者",
   "next.i2p.names": "本地 I2P 名称",
+  "next.i2p.nameAdd": "已添加",
+  "next.i2p.nameUpdate": "已更新",
+  "next.i2p.nameSame": "未更改",
+  "next.i2p.nameKeptEdited": "保留编辑",
+  "next.i2p.nameKeptRemoved": "保留删除",
   "next.i2p.trust":
     "我已独立核实此文件。替换所有来源和签名者，并更新列出的名称。",
   "next.i2p.invalid": "请选择不超过 1 MiB 的有效 UTF-8 JSON 列表。",

@@ -1299,6 +1299,11 @@ export const nextFi: LocaleDictionary = {
     "Tallenna sama mukautettu DNS-profiili välityspalvelimelle ja reitittimelle ennen tuontia.",
   "next.i2p.signers": "Luotetut allekirjoittajat",
   "next.i2p.names": "Paikalliset I2P-nimet",
+  "next.i2p.nameAdd": "Lisätty",
+  "next.i2p.nameUpdate": "Päivitetty",
+  "next.i2p.nameSame": "Ennallaan",
+  "next.i2p.nameKeptEdited": "Muokkaus säilytetty",
+  "next.i2p.nameKeptRemoved": "Poisto säilytetty",
   "next.i2p.trust":
     "Olen tarkistanut tiedoston itsenäisesti. Korvaa kaikki lähteet ja allekirjoittajat ja päivitä luetellut nimet.",
   "next.i2p.invalid":

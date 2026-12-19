@@ -1349,6 +1349,11 @@ export const nextRo: LocaleDictionary = {
     "Înainte de import, salvează același profil DNS personalizat pe proxy și pe router.",
   "next.i2p.signers": "Semnatari de încredere",
   "next.i2p.names": "Nume I2P locale",
+  "next.i2p.nameAdd": "Adăugat",
+  "next.i2p.nameUpdate": "Actualizat",
+  "next.i2p.nameSame": "Neschimbat",
+  "next.i2p.nameKeptEdited": "Editare păstrată",
+  "next.i2p.nameKeptRemoved": "Eliminare păstrată",
   "next.i2p.trust":
     "Am verificat independent fișierul. Înlocuiește toate sursele și semnatarii și actualizează numele listate.",
   "next.i2p.invalid": "Alege o listă JSON UTF-8 validă de cel mult 1 MiB.",

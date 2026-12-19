@@ -148,6 +148,9 @@ fn served_schema_retains_profile_fields_and_exposes_only_redacted_status() {
         "i2pRouterSettings:",
         "previewI2pList(",
         "acceptI2pList(",
+        "nameChanges: [I2pListNameChange!]!",
+        "change: I2pListNameChangeKind!",
+        "KEPT_REMOVED",
     ] {
         assert!(sdl.contains(field), "missing {field}");
     }

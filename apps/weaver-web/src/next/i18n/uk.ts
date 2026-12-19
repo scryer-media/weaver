@@ -1373,6 +1373,11 @@ export const nextUk: LocaleDictionary = {
     "Перед імпортом збережіть однаковий власний профіль DNS для проксі й маршрутизатора.",
   "next.i2p.signers": "Довірені підписувачі",
   "next.i2p.names": "Локальні імена I2P",
+  "next.i2p.nameAdd": "Додано",
+  "next.i2p.nameUpdate": "Оновлено",
+  "next.i2p.nameSame": "Без змін",
+  "next.i2p.nameKeptEdited": "Редагування збережено",
+  "next.i2p.nameKeptRemoved": "Видалення збережено",
   "next.i2p.trust":
     "Підтверджую незалежну перевірку файлу. Замінити всі джерела й підписувачів та оновити вказані імена.",
   "next.i2p.invalid": "Виберіть коректний список JSON у UTF-8 до 1 МіБ.",

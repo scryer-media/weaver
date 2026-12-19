@@ -1272,6 +1272,11 @@ export const nextEn: LocaleDictionary = {
     "For HTTPS sources, save the same DNS profile on the proxy and router.",
   "next.i2p.signers": "Trusted signers",
   "next.i2p.names": "Local I2P names",
+  "next.i2p.nameAdd": "Added",
+  "next.i2p.nameUpdate": "Updated",
+  "next.i2p.nameSame": "Unchanged",
+  "next.i2p.nameKeptEdited": "Kept as edited",
+  "next.i2p.nameKeptRemoved": "Kept removed",
   "next.i2p.trust":
     "I verified this file independently. Replace all sources and signers and update the listed names.",
   "next.i2p.invalid": "Choose a valid UTF-8 JSON list up to 1 MiB.",

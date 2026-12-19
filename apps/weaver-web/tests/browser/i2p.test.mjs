@@ -106,6 +106,11 @@ async function open(t, dns) {
       version: doc.version,
       sources: doc.sources,
       names: doc.names.map(({ name }) => name.toLowerCase()),
+      // The saved table holds an edit of each name the list carries.
+      nameChanges: doc.names.map(({ name }) => ({
+        name: name.toLowerCase(),
+        change: "KEPT_EDITED",
+      })),
       signers: doc.signers.map(({ name, modulusBase64 }) => ({
         name,
         fingerprintSha256: digest(Buffer.from(modulusBase64, "base64")),
@@ -243,4 +248,13 @@ test("a reviewed list shows its labels, counts and values only", async (t) => {
     `${nextEn["next.i2p.signers"]} · 1`,
     `${nextEn["next.i2p.names"]} · 1`,
   ]);
+});
+
+test("a reviewed list says which names stay the operator's", async (t) => {
+  const { page } = await open(t, true);
+  // The reply is executed against the schema, so the label shows only
+  // when the review selects the field.
+  await expect(
+    page.getByTestId(testIds.row("i2p-proposal-names", "test.i2p")),
+  ).toContainText(`test.i2p · ${nextEn["next.i2p.nameKeptEdited"]}`);
 });

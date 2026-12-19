@@ -1258,6 +1258,11 @@ export const nextKo: LocaleDictionary = {
     "가져오기 전에 같은 사용자 지정 DNS 프로필을 프록시와 라우터에 저장하세요.",
   "next.i2p.signers": "신뢰하는 서명자",
   "next.i2p.names": "로컬 I2P 이름",
+  "next.i2p.nameAdd": "추가됨",
+  "next.i2p.nameUpdate": "업데이트됨",
+  "next.i2p.nameSame": "변경 없음",
+  "next.i2p.nameKeptEdited": "편집 유지",
+  "next.i2p.nameKeptRemoved": "삭제 유지",
   "next.i2p.trust":
     "이 파일을 별도로 확인했습니다. 모든 출처와 서명자를 교체하고 목록의 이름을 업데이트합니다.",
   "next.i2p.invalid": "1 MiB 이하의 올바른 UTF-8 JSON 목록을 선택하세요.",

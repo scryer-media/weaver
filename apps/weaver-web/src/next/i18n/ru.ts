@@ -1345,6 +1345,11 @@ export const nextRu: LocaleDictionary = {
     "Перед импортом сохраните одинаковый пользовательский профиль DNS для прокси и маршрутизатора.",
   "next.i2p.signers": "Доверенные подписанты",
   "next.i2p.names": "Локальные имена I2P",
+  "next.i2p.nameAdd": "Добавлено",
+  "next.i2p.nameUpdate": "Обновлено",
+  "next.i2p.nameSame": "Без изменений",
+  "next.i2p.nameKeptEdited": "Правка сохранена",
+  "next.i2p.nameKeptRemoved": "Удаление сохранено",
   "next.i2p.trust":
     "Подтверждаю независимую проверку файла. Заменить все источники и подписантов и обновить указанные имена.",
   "next.i2p.invalid":

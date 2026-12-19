@@ -1285,6 +1285,11 @@ export const nextTr: LocaleDictionary = {
     "İçe aktarmadan önce aynı özel DNS profilini hem vekil sunucuda hem de yönlendiricide kaydedin.",
   "next.i2p.signers": "Güvenilir imzalayanlar",
   "next.i2p.names": "Yerel I2P adları",
+  "next.i2p.nameAdd": "Eklendi",
+  "next.i2p.nameUpdate": "Güncellendi",
+  "next.i2p.nameSame": "Değişmedi",
+  "next.i2p.nameKeptEdited": "Düzenleme korundu",
+  "next.i2p.nameKeptRemoved": "Kaldırma korundu",
   "next.i2p.trust":
     "Bu dosyayı bağımsız olarak doğruladım. Tüm kaynakları ve imzalayanları değiştir ve listedeki adları güncelle.",
   "next.i2p.invalid":

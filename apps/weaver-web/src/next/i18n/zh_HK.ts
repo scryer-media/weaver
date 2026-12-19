@@ -1214,6 +1214,11 @@ export const nextZhHk: LocaleDictionary = {
   "next.i2p.dnsHelp": "匯入前，請為代理和路由器儲存相同的自訂 DNS 設定檔。",
   "next.i2p.signers": "受信任的簽署者",
   "next.i2p.names": "本機 I2P 名稱",
+  "next.i2p.nameAdd": "已新增",
+  "next.i2p.nameUpdate": "已更新",
+  "next.i2p.nameSame": "未變更",
+  "next.i2p.nameKeptEdited": "保留編輯",
+  "next.i2p.nameKeptRemoved": "保留移除",
   "next.i2p.trust":
     "我已獨立核實此檔案。取代所有來源和簽署者，並更新列出的名稱。",
   "next.i2p.invalid": "請選擇不超過 1 MiB 的有效 UTF-8 JSON 清單。",

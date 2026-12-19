@@ -1274,6 +1274,11 @@ export const nextSv: LocaleDictionary = {
     "Spara samma anpassade DNS-profil för proxyn och routern före import.",
   "next.i2p.signers": "Betrodda undertecknare",
   "next.i2p.names": "Lokala I2P-namn",
+  "next.i2p.nameAdd": "Tillagd",
+  "next.i2p.nameUpdate": "Uppdaterad",
+  "next.i2p.nameSame": "Oförändrad",
+  "next.i2p.nameKeptEdited": "Redigering behålls",
+  "next.i2p.nameKeptRemoved": "Borttagning behålls",
   "next.i2p.trust":
     "Jag har själv verifierat filen. Ersätt alla källor och undertecknare och uppdatera de angivna namnen.",
   "next.i2p.invalid": "Välj en giltig JSON-lista i UTF-8 på högst 1 MiB.",

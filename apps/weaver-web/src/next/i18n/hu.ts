@@ -1297,6 +1297,11 @@ export const nextHu: LocaleDictionary = {
     "Importálás előtt mentse ugyanazt az egyéni DNS-profilt a proxyhoz és az útválasztóhoz.",
   "next.i2p.signers": "Megbízható aláírók",
   "next.i2p.names": "Helyi I2P-nevek",
+  "next.i2p.nameAdd": "Hozzáadva",
+  "next.i2p.nameUpdate": "Frissítve",
+  "next.i2p.nameSame": "Változatlan",
+  "next.i2p.nameKeptEdited": "Szerkesztés megtartva",
+  "next.i2p.nameKeptRemoved": "Eltávolítás megtartva",
   "next.i2p.trust":
     "A fájlt függetlenül ellenőriztem. Az összes forrás és aláíró cseréje és a felsorolt nevek frissítése.",
   "next.i2p.invalid":

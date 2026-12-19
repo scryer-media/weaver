@@ -1303,6 +1303,11 @@ export const nextEs: LocaleDictionary = {
     "Antes de importar, guarda el mismo perfil DNS personalizado en el proxy y el enrutador.",
   "next.i2p.signers": "Firmantes de confianza",
   "next.i2p.names": "Nombres I2P locales",
+  "next.i2p.nameAdd": "Añadido",
+  "next.i2p.nameUpdate": "Actualizado",
+  "next.i2p.nameSame": "Sin cambios",
+  "next.i2p.nameKeptEdited": "Edición conservada",
+  "next.i2p.nameKeptRemoved": "Eliminación conservada",
   "next.i2p.trust":
     "He verificado este archivo de forma independiente. Reemplazar todas las fuentes y firmantes y actualizar los nombres indicados.",
   "next.i2p.invalid": "Elige una lista JSON UTF-8 válida de hasta 1 MiB.",

@@ -239,7 +239,20 @@ export interface I2pPreview {
   su3Sha256: string | null;
   signers: { name: string; fingerprintSha256: string }[];
   names: string[];
+  nameChanges: { name: string; change: I2pListNameChangeKind }[];
 }
+
+export type I2pListNameChangeKind =
+  "ADD" | "UPDATE" | "SAME" | "KEPT_EDITED" | "KEPT_REMOVED";
+
+// What accepting the list does to a name, as the review labels it.
+export const i2pNameChangeKey: Record<I2pListNameChangeKind, string> = {
+  ADD: "next.i2p.nameAdd",
+  UPDATE: "next.i2p.nameUpdate",
+  SAME: "next.i2p.nameSame",
+  KEPT_EDITED: "next.i2p.nameKeptEdited",
+  KEPT_REMOVED: "next.i2p.nameKeptRemoved",
+};
 
 export interface I2pName {
   name: string;

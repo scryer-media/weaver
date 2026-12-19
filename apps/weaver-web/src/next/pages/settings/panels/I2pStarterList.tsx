@@ -16,6 +16,7 @@ import {
 import {
   editI2pSources,
   i2pChangeFailure,
+  i2pNameChangeKey,
   listConfirmation,
   readI2pList,
   reviewedList,
@@ -47,6 +48,11 @@ function Sources({
 }) {
   const t = useTranslate();
   const block = "sha256" in list ? "i2p-proposal" : "i2p-saved";
+  const changes = new Map(
+    "nameChanges" in list
+      ? list.nameChanges.map(({ name, change }) => [name, change])
+      : [],
+  );
   return (
     <div className="max-h-56 overflow-auto border border-wv-hairline p-3">
       {list.su3Sha256 ? (
@@ -87,16 +93,23 @@ function Sources({
             {t("next.i2p.names")} · {list.names.length}
           </p>
           <ul className="font-mono text-[12px] break-all">
-            {list.names.map((name, index) => (
-              <li key={name}>
-                <details>
-                  <summary className="cursor-pointer">
-                    <bdi>{name}</bdi>
-                  </summary>
-                  <bdi dir="ltr">{destinations[index]}</bdi>
-                </details>
-              </li>
-            ))}
+            {list.names.map((name, index) => {
+              const change = changes.get(name);
+              return (
+                <li
+                  key={name}
+                  data-testid={testIds.row(`${block}-names`, name)}
+                >
+                  <details>
+                    <summary className="cursor-pointer">
+                      <bdi>{name}</bdi>
+                      {change && <> · {t(i2pNameChangeKey[change])}</>}
+                    </summary>
+                    <bdi dir="ltr">{destinations[index]}</bdi>
+                  </details>
+                </li>
+              );
+            })}
           </ul>
         </>
       )}

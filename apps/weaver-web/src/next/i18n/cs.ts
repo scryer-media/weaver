@@ -1304,6 +1304,11 @@ export const nextCs: LocaleDictionary = {
     "Před importem uložte pro proxy i směrovač stejný vlastní profil DNS.",
   "next.i2p.signers": "Důvěryhodní podepisující",
   "next.i2p.names": "Místní názvy I2P",
+  "next.i2p.nameAdd": "Přidáno",
+  "next.i2p.nameUpdate": "Aktualizováno",
+  "next.i2p.nameSame": "Beze změny",
+  "next.i2p.nameKeptEdited": "Úprava zachována",
+  "next.i2p.nameKeptRemoved": "Odebrání zachováno",
   "next.i2p.trust":
     "Potvrzuji nezávislé ověření souboru. Nahradit všechny zdroje a podepisující a aktualizovat uvedené názvy.",
   "next.i2p.invalid": "Vyberte platný seznam JSON v UTF-8 do 1 MiB.",
