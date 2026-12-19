@@ -73,6 +73,7 @@ impl Fixture {
                 id: linked::SourceId(0),
                 kind: SourceKind::Upload,
                 location: hex::encode(digest(&SHA256, &file).as_ref()),
+                operator: None,
             }],
             signers: vec![i2p::Signer {
                 name: "fixture.lab".into(),

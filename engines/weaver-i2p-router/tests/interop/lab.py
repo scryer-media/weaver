@@ -201,6 +201,10 @@ def up(udp=False, multi=False, load=False):
         # Log each transit request Java drops or refuses, with its hops.
         records += ["logger.record.net.i2p.router.tunnel.pool.BuildHandler=INFO",
                     "logger.record.net.i2p.router.RouterThrottleImpl=INFO"]
+    if os.getenv("WEAVER_I2P_TRACE_NETDB") == "1":
+        # Log each store, lookup and reply the network database handles.
+        records += ["logger.record.net.i2p.router.networkdb=DEBUG",
+                    "logger.record.net.i2p.router.client=INFO"]
     streams = os.getenv("WEAVER_I2P_TRACE_STREAMS") == "1"
     if streams:
         # Keep one file per run: every packet of a bulk stream is a record.

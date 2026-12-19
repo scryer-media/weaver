@@ -140,6 +140,7 @@ async fn job(
     client: &'static str,
     mut health: tokio::sync::watch::Receiver<driver::Diagnostics>,
     payload: Payload,
+    jobs: usize,
 ) -> DestHash {
     let harness = Harness::new(handle);
     // A resumed seed may immediately redial an old swarm peer. A tracker
@@ -179,10 +180,11 @@ async fn job(
         _ => panic!("session did not prepare"),
     };
     eprintln!("{client} built-in address ready");
-    // Both destinations must be up concurrently. Two exploratory paths
-    // plus three paths per destination, in each direction.
+    // Every job's destination must be up concurrently. Two exploratory
+    // paths plus three paths per destination, in each direction.
+    let full = 2 + 3 * jobs;
     health
-        .wait_for(|s| s.builds.inbound >= 8 && s.builds.outbound >= 8)
+        .wait_for(|s| s.builds.inbound >= full && s.builds.outbound >= full)
         .await
         .unwrap();
     eprintln!("{client} full pools observed");
@@ -292,6 +294,18 @@ async fn private_jobs_64mib() {
     private(LARGE).await
 }
 
+/// One client's job alone, `LAB_CLIENTS=java` or `LAB_CLIENTS=i2pd`, with
+/// a payload short enough to seed within minutes at the rate it measures.
+#[tokio::test]
+#[ignore = "only the isolated up-load lab on network 77"]
+async fn private_job_8mib() {
+    private(Payload {
+        length: 8 << 20,
+        piece: 1 << 20,
+    })
+    .await
+}
+
 /// Bytes one bulk transfer moves through one stream.
 const BULK: usize = 16 << 20;
 
@@ -331,6 +345,11 @@ async fn private_stream_bulk() {
                 s.builds.outbound,
                 s.sent_bytes >> 20,
                 s.stream_resend_bytes >> 10,
+                (
+                    s.dropped_messages,
+                    s.streams.discarded,
+                    s.memory.classes.map(|c| (c.used >> 10, c.refusals)),
+                ),
             );
             if last != Some(now) {
                 let unix = std::time::SystemTime::now()
@@ -338,7 +357,7 @@ async fn private_stream_bulk() {
                     .unwrap()
                     .as_secs();
                 eprintln!(
-                    "state unix={unix} (state, tcp, udp, built, rejected, expired, inbound, outbound, sent_mib, stream_resent_kib) {now:?}"
+                    "state unix={unix} (state, tcp, udp, built, rejected, expired, inbound, outbound, sent_mib, stream_resent_kib, dropped, stream_discarded_bytes, memory_kib_and_refusals) {now:?}"
                 );
                 last = Some(now);
             }
@@ -368,7 +387,15 @@ async fn private_stream_bulk() {
         .unwrap();
     let counters = || {
         let s = control.diagnostics().borrow().clone();
-        (s.sent_bytes, s.stream_resend_bytes, s.udp_links, s.tcp_links)
+        (
+            s.sent_bytes,
+            s.stream_resend_bytes,
+            s.udp_links,
+            s.tcp_links,
+            s.streams.queued,
+            s.streams.received,
+            s.stream_events.standalone_acks,
+        )
     };
     let data = content(0, BULK);
     // LAB_BULK=accept runs only the streams the other routers open to
@@ -377,16 +404,23 @@ async fn private_stream_bulk() {
     if phases != "dial" {
         let mut listener = address.listen().await.unwrap();
         let local = Destination::from_bytes(address.local().unwrap().0).unwrap();
+        // A lab-only identity, printed to find its record in the routers' logs.
+        eprintln!("WEAVER dest {}", hex::encode(address.local().unwrap().1.as_bytes()));
         // The other routers find this address only through a floodfill.
         Peer::published(&address.local().unwrap().1).await;
         // "M" is the peer's own zero-hop session, as a torrent leecher's
         // swarm session: it learns this address from a stream Weaver opens
         // to it first, as the leecher does when Weaver leeches from it.
-        let plan: [(&str, &[(&str, &str)]); 2] = [
-            ("i2pd", &[("R", "M"), ("R", "0"), ("W", "M")]),
-            ("java", &[("R", "M"), ("W", "M")]),
-        ];
+        // LAB_ACCEPT_HOPS=0 or 3 opens each stream from a fresh session
+        // instead, which must find this address at a floodfill.
+        let hops = std::env::var("LAB_ACCEPT_HOPS").unwrap_or_else(|_| "M".into());
+        let clients = std::env::var("LAB_CLIENTS").unwrap_or_else(|_| "i2pd,java".into());
+        let ops = [("R", hops.as_str()), ("W", hops.as_str())];
+        let plan = ["i2pd", "java"].map(|router| (router, &ops[..]));
         for (router, ops) in plan {
+            if !clients.split(',').any(|c| c == router) {
+                continue;
+            }
             let (mut origin, remote) = endpoint(router).await;
             if router == "i2pd" {
                 Peer::published(&DestHash::new(remote.hash().0)).await;
@@ -447,6 +481,13 @@ async fn private_stream_bulk() {
                     after.0 - before.0,
                     after.1 - before.1
                 );
+                eprintln!("EVENTS {:?}", control.diagnostics().borrow().stream_events);
+                eprintln!(
+                    "STREAM_BYTES {label} queued={} received={} standalone_acks={}",
+                    after.4 - before.4,
+                    after.5 - before.5,
+                    after.6 - before.6
+                );
                 drop(stream);
             }
             origin.command("QUIT").await;
@@ -503,6 +544,13 @@ async fn private_stream_bulk() {
                 after.1 - before.1,
                 after.2,
                 after.3
+            );
+            eprintln!("EVENTS {:?}", control.diagnostics().borrow().stream_events);
+            eprintln!(
+                "STREAM_BYTES {label} queued={} received={} standalone_acks={}",
+                after.4 - before.4,
+                after.5 - before.5,
+                after.6 - before.6
             );
             drop(stream);
         }
@@ -624,16 +672,31 @@ async fn private(payload: Payload) {
         panic!("driver exited during transfer");
     };
     let handle = control.handle();
-    let (first, second) = tokio::select! {
-        _ = watch => unreachable!(),
-        jobs = async {
-            tokio::join!(
-                job(handle.clone(), "i2pd", control.diagnostics(), payload),
-                job(handle.clone(), "java", control.diagnostics(), payload)
+    let clients = std::env::var("LAB_CLIENTS").unwrap_or_else(|_| "i2pd,java".into());
+    let clients: Vec<&'static str> = clients
+        .split(',')
+        .map(|client| match client {
+            "i2pd" => "i2pd",
+            "java" => "java",
+            other => panic!("unknown LAB_CLIENTS entry {other}"),
+        })
+        .collect();
+    let jobs = clients
+        .iter()
+        .map(|&client| {
+            job(
+                handle.clone(),
+                client,
+                control.diagnostics(),
+                payload,
+                clients.len(),
             )
-        } => jobs
+        });
+    let hashes = tokio::select! {
+        _ = watch => unreachable!(),
+        hashes = futures::future::join_all(jobs) => hashes
     };
-    assert!(first != second);
+    assert!(hashes.len() < 2 || hashes[0] != hashes[1]);
     let snapshot = control.diagnostics().borrow().clone();
     eprintln!(
         "RESULT builds attempted={} success={} rejected={} expired={} other={} tcp_links={} udp_links={}",
@@ -646,7 +709,7 @@ async fn private(payload: Payload) {
         snapshot.udp_links
     );
     assert_eq!(snapshot.bootstrap.imported, 5);
-    assert!(snapshot.builds.success >= 16);
+    assert!(snapshot.builds.success >= 8 * clients.len() as u64);
     control.shutdown().await.unwrap();
     let previous = fixture.load_identity().await.unwrap().unwrap();
     assert!(previous.last_shutdown_at.is_some());
