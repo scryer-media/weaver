@@ -409,6 +409,9 @@ const _: () = assert!(
         < METER_BYTES
 );
 
+/// Seconds before its end at which a lease stops taking new streams.
+pub(crate) const LEASE_LEAD: u32 = 51;
+
 #[derive(Default)]
 pub(super) struct Pacing {
     meters: HashMap<Hop, Meter>,
@@ -598,6 +601,7 @@ impl Pacing {
         let local = routes.local;
         let remote = routes.remote;
         let live = |lease: &Lease| lease.expires > routes.wall;
+        let usable = Self::usable(remote, routes.wall);
         let old = lane.path;
         // Move a stalled stream only after repeated repairs without
         // delivery. A working stream remains sticky through reordering.
@@ -618,7 +622,10 @@ impl Pacing {
             && let Some(path) = old
             && local.contains(&path.via)
             && let Some(&lease) = remote.iter().find(|l| {
-                live(l) && l.gateway == path.lease.gateway && l.tunnel == path.lease.tunnel
+                // A lease near its end is left between flights.
+                (if drained { usable(l) } else { live(l) })
+                    && l.gateway == path.lease.gateway
+                    && l.tunnel == path.lease.tunnel
             })
         {
             lane.path = Some(Path { lease, ..path });
@@ -646,7 +653,7 @@ impl Pacing {
                     .iter()
                     .copied()
                     .min_by_key(|&id| key(Hop::Local(id), 0, id.get().get() ^ seed)),
-                remote.iter().copied().filter(live).min_by_key(|l| {
+                remote.iter().copied().filter(usable).min_by_key(|l| {
                     key(
                         Hop::Remote(peer, l.gateway, l.tunnel),
                         1,
@@ -683,7 +690,26 @@ impl Pacing {
         lane.answered = false;
     }
 
-    // The tunnel and live lease after the current ones, in list order.
+    /// Which leases a stream may move to: those with more than
+    /// `LEASE_LEAD` seconds left, or with none, the live one that ends
+    /// last (i2pd `LEASE_ENDDATE_THRESHOLD`, LeaseSet.h:35, and its use in
+    /// `Stream::UpdateCurrentRemoteLease`, Streaming.cpp:1615-1625).
+    fn usable(remote: &[Lease], wall: u32) -> impl Fn(&Lease) -> bool + use<> {
+        let lead = wall.saturating_add(LEASE_LEAD);
+        let floor = if remote.iter().any(|l| l.expires > lead) {
+            lead
+        } else {
+            remote
+                .iter()
+                .map(|l| l.expires)
+                .filter(|&end| end > wall)
+                .max()
+                .map_or(u32::MAX, |end| end - 1)
+        };
+        move |lease: &Lease| lease.expires > floor
+    }
+
+    // The tunnel and usable lease after the current ones, in list order.
     // None when the current path is no longer offered.
     fn rotation(
         path: Path,
@@ -696,11 +722,12 @@ impl Pacing {
         let at = remote
             .iter()
             .position(|l| l.gateway == path.lease.gateway && l.tunnel == path.lease.tunnel)?;
+        let usable = Self::usable(remote, wall);
         let lease = remote[at + 1..]
             .iter()
             .chain(&remote[..=at])
             .copied()
-            .find(|l| l.expires > wall)?;
+            .find(|l| usable(l))?;
         Some((via, lease))
     }
 
@@ -942,6 +969,61 @@ mod tests {
             tunnel,
             expires: 600,
         }
+    }
+
+    #[test]
+    fn a_stream_leaves_a_lease_near_its_end_between_flights() {
+        let now = Instant::now();
+        let mut pacing = Pacing::default();
+        let via = [TunnelId::fixture(1)];
+        let wall = 1000;
+        let near = Lease {
+            expires: wall + LEASE_LEAD,
+            ..lease(1)
+        };
+        let far = Lease {
+            expires: wall + 600,
+            ..lease(2)
+        };
+        let route = |pacing: &mut Pacing, lane: &mut Lane, remote: &[Lease], flight| {
+            let routes = scheduler::Routes {
+                local: &via,
+                remote,
+                wall,
+                grants: &[],
+            };
+            pacing.route(lane, PEER, &routes, flight, 0, now);
+            lane.path.map(|path| path.lease.tunnel)
+        };
+        // Alone, the near lease is still taken: it is the live one that
+        // ends last.
+        let mut lane = Lane::default();
+        assert_eq!(
+            route(&mut pacing, &mut lane, &[near], Flight::Drained),
+            Some(1)
+        );
+        // With a longer-lived one offered, a stream in flight stays put
+        // and moves once its flight drains.
+        assert_eq!(
+            route(&mut pacing, &mut lane, &[near, far], Flight::Open),
+            Some(1)
+        );
+        assert_eq!(
+            route(&mut pacing, &mut lane, &[near, far], Flight::Drained),
+            Some(2)
+        );
+        // A new stream and a rotation after a timeout skip it too.
+        let mut fresh = Lane::default();
+        assert_eq!(
+            route(&mut pacing, &mut fresh, &[near, far], Flight::Open),
+            Some(2)
+        );
+        let path = Path {
+            via: via[0],
+            lease: far,
+        };
+        let rotated = Pacing::rotation(path, &via, &[far, near], wall);
+        assert_eq!(rotated.map(|(_, lease)| lease.tunnel), Some(2));
     }
 
     #[test]
