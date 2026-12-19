@@ -116,7 +116,7 @@ fn router(net: &SimNet) -> Router {
         Arc::new(net.clone()),
         empty.clone(),
         empty,
-        Budget::new(64).unwrap(),
+        Budget::configured(64).unwrap(),
     )
     .unwrap()
 }
