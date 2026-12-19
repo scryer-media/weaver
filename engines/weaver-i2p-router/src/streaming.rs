@@ -31,13 +31,14 @@ mod output;
 mod pacing;
 mod pipe;
 mod scheduler;
+mod tally;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) mod trace;
 mod window;
 
-use crate::events::{Event, OpenFailure, Stream, StreamEnd};
+use crate::events::{OpenFailure, StreamEnd};
 pub(crate) use dispatch::{Dispatch, Receipt};
 #[cfg(test)]
 pub(crate) use dispatch::{measure_paths, measure_resends, observed_paths, observed_resends};
@@ -319,6 +320,7 @@ pub struct Streams {
     revoked: bool,
     counts: Arc<AddressBytes>,
     events: crate::events::Outbox,
+    tally: tally::Tally,
     _charge: Charge,
 }
 
@@ -368,6 +370,7 @@ impl Streams {
             revoked: false,
             counts: Arc::default(),
             events: crate::events::Outbox::default(),
+            tally: tally::Tally::default(),
             _charge: charge,
         })
     }
@@ -661,6 +664,7 @@ impl Streams {
         decoded: Decoded,
     ) -> Result<()> {
         let out = self.take(env, peer, decoded);
+        self.tally.report(env.now(), &mut self.events);
         self.events.flush(env);
         out
     }
@@ -677,7 +681,7 @@ impl Streams {
         if let Some(id) = id {
             if packet.reset {
                 self.counts.stream(StreamEvent::ResetReceived);
-                self.emit(Stream::ResetReceived);
+                self.tally.reset_received();
                 self.remove(id, StreamEnd::Reset);
                 return Ok(());
             }
@@ -720,9 +724,8 @@ impl Streams {
             }
             if flow.tx.undone != undone {
                 self.counts.stream(StreamEvent::TimeoutUndone);
-                self.events.emit(Event::Stream(Stream::TimeoutUndone));
             }
-            flow.report(&mut self.events);
+            flow.report(&mut self.tally);
             // An established stream can process the peer's ACK even if
             // another waiter claims the freed bytes before rx does.
             if received.is_ok()
@@ -762,8 +765,6 @@ impl Streams {
                 if let Some(at) = flow.syn_at.take() {
                     let wait = now.saturating_duration_since(at);
                     self.counts.answered_after(wait);
-                    let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
-                    self.events.emit(Event::Stream(Stream::Answered { ms }));
                 }
                 self.completed.push_back(id);
             }
@@ -831,31 +832,19 @@ impl Streams {
         self.remove(id, StreamEnd::Aborted);
     }
 
-    fn emit(&mut self, event: Stream) {
-        self.events.emit(Event::Stream(event));
-    }
-
     fn remove(&mut self, id: u32, end: StreamEnd) {
         if let Some(mut flow) = self.flows.remove(&id) {
-            self.events.emit(Event::Stream(if flow.remote == 0 {
-                Stream::OpenFailed {
-                    cause: match end {
-                        StreamEnd::Reset => OpenFailure::Reset,
-                        StreamEnd::TimedOut | StreamEnd::Idle => OpenFailure::TimedOut,
-                        StreamEnd::Invalid => OpenFailure::Invalid,
-                        StreamEnd::Closed | StreamEnd::Aborted => OpenFailure::Abandoned,
-                    },
-                }
+            if flow.remote == 0 {
+                self.tally.open_failed(match end {
+                    StreamEnd::Reset => OpenFailure::Reset,
+                    StreamEnd::TimedOut | StreamEnd::Idle => OpenFailure::TimedOut,
+                    StreamEnd::Invalid => OpenFailure::Invalid,
+                    StreamEnd::Closed | StreamEnd::Aborted => OpenFailure::Abandoned,
+                });
             } else {
-                Stream::Closed {
-                    end,
-                    bytes: flow.sent_bytes + flow.rx.taken,
-                    rtt_ms: flow
-                        .tx
-                        .smoothed()
-                        .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
-                }
-            }));
+                self.tally
+                    .closed(end, flow.sent_bytes + flow.rx.taken, flow.tx.smoothed());
+            }
             let error = match end {
                 StreamEnd::Closed => None,
                 StreamEnd::Reset => Some(ErrorKind::ConnectionReset),

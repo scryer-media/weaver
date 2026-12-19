@@ -620,56 +620,109 @@ pub enum MoveCause {
     Gone,
 }
 
-/// The life of a stream and what its sender met. Each is at most one
-/// event per stream per packet heard or sent, never one per byte.
+/// What a stream's sender met, apart from how it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stream {
-    /// Our SYN went out.
-    Opened,
-    /// The peer answered our SYN `ms` after its first send.
-    Answered {
-        ms: u32,
-    },
-    OpenFailed {
-        cause: OpenFailure,
-    },
-    /// Our SYN went again before an answer.
-    SynResent,
-    ResetSent {
-        cause: ResetCause,
-    },
-    ResetReceived,
-    /// `bytes` of data moved both ways; `rtt_ms` is the smoothed round
-    /// trip when one was measured.
-    Closed {
-        end: StreamEnd,
-        bytes: u64,
-        rtt_ms: Option<u32>,
-    },
+pub enum StreamSignal {
     /// We asked the peer to stop sending, as our buffer filled.
     ChokeSent,
     /// The peer asked us to stop sending.
     ChokeReceived,
     /// The retransmission timer fired.
     Timeout,
-    /// The next ACK showed the timeout early, and its backoff was undone.
-    TimeoutUndone,
-    /// `packets` were found lost by one ACK or timer.
-    LossDetected {
-        rule: LossRule,
-        packets: u32,
-    },
     /// The last packet went again to draw an ACK.
     TailProbe,
+    /// The path went silent and admits only probes.
+    BlackoutEntered,
+    /// A silent path answered again.
+    BlackoutLeft,
+}
+
+/// Upper bounds, in bytes both ways, of the size buckets closed streams
+/// are counted in. The last bucket is open.
+pub const STREAM_SIZE_BOUNDS_BYTES: [u64; 8] = [
+    1 << 10,
+    16 << 10,
+    256 << 10,
+    1 << 20,
+    16 << 20,
+    256 << 20,
+    1 << 30,
+    16 << 30,
+];
+
+/// Upper bounds, in milliseconds, of the buckets closed streams' smoothed
+/// round trips are counted in. The last bucket is open.
+pub const ROUND_TRIP_BOUNDS_MS: [u32; 11] = [
+    50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 30_000, 60_000,
+];
+
+/// The streams of one address, counted, not sent per stream: each count
+/// is sent at most once per report interval, and only while it moves. A
+/// report holds at most one event per label set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// `count` streams ended this way, moving `bytes` of data both ways
+    /// between them.
+    Closed {
+        end: StreamEnd,
+        count: u32,
+        bytes: u64,
+    },
+    /// `count` closed streams moved up to the bound at `bucket` of
+    /// [`STREAM_SIZE_BOUNDS_BYTES`], or past the last.
+    Sized {
+        bucket: u8,
+        count: u32,
+    },
+    /// `count` closed streams had a smoothed round trip up to the bound at
+    /// `bucket` of [`ROUND_TRIP_BOUNDS_MS`], or past the last, summing
+    /// `sum_ms`.
+    RoundTrip {
+        bucket: u8,
+        count: u32,
+        sum_ms: u64,
+    },
+    OpenFailed {
+        cause: OpenFailure,
+        count: u32,
+    },
+    ResetSent {
+        cause: ResetCause,
+        count: u32,
+    },
+    ResetReceived {
+        count: u32,
+    },
+    Signal {
+        signal: StreamSignal,
+        count: u32,
+    },
+    /// ACKs or timers found packets lost `count` times, `packets` in all.
+    Lost {
+        rule: LossRule,
+        count: u32,
+        packets: u64,
+    },
     PathMoved {
         half: PathHalf,
         cause: MoveCause,
-    },
-    /// The path went silent and admits only probes, or came back.
-    Blackout {
-        entered: bool,
+        count: u32,
     },
 }
+
+/// The most events one stream report sends.
+pub(crate) const STREAM_REPORT_EVENTS: usize = StreamEnd::VALUES.len()
+    + STREAM_SIZE_BOUNDS_BYTES.len()
+    + 1
+    + ROUND_TRIP_BOUNDS_MS.len()
+    + 1
+    + OpenFailure::VALUES.len()
+    + ResetCause::VALUES.len()
+    + 1
+    + StreamSignal::VALUES.len()
+    + LossRule::VALUES.len()
+    + PathHalf::VALUES.len() * MoveCause::VALUES.len();
+const _: () = assert!(STREAM_REPORT_EVENTS <= Outbox::LIMIT);
 
 // ---- datagrams ---------------------------------------------------------------
 
@@ -757,6 +810,7 @@ fieldless! {
     LossRule => [Time, Tail];
     PathHalf => [Local, Remote, Both];
     MoveCause => [Timeout, Stalled, Spread, Gone];
+    StreamSignal => [ChokeSent, ChokeReceived, Timeout, TailProbe, BlackoutEntered, BlackoutLeft];
     DatagramLoss => [Legacy, Unexpected, Malformed, Unbound, Full, Budget, Unreachable, Busy];
     Decline => [Probabilistic, Transient, Bandwidth, Critical];
     IssueReason => [
@@ -959,6 +1013,7 @@ mod tests {
         dense::<LossRule>();
         dense::<PathHalf>();
         dense::<MoveCause>();
+        dense::<StreamSignal>();
         dense::<DatagramLoss>();
         assert_eq!(Discard::VALUES, &Discard::ALL);
         assert_eq!(FirstFragment::VALUES, &FirstFragment::ALL);

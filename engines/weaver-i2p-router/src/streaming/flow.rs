@@ -45,33 +45,23 @@ impl Flow {
 
     /// Hand over what the sender met since the last report. Each count is
     /// at most a few per packet heard or sent.
-    pub(super) fn report(&mut self, events: &mut crate::events::Outbox) {
-        use crate::events::{LossRule, Outbox};
-        let mut emit = |event, times: u32| {
-            for _ in 0..times.min(Outbox::LIMIT as u32) {
-                events.emit(Event::Stream(event));
-            }
-        };
+    pub(super) fn report(&mut self, tally: &mut super::tally::Tally) {
+        use crate::events::{LossRule, StreamSignal};
         let signals = std::mem::take(&mut self.tx.signals);
-        emit(Stream::ChokeReceived, signals.chokes);
-        emit(Stream::Timeout, signals.timeouts);
-        emit(Stream::TailProbe, signals.tail_probes);
-        for (rule, packets) in [
-            (LossRule::Time, signals.lost_time),
-            (LossRule::Tail, signals.lost_tail),
-        ] {
-            emit(
-                Stream::LossDetected { rule, packets },
-                u32::from(packets > 0),
-            );
-        }
+        tally.signal(StreamSignal::ChokeReceived, signals.chokes);
+        tally.signal(StreamSignal::Timeout, signals.timeouts);
+        tally.signal(StreamSignal::TailProbe, signals.tail_probes);
+        tally.lost(LossRule::Time, signals.lost_time);
+        tally.lost(LossRule::Tail, signals.lost_tail);
         if let Some((half, cause)) = self.moved.take() {
-            emit(Stream::PathMoved { half, cause }, 1);
+            tally.path_moved(half, cause);
         }
         if std::mem::take(&mut self.silence_changed) {
-            emit(
-                Stream::Blackout {
-                    entered: self.silent,
+            tally.signal(
+                if self.silent {
+                    StreamSignal::BlackoutEntered
+                } else {
+                    StreamSignal::BlackoutLeft
                 },
                 1,
             );

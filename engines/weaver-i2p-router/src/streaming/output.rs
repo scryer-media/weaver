@@ -53,6 +53,7 @@ impl Streams {
         routes: impl Fn(DestHash) -> Option<scheduler::Routes<'a>>,
     ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
         let out = self.output_turn(env, on_resend, routes).await;
+        self.tally.report(env.now(), &mut self.events);
         self.events.flush(env);
         out
     }
@@ -84,7 +85,7 @@ impl Streams {
             let decision = self
                 .scheduler
                 .decide(flow, &mut self.pacing, &routes, now, &self.ready);
-            flow.report(&mut self.events);
+            flow.report(&mut self.tally);
             match decision {
                 Ok(Decision::Wait(at)) => {
                     self.timers.cancel(flow.timer);
@@ -98,7 +99,6 @@ impl Streams {
                         // Before an answer the SYN is the only packet sent.
                         if flow.remote == 0 {
                             self.counts.stream(StreamEvent::SynResent);
-                            self.events.emit(Event::Stream(Stream::SynResent));
                         }
                     }
                     self.ready.push(id);
@@ -187,7 +187,6 @@ impl Streams {
             self.counts.stream(event);
             if event == StreamEvent::Opened {
                 flow.syn_at = Some(now);
-                self.events.emit(Event::Stream(Stream::Opened));
             }
         }
         flow.sent_bytes += payload;
@@ -196,7 +195,7 @@ impl Streams {
         {
             flow.choke_said = choke;
             if choke {
-                self.events.emit(Event::Stream(Stream::ChokeSent));
+                self.tally.signal(crate::events::StreamSignal::ChokeSent, 1);
             }
         }
         flow.commit(kind, message.clone(), now, close, pending);
@@ -220,7 +219,7 @@ impl Streams {
             self.rejects.pop_front();
             if let Ok(message) = message {
                 self.counts.stream(StreamEvent::ResetSent);
-                self.events.emit(Event::Stream(Stream::ResetSent { cause }));
+                self.tally.reset_sent(cause);
                 return Some(message);
             }
         }

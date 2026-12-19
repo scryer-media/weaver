@@ -16,8 +16,9 @@ use std::sync::{
 use weaver_i2p_router::events::{
     Admission, Attempt, Budget, Build, Built, Class, Datagram, Decline, Dial, Direction, Event,
     Garlic, Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup,
-    LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathHalf, Pool, RecordSource,
-    Refusal, Removal, Reseed, ResetCause, SessionPhase, Side, Stream, StreamEnd, Transport,
+    LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathHalf, Pool,
+    ROUND_TRIP_BOUNDS_MS, RecordSource, Refusal, Removal, Reseed, ResetCause,
+    STREAM_SIZE_BOUNDS_BYTES, SessionPhase, Side, Stream, StreamEnd, StreamSignal, Transport,
     Trigger, Tunnel,
 };
 
@@ -26,19 +27,19 @@ pub const DURATION_BOUNDS_MS: [u64; 11] = [
     50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 30_000, 60_000,
 ];
 const BUCKETS: usize = DURATION_BOUNDS_MS.len() + 1;
+// The router buckets stream round trips against these bounds.
+const _: () = {
+    let mut at = 0;
+    while at < DURATION_BOUNDS_MS.len() {
+        assert!(DURATION_BOUNDS_MS[at] == ROUND_TRIP_BOUNDS_MS[at] as u64);
+        at += 1;
+    }
+    assert!(DURATION_BOUNDS_MS.len() == ROUND_TRIP_BOUNDS_MS.len());
+};
 
 /// Stream size bucket bounds in bytes, both ways together. The last
 /// bucket is open.
-pub const SIZE_BOUNDS_BYTES: [u64; 8] = [
-    1 << 10,
-    16 << 10,
-    256 << 10,
-    1 << 20,
-    16 << 20,
-    256 << 20,
-    1 << 30,
-    16 << 30,
-];
+pub const SIZE_BOUNDS_BYTES: [u64; 8] = STREAM_SIZE_BOUNDS_BYTES;
 const SIZE_BUCKETS: usize = SIZE_BOUNDS_BYTES.len() + 1;
 
 /// Events kept for the diagnostics bundle, newest last.
@@ -116,6 +117,12 @@ impl<const LEN: usize> Durations<LEN> {
         self.buckets[at][bucket].fetch_add(1, Ordering::Relaxed);
         self.sum_ms.add(at, u64::from(ms));
     }
+    fn add(&self, at: usize, bucket: usize, count: u64, sum_ms: u64) {
+        if let Some(slot) = self.buckets[at].get(bucket) {
+            slot.fetch_add(count, Ordering::Relaxed);
+            self.sum_ms.add(at, sum_ms);
+        }
+    }
     fn get(&self, at: usize) -> Histogram {
         Histogram {
             buckets: std::array::from_fn(|b| self.buckets[at][b].load(Ordering::Relaxed)),
@@ -151,10 +158,10 @@ impl Sizes {
             sum: Counts::new(),
         }
     }
-    fn observe(&self, bytes: u64) {
-        let bucket = SIZE_BOUNDS_BYTES.partition_point(|&bound| bound < bytes);
-        self.buckets[bucket].fetch_add(1, Ordering::Relaxed);
-        self.sum.add(0, bytes);
+    fn add(&self, bucket: usize, count: u64) {
+        if let Some(slot) = self.buckets.get(bucket) {
+            slot.fetch_add(count, Ordering::Relaxed);
+        }
     }
     fn get(&self) -> SizeHistogram {
         SizeHistogram {
@@ -587,52 +594,68 @@ impl Events {
         }
     }
 
-    /// Counts a stream event; true when it also joins the ring. Opens,
-    /// answers, SYN repeats, received resets and undone timeouts are
-    /// exported from the router's status already.
+    /// Counts a stream report; true when it also joins the ring. Opens,
+    /// answers, SYN repeats and undone timeouts are exported from the
+    /// router's status.
     fn stream(&self, event: Stream) -> bool {
         match event {
-            Stream::Opened
-            | Stream::Answered { ms: _ }
-            | Stream::SynResent
-            | Stream::TimeoutUndone => false,
-            Stream::ResetReceived => true,
-            Stream::OpenFailed { cause } => {
-                self.stream_open_failures.add(cause.id(), 1);
+            Stream::ResetReceived { count: _ } => true,
+            Stream::OpenFailed { cause, count } => {
+                self.stream_open_failures.add(cause.id(), u64::from(count));
                 true
             }
-            Stream::ResetSent { cause } => {
-                self.stream_resets_sent.add(cause.id(), 1);
+            Stream::ResetSent { cause, count } => {
+                self.stream_resets_sent.add(cause.id(), u64::from(count));
                 true
             }
-            Stream::Closed { end, bytes, rtt_ms } => {
-                self.streams_closed.add(end.id(), 1);
-                self.stream_bytes.observe(bytes);
-                if let Some(ms) = rtt_ms {
-                    self.stream_rtt_ms.observe(0, ms);
-                }
+            Stream::Closed { end, count, bytes } => {
+                self.streams_closed.add(end.id(), u64::from(count));
+                self.stream_bytes.sum.add(0, bytes);
                 end != StreamEnd::Closed
             }
-            Stream::ChokeSent => self.signal(Signal::ChokeSent, false),
-            Stream::ChokeReceived => self.signal(Signal::ChokeReceived, false),
-            Stream::Timeout => self.signal(Signal::Timeout, false),
-            Stream::TailProbe => self.signal(Signal::TailProbe, false),
-            Stream::Blackout { entered: true } => self.signal(Signal::BlackoutEntered, true),
-            Stream::Blackout { entered: false } => self.signal(Signal::BlackoutLeft, true),
-            Stream::LossDetected { rule, packets } => {
-                self.stream_losses.add(rule.id(), 1);
-                self.stream_lost_packets.add(rule.id(), u64::from(packets));
+            Stream::Sized { bucket, count } => {
+                self.stream_bytes.add(usize::from(bucket), u64::from(count));
                 false
             }
-            Stream::PathMoved { half, cause } => {
-                self.stream_moves.add(half.id() * MOVE + cause.id(), 1);
+            Stream::RoundTrip {
+                bucket,
+                count,
+                sum_ms,
+            } => {
+                self.stream_rtt_ms
+                    .add(0, usize::from(bucket), u64::from(count), sum_ms);
+                false
+            }
+            Stream::Signal { signal, count } => {
+                let (signal, ringed) = match signal {
+                    StreamSignal::ChokeSent => (Signal::ChokeSent, false),
+                    StreamSignal::ChokeReceived => (Signal::ChokeReceived, false),
+                    StreamSignal::Timeout => (Signal::Timeout, false),
+                    StreamSignal::TailProbe => (Signal::TailProbe, false),
+                    StreamSignal::BlackoutEntered => (Signal::BlackoutEntered, true),
+                    StreamSignal::BlackoutLeft => (Signal::BlackoutLeft, true),
+                };
+                self.signal(signal, u64::from(count), ringed)
+            }
+            Stream::Lost {
+                rule,
+                count,
+                packets,
+            } => {
+                self.stream_losses.add(rule.id(), u64::from(count));
+                self.stream_lost_packets.add(rule.id(), packets);
+                false
+            }
+            Stream::PathMoved { half, cause, count } => {
+                self.stream_moves
+                    .add(half.id() * MOVE + cause.id(), u64::from(count));
                 true
             }
         }
     }
 
-    fn signal(&self, signal: Signal, ringed: bool) -> bool {
-        self.stream_signals.add(signal.id(), 1);
+    fn signal(&self, signal: Signal, count: u64, ringed: bool) -> bool {
+        self.stream_signals.add(signal.id(), count);
         ringed
     }
 
@@ -957,30 +980,49 @@ mod tests {
         let moved = Event::Stream(Stream::PathMoved {
             half: PathHalf::Remote,
             cause: MoveCause::Stalled,
+            count: 1,
         });
         for event in [
-            Stream::Opened,
-            Stream::Answered { ms: 900 },
-            Stream::Timeout,
-            Stream::Timeout,
-            Stream::LossDetected {
+            Stream::Signal {
+                signal: StreamSignal::Timeout,
+                count: 2,
+            },
+            Stream::Lost {
                 rule: LossRule::Tail,
+                count: 1,
                 packets: 3,
             },
             Stream::Closed {
                 end: StreamEnd::Closed,
+                count: 1,
                 bytes: 2 << 20,
-                rtt_ms: Some(700),
             },
             Stream::Closed {
                 end: StreamEnd::Idle,
+                count: 1,
                 bytes: 0,
-                rtt_ms: None,
+            },
+            Stream::Sized {
+                bucket: 0,
+                count: 1,
+            },
+            Stream::Sized {
+                bucket: 4,
+                count: 1,
+            },
+            Stream::RoundTrip {
+                bucket: 4,
+                count: 1,
+                sum_ms: 700,
             },
             Stream::ResetSent {
                 cause: ResetCause::Unaccepted,
+                count: 1,
             },
-            Stream::Blackout { entered: true },
+            Stream::Signal {
+                signal: StreamSignal::BlackoutEntered,
+                count: 1,
+            },
         ] {
             events.record(&Event::Stream(event), 1);
         }
@@ -995,10 +1037,16 @@ mod tests {
         assert_eq!(events.streams_closed(StreamEnd::Idle), 1);
         let bytes = events.stream_bytes();
         assert_eq!(
-            (bytes.count(), bytes.buckets[0], bytes.buckets[4]),
-            (2, 1, 1)
+            (
+                bytes.count(),
+                bytes.buckets[0],
+                bytes.buckets[4],
+                bytes.sum_bytes
+            ),
+            (2, 1, 1, 2 << 20)
         );
-        assert_eq!(events.stream_rtt_ms().count(), 1);
+        let rtt = events.stream_rtt_ms();
+        assert_eq!((rtt.count(), rtt.buckets[4], rtt.sum_ms), (1, 1, 700));
         assert_eq!(events.stream_resets_sent(ResetCause::Unaccepted), 1);
         assert_eq!(events.stream_moves(PathHalf::Remote, MoveCause::Stalled), 1);
         assert_eq!(events.stream_moves(PathHalf::Local, MoveCause::Stalled), 0);

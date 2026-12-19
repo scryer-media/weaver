@@ -2377,7 +2377,7 @@ fn stream_events(env: &SimEnv) -> Vec<Typed> {
 }
 
 #[tokio::test]
-async fn stream_events_count_opens_resends_answers_requests_and_resets() {
+async fn stream_counts_cover_opens_resends_answers_requests_and_resets() {
     use crate::driver::metrics::AddressBytes;
     let mut pair = Pair::new();
     let (ours, theirs) = (
@@ -2407,18 +2407,15 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
         (1, 1, 1)
     );
     assert_eq!(events.first_answer.iter().sum::<u64>(), 1);
-    let typed = stream_events(&pair.env);
-    assert!(
-        matches!(
-            typed[..],
-            [
-                Typed::Opened,
-                Typed::Timeout,
-                Typed::SynResent,
-                Typed::Answered { ms: 9000 }
-            ]
-        ),
-        "{typed:?}"
+    // Opens, repeats and answers are in the address's status; only the
+    // sender's timeout is reported, once the answer is heard.
+    use crate::events::StreamSignal;
+    assert_eq!(
+        stream_events(&pair.env),
+        [Typed::Signal {
+            signal: StreamSignal::Timeout,
+            count: 1
+        }]
     );
     assert_eq!(theirs.stream_events().incoming_accepted, 1);
     // An answer is not an open of the peer's own.
@@ -2443,19 +2440,30 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(pair.a.is_established(refused).is_err());
     use crate::events::{OpenFailure, ResetCause};
+    // The peer had reported nothing yet; ours waits out its interval.
+    assert_eq!(
+        stream_events(&pair.env),
+        [Typed::ResetSent {
+            cause: ResetCause::Refused,
+            count: 1
+        }]
+    );
+    pair.sim.advance(tally::EVERY);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
     assert_eq!(
         stream_events(&pair.env),
         [
-            Typed::Opened,
-            Typed::ResetSent {
-                cause: ResetCause::Refused
-            },
-            Typed::ResetReceived,
             Typed::OpenFailed {
-                cause: OpenFailure::Reset
+                cause: OpenFailure::Reset,
+                count: 1
             },
+            Typed::ResetReceived { count: 1 },
         ]
     );
+    // Nothing moved since: nothing more is sent.
+    pair.sim.advance(tally::EVERY);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    assert_eq!(stream_events(&pair.env), []);
     let theirs = theirs.stream_events();
     assert_eq!((theirs.incoming_refused, theirs.resets_sent), (1, 1));
     let ours = ours.stream_events();
