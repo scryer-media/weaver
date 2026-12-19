@@ -128,6 +128,12 @@ pub struct Events {
     ring_skipped: Counts<1>,
 }
 
+impl Default for Events {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The process's one record.
 pub static EVENTS: Events = Events::new();
 

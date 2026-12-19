@@ -546,8 +546,9 @@ impl Records {
         // The window holds at most the current floodfills; its size is
         // known once a pass has walked all of them.
         let mut seen = 0;
-        let passes: [(&BTreeSet<RouterHash>, &dyn Fn(&RouterHash) -> bool); 3] =
-            [(current, &windowed), (current, &|_| true), (all, &|_| true)];
+        // One pass: the floodfill set it walks, and which members it keeps.
+        type Pass<'a> = (&'a BTreeSet<RouterHash>, &'a dyn Fn(&RouterHash) -> bool);
+        let passes: [Pass; 3] = [(current, &windowed), (current, &|_| true), (all, &|_| true)];
         for (index, keep) in passes {
             if peers.len() >= count || index.len() <= seen {
                 continue;

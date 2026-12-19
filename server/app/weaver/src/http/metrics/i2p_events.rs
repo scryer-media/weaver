@@ -237,6 +237,7 @@ fn histogram(
 }
 
 /// Every family [`render_events`] writes.
+#[cfg(test)]
 pub(crate) static FAMILIES: [&super::encode::MetricFamily; 14] = [
     &f::I2P_DIALS_STARTED,
     &f::I2P_DIALS,
