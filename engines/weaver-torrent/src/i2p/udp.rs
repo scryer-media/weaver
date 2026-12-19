@@ -69,7 +69,9 @@ const RESEND: Duration = Duration::from_secs(15);
 /// A request is not sent again with this little of its time left.
 const LAST_SEND: Duration = Duration::from_secs(1);
 
-/// The most requests that wait for a reply at once, over every torrent.
+/// The most requests that wait for a reply at once, over every torrent. A
+/// request past it waits for a place, in the order requests came, within
+/// its own time.
 pub(crate) const PENDING: usize = 4096;
 
 /// The most trackers whose connection is kept.
@@ -91,16 +93,15 @@ pub enum UdpFault {
     /// when it gave one.
     #[error("the datagram port closed")]
     Closed(Option<Fault>),
-    /// As many requests as are kept wait for a reply, or as many trackers
-    /// as are kept hold a connection.
-    #[error("too many requests to UDP trackers on I2P wait for a reply")]
+    /// As many trackers as are kept hold a connection.
+    #[error("too many UDP trackers on I2P hold a connection")]
     Busy,
     /// The system's random source gave no transaction id; nothing was
     /// sent.
     #[error("the system's random source failed")]
     Random,
-    /// No reply came in the announce's time, or the connect it waited on
-    /// failed.
+    /// No reply came in the announce's time, no place to wait for one came
+    /// free in it, or the connect it waited on failed.
     #[error("the tracker did not answer")]
     Unanswered,
     /// The tracker's error reply, its text redacted.
@@ -152,6 +153,8 @@ struct Shared {
     // The bound port, while its reads go on.
     bound: tokio::sync::Mutex<Option<Arc<dyn I2pDatagrams>>>,
     pending: Mutex<HashMap<TransactionId, Waiter>>,
+    // A place in `pending`, one per request, handed out in the order asked.
+    places: tokio::sync::Semaphore,
     trackers: Mutex<HashMap<(Box<str>, u16), Arc<Tracker>>>,
 }
 
@@ -203,6 +206,7 @@ impl UdpTrackers {
                 stop: stop.clone(),
                 bound: tokio::sync::Mutex::new(None),
                 pending: Mutex::default(),
+                places: tokio::sync::Semaphore::new(PENDING),
                 trackers: Mutex::default(),
             }),
             _stop: stop.drop_guard(),
@@ -284,7 +288,7 @@ impl UdpTrackers {
         request: &Request,
         deadline: Instant,
     ) -> Result<Reply, UdpFault> {
-        let (waiting, mut reply) = self.shared.register()?;
+        let (waiting, mut reply) = self.shared.register(deadline).await?;
         let mut buf = [0u8; REQUEST_MAX];
         let len = request
             .serialize(waiting.tid, &mut buf)
@@ -332,10 +336,11 @@ impl UdpTrackers {
     }
 }
 
-// A request's waiter, removed when the request ends.
+// A request's waiter, removed when the request ends, and then its place.
 struct Waiting<'a> {
     shared: &'a Shared,
     tid: TransactionId,
+    _place: tokio::sync::SemaphorePermit<'a>,
 }
 
 impl Drop for Waiting<'_> {
@@ -367,12 +372,19 @@ impl Shared {
         Ok(tracker)
     }
 
-    fn register(&self) -> Result<(Waiting<'_>, oneshot::Receiver<Delivered>), UdpFault> {
+    // A waiter for one request, once a place is free, by `deadline`.
+    async fn register(
+        &self,
+        deadline: Instant,
+    ) -> Result<(Waiting<'_>, oneshot::Receiver<Delivered>), UdpFault> {
+        let place = match tokio::time::timeout_at(deadline, self.places.acquire()).await {
+            Ok(Ok(place)) => place,
+            // The places are never closed; were they, none would come free.
+            Ok(Err(_closed)) => return Err(UdpFault::Closed(None)),
+            Err(_elapsed) => return Err(UdpFault::Unanswered),
+        };
         let (reply, delivered) = oneshot::channel();
         let mut pending = self.pending.lock();
-        if pending.len() >= PENDING {
-            return Err(UdpFault::Busy);
-        }
         let tid = loop {
             let tid = new_transaction_id(&self.random).map_err(|_| UdpFault::Random)?;
             if let Entry::Vacant(slot) = pending.entry(tid) {
@@ -380,7 +392,14 @@ impl Shared {
                 break tid;
             }
         };
-        Ok((Waiting { shared: self, tid }, delivered))
+        Ok((
+            Waiting {
+                shared: self,
+                tid,
+                _place: place,
+            },
+            delivered,
+        ))
     }
 
     // Sends one request, its waiter told the destination it went to before

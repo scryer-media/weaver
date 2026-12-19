@@ -296,17 +296,53 @@ async fn an_error_reply_is_a_refusal_and_ends_the_connection() {
     running.abort();
 }
 
-// Requests past the bound are refused, typed, and none is sent.
-#[tokio::test]
-async fn requests_past_the_bound_are_refused() {
-    let (_endpoint, _datagrams, trackers) = setup();
-    let held: Vec<_> = (0..PENDING)
-        .map(|_| trackers.shared.register().unwrap())
-        .collect();
-    assert!(matches!(trackers.shared.register(), Err(UdpFault::Busy)));
-    drop(held);
+// Requests past the bound wait for a place, in the order they came, and
+// never past their own time: no more than the bound ever wait for a reply.
+// One past it, an announce, sends its connect once a place frees.
+#[tokio::test(start_paused = true)]
+async fn requests_past_the_bound_wait_for_a_place_in_order() {
+    let (_endpoint, mut datagrams, trackers) = setup();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut held = Vec::new();
+    for _ in 0..PENDING {
+        held.push(trackers.shared.register(deadline).await.unwrap());
+    }
+    // A fresh turn: the task's budget, spent on the places above, no
+    // longer stands in for an empty semaphore.
+    tokio::task::yield_now().await;
+    let mut first = std::pin::pin!(trackers.shared.register(deadline));
+    let mut second = std::pin::pin!(trackers.shared.register(deadline));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    assert!(futures::poll!(second.as_mut()).is_pending());
+
+    held.pop();
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    let futures::task::Poll::Ready(Ok(first)) = futures::poll!(first.as_mut()) else {
+        panic!("the first to ask takes the first place");
+    };
+    assert_eq!(trackers.pending(), PENDING);
+    held.pop();
+    let futures::task::Poll::Ready(Ok(second)) = futures::poll!(second.as_mut()) else {
+        panic!("the second to ask takes the next place");
+    };
+    assert_eq!(trackers.pending(), PENDING);
+
+    let soon = Instant::now() + Duration::from_secs(5);
+    let mut late = std::pin::pin!(trackers.shared.register(soon));
+    assert!(futures::poll!(late.as_mut()).is_pending());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert!(matches!(late.await, Err(UdpFault::Unanswered)));
+
+    let running = announce(&trackers, 0);
+    tokio::task::yield_now().await;
+    assert!(datagrams.try_next().is_none());
+    drop(first);
+    let connect = datagrams.next().await;
+    assert_eq!(connect.sender, Sender::Signed);
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    drop((second, held));
     assert_eq!(trackers.pending(), 0);
-    assert!(trackers.shared.register().is_ok());
 }
 
 // A leg whose router sends no datagrams, as a SAM bridge's, fails the
@@ -371,8 +407,9 @@ async fn transaction_ids_are_drawn_from_the_source() {
 #[tokio::test]
 async fn an_id_that_waits_is_drawn_again() {
     let (_endpoint, _datagrams, trackers) = setup_with(ids(&[7, 7, 8]));
-    let (first, _) = trackers.shared.register().unwrap();
-    let (second, _) = trackers.shared.register().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (first, _) = trackers.shared.register(deadline).await.unwrap();
+    let (second, _) = trackers.shared.register(deadline).await.unwrap();
     assert_eq!((first.tid, second.tid), (7, 8));
 }
 
