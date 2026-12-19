@@ -81,6 +81,15 @@ type weaverReleaseFlowSpec struct {
 	// and puts the instant a stage left in the clock's while-stopped file on
 	// the e2e clock before Weaver starts again.
 	ClockWhileStopped bool
+	// NoCorpus marks a flow that reads no file of the fixture corpus: it
+	// seeds nothing and makes its own payloads.
+	NoCorpus bool
+}
+
+// releaseFlowsNeedCorpus reports whether any of the flows reads the fixture
+// corpus. A run of flows that read none does not check or build it.
+func releaseFlowsNeedCorpus(specs []weaverReleaseFlowSpec) bool {
+	return slices.ContainsFunc(specs, func(spec weaverReleaseFlowSpec) bool { return !spec.NoCorpus })
 }
 
 var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
@@ -374,8 +383,10 @@ func runWeaverReleaseGate(parent context.Context, mode string) error {
 	if err != nil {
 		return err
 	}
-	emitProgressEvent(progressEvent{Kind: "phase_note", Detail: "checking corpus"})
-	ensureFixtureProfiles("release-gate")
+	if releaseFlowsNeedCorpus(specs) {
+		emitProgressEvent(progressEvent{Kind: "phase_note", Detail: "checking corpus"})
+		ensureFixtureProfiles("release-gate")
+	}
 	runDir, err := newWeaverReleaseGateRunDir()
 	if err != nil {
 		return err

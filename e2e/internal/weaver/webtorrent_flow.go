@@ -26,6 +26,7 @@ func webTorrentReleaseFlow() weaverReleaseFlowSpec {
 		Artifacts:    []string{"status.json", "flow.log", "docker-compose.log", "webtorrent"},
 		Timeout:      15 * time.Minute,
 		ComposeFiles: []string{"docker-compose.webtorrent.yml"},
+		NoCorpus:     true,
 	}
 }
 

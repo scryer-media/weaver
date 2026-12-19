@@ -62,3 +62,24 @@ func TestWebTorrentOverrideKeepsItsBridgeAndLocalNames(t *testing.T) {
 		t.Fatalf("COMPOSE_FILE = %v", files)
 	}
 }
+
+func TestWebTorrentAloneDoesNotCheckTheCorpus(t *testing.T) {
+	alone, err := resolveWeaverReleaseGateSpecs(webTorrentFlow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alone) != 1 || releaseFlowsNeedCorpus(alone) {
+		t.Fatalf("a run of the WebTorrent flow alone checks the corpus: %d flow(s)", len(alone))
+	}
+	all, err := resolveWeaverReleaseGateSpecs("all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !releaseFlowsNeedCorpus(all) {
+		t.Fatal("a run of every flow does not check the corpus")
+	}
+	other, ok := weaverReleaseFlowSpecFor("torrents")
+	if !ok || !releaseFlowsNeedCorpus(append(alone, other)) {
+		t.Fatal("a run with a flow that seeds does not check the corpus")
+	}
+}
