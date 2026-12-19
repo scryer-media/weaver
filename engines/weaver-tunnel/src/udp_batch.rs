@@ -87,10 +87,7 @@ pub fn receive_datagrams(
     Ok(got)
 }
 
-// The casts here hand the host struct sizes, address families and counts
-// bounded by a fixed array, each far inside the C type it goes to.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-#[allow(clippy::cast_possible_truncation)]
 mod many {
     use std::{
         io, mem,
@@ -103,12 +100,35 @@ mod many {
     // An address of either family fits the IPv6 one's room.
     type Name = libc::sockaddr_in6;
 
+    // The host's address families and address lengths in the C types the
+    // host takes, each checked to fit when this builds.
+    const INET: libc::sa_family_t = family(libc::AF_INET);
+    const INET6: libc::sa_family_t = family(libc::AF_INET6);
+    const V4_LEN: libc::socklen_t = length(mem::size_of::<libc::sockaddr_in>());
+    const NAME_LEN: libc::socklen_t = length(mem::size_of::<Name>());
+
+    const fn family(family: libc::c_int) -> libc::sa_family_t {
+        let [low, high, rest @ ..] = family.to_le_bytes();
+        assert!(matches!(rest, [0, 0]), "an address family fits sa_family_t");
+        libc::sa_family_t::from_le_bytes([low, high])
+    }
+
+    const fn length(size: usize) -> libc::socklen_t {
+        let bytes = size.to_le_bytes();
+        let mut at = 4;
+        while at < bytes.len() {
+            assert!(bytes[at] == 0, "an address length fits socklen_t");
+            at += 1;
+        }
+        libc::socklen_t::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    }
+
     // Writes `addr` as the host names it; its length.
     fn name(addr: SocketAddr, out: &mut Name) -> libc::socklen_t {
         match addr {
             SocketAddr::V4(v4) => {
                 let named = libc::sockaddr_in {
-                    sin_family: libc::AF_INET as libc::sa_family_t,
+                    sin_family: INET,
                     sin_port: v4.port().to_be(),
                     sin_addr: libc::in_addr {
                         s_addr: u32::from_ne_bytes(v4.ip().octets()),
@@ -123,11 +143,11 @@ mod many {
                         .cast::<libc::sockaddr_in>()
                         .write(named)
                 };
-                mem::size_of::<libc::sockaddr_in>() as libc::socklen_t
+                V4_LEN
             }
             SocketAddr::V6(v6) => {
                 *out = libc::sockaddr_in6 {
-                    sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                    sin6_family: INET6,
                     sin6_port: v6.port().to_be(),
                     sin6_flowinfo: v6.flowinfo(),
                     sin6_addr: libc::in6_addr {
@@ -135,7 +155,7 @@ mod many {
                     },
                     sin6_scope_id: v6.scope_id(),
                 };
-                mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t
+                NAME_LEN
             }
         }
     }
@@ -193,13 +213,11 @@ mod many {
             ];
             let msg = &mut msgs[i].msg_hdr;
             msg.msg_name = (&raw mut names[i]).cast();
-            msg.msg_namelen = mem::size_of::<Name>() as libc::socklen_t;
+            msg.msg_namelen = NAME_LEN;
             msg.msg_iov = bufs[i].as_mut_ptr();
             msg.msg_iovlen = 2;
         }
-        if most == 0 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
+        let count = batch(most)?;
         // SAFETY: the first `most` headers each name an address and two
         // buffers that are valid for writes of the lengths given and
         // outlive the call: the arrays above, the entries' buffers, which
@@ -210,23 +228,22 @@ mod many {
             libc::recvmmsg(
                 fd,
                 msgs.as_mut_ptr(),
-                most as libc::c_uint,
+                count,
                 libc::MSG_DONTWAIT as _,
                 std::ptr::null_mut(),
             )
         };
-        if got < 0 {
+        let Ok(got) = usize::try_from(got) else {
             return Err(io::Error::last_os_error());
-        }
-        let got = got as usize;
+        };
         // The rest of a long datagram is whole only for the last long one.
         let mut long_after = false;
         for (i, entry) in received[..got].iter_mut().enumerate().rev() {
             let cut = msgs[i].msg_hdr.msg_flags & libc::MSG_TRUNC != 0;
-            let len = msgs[i].msg_len as usize;
-            let long = len > bufs[i][0].iov_len;
+            let len = usize::try_from(msgs[i].msg_len).ok();
+            let long = len.is_none_or(|len| len > bufs[i][0].iov_len);
             let whole = !cut && !(long && long_after);
-            *entry = named(&names[i]).map(|from| (whole.then_some(len), from));
+            *entry = named(&names[i]).map(|from| (len.filter(|_| whole), from));
             long_after |= long;
         }
         Ok(got)
@@ -255,17 +272,19 @@ mod many {
             msg.msg_iov = &raw mut bufs[i];
             msg.msg_iovlen = 1;
         }
-        if most == 0 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
+        let count = batch(most)?;
         // SAFETY: the first `most` headers each name an address and one
         // borrowed buffer, all of which outlive the call, which only
         // reads them. `fd` is an open socket for the call.
-        let sent = unsafe { libc::sendmmsg(fd, msgs.as_mut_ptr(), most as libc::c_uint, 0) };
-        if sent < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(sent as usize)
+        let sent = unsafe { libc::sendmmsg(fd, msgs.as_mut_ptr(), count, 0) };
+        usize::try_from(sent).map_err(|_| io::Error::last_os_error())
+    }
+
+    // The count of headers filled, as the host takes it; none is refused.
+    fn batch(most: usize) -> io::Result<libc::c_uint> {
+        match libc::c_uint::try_from(most) {
+            Ok(0) | Err(_) => Err(io::ErrorKind::InvalidInput.into()),
+            Ok(count) => Ok(count),
         }
     }
 }
