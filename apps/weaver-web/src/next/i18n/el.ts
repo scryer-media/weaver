@@ -2386,6 +2386,8 @@ export const nextEl: LocaleDictionary = {
     "Ο ενσωματωμένος δρομολογητής I2P δεν είναι διαθέσιμος σε αυτή τη διαδρομή.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Όλοι οι μεσολαβητές με ενσωματωμένο I2P πρέπει να χρησιμοποιούν την ίδια έξοδο, αλυσίδα μεσολαβητών και προφίλ DNS για την εκκίνηση.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Επιλέξτε προφίλ DNS για τον δρομολογητή I2P πριν αποδεχτείτε πηγές HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Ένα proxy I2P δεν δέχεται διαπιστευτήρια.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

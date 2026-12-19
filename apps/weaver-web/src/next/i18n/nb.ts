@@ -2303,6 +2303,8 @@ export const nextNb: LocaleDictionary = {
     "Den innebygde I2P-ruteren er ikke tilgjengelig på denne ruten.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Alle proxyer med innebygd I2P må bruke samme utgang, proxykjede og DNS-profil for oppstart.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Velg en DNS-profil for I2P-ruteren før du godtar HTTPS-kilder.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tar ingen påloggingsdetaljer.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

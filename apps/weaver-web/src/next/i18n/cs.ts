@@ -2338,6 +2338,8 @@ export const nextCs: LocaleDictionary = {
     "Vestavěný směrovač I2P není na této trase dostupný.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Všechny proxy s vestavěným I2P musí používat stejný výstup, řetězec proxy a profil DNS pro spuštění.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Před přijetím zdrojů HTTPS vyberte pro směrovač I2P profil DNS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Proxy I2P nepřijímá přihlašovací údaje.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

@@ -14,6 +14,7 @@ mod tests;
 
 use super::{AdminGuard, runtime};
 use crate::auth::{graphql_error, invalid_input};
+use crate::observability::refusal_error;
 use accepted::{
     I2pBootstrap, I2pBootstrapInput, I2pNameInput, I2pNamesPage,
     list::{I2pListPreview, Parsed},
@@ -29,14 +30,23 @@ use std::{
 };
 use tokio::sync::TryAcquireError;
 use weaver_i2p_router::{UnixSeconds, recovery::Clear};
-use weaver_server_core::proxies::{ProxyRuntime, network_runtime::router::public_endpoint};
+use weaver_server_core::proxies::{
+    NetworkRefusal, ProxyRuntime, network_runtime::router::public_endpoint,
+};
 use weaver_server_db::persistence::i2p as store;
 
 fn unavailable(_: io::Error) -> async_graphql::Error {
     graphql_error("I2P_STORAGE", "I2P router storage is unavailable.")
 }
 
-fn rejected(_: io::Error) -> async_graphql::Error {
+// A refusal the validator names by its code is reported under that code.
+fn rejected(error: io::Error) -> async_graphql::Error {
+    if let Some(refusal) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<NetworkRefusal>())
+    {
+        return refusal_error(refusal.clone());
+    }
     invalid_input(
         "The I2P settings are incompatible with the saved route, DNS profile or relay endpoint.",
     )
@@ -204,9 +214,7 @@ async fn save_list(
         {
             let settings = db.settings().await.map_err(unavailable)?;
             if settings.dns_profile_id.is_none() {
-                return Err(invalid_input(
-                    "Save an I2P DNS profile before accepting HTTPS bootstrap sources.",
-                ));
+                return Err(refusal_error(NetworkRefusal::I2pBootstrapDnsRequired));
             }
             runtime
                 .network

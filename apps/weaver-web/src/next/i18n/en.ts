@@ -2276,6 +2276,8 @@ export const nextEn: LocaleDictionary = {
     "The built-in I2P router is unavailable on this route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "All built-in I2P proxies must use the same egress, proxy chain and DNS profile for bootstrap.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Choose a DNS profile for the I2P router before accepting HTTPS sources.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "An I2P proxy takes no credentials.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

@@ -2373,6 +2373,8 @@ export const nextFr: LocaleDictionary = {
     "Le routeur I2P intégré est indisponible sur cette route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Tous les proxys utilisant le routeur I2P intégré doivent partager la même sortie, la même chaîne de proxys et le même profil DNS de démarrage.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Choisissez un profil DNS pour le routeur I2P avant d’accepter des sources HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P ne prend aucun identifiant.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

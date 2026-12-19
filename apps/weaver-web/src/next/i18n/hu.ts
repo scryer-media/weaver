@@ -2337,6 +2337,8 @@ export const nextHu: LocaleDictionary = {
     "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Minden beépített I2P-t használó proxynak ugyanazt a kimenetet, proxyláncot és indítási DNS-profilt kell használnia.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS-források elfogadása előtt válasszon DNS-profilt az I2P-útválasztóhoz.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Az I2P-proxy nem fogad hitelesítő adatokat.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

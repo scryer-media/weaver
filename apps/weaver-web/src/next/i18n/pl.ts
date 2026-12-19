@@ -2441,6 +2441,8 @@ export const nextPl: LocaleDictionary = {
     "Wbudowany router I2P jest niedostępny na tej trasie.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Wszystkie proxy z wbudowanym I2P muszą używać tego samego wyjścia, łańcucha proxy i profilu DNS do rozruchu.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Przed zaakceptowaniem źródeł HTTPS wybierz profil DNS dla routera I2P.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Serwer proxy I2P nie przyjmuje danych logowania.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

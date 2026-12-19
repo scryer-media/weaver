@@ -2351,6 +2351,8 @@ export const nextEs: LocaleDictionary = {
     "El router I2P integrado no está disponible en esta ruta.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Todos los proxies con I2P integrado deben usar la misma salida, cadena de proxies y perfil DNS de arranque.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Elija un perfil DNS para el enrutador I2P antes de aceptar fuentes HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P no admite credenciales.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

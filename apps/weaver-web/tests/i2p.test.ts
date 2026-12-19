@@ -384,6 +384,13 @@ test("a busy router is named by its reason, never the daemon's wording", () => {
     nextEn["next.i2p.conflict.stopping"],
   );
   assert.equal(fail("BAD_USER_INPUT"), "daemon words");
+  // A refusal with its own code reads by that code.
+  for (const code of [
+    "I2P_BOOTSTRAP_DNS_REQUIRED",
+    "I2P_BUILTIN_PATH_CONFLICT",
+  ]) {
+    assert.equal(fail(code), nextEn[`next.refusal.${code}`], code);
+  }
   assert.equal(
     i2pChangeFailure(englishTranslate, undefined, "fallback"),
     "fallback",

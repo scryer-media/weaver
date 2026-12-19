@@ -2343,6 +2343,8 @@ export const nextSr: LocaleDictionary = {
     "Уграђени I2P рутер није доступан на овој рути.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Сви проксији са уграђеним I2P морају користити исти излаз, ланац проксија и DNS профил за покретање.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Изаберите DNS профил за I2P рутер пре прихватања HTTPS извора.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P прокси не прима акредитиве.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

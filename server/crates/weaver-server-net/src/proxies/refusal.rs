@@ -110,6 +110,8 @@ pub enum NetworkRefusal {
     ProxyI2pVarianceRange,
     ProxyI2pBuiltinUnavailable,
     BuiltInRouterPathConflict,
+    // HTTPS bootstrap sources need the router's own DNS profile.
+    I2pBootstrapDnsRequired,
     // What the tunnel engine found wrong with a profile, in its own words:
     // an unusable key, tunnel address, or HTTP/3 authority.
     ProxyTunnel(String),
@@ -339,6 +341,7 @@ impl NetworkRefusal {
             Self::ProxyI2pVarianceRange => "PROXY_I2P_VARIANCE_RANGE",
             Self::ProxyI2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
             Self::BuiltInRouterPathConflict => "I2P_BUILTIN_PATH_CONFLICT",
+            Self::I2pBootstrapDnsRequired => "I2P_BOOTSTRAP_DNS_REQUIRED",
             Self::ProxyTunnel(_) => "PROXY_TUNNEL_CONFIGURATION",
             Self::ProxyKindImmutable => "PROXY_KIND_IMMUTABLE",
             Self::ProxyKindLockedByPool => "PROXY_KIND_LOCKED_BY_POOL",
@@ -621,6 +624,9 @@ impl std::fmt::Display for NetworkRefusal {
             }
             Self::BuiltInRouterPathConflict => {
                 "built-in I2P proxies must share one egress, proxy chain and bootstrap DNS profile"
+            }
+            Self::I2pBootstrapDnsRequired => {
+                "save an I2P DNS profile before accepting HTTPS bootstrap sources"
             }
             Self::ProxyTunnel(detail) => detail,
             Self::ProxyKindImmutable => "create a new profile to change proxy type",

@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "./context/translate-context";
-import type { FailedRequest } from "./refusal.ts";
+import { codedSentence, refusalKey, type FailedRequest } from "./refusal.ts";
 import {
   I2P_BOUNDS,
   type I2pMode,
@@ -193,7 +193,8 @@ export const i2pConflictKey: Record<string, string> = {
 
 /**
  * What to show for a router change the daemon refused or failed. A busy
- * router is named by its code and reason, never by the daemon's wording.
+ * router is named by its code and reason, and any other refusal by its code,
+ * never by the daemon's wording.
  */
 export function i2pChangeFailure(
   t: Translate,
@@ -202,11 +203,14 @@ export function i2pChangeFailure(
 ): string {
   const refusal = error?.graphQLErrors[0];
   const { code, reason } = refusal?.extensions ?? {};
-  const key =
-    code === "CONFLICT" && typeof reason === "string"
-      ? i2pConflictKey[reason]
-      : undefined;
-  return key ? t(key) : (refusal?.message ?? fallback);
+  if (code === "CONFLICT" && typeof reason === "string") {
+    const key = i2pConflictKey[reason];
+    if (key) return t(key);
+  }
+  if (!refusal) return fallback;
+  return typeof code === "string"
+    ? codedSentence(t, refusalKey(code), undefined, refusal.message)
+    : refusal.message;
 }
 
 export interface I2pStatus {

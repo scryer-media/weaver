@@ -4,8 +4,8 @@
 //! Persisted physical route identity and validation of the saved router settings.
 
 use super::super::{
-    Configuration, DnsProfileKind, EgressBinding, I2pMode, NetworkRuntime, builtin_dns, router,
-    test_via,
+    Configuration, DnsProfileKind, EgressBinding, I2pMode, NetworkRefusal, NetworkRuntime,
+    builtin_dns, router, test_via,
 };
 use weaver_i2p_router::{Family, RouteKey};
 
@@ -46,6 +46,11 @@ pub(in super::super) fn path_key(config: &Configuration, egress: u32, prefix: &[
         }
     }
     RouteKey(hash.finish().as_ref().try_into().expect("SHA-256 length"))
+}
+
+// A refusal the caller reports by its code.
+fn refused(refusal: NetworkRefusal) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, refusal)
 }
 
 fn invalid_route() -> std::io::Error {
@@ -147,11 +152,16 @@ impl NetworkRuntime {
                 .dns
                 .profile(dns)
                 .is_some_and(|p| p.selectable_as(DnsProfileKind::ProxyName))
-                || builtin_dns(&config.profiles)
-                    .map_err(|_| invalid_route())?
-                    .is_some_and(|id| id != dns)
             {
                 return Err(invalid_route());
+            }
+            // The built-in proxies and the router bootstrap through one
+            // resolver; the refusal says so by its code.
+            if builtin_dns(&config.profiles)
+                .map_err(refused)?
+                .is_some_and(|id| id != dns)
+            {
+                return Err(refused(NetworkRefusal::BuiltInRouterPathConflict));
             }
         }
         if let Some(relay) = value.router.relay {

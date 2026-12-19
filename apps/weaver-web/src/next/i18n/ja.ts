@@ -2320,6 +2320,8 @@ export const nextJa: LocaleDictionary = {
     "この経路では内蔵 I2P ルーターを利用できません。",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "内蔵 I2P を使うすべてのプロキシで、出口、プロキシチェーン、起動時の DNS プロファイルを統一してください。",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS ソースを受け入れる前に、I2P ルーターの DNS プロファイルを選択してください。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P プロキシは認証情報を受け付けません。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

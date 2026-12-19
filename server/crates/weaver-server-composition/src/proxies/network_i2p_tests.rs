@@ -487,6 +487,26 @@ async fn built_in_dns_cutover_keeps_session_generation_and_identity() {
     assert_eq!(*caps.borrow(), before);
     assert_eq!(runtime.i2p_route_key().unwrap(), identity.route);
     assert_eq!(store.load_identity().await.unwrap().unwrap(), identity);
+    // A router DNS profile other than the built-in proxies' one is refused
+    // by its code.
+    const OTHER_DNS: u32 = LISTED_DNS + 1;
+    let mut next = runtime.configuration.read().unwrap().clone();
+    let mut dns = (*next.dns).clone();
+    let other = dns.profiles[&LISTED_DNS].clone();
+    dns.profiles.insert(OTHER_DNS, other);
+    next.dns = Arc::new(dns);
+    runtime.apply_configuration(next).unwrap();
+    let other = Settings {
+        dns_profile_id: Some(i64::from(OTHER_DNS)),
+        ..Default::default()
+    };
+    let refused = runtime.validate_i2p_settings(&other).unwrap_err();
+    assert_eq!(
+        refused
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<NetworkRefusal>()),
+        Some(&NetworkRefusal::BuiltInRouterPathConflict)
+    );
     runtime.shutdown().await;
 }
 

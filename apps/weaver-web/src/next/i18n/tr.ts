@@ -2313,6 +2313,8 @@ export const nextTr: LocaleDictionary = {
     "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Yerleşik I2P kullanan tüm vekil sunucular aynı çıkışı, vekil sunucu zincirini ve başlangıç DNS profilini kullanmalıdır.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS kaynaklarını kabul etmeden önce I2P yönlendiricisi için bir DNS profili seçin.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Bir I2P proksi kimlik bilgisi almaz.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

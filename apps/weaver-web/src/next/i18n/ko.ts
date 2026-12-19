@@ -2270,6 +2270,8 @@ export const nextKo: LocaleDictionary = {
     "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "내장 I2P를 사용하는 모든 프록시는 동일한 송신 인터페이스, 프록시 체인 및 시작용 DNS 프로필을 사용해야 합니다.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS 소스를 수락하기 전에 I2P 라우터의 DNS 프로필을 선택하세요.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 프록시는 자격 증명을 받지 않습니다.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

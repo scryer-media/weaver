@@ -2338,6 +2338,8 @@ export const nextFi: LocaleDictionary = {
     "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Kaikkien sisäänrakennettua I2P:tä käyttävien välityspalvelinten on käytettävä samaa ulostuloa, välityspalvelinketjua ja käynnistyksen DNS-profiilia.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Valitse I2P-reitittimelle DNS-profiili ennen HTTPS-lähteiden hyväksymistä.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P-välityspalvelin ei ota tunnistetietoja.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

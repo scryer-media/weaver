@@ -2393,6 +2393,8 @@ export const nextRu: LocaleDictionary = {
     "Встроенный маршрутизатор I2P недоступен на этом маршруте.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Все прокси со встроенным I2P должны использовать один и тот же выход, одну цепочку прокси и один профиль DNS для начальной загрузки.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Выберите профиль DNS для маршрутизатора I2P, прежде чем принимать источники HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Прокси I2P не принимает учётные данные.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

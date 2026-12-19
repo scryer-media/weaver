@@ -2161,6 +2161,8 @@ export const nextZhHk: LocaleDictionary = {
   "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此路由無法使用內置 I2P 路由器。",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "所有使用內置 I2P 的代理必須使用相同的出口、代理鏈和啟動 DNS 設定檔。",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "接受 HTTPS 來源前，請為 I2P 路由器選擇 DNS 設定檔。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED": "I2P 代理不接受憑證。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
     "I2P 隧道數必須在 {{min}} 至 {{max}} 之間。",

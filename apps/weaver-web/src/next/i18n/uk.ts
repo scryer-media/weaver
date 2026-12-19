@@ -2434,6 +2434,8 @@ export const nextUk: LocaleDictionary = {
     "Вбудований маршрутизатор I2P недоступний на цьому маршруті.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Усі проксі з вбудованим I2P мають використовувати однаковий вихід, ланцюжок проксі та профіль DNS для початкового завантаження.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Виберіть профіль DNS для маршрутизатора I2P, перш ніж приймати джерела HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Проксі I2P не приймає облікових даних.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

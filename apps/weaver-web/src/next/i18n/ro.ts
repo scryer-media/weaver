@@ -2406,6 +2406,8 @@ export const nextRo: LocaleDictionary = {
     "Routerul I2P integrat nu este disponibil pe această rută.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Toate proxy-urile cu I2P integrat trebuie să folosească aceeași ieșire, același lanț de proxy-uri și același profil DNS de pornire.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Alegeți un profil DNS pentru routerul I2P înainte de a accepta surse HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P nu acceptă date de autentificare.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
