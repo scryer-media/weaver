@@ -4,6 +4,7 @@
 use super::*;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{ListedServer, ListedWire, ProxySecrets, RouteLeg, RoutingPolicy};
+use crate::settings::repository::SettingsRepositoryQueries;
 
 fn refused<T: std::fmt::Debug>(result: Result<T, StateError>) -> &'static str {
     match result.unwrap_err() {
@@ -449,6 +450,12 @@ async fn built_in_dns_selection_is_atomic_and_unambiguous() {
         store.settings().await.unwrap().dns_profile_id,
         Some(i64::from(second.id))
     );
+    // Turning I2P on gave I2P trackers a rule routed through the proxy: the
+    // proxy is in use until that rule goes.
+    assert_eq!(refused(db.delete_proxy_profile(profile.id)), "PROXY_IN_USE");
+    for rule in db.list_tracker_rules().unwrap() {
+        assert!(db.delete_tracker_rule(rule.id).unwrap());
+    }
     db.delete_proxy_profile(profile.id).unwrap();
     assert_eq!(
         refused(db.delete_dns_profile(second.id)),
