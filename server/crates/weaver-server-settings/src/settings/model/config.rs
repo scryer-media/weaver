@@ -1133,9 +1133,9 @@ connections_limit = 0
     }
 
     #[test]
-    fn webrtc_defaults_off_and_stun_accepts_only_one_host_and_port() {
+    fn webrtc_defaults_on_and_stun_accepts_only_one_host_and_port() {
         let config = TorrentConfig::default();
-        assert!(!config.webrtc);
+        assert!(config.webrtc);
         assert_eq!(config.stun_server, "stun.l.google.com:19302");
         for server in [
             "",
