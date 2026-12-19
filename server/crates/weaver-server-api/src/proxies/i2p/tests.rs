@@ -125,16 +125,18 @@ async fn the_proposed_list_is_built_in_and_previews_without_the_runtime() {
     let data = answer.data.into_json().unwrap();
     let text = data["proposedI2pList"].as_str().unwrap();
     assert_eq!(text, weaver_server_core::i2p_starter::PROPOSED);
-    let req =
-        Request::new("query($text:String!){previewI2pList(json:$text){sources signers{name}}}")
-            .data(CallerScope::Admin)
-            .variables(Variables::from_json(json!({"text":text})));
+    let req = Request::new(
+        "query($text:String!){previewI2pList(json:$text){sources signers{name} names}}",
+    )
+    .data(CallerScope::Admin)
+    .variables(Variables::from_json(json!({"text":text})));
     let answer = schema.execute(req).await;
     assert!(answer.errors.is_empty(), "{:?}", answer.errors);
     let data = answer.data.into_json().unwrap();
     let preview = &data["previewI2pList"];
     assert_eq!(preview["sources"].as_array().unwrap().len(), 18);
     assert_eq!(preview["signers"].as_array().unwrap().len(), 19);
+    assert_eq!(preview["names"].as_array().unwrap().len(), 8);
 }
 
 #[test]

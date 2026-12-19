@@ -1022,17 +1022,15 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
     runtime.interrupt_i2p_transport().await;
 
     let file = tempfile::NamedTempFile::new().unwrap();
-    store
-        .replace_bootstrap(&Bootstrap {
-            sources: vec![Source {
-                id: SourceId(1),
-                kind: SourceKind::File,
-                location: file.path().to_str().unwrap().into(),
-            }],
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let bootstrap = Bootstrap {
+        sources: vec![Source {
+            id: SourceId(1),
+            kind: SourceKind::File,
+            location: file.path().to_str().unwrap().into(),
+        }],
+        ..Default::default()
+    };
+    store.replace_bootstrap(&bootstrap).await.unwrap();
     let opening = || async {
         let mut state = handle.session_state();
         tokio::select! {
@@ -1066,6 +1064,40 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
         assert!(caps.borrow().route.is_some());
         assert_eq!(runtime.i2p_capabilities().borrow().generation, generation);
     }
+    // The built-in list's names, accepted as the list's confirmation saves
+    // them, name a torrent's tracker on the same leg.
+    let announce = reqwest::Url::parse("http://tracker2.postman.i2p/announce.php").unwrap();
+    let tracker = announce.host_str().unwrap();
+    assert!(handle.check_tracker_name(tracker).is_err());
+    let list: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../api/i2p/starter-list.json")).unwrap();
+    let names = list["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let text = entry["addressBase64"].as_str().unwrap();
+            weaver_server_db::persistence::i2p::Name {
+                name: entry["name"].as_str().unwrap().into(),
+                address: base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    text.replace('-', "+").replace('~', "/"),
+                )
+                .unwrap(),
+            }
+        })
+        .collect();
+    let weaver_server_db::persistence::i2p::ListChange::Names(edits) = store
+        .accept_with_upload(&bootstrap, names, None)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a live name edit");
+    };
+    assert!(runtime.apply_i2p_names(&edits).await);
+    assert!(handle.check_tracker_name(tracker).is_ok());
+    assert!(handle.check_tracker_name("tracker.thebland.i2p").is_err());
+    assert_eq!(runtime.i2p_capabilities().borrow().generation, generation);
     let before = store.load_identity().await.unwrap().unwrap();
     assert!(before.last_shutdown_at.is_none());
     let mut limited = settings;

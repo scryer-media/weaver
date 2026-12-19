@@ -9,6 +9,7 @@
 pub const MAX_BYTES: usize = 1 << 20;
 
 /// The default HTTPS reseed hosts and SU3 signer certificates i2pd ships,
+/// and the open trackers i2psnark knows by name,
 /// in the v1 list format.
 pub const PROPOSED: &str = include_str!("../../../../api/i2p/starter-list.json");
 

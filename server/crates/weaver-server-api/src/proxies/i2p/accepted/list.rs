@@ -296,7 +296,7 @@ mod tests {
         use weaver_server_core::i2p_starter::PROPOSED;
         let parsed = Parsed::parse(PROPOSED, UnixSeconds(1_800_000_000)).unwrap();
         assert!(parsed.upload.is_none());
-        assert!(parsed.names.is_empty());
+        assert_eq!(parsed.names.len(), TRACKERS.len());
         assert_eq!(parsed.accepted.sources.len(), I2PD_HOSTS);
         for source in &parsed.accepted.sources {
             assert_eq!(source.kind, store::SourceKind::Https);
@@ -312,6 +312,62 @@ mod tests {
         for signer in &parsed.accepted.signers {
             assert!(signer.trusted().is_ok(), "{}", signer.name);
             assert!(signer.name.contains('@'), "{}", signer.name);
+        }
+    }
+
+    // The open trackers in i2psnark's KNOWN_OPENTRACKERS (SnarkManager.java)
+    // whose destinations Java I2P's installer/resources/hosts.txt lists, with
+    // the b32 i2psnark gives; tracker2.postman.i2p is its default by name.
+    // tracker.thebland.i2p is left out: its destination signs with P-256.
+    const TRACKERS: [(&str, Option<&str>); 8] = [
+        ("tracker2.postman.i2p", None),
+        (
+            "opentracker.dg2.i2p",
+            Some("w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa"),
+        ),
+        (
+            "psi.i2p",
+            Some("avviiexdngd32ccoy4kuckvc3mkf53ycvzbz6vz75vzhv4tbpk5a"),
+        ),
+        (
+            "tracker.crypthost.i2p",
+            Some("ri5a27ioqd4vkik72fawbcryglkmwyy4726uu5j3eg6zqh2jswfq"),
+        ),
+        (
+            "opentracker.r4sas.i2p",
+            Some("punzipidirfqspstvzpj6gb4tkuykqp6quurj6e23bgxcxhdoe7q"),
+        ),
+        (
+            "opentracker.skank.i2p",
+            Some("by7luzwhx733fhc5ug2o75dcaunblq2ztlshzd7qvptaoa73nqua"),
+        ),
+        (
+            "opentracker.simp.i2p",
+            Some("wc4sciqgkceddn6twerzkfod6p2npm733p7z3zwsjfzhc4yulita"),
+        ),
+        (
+            "tracker.insulaocculta.i2p",
+            Some("2rv2kch37xsn2fqdz6huyevq76njop4inumscnspklh3ufo7mkwa"),
+        ),
+    ];
+
+    #[test]
+    fn the_built_in_names_are_i2psnarks_open_trackers() {
+        use weaver_server_core::i2p_starter::PROPOSED;
+        let parsed = Parsed::parse(PROPOSED, UnixSeconds(1_800_000_000)).unwrap();
+        let budget = weaver_i2p_router::budget::Budget::new(64).unwrap();
+        let table = names::Names::new(&budget).unwrap();
+        let shipped: Vec<_> = parsed.names.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(shipped, TRACKERS.map(|(name, _)| name));
+        for (entry, (name, b32)) in parsed.names.iter().zip(TRACKERS) {
+            let target = names::destination(&entry.address).unwrap();
+            if let Some(b32) = b32 {
+                assert_eq!(
+                    table.resolve(&format!("{b32}.b32.i2p")),
+                    Ok(target),
+                    "{name}"
+                );
+            }
         }
     }
 
