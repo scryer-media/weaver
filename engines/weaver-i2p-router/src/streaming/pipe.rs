@@ -25,10 +25,13 @@ use crate::{
 };
 
 pub(super) const CHUNKS: usize = 32;
-// The most bytes the receive queue holds: every chunk a full packet. A
-// higher read mark could never be met by bytes; with smaller chunks the
-// full queue wakes the reader instead.
-pub(super) const MOST_QUEUED: usize = CHUNKS * MTU;
+// A held read wakes at half the receive queue, well before the full queue
+// chokes the sender, so a reader that keeps up never shows the sender a
+// choke or an early ACK whatever its mark.
+pub(super) const HOLD_CHUNKS: usize = CHUNKS / 2;
+// The highest read mark: every held chunk a full packet. A 16 KiB mark
+// wakes at 10 full packets; small chunks wake the reader at 16.
+pub(super) const MOST_MARK: usize = HOLD_CHUNKS * MTU;
 
 pub(super) struct Chunk {
     pub bytes: Bytes,
@@ -130,6 +133,9 @@ pub(super) struct Buffers {
     // Bytes in `incoming`, the bytes a read waits for, and the space the
     // parked read has.
     queued: usize,
+    // A packet could not be charged while held chunks keep the stream's
+    // reserved packet: the reader takes what is queued, whatever the mark.
+    pressed: bool,
     pub mark: usize,
     room: usize,
 }
@@ -143,15 +149,18 @@ impl Buffers {
     fn clear_incoming(&mut self) {
         self.incoming.clear();
         self.queued = 0;
+        self.pressed = false;
     }
 
     // A read with `room` bytes of space waits while the open stream has
-    // fewer than the mark queued and space for another chunk.
+    // fewer than the mark queued, fewer than `HOLD_CHUNKS` chunks, and no
+    // packet refused for memory behind what is queued.
     fn holds(&self, room: usize) -> bool {
         self.error.is_none()
             && !self.eof
+            && !(self.pressed && self.queued > 0)
             && self.queued < self.mark.min(room)
-            && self.incoming.len() < CHUNKS
+            && self.incoming.len() < HOLD_CHUNKS
     }
 
     // The parked reader, once the queue no longer holds its read.
@@ -202,10 +211,26 @@ impl Mail {
 
     /// Holds reads until `bytes` are queued, the queue is full, or the
     /// stream ends or fails. The mark is at least 1 and at most
-    /// [`MOST_QUEUED`]. A lower mark wakes a reader it no longer holds.
+    /// [`MOST_MARK`]. A lower mark wakes a reader it no longer holds.
     pub fn set_read_mark(&self, bytes: usize) {
         let mut io = self.lock();
-        io.mark = bytes.clamp(1, MOST_QUEUED);
+        io.mark = bytes.clamp(1, MOST_MARK);
+        let reader = io.readable();
+        drop(io);
+        if let Some(reader) = reader {
+            reader.wake();
+        }
+    }
+
+    /// A packet of this stream could not be charged. Queued chunks may hold
+    /// the stream's reserved packet, so the reader takes them now: once it
+    /// has, the reserve admits the packet when the peer resends it.
+    pub fn press(&self) {
+        let mut io = self.lock();
+        if io.queued == 0 {
+            return;
+        }
+        io.pressed = true;
         let reader = io.readable();
         drop(io);
         if let Some(reader) = reader {
@@ -311,6 +336,7 @@ impl AsyncRead for Handle {
             into.put_slice(&front.bytes.split_to(n));
             let drained = front.bytes.is_empty();
             io.queued -= n;
+            io.pressed &= io.queued > 0;
             if drained {
                 io.incoming.pop_front();
                 self.mail.schedule(&io);

@@ -50,6 +50,17 @@ impl Flow {
         Some(wire::data_size(payload, self.rx.blocked || self.choked))
     }
 
+    // Retains `packet`. One refused for memory, in order or ahead of a
+    // hole, presses the reader to take what it holds, so the queued
+    // chunks give back the stream's reserved packet at any read mark.
+    fn admit(&mut self, packet: &Packet, budget: &Budget) -> Result<bool> {
+        let admitted = self.rx.insert(packet, budget);
+        if matches!(admitted, Err(Error::Budget(_))) {
+            self.mail.press();
+        }
+        admitted
+    }
+
     pub(super) fn input(&mut self, packet: Packet, now: Instant, budget: &Budget) -> Result<()> {
         if packet.ack.is_some_and(|through| through >= self.tx.next) {
             return Err(Error::Sequence);
@@ -75,7 +86,7 @@ impl Flow {
         let had_gap = self.rx.has_gaps();
         let immediate = if new {
             // Retain the reply before releasing the SYN it acknowledges.
-            let immediate = self.rx.insert(&packet, budget)?;
+            let immediate = self.admit(&packet, budget)?;
             self.tx.acknowledge(&packet, now)?;
             self.remote = remote;
             let mut app = self.mail.lock();
@@ -90,7 +101,7 @@ impl Flow {
             // The piggyback ACK can free the very bytes needed to retain
             // the reverse payload. Only an admitted payload advances rx.
             self.tx.acknowledge(&packet, now)?;
-            self.rx.insert(&packet, budget)?
+            self.admit(&packet, budget)?
         };
         let advanced = self.rx.deliver(&self.mail);
         if !had_gap || advanced {

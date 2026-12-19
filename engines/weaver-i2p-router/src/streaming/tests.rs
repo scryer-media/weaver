@@ -1657,3 +1657,192 @@ async fn a_reader_below_its_mark_holds_back_neither_acks_nor_the_sender() {
     assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
     assert_eq!(through(&pair), Some(end + 1));
 }
+
+/// Polls one read of `room` bytes with `wakes` as its waker.
+fn poll_read(stream: &mut Stream, wakes: &Arc<Wakes>, room: usize) -> Poll<Vec<u8>> {
+    use tokio::io::AsyncRead;
+    let waker = Waker::from(wakes.clone());
+    let mut bytes = vec![0; room];
+    let mut into = tokio::io::ReadBuf::new(&mut bytes);
+    std::pin::Pin::new(stream)
+        .poll_read(&mut Context::from_waker(&waker), &mut into)
+        .map(|read| {
+            read.unwrap();
+            into.filled().to_vec()
+        })
+}
+
+fn woken(wakes: &Wakes) -> usize {
+    wakes.0.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[tokio::test]
+async fn a_reader_held_below_its_mark_under_a_full_budget_takes_every_byte() {
+    const BLOCK: usize = 16 * 1024;
+    const SENT: u8 = 4;
+    let mut pair = Pair::with_budget(Budget::configured(64).unwrap());
+    let (mut left, mut right) = pair.connect().await;
+    let peer = pair.a.local.hash();
+    pair.b
+        .flows
+        .values()
+        .next()
+        .unwrap()
+        .mail
+        .set_read_mark(BLOCK);
+    let wakes = Arc::new(Wakes::default());
+    assert!(poll_read(&mut right, &wakes, BLOCK).is_pending());
+    let mut sent = Vec::new();
+    for n in 0..SENT {
+        left.write_all(&[n; MTU]).await.unwrap();
+        sent.push(pair.a.output(&pair.env).await.unwrap().unwrap().data);
+    }
+    let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
+    let _full = pair.budget.charge(Class::Streams, free).unwrap();
+
+    // The first packet takes the stream's reserve and is held below the mark.
+    pair.b
+        .input(&mut pair.env, peer, sent[0].clone())
+        .await
+        .unwrap();
+    assert_eq!(woken(&wakes), 0);
+    let start = pair.env.now();
+    let mut read = Vec::new();
+    for (n, packet) in sent.iter().enumerate().skip(1) {
+        pair.sim.advance(Duration::from_secs(60));
+        // The next one finds no memory: the reader takes what it holds,
+        // which gives back the reserve, and the resent packet is retained.
+        assert!(matches!(
+            pair.b.input(&mut pair.env, peer, packet.clone()).await,
+            Err(Error::Budget(_))
+        ));
+        assert_eq!(woken(&wakes), n);
+        let Poll::Ready(bytes) = poll_read(&mut right, &wakes, BLOCK) else {
+            panic!("packet {n} left the reader parked");
+        };
+        read.extend(bytes);
+        assert!(poll_read(&mut right, &wakes, BLOCK).is_pending());
+        pair.b
+            .input(&mut pair.env, peer, packet.clone())
+            .await
+            .unwrap();
+    }
+    // The last packet waits below the mark, as it should; a mark of one
+    // hands it over.
+    assert_eq!(woken(&wakes), sent.len() - 1);
+    let flow = pair.b.flows.values().next().unwrap();
+    flow.mail.set_read_mark(1);
+    let Poll::Ready(bytes) = poll_read(&mut right, &wakes, BLOCK) else {
+        panic!("the last packet left the reader parked");
+    };
+    read.extend(bytes);
+    assert!(poll_read(&mut right, &wakes, BLOCK).is_pending());
+    let expected: Vec<u8> = (0..SENT).flat_map(|n| [n; MTU]).collect();
+    assert_eq!(read, expected);
+    // Each delivery keeps the stream alive.
+    let flow = pair.b.flows.values().next().unwrap();
+    assert_eq!(flow.idle, pair.env.now() + IDLE);
+    assert!(flow.idle > start + IDLE);
+}
+
+/// What the sender sees while `size`-byte packets arrive one at a time and
+/// the reader takes everything each time it wakes: for each arrival
+/// whether the ACK is due at once and the queue full, then the delay of
+/// each packet the receiver sends.
+async fn sender_view(mark: usize, size: usize) -> Vec<(bool, bool, Vec<Option<u16>>)> {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    pair.b
+        .flows
+        .values()
+        .next()
+        .unwrap()
+        .mail
+        .set_read_mark(mark);
+    let wakes = Arc::new(Wakes::default());
+    assert!(poll_read(&mut right, &wakes, 64 * 1024).is_pending());
+    let mut seen = woken(&wakes);
+    let mut view = Vec::new();
+    for n in 0..48 {
+        left.write_all(&vec![n as u8; size]).await.unwrap();
+        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        let now = pair.env.now();
+        let flow = pair.b.flows.values().next().unwrap();
+        let arrival = (flow.ack == Some(now), flow.rx.blocked);
+        if woken(&wakes) != seen {
+            while poll_read(&mut right, &wakes, 64 * 1024).is_ready() {}
+            seen = woken(&wakes);
+        }
+        pair.sim.advance(ACK_DELAY);
+        let mut delays = Vec::new();
+        while let Some(out) = pair.b.output(&pair.env).await.unwrap() {
+            let packet =
+                Decoded::standalone(&out.data, pair.b.local.hash(), pair.a.local.hash(), 1)
+                    .unwrap()
+                    .received
+                    .packet;
+            delays.push(packet.delay);
+            let from = pair.b.local.hash();
+            pair.a.input(&mut pair.env, from, out.data).await.unwrap();
+        }
+        view.push((arrival.0, arrival.1, delays));
+    }
+    view
+}
+
+#[tokio::test]
+async fn a_reader_that_keeps_up_shows_the_sender_what_mark_one_would() {
+    for size in [MTU, 1] {
+        let baseline = sender_view(1, size).await;
+        assert!(baseline.iter().all(|(_, full, _)| !full));
+        for mark in [MTU, 16 * 1024, 31 * MTU + 1, pipe::MOST_MARK, usize::MAX] {
+            assert_eq!(
+                sender_view(mark, size).await,
+                baseline,
+                "mark {mark}, size {size}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_packet_ahead_of_a_hole_refused_for_memory_hands_over_the_held_chunks() {
+    const BLOCK: usize = 16 * 1024;
+    let mut pair = Pair::with_budget(Budget::configured(64).unwrap());
+    let (mut left, mut right) = pair.connect().await;
+    let peer = pair.a.local.hash();
+    pair.b
+        .flows
+        .values()
+        .next()
+        .unwrap()
+        .mail
+        .set_read_mark(BLOCK);
+    let wakes = Arc::new(Wakes::default());
+    assert!(poll_read(&mut right, &wakes, BLOCK).is_pending());
+    let mut sent = Vec::new();
+    for n in 0..3u8 {
+        left.write_all(&[n; MTU]).await.unwrap();
+        sent.push(pair.a.output(&pair.env).await.unwrap().unwrap().data);
+    }
+    let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
+    let _full = pair.budget.charge(Class::Streams, free).unwrap();
+    pair.b
+        .input(&mut pair.env, peer, sent[0].clone())
+        .await
+        .unwrap();
+    assert_eq!(woken(&wakes), 0);
+    // Ahead of the hole at the second packet and without memory: the reader
+    // takes the first, and the reserve then takes the hole.
+    assert!(matches!(
+        pair.b.input(&mut pair.env, peer, sent[2].clone()).await,
+        Err(Error::Budget(_))
+    ));
+    assert_eq!(woken(&wakes), 1);
+    assert!(matches!(poll_read(&mut right, &wakes, BLOCK), Poll::Ready(b) if b == [0; MTU]));
+    pair.b
+        .input(&mut pair.env, peer, sent[1].clone())
+        .await
+        .unwrap();
+    assert!(poll_read(&mut right, &wakes, BLOCK).is_pending());
+}

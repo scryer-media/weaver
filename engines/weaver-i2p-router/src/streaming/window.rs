@@ -1139,6 +1139,7 @@ mod tests {
         use tokio::io::{AsyncRead, ReadBuf};
 
         use super::*;
+        use crate::streaming::pipe::{HOLD_CHUNKS, MOST_MARK};
 
         #[derive(Default)]
         struct Wakes(AtomicUsize);
@@ -1237,14 +1238,15 @@ mod tests {
         }
 
         #[test]
-        fn a_full_queue_of_small_packets_wakes_the_reader_below_the_mark() {
+        fn half_a_queue_of_small_packets_wakes_the_reader_below_the_mark() {
             let mut reader = Reader::new(BLOCK);
             assert!(reader.read(BLOCK).is_pending());
-            for n in 1..=CHUNKS {
+            for n in 1..=HOLD_CHUNKS {
                 reader.data(1);
-                assert_eq!(reader.wakes.count(), usize::from(n == CHUNKS), "{n}");
+                assert_eq!(reader.wakes.count(), usize::from(n == HOLD_CHUNKS), "{n}");
+                assert!(!reader.rx.blocked);
             }
-            assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.len() == CHUNKS));
+            assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.len() == HOLD_CHUNKS));
             assert!(reader.read(BLOCK).is_pending());
         }
 
@@ -1307,9 +1309,26 @@ mod tests {
         }
 
         #[test]
-        fn the_mark_is_bounded_by_what_the_queue_holds() {
-            let reader = Reader::new(usize::MAX);
-            assert_eq!(reader.mail.lock().mark, crate::streaming::pipe::MOST_QUEUED);
+        fn the_mark_is_bounded_by_half_the_queue() {
+            assert_eq!(HOLD_CHUNKS, 16);
+            assert_eq!(MOST_MARK, 16 * 1812);
+            let mut reader = Reader::new(usize::MAX);
+            assert_eq!(reader.mail.lock().mark, MOST_MARK);
+            // The highest mark wakes at half the queue, far from the choke.
+            assert!(reader.read(MOST_MARK).is_pending());
+            for n in 1..=HOLD_CHUNKS {
+                reader.data(MTU);
+                assert_eq!(reader.wakes.count(), usize::from(n == HOLD_CHUNKS), "{n}");
+                assert!(!reader.rx.blocked);
+            }
+            assert!(matches!(reader.read(MOST_MARK), Poll::Ready(Ok(b)) if b.len() == MOST_MARK));
+            // A 16 KiB mark wakes at 10 full packets.
+            let mut reader = Reader::new(BLOCK);
+            assert!(reader.read(BLOCK).is_pending());
+            for n in 1..=10 {
+                reader.data(MTU);
+                assert_eq!(reader.wakes.count(), usize::from(n == 10), "{n}");
+            }
             reader.mail.set_read_mark(0);
             assert_eq!(reader.mail.lock().mark, 1);
         }
