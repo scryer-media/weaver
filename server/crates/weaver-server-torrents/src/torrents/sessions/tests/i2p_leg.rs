@@ -513,18 +513,24 @@ async fn announces_through_the_route(names: impl FnOnce(&Destination) -> (String
 }
 
 // A web server on I2P holding `body`: it answers each ranged GET, one per
-// connection, and counts them.
+// connection, and counts them. A GET of `/old.bin` is sent to `moved`.
 fn serve_web_seed(
     listener: Box<dyn weaver_tunnel::pipe::InboundListener>,
     body: Arc<[u8]>,
     asked: Arc<std::sync::atomic::AtomicUsize>,
+    moved: Option<String>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Ok(accepted) = listener.accept().await {
             let weaver_tunnel::pipe::DialedStream::Tunnel(stream) = accepted.stream else {
                 panic!("an I2P stream is a tunnel's");
             };
-            tokio::spawn(answer_range(stream, Arc::clone(&body), Arc::clone(&asked)));
+            tokio::spawn(answer_range(
+                stream,
+                Arc::clone(&body),
+                Arc::clone(&asked),
+                moved.clone(),
+            ));
         }
     })
 }
@@ -533,6 +539,7 @@ async fn answer_range(
     mut stream: Box<dyn weaver_tunnel::TunnelStream>,
     body: Arc<[u8]>,
     asked: Arc<std::sync::atomic::AtomicUsize>,
+    moved: Option<String>,
 ) {
     let mut head = Vec::new();
     let mut buf = [0u8; 4096];
@@ -541,6 +548,15 @@ async fn answer_range(
             Ok(0) | Err(_) => return,
             Ok(read) => head.extend_from_slice(&buf[..read]),
         }
+    }
+    if let Some(moved) = moved.filter(|_| head.starts_with(b"GET /old.bin ")) {
+        let answer = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {moved}\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(answer.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return;
     }
     asked.fetch_add(1, Ordering::SeqCst);
     let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
@@ -565,23 +581,43 @@ async fn answer_range(
 // resolver is asked. Its web seed off I2P, listed first, is never reached.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
-    downloads_from_its_web_seed_on_i2p(|_| ("seed-files.i2p".into(), "seed-files.i2p".into()))
-        .await;
+    downloads_from_its_web_seed_on_i2p(
+        |_| ("seed-files.i2p".into(), "seed-files.i2p".into()),
+        false,
+    )
+    .await;
 }
 
 // A web seed named in its URL by its whole destination, as `<base64>.i2p`,
 // is asked at that destination by its hash, as a tracker so named is.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_web_seed_named_by_its_base64_destination_is_asked_at_it() {
-    downloads_from_its_web_seed_on_i2p(|site| {
-        (format!("{}.i2p", site.as_base64()), site.hash().b32_host())
-    })
+    downloads_from_its_web_seed_on_i2p(
+        |site| (format!("{}.i2p", site.as_base64()), site.hash().b32_host()),
+        false,
+    )
+    .await;
+}
+
+// A web seed that redirects to a URL naming its whole destination, as
+// `<base64>.i2p`, is followed to that destination by its hash.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_seed_redirected_to_a_base64_destination_is_asked_at_it() {
+    downloads_from_its_web_seed_on_i2p(
+        |site| (format!("{}.i2p", site.as_base64()), site.hash().b32_host()),
+        true,
+    )
     .await;
 }
 
 // A torrent whose web seed on I2P is named `host` for the site's destination
-// downloads from it, and SAM is asked to connect to `connect_to`.
-async fn downloads_from_its_web_seed_on_i2p(names: impl FnOnce(&Destination) -> (String, String)) {
+// downloads from it, and SAM is asked to connect to `connect_to`. When
+// `moved`, the torrent names the seed `seed-files.i2p`, which sends each GET
+// to `host`.
+async fn downloads_from_its_web_seed_on_i2p(
+    names: impl FnOnce(&Destination) -> (String, String),
+    moved: bool,
+) {
     use weaver_torrent::{AddTorrent, AddTorrentOptions, CreateTorrentOptions};
     use weaver_tunnel::TunnelProvider;
 
@@ -615,6 +651,7 @@ async fn downloads_from_its_web_seed_on_i2p(names: impl FnOnce(&Destination) -> 
             I2pLeg::listen(&site).await.unwrap(),
             bytes.clone().into(),
             Arc::clone(&asked),
+            moved.then(|| format!("http://{host}/payload.bin")),
         ));
     }
     let at = site.local_hash().unwrap();
@@ -634,7 +671,14 @@ async fn downloads_from_its_web_seed_on_i2p(names: impl FnOnce(&Destination) -> 
             format: weaver_torrent::TorrentFormat::V1,
             meta: weaver_torrent::TorrentMeta {
                 trackers: vec![vec!["http://seed-tracker.i2p/announce".into()]],
-                web_seeds: vec![off_i2p_url, format!("http://{host}/payload.bin")],
+                web_seeds: vec![
+                    off_i2p_url,
+                    if moved {
+                        "http://seed-files.i2p/old.bin".to_owned()
+                    } else {
+                        format!("http://{host}/payload.bin")
+                    },
+                ],
                 ..Default::default()
             },
             piece_length: Some(16 * 1024),
@@ -668,7 +712,10 @@ async fn downloads_from_its_web_seed_on_i2p(names: impl FnOnce(&Destination) -> 
     );
     assert!(asked.load(Ordering::SeqCst) >= 1);
     assert_eq!(handle.web_seeds().len(), 2);
-    assert_eq!(host_asked(&["seed-tracker.i2p".into(), host]), 0);
+    assert_eq!(
+        host_asked(&["seed-tracker.i2p".into(), "seed-files.i2p".into(), host]),
+        0
+    );
     // A connection made to the address off I2P would be there to take.
     let waiting = off_i2p.into_std().unwrap().accept();
     assert_eq!(waiting.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);

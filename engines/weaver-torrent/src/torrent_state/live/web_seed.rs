@@ -1595,7 +1595,8 @@ impl<'a> WebSeedConnection<'a> {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|l| l.to_str().ok())
-                .and_then(|l| target.url.join(l).ok())
+                .and_then(|l| crate::core::net::redirect_url(&target.url, None, l).ok())
+                .map(|(to, _)| to)
             else {
                 self.link.disable();
                 return Err(anyhow!(
