@@ -181,6 +181,12 @@ pub(crate) struct PeerStates {
     // (`torrent::second_tick`). Taken while an entry of `states` is held,
     // never the other way.
     live: Mutex<IndexSet<PeerHandle>>,
+    // The live peers an I2P PEX message names ([`Self::i2p_pex_listed`]),
+    // in the order they came to be named: kept as each goes live, names
+    // its listen port, or leaves, so a connection's first message reads
+    // the peers it sends and no other. Taken while an entry of `states` is
+    // held, never the other way.
+    i2p_listed: Mutex<IndexSet<PeerHandle>>,
     // The connection that holds each peer id a handshake sent, so one
     // client reached at two addresses keeps one connection (libtorrent
     // `allow_multiple_connections_per_pid` off): claimed at the handshake
@@ -873,6 +879,7 @@ impl PeerStates {
             smart_ban: Mutex::new(list.smart_ban),
             index: Mutex::new(PeerIndex::new(basis)),
             live: Default::default(),
+            i2p_listed: Default::default(),
             peer_ids: Default::default(),
             pex_version: AtomicU64::new(0),
             pex_moved: Notify::new(),
@@ -1165,8 +1172,14 @@ impl PeerStates {
                 if !peer.holds(connection) {
                     return false;
                 }
-                peer.get_live_mut()
-                    .is_some_and(LivePeerState::told_listen_port)
+                let Some(live) = peer.get_live_mut() else {
+                    return false;
+                };
+                let news = live.told_listen_port();
+                if news && live.connection_kind == ConnectionKind::I2p {
+                    self.i2p_listed.lock().insert(handle);
+                }
+                news
             })
             .unwrap_or(false);
         if news {
@@ -2515,25 +2528,48 @@ impl PeerStates {
         self.pex_moved.notify_waiters();
     }
 
-    /// The I2P peers an I2P PEX message names, each by its destination's
-    /// hash (libtorrent v2.1.2 src/i2p_pex.cpp:40-52, `include_peer`): every
-    /// peer connected over I2P past its handshake on a link we made, or
-    /// that named its listen port on its own link. A peer another source
-    /// named does not count by that alone. In the order the live peers
-    /// stand.
-    pub(crate) fn i2p_pex_listed(&self) -> Vec<DestHash> {
+    /// The I2P peers an I2P PEX message names, at most `most` of them,
+    /// each by its destination's hash (libtorrent v2.1.2
+    /// src/i2p_pex.cpp:40-52, `include_peer`): every peer connected over
+    /// I2P past its handshake on a link we made, or that named its listen
+    /// port on its own link. A peer another source named does not count by
+    /// that alone. In the order they came to be named; the walk reads
+    /// those it returns, not the other live peers.
+    pub(crate) fn i2p_pex_listed(&self, most: usize) -> Vec<DestHash> {
         let Some(book) = &self.book else {
             return Vec::new();
         };
         let mut listed = Vec::new();
-        self.for_each_live(|handle, _, live| {
-            if live.connection_kind == ConnectionKind::I2p
-                && live.i2p_pex_lists()
-                && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
-            {
-                listed.push(hash);
+        let mut seen = HashSet::new();
+        let mut at: usize = 0;
+        while listed.len() < most {
+            // Read off in runs, so no entry of `states` is taken while the
+            // set is held.
+            let run: Vec<PeerHandle> = {
+                let set = self.i2p_listed.lock();
+                let end = set.len().min(at.saturating_add(most - listed.len()));
+                (at..end)
+                    .filter_map(|i| set.get_index(i).copied())
+                    .collect()
+            };
+            if run.is_empty() {
+                break;
             }
-        });
+            at += run.len();
+            for handle in run {
+                let lists = self.states.get(&handle).is_some_and(|e| {
+                    e.value().get_live().is_some_and(|live| {
+                        live.connection_kind == ConnectionKind::I2p && live.i2p_pex_lists()
+                    })
+                });
+                if lists
+                    && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
+                    && seen.insert(hash)
+                {
+                    listed.push(hash);
+                }
+            }
+        }
         listed
     }
 
@@ -2586,6 +2622,9 @@ impl PeerStates {
         }
         if let PeerState::Live(live) = state {
             self.live.lock().insert(addr);
+            if live.connection_kind == ConnectionKind::I2p && live.i2p_pex_lists() {
+                self.i2p_listed.lock().insert(addr);
+            }
             self.pex_changed();
             self.availability.add(&live.bitfield);
             self.went_live.notify_one();
@@ -2612,6 +2651,7 @@ impl PeerStates {
         }
         if let PeerState::Live(live) = state {
             self.live.lock().swap_remove(&addr);
+            self.i2p_listed.lock().swap_remove(&addr);
             self.pex_changed();
             self.availability.remove(&live.bitfield);
             let mut ids = self.peer_ids.lock();

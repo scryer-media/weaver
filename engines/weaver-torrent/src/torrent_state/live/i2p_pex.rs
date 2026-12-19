@@ -127,7 +127,9 @@ impl TorrentStateLive {
             let Some(diff) = state.i2p_pex.get() else {
                 return Ok(());
             };
-            diff.tick(state.connection_count(), || state.peers.i2p_pex_listed());
+            diff.tick(state.connection_count(), || {
+                state.peers.i2p_pex_listed(usize::MAX)
+            });
             #[cfg(test)]
             diff.ticks
                 .send_modify(|(ticks, at)| (*ticks, *at) = (*ticks + 1, Some(_minute)));
@@ -162,7 +164,7 @@ impl TorrentStateLive {
                 changed.await;
             }
             let message = match last.replace(Instant::now()) {
-                None => Some(whole_list(self.peers.i2p_pex_listed())),
+                None => Some(whole_list(self.peers.i2p_pex_listed(MAX_I2P_PEX_ADDED))),
                 Some(_) => diff.current(),
             };
             if let Some(message) = message

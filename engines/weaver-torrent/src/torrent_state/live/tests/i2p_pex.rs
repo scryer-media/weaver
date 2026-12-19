@@ -291,7 +291,7 @@ async fn the_peers_listed_are_those_dialled_or_that_named_their_port() {
     let net = FakeI2p::default();
     let h = on_i2p("i2p_pex_listed", &net.endpoint(1), false, false).await;
     let listed = |h: &Harness| {
-        let mut listed = h.peers.i2p_pex_listed();
+        let mut listed = h.peers.i2p_pex_listed(usize::MAX);
         listed.sort();
         listed
     };
@@ -306,6 +306,8 @@ async fn the_peers_listed_are_those_dialled_or_that_named_their_port() {
     h.peers.told_listen_port(b.addr, b.connection);
     h.peers.told_listen_port(d.addr, d.connection);
     assert_eq!(listed(&h), [hash(2), hash(3), hash(4), hash(5)]);
+    // A shorter list is the first named, read in the order they were.
+    assert_eq!(h.peers.i2p_pex_listed(3), [hash(2), hash(4), hash(3)]);
 }
 
 // src/i2p_pex.cpp:274-295: a connection is sent nothing while the torrent
