@@ -327,6 +327,53 @@ async fn a_decoded_body_reads_through_one_buffer() {
     read.await.unwrap();
 }
 
+// A decoded body keeps its fault's kind: a stream that ends before its
+// length fails as the same answer the body read plain fails with, and
+// bytes not in the named encoding are refused as such.
+#[tokio::test]
+async fn a_decoded_bodys_fault_keeps_its_kind() {
+    let plain = b"d8:intervali1800e5:peers0:e".repeat(20);
+    let mut gzipped = Vec::new();
+    async_compression::tokio::bufread::GzipEncoder::new(&plain[..])
+        .read_to_end(&mut gzipped)
+        .await
+        .unwrap();
+    let short = [
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            gzipped.len() + 10
+        )
+        .into_bytes(),
+        gzipped[..gzipped.len() / 2].to_vec(),
+    ]
+    .concat();
+    let garbled =
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 9\r\n\r\nnot gzip!".to_vec();
+    let listener = listener().await;
+    let leg = Hosted::at(listener.local_addr().unwrap());
+    let read = heads(listener, vec![short.clone(), short, garbled]);
+    let url = Url::parse("http://tracker.i2p/a").unwrap();
+    // Asked for by the caller, the encoding is passed on as it came.
+    let mut own = user_agent();
+    own.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    let reply = get(&leg, &url, own, false, None).await.unwrap();
+    let Err(HttpFault::Answer(as_came)) = body(reply).await else {
+        panic!("a short body fails");
+    };
+    assert_ne!(as_came, Answer::Encoding);
+    let reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    let Err(HttpFault::Answer(decoded)) = body(reply).await else {
+        panic!("a short body fails");
+    };
+    assert_eq!(decoded, as_came);
+    let reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    assert!(matches!(
+        body(reply).await,
+        Err(HttpFault::Answer(Answer::Encoding))
+    ));
+    read.await.unwrap();
+}
+
 // An answer whose head passes the cap is refused before it is parsed
 // whole, and one that is not HTTP is refused as such.
 #[tokio::test]

@@ -258,7 +258,7 @@ impl I2pReply {
     /// The body's next bytes; None once it ended.
     pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, HttpFault> {
         match &mut self.body {
-            Bodied::Plain(body) => next_data(body).await,
+            Bodied::Plain(body) => next_data(body).await.map_err(HttpFault::Answer),
             Bodied::Decoded { decoder, buf } => {
                 // One buffer a body, taken at its first read and gone with it;
                 // each chunk is a copy of what was read into it.
@@ -284,12 +284,12 @@ impl I2pReply {
 }
 
 // A body's next data frame, trailers passed over.
-async fn next_data(body: &mut Incoming) -> Result<Option<Bytes>, HttpFault> {
+async fn next_data(body: &mut Incoming) -> Result<Option<Bytes>, Answer> {
     loop {
         let frame = poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await;
         match frame {
             None => return Ok(None),
-            Some(Err(error)) => return Err(HttpFault::Answer(Answer::of(&error))),
+            Some(Err(error)) => return Err(Answer::of(&error)),
             Some(Ok(frame)) => {
                 if let Ok(data) = frame.into_data() {
                     return Ok(Some(data));
@@ -339,8 +339,9 @@ impl Encoding {
             match next_data(&mut body).await {
                 Ok(Some(data)) => Some((Ok(data), body)),
                 Ok(None) => None,
-                Err(HttpFault::Answer(answer)) => Some((Err(io::Error::other(answer)), body)),
-                Err(_) => Some((Err(io::Error::other(Answer::Broken)), body)),
+                // The answer's fault rides the reader's error as its typed
+                // value; `chunk` takes it back out.
+                Err(answer) => Some((Err(io::Error::other(answer)), body)),
             }
         })
         .boxed();
