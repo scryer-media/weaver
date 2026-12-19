@@ -142,7 +142,7 @@ async fn check_peer(
                             }
                         }
                         Block::Termination { reason, .. } => {
-                            panic!("peer terminated with reason {reason}")
+                            panic!("peer terminated with reason {reason:?}")
                         }
                         _ => {}
                     }

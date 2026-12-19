@@ -110,7 +110,7 @@ fn compound_frame_closes_both_directions_after_termination() {
         Block::I2np(&[2; 20]),
         Block::Termination {
             received: 0x0102030405060708,
-            reason: 3,
+            reason: crate::termination::Termination::Shutdown,
             data: &[6, 7],
         },
         Block::Padding(&[]),

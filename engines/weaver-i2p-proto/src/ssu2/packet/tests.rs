@@ -204,7 +204,7 @@ fn extension_lengths_and_terminal_order_checked_for_entire_payload() {
         Block::Congestion(&[0]),
         Block::Termination {
             received: 12,
-            reason: 8,
+            reason: crate::termination::Termination::Padding,
             data: &[],
         },
         Block::Padding(&[]),

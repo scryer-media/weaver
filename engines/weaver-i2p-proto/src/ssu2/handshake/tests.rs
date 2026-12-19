@@ -361,7 +361,7 @@ fn retry_termination_cannot_be_used_as_a_token() {
     refusal.extend_from_slice(
         &packet::encode(&[Block::Termination {
             received: 0,
-            reason: 7,
+            reason: crate::termination::Termination::ClockSkew,
             data: &[],
         }])
         .unwrap(),
@@ -369,7 +369,7 @@ fn retry_termination_cannot_be_used_as_a_token() {
     let retry = initial.retry(123, 0, &refusal).unwrap();
     assert_eq!(
         read_retry(&target, IDS, &retry, NOW),
-        Err(Error::Rejected(7))
+        Err(Error::Rejected(crate::termination::Termination::ClockSkew))
     );
 }
 
