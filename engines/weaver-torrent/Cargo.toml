@@ -60,6 +60,8 @@ tokio = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio-stream = { workspace = true, features = ["sync"] }
 tokio-util = { workspace = true, features = ["io", "rt"] }
+tower-layer = "0.3"
+tower-service = "0.3"
 tracing = { workspace = true, features = ["attributes"] }
 unicode-normalization = { workspace = true }
 url = { workspace = true, features = ["serde"] }

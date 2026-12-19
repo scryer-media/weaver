@@ -45,6 +45,12 @@ pub(super) trait TrackerProtocol: Send + Sync {
     /// One announce, over every leg its events name, as one answer.
     fn announce<'a>(&'a self, ask: AnnounceAsk<'a>) -> BoxFuture<'a, anyhow::Result<Announced>>;
 
+    /// Whether its announces bound each of their own parts; when not, an
+    /// announce is bound whole by its completion timeout.
+    fn times_its_parts(&self) -> bool {
+        false
+    }
+
     /// What a cause of a failed request is counted as, when it is one of
     /// this protocol's own; None leaves it to the causes every protocol
     /// shares.
@@ -69,6 +75,8 @@ pub(super) struct AnnounceAsk<'a> {
     /// The corrupt and redundant bytes counted when each tracker last heard
     /// `started` over each leg.
     pub started_at: &'a Mutex<StartedAt>,
+    /// The session's completion timeout for an announce.
+    pub completion: std::time::Duration,
 }
 
 impl AnnounceAsk<'_> {

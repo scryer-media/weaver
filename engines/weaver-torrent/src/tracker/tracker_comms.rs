@@ -1237,7 +1237,7 @@ fn read_answer_as<'a, P: serde::Deserialize<'a> + Default>(
 /// 30 s at src/settings_pack.cpp:229; the bound of an HTTP announce at
 /// src/http_tracker_connection.cpp:225-227,251 and of a UDP one at
 /// src/udp_tracker_connection.cpp:121-124).
-const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a UDP tracker may take to send each reply (libtorrent
 /// `settings_pack::tracker_receive_timeout`, 10 s at
@@ -1246,9 +1246,11 @@ const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
 /// bounded by its completion timeout alone.
 pub(crate) const RECEIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How many times over a request to a tracker on I2P may take (libtorrent
-/// `http_connection::get`, src/http_connection.cpp:280-282: "quadruple the
-/// timeout for i2p destinations").
+/// How many times over a request to a UDP tracker on I2P may take
+/// (libtorrent `http_connection::get`, src/http_connection.cpp:280-282:
+/// "quadruple the timeout for i2p destinations"). An HTTP tracker on I2P
+/// times each part of its GET as i2psnark does (see
+/// [`tracker_comms_http::Phases`]).
 const I2P_TIMEOUT_FACTOR: u32 = 4;
 
 /// The `min interval` of a UDP tracker, which sends none (libtorrent
@@ -1301,9 +1303,9 @@ async fn within_completion_timeout<T>(
         .map_err(|_| anyhow::Error::new(Unanswered(timeout)))?
 }
 
-/// A request to a tracker that was given up after its completion timeout.
+/// A request to a tracker that was given up after the bound it was given.
 #[derive(Debug)]
-struct Unanswered(Duration);
+pub(crate) struct Unanswered(pub(crate) Duration);
 
 impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3208,19 +3210,24 @@ impl TrackerComms {
         let _turn = futures::future::OptionFuture::from(protocol.gate(events.any())).await;
         let asked = Instant::now();
         let ports = self.announce_port.lock().clone();
-        let result = within_completion_timeout(
-            completion_timeout(tracker.url(), self.status.0.protocols.timeouts().completion),
-            protocol.announce(AnnounceAsk {
-                tracker,
-                info_hash: self.info_hash,
-                identity: &self.identity,
-                events,
-                stats,
-                ports: &ports,
-                started_at: &self.started_at,
-            }),
-        )
-        .await;
+        let completion = self.status.0.protocols.timeouts().completion;
+        let announce = protocol.announce(AnnounceAsk {
+            tracker,
+            info_hash: self.info_hash,
+            identity: &self.identity,
+            events,
+            stats,
+            ports: &ports,
+            started_at: &self.started_at,
+            completion,
+        });
+        let result = match protocol.times_its_parts() {
+            true => announce.await,
+            false => {
+                within_completion_timeout(completion_timeout(tracker.url(), completion), announce)
+                    .await
+            }
+        };
         self.counts.announced(
             protocol.kind(),
             events.counted_as(),
@@ -3261,6 +3268,10 @@ impl TrackerProtocol for HttpTracker {
         let span = trace_span!("http_tracker", tracker = ?ask.tracker);
         self.announce_http(ask).instrument(span).boxed()
     }
+
+    fn times_its_parts(&self) -> bool {
+        true
+    }
 }
 
 impl HttpTracker {
@@ -3281,6 +3292,7 @@ impl HttpTracker {
             identity,
             events,
             stats,
+            completion,
             ..
         } = ask;
         let tracker_url = &tracker.url;
@@ -3298,7 +3310,11 @@ impl HttpTracker {
         let clients = self.clients.read().clone();
         let routes = match i2p {
             true => vec![(None, None)],
-            false => self.http_routes(&*clients, tracker_url).await,
+            // The lookup that finds the routes is held to the bound of the
+            // GET's own (see [`tracker_comms_http::Phases`]).
+            false => tokio::time::timeout(completion * 2, self.http_routes(&*clients, tracker_url))
+                .await
+                .map_err(|_| Unanswered(completion * 2))?,
         };
         // libtorrent lists a private torrent's own public addresses, those
         // its announces leave from; through a proxy it knows none, and to a
@@ -3382,6 +3398,7 @@ impl HttpTracker {
                     &identity.user_agent,
                     identity.shape,
                     self.allow_idna,
+                    completion,
                 )
             }))
             .await;

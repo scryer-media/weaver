@@ -583,7 +583,9 @@ pub enum ClientUse {
     /// Tracker requests. The client keeps no connection open after a
     /// request, so each announce dials and closes as one from a client
     /// built for it alone does; `title_case` writes each word of a header
-    /// name capitalised, as libtorrent writes them.
+    /// name capitalised, as libtorrent writes them. [`ClientShape::apply`]
+    /// stamps when each of its connections opened (see [`Opened`]), which
+    /// starts the next part of the announce's time limit.
     Tracker { title_case: bool },
     /// A port mapper's requests to the gateway on the local network: never
     /// through a proxy.
@@ -646,7 +648,9 @@ impl ClientShape {
         let builder = match self.used_for {
             ClientUse::Fetch | ClientUse::Gateway => builder,
             ClientUse::Tracker { title_case } => {
-                let builder = builder.pool_max_idle_per_host(0);
+                let builder = builder
+                    .pool_max_idle_per_host(0)
+                    .connector_layer(StampsOpened);
                 if title_case {
                     builder.http1_title_case_headers()
                 } else {
@@ -659,6 +663,76 @@ impl ClientShape {
             Some(tls) => builder
                 .identity(reqwest::Identity::from_pem(&tls.identity)?)
                 .add_root_certificate(reqwest::Certificate::from_der(&tls.ca)?),
+        })
+    }
+}
+
+tokio::task_local! {
+    /// Where the connection the request being sent in this task opens is
+    /// stamped.
+    static OPENING: Opened;
+}
+
+/// When the connection one tracker request rides was opened, as the
+/// connector of a client of [`ClientUse::Tracker`] stamps it. A tracker's
+/// client is shared by every request to its target, so the slot is the
+/// request's, not the client's: it is handed to the connector through the
+/// task the request is sent in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Opened(Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>);
+
+impl Opened {
+    /// When the connection was opened; None until it is.
+    pub(crate) fn at(&self) -> Option<tokio::time::Instant> {
+        *self.0.lock()
+    }
+
+    /// `send`, with the connection it opens stamped here.
+    pub(crate) async fn during<F: Future>(&self, send: F) -> F::Output {
+        OPENING.scope(self.clone(), send).await
+    }
+}
+
+/// The layer a tracker client's connector carries. It stamps when each
+/// connection is opened in the [`Opened`] of the request that asked for it,
+/// and changes nothing else: what it dials, and how, is the connector's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StampsOpened;
+
+impl<S> tower_layer::Layer<S> for StampsOpened {
+    type Service = Stamping<S>;
+
+    fn layer(&self, inner: S) -> Stamping<S> {
+        Stamping(inner)
+    }
+}
+
+/// A connector whose connections are stamped as opened.
+#[derive(Clone, Debug)]
+pub(crate) struct Stamping<S>(S);
+
+impl<S, R> tower_service::Service<R> for Stamping<S>
+where
+    S: tower_service::Service<R>,
+    S::Future: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<S::Response, S::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, to: R) -> Self::Future {
+        let opening = OPENING.try_with(Opened::clone).ok();
+        let connecting = self.0.call(to);
+        Box::pin(async move {
+            let connection = connecting.await?;
+            if let Some(opening) = opening {
+                *opening.0.lock() = Some(tokio::time::Instant::now());
+            }
+            Ok(connection)
         })
     }
 }

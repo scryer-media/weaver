@@ -903,6 +903,7 @@ async fn a_tracker_named_by_its_destination_reads_that_name_as_its_host() {
                 "Weaver/0.18.0",
                 shape,
                 false,
+                super::COMPLETION_TIMEOUT,
             )
             .await
             .unwrap();
@@ -957,6 +958,7 @@ async fn a_tracker_named_by_its_destination_reads_that_name_as_its_host() {
         "Weaver/0.18.0",
         &qbittorrent::SHAPE,
         false,
+        super::COMPLETION_TIMEOUT,
     )
     .await
     .unwrap();
@@ -1131,6 +1133,7 @@ async fn a_redirect_on_or_off_i2p_is_refused() {
         "Test/1.0",
         &crate::tracker::AnnounceShape::WEAVER,
         false,
+        super::COMPLETION_TIMEOUT,
     );
     let serve = async {
         let (conn, _) = read_announce(&listener).await;
@@ -1154,9 +1157,9 @@ async fn a_redirect_on_or_off_i2p_is_refused() {
     assert_eq!(route.asked.lock().len(), 1);
 }
 
-// libtorrent gives a request to an I2P tracker four times the completion
-// timeout and no receive timeout (src/http_tracker_connection.cpp:225-227,
-// src/http_connection.cpp:280-282): a tracker that answers 40 s after the
+// i2psnark gives an I2P tracker 45 s from the send for its answer's headers
+// (I2PSnarkUtil.java:95, EepGet.java:678-700), past the completion timeout
+// of a tracker off I2P: a tracker that answers 40 s after the
 // announce, silent until then, is taken, and the other tracker of its tier
 // is not asked. The tier's order is shuffled, as BEP 12 has it, so the
 // test reads which one was asked. Only the test moves the clock.
@@ -1241,11 +1244,10 @@ async fn an_i2p_tracker_that_answers_after_40_s_is_taken() {
     token.cancel();
 }
 
-// An I2P tracker that never answers is given up at four times the
-// completion timeout, not before; a tracker off I2P at the completion
-// timeout itself.
+// An I2P tracker that never answers is given up 45 s after its connection
+// opened, not before (i2psnark's header timeout, I2PSnarkUtil.java:95).
 #[tokio::test(start_paused = true)]
-async fn a_silent_i2p_tracker_is_given_up_at_four_times_the_completion_timeout() {
+async fn a_silent_i2p_tracker_is_given_up_at_the_header_timeout() {
     let (mut tracker, _) = super::hold_tests::StillTracker::start();
     let route = Arc::new(I2pRoute {
         tracker: tracker.addr(),
@@ -1269,7 +1271,7 @@ async fn a_silent_i2p_tracker_is_given_up_at_four_times_the_completion_timeout()
     )
     .await;
     let (_conn, _) = tracker.heard().await;
-    let bound = super::COMPLETION_TIMEOUT * 4;
+    let bound = crate::tracker::tracker_comms_http::I2P_HEADER_TIMEOUT;
     tokio::time::advance(bound - Duration::from_millis(1)).await;
     assert!(status.announces()[0].in_flight);
     tokio::time::advance(Duration::from_millis(1)).await;
