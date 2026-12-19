@@ -17,7 +17,10 @@ use crate::{
     tcp::{self, Entropy, Limits, Link, Tcp},
     worker::Workers,
 };
-pub use metrics::{BootstrapTotals, IssueReason, MessageBytes, Reason, SourceIssue};
+pub use metrics::{
+    AddressEvents, BootstrapTotals, IssueReason, MessageBytes, Reason, SeedPass, SourceIssue,
+    Transports,
+};
 pub use status::{Demand, Diagnostics, State};
 #[cfg(test)]
 use std::time::UNIX_EPOCH;

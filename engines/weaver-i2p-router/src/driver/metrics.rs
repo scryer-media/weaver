@@ -184,9 +184,28 @@ fn source_issues(
         .collect()
 }
 
+/// Destinations opened, closed and first published, over this generation.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct AddressEvents {
+    pub created: u64,
+    pub retired: u64,
+    /// An address whose lease set became published.
+    pub published: u64,
+}
+
+/// The transports this router has up.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Transports {
+    /// Accepting NTCP2 connections.
+    pub ntcp2: bool,
+    /// An SSU2 socket is bound.
+    pub ssu2: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Progress {
     pub blocked: Option<Reason>,
+    pub addresses: AddressEvents,
     pub seeds: BootstrapTotals,
     pub issues: Arc<[SourceIssue]>,
     pub last: Option<SeedPass>,

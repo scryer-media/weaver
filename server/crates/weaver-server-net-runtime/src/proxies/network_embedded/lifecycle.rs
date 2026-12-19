@@ -207,10 +207,7 @@ impl NetworkRuntime {
     /// Only future lookups use a changed name. The registry gate permits
     /// one running router and every leg shares its table. Wait for a start
     /// that may have loaded the table before the transaction committed.
-    pub async fn apply_i2p_names(
-        &self,
-        edits: &NameEdits,
-    ) -> bool {
+    pub async fn apply_i2p_names(&self, edits: &NameEdits) -> bool {
         let _guard = self.embedded.edits.lock().await;
         let routes: Vec<_> = self
             .embedded

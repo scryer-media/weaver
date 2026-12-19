@@ -109,6 +109,8 @@ pub struct Diagnostics {
     pub bootstrap: BootstrapTotals,
     pub source_issues: Arc<[SourceIssue]>,
     pub last_seed: Option<SeedPass>,
+    pub addresses: AddressEvents,
+    pub transports: Transports,
     pub maintenance_wakeups: u64,
     /// Path selections that could not supply a complete set of eligible hops.
     pub selection_misses: u64,
@@ -189,6 +191,11 @@ impl Active<'_> {
             bootstrap: self.progress.seeds,
             source_issues: self.progress.issues.clone(),
             last_seed: self.progress.last,
+            addresses: self.progress.addresses,
+            transports: Transports {
+                ntcp2: valid && self.listener.is_some(),
+                ssu2: false,
+            },
             maintenance_wakeups: self.progress.wakeups,
             selection_misses: self.progress.selection_misses,
             interfaces,

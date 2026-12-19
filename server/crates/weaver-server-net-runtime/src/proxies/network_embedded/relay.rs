@@ -49,7 +49,8 @@ impl NetworkRuntime {
         let blocked = self.quota_blocked_egresses();
         let config = self.configuration.read().expect("network configuration");
         let found = Self::relay_path_builds(&config, &blocked, key, |egress, ids, timeout| {
-            Self::bottom(&config, egress, timeout).is_ok_and(|bottom| self.builds(&config, ids, bottom))
+            Self::bottom(&config, egress, timeout)
+                .is_ok_and(|bottom| self.builds(&config, ids, bottom))
         });
         if !found {
             return None;

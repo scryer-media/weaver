@@ -109,7 +109,7 @@ impl Instance {
         *self.running.lock().expect("router run") = Some(run);
         let instance = Arc::downgrade(self);
         tokio::spawn(async move {
-            while status.changed().await.is_ok() {}
+            router::follow(&mut status).await;
             if let Some(instance) = instance.upgrade() {
                 instance.live();
             }

@@ -30,6 +30,9 @@ use weaver_tunnel::{
 
 #[path = "network_router/bootstrap.rs"]
 mod bootstrap;
+#[path = "network_router/journal.rs"]
+mod journal;
+pub(crate) use journal::follow;
 #[path = "network_router/packets.rs"]
 mod packets;
 #[path = "network_router/saved.rs"]

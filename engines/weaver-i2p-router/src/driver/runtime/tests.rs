@@ -196,6 +196,13 @@ async fn relay_stays_bound_through_wind_down_while_hidden_router_goes_idle() {
             let idle = status.borrow();
             assert_eq!(idle.tcp_links + idle.udp_links, 0);
             assert_eq!(idle.bootstrap.failed, 1);
+            assert_eq!(idle.transports, Default::default());
+        } else {
+            // The report names the transports the relay keeps bound.
+            status
+                .wait_for(|s| s.transports.ntcp2 && s.transports.ssu2)
+                .await
+                .unwrap();
         }
         assert!(!control.is_finished());
         control.shutdown().await.unwrap();
@@ -328,6 +335,8 @@ async fn blocked_router_rejects_queued_opens_and_a_new_source_starts_a_fresh_gen
             futures::poll!(Box::pin(handle.open_address(Default::default()))),
             std::task::Poll::Ready(Err(address::Error::Down))
         ));
+        // A refused open never became an address.
+        assert_eq!(status.borrow().addresses, Default::default());
         stop.send_replace(true);
         drive.await.unwrap();
     }
@@ -1057,4 +1066,69 @@ async fn a_packet_record_enters_only_as_the_senders_own_or_a_vouched_third_party
     assert!(!admitted(sender, &[test(sender)], Some(hash)));
     assert!(!admitted(sender, &[test(hash)], Some(sender)));
     assert!(!admitted(sender, &[], None));
+}
+
+#[tokio::test]
+async fn an_address_opened_published_and_retired_is_counted_once_each() {
+    let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let (handle, mut requests) = active.addresses(1).unwrap();
+    let mut opening = Box::pin(handle.open_address(Default::default()));
+    assert!(futures::poll!(&mut opening).is_pending());
+    let addr = requests.next(clock.clone()).await.unwrap();
+    let owner = addr.owner();
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    state.owners.open(addr, now, &mut active.progress.addresses);
+    let counts = async |state: &mut StateLoop, active: &mut Active<'_>, clock: &mut Clock| {
+        let mut dial = Vec::new();
+        state
+            .owners
+            .service(
+                active,
+                &mut state.links,
+                clock,
+                &mut dial,
+                None,
+                &mut state.turn,
+            )
+            .await
+            .unwrap();
+        active.diagnostics(Owner::Router).addresses
+    };
+    let opened = AddressEvents {
+        created: 1,
+        ..Default::default()
+    };
+    assert_eq!(counts(&mut state, &mut active, &mut clock).await, opened);
+    let until = clock.now() + Duration::from_secs(600);
+    state.owners.address(owner).acknowledge(until);
+    let published = AddressEvents {
+        published: 1,
+        ..opened
+    };
+    assert_eq!(counts(&mut state, &mut active, &mut clock).await, published);
+    // Publication is counted once, however often the address is serviced.
+    state.owners.address(owner);
+    assert_eq!(counts(&mut state, &mut active, &mut clock).await, published);
+    drop(opening);
+    state.owners.address(owner).closed().await;
+    state.owners.address(owner);
+    let retired = AddressEvents {
+        retired: 1,
+        ..published
+    };
+    assert_eq!(counts(&mut state, &mut active, &mut clock).await, retired);
+    assert_eq!(state.owners.len(), 1);
 }

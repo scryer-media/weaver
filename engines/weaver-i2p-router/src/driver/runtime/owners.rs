@@ -66,6 +66,18 @@ impl Owners {
         );
         self.deadlines.insert((deadline, owner));
     }
+    /// Hold a newly opened address, and count it.
+    pub fn open(&mut self, addr: Address, now: Instant, events: &mut AddressEvents) {
+        self.insert(addr.owner(), Paths::new(Some(addr), now));
+        events.created += 1;
+    }
+    /// An address this driver holds, woken for its next service pass.
+    #[cfg(test)]
+    pub fn address(&mut self, owner: Owner) -> &mut Address {
+        let entry = self.entries.get_mut(&owner).unwrap();
+        entry.waker.wake_by_ref();
+        entry.paths.address.as_mut().unwrap()
+    }
     pub fn changed(&mut self, owner: Owner) {
         if self.entries.contains_key(&owner) {
             self.changed.insert(owner);
@@ -178,10 +190,13 @@ impl Owners {
                 Self::forget(&mut self.waiting, entry, owner);
                 self.entries.remove(&owner);
                 self.published.remove(&owner);
+                a.progress.addresses.retired += 1;
                 continue;
             }
             if paths.address.as_ref().is_some_and(Address::is_published) {
-                self.published.insert(owner);
+                if self.published.insert(owner) {
+                    a.progress.addresses.published += 1;
+                }
             } else {
                 self.published.remove(&owner);
             }

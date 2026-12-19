@@ -543,7 +543,7 @@ impl Active<'_> {
                         state = StateLoop::new(env.now());
                         state
                             .owners
-                            .insert(addr.owner(), Paths::new(Some(addr), env.now()));
+                            .open(addr, env.now(), &mut self.progress.addresses);
                         continue;
                     }
                     Some(idle)
@@ -593,6 +593,9 @@ impl Active<'_> {
                 if !stopping && state.owners.published() {
                     report.state = State::Ready
                 }
+                // The datagram hubs belong to this loop, not to the report.
+                report.transports.ssu2 =
+                    report.state != State::RouteDown && input.hubs.iter().any(Option::is_some);
                 status.send_replace(report);
                 state.report = now + Duration::from_secs(1);
             }

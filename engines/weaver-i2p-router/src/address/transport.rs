@@ -444,6 +444,14 @@ impl Transport {
         });
     }
 
+    /// As if the floodfill acknowledged a store of a lease set whose
+    /// paths last until `until`.
+    #[cfg(test)]
+    pub(crate) fn acknowledge(&mut self, until: Instant) {
+        self.acknowledged = true;
+        self.paths_until = Some(until);
+    }
+
     pub fn is_published(&self) -> bool {
         self.acknowledged && self.paths_until.is_some() && !self.is_closed()
     }

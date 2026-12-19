@@ -137,7 +137,7 @@ impl Active<'_> {
                 }
             }
             open=input.requests.next(env.clone()),if !stopping=>match open {
-                Ok(addr)=>{state.owners.insert(addr.owner(),Paths::new(Some(addr),env.now()));}
+                Ok(addr)=>state.owners.open(addr,env.now(),&mut self.progress.addresses),
                 Err(address::Error::Down)=>return Err(Error::Route),
                 Err(_)=>{}
             },
