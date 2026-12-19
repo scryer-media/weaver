@@ -986,3 +986,21 @@ async fn the_stream_table_is_sized_from_the_streams_share() {
         assert_eq!(f.pump.streams.stream_count(), limit);
     }
 }
+
+// A peer's sessions are pinned from its first live stream to its last.
+#[tokio::test]
+async fn a_peer_with_a_live_stream_has_its_sessions_pinned() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let mut env = f.sim.env(900);
+    let keys = Keys::generate(&mut f.sim.env(901)).unwrap();
+    let (id, _stream) = f
+        .pump
+        .streams
+        .open(&mut env, keys.destination, 0, 80)
+        .unwrap();
+    f.pump.finish();
+    assert!(f.pump.crypto.as_ref().unwrap().pinned.contains(&keys.hash));
+    f.pump.streams.abandon(id);
+    f.pump.finish();
+    assert!(!f.pump.crypto.as_ref().unwrap().pinned.contains(&keys.hash));
+}

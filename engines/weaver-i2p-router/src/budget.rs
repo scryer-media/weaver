@@ -398,9 +398,9 @@ impl Budget {
     }
 
     /// An even share of the general Sessions bytes among the addresses
-    /// holding a claim, counted in reservations of `each` bytes.
-    pub(crate) fn session_share(&self, each: usize) -> usize {
-        self.share(Class::Sessions, each)
+    /// holding a claim.
+    pub(crate) fn session_share_bytes(&self) -> usize {
+        self.share(Class::Sessions, 1)
     }
 
     /// The streams one address may hold: its even share of the general

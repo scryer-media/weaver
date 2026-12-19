@@ -88,9 +88,12 @@ fn failed(error: Error) -> DialError {
         )
         | Error::Unreachable
         | Error::Name(_) => DialError::Destination(io::Error::other(error)),
-        Error::Down | Error::Settings | Error::Busy | Error::Listener | Error::Random => {
-            DialError::Egress(io::Error::other(error))
-        }
+        Error::Down
+        | Error::Settings
+        | Error::Busy
+        | Error::Sessions
+        | Error::Listener
+        | Error::Random => DialError::Egress(io::Error::other(error)),
     }
 }
 
@@ -101,9 +104,12 @@ fn refused(error: Error, port: u16) -> TunnelError {
             port,
             detail: error.to_string(),
         },
-        Error::Down | Error::Settings | Error::Busy | Error::Listener | Error::Random => {
-            engine(error)
-        }
+        Error::Down
+        | Error::Settings
+        | Error::Busy
+        | Error::Sessions
+        | Error::Listener
+        | Error::Random => engine(error),
     }
 }
 

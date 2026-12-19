@@ -50,6 +50,10 @@ pub enum Error {
     Settings,
     #[error("I2P address capacity exhausted")]
     Busy,
+    /// No garlic session could be held for the peer: the session budget
+    /// is spent and every session it could end carries a live stream.
+    #[error("no room for another I2P garlic session")]
+    Sessions,
     #[error("I2P destination unreachable")]
     Unreachable,
     /// Why an open or a connect to a destination failed.
@@ -107,7 +111,7 @@ impl Dropped {
     /// A full or stopping router is the reason, whatever the step.
     pub(crate) fn of(error: Error, reason: Discard) -> Self {
         let reason = match error {
-            Error::Busy => Discard::Busy,
+            Error::Busy | Error::Sessions => Discard::Busy,
             Error::Down | Error::Random => Discard::Stopped,
             Error::Settings
             | Error::Unreachable

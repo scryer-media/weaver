@@ -15,7 +15,7 @@ use crate::{
     budget::{Budget, Charge, Class},
 };
 use bytes::Bytes;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 mod openings;
 use crate::tunnels::replay::Replay;
@@ -30,8 +30,6 @@ use weaver_i2p_proto::{
     },
 };
 
-// A tag stores the stable timer slot, one byte for up to 256 owners.
-const MAX_SESSIONS: usize = u8::MAX as usize + 1;
 const PER_PEER: usize = 4;
 /// As i2pd's `ECIESX25519_INACTIVITY_TIMEOUT` and `_RESTART_TIMEOUT`: a
 /// send on a session that has received nothing for 90 s, and was set up
@@ -41,18 +39,24 @@ const PER_PEER: usize = 4;
 /// until its own timer ends.
 const INACTIVE: u32 = 90;
 const RESTART: u32 = 120;
-// An address may always hold this many ratchets beyond its first from the
-// shared remainder, however many addresses share it.
+// An address may always hold this many full ratchets beyond its first from
+// the shared remainder, however many addresses share it.
 const SHARE_FLOOR: usize = 4;
 type Slot = (DestHash, u64);
-// A tag and owner use nine bytes plus a hash table control byte. Allow for
-// table growth and up to twice the live set before shrinking, plus 4 KiB
-// per session for peer indices, update queues and expiry records.
-const SESSION_RESERVE: usize = ratchet::SESSION_BYTES + ratchet::MAX_TAGS * 48 + 4096;
+type Rank = (bool, bool, u64);
+// A tag and its u32 owner use twelve bytes plus a hash table control byte,
+// with table growth and up to twice the live set before shrinking.
+const TAG_BYTES: usize = 40;
+// A session's entries in the peer, owner, expiry and eviction indexes, and
+// its update queue.
+const INDEX_BYTES: usize = size_of::<State>() + size_of::<Slot>() * 8 + 512;
+// The most one session holds, with every tag of two windows indexed.
+const SESSION_MAX: usize = ratchet::MAX_HELD + ratchet::MAX_TAGS * TAG_BYTES + INDEX_BYTES;
 // The first ratchet is part of destination admission. All further ratchets
-// compete for the shared session budget, independent of address count.
+// charge the bytes they hold to the shared session budget, independent of
+// address count.
 pub(crate) const DESTINATION_RESERVE: usize =
-    192 * 1024 + super::records::CACHE_INDICES + SESSION_RESERVE;
+    192 * 1024 + super::records::CACHE_INDICES + SESSION_MAX;
 
 pub(super) struct Crypto {
     pub keys: Keys,
@@ -63,18 +67,25 @@ pub(super) struct Crypto {
     alternate: [Option<Bytes>; 2],
     revision: u64,
     pub(super) budget: Budget,
-    tags: HashMap<[u8; 8], u8>,
-    owners: Box<[Option<Slot>]>,
-    extra: Vec<Charge>,
+    tags: HashMap<[u8; 8], u32>,
+    // Each session's slot in the tag index, reused once it ends.
+    owners: Vec<Option<Slot>>,
+    free: Vec<u32>,
+    // Bytes all sessions hold, and the Sessions charge for what the
+    // destination's reserve does not cover.
+    held: usize,
+    extra: Option<Charge>,
     peak: usize,
     peers: HashMap<Slot, State>,
     by_peer: HashMap<DestHash, VecDeque<Slot>>,
-    timers: crate::timers::Timers<u32, Slot>,
+    timers: BTreeSet<(u32, Slot)>,
     retirement: BTreeSet<(u32, Slot)>,
     previous: HashMap<Slot, (u32, u16)>,
     // Evict remote-opened before local, then sessions that never carried
-    // stream data, then the least recently used.
-    lru: crate::timers::Timers<(bool, bool, u64), Slot>,
+    // stream data, then the least recently used. A session to a peer with
+    // a live stream is pinned and out of this order.
+    lru: BTreeSet<(Rank, Slot)>,
+    pub(super) pinned: HashSet<DestHash>,
     tick: u64,
     recent: Replay,
     openings: Openings,
@@ -103,8 +114,12 @@ enum Displace {
 struct State {
     phase: Phase,
     remote: Key,
-    timer: Option<u32>,
-    recency: Option<u32>,
+    owner: u32,
+    expires: u32,
+    // The session's place in the eviction order, unless it is pinned.
+    recency: Option<Rank>,
+    // Bytes this session holds.
+    held: usize,
     sent: u64,
     local: bool,
     carried: bool,
@@ -187,6 +202,17 @@ impl From<lease::Error> for Error {
     }
 }
 
+// The bytes a session holds, with its tags in the address's index and
+// its index entries.
+fn weight(phase: &Phase) -> usize {
+    let (bytes, tags) = match phase {
+        Phase::Opening(init) => (init.held_bytes(), init.tags().count()),
+        Phase::Answering(responder) => (responder.as_ref().map_or(0, |r| r.held_bytes()), 0),
+        Phase::Active(session) => (session.held_bytes(), session.tag_count()),
+    };
+    bytes + tags * TAG_BYTES + INDEX_BYTES
+}
+
 impl Crypto {
     fn garlic(&mut self, event: Garlic) {
         self.events.emit(Event::Garlic(event));
@@ -207,15 +233,18 @@ impl Crypto {
             revision: 0,
             budget: budget.for_destination().map_err(|_| Error::Busy)?,
             tags: HashMap::new(),
-            owners: vec![None; MAX_SESSIONS].into_boxed_slice(),
-            extra: Vec::new(),
+            owners: Vec::new(),
+            free: Vec::new(),
+            held: 0,
+            extra: None,
             peak: 0,
             peers: HashMap::new(),
-            timers: crate::timers::Timers::new(MAX_SESSIONS),
+            timers: BTreeSet::new(),
             recent: Replay::default(),
             openings: Openings::default(),
             tick: 0,
-            lru: crate::timers::Timers::new(MAX_SESSIONS),
+            lru: BTreeSet::new(),
+            pinned: HashSet::new(),
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
             events: Outbox::default(),
@@ -274,11 +303,121 @@ impl Crypto {
 
     /// A new session for `peer` would take a free slot, ending none.
     fn room(&self, peer: DestHash) -> bool {
-        self.by_peer.get(&peer).is_none_or(|s| s.len() < PER_PEER)
-            && self.peers.len() < MAX_SESSIONS
-            && self.extra.len() < self.budget.session_share(SESSION_RESERVE).max(SHARE_FLOOR)
-            && self.budget.used(Class::Sessions) + SESSION_RESERVE
+        self.by_peer.get(&peer).is_none_or(|s| s.len() < PER_PEER) && self.headroom()
+    }
+
+    // The Sessions bytes this address may hold beyond its reserve.
+    fn share(&self) -> usize {
+        self.budget
+            .session_share_bytes()
+            .max(SHARE_FLOOR * SESSION_MAX)
+    }
+
+    fn extra_bytes(&self) -> usize {
+        self.extra.as_ref().map_or(0, Charge::bytes)
+    }
+
+    /// One more session could grow to its most within this address's
+    /// share and the free Sessions bytes, without ending another.
+    fn headroom(&self) -> bool {
+        // The reserve covers SESSION_MAX of what the sessions hold.
+        let extra = self.held;
+        extra <= self.share()
+            && self.budget.used(Class::Sessions) + extra.saturating_sub(self.extra_bytes())
                 <= self.budget.limit(Class::Sessions)
+    }
+
+    /// Match the Sessions charge to what the sessions hold beyond the
+    /// reserve. False when the growth does not fit.
+    fn settle(&mut self) -> bool {
+        let want = self.held.saturating_sub(SESSION_MAX);
+        let have = self.extra_bytes();
+        if want > have {
+            if want > self.share() {
+                return false;
+            }
+            let Ok(more) = self.budget.charge(Class::Sessions, want - have) else {
+                return false;
+            };
+            match &mut self.extra {
+                Some(extra) => return extra.merge(more).is_ok(),
+                None => self.extra = Some(more),
+            }
+        } else if want == 0 {
+            self.extra = None;
+        } else if let Some(extra) = &mut self.extra
+            && want < have
+        {
+            drop(extra.take(have - want));
+        }
+        true
+    }
+
+    /// Charge the change in what `slot` holds. Growth that does not fit
+    /// ends the least recently used session it may displace, never a
+    /// pinned one; with none, this session ends instead.
+    fn resize(&mut self, slot: Slot) -> Result<()> {
+        let state = self.peers.get_mut(&slot).ok_or(Error::Unreachable)?;
+        let local = state.local;
+        let after = weight(&state.phase);
+        let before = std::mem::replace(&mut state.held, after);
+        self.held = self.held - before + after;
+        while !self.settle() {
+            let victim = self
+                .lru
+                .iter()
+                .take(2)
+                .find(|&&((protected, _, _), id)| id != slot && (local || !protected))
+                .map(|&(_, id)| id);
+            let Some(victim) = victim else {
+                self.garlic(Garlic::Exhausted);
+                self.remove(slot);
+                return Err(Error::Sessions);
+            };
+            self.garlic(Garlic::Displaced);
+            self.remove(victim);
+        }
+        Ok(())
+    }
+
+    // Place `slot` in the eviction order at its rank, unless its peer has
+    // a live stream.
+    fn rank(&mut self, slot: Slot) {
+        let Some(state) = self.peers.get_mut(&slot) else {
+            return;
+        };
+        if let Some(old) = state.recency.take() {
+            self.lru.remove(&(old, slot));
+        }
+        if !self.pinned.contains(&slot.0) {
+            let rank = (state.local, state.carried, state.used);
+            self.lru.insert((rank, slot));
+            state.recency = Some(rank);
+        }
+    }
+
+    /// The peer has a live stream: its sessions leave the eviction order
+    /// until `unpin`.
+    pub(super) fn pin(&mut self, peer: DestHash) {
+        if !self.pinned.insert(peer) {
+            return;
+        }
+        for slot in self.by_peer.get(&peer).into_iter().flatten() {
+            if let Some(rank) = self.peers.get_mut(slot).and_then(|s| s.recency.take()) {
+                self.lru.remove(&(rank, *slot));
+            }
+        }
+    }
+
+    /// The peer's last live stream ended.
+    pub(super) fn unpin(&mut self, peer: DestHash) {
+        if !self.pinned.remove(&peer) {
+            return;
+        }
+        let slots = self.by_peer.get(&peer).cloned().unwrap_or_default();
+        for slot in slots {
+            self.rank(slot);
+        }
     }
 
     fn prefer(&mut self, slot: Slot) {
@@ -294,7 +433,7 @@ impl Crypto {
         if !self.unlink(peer) {
             return;
         }
-        let _released = self.extra.pop();
+        self.settle();
         // Hash tables retain their allocation on removal. Shrink on each
         // halving so an idle address cannot keep a full index uncharged.
         if self.peers.len() * 2 <= self.peak {
@@ -303,7 +442,6 @@ impl Crypto {
             self.peers.shrink_to_fit();
             self.by_peer.shrink_to_fit();
             self.previous.shrink_to_fit();
-            self.extra.shrink_to_fit();
         }
     }
 
@@ -314,7 +452,10 @@ impl Crypto {
             self.retirement.remove(&(at, peer));
         }
         if let Some(state) = self.peers.remove(&peer) {
-            self.lru.release(state.recency);
+            if let Some(rank) = state.recency {
+                self.lru.remove(&(rank, peer));
+            }
+            self.held -= state.held;
             if let Some(at) = state.update_due {
                 self.updates.remove(&(at, peer));
             }
@@ -323,9 +464,10 @@ impl Crypto {
             if slots.is_empty() {
                 self.by_peer.remove(&peer.0);
             }
-            self.timers.release(state.timer);
-            let owner = state.timer.expect("admitted session") as u8;
-            self.owners[usize::from(owner)] = None;
+            self.timers.remove(&(state.expires, peer));
+            let owner = state.owner;
+            self.owners[owner as usize] = None;
+            self.free.push(owner);
             let mut forget = |tag| {
                 // A collision in a key update must leave the other owner intact.
                 if let std::collections::hash_map::Entry::Occupied(entry) = self.tags.entry(tag)
@@ -358,7 +500,10 @@ impl Crypto {
 
     pub fn expire(&mut self, now: u32) {
         self.cache.expire(now);
-        while let Some(peer) = self.timers.fire(now) {
+        while let Some(&(at, peer)) = self.timers.first()
+            && at <= now
+        {
+            self.timers.pop_first();
             if let Some(state) = self.peers.get(&peer) {
                 let phase = match state.phase {
                     Phase::Opening(_) => SessionPhase::Opening,
@@ -420,14 +565,8 @@ impl Crypto {
                 Displace::Unused => unused,
                 Displace::Restart(old) => Some(old),
             };
-            Some(victim.ok_or(Error::Busy)?)
-        } else if self.peers.is_empty() {
-            None
-        } else if self.peers.len() < MAX_SESSIONS
-            && self.extra.len() < self.budget.session_share(SESSION_RESERVE).max(SHARE_FLOOR)
-            && let Ok(charge) = self.budget.charge(Class::Sessions, SESSION_RESERVE)
-        {
-            self.extra.push(charge);
+            Some(victim.ok_or(Error::Sessions)?)
+        } else if self.peers.is_empty() || self.headroom() {
             None
         } else if let Displace::Restart(old) = displace {
             Some(old)
@@ -435,14 +574,16 @@ impl Crypto {
             let idle = || {
                 self.lru
                     .first()
-                    .filter(|&((protected, carried, _), _)| !carried && (local || !protected))
-                    .map(|(_, victim)| victim)
+                    .filter(|&&((protected, carried, _), _)| !carried && (local || !protected))
+                    .map(|&(_, victim)| victim)
             };
-            Some(unused.or_else(idle).ok_or(Error::Busy)?)
+            Some(unused.or_else(idle).ok_or(Error::Sessions)?)
         } else {
-            let ((protected, _, _), victim) = self.lru.first().ok_or(Error::Busy)?;
+            // Every session left in the order may be ended; pinned ones
+            // are not in it.
+            let &((protected, _, _), victim) = self.lru.first().ok_or(Error::Sessions)?;
             if !local && protected {
-                return Err(Error::Busy);
+                return Err(Error::Sessions);
             }
             Some(victim)
         };
@@ -454,24 +595,27 @@ impl Crypto {
         }
         self.tick = self.tick.wrapping_add(1);
         let slot = (peer, self.tick);
-        let mut timer = None;
-        self.timers.set(&mut timer, now.saturating_add(60), slot);
-        let owner = timer.expect("admitted session") as u8;
-        self.owners[usize::from(owner)] = Some(slot);
+        let expires = now.saturating_add(60);
+        self.timers.insert((expires, slot));
+        let owner = self.free.pop().unwrap_or_else(|| {
+            self.owners.push(None);
+            (self.owners.len() - 1) as u32
+        });
+        self.owners[owner as usize] = Some(slot);
         if let Phase::Opening(init) = &phase {
             for tag in init.tags() {
                 self.tags.insert(tag, owner);
             }
         }
-        let mut recency = None;
-        self.lru.set(&mut recency, (local, false, self.tick), slot);
         self.peers.insert(
             slot,
             State {
                 phase,
                 remote,
-                timer,
-                recency,
+                owner,
+                expires,
+                recency: None,
+                held: 0,
                 sent: self.revision,
                 local,
                 carried: false,
@@ -484,8 +628,9 @@ impl Crypto {
             },
         );
         self.peak = self.peak.max(self.peers.len());
-        debug_assert_eq!(self.extra.len() + 1, self.peers.len());
+        self.rank(slot);
         self.prefer(slot);
+        self.resize(slot)?;
         Ok(slot)
     }
 
@@ -493,9 +638,7 @@ impl Crypto {
         let state = self.peers.get_mut(&slot).unwrap();
         if !state.carried {
             state.carried = true;
-            self.lru.cancel(state.recency);
-            self.lru
-                .set(&mut state.recency, (state.local, true, state.used), slot);
+            self.rank(slot);
         }
     }
 
@@ -516,7 +659,7 @@ impl Crypto {
                 self.tags.remove(&tag);
             }
         }
-        let owner = state.timer.expect("admitted session") as u8;
+        let owner = state.owner;
         for tag in session.tags() {
             self.tags.insert(tag, owner);
         }
@@ -533,7 +676,7 @@ impl Crypto {
         let Phase::Active(session) = &mut state.phase else {
             return Err(Error::Unreachable);
         };
-        let owner = state.timer.expect("admitted session") as u8;
+        let owner = state.owner;
         let mut conflict = false;
         for change in session.changes() {
             match change {
@@ -555,7 +698,9 @@ impl Crypto {
             self.remove(peer);
             return Err(Error::Unreachable);
         }
-        let Some(now) = now else { return Ok(()) };
+        let Some(now) = now else {
+            return self.resize(peer);
+        };
         let generation = session.receive_generation();
         if generation != 0
             && self
@@ -569,18 +714,13 @@ impl Crypto {
             }
             self.retirement.insert((at, peer));
         }
-        self.lru.cancel(state.recency);
         self.tick = self.tick.wrapping_add(1);
         state.used = self.tick;
-        self.lru.set(
-            &mut state.recency,
-            (state.local, state.carried, state.used),
-            peer,
-        );
-        self.timers.cancel(state.timer);
-        self.timers
-            .set(&mut state.timer, now.saturating_add(600), peer);
-        Ok(())
+        self.timers.remove(&(state.expires, peer));
+        state.expires = now.saturating_add(600);
+        self.timers.insert((state.expires, peer));
+        self.rank(peer);
+        self.resize(peer)
     }
 
     /// Only symmetric sealing with a current lease belongs on the driver.
@@ -642,11 +782,8 @@ impl Crypto {
             && let Some(id) = slot
             && !self.peers[&id].local
         {
-            let state = self.peers.get_mut(&id).unwrap();
-            self.lru.cancel(state.recency);
-            state.local = true;
-            self.lru
-                .set(&mut state.recency, (true, state.carried, state.used), id);
+            self.peers.get_mut(&id).unwrap().local = true;
+            self.rank(id);
         }
         let state = slot.and_then(|id| self.peers.get(&id));
         let active = state.is_some_and(|s| matches!(s.phase, Phase::Active(_)));
@@ -865,7 +1002,7 @@ impl Crypto {
         let known = self
             .tags
             .get(&tag)
-            .and_then(|&i| self.owners[usize::from(i)]);
+            .and_then(|&i| self.owners.get(i as usize).copied().flatten());
         let mut opening = None;
         let plain = if let Some(peer) = known {
             self.tagged(peer, tag, wire, now)
@@ -1235,32 +1372,53 @@ mod tests {
         assert!(local.can_seal_inline(remote.keys.hash, NOW));
     }
 
+    // Open sessions from fresh remotes until one ends another; the count
+    // held then.
+    fn fill(env: &mut impl Env, busy: &mut Crypto, seed: u8) -> Vec<DestHash> {
+        let mut quiet = Vec::new();
+        loop {
+            let before = busy.peers.len();
+            let mut other = party(env, seed);
+            establish(env, busy, &mut other);
+            quiet.push(other.keys.hash);
+            if busy.peers.len() == before {
+                return quiet;
+            }
+        }
+    }
+
     #[test]
     fn busy_address_leaves_other_destinations_a_first_ratchet_and_releases_idle_indices() {
         let mut env = Simulation::new(UNIX_EPOCH).env(42);
         let budget = Budget::configured(64).unwrap();
         let mut busy = party_on(&mut env, 1, budget.clone());
-        let extra = budget.general_limit(Class::Sessions) / SESSION_RESERVE;
         let mut remote = party(&mut env, 2);
         establish(&mut env, &mut busy, &mut remote);
-        for _ in 0..extra {
-            let mut other = party(&mut env, 3);
-            establish(&mut env, &mut busy, &mut other);
-        }
-        assert_eq!(busy.peers.len(), extra + 1);
+        // Carrying data keeps it past the idle sessions.
+        let packet = busy
+            .send(&mut env, remote.keys.hash, Some(b"\0\0\0\x03one"), NOW)
+            .unwrap();
+        remote.receive(parse(&packet), NOW).unwrap();
+        fill(&mut env, &mut busy, 3);
+        // What the sessions hold is charged, beyond the reserve's one.
+        assert_eq!(
+            busy.held,
+            busy.peers.values().map(|s| s.held).sum::<usize>()
+        );
+        assert_eq!(busy.extra_bytes(), busy.held - SESSION_MAX);
         assert_eq!(
             budget.used(Class::Sessions),
-            DESTINATION_RESERVE + extra * SESSION_RESERVE
+            DESTINATION_RESERVE + busy.extra_bytes()
         );
-        assert!(budget.charge(Class::Sessions, SESSION_RESERVE).is_err());
+        assert!(budget.charge(Class::Sessions, SESSION_MAX).is_err());
+        let used = budget.used(Class::Sessions);
         let mut others = [4, 5, 6].map(|n| party_on(&mut env, n, budget.clone()));
         for local in &mut others {
             establish(&mut env, local, &mut remote);
         }
-        assert_eq!(
-            budget.used(Class::Sessions),
-            4 * DESTINATION_RESERVE + extra * SESSION_RESERVE
-        );
+        assert_eq!(budget.used(Class::Sessions), used + 3 * DESTINATION_RESERVE);
+        // The fill outran the lease cache's rows; learn the remote again.
+        know(&mut busy, &remote);
         // Exercise the same remote through four independent tag spaces.
         for local in others.iter_mut().chain(std::iter::once(&mut busy)) {
             let packet = local
@@ -1275,13 +1433,16 @@ mod tests {
         assert_eq!(busy.peers.len(), 1);
         assert!(busy.primary(remote.keys.hash).is_some());
         assert!(busy.tags.capacity() < peak);
+        assert_eq!(busy.extra_bytes(), 0);
         assert_eq!(budget.used(Class::Sessions), 4 * DESTINATION_RESERVE);
         busy.expire(NOW + 601);
         assert_eq!(busy.deadline(), None);
+        assert_eq!(busy.held, 0);
         assert_eq!(busy.tags.capacity(), 0);
         assert_eq!(busy.peers.capacity(), 0);
         assert_eq!(busy.by_peer.capacity(), 0);
         assert!(busy.owners.iter().all(Option::is_none));
+        assert!(busy.lru.is_empty() && busy.timers.is_empty());
         drop((busy, others));
         assert_eq!(budget.used(Class::Sessions), 0);
     }
@@ -1292,8 +1453,9 @@ mod tests {
         let budget = Budget::configured(64).unwrap();
         let mut busy = party_on(&mut env, 1, budget.clone());
         let _neighbour = party_on(&mut env, 2, budget.clone());
-        let share = budget.general_limit(Class::Sessions) / SESSION_RESERVE / 2;
-        assert!(share >= SHARE_FLOOR);
+        let share = budget.general_limit(Class::Sessions) / 2;
+        assert_eq!(budget.session_share_bytes(), share);
+        assert!(share >= SHARE_FLOOR * SESSION_MAX);
         let mut first = party(&mut env, 3);
         establish(&mut env, &mut busy, &mut first);
         let packet = busy
@@ -1303,23 +1465,75 @@ mod tests {
             first.receive(parse(&packet), NOW).unwrap().data[0].as_ref(),
             b"\0\0\0\x03one"
         );
-        let mut quiet = Vec::new();
-        for _ in 0..=share {
-            let mut other = party(&mut env, 4);
-            establish(&mut env, &mut busy, &mut other);
-            quiet.push(other.keys.hash);
-        }
+        let quiet = fill(&mut env, &mut busy, 4);
         // Half the remainder is left for the neighbour.
-        assert_eq!(busy.extra.len(), share);
-        assert_eq!(busy.peers.len(), share + 1);
+        assert!(busy.extra_bytes() <= share);
+        assert!(!busy.headroom());
         assert_eq!(
             budget.used(Class::Sessions),
-            2 * DESTINATION_RESERVE + share * SESSION_RESERVE
+            2 * DESTINATION_RESERVE + busy.extra_bytes()
         );
         // The oldest session carried data, so the oldest idle one went.
         assert!(busy.primary(first.keys.hash).is_some());
         assert!(busy.primary(quiet[0]).is_none());
         assert!(quiet[1..].iter().all(|&q| busy.primary(q).is_some()));
+    }
+
+    // A peer with a live stream keeps its sessions: a new session that
+    // could only end one of them is refused with its own error, and the
+    // pinned sessions go on carrying. Unpinned, they are ended first again.
+    #[test]
+    fn a_session_to_a_peer_with_a_live_stream_is_never_ended_for_room() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(44);
+        let budget = Budget::configured(64).unwrap();
+        let mut busy = party_on(&mut env, 1, budget.clone());
+        let quiet = fill(&mut env, &mut busy, 3);
+        let held: Vec<DestHash> = quiet[1..].to_vec();
+        for &peer in &held {
+            busy.pin(peer);
+        }
+        assert!(busy.lru.is_empty());
+        let before = (busy.peers.len(), budget.used(Class::Sessions));
+        let mut late = party(&mut env, 5);
+        know(&mut busy, &late);
+        assert_eq!(
+            busy.send(&mut env, late.keys.hash, None, NOW).err(),
+            Some(Error::Sessions)
+        );
+        assert_eq!((busy.peers.len(), budget.used(Class::Sessions)), before);
+        assert!(held.iter().all(|&p| busy.primary(p).is_some()));
+        // An inbound opening meets the same refusal.
+        know(&mut late, &busy);
+        let open = late.send(&mut env, busy.keys.hash, None, NOW).unwrap();
+        assert!(busy.receive(parse(&open), NOW).is_err());
+        assert!(held.iter().all(|&p| busy.primary(p).is_some()));
+        busy.unpin(held[0]);
+        establish(&mut env, &mut busy, &mut late);
+        assert!(busy.primary(held[0]).is_none());
+        assert!(held[1..].iter().all(|&p| busy.primary(p).is_some()));
+    }
+
+    // An idle session is charged what it holds, far below the most one
+    // can hold.
+    #[test]
+    fn an_idle_session_is_charged_what_it_holds() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(45);
+        let budget = Budget::configured(64).unwrap();
+        let mut local = party_on(&mut env, 1, budget.clone());
+        let mut first = party(&mut env, 2);
+        establish(&mut env, &mut local, &mut first);
+        let base = budget.used(Class::Sessions);
+        let mut second = party(&mut env, 3);
+        establish(&mut env, &mut local, &mut second);
+        let slot = local.primary(second.keys.hash).unwrap();
+        let idle = local.peers[&slot].held;
+        assert!(idle * 8 < SESSION_MAX, "{idle} of {SESSION_MAX}");
+        assert_eq!(
+            local.held,
+            local.peers.values().map(|s| s.held).sum::<usize>()
+        );
+        assert!(budget.used(Class::Sessions) <= base + idle);
+        eprintln!("IDLE session {idle} bytes; most {SESSION_MAX}");
     }
 
     fn fill_replay_period(a: &mut Crypto, now: u32) {
@@ -1524,14 +1738,14 @@ mod tests {
             a.receive(parse(&open), NOW)
                 .err()
                 .map(|d| (d.error, d.reason)),
-            Some((Error::Busy, Discard::Busy))
+            Some((Error::Sessions, Discard::Busy))
         );
         // Its replay, also unrecorded, is refused the same way.
         assert_eq!(
             a.receive(parse(&open), NOW)
                 .err()
                 .map(|d| (d.error, d.reason)),
-            Some((Error::Busy, Discard::Busy))
+            Some((Error::Sessions, Discard::Busy))
         );
         assert_eq!(a.by_peer[&peer], before);
         for b in &mut peers {
@@ -1552,7 +1766,7 @@ mod tests {
         // Recorded openings until one replaces another peer's session.
         let mut quiet = Vec::new();
         loop {
-            assert!(quiet.len() <= MAX_SESSIONS);
+            assert!(quiet.len() <= 100_000);
             let mut other = party(env, 4);
             know(&mut other, &busy);
             let open = other.send(env, busy.keys.hash, data, NOW).unwrap();
@@ -1597,7 +1811,7 @@ mod tests {
             busy.receive(parse(&open), NOW)
                 .err()
                 .map(|d| (d.error, d.reason)),
-            Some((Error::Busy, Discard::Busy))
+            Some((Error::Sessions, Discard::Busy))
         );
         assert_eq!(busy.peers.len(), held);
         assert!(quiet[1..].iter().all(|&q| busy.primary(q).is_some()));
@@ -1629,7 +1843,7 @@ mod tests {
             a.receive(parse(&open), NOW)
                 .err()
                 .map(|d| (d.error, d.reason)),
-            Some((Error::Busy, Discard::Busy))
+            Some((Error::Sessions, Discard::Busy))
         );
         for (n, b) in peers.iter_mut().enumerate() {
             if n != 2 {
@@ -1880,17 +2094,20 @@ mod tests {
             .budget
             .charge(
                 Class::Sessions,
-                a.budget.limit(Class::Sessions) - a.budget.used(Class::Sessions) - SESSION_RESERVE,
+                a.budget.limit(Class::Sessions) - a.budget.used(Class::Sessions),
             )
             .unwrap();
         a.send(&mut env, b.keys.hash, None, NOW).unwrap();
         for peer in [&mut c, &mut d] {
             let open = peer.send(&mut env, a.keys.hash, None, NOW).unwrap();
-            a.receive(parse(&open), NOW).unwrap();
+            assert_eq!(
+                a.receive(parse(&open), NOW).err().map(|d| d.error),
+                Some(Error::Sessions)
+            );
         }
         assert!(a.primary(b.keys.hash).is_some());
         assert!(a.primary(c.keys.hash).is_none());
-        assert!(a.primary(d.keys.hash).is_some());
+        assert!(a.primary(d.keys.hash).is_none());
     }
 
     #[test]
