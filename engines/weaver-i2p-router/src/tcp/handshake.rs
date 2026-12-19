@@ -229,7 +229,7 @@ impl Tcp {
         let (stream, addr) = self
             .shared
             .route
-            .guard(async { Ok(listener.accept().await?) })
+            .guard(async { Ok(listener.accept().await.map_err(std::io::Error::from)?) })
             .await?;
         self.admit_socket(env, stream, addr)
     }

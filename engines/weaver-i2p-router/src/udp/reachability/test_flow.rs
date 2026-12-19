@@ -34,6 +34,8 @@ pub(super) struct Vote {
 pub(super) struct Trial {
     via: RouterHash,
     relay: SocketAddr,
+    // The directory admission sequence when message 1 was sent.
+    since: u64,
     request: PeerTest,
     helper: Option<Peer>,
     early: Option<(SocketAddr, PeerTest)>,
@@ -92,16 +94,17 @@ impl Trial {
 }
 
 impl Controller {
-    /// The endpoint moves only when the helper was already known, sits in
-    /// another network than its relay, and two such tests through relays
-    /// in two networks agree.
+    /// The endpoint moves only when the helper was in the directory before
+    /// the test began, sits in another network than its relay, and two such
+    /// tests through relays in two networks agree.
     fn vote(&mut self, now: Instant, trial: &Trial, observed: SocketAddr) {
         let Some(helper) = trial.helper else { return };
         let prefix = relay_prefix(trial.relay.ip());
         let independent = helper
             .endpoint
             .is_some_and(|addr| relay_prefix(addr.ip()) != prefix);
-        if !helper.listed || !independent {
+        let known = helper.admitted.is_some_and(|at| at < trial.since);
+        if !known || !independent {
             return;
         }
         match self.vote.take() {
@@ -127,12 +130,15 @@ impl Controller {
         }
     }
 
+    /// `since` is the directory's admission sequence now: a helper whose
+    /// record is admitted later cannot move the endpoint.
     pub fn begin_test(
         &mut self,
         env: &mut impl Env,
         generation: Generation,
         via: Session,
         observed: SocketAddr,
+        since: u64,
     ) -> Result<Vec<Action>> {
         let clock = self.clock(env, generation)?;
         self.established(via)?;
@@ -159,6 +165,7 @@ impl Controller {
         let trial = Trial {
             via: via.peer.hash,
             relay: via.remote,
+            since,
             request,
             helper: None,
             early: None,

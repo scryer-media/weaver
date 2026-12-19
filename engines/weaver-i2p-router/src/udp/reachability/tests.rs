@@ -11,6 +11,9 @@ const NOW: u32 = 1_800_000_000;
 struct Node {
     controller: Controller,
     session: Session,
+    // The directory admission sequence this node's tests begin at. Every
+    // helper here was admitted at 0.
+    since: u64,
 }
 
 fn node(id: u8) -> Node {
@@ -33,7 +36,7 @@ fn node_at(id: u8, ip: [u8; 4]) -> Node {
         public,
         intro,
         endpoint: Some(remote),
-        listed: true,
+        admitted: Some(0),
     };
     let controller = Controller::new(
         &Budget::new(64).unwrap(),
@@ -47,6 +50,7 @@ fn node_at(id: u8, ip: [u8; 4]) -> Node {
     Node {
         controller,
         session: Session { peer, remote },
+        since: 1,
     }
 }
 
@@ -86,7 +90,7 @@ fn start(env: &mut SimEnv, a: &mut Node, b: &mut Node, c: &mut Node) -> (Block<'
     let (pa, pb, pc) = (a.session.peer, b.session.peer, c.session.peer);
     let one = a
         .controller
-        .begin_test(env, GENERATION, b.session, a.session.remote)
+        .begin_test(env, GENERATION, b.session, a.session.remote, a.since)
         .unwrap();
     let two = b
         .controller
@@ -234,7 +238,7 @@ fn only_agreeing_tests_through_independent_relays_move_the_endpoint() {
     };
     let helper = c.session.peer;
     let unlisted = Peer {
-        listed: false,
+        admitted: None,
         ..helper
     };
     // A helper that arrived with the test, or one in its relay's network,
@@ -256,12 +260,43 @@ fn only_agreeing_tests_through_independent_relays_move_the_endpoint() {
 }
 
 #[test]
+fn a_helper_admitted_after_the_test_began_never_votes() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(NOW.into()));
+    let mut env = sim.env(41);
+    let mut a = node_at(1, [203, 0, 113, 1]);
+    let mut b = node_at(2, [198, 51, 100, 2]);
+    let mut far = node_at(6, [100, 64, 0, 6]);
+    let mut c = node_at(3, [192, 0, 2, 3]);
+    let late = Peer {
+        admitted: Some(9),
+        ..c.session.peer
+    };
+    let mut next = |a: &mut Node, b: &mut Node, helper| {
+        run(&mut env, a, b, &mut c, helper);
+        sim.advance(Duration::from_secs(6));
+        a.controller.take_confirmed()
+    };
+    // The helper's record reached the directory by a store between
+    // message 1 and message 4: admitted at the sequence the test began at.
+    a.since = 9;
+    assert_eq!(next(&mut a, &mut b, late), None);
+    assert_eq!(next(&mut a, &mut far, late), None);
+    // The same two tests with a helper known before them move the endpoint.
+    let known = Peer {
+        admitted: Some(8),
+        ..late
+    };
+    assert_eq!(next(&mut a, &mut b, known), None);
+    assert_eq!(next(&mut a, &mut far, known), Some(a.session.remote));
+}
+
+#[test]
 fn only_an_accepted_test_vouches_for_the_record_it_names() {
     let (_, mut env, mut a, mut b, mut c) = setup();
     let (pa, pb, pc) = (a.session.peer, b.session.peer, c.session.peer);
     let one = a
         .controller
-        .begin_test(&mut env, GENERATION, b.session, a.session.remote)
+        .begin_test(&mut env, GENERATION, b.session, a.session.remote, a.since)
         .unwrap();
     let two = b
         .controller
@@ -594,7 +629,7 @@ fn missing_initiator_is_refused_over_the_authenticated_sessions_without_punching
     let (pa, pb, pc) = (a.session.peer, b.session.peer, c.session.peer);
     let one = a
         .controller
-        .begin_test(&mut env, GENERATION, b.session, a.session.remote)
+        .begin_test(&mut env, GENERATION, b.session, a.session.remote, a.since)
         .unwrap();
     let two = b
         .controller

@@ -106,6 +106,7 @@ async fn carry(
         ipv4: Some(FamilyCaps {
             udp_payload_max: Some(payload),
             inbound: None,
+            ..Default::default()
         }),
         ipv6: None,
     });

@@ -5,18 +5,12 @@
 use super::*;
 
 impl StateLoop {
-    pub(super) fn connected(
-        &mut self,
-        _a: &mut Active<'_>,
-        peer: RouterHash,
-        env: &impl Env,
-    ) -> Result<()> {
+    pub(super) fn connected(&mut self, peer: RouterHash, env: &impl Env) {
         let now = env.now();
         // A link is not a tunnel. Only build results shape hop history.
         self.links.connecting.remove(&peer);
         self.links.attempts.remove(&peer);
         self.owners.connected(peer, now);
-        Ok(())
     }
     pub(super) fn want(&mut self, peer: RouterHash) {
         if self.wanted.len() < 64

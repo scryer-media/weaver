@@ -103,8 +103,10 @@ fn limits<'a>(
 
 /// The interface of each family's default route (IPv4 then IPv6). None
 /// where the table has no default route or cannot be read.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_variables))]
 fn default_routes(interfaces: &[if_addrs::Interface]) -> [Option<String>; 2] {
+    // Only macOS and Windows name a route's interface by index.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = interfaces;
     #[cfg(any(target_os = "macos", windows))]
     let named = |index: u32| {
         interfaces

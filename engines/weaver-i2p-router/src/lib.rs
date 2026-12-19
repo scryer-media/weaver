@@ -49,8 +49,8 @@ pub use ports::{
     bootstrap::{Bootstrap, BootstrapError, SourceId},
     env::Env,
     net::{
-        AddressSource, ByteStream, Capabilities, Datagrams, Family, FamilyCaps, Generation,
-        Listener, MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
+        AcceptError, AddressSource, ByteStream, Capabilities, Datagrams, Family, FamilyCaps,
+        Generation, Listener, MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
     },
     store::{
         CHECKPOINT_BATCH, Delta, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE, HistoryBytes, Identity,

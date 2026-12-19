@@ -17,8 +17,8 @@ use std::{
 use tokio::sync::watch;
 
 use crate::{
-    BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Generation, Listener, MayOpen,
-    Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
+    AcceptError, BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Generation, Listener,
+    MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
 };
 
 mod tcp;
@@ -402,10 +402,13 @@ impl Drop for Socket {
 }
 
 impl Listener for Socket {
-    fn accept(&self) -> BoxFuture<'_, io::Result<(Stream, SocketAddr)>> {
+    fn accept(&self) -> BoxFuture<'_, Result<(Stream, SocketAddr), AcceptError>> {
         Box::pin(poll_fn(|cx| {
             let mut world = self.net.sim.world();
-            self.net.current(&world, self.generation)?;
+            // A listener on a past generation is closed.
+            self.net
+                .current(&world, self.generation)
+                .map_err(AcceptError::Final)?;
             let node = world.nodes.get_mut(&self.net.addr).unwrap();
             let pending = node.listener.as_mut().unwrap();
             if let Some(link) = pending.queue.pop_front() {

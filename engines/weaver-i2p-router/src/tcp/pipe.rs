@@ -65,6 +65,7 @@ pub(super) fn peer(name: &'static str) -> (Arc<dyn RouterNet>, Vec<u8>) {
             ipv4: Some(FamilyCaps {
                 udp_payload_max: None,
                 inbound: None,
+                ..Default::default()
             }),
             ipv6: None,
         }),

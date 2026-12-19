@@ -103,6 +103,7 @@ fn private_native_origin() {
                 ipv4: Some(FamilyCaps {
                     udp_payload_max: None,
                     inbound: None,
+                    ..Default::default()
                 }),
                 ipv6: None,
             });

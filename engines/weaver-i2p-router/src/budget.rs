@@ -107,13 +107,7 @@ struct Pool {
 }
 
 impl Pool {
-    fn new(
-        limit: usize,
-        reseed: usize,
-        progress: usize,
-        checkpoint: usize,
-        floors: usize,
-    ) -> Self {
+    fn new(limit: usize, reseed: usize, progress: usize, checkpoint: usize, floors: usize) -> Self {
         let general = limit - reseed - progress - checkpoint - floors;
         Self {
             _backing: None,

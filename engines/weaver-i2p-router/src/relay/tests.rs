@@ -78,6 +78,7 @@ impl Lab {
             FamilyCaps {
                 udp_payload_max: Some(1400),
                 inbound: Some((addr, AddressSource::Forwarded)),
+                ..Default::default()
             },
         ));
         let caps = net.capabilities().borrow().clone();

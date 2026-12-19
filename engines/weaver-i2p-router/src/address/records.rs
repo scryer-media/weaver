@@ -419,7 +419,12 @@ fn a_full_router_directory_leaves_each_address_its_own_floor() {
             Err(_) => size /= 2,
         }
     }
-    let record = |i: usize| lease::LeaseSet::parse(&records[i]).unwrap().verify(now).unwrap();
+    let record = |i: usize| {
+        lease::LeaseSet::parse(&records[i])
+            .unwrap()
+            .verify(now)
+            .unwrap()
+    };
     // Without a floor, nothing can be learned.
     assert!(matches!(
         Cache::default().learn(&budget, &record(0), now, false),

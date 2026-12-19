@@ -1353,7 +1353,8 @@ mod tests {
             at + ACK_DELAY * 2,
             at + ACK_DELAY,
             Some(at + ACK_DELAY),
-            8 * CELL, u64::MAX,
+            8 * CELL,
+            u64::MAX,
         );
         assert_eq!(meter.rate, cut);
     }
@@ -1637,7 +1638,11 @@ mod tests {
             assert_eq!(pacing.meters[&local].peers, 2);
             assert_eq!(pacing.meters[&local].users, 3);
             assert!(pacing.admit(&mut lanes[0], now, 1700, Some((now, true))));
-            assert!(pacing.meters[&Hop::Remote(a, leases[0].gateway, 1)].loss.is_some());
+            assert!(
+                pacing.meters[&Hop::Remote(a, leases[0].gateway, 1)]
+                    .loss
+                    .is_some()
+            );
             assert!(pacing.meters[&local].loss.is_none());
             // A second report within the interval: from the same
             // destination it is still one remote's evidence.
@@ -1672,9 +1677,15 @@ mod tests {
         );
         // Its allowance for this interval is spent.
         pacing.ack(&mut lanes[0], at, CELL);
-        assert_eq!(pacing.meters[&Hop::Local(via)].rate, INITIAL + own + CELL * 2);
+        assert_eq!(
+            pacing.meters[&Hop::Local(via)].rate,
+            INITIAL + own + CELL * 2
+        );
         // The other stream grows the tunnel on its own account.
         pacing.ack(&mut lanes[1], at, CELL);
-        assert_eq!(pacing.meters[&Hop::Local(via)].rate, INITIAL + own + CELL * 4);
+        assert_eq!(
+            pacing.meters[&Hop::Local(via)].rate,
+            INITIAL + own + CELL * 4
+        );
     }
 }

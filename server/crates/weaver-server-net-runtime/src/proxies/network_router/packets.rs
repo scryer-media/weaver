@@ -561,6 +561,7 @@ async fn local_batch_partial_send_delivery_drops_and_revocation() {
         Some(FamilyCaps {
             udp_payload_max: Some(1280),
             inbound: None,
+            ..Default::default()
         }),
         None,
     );

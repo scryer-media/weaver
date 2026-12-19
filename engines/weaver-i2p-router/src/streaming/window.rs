@@ -844,7 +844,10 @@ mod tests {
         // The peer hears of every held segment and of the hole, never of
         // the refused one.
         assert_eq!(rx.ack(true), (Some(last), vec![0]));
-        assert_eq!(held.load(Ordering::Relaxed), HOLD_SEGMENTS * Receive::cost(&[0; 1000]));
+        assert_eq!(
+            held.load(Ordering::Relaxed),
+            HOLD_SEGMENTS * Receive::cost(&[0; 1000])
+        );
         let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
         assert!(!rx.insert(&data(0, 1000), &budget).unwrap());
         assert!(rx.deliver(&mail));

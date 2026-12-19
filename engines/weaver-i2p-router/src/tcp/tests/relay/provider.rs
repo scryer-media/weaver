@@ -22,8 +22,8 @@ use tokio::{
 };
 
 use crate::{
-    AddressSource, BoxFuture, Capabilities, Datagrams, Family, FamilyCaps, Generation, Listener,
-    MayOpen, Outgoing, ROUTER_INFO_MAX, Received, RouteKey, Routed, RouterNet, Stream,
+    AcceptError, AddressSource, BoxFuture, Capabilities, Datagrams, Family, FamilyCaps, Generation,
+    Listener, MayOpen, Outgoing, ROUTER_INFO_MAX, Received, RouteKey, Routed, RouterNet, Stream,
 };
 
 pub(super) const LOCAL: SocketAddr =
@@ -98,6 +98,7 @@ pub(super) async fn start(signed: &[u8]) -> io::Result<(Arc<dyn RouterNet>, [Byt
             ipv4: Some(FamilyCaps {
                 udp_payload_max: Some(MAX as u16),
                 inbound: Some((LOCAL, AddressSource::Forwarded)),
+                ..Default::default()
             }),
             ipv6: None,
         }),
@@ -228,8 +229,15 @@ impl Pending {
 }
 
 impl Listener for Incoming {
-    fn accept(&self) -> BoxFuture<'_, io::Result<(Stream, SocketAddr)>> {
-        Box::pin(async move {
+    fn accept(&self) -> BoxFuture<'_, Result<(Stream, SocketAddr), AcceptError>> {
+        // The lab's pipe is the whole listener: any failure ends it.
+        Box::pin(async move { self.next().await.map_err(AcceptError::Final) })
+    }
+}
+
+impl Incoming {
+    async fn next(&self) -> io::Result<(Stream, SocketAddr)> {
+        {
             let mut guard = self.pending.lock().await;
             if guard.is_none() {
                 *guard = Some(Pending::bind().await?);
@@ -249,7 +257,7 @@ impl Listener for Incoming {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             Ok((Box::new(accepted.pipe) as Stream, source))
-        })
+        }
     }
 }
 

@@ -195,6 +195,7 @@ fn caps(addr: SocketAddr) -> FamilyCaps {
     FamilyCaps {
         udp_payload_max: None,
         inbound: Some((addr, AddressSource::Configured)),
+        ..Default::default()
     }
 }
 
@@ -425,7 +426,8 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     }
     run.invalid.extend((0..MAX_PEERS).map(key));
     for i in 0..history::LIMIT {
-        run.history.observe(key(i), UnixSeconds(NOW), Outcome::Refused);
+        run.history
+            .observe(key(i), UnixSeconds(NOW), Outcome::Refused);
     }
     let free = |class| budget.general_limit(class) - budget.used(class);
     let _control = budget.charge(Class::Control, free(Class::Control)).unwrap();
@@ -448,7 +450,8 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
         assert!(lab.dir.direct(peer).unwrap());
     }
     for i in history::LIMIT..history::LIMIT * 2 {
-        run.history.observe(key(i), UnixSeconds(NOW), Outcome::Built { ms: 10 });
+        run.history
+            .observe(key(i), UnixSeconds(NOW), Outcome::Built { ms: 10 });
     }
     drop(gate);
     ticket.drain(&mut run, &mut lab.dir).await;
@@ -516,8 +519,13 @@ async fn checkpoint_waiter_cancellation_keeps_order_and_the_latest_observation()
     let mut old = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
     assert!(futures::poll!(std::pin::pin!(old.finish(&mut run, &mut lab.dir))).is_pending());
     drop(old);
-    run.observe(&lab.dir, hash, UnixSeconds(NOW - 1), Outcome::Built { ms: 12 })
-        .unwrap();
+    run.observe(
+        &lab.dir,
+        hash,
+        UnixSeconds(NOW - 1),
+        Outcome::Built { ms: 12 },
+    )
+    .unwrap();
     drop(held);
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     assert_eq!(lab.db.0.lock().unwrap().saves, 2);
@@ -640,12 +648,14 @@ async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
     let mut run = lab.start(false).await.unwrap();
     let peer = lab.peer();
     let hash = peer.hash();
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Refused).unwrap();
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Refused)
+        .unwrap();
     assert_eq!(run.profile(&hash, UnixSeconds(NOW)), None);
     lab.dir.direct(peer).unwrap();
     run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 42 })
         .unwrap();
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Refused).unwrap();
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Refused)
+        .unwrap();
     run.save_due(&mut lab.dir, &lab.env).await.unwrap();
     assert_eq!(lab.db.0.lock().unwrap().saves, 0);
     lab.sim.advance(SAVE_INTERVAL);
@@ -703,7 +713,8 @@ async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
             .unwrap();
     }
     for i in PAGE..HISTORY_PAGE {
-        run.history.observe(key(i), UnixSeconds(NOW), Outcome::Built { ms: 1 });
+        run.history
+            .observe(key(i), UnixSeconds(NOW), Outcome::Built { ms: 1 });
     }
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     drop(run);
@@ -761,7 +772,11 @@ fn history_is_capped_even_under_churn_between_saves() {
     for i in 0..history::LIMIT * 2 {
         let mut id = [0; 32];
         id[..8].copy_from_slice(&(i as u64).to_be_bytes());
-        history.observe(RouterHash::new(id), UnixSeconds(NOW), Outcome::Built { ms: 10 });
+        history.observe(
+            RouterHash::new(id),
+            UnixSeconds(NOW),
+            Outcome::Built { ms: 10 },
+        );
     }
     let mut delta = Delta::default();
     history.changes(&mut delta);

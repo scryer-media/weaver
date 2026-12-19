@@ -152,6 +152,9 @@ struct Entry {
     source: Source,
     floodfill_index: Option<usize>,
     direct_floodfill: bool,
+    // Admission order, in memory only. A newer record of the same router
+    // keeps the order of the first; an evicted router is admitted afresh.
+    admitted: u64,
     position: usize,
     persisted: bool,
     // None occupies one of the maximum-size slots charged with the indices.
@@ -176,6 +179,8 @@ struct Records {
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
     lookup: lookup::State,
+    // The admission sequence the next new router receives.
+    admissions: u64,
 }
 
 impl Records {
@@ -206,6 +211,7 @@ impl Records {
             peers: Vec::with_capacity(limit),
             removed: HashSet::new(),
             dirty: HashSet::new(),
+            admissions: 0,
         })
     }
 
@@ -267,6 +273,7 @@ impl Records {
             return Ok(false);
         }
         let replacing = self.rows.contains_key(&hash);
+        let admitted = self.rows.get(&hash).map(|old| old.admitted);
         let reuse_slot = self.rows.get(&hash).is_some_and(|old| old.bytes.is_none());
         // Check transport compatibility once on admission. The route is
         // generation-scoped, and selection never needs to parse the records.
@@ -344,9 +351,14 @@ impl Records {
         });
         self.oldest.insert(age_key);
         self.peers.push(hash);
+        let admitted = admitted.unwrap_or_else(|| {
+            self.admissions += 1;
+            self.admissions - 1
+        });
         self.rows.insert(
             hash,
             Entry {
+                admitted,
                 position: self.peers.len() - 1,
                 record,
                 source,
@@ -405,6 +417,15 @@ impl Directory {
     }
     pub fn source(&self, hash: &RouterHash) -> Option<Source> {
         self.0.rows.get(hash).map(|e| e.source)
+    }
+    /// The admission sequence the next new router will receive. Every
+    /// router present now has a lower one.
+    pub(crate) fn sequence(&self) -> u64 {
+        self.0.admissions
+    }
+    /// The admission sequence of a present router.
+    pub(crate) fn admitted(&self, hash: &RouterHash) -> Option<u64> {
+        self.0.rows.get(hash).map(|e| e.admitted)
     }
     pub fn direct(&mut self, record: Verified) -> Result<bool> {
         self.0.insert(record, Source::Direct)

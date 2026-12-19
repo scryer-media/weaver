@@ -76,6 +76,7 @@ fn a_route_with_one_family_carries_nothing_for_the_other() {
     let v4 = FamilyCaps {
         udp_payload_max: None,
         inbound: None,
+        ..Default::default()
     };
     let caps = Capabilities {
         generation: Generation(1),
@@ -91,4 +92,42 @@ fn a_route_with_one_family_carries_nothing_for_the_other() {
         caps.family(Family::of(&"[2001:db8::1]:1".parse().unwrap())),
         None
     );
+}
+
+#[test]
+fn an_accept_failure_keeps_the_listener_only_for_arrival_and_resource_errors() {
+    use std::io::{Error, ErrorKind};
+    let transient = |e: Error| matches!(AcceptError::classify(e), AcceptError::Transient(_));
+    // One arrival failed: the peer aborted or reset it, or the call was
+    // interrupted or found nothing ready.
+    for kind in [
+        ErrorKind::ConnectionAborted,
+        ErrorKind::ConnectionReset,
+        ErrorKind::Interrupted,
+        ErrorKind::WouldBlock,
+    ] {
+        assert!(transient(kind.into()), "{kind:?}");
+    }
+    // Out of descriptors, buffers or memory, by kind and by host code.
+    assert!(transient(ErrorKind::OutOfMemory.into()));
+    #[cfg(unix)]
+    for code in [24, 23, 12, if cfg!(target_os = "linux") { 105 } else { 55 }] {
+        assert!(transient(Error::from_raw_os_error(code)), "{code}");
+    }
+    #[cfg(windows)]
+    for code in [10024, 10055, 8, 14] {
+        assert!(transient(Error::from_raw_os_error(code)), "{code}");
+    }
+    // Anything else ends the listener, and the router binds another.
+    for kind in [
+        ErrorKind::NetworkDown,
+        ErrorKind::InvalidInput,
+        ErrorKind::NotConnected,
+        ErrorKind::PermissionDenied,
+        ErrorKind::Other,
+    ] {
+        assert!(!transient(kind.into()), "{kind:?}");
+    }
+    #[cfg(unix)]
+    assert!(!transient(Error::from_raw_os_error(9)));
 }

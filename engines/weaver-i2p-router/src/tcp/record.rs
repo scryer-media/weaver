@@ -264,6 +264,7 @@ fn malformed_ntcp_address_does_not_hide_a_usable_signed_peer() {
         ipv4: Some(FamilyCaps {
             udp_payload_max: None,
             inbound: None,
+            ..Default::default()
         }),
     };
     let endpoint = dial(&ri, 77, &caps).unwrap();

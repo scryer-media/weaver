@@ -74,9 +74,10 @@ pub struct Peer {
     pub public: [u8; 32],
     pub intro: [u8; 32],
     pub endpoint: Option<SocketAddr>,
-    /// The record was in the directory before the packet that names it.
-    /// A record that arrives with the test it serves cannot vouch for it.
-    pub listed: bool,
+    /// The directory admission sequence of this record. None for a record
+    /// that arrived in the packet naming it. Only a record admitted before
+    /// a test began can vouch for that test's result.
+    pub admitted: Option<u64>,
 }
 
 /// The remote address is the authenticated, path-validated socket endpoint.

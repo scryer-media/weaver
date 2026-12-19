@@ -50,6 +50,7 @@ async fn exercise() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ipv4: Some(FamilyCaps {
             udp_payload_max: Some(1360),
             inbound: Some((provider::LOCAL, AddressSource::Forwarded)),
+            ..Default::default()
         }),
         ipv6: None,
     };

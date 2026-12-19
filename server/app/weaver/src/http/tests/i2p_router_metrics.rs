@@ -27,6 +27,7 @@ pub(super) fn sample_i2p() -> Snapshot {
         dropped_messages: 8,
         maintenance_wakeups: 9,
         selection_misses: 17,
+        interfaces: [Some("en7".into()), None],
         relayed_tunnels: 10,
         relay: RelayCounters {
             accepted: 11,
@@ -293,4 +294,16 @@ single_source_imports_total 1"#
     expected.sort();
     actual.sort();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn the_limiting_interface_never_reaches_the_exporter() {
+    let router = sample_i2p();
+    let snapshot = populated_metrics_snapshot();
+    let block = manual_pause_block();
+    let mut input = metrics::PrometheusRenderInput::new(&snapshot, &block);
+    input.i2p = Some(&router);
+    let rendered = metrics::render_prometheus_metrics_input(&input);
+    assert!(rendered.contains("weaver_i2p_router_"));
+    assert!(!rendered.contains("en7"));
 }

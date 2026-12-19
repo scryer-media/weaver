@@ -115,15 +115,20 @@ pub(super) fn policy(
     Ok(Some((addr, source)))
 }
 
+/// One family's link limit: the IP MTU, and the host interface that set it
+/// when the route leaves through the host's own interfaces.
+type Link = (Option<u16>, Option<String>);
+
 fn family_caps(
     enabled: bool,
     family: Family,
-    mtu: Option<u16>,
+    (mtu, interface): Link,
     endpoint: Option<(SocketAddr, AddressSource)>,
 ) -> Option<FamilyCaps> {
     enabled.then(|| FamilyCaps {
         udp_payload_max: mtu.and_then(|n| payload(family, n)),
         inbound: endpoint.filter(|(addr, _)| Family::of(addr) == family),
+        interface: interface.filter(|_| mtu.is_some()),
     })
 }
 
@@ -193,9 +198,11 @@ impl Sockets {
                 }
                 let binding = egress.binding().clone();
                 let (mtu, supported) = tokio::task::spawn_blocking(move || {
-                    let mtu = binding.link_mtu().unwrap_or_default();
+                    let links = binding.links().unwrap_or_default();
                     (
-                        mtu,
+                        links.map(|link| {
+                            link.map_or((None, None), |l| (Some(l.mtu), Some(l.interface)))
+                        }),
                         [
                             binding.supports_address([0; 4].into()),
                             binding.supports_address([0; 16].into()),
@@ -237,7 +244,7 @@ impl Sockets {
                 (
                     inner,
                     policy(settings, key, Some(forwarding))?,
-                    [Some(*mtu); 2],
+                    [(Some(*mtu), None), (Some(*mtu), None)],
                 )
             }
             Kind::Socks5(_) | Kind::Tcp => {
@@ -246,15 +253,17 @@ impl Sockets {
                 }
                 let udp =
                     matches!(underlay.kind, Kind::Socks5(_)) && inner.clone().datagrams().is_some();
-                (inner, None, [udp.then_some(1500); 2])
+                let link = (udp.then_some(1500), None);
+                (inner, None, [link.clone(), link])
             }
         };
+        let [v4, v6] = mtu;
         let mut sockets = Self::on_route(
             leg,
             key,
             generation,
-            family_caps(enabled[0], Family::V4, mtu[0], endpoint),
-            family_caps(enabled[1], Family::V6, mtu[1], endpoint),
+            family_caps(enabled[0], Family::V4, v4, endpoint),
+            family_caps(enabled[1], Family::V6, v6, endpoint),
             underlay
                 .ledger
                 .account(key, settings.router.socket_ceiling()),
@@ -423,6 +432,33 @@ impl Inbound for Direct {
     }
 }
 
+/// What a failed host accept means for the router's listener.
+#[derive(Debug)]
+enum HostAccept {
+    /// One arrival failed. It left the backlog with the failed call, so
+    /// accept the next at once, as i2pd re-arms its acceptor.
+    Again,
+    /// Out of descriptors, buffers or memory: the listener stays and the
+    /// router waits before it accepts again.
+    Full(TunnelError),
+    /// The socket is done; the router binds another.
+    Closed(TunnelError),
+}
+
+fn host_accept(error: io::Error) -> HostAccept {
+    if AcceptError::per_arrival(&error) {
+        HostAccept::Again
+    } else if AcceptError::exhausted(&error) {
+        // The host keeps no count of this listener's open sockets.
+        HostAccept::Full(TunnelError::AtCapacity {
+            open: 0,
+            freed: Default::default(),
+        })
+    } else {
+        HostAccept::Closed(refused())
+    }
+}
+
 struct DirectListener {
     socket: Box<dyn StreamListener>,
     id: u32,
@@ -433,7 +469,15 @@ impl InboundListener for DirectListener {
         self.socket.local_addr()
     }
     async fn accept(&self) -> Result<Dialed, TunnelError> {
-        let (peer, read, write) = self.socket.accept().await.map_err(|_| refused())?;
+        // Tokio's accept waits for readiness and returns only what one
+        // accept call answered, so each retry follows one failed arrival.
+        let (peer, read, write) = loop {
+            match self.socket.accept().await.map_err(host_accept) {
+                Ok(accepted) => break accepted,
+                Err(HostAccept::Again) => tokio::task::yield_now().await,
+                Err(HostAccept::Full(error) | HostAccept::Closed(error)) => return Err(error),
+            }
+        };
         Ok(Dialed {
             stream: DialedStream::Tunnel(Box::new(tokio::io::join(read, write))),
             peer: Some(peer),
@@ -446,4 +490,79 @@ impl InboundListener for DirectListener {
             },
         })
     }
+}
+
+#[test]
+fn the_limiting_interface_travels_with_the_limit_it_set() {
+    let caps = family_caps(true, Family::V4, (Some(1500), Some("en7".into())), None).unwrap();
+    assert_eq!(caps.udp_payload_max, Some(1472));
+    assert_eq!(caps.interface.as_deref(), Some("en7"));
+    // No evidence, no interface: the router never reads a name without a limit.
+    let caps = family_caps(true, Family::V6, (None, Some("en7".into())), None).unwrap();
+    assert_eq!((caps.udp_payload_max, caps.interface), (None, None));
+    // A tunnel's own MTU names no host interface.
+    let caps = family_caps(true, Family::V4, (Some(1420), None), None).unwrap();
+    assert_eq!(caps.interface, None);
+    assert!(family_caps(false, Family::V4, (Some(1500), Some("en7".into())), None).is_none());
+}
+
+#[tokio::test]
+async fn a_failed_arrival_is_retried_and_only_exhaustion_or_a_dead_socket_is_reported() {
+    use std::{collections::VecDeque, sync::Mutex};
+    use weaver_torrent::network::{
+        AsyncReadVectoredIntoCompat, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture,
+    };
+    type Next = io::Result<(SocketAddr, BoxAsyncReadVectored, BoxAsyncWrite)>;
+    // Each item is one accept call's answer: a failure, or a peer's port.
+    struct Scripted(Mutex<VecDeque<Result<u16, io::ErrorKind>>>);
+    impl StreamListener for Scripted {
+        fn local_addr(&self) -> SocketAddr {
+            ([192, 0, 2, 1], 7).into()
+        }
+        fn accept<'a>(&'a self) -> BoxFuture<'a, Next> {
+            let next = self.0.lock().unwrap().pop_front().unwrap();
+            Box::pin(async move {
+                let port = next?;
+                let (read, write) = tokio::io::duplex(8);
+                Ok((
+                    ([198, 51, 100, 1], port).into(),
+                    Box::new(read.into_vectored_compat()) as BoxAsyncReadVectored,
+                    Box::new(write) as BoxAsyncWrite,
+                ))
+            })
+        }
+    }
+    let listener = DirectListener {
+        socket: Box::new(Scripted(Mutex::new(VecDeque::from([
+            Err(io::ErrorKind::ConnectionReset),
+            Err(io::ErrorKind::ConnectionAborted),
+            Err(io::ErrorKind::Interrupted),
+            Err(io::ErrorKind::WouldBlock),
+            Ok(1),
+            Err(io::ErrorKind::OutOfMemory),
+            Err(io::ErrorKind::NotConnected),
+        ])))),
+        id: 3,
+    };
+    // Failed arrivals are not reported: the next arrival is.
+    let dialed = listener.accept().await.unwrap();
+    assert_eq!(dialed.peer, Some(([198, 51, 100, 1], 1).into()));
+    // Exhaustion keeps the router's listener; a dead socket ends it.
+    let full = listener.accept().await.err().unwrap();
+    assert!(matches!(full, TunnelError::AtCapacity { .. }));
+    assert!(matches!(
+        super::inner_accept(full),
+        AcceptError::Transient(_)
+    ));
+    let dead = listener.accept().await.err().unwrap();
+    assert!(matches!(super::inner_accept(dead), AcceptError::Final(_)));
+    #[cfg(unix)]
+    assert!(matches!(
+        host_accept(io::Error::from_raw_os_error(24)),
+        HostAccept::Full(_)
+    ));
+    assert!(matches!(
+        host_accept(io::ErrorKind::InvalidInput.into()),
+        HostAccept::Closed(_)
+    ));
 }

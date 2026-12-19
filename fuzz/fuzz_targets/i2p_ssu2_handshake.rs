@@ -87,7 +87,9 @@ fuzz_target!(|input: &[u8]| {
         let _ = sender.created(&second, NOW);
         return;
     }
-    let (created, _) = sender.created(&second, NOW).unwrap();
+    let Some((created, _)) = sender.created(&second, NOW).unwrap() else {
+        return;
+    };
     let _ = pending.push(raw);
     let payload = encode(&[Block::RouterInfo {
         flags: 0,

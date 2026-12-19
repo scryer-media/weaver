@@ -17,11 +17,11 @@ use tokio::{
     sync::watch,
 };
 use weaver_i2p_router::{
-    BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Generation, Listener, MayOpen,
-    RouteKey, Routed, RouterNet, Stream,
+    AcceptError, BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Generation, Listener,
+    MayOpen, RouteKey, Routed, RouterNet, Stream,
 };
 use weaver_tunnel::{
-    TunnelStream,
+    TunnelError, TunnelStream,
     pipe::{Dialed, Dialer, InboundListener, PortForwarding, Purpose, Revocable, Target},
 };
 
@@ -401,7 +401,7 @@ impl Bound for Listening {
 struct Incoming(Arc<Listening>);
 
 impl Listener for Incoming {
-    fn accept(&self) -> BoxFuture<'_, io::Result<(Stream, SocketAddr)>> {
+    fn accept(&self) -> BoxFuture<'_, Result<(Stream, SocketAddr), AcceptError>> {
         Box::pin(async move {
             let socket = self
                 .0
@@ -409,16 +409,16 @@ impl Listener for Incoming {
                 .lock()
                 .expect("router listener")
                 .clone()
-                .ok_or_else(down)?;
+                .ok_or_else(|| AcceptError::Final(down()))?;
             loop {
-                // A full socket ledger and a failed arrival leave the
-                // listener open; only revocation or closing ends it.
-                let charge = self.0.account.take().map_err(<dyn Listener>::transient)?;
+                // A full socket ledger, or a full tunnel, leaves the
+                // listener open. Revocation, closing and any other failure
+                // of the inner listener end it, and the router binds again.
+                let charge = self.0.account.take().map_err(AcceptError::Transient)?;
                 let dialed = tokio::select! {
                     biased;
-                    _ = self.0.leg.cancelled() => return Err(down()),
-                    accepted = socket.socket.accept() => accepted
-                        .map_err(|e| <dyn Listener>::transient(io::Error::other(e)))?,
+                    _ = self.0.leg.cancelled() => return Err(AcceptError::Final(down())),
+                    accepted = socket.socket.accept() => accepted.map_err(inner_accept)?,
                 };
                 if let Some(from) = dialed.peer.filter(|from| admitted(*from, self.0.family)) {
                     return Ok((stream(charged_stream(dialed, charge)), from));
@@ -428,6 +428,15 @@ impl Listener for Incoming {
                 tokio::task::yield_now().await;
             }
         })
+    }
+}
+
+/// A tunnel that is full keeps its listener; every other failure of the
+/// inner listener is final.
+fn inner_accept(error: TunnelError) -> AcceptError {
+    match error {
+        TunnelError::AtCapacity { .. } => AcceptError::Transient(io::Error::other(error)),
+        error => AcceptError::Final(io::Error::other(error)),
     }
 }
 

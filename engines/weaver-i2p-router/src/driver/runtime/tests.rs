@@ -96,6 +96,7 @@ fn fixture_with_store(
         FamilyCaps {
             udp_payload_max: Some(1360),
             inbound: relay.then_some((addr, crate::AddressSource::Configured)),
+            interface: Some("en7".into()),
         },
     );
     let configured = Configured::new(
@@ -384,6 +385,40 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
 }
 
 #[tokio::test]
+async fn a_failed_accept_pauses_and_a_dead_listener_is_bound_again() {
+    let (_, mut clock, net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = clock.now();
+    assert_eq!(net.bindings().tcp, 1);
+    // The diagnostics name the interface the route's limit came from.
+    assert_eq!(
+        active.diagnostics(Owner::Router).interfaces,
+        [Some("en7".into()), None]
+    );
+    // A failure the listener survives keeps it, and accepting waits.
+    let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+    assert!(!active.accept_failed(crate::AcceptError::classify(reset), now));
+    assert!(active.listener.is_some());
+    assert_eq!(active.tcp.next_accept(now), now + Duration::from_secs(1));
+    // A listener whose socket failed is dropped and bound again, not
+    // retried.
+    let dead = std::io::Error::from(std::io::ErrorKind::NotConnected);
+    assert!(active.accept_failed(crate::AcceptError::classify(dead), now));
+    assert!(active.listener.is_none());
+    assert_eq!(net.bindings().tcp, 0);
+    active.listener = Some(rebind_listener(active.tcp.clone(), |_| std::future::ready(())).await);
+    assert_eq!(net.bindings().tcp, 1);
+    assert!(matches!(
+        active.shutdown(&clock).await.unwrap(),
+        Shutdown::Stopped
+    ));
+}
+
+#[tokio::test]
 async fn losing_a_listener_withdraws_the_record_and_retries_the_saved_port() {
     let (_, mut clock, net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
     let mut active = configured
@@ -547,6 +582,7 @@ async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() 
         FamilyCaps {
             udp_payload_max: Some(1360),
             inbound: Some((addr, AddressSource::Configured)),
+            ..Default::default()
         },
     ));
     let (signed, key, _) =
@@ -736,6 +772,54 @@ async fn idle_paths_park_until_a_record_or_demand_arrives() {
 }
 
 #[tokio::test]
+async fn a_link_dial_never_shapes_hop_history() {
+    let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // A peer the directory holds, so a hop observation would be kept.
+    let record = Verified::parse(active.hidden.clone(), tcp::wall(&clock).unwrap()).unwrap();
+    let peer = record.hash();
+    active.directory().bootstrap(record).unwrap();
+    let seconds = |clock: &Clock| UnixSeconds(tcp::wall(clock).unwrap() / 1000);
+    let mut state = StateLoop::new(clock.now());
+    state.links.connecting.insert(peer, clock.now());
+    let failed = Event::Open(Some(peer), Box::new(Err(tcp::Error::Closed)));
+    state.event(&mut active, &mut clock, failed).await.unwrap();
+    // The failed dial backs the dialer off the peer and is no tunnel
+    // failure.
+    assert!(state.links.connecting.is_empty());
+    assert!(state.links.banned(peer, clock.now()));
+    assert_eq!(active.run.profile(&peer, seconds(&clock)), None);
+    // A link that comes up clears the back-off and is no tunnel success.
+    state.links.connecting.insert(peer, clock.now());
+    state.connected(peer, &clock);
+    assert!(state.links.connecting.is_empty());
+    assert!(!state.links.banned(peer, clock.now()));
+    assert_eq!(active.run.profile(&peer, seconds(&clock)), None);
+    // A build result through the same peer does shape it.
+    active
+        .run
+        .observe(
+            &active.directory,
+            peer,
+            seconds(&clock),
+            recovery::Outcome::Refused,
+        )
+        .unwrap();
+    assert!(active.run.profile(&peer, seconds(&clock)).is_some());
+}
+
+#[tokio::test]
 async fn relay_dispatches_both_long_build_formats_to_verification() {
     let (_, mut clock, _net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
     let mut active = configured
@@ -845,4 +929,53 @@ async fn independent_session_lifetimes_and_no_directory_oracle() {
     }
     state.links.ended(Family::V6, 6);
     assert!(!state.links.ports.contains_key(&peer));
+}
+
+#[tokio::test]
+async fn a_packet_record_enters_only_as_the_senders_own_or_a_vouched_third_party() {
+    use weaver_i2p_proto::ssu2::packet::{Block, PeerTest};
+    let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
+    let active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let ms = tcp::wall(&clock).unwrap();
+    let record = || Verified::parse(active.hidden.clone(), ms).unwrap();
+    let hash = record().hash();
+    let sender = RouterHash::new([9; 32]);
+    let test = |router| {
+        Block::PeerTest(PeerTest {
+            message: 4,
+            code: 0,
+            router: Some(router),
+            nonce: 1,
+            timestamp: 0,
+            address: ([192, 0, 2, 9], 9).into(),
+            signature: None,
+        })
+    };
+    let admitted = |own, blocks: &[Block<'_>], vouched: Option<RouterHash>| {
+        let mut filter = network::RecordFilter::new(own, Some(&record()), blocks);
+        filter.accepted(vouched);
+        filter.admit(Some(record())).is_some()
+    };
+    // The sender's own record needs no block.
+    assert!(admitted(hash, &[], None));
+    // A third party enters when a block names it and the controller
+    // accepted that block.
+    assert!(admitted(sender, &[test(hash)], Some(hash)));
+    // Named but refused, accepted but unnamed, or vouched for another
+    // router: dropped.
+    assert!(!admitted(sender, &[test(hash)], None));
+    assert!(!admitted(sender, &[test(sender)], Some(hash)));
+    assert!(!admitted(sender, &[test(hash)], Some(sender)));
+    assert!(!admitted(sender, &[], None));
 }

@@ -107,7 +107,10 @@ async fn streams_to_one_destination_share_its_hold_until_the_last_closes() {
     let peer = pair.a.local.hash();
     let flows: Vec<_> = pair.b.flows.values().collect();
     assert_eq!(flows.len(), 2);
-    assert!(Arc::ptr_eq(flows[0].rx.peer_held(), flows[1].rx.peer_held()));
+    assert!(Arc::ptr_eq(
+        flows[0].rx.peer_held(),
+        flows[1].rx.peer_held()
+    ));
     assert!(Arc::ptr_eq(&pair.b.held[&peer], flows[0].rx.peer_held()));
     drop((first, second));
     let ids: Vec<_> = pair.b.flows.keys().copied().collect();

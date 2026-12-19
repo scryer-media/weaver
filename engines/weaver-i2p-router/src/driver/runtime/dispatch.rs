@@ -222,7 +222,7 @@ impl StateLoop {
                 }
                 match *result {
                     Ok(link) => {
-                        self.connected(a, link.peer(), env)?;
+                        self.connected(link.peer(), env);
                         let _ = self.links.install(a, link, env.clone());
                     }
                     Err(err) => {

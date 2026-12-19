@@ -16,6 +16,21 @@ pub(super) struct Inputs {
 }
 
 impl Active<'_> {
+    /// A transient failure keeps the listener and pauses accepting. A final
+    /// one drops the listener; true when another must be bound.
+    pub(super) fn accept_failed(&mut self, error: crate::AcceptError, now: Instant) -> bool {
+        match error {
+            crate::AcceptError::Transient(_) => {
+                self.tcp.accept_failed(now);
+                false
+            }
+            crate::AcceptError::Final(_) => {
+                self.listener = None;
+                true
+            }
+        }
+    }
+
     pub(super) async fn idle_request<E: Env + Clone + Sync>(
         &mut self,
         env: &mut E,
@@ -110,13 +125,9 @@ impl Active<'_> {
                         self.tcp.accept_succeeded();
                         state.links.accept(self.tcp.clone(),stream,addr,env.clone())
                     }
-                    Err(error)=>match crate::ports::net::AcceptFailure::of(&error) {
-                        crate::ports::net::AcceptFailure::Transient=>self.tcp.accept_failed(env.now()),
-                        crate::ports::net::AcceptFailure::Final=>{
-                            self.listener = None;
-                            input.rebinding = Some(rebind_listener(self.tcp.clone(), tokio::time::sleep));
-                        }
-                    },
+                    Err(error)=>if self.accept_failed(error, env.now()) {
+                        input.rebinding = Some(rebind_listener(self.tcp.clone(), tokio::time::sleep));
+                    }
                 }
             }
             open=input.requests.next(env.clone()),if !stopping=>match open {

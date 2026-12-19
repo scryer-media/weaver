@@ -49,9 +49,27 @@ pub(super) fn ipv4(generation: Generation) -> crate::Capabilities {
         ipv4: Some(crate::FamilyCaps {
             inbound: None,
             udp_payload_max: None,
+            ..Default::default()
         }),
         ipv6: None,
     }
+}
+
+#[test]
+fn admission_order_marks_what_was_present_when_a_test_began() {
+    let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+    let before = peer(1, 300_000, b"X").hash();
+    assert!(dir.direct(peer(1, 300_000, b"X")).unwrap());
+    let since = dir.sequence();
+    assert!(dir.admitted(&before).is_some_and(|at| at < since));
+    // A record stored after the test began is not older than it.
+    let stored = peer(2, 300_000, b"X").hash();
+    assert!(dir.direct(peer(2, 300_000, b"X")).unwrap());
+    assert!(dir.admitted(&stored).is_some_and(|at| at >= since));
+    // A newer record of a router already present keeps its place.
+    assert!(dir.direct(peer(1, 300_001, b"X")).unwrap());
+    assert!(dir.admitted(&before).is_some_and(|at| at < since));
+    assert_eq!(dir.admitted(&peer(3, 300_000, b"X").hash()), None);
 }
 
 #[test]

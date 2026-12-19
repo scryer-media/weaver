@@ -122,7 +122,7 @@ impl Capabilities {
 
 /// What a route carries for one address family. Connecting out over TCP is
 /// given.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FamilyCaps {
     /// The largest UDP payload that fits one packet, after the route's own
     /// overhead. None: no UDP. The router decides whether it is enough.
@@ -130,6 +130,10 @@ pub struct FamilyCaps {
     /// The address and port others reach this router at, and how it is
     /// known. None: none can. The router publishes no other address.
     pub inbound: Option<(SocketAddr, AddressSource)>,
+    /// The host interface whose MTU sets `udp_payload_max`, when the route
+    /// leaves through the host's own interfaces. None on a tunnel or a
+    /// proxy, or when no interface gave evidence.
+    pub interface: Option<String>,
 }
 
 /// How an inbound address is known.
@@ -170,48 +174,75 @@ impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static> ByteStream for T
 /// Where TCP links arrive. Dropping it stops listening.
 pub trait Listener: Send + Sync + 'static {
     /// The next link, and the address it came from. Dropping the future
-    /// loses no link. An error is final unless it was made by
-    /// [`transient`](<dyn Listener>::transient): a final error means the
-    /// listener is done (its route was revoked or it was closed), and the
-    /// router drops it and asks for another. A transient error (a socket
-    /// limit, or a failure of one arriving connection) leaves the listener
-    /// in place, and the router waits before it accepts again.
-    fn accept(&self) -> BoxFuture<'_, io::Result<(Stream, SocketAddr)>>;
+    /// loses no link. On [`AcceptError::Final`] the router drops the
+    /// listener and asks for another; on [`AcceptError::Transient`] it keeps
+    /// the listener and waits before it accepts again.
+    fn accept(&self) -> BoxFuture<'_, Result<(Stream, SocketAddr), AcceptError>>;
 }
 
-impl dyn Listener {
-    /// Wraps an accept failure that leaves the listener usable.
-    pub fn transient(cause: io::Error) -> io::Error {
-        io::Error::new(cause.kind(), Transient(cause))
-    }
-
-    /// Whether `error` came from [`transient`](<dyn Listener>::transient).
-    pub fn is_transient(error: &io::Error) -> bool {
-        error.get_ref().is_some_and(|e| e.is::<Transient>())
-    }
-}
-
+/// Why [`Listener::accept`] produced no link.
 #[derive(Debug, thiserror::Error)]
-#[error("accept failed, listener kept: {0}")]
-struct Transient(io::Error);
-
-/// What a failed [`Listener::accept`] means for the listener.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AcceptFailure {
-    /// The listener is done; drop it and bind another.
-    Final,
-    /// Keep the listener and accept again after a pause.
-    Transient,
+pub enum AcceptError {
+    /// The listener is done: its route was revoked, it was closed, or its
+    /// socket failed.
+    #[error("listener closed: {0}")]
+    Final(io::Error),
+    /// The listener still works: one arrival failed, or a socket, buffer or
+    /// memory limit was reached.
+    #[error("accept failed, listener kept: {0}")]
+    Transient(io::Error),
 }
 
-impl AcceptFailure {
-    pub(crate) fn of(error: &io::Error) -> Self {
-        if <dyn Listener>::is_transient(error) {
-            Self::Transient
+impl AcceptError {
+    /// Classifies a failure of the socket's own accept by its kind. An
+    /// arrival that the peer aborted or reset, an interrupted or would-block
+    /// accept, and exhausted descriptors, buffers or memory leave the
+    /// listener usable. Every other failure ends it.
+    pub fn classify(error: io::Error) -> Self {
+        if Self::per_arrival(&error) || Self::exhausted(&error) {
+            Self::Transient(error)
         } else {
-            Self::Final
+            Self::Final(error)
         }
     }
+
+    /// One arrival failed: the peer aborted or reset it, or the accept was
+    /// interrupted or found nothing ready.
+    pub fn per_arrival(error: &io::Error) -> bool {
+        use io::ErrorKind::*;
+        matches!(
+            error.kind(),
+            ConnectionAborted | ConnectionReset | Interrupted | WouldBlock
+        )
+    }
+
+    /// The host is out of descriptors, buffers or memory.
+    pub fn exhausted(error: &io::Error) -> bool {
+        error.kind() == io::ErrorKind::OutOfMemory || error.raw_os_error().is_some_and(exhausted)
+    }
+}
+
+impl From<AcceptError> for io::Error {
+    fn from(error: AcceptError) -> Self {
+        match error {
+            AcceptError::Final(error) | AcceptError::Transient(error) => error,
+        }
+    }
+}
+
+/// Out of descriptors (EMFILE, ENFILE), buffers (ENOBUFS) or memory
+/// (ENOMEM), as the host numbers them.
+fn exhausted(code: i32) -> bool {
+    // WSAEMFILE, WSAENOBUFS, ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY.
+    #[cfg(windows)]
+    const CODES: &[i32] = &[10024, 10055, 8, 14];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const CODES: &[i32] = &[24, 23, 105, 12];
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+    const CODES: &[i32] = &[24, 23, 55, 12];
+    #[cfg(not(any(unix, windows)))]
+    const CODES: &[i32] = &[];
+    CODES.contains(&code)
 }
 
 /// A UDP socket, polled by the router's one task, a batch at a time.

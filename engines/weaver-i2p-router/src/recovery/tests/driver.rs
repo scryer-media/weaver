@@ -40,13 +40,15 @@ async fn relay_requires_both_route_capabilities_and_binds_on_the_saved_generatio
     let key = RouteKey([1; 32]);
     for (payload, inbound) in [
         (1400, None),
-        (1279, Some((addr, AddressSource::Configured))),
+        // 1251 bytes is an IPv4 IP MTU of 1279, below the SSU2 minimum.
+        (1251, Some((addr, AddressSource::Configured))),
     ] {
         lab.net.change(Some((
             key,
             FamilyCaps {
                 udp_payload_max: Some(payload),
                 inbound,
+                ..Default::default()
             },
         )));
         assert!(matches!(
@@ -61,6 +63,7 @@ async fn relay_requires_both_route_capabilities_and_binds_on_the_saved_generatio
         FamilyCaps {
             udp_payload_max: Some(1280),
             inbound: Some((addr, AddressSource::Configured)),
+            ..Default::default()
         },
     )));
     let mut active = router

@@ -203,7 +203,7 @@ impl Network {
                 if mismatch {
                     self.verified_until = None;
                 }
-                test = Some((id, session, observed));
+                test = Some((id, session, observed, a.directory.sequence()));
             } else {
                 self.via = None
             }
@@ -214,9 +214,11 @@ impl Network {
                 actions: ctl.tick(&mut clock, generation).unwrap_or_default(),
                 ..Reply::default()
             };
-            if let Some((id, session, observed)) = test {
+            if let Some((id, session, observed, since)) = test {
                 reply.session = Some(id);
-                if let Ok(actions) = ctl.begin_test(&mut clock, generation, session, observed) {
+                if let Ok(actions) =
+                    ctl.begin_test(&mut clock, generation, session, observed, since)
+                {
                     reply.actions.extend(actions);
                 }
                 if ctl.introducers(clock.now()).count() < 3
@@ -391,7 +393,7 @@ impl Network {
                     return Err(error);
                 }
                 state.links.pending.remove(&(family, id));
-                state.connected(a, hash, env)?;
+                state.connected(hash, env);
                 if self.hub.link(id)?.observed().is_some() {
                     self.via = Some(id)
                 }
@@ -456,8 +458,9 @@ impl Network {
                     };
                     if let Some(hash) = hash
                         && let Some(ri) = a.directory.get(&hash)
-                        && let Ok(peer) = Peer::from_verified(ri, self.limit, None)
+                        && let Ok(mut peer) = Peer::from_verified(ri, self.limit, None)
                     {
+                        peer.admitted = a.directory.admitted(&hash);
                         others.insert(hash, peer);
                     }
                 }
@@ -466,28 +469,19 @@ impl Network {
                 self.control(a, move |c, g| {
                     let mut actions = Vec::new();
                     let blocks = packet::blocks(&payload).unwrap_or_default();
-                    // A record enters the directory only as the sender's own,
-                    // or as the third party of a block accepted below.
-                    let own = session.peer.hash;
                     let record = blocks
                         .iter()
                         .copied()
                         .find(|block| matches!(block, packet::Block::RouterInfo { .. }))
                         .and_then(|block| udp::forwarded(block, ms).ok());
-                    let named = record.as_ref().is_some_and(|ri| {
-                        blocks.iter().copied().any(|block| match block {
-                            packet::Block::PeerTest(p) => p.router == Some(ri.hash()),
-                            packet::Block::RelayIntro { initiator, .. } => initiator == ri.hash(),
-                            _ => false,
-                        })
-                    });
-                    let mut vouched = false;
-                    if named
+                    let mut filter = RecordFilter::new(session.peer.hash, record.as_ref(), &blocks);
+                    if filter.named
                         && let Some(ri) = record.as_ref()
                         && let Ok(mut peer) = Peer::from_verified(ri, limit, None)
                     {
-                        // Only lookups made before this packet fill others.
-                        peer.listed = others.contains_key(&ri.hash());
+                        // A copy in the packet keeps the admission of the
+                        // directory's copy, if there was one.
+                        peer.admitted = others.get(&ri.hash()).and_then(|p| p.admitted);
                         others.insert(ri.hash(), peer);
                     }
                     for block in blocks {
@@ -501,8 +495,7 @@ impl Network {
                         }
                         .copied();
                         let result = c.session(&mut clock, g, session, block, other, local);
-                        let accepted = c.take_vouched();
-                        vouched |= named && record.as_ref().map(Verified::hash) == accepted;
+                        filter.accepted(c.take_vouched());
                         if let Ok(reply) = result {
                             if actions.len() + reply.len() > Action::MAX_BATCH {
                                 return Reply::default();
@@ -510,7 +503,7 @@ impl Network {
                             actions.extend(reply)
                         }
                     }
-                    let record = record.filter(|ri| ri.hash() == own || vouched);
+                    let record = filter.admit(record);
                     Reply {
                         compressed: Action::prepare_record(&actions, wire),
                         actions,
@@ -541,5 +534,47 @@ impl Network {
                 }))
                 .await?)
         }));
+    }
+}
+
+/// Which RouterInfo in a peer-test or relay packet may enter the directory:
+/// the sender's own, or the third party a block of the same packet names
+/// and the controller accepted. Any other record is dropped.
+pub(super) struct RecordFilter {
+    own: RouterHash,
+    record: Option<RouterHash>,
+    named: bool,
+    vouched: bool,
+}
+
+impl RecordFilter {
+    pub(super) fn new(
+        own: RouterHash,
+        record: Option<&Verified>,
+        blocks: &[packet::Block<'_>],
+    ) -> Self {
+        let record = record.map(Verified::hash);
+        let named = record.is_some_and(|hash| {
+            blocks.iter().any(|block| match *block {
+                packet::Block::PeerTest(p) => p.router == Some(hash),
+                packet::Block::RelayIntro { initiator, .. } => initiator == hash,
+                _ => false,
+            })
+        });
+        Self {
+            own,
+            record,
+            named,
+            vouched: false,
+        }
+    }
+
+    /// After each block: the router the controller just accepted, if any.
+    pub(super) fn accepted(&mut self, vouched: Option<RouterHash>) {
+        self.vouched |= self.named && vouched.is_some() && vouched == self.record;
+    }
+
+    pub(super) fn admit(self, record: Option<Verified>) -> Option<Verified> {
+        record.filter(|ri| ri.hash() == self.own || self.vouched)
     }
 }

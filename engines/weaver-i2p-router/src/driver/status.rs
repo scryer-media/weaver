@@ -110,6 +110,10 @@ pub struct Diagnostics {
     pub maintenance_wakeups: u64,
     /// Path selections that could not supply a complete set of eligible hops.
     pub selection_misses: u64,
+    /// The host interface that limits each family's datagrams (IPv4 then
+    /// IPv6), on a valid route that leaves through the host's own
+    /// interfaces. A host detail: no metric or status field carries it.
+    pub interfaces: [Option<String>; 2],
 }
 
 impl Active<'_> {
@@ -141,6 +145,13 @@ impl Active<'_> {
             State::Building
         };
         let (tcp_framing_bytes, udp_framing_bytes) = links.framing();
+        let interfaces = if valid {
+            let caps = self.caps.borrow();
+            [crate::Family::V4, crate::Family::V6]
+                .map(|family| caps.family(family).and_then(|f| f.interface.clone()))
+        } else {
+            [None, None]
+        };
         Diagnostics {
             state,
             settings: self.owner.settings.unwrap_or_default(),
@@ -177,6 +188,7 @@ impl Active<'_> {
             source_issues: self.progress.issues.clone(),
             maintenance_wakeups: self.progress.wakeups,
             selection_misses: self.progress.selection_misses,
+            interfaces,
         }
     }
 }

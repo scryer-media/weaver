@@ -26,6 +26,7 @@ async fn open(sim: &Simulation, addr: SocketAddr) -> (Hub, SimEnv, Arc<SimNet>, 
         FamilyCaps {
             udp_payload_max: Some(1280),
             inbound: Some((addr, AddressSource::Forwarded)),
+            ..Default::default()
         },
     ));
     let (signed, secret, keys) = test_identity(&mut env, &net.capabilities().borrow());

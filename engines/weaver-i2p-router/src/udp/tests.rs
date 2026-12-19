@@ -44,6 +44,7 @@ fn caps(addr: SocketAddr, max: u16, inbound: bool) -> FamilyCaps {
     FamilyCaps {
         udp_payload_max: Some(max),
         inbound: inbound.then_some((addr, AddressSource::Forwarded)),
+        ..Default::default()
     }
 }
 
