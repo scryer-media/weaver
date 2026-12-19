@@ -27,6 +27,18 @@ pub enum Operation {
         incoming: mpsc::Sender<(DestHash, Opened)>,
         reply: oneshot::Sender<Result<()>>,
     },
+    BindDatagrams {
+        port: u16,
+        incoming: mpsc::Sender<Received>,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    SendDatagram {
+        peer: [u8; 32],
+        from_port: u16,
+        to_port: u16,
+        sender: Sender,
+        payload: Bytes,
+    },
 }
 
 impl Bridge {
@@ -74,6 +86,22 @@ impl Session {
                 reply,
             },
             Command::Listen { incoming, reply } => Operation::Listen { incoming, reply },
+            Command::BindDatagrams {
+                port,
+                incoming,
+                reply,
+            } => Operation::BindDatagrams {
+                port,
+                incoming,
+                reply,
+            },
+            Command::SendDatagram(sent) => Operation::SendDatagram {
+                peer: *sent.peer.as_bytes(),
+                from_port: sent.from_port,
+                to_port: sent.to_port,
+                sender: sent.sender,
+                payload: sent.payload,
+            },
         })
     }
 }

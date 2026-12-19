@@ -2353,7 +2353,8 @@ fn stream_events(env: &SimEnv) -> Vec<Typed> {
             | Event::Inbound(_)
             | Event::Lease(_)
             | Event::Tunnel(_)
-            | Event::Budget(_) => None,
+            | Event::Budget(_)
+            | Event::Datagram(_) => None,
         })
         .collect()
 }

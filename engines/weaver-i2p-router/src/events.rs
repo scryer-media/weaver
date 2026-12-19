@@ -26,6 +26,7 @@ pub enum Event {
     Tunnel(Tunnel),
     Budget(Budget),
     Stream(Stream),
+    Datagram(Datagram),
 }
 
 /// Events held by a part of the router that has no env at hand, until its
@@ -670,6 +671,40 @@ pub enum Stream {
     },
 }
 
+// ---- datagrams ---------------------------------------------------------------
+
+/// Why a datagram was not sent or not delivered to its port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatagramLoss {
+    /// Datagram1 (17), which is neither read nor sent.
+    Legacy,
+    /// A Datagram2 or Datagram3 to a port that takes raw datagrams only.
+    Unexpected,
+    /// The payload did not open.
+    Malformed,
+    /// No port is bound where it was sent.
+    Unbound,
+    /// The port's queue was full.
+    Full,
+    /// The memory budget refused it.
+    Budget,
+    /// No lease set, or no session or path to the destination.
+    Unreachable,
+    /// Too many sends were already waiting for lease sets.
+    Busy,
+}
+
+/// Datagram ports and what moved through them. Datagrams are counted, not
+/// sent as events: each count is sent at most once per report interval,
+/// and only while datagrams move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Datagram {
+    Bound,
+    Unbound,
+    Moved { sent: u32, received: u32 },
+    Dropped { loss: DatagramLoss, count: u32 },
+}
+
 // ---- label sets ----------------------------------------------------------
 
 /// A closed set of label values. `VALUES` lists every value once, in id
@@ -722,6 +757,7 @@ fieldless! {
     LossRule => [Time, Tail];
     PathHalf => [Local, Remote, Both];
     MoveCause => [Timeout, Stalled, Spread, Gone];
+    DatagramLoss => [Legacy, Unexpected, Malformed, Unbound, Full, Budget, Unreachable, Busy];
     Decline => [Probabilistic, Transient, Bandwidth, Critical];
     IssueReason => [
         UnknownSource, RouteDown, Name, NoSuchName, NoAddress, LookupTimedOut, NotValidated,
@@ -923,6 +959,7 @@ mod tests {
         dense::<LossRule>();
         dense::<PathHalf>();
         dense::<MoveCause>();
+        dense::<DatagramLoss>();
         assert_eq!(Discard::VALUES, &Discard::ALL);
         assert_eq!(FirstFragment::VALUES, &FirstFragment::ALL);
         assert_eq!(Ssu2Discard::VALUES, &Ssu2Discard::ALL);
