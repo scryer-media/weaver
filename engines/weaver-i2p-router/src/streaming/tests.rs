@@ -1216,23 +1216,39 @@ async fn standalone_rtt_probe_gets_one_plain_ack_without_a_reply_loop() {
     }
 }
 
+// Full packets, each ACKed on arrival, until the unread data reaches the
+// receiver's bound and it chokes the sender. Returns the packets sent.
+async fn fill_until_choked(pair: &mut Pair, left: &mut Stream) -> usize {
+    let mut sent = 0;
+    while !pair.b.flows.values().next().unwrap().rx.blocked {
+        left.write_all(&[sent as u8; MTU]).await.unwrap();
+        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        let _ = forward(&mut pair.env, &mut pair.b, &mut pair.a).await;
+        sent += 1;
+    }
+    let _ = forward(&mut pair.env, &mut pair.b, &mut pair.a).await;
+    sent
+}
+
+// Reads that leave the receiver holding no more than half its bound.
+fn reads_to_reopen(sent: usize) -> usize {
+    let cost = MTU + window::RECEIVE_OVERHEAD;
+    sent - window::RECEIVE_BOUND / 2 / cost
+}
+
 #[tokio::test]
 async fn a_lost_resume_gets_one_retry_and_progress_cancels_it() {
     for lost in [true, false] {
         let mut pair = Pair::new();
         let (mut left, mut right) = pair.connect().await;
-        for i in 0..pipe::CHUNKS {
-            left.write_u8(i as u8).await.unwrap();
-            assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
-            let _ = forward(&mut pair.env, &mut pair.b, &mut pair.a).await;
-        }
+        let sent = fill_until_choked(&mut pair, &mut left).await;
         left.write_u8(99).await.unwrap();
         assert!(pair.a.output(&pair.env).await.unwrap().is_none());
         assert_eq!(
             pair.a.next_deadline(),
             Some(pair.env.now() + Duration::from_millis(60_001))
         );
-        let mut bytes = [0; pipe::CHUNKS];
+        let mut bytes = vec![0; sent * MTU];
         right.read_exact(&mut bytes).await.unwrap();
         let resume = pair.b.output(&pair.env).await.unwrap().unwrap();
         assert!(pair.b.output(&pair.env).await.unwrap().is_none());
@@ -1255,20 +1271,48 @@ async fn a_lost_resume_gets_one_retry_and_progress_cancels_it() {
 }
 
 #[tokio::test]
+async fn data_is_acked_on_arrival_while_the_reader_takes_nothing() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let mut acks = Vec::new();
+    for n in 0..64 {
+        left.write_all(&[n as u8; MTU]).await.unwrap();
+        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        pair.sim.advance(ACK_DELAY);
+        let mut acked = None;
+        while let Some(out) = pair.b.output(&pair.env).await.unwrap() {
+            let packet =
+                Decoded::standalone(&out.data, pair.b.local.hash(), pair.a.local.hash(), 1)
+                    .unwrap()
+                    .received
+                    .packet;
+            assert!(packet.delay.is_none_or(|delay| delay < 60_000), "{n}");
+            acked = packet.ack;
+            let from = pair.b.local.hash();
+            pair.a.input(&mut pair.env, from, out.data).await.unwrap();
+        }
+        acks.push(acked.unwrap());
+    }
+    assert!(
+        acks.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{acks:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_full_queue_reopens_once_half_of_it_is_read() {
     let mut pair = Pair::new();
     let (mut left, mut right) = pair.connect().await;
-    for i in 0..pipe::CHUNKS {
-        left.write_u8(i as u8).await.unwrap();
-        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
-        let _ = forward(&mut pair.env, &mut pair.b, &mut pair.a).await;
-    }
+    let sent = fill_until_choked(&mut pair, &mut left).await;
     left.write_u8(99).await.unwrap();
     assert!(pair.a.output(&pair.env).await.unwrap().is_none());
-    for read in 1..=pipe::CHUNKS - pipe::HOLD_CHUNKS {
-        assert_eq!(right.read_u8().await.unwrap(), (read - 1) as u8);
+    let reopen = reads_to_reopen(sent);
+    for read in 1..=reopen {
+        let mut packet = [0; MTU];
+        right.read_exact(&mut packet).await.unwrap();
+        assert_eq!(packet[0], (read - 1) as u8);
         let reply = pair.b.output(&pair.env).await.unwrap();
-        assert_eq!(reply.is_some(), read == pipe::CHUNKS - pipe::HOLD_CHUNKS);
+        assert_eq!(reply.is_some(), read == reopen, "{read}");
         if let Some(reply) = reply {
             pair.a
                 .input(&mut pair.env, pair.b.local.hash(), reply.data)
@@ -1630,21 +1674,19 @@ async fn cancelled_dials_reserve_completion_slots_until_drained() {
 async fn slow_reader_stalls_sender_and_releasing_a_slot_wakes_the_driver() {
     let mut pair = Pair::new();
     let (mut left, mut right) = pair.connect().await;
-    for byte in 0..pipe::CHUNKS {
-        left.write_u8(byte as u8).await.unwrap();
-        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
-        pair.sim.advance(ACK_DELAY);
-        assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
-    }
+    let sent = fill_until_choked(&mut pair, &mut left).await;
     for _ in 0..pipe::CHUNKS {
         assert!(matches!(once(left.write(b"x")), Poll::Ready(Ok(1))));
     }
     assert!(once(left.write(b"y")).is_pending());
     assert!(pair.a.output(&pair.env).await.unwrap().is_none());
-    for byte in 0..pipe::CHUNKS - pipe::HOLD_CHUNKS {
-        assert!(
-            matches!(once(right.read_u8()), Poll::Ready(Ok(read)) if usize::from(read) == byte)
-        );
+    for read in 0..reads_to_reopen(sent) {
+        let mut packet = [0; MTU];
+        assert!(matches!(
+            once(right.read_exact(&mut packet)),
+            Poll::Ready(Ok(_))
+        ));
+        assert_eq!(usize::from(packet[0]), read % 256);
     }
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);

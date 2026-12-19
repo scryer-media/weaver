@@ -16,7 +16,7 @@ use weaver_i2p_proto::streaming::Packet;
 
 use super::{
     Error, Outbound, Result,
-    pipe::{CHUNKS, Chunk, HOLD_CHUNKS, Mail},
+    pipe::{Chunk, Mail},
 };
 use crate::budget::{Budget, Charge, Class};
 
@@ -54,12 +54,18 @@ struct Segment {
 }
 
 // Include the shared charge and allocation headers for it and the payload.
-const RECEIVE_OVERHEAD: usize = size_of::<Segment>() + size_of::<Charge>() + 64;
+pub(super) const RECEIVE_OVERHEAD: usize = size_of::<Segment>() + size_of::<Charge>() + 64;
 
-/// Segments one stream may hold ahead of a hole.
-pub(super) const HOLD_SEGMENTS: usize = 128;
+/// Charged bytes one stream holds for its reader, received in order or
+/// ahead of a hole: a full window of full packets. That covers the
+/// largest window either reference sends into (i2pd 512 packets; Java
+/// 128, with a 130-packet receive buffer). Reaching it chokes the peer;
+/// half of it free again lifts the choke.
+pub(super) const RECEIVE_BOUND: usize = WINDOW * (super::MTU + RECEIVE_OVERHEAD);
+/// A peer that sends on through a choke is refused past twice the bound.
+const RECEIVE_CEILING: usize = RECEIVE_BOUND * 2;
 /// One stream's full hold fits whatever the pool size.
-const HOLD_FLOOR: usize = HOLD_SEGMENTS * (super::MTU + RECEIVE_OVERHEAD);
+const HOLD_FLOOR: usize = RECEIVE_BOUND;
 
 /// Bytes all streams to one remote destination may hold ahead of their
 /// holes: one eighth of the Streams pool, never below one stream's hold.
@@ -73,7 +79,10 @@ pub(super) struct Receive {
     bitmap: [u64; WINDOW / 64],
     next: u32,
     highest: u32,
+    // Charged bytes held ahead of a hole, and those queued for the reader
+    // as of the last delivery (reads only lower it).
     ahead: usize,
+    queued: usize,
     peer_held: Arc<AtomicUsize>,
     peer_hold: usize,
     pub closed: bool,
@@ -104,6 +113,7 @@ impl Receive {
             next: 0,
             highest: 0,
             ahead: 0,
+            queued: 0,
             peer_hold: destination_hold(budget),
             peer_held,
             closed: false,
@@ -156,11 +166,14 @@ impl Receive {
             return Err(Error::Sequence);
         }
         let ahead = seq != self.next;
+        let cost = Self::cost(&packet.payload);
+        if self.queued + self.ahead + cost > RECEIVE_CEILING {
+            return Err(Error::Held);
+        }
         if ahead {
             // A packet past either hold is dropped unacknowledged, so the
             // sender repairs it once the hole ahead of it closes.
-            let cost = Self::cost(&packet.payload);
-            if self.ahead >= HOLD_SEGMENTS
+            if self.queued + self.ahead + cost > RECEIVE_BOUND
                 || self
                     .peer_held
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
@@ -190,7 +203,9 @@ impl Receive {
                 }
             }
         };
-        self.ahead += usize::from(ahead);
+        if ahead {
+            self.ahead += cost;
+        }
         self.slots[i] = Some(Box::new(Segment {
             chunk: Chunk {
                 bytes: packet.payload.clone(),
@@ -208,20 +223,21 @@ impl Receive {
         !self.blocked && !self.closed && self.next <= self.highest
     }
 
-    /// Move contiguous chunks to the bounded application queue. Resume on
-    /// the read-side wakeup when a slot becomes available.
+    /// Move contiguous chunks to the application queue as they arrive, so
+    /// the ACK covers what is received, not what is read. The queue is
+    /// bounded by [`RECEIVE_BOUND`]; the read-side wakeup rechecks it.
     pub fn deliver(&mut self, mail: &Mail) -> bool {
         let before = self.next;
         let mut app = mail.lock();
-        while !self.closed && self.held(self.next) && app.incoming.len() < CHUNKS {
+        while !self.closed && self.held(self.next) {
             let i = slot(self.next);
             let segment = self.slots[i].take().unwrap();
             self.bitmap[i / 64] &= !(1 << (i % 64));
             self.next += 1;
             if segment.ahead {
-                self.ahead -= 1;
-                self.peer_held
-                    .fetch_sub(Self::cost(&segment.chunk.bytes), Ordering::Relaxed);
+                let cost = Self::cost(&segment.chunk.bytes);
+                self.ahead -= cost;
+                self.peer_held.fetch_sub(cost, Ordering::Relaxed);
             }
             if !segment.chunk.bytes.is_empty() && !app.dropped {
                 app.push(segment.chunk);
@@ -231,10 +247,12 @@ impl Receive {
                 self.closed = true;
             }
         }
-        // A full queue reopens only once half of it is free, so the peer
+        // A full buffer reopens only once half of it is free, so the peer
         // is not unchoked for one packet at a time.
-        let full = app.incoming.len() == CHUNKS
-            || self.blocked && !self.closed && app.incoming.len() > HOLD_CHUNKS;
+        self.queued = app.queued() + app.incoming.len() * RECEIVE_OVERHEAD;
+        let held = self.queued + self.ahead;
+        let full =
+            held >= RECEIVE_BOUND || self.blocked && !self.closed && held > RECEIVE_BOUND / 2;
         let changed = full != self.blocked;
         self.blocked = full;
         // The reader wakes once its read mark is met, the queue is full
@@ -1051,28 +1069,70 @@ mod tests {
         let budget = Budget::new(64).unwrap();
         let held = Arc::new(AtomicUsize::new(0));
         let mut rx = Receive::new(&budget, held.clone()).unwrap();
-        let last = HOLD_SEGMENTS as u32;
-        for seq in 1..=last {
-            assert!(rx.insert(&data(seq, 1000), &budget).unwrap());
+        let size = 3000;
+        let cost = Receive::cost(&vec![0; size]);
+        let mut last = 0;
+        while rx.insert(&data(last + 1, size), &budget).is_ok() {
+            last += 1;
         }
         assert!(matches!(
-            rx.insert(&data(last + 1, 1000), &budget),
+            rx.insert(&data(last + 1, size), &budget),
             Err(Error::Held)
         ));
+        // The run is the stream's bound, inside the sequence window.
+        assert!(last as usize * cost <= RECEIVE_BOUND);
+        assert!((last as usize + 1) * cost > RECEIVE_BOUND);
+        assert!((last as usize) < WINDOW);
         // The peer hears of every held segment and of the hole, never of
         // the refused one.
         assert_eq!(rx.ack(true), (Some(last), vec![0]));
-        assert_eq!(
-            held.load(Ordering::Relaxed),
-            HOLD_SEGMENTS * Receive::cost(&[0; 1000])
-        );
+        assert_eq!(held.load(Ordering::Relaxed), last as usize * cost);
         let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
-        assert!(!rx.insert(&data(0, 1000), &budget).unwrap());
+        assert!(!rx.insert(&data(0, size), &budget).unwrap());
         assert!(rx.deliver(&mail));
         // Delivery releases the hold, so the repair is now admitted.
-        rx.insert(&data(last + 1, 1000), &budget).unwrap();
+        rx.insert(&data(last + 1, size), &budget).unwrap();
         drop(rx);
         assert_eq!(held.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn unread_data_and_data_past_a_hole_are_acked_up_to_the_bound() {
+        let budget = Budget::new(64).unwrap();
+        let mut rx = Receive::new(&budget, Arc::default()).unwrap();
+        let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
+        let size = weaver_i2p_proto::streaming::MTU;
+        let arrive = |rx: &mut Receive, seq: u32| {
+            let admitted = rx.insert(&data(seq, size), &budget).map(|_| ());
+            rx.deliver(&mail);
+            admitted
+        };
+        for seq in 0..100 {
+            arrive(&mut rx, seq).unwrap();
+        }
+        assert!(!rx.blocked);
+        assert_eq!(rx.ack(true), (Some(99), vec![]));
+        // Packets past a hole are kept and reported; only the hole is asked for.
+        for seq in 101..150 {
+            arrive(&mut rx, seq).unwrap();
+        }
+        assert_eq!(rx.ack(true), (Some(149), vec![100]));
+        arrive(&mut rx, 100).unwrap();
+        // The choke comes at the bound: a full window of full packets.
+        let mut seq = 150;
+        while !rx.blocked {
+            arrive(&mut rx, seq).unwrap();
+            seq += 1;
+        }
+        assert_eq!(seq as usize, WINDOW);
+        assert_eq!(rx.ack(true), (Some(seq - 1), vec![]));
+        // A peer that sends on through the choke is held to twice the bound.
+        while arrive(&mut rx, seq).is_ok() {
+            seq += 1;
+        }
+        assert_eq!(seq as usize, 2 * WINDOW);
+        assert!(matches!(arrive(&mut rx, seq), Err(Error::Held)));
+        assert_eq!(rx.ack(true), (Some(seq - 1), vec![]));
     }
 
     #[test]
@@ -1085,7 +1145,7 @@ mod tests {
         let mut streams = Vec::new();
         'fill: for stream in 0.. {
             let mut rx = Receive::new(&budget, held.clone()).unwrap();
-            for seq in 1..=HOLD_SEGMENTS as u32 {
+            for seq in 1..WINDOW as u32 {
                 match rx.insert(&data(seq, size), &budget) {
                     Ok(_) => {}
                     Err(Error::Held) => {
@@ -1505,7 +1565,7 @@ mod tests {
         use tokio::io::{AsyncRead, ReadBuf};
 
         use super::*;
-        use crate::streaming::pipe::{HOLD_CHUNKS, MOST_MARK};
+        use crate::streaming::pipe::{CHUNKS, HOLD_CHUNKS, MOST_MARK};
 
         #[derive(Default)]
         struct Wakes(AtomicUsize);

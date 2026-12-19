@@ -146,6 +146,11 @@ impl Buffers {
         self.incoming.push_back(chunk);
     }
 
+    /// Payload bytes queued for the reader.
+    pub fn queued(&self) -> usize {
+        self.queued
+    }
+
     fn clear_incoming(&mut self) {
         self.incoming.clear();
         self.queued = 0;
