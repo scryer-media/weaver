@@ -74,7 +74,7 @@ async fn opening_counts_against_capacity_and_stale_result_never_becomes_live() {
         let _ = request.reply.send(Ok(Bytes::from_static(&[0; 387])));
     };
     let (result, ()) = tokio::join!(open, answer);
-    assert!(matches!(result, Err(Error::Down)));
+    assert!(matches!(result, Err(Error::Closed)));
 }
 
 #[tokio::test]
@@ -108,8 +108,8 @@ async fn revocation_closes_listener_and_discards_already_accepted_stream() {
     );
     route.send_modify(|caps| caps.route = None);
     address.closed().await;
-    assert!(matches!(listener.accept().await, Err(Error::Down)));
-    assert!(matches!(address.local(), Err(Error::Down)));
+    assert!(matches!(listener.accept().await, Err(Error::Closed)));
+    assert!(matches!(address.local(), Err(Error::Closed)));
 }
 
 // The pump takes a dial after its caller sends it, and answers it with its

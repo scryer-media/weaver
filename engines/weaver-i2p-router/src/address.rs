@@ -42,8 +42,12 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
+    /// The router stopped, or is not running.
     #[error("I2P router unavailable")]
     Down,
+    /// This address is gone: its owner closed it, or its route let it go.
+    #[error("I2P address closed")]
+    Closed,
     #[error("invalid I2P tunnel settings")]
     Settings,
     #[error("I2P address capacity exhausted")]
@@ -77,7 +81,7 @@ impl Dropped {
     pub(crate) fn of(error: Error, reason: Discard) -> Self {
         let reason = match error {
             Error::Busy => Discard::Busy,
-            Error::Down | Error::Random => Discard::Stopped,
+            Error::Down | Error::Closed | Error::Random => Discard::Stopped,
             Error::Settings
             | Error::Unreachable
             | Error::Open(_)
@@ -160,11 +164,17 @@ impl Route {
             .running
             .as_ref()
             .is_some_and(|s| s.has_changed().is_err())
-            || !Capabilities::current(&self.caps, self.generation, None)
         {
             return Err(Error::Down);
         }
+        if !Capabilities::current(&self.caps, self.generation, None) {
+            return Err(Error::Closed);
+        }
         Ok(())
+    }
+    // Why the route ended, once [`Self::revoked`] says it has.
+    fn ended(&self) -> Error {
+        self.check().err().unwrap_or(Error::Closed)
     }
     async fn revoked(&self) {
         let mut caps = self.caps.clone();
@@ -295,7 +305,7 @@ impl RouterHandle {
             .map_err(admission)?;
         let local = tokio::select! {
             biased;
-            _=self.route.revoked()=>return Err(Error::Down),
+            _=self.route.revoked()=>return Err(self.route.ended()),
             result=rx=>result.map_err(|_|Error::Down)??,
             _=tokio::time::sleep(OPEN_TIMEOUT)=>return Err(Error::Unreachable),
         };
@@ -314,10 +324,17 @@ impl RouterHandle {
 
 impl AddressHandle {
     fn check(&self) -> Result<()> {
-        if self.tx.is_closed() || *self.owner.borrow() {
+        if self.tx.is_closed() {
             return Err(Error::Down);
         }
+        if *self.owner.borrow() {
+            return Err(Error::Closed);
+        }
         self.route.check()
+    }
+    // Why the address ended, once [`Self::closed`] says it has.
+    fn ended(&self) -> Error {
+        self.check().err().unwrap_or(Error::Closed)
     }
     /// Revoke all clones and listeners sharing this destination.
     pub fn close(&self) {
@@ -339,7 +356,7 @@ impl AddressHandle {
     async fn receive<T>(&self, rx: oneshot::Receiver<Result<T>>) -> Result<T> {
         tokio::select! {
             biased;
-            _=self.closed()=>Err(Error::Down),
+            _=self.closed()=>Err(self.ended()),
             value=rx=>{self.check()?;value.map_err(|_|Error::Down)?},
         }
     }
@@ -377,7 +394,7 @@ impl Listener {
     pub async fn accept(&mut self) -> Result<(DestHash, Opened)> {
         tokio::select! {
             biased;
-            _=self.owner.closed()=>Err(Error::Down),
+            _=self.owner.closed()=>Err(self.owner.ended()),
             item=self.incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Listener)},
         }
     }

@@ -83,6 +83,7 @@ fn engine(error: Error) -> TunnelError {
 fn fault(error: Error) -> Fault {
     match error {
         Error::Down => Fault::Lost(Lost::RouterDown),
+        Error::Closed => Fault::Lost(Lost::Closed),
         Error::Settings => Fault::Settings,
         Error::Busy | Error::Name(names::Error::Full) => Fault::Busy,
         Error::Unreachable => Fault::Unreached(Unreached::Session),
@@ -105,9 +106,12 @@ fn refused(error: Error, port: u16) -> TunnelError {
             port,
             detail: error.to_string(),
         },
-        Error::Down | Error::Settings | Error::Busy | Error::Listener | Error::Random => {
-            engine(error)
-        }
+        Error::Down
+        | Error::Closed
+        | Error::Settings
+        | Error::Busy
+        | Error::Listener
+        | Error::Random => engine(error),
     }
 }
 
