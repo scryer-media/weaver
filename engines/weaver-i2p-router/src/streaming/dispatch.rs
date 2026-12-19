@@ -16,7 +16,10 @@ use tokio::sync::{Notify, mpsc};
 
 #[cfg(test)]
 mod measurement {
-    use std::{cell::RefCell, collections::HashSet};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashSet,
+    };
 
     use crate::{RouterHash, tunnels::TunnelId};
     use weaver_i2p_proto::lease::Lease;
@@ -32,6 +35,53 @@ mod measurement {
 
     thread_local! {
         static PATHS: RefCell<Option<Paths>> = const { RefCell::new(None) };
+        static RESENDS: Cell<Option<Resends>> = const { Cell::new(None) };
+    }
+
+    // The Linux bridge and driver run on one thread. Both cuts are
+    // synchronous, independent of the periodic diagnostics snapshot.
+    #[derive(Clone, Copy, Default)]
+    pub(crate) struct Resends {
+        pub attempted_bytes: u64,
+        pub committed_bytes: u64,
+        pub fresh_probes: u64,
+    }
+
+    pub(crate) fn measure_resends() {
+        RESENDS.set(Some(Resends::default()));
+    }
+
+    pub(crate) fn observed_resends() -> Resends {
+        RESENDS.take().unwrap()
+    }
+
+    fn record(update: impl FnOnce(&mut Resends)) {
+        if let Some(mut totals) = RESENDS.get() {
+            update(&mut totals);
+            RESENDS.set(Some(totals));
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(in super::super) enum Sample {
+        Fresh { choices: Option<u8>, probe: bool },
+        Repair(u16),
+    }
+
+    impl Sample {
+        pub(in super::super) fn repair(bytes: usize) -> Self {
+            let bytes = u16::try_from(bytes).unwrap();
+            record(|totals| totals.attempted_bytes += u64::from(bytes));
+            Self::Repair(bytes)
+        }
+
+        pub(super) fn sent(self) {
+            match self {
+                Self::Repair(bytes) => record(|totals| totals.committed_bytes += u64::from(bytes)),
+                Self::Fresh { probe: true, .. } => record(|totals| totals.fresh_probes += 1),
+                Self::Fresh { probe: false, .. } => {}
+            }
+        }
     }
 
     pub(crate) fn measure_paths() {
@@ -50,7 +100,7 @@ mod measurement {
 
     // Snapshot the scheduler's view, reusing scratch storage for the
     // bounded LeaseSet. Commit the sample only if fresh data is sent.
-    pub(in crate::streaming) fn live_choices(leases: &[Lease], wall: u32) -> Option<u8> {
+    pub(in super::super) fn live_choices(leases: &[Lease], wall: u32) -> Option<u8> {
         PATHS.with_borrow_mut(|measurement| {
             let paths = measurement.as_mut()?;
             paths.live.clear();
@@ -77,9 +127,9 @@ mod measurement {
 }
 
 #[cfg(test)]
-pub(super) use measurement::live_choices;
+pub(super) use measurement::{Sample, live_choices};
 #[cfg(test)]
-pub(crate) use measurement::{measure_paths, observed_paths};
+pub(crate) use measurement::{measure_paths, measure_resends, observed_paths, observed_resends};
 
 pub(super) struct Completion {
     pub id: u32,
@@ -125,7 +175,7 @@ pub(crate) struct Receipt {
     id: u32,
     seq: u32,
     #[cfg(test)]
-    fresh_choices: Option<u8>,
+    sample: Sample,
     permit: Option<Permit>,
     notify: Arc<Notify>,
     cancelled: Arc<AtomicBool>,
@@ -142,7 +192,10 @@ impl Dispatch {
             receipts.reserve().unwrap(),
             Arc::new(Notify::new()),
             Arc::default(),
-            None,
+            Sample::Fresh {
+                choices: None,
+                probe: false,
+            },
         )
     }
 
@@ -153,7 +206,7 @@ impl Dispatch {
         permit: Permit,
         notify: Arc<Notify>,
         cancelled: Arc<AtomicBool>,
-        #[cfg(test)] fresh_choices: Option<u8>,
+        #[cfg(test)] sample: Sample,
     ) -> Self {
         Self {
             path,
@@ -161,7 +214,7 @@ impl Dispatch {
                 id,
                 seq,
                 #[cfg(test)]
-                fresh_choices,
+                sample,
                 permit: Some(permit),
                 notify,
                 cancelled,
@@ -192,7 +245,11 @@ impl Receipt {
         gateway: crate::RouterHash,
         id: u32,
     ) {
-        if let Some(choices) = self.fresh_choices {
+        if let Sample::Fresh {
+            choices: Some(choices),
+            ..
+        } = self.sample
+        {
             measurement::observe(via, gateway, id, choices);
         }
     }
@@ -202,6 +259,17 @@ impl Receipt {
     }
 
     pub(crate) fn sent(mut self, at: Instant) {
+        #[cfg(test)]
+        {
+            self.sample.sent();
+            super::trace::record(self.id, at, |bin| match self.sample {
+                Sample::Repair(_) => bin.repairs += 1,
+                Sample::Fresh { probe, .. } => {
+                    bin.fresh += 1;
+                    bin.probes += usize::from(probe);
+                }
+            });
+        }
         self.finish(Some(at));
     }
 

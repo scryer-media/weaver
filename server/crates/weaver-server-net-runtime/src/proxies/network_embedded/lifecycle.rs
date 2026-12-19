@@ -82,7 +82,9 @@ impl NetworkRuntime {
             if let Some(run) = instance.running.lock().expect("router run").as_ref()
                 && let Some(control) = run.control.as_ref()
             {
-                let snapshot = control.diagnostics().borrow().clone();
+                let mut snapshot = control.diagnostics().borrow().clone();
+                // Discovery temporarily runs a hidden generation for a saved relay.
+                snapshot.outbound_only &= !run.discovering;
                 return (snapshot.state, Some(snapshot));
             }
             let observed = *instance.state.lock().expect("router state");

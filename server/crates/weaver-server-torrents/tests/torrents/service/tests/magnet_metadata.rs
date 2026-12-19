@@ -32,6 +32,178 @@ async fn paused_magnet(rig: &Rig, bytes: &[u8]) -> JobId {
         .unwrap()
 }
 
+// Refuse just the network mark, after the tracker rows have been replaced.
+// Neither a single edit, a batch, nor a metadata save may commit without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_i2p_mark_rolls_back_tracker_edits_and_magnet_metadata() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let hidden = "http://tracker.i2p/announce";
+    let bytes = announcing(&plain("magnet", 7), hidden);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    let attached = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("attached", 8)))
+        })
+        .await
+        .unwrap();
+    let listed = rig.db.list_torrent_trackers(magnet).unwrap();
+    let datastore = rig.db.datastore();
+    rig.db
+        .run_sql_blocking(async move {
+            SqlRuntime::execute(
+                datastore.write_exec(),
+                "CREATE TRIGGER refuse_i2p BEFORE UPDATE OF i2p ON torrents \
+             WHEN NEW.i2p = TRUE BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                &[],
+            )
+            .await?;
+            Ok(())
+        })
+        .unwrap();
+    let added = vec![vec![hidden.to_owned()]];
+    assert!(matches!(
+        rig.service.add_trackers(magnet, added.clone()).await,
+        Err(ActionError::State(_))
+    ));
+    assert_eq!(rig.db.list_torrent_trackers(magnet).unwrap(), listed);
+    let outcome = rig
+        .service
+        .add_trackers_many(&[attached, magnet], &added)
+        .await;
+    for id in [attached, magnet] {
+        assert!(matches!(outcome.get(&id), Some(Err(ActionError::State(_)))));
+        assert!(!rig.db.get_torrent(id).unwrap().unwrap().i2p);
+    }
+    assert!(rig.db.list_torrent_trackers(attached).unwrap().is_empty());
+    assert_eq!(rig.db.list_torrent_trackers(magnet).unwrap(), listed);
+    assert!(!handle_of(&rig.service, attached).await.is_i2p());
+    {
+        let live = rig.service.inner.live.lock().await;
+        assert_eq!(live[&magnet].trackers.as_ref(), listed.as_slice());
+        assert!(live[&attached].trackers.is_empty());
+    }
+    assert!(matches!(
+        rig.service
+            .resolved(magnet, Bytes::from(bytes), &[], Default::default())
+            .await,
+        Err(AddError::State(_))
+    ));
+    let row = rig.db.get_torrent(magnet).unwrap().unwrap();
+    assert!(row.metainfo.is_none() && !row.i2p);
+    assert_eq!(rig.db.list_torrent_trackers(magnet).unwrap(), listed);
+    rig.service.stop().await;
+}
+
+// A lost acknowledgement follows the actual SQL commit. Only a mark that
+// changed in that transaction can confirm the entire batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_tracker_commit_uses_only_a_new_i2p_mark_as_proof() {
+    let rig = rig(set_clock());
+    let service = &rig.service;
+    service.open().await.unwrap();
+    let magnet = paused_magnet(&rig, &plain("magnet", 7)).await;
+    let attached = service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("attached", 8)))
+        })
+        .await
+        .unwrap();
+    assert!(!handle_of(service, attached).await.is_i2p());
+    let hidden = "http://tracker.i2p/announce";
+    let lost = &service.inner.holds.seams.tracker_ack_lost;
+    lost.store(true, Ordering::SeqCst);
+    let saved = service
+        .add_trackers_many(&[attached, magnet], &[vec![hidden.into()]])
+        .await;
+    assert!(saved[&attached].is_ok() && saved[&magnet].is_ok());
+    assert!(handle_of(service, attached).await.is_i2p());
+    assert!(service.inner.live.lock().await[&magnet].record.i2p);
+
+    // Both bits were already set. Even a successful reread of either bit
+    // cannot say whether these removals committed. Keep both torrents off.
+    lost.store(true, Ordering::SeqCst);
+    let unresolved = service
+        .remove_trackers_many(&[attached, magnet], &[hidden.into()])
+        .await;
+    service.follow_routes().await;
+    service.resume(magnet).await.unwrap();
+    {
+        let live = service.inner.live.lock().await;
+        for id in [attached, magnet] {
+            assert!(matches!(
+                unresolved.get(&id),
+                Some(Err(ActionError::State(_)))
+            ));
+            assert!(live[&id].restore_held.is_some());
+            assert!(live[&id].attached.is_none() && live[&id].fetching.is_none());
+        }
+    }
+    assert!(
+        service
+            .add_trackers(magnet, vec![vec![EDITED.into()]])
+            .await
+            .is_err()
+    );
+    service.stop().await;
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    assert!(handle_of(&again, attached).await.is_i2p());
+    assert!(again.inner.live.lock().await[&attached].trackers.is_empty());
+    again.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_i2p_magnet_with_only_an_ip_tracker_waits_without_announcing() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let magnet = paused_magnet(&rig, &plain("magnet", 7)).await;
+    let hidden = "http://tracker.i2p/announce";
+    rig.service
+        .add_trackers(magnet, vec![vec![hidden.into()]])
+        .await
+        .unwrap();
+    rig.service
+        .remove_trackers(magnet, &[hidden.into()])
+        .await
+        .unwrap();
+    assert!(rig.db.get_torrent(magnet).unwrap().unwrap().i2p);
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    let mut published = again.inner.published.subscribe();
+    again.resume(magnet).await.unwrap();
+    published
+        .wait_for(|state| {
+            state
+                .job(magnet)
+                .is_some_and(|job| job.torrent.fetch.is_some())
+        })
+        .await
+        .unwrap();
+    {
+        let live = again.inner.live.lock().await;
+        let torrent = &live[&magnet];
+        assert_eq!(torrent.trackers.len(), 1);
+        assert_eq!(torrent.trackers[0].url, LINKED);
+        let fetch = torrent.fetching.as_ref().unwrap();
+        assert_eq!(*fetch.phase.borrow(), weaver_torrent::FetchPhase::Waiting);
+        assert!(
+            fetch
+                .trackers
+                .as_ref()
+                .is_none_or(|table| table.announces().is_empty())
+        );
+    }
+    again.stop().await;
+}
+
 // A magnet's metadata step under way, its metainfo write held on its
 // job's lane: the step's task, and the hold's control and end.
 struct HeldStep {
@@ -92,6 +264,62 @@ pub(super) async fn edits_waiting(service: &TorrentService, count: usize) {
 
 pub(super) fn waits_so_far(service: &TorrentService) -> usize {
     service.inner.holds.seams.edit_waits.load(Ordering::SeqCst)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_an_i2p_tracker_edit_only_stops_it_before_admission() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let bytes = announcing(&plain("magnet", 7), LINKED);
+    let job_id = paused_magnet(&rig, &bytes).await;
+    let step = held_step(&rig, job_id, bytes).await;
+    let waits = waits_so_far(&rig.service);
+    let waiting = tokio::spawn({
+        let service = rig.service.clone();
+        async move {
+            service
+                .add_trackers(job_id, vec![vec!["http://cancelled.i2p/announce".into()]])
+                .await
+        }
+    });
+    edits_waiting(&rig.service, waits + 1).await;
+    waiting.abort();
+    assert!(waiting.await.unwrap_err().is_cancelled());
+    step.release().await.unwrap();
+    assert!(!handle_of(&rig.service, job_id).await.is_i2p());
+    assert!(!rig.db.get_torrent(job_id).unwrap().unwrap().i2p);
+
+    let hidden = "http://committed.i2p/announce";
+    let (reached, committed) = tokio::sync::oneshot::channel();
+    let (resume, release) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.tracker_commit.set(reached, release);
+    let admitted = tokio::spawn({
+        let service = rig.service.clone();
+        async move {
+            service
+                .add_trackers_many(&[job_id], &[vec![hidden.into()]])
+                .await
+        }
+    });
+    committed.await.unwrap();
+    assert!(rig.db.get_torrent(job_id).unwrap().unwrap().i2p);
+    admitted.abort();
+    assert!(admitted.await.unwrap_err().is_cancelled());
+    resume.send(()).unwrap();
+    // The task owns the list until the handoff. A read after it must see
+    // exactly the committed trackers, including in the engine.
+    let live = rig.service.inner.live.lock().await;
+    let torrent = &live[&job_id];
+    assert!(torrent.record.i2p);
+    assert!(torrent.attached.as_ref().unwrap().handle.is_i2p());
+    let urls: Vec<_> = torrent
+        .trackers
+        .iter()
+        .map(|tracker| tracker.url.as_str())
+        .collect();
+    assert_eq!(urls, [LINKED, hidden]);
+    drop(live);
+    rig.service.stop().await;
 }
 
 // The four edits of `job_id`: a tracker added, a peer banned, a web seed

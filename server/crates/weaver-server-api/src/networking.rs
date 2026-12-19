@@ -1488,7 +1488,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             .map(|pool| pool.id)
             .collect();
         let (state, snapshot) = runtime.network.i2p_diagnostics();
-        let outbound_only = snapshot.is_some_and(|details| !details.inbound);
+        let outbound_only = snapshot.is_some_and(|details| details.outbound_only);
         for leg in &mut legs {
             router_health(leg, &built_in, &shared, state, outbound_only);
         }

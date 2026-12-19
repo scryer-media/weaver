@@ -203,6 +203,10 @@ impl Scheduler {
             return Err(None);
         };
         let loss = repair.map(|r| (r.sent, r.gap, r.losses(&flow.tx)));
+        #[cfg(test)]
+        {
+            flow.lane.trace_id = flow.id;
+        }
         if !pacing.reserve(&mut flow.lane, now, bytes, loss) {
             return Err(flow.lane.reserved);
         }
@@ -288,10 +292,13 @@ impl Scheduler {
                     cancelled,
                     #[cfg(test)]
                     if repair {
-                        None
+                        dispatch::Sample::repair(size.unwrap())
                     } else {
                         let (leases, wall) = candidates.unwrap();
-                        dispatch::live_choices(leases, wall)
+                        dispatch::Sample::Fresh {
+                            choices: dispatch::live_choices(leases, wall),
+                            probe,
+                        }
                     },
                 )
             })

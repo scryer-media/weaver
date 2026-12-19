@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useState } from "react";
-import { useClient, useMutation, useQuery } from "urql";
+import { useClient, useQuery } from "urql";
 import {
   I2P_CLEAR_HISTORY_MUTATION,
   I2P_CLEAR_ROUTERS_MUTATION,
@@ -15,6 +15,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID } from "@/lib/dns";
 import {
   compatibleDns,
+  draftAfterSave,
   i2pResourceMode,
   settingsPatch,
   type I2pResource,
@@ -84,11 +85,17 @@ export function I2pRouterSettings({
     requestPolicy: "network-only",
   });
   const supported = status.data?.i2pRouterStatus.supported;
+  // Subscribe only for the initial read. A failed post-save read must
+  // leave the form mounted with its pending edits and read-only retry.
+  const [initial, setInitial] = useState<I2pSettings>();
   const [read, reload] = useQuery<{ i2pRouterSettings: I2pSettings }>({
     query: I2P_SETTINGS_QUERY,
     requestPolicy: "network-only",
-    pause: !supported,
+    pause: !supported || !!initial,
   });
+  if (!initial && !read.error && read.data?.i2pRouterSettings) {
+    setInitial(read.data.i2pRouterSettings);
+  }
   const refreshStatus = () => refresh({ requestPolicy: "network-only" });
   return (
     <Dialog
@@ -124,20 +131,20 @@ export function I2pRouterSettings({
           <SectionHeader label={t("next.i2p.names")} sticky={false} />
           <I2pNames onChanged={refreshStatus} />
         </>
+      ) : initial ? (
+        <RouterForm
+          profiles={profiles}
+          initial={initial}
+          refreshStatus={refreshStatus}
+        />
       ) : supported === undefined ? null : read.error ? (
         <SecondaryButton
           onClick={() => reload({ requestPolicy: "network-only" })}
         >
           {t("next.networking.retry")}
         </SecondaryButton>
-      ) : read.fetching || !read.data ? (
-        <p className="px-4 py-3 sm:px-6">{t("next.settings.loadingBody")}</p>
       ) : (
-        <RouterForm
-          profiles={profiles}
-          initial={read.data.i2pRouterSettings}
-          refreshStatus={refreshStatus}
-        />
+        <p className="px-4 py-3 sm:px-6">{t("next.settings.loadingBody")}</p>
       )}
     </Dialog>
   );
@@ -161,13 +168,16 @@ function RouterForm({
   const [success, setSuccess] = useState(false);
   const [showNames, setShowNames] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [{ fetching }, saveSettings] = useMutation(I2P_SAVE_MUTATION);
+  const client = useClient();
+  const [fetching, setFetching] = useState(false);
+  const [pendingRead, setPendingRead] = useState<I2pSettings | null>(null);
   const edit = (value: Partial<I2pSettings>) => {
-    setDraft({ ...draft, ...value });
+    setDraft((current) => ({ ...current, ...value }));
     setSuccess(false);
-    setError(null);
+    if (!pendingRead) setError(null);
   };
   const input = settingsPatch(saved, draft, rebind);
+  const dirty = Object.keys(input).length > 0;
   const choices = (dns ?? []).filter(
     (profile) => profile.id !== SYSTEM_DNS_PROFILE_ID,
   );
@@ -177,25 +187,47 @@ function RouterForm({
   const mismatch =
     !compatibleDns(profiles, selected) || (dns !== undefined && unknown);
   const save = async () => {
-    const result = await saveSettings({ input });
-    if (result.error || !result.data?.saveI2pRouterSettings) {
-      setError(
-        result.error?.graphQLErrors[0]?.message ??
-          t("next.settings.saveFailed"),
+    if (fetching) return;
+    setFetching(true);
+    try {
+      // A failed read must never replay a successful endpoint rebind.
+      if (!pendingRead) {
+        const result = await client
+          .mutation(I2P_SAVE_MUTATION, { input })
+          .toPromise();
+        if (result.error || !result.data?.saveI2pRouterSettings) {
+          setError(
+            result.error?.graphQLErrors[0]?.message ??
+              t("next.settings.saveFailed"),
+          );
+          return;
+        }
+        setRebind(false);
+        refreshStatus();
+      }
+      const result = await client
+        .query<{ i2pRouterSettings: I2pSettings }>(
+          I2P_SETTINGS_QUERY,
+          {},
+          { requestPolicy: "network-only" },
+        )
+        .toPromise();
+      const next = result.data?.i2pRouterSettings;
+      if (result.error || !next) {
+        setPendingRead(pendingRead ?? draft);
+        setError(t("next.networking.loadFailed"));
+        return;
+      }
+      setPendingRead(null);
+      setSaved(next);
+      setDraft((current) =>
+        draftAfterSave(pendingRead ?? draft, current, next),
       );
-      return;
+      setError(null);
+      setSuccess(true);
+    } finally {
+      setFetching(false);
     }
-    const next = {
-      ...draft,
-      publicEndpoint: draft.publicEndpoint?.trim() || null,
-      socketCeiling: draft.tcpMaxLinks + draft.udpMaxLinks + 4,
-    };
-    setDraft(next);
-    setSaved(next);
-    setRebind(false);
-    setError(null);
-    setSuccess(true);
-    refreshStatus();
   };
 
   const toggle = (
@@ -514,18 +546,21 @@ function RouterForm({
               {t("next.i2p.dnsHelp")}
             </p>
           )}
-          {success && <p role="status">{t("next.settings.saved")}</p>}
+          {success && !dirty && <p role="status">{t("next.settings.saved")}</p>}
           <PrimaryButton
             testId={testIds.tableAction("i2p-save")}
             disabled={
               fetching ||
-              mismatch ||
-              !Object.keys(input).length ||
-              (!draft.ipv4 && !draft.ipv6)
+              (!pendingRead &&
+                (mismatch || !dirty || (!draft.ipv4 && !draft.ipv6)))
             }
             onClick={() => void save()}
           >
-            {fetching ? t("settings.saving") : t("next.settings.saveChanges")}
+            {fetching
+              ? t("settings.saving")
+              : pendingRead
+                ? t("next.networking.retry")
+                : t("next.settings.saveChanges")}
           </PrimaryButton>
         </div>
       </fieldset>

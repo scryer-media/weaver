@@ -221,6 +221,66 @@ async fn relay_without_sources_is_blocked_before_binding() {
 }
 
 #[tokio::test]
+async fn blocked_router_rejects_queued_opens_and_a_new_source_starts_a_fresh_generation() {
+    let store = Arc::new(recovery::tests::Fake::default());
+    let (_, mut clock, _, mut configured) = fixture_with_store(
+        Arc::new(crate::acceptance::Empty::default()),
+        false,
+        store.clone(),
+    );
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let (handle, requests) = active.addresses(1).unwrap();
+    let mut open = Box::pin(handle.open_address(Default::default()));
+    assert!(futures::poll!(&mut open).is_pending());
+    let (status, _) = watch::channel(active.diagnostics(Owner::Router));
+    let (stop, stopping) = watch::channel(false);
+    {
+        let mut drive = Box::pin(active.drive(&mut clock, requests, vec![], stopping, &status));
+        assert!(futures::poll!(&mut drive).is_pending());
+        assert_eq!(status.borrow().state, State::Blocked(Reason::NeedsSources));
+        assert!(matches!(
+            futures::poll!(&mut open),
+            std::task::Poll::Ready(Err(address::Error::Down))
+        ));
+        assert!(matches!(
+            futures::poll!(Box::pin(handle.open_address(Default::default()))),
+            std::task::Poll::Ready(Err(address::Error::Down))
+        ));
+        stop.send_replace(true);
+        drive.await.unwrap();
+    }
+    assert!(matches!(
+        active.shutdown(&clock).await.unwrap(),
+        Shutdown::Stopped
+    ));
+    drop(configured);
+
+    // Source changes replace the generation while retaining its store.
+    let source = Arc::new(Held::default());
+    let (_, clock, _, next) = fixture_with_store(source.clone(), false, store);
+    let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
+    let control = next.serve(clock, vec![signer]).await.unwrap();
+    source.started.notified().await;
+    assert!(!control.is_finished());
+    assert!(matches!(
+        handle.open_address(Default::default()).await,
+        Err(address::Error::Down)
+    ));
+    control.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn empty_sources_never_bind_an_outbound_socket() {
     let (clock, net, configured) = fixture(Arc::new(crate::acceptance::Empty::default()));
     let control = configured.serve(clock, Vec::new()).await.unwrap();

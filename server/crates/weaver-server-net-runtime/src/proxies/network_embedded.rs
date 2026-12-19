@@ -125,7 +125,8 @@ struct Running {
     #[cfg(feature = "test-support")]
     applied: watch::Sender<(Option<u32>, Option<u32>)>,
     control: Option<Control>,
-    relay: bool,
+    // Fixed at start, even while endpoint verification revokes the sockets.
+    discovering: bool,
     lifetime: watch::Sender<()>,
     names: Arc<Mutex<names::Names>>,
     sockets: Arc<router::Sockets>,
@@ -190,6 +191,13 @@ impl Registry {
         probing: bool,
     ) -> Result<Arc<dyn TunnelProvider>, RouteError> {
         let mut routes = self.routes.lock().expect("router routes");
+        // Shutdown closes admission before taking its snapshot under this
+        // lock. Every instance must either be in that snapshot or refused.
+        if self.mutations.is_closed() {
+            return Err(RouteError::Refused(
+                NetworkRefusal::ProxyI2pBuiltinUnavailable,
+            ));
+        }
         routes.retain(|_, r| r.strong_count() != 0);
         let session = route.session.clone();
         let instance = if let Some(instance) = routes.get(&route.key).and_then(Weak::upgrade) {

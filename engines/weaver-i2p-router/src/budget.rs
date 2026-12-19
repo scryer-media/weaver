@@ -424,6 +424,25 @@ impl Budget {
             .map_err(|_| pool.refused(class))
     }
 
+    /// Transfer part of a general reservation without releasing it to
+    /// waiters or counting the same bytes twice in the high water mark.
+    pub(crate) fn split(
+        &self,
+        class: Class,
+        from: &mut Charge,
+        bytes: usize,
+    ) -> Result<Charge, Error> {
+        let pool = &self.pools[class as usize];
+        if !Arc::ptr_eq(&pool.permits, from.permit.semaphore()) {
+            return Err(Error::InvalidLimit);
+        }
+        let permit = from.permit.split(bytes).ok_or(Error::InvalidLimit)?;
+        Ok(Charge {
+            pool: pool.clone(),
+            permit,
+        })
+    }
+
     pub fn charge(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[class as usize];
         if bytes > pool.general {

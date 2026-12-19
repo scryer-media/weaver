@@ -89,7 +89,7 @@ impl I2pRouterStatus {
             state: state_name,
             reason,
             supported: weaver_server_core::proxies::BUILT_IN_I2P_SUPPORTED,
-            outbound_only: details.as_ref().map(|d| !d.inbound),
+            outbound_only: details.as_ref().map(|d| d.outbound_only),
             source_issues: details
                 .as_ref()
                 .filter(|_| show_issues)

@@ -948,7 +948,7 @@ async fn import_sqlite(
             )));
         }
         validate_sqlite_counts(&mut conn, &restored).await?;
-        I2pSettings::validate_restored(&mut SqlConn::Sqlite(&mut conn)).await?;
+        restore_i2p_settings(&mut SqlConn::Sqlite(&mut conn)).await?;
         move_older_bandwidth_cap(
             &mut SqlConn::Sqlite(&mut conn),
             source_schema_version,
@@ -1055,7 +1055,7 @@ async fn import_postgres(
         ));
     }
     validate_postgres_counts(&mut tx, &restored).await?;
-    I2pSettings::validate_restored(&mut SqlConn::Postgres(&mut tx)).await?;
+    restore_i2p_settings(&mut SqlConn::Postgres(&mut tx)).await?;
     repair_postgres_sequences(&mut tx).await?;
     move_older_bandwidth_cap(
         &mut SqlConn::Postgres(&mut tx),
@@ -1078,6 +1078,20 @@ async fn import_postgres(
     name_older_history_releases(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     trim_older_server_list(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     tx.commit().await.map_err(db_err)
+}
+
+async fn restore_i2p_settings(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
+    // Validate the original pair before removing it. A matching route key
+    // (e.g. System) does not establish ownership of the source host's IP.
+    // Clearing only the binding could silently opt the new host into discovery.
+    I2pSettings::validate_restored(conn).await?;
+    conn.execute(
+        "UPDATE i2p_router_settings SET public_route = NULL, public_endpoint = NULL, relaying = 0
+         WHERE id = 1 AND public_endpoint IS NOT NULL",
+        &[],
+    )
+    .await?;
+    Ok(())
 }
 
 // A bundle written before egresses kept download quotas can carry the
@@ -2452,6 +2466,57 @@ mod logical_reader_tests {
         let error = validate_manifest_tables(&expected, &export).unwrap_err();
 
         assert!(error.to_string().contains("missing [servers]"));
+    }
+
+    #[tokio::test]
+    async fn i2p_restore_requires_new_consent_for_an_explicit_relay_endpoint() {
+        use weaver_server_db::persistence::i2p::SqlRouterStore;
+
+        const TABLE: &str = "i2p_router_settings";
+        let db = Database::open_in_memory().unwrap();
+        let store = SqlRouterStore::new(db.datastore(), &EncryptionKey::generate()).unwrap();
+        let mut saved = I2pSettings {
+            listen_port: Some(17777),
+            ..Default::default()
+        };
+        saved.router.relay = Some(Default::default());
+        saved.automatic.tcp = false;
+        saved.router.limits.links = 91;
+        store.save_settings(&saved).await.unwrap();
+        let mut archive = db.export_logical_backup().unwrap();
+        let tables = archive.staging.path().join("tables");
+
+        // A relay configured for automatic discovery has no binding to drop.
+        db.import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap();
+        assert!(store.settings().await.unwrap() == saved);
+
+        // Restoring on the same route must not republish the old address
+        // or start discovering a replacement without an explicit opt-in.
+        let bound = rewrite_table_objects(archive.staging.path(), TABLE, |row| {
+            row.insert("public_route".into(), encode_blob(&[7; 32]));
+            row.insert("public_endpoint".into(), "192.0.2.1:17777".into());
+            Ok(())
+        })
+        .unwrap();
+        archive.tables.insert(TABLE.into(), bound);
+        db.import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap();
+        saved.router.relay = None;
+        assert!(store.settings().await.unwrap() == saved);
+
+        // The original binding must still pass validation before it is cleared.
+        let malformed = rewrite_table_objects(archive.staging.path(), TABLE, |row| {
+            row.insert("public_endpoint".into(), "invalid".into());
+            Ok(())
+        })
+        .unwrap();
+        archive.tables.insert(TABLE.into(), malformed);
+        let error = db
+            .import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid I2P router settings"));
+        assert!(store.settings().await.unwrap() == saved);
     }
 
     #[tokio::test]

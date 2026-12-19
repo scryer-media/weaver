@@ -79,6 +79,8 @@ fn idle_lifecycle(mtu: Option<u16>) {
                 .clone();
             if mtu.is_some() {
                 assert!(start.udp_links > 0);
+            } else {
+                assert!(start.tcp_links > 0);
             }
             let mut sampler = Command::new("python3")
                 .args(["-B", "tests/interop/measure.py"])
@@ -125,6 +127,9 @@ fn idle_lifecycle(mtu: Option<u16>) {
             assert!(result.success());
             assert_eq!(end.tcp_links + end.udp_links, 0);
             assert_eq!(end.builds.inbound + end.builds.outbound, 0);
+            // A disconnected router can also be quiet. Require successful
+            // replacement builds during the full idle interval.
+            assert!(end.builds.success - start.builds.success >= 2);
             assert!((wakes as f64) < elapsed);
             assert!(
                 parks > 0 && parks as f64 <= elapsed,

@@ -12,6 +12,7 @@ pub(super) fn sample_i2p() -> Snapshot {
         state: State::Ready,
         settings: Default::default(),
         inbound: false,
+        outbound_only: true,
         known_routers: 101,
         tcp_links: 2,
         udp_links: 3,

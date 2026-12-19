@@ -91,6 +91,42 @@ fn ack_ranges_match_the_specification_and_old_packets_stay_outside_the_window() 
 }
 
 #[test]
+fn full_window_does_not_consume_a_reserved_udp_frame() {
+    let budget = Budget::configured(64).unwrap();
+    let mut sender = data(&budget);
+    let now = epoch();
+    for id in 1..=256 {
+        sender.queue(wire(id, 32), now, 0).unwrap();
+    }
+    let bytes = wire(257, 1024);
+    let mut frame = budget
+        .charge(Class::Links, send_bytes(bytes.len()))
+        .unwrap();
+    let full = budget.used(Class::Links);
+    assert!(matches!(
+        sender.queue_frame(&bytes, Priority::Own, now, 0, Some(&mut frame)),
+        Err(Error::Full)
+    ));
+    assert_eq!(budget.used(Class::Links), full);
+
+    let out = sender.output(now, 0).unwrap().unwrap();
+    let ack = Block::Ack {
+        through: out.number,
+        count: 0,
+        ranges: &[],
+    };
+    sender.input(0, false, &[ack], now, 0).unwrap();
+    let before = budget.used(Class::Links);
+    sender
+        .queue_frame(&bytes, Priority::Own, now, 0, Some(&mut frame))
+        .unwrap();
+    drop(frame);
+    assert_eq!(budget.used(Class::Links), before);
+    drop(sender);
+    assert_eq!(budget.used(Class::Links), 0);
+}
+
+#[test]
 fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
     let budget = Budget::configured(64).unwrap();
     let mut sender = Data::new(budget.clone(), MIN_UDP, 0, 0).unwrap();

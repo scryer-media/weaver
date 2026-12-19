@@ -20,9 +20,9 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
   const key = randomUUID();
   // Secondary evidence: never replace pre-existing bootstrap trust.
   const before = await graphql<{
-    i2pRouterSettings: { dnsProfileId: number | null; memoryMib: number; autoMemory: boolean };
+    i2pRouterSettings: { dnsProfileId: number | null; memoryMib: number; autoMemory: boolean; reachability: string };
     i2pBootstrap: { sources: string[]; signers: unknown[]; su3Sha256: string | null };
-  }>(request, "{ i2pRouterSettings { dnsProfileId memoryMib autoMemory } i2pBootstrap { sources su3Sha256 signers { name } } }");
+  }>(request, "{ i2pRouterSettings { dnsProfileId memoryMib autoMemory reachability } i2pBootstrap { sources su3Sha256 signers { name } } }");
   expect(before.i2pBootstrap).toEqual({ sources: [], signers: [], su3Sha256: null });
   expect(before.i2pRouterSettings.dnsProfileId).toBeNull();
   // Fixture setup: dismiss the unrelated first-run Usenet provider wizard.
@@ -70,6 +70,9 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await action("i2p-limits").click();
     const memory = router.getByTestId(field("memoryMib"));
     const auto = router.getByTestId(field("autoMemory"));
+    const relay = router.getByTestId(field("relay"));
+    await expect(relay, "a fresh router is client-only").not.toBeChecked();
+    await choose(page, router, field("reachability"), "FIREWALLED");
     if (before.i2pRouterSettings.autoMemory) {
       await expect(memory, "automatic memory follows the hardware profile").toHaveCount(0);
       await auto.click();
@@ -94,6 +97,8 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await page.getByTestId(testIds.tableAction("i2p-router")).click();
     await action("i2p-limits").click();
     await expect(memory, "the shared memory limit survived a reload").toHaveValue(changed);
+    await expect(relay, "a firewalled client stays out of transit service").not.toBeChecked();
+    await expect(router.getByTestId(testIds.selected(field("reachability"), "FIREWALLED")), "the saved reachability policy survived a reload").toBeVisible();
     await expect(router.getByTestId(testIds.selected(field("routerDns"), String(profileId))), "the DNS binding survived a reload").toBeVisible();
     await memory.fill(String(before.i2pRouterSettings.memoryMib));
     await memory.blur();
@@ -120,6 +125,7 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await graphql(request, "mutation { replaceI2pBootstrap(input:{sources:[],signers:[]}) }");
     await graphql(request, "mutation($input:I2pRouterSettingsInput!){ saveI2pRouterSettings(input:$input) }",
       { input: { dnsProfileId: before.i2pRouterSettings.dnsProfileId,
+        reachability: before.i2pRouterSettings.reachability,
         memoryMib: before.i2pRouterSettings.autoMemory ? null : before.i2pRouterSettings.memoryMib } });
     if (profileId !== undefined) await deleteDnsProfile(request, profileId);
     await deleteDnsServerList(request, list.id);

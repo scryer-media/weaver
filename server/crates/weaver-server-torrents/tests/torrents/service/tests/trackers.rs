@@ -1057,6 +1057,15 @@ async fn the_rule_a_tracker_edit_picks_is_the_one_a_restart_reads() {
 // the attach waits for its route's session.
 #[tokio::test(flavor = "current_thread")]
 async fn a_tracker_edit_racing_an_attach_reaches_the_session() {
+    tracker_edit_during_attach(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_tracker_added_and_removed_during_attach_still_puts_the_session_on_i2p() {
+    tracker_edit_during_attach(true).await;
+}
+
+async fn tracker_edit_during_attach(i2p: bool) {
     use std::task::Poll;
 
     let a = "http://a.invalid/announce";
@@ -1091,6 +1100,12 @@ async fn a_tracker_edit_racing_an_attach_reaches_the_session() {
             .is_none(),
         "the attach finished before the edit"
     );
+    if i2p {
+        rig.service
+            .add_trackers(job_id, vec![vec!["http://tracker.i2p/announce".into()]])
+            .await
+            .unwrap();
+    }
     rig.service
         .replace_trackers(job_id, vec![(0, b.into())])
         .await
@@ -1098,6 +1113,7 @@ async fn a_tracker_edit_racing_an_attach_reaches_the_session() {
     rig.routes.unanswered.send_replace(false);
     attach.await;
 
+    assert_eq!(handle_of(&rig.service, job_id).await.is_i2p(), i2p);
     assert_eq!(
         handle_of(&rig.service, job_id)
             .await

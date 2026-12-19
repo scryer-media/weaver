@@ -50,8 +50,10 @@ def report(name, first, last, elapsed, messages):
 if messages and sys.stdin.buffer.read(1) != b"+":
     sys.exit("Missing warmup signal")
 first = {peer: hop(peer, identities[peer]) for peer in peers}
-start = time.monotonic()
+# Include all marker activity in the counters and neither sample's cost
+# in the time allowance.
 first_host = host()
+start = time.monotonic()
 if messages:
     print("+", end="", flush=True)
     count = sys.stdin.buffer.read(4)
@@ -72,8 +74,8 @@ else:
     for _ in range(samples):
         if hop(endpoint, identities[endpoint])[0] != first[endpoint][0]:
             sys.exit("i2pd thread set changed during idle measurement")
-last_host = host()
 elapsed = time.monotonic() - start
+last_host = host()
 last = {peer: hop(peer, identities[peer]) for peer in peers}
 report("weaver", first_host, last_host, elapsed, messages)
 for peer in peers:

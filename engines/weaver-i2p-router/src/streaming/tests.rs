@@ -536,6 +536,7 @@ async fn replacement_drains_a_lost_flight_without_fresh_data_or_false_stalls() {
 async fn dispatch_starts_the_timer_and_late_ack_cancels_queued_repair() {
     let mut pair = Pair::new();
     let (mut left, _right) = pair.connect().await;
+    measure_resends();
     left.write_all(b"once").await.unwrap();
     let (first, dispatch) = pair.routed(true, 600).await.unwrap();
     pair.sim.advance(Duration::from_secs(10));
@@ -577,6 +578,46 @@ async fn dispatch_starts_the_timer_and_late_ack_cancels_queued_repair() {
     drop(dispatch);
     assert!(pair.routed(true, 600).await.is_none());
     assert!(pair.a.flows.values().next().unwrap().tx.empty());
+    let counts = observed_resends();
+    assert_eq!(counts.attempted_bytes, first.data.len() as u64);
+    assert_eq!(counts.committed_bytes, 0);
+    assert_eq!(counts.fresh_probes, 0);
+}
+
+#[tokio::test]
+async fn measured_resends_separate_fresh_probes_and_cut_at_batch_commit() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    left.write_all(b"first").await.unwrap();
+    let (first, token) = pair.routed(true, 600).await.unwrap();
+    token.unwrap().sent(pair.env.now());
+    pair.a.drain_receipts();
+    let delay = Duration::from_millis(250);
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    flow.lane.coalesce_until = Some(pair.env.now() + Duration::from_secs(2));
+    flow.tx.rto = delay;
+
+    measure_resends();
+    pair.sim.advance(delay);
+    left.write_all(b"probe").await.unwrap();
+    let (probe, token) = pair.routed(true, 600).await.unwrap();
+    assert_ne!(first.data, probe.data);
+    token.unwrap().sent(pair.env.now());
+    pair.sim.advance(delay);
+    let (repair, token) = pair.routed(true, 600).await.unwrap();
+    assert_eq!(repair.data, first.data);
+    let bytes = repair.data.len() as u64;
+    let scheduled = observed_resends();
+    assert_eq!(scheduled.attempted_bytes, bytes);
+    assert_eq!(scheduled.committed_bytes, 0);
+    assert_eq!(scheduled.fresh_probes, 1);
+
+    measure_resends();
+    token.unwrap().sent(pair.env.now());
+    let committed = observed_resends();
+    assert_eq!(committed.attempted_bytes, 0);
+    assert_eq!(committed.committed_bytes, bytes);
+    assert_eq!(committed.fresh_probes, 0);
 }
 
 #[tokio::test]

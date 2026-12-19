@@ -120,6 +120,8 @@ def check_idle(delta, elapsed, *, require_schedstats=False):
         value = delta.get(name)
         if value is None or not 0 <= value <= elapsed:
             raise ValueError(f"Idle {name} outside budget ({value} over {elapsed:.3f} s)")
+    if require_schedstats and delta.get("wakeups") == 0:
+        raise ValueError("Idle scheduler wakeup counter did not advance during the lifecycle")
     if require_schedstats and "wakeups" not in counters:
         raise ValueError("Idle scheduler wakeups unverified: need enabled Linux schedstats for every thread")
     return counters

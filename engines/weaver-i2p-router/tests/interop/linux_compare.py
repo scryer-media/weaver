@@ -8,6 +8,8 @@ executable at target/i2p-interop/native. Run with a mode and one or more
 origin names in the desired order. Parallel requests two one-hop tunnels
 per direction on each side, with three streams. Only the router process is
 charged, including its application socket, workers and ongoing upkeep.
+Set WEAVER_I2P_QUALIFY_PARALLEL=1 with parallel weaver to run an unmeasured
+i2pd preflight on the same destination and require live two-path evidence.
 """
 
 import base64
@@ -15,6 +17,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import os
+import re
 import subprocess
 import sys
 from threading import Thread
@@ -183,7 +186,7 @@ def tunnel_counts(ids, role, trace):
     return {name: tuple(map(int, data.split())) for name, data in counts.items()}
 
 
-def report_tunnels(before, after):
+def report_tunnels(before, after, *, qualify=False):
     # Build counts include replacements. They cannot certify simultaneous
     # membership or actual use by i2pd, even when both joins are visible.
     require(before.keys() == after.keys(), "changed tunnel probes")
@@ -196,11 +199,65 @@ def report_tunnels(before, after):
         enough = "yes" if min(inbound, outbound) >= 2 else "no"
         print(f"warmup_router={name} {left}={inbound} {right}={outbound} "
               f"two_each_observed={enough}", flush=True)
+        if qualify:
+            require(min(inbound, outbound) >= 2, "missing parallel build evidence")
 
 
-def transfer(ids, role, mode, waves):
-    def ready(child):
-        require(exact(child.stdout, 1) == b"+", "missing transfer barrier")
+def ready(child):
+    require(exact(child.stdout, 1) == b"+", "missing transfer barrier")
+
+
+def preflight(start, pipe, peer, remote, waves):
+    # Preserve East's transient SAM session through both runs. Finish all
+    # previous receipts before allowing the native router to look it up.
+    _, command, width = plan("parallel", waves)[0]
+    origin = start(compare.command(pipe, "linux-origin")
+                   + ["i2pd", str(width), str(waves), "preflight"])
+    origin.stdin.write(remote + b"\n")
+    peer.stdin.write(b"PREFLIGHT " + command)
+    for _ in range(width):
+        ready(peer)
+        origin.stdin.write(b"+")
+    ready(origin)
+    origin.stdin.write(b"+")
+    verified = int.from_bytes(exact(origin.stdout, 8), "big")
+    check_delivery("parallel", waves, width, verified)
+    origin.stdin.write(b"+")
+    ready(origin)
+    ready(peer)
+    origin.stdin.write(b"+")
+    require(origin.wait() == 0, "parallel preflight failed")
+    print(f"preflight=i2pd sampled=false checked_bytes={verified}", flush=True)
+
+
+def qualify_paths(output):
+    # Consume the entire pipe even on malformed evidence. Keep only
+    # validated aggregate counters from the isolated native test.
+    pattern = (rb"native_ready_inbound=(\d{1,3}) native_ready_outbound=(\d{1,3}) "
+               rb"fresh_via=(\d{1,3}) fresh_leases=(\d{1,3}) "
+               rb"live_lease_choices_min=(\d{1,3}) live_lease_choices_max=(\d{1,3}) "
+               rb"parallel_observed=(true|false)")
+    seen = 0
+    sample = None
+    for row in iter(lambda: output.readline(4096), b""):
+        if row.startswith(b"native_ready_inbound="):
+            seen += 1
+            sample = re.fullmatch(pattern, row.rstrip())
+        elif re.fullmatch(rb"measured_stream_resend_bytes=\d{1,20} "
+                          rb"measured_stream_resend_attempt_bytes=\d{1,20} "
+                          rb"measured_fresh_probe_segments=\d{1,20}", row.rstrip()):
+            print(row.rstrip().decode("ascii"), flush=True)
+    require(seen == 1 and sample, "missing or ambiguous native path evidence")
+    inbound, outbound, via, leases, low, high = map(int, sample.groups()[:6])
+    print(sample.group().decode("ascii"), flush=True)
+    require(inbound == outbound == 4 and 2 <= low <= high <= 16,
+            "two live remote leases were not continuously available")
+    require(via >= 2 and leases >= 2 and sample[7] == b"true",
+            "fresh sends did not use two native tunnels and two remote leases")
+
+
+def transfer(ids, role, mode, waves, *, qualify=False):
+    require(not qualify or (role, mode) == ("weaver", "parallel"), "unexpected qualification")
 
     def start(args):
         child = stack.enter_context(subprocess.Popen(
@@ -216,7 +273,8 @@ def transfer(ids, role, mode, waves):
         if mode == "parallel":
             print(f"origin={role} mode=parallel requested_inbound=2 requested_outbound=2 "
                   "length=1 i2pd_active_paths=unverified comparable=false", flush=True)
-            before = tunnel_counts(ids, role, trace)
+            probe_role = "i2pd" if qualify else role
+            before = tunnel_counts(ids, probe_role, trace)
         peers, remotes, targets = [], [], []
         for action, _, _ in paths:
             args = compare.command(ids["pipe"], action)
@@ -231,6 +289,8 @@ def transfer(ids, role, mode, waves):
             targets.append(target)
             lab.await_publication(("i2pd", *lab.HOPS),
                                   base64.b32encode(target).lower().rstrip(b"="))
+        if qualify:
+            preflight(start, ids["pipe"], peers[0], remotes[0], waves)
         extra = [] if mode in ("fast", "shared") else [mode]
         origin = start(compare.command(ids["pipe"], "linux-origin")
                        + [role, str(width), str(waves), *extra])
@@ -241,6 +301,8 @@ def transfer(ids, role, mode, waves):
             lab.podman("exec", identity, "chmod", "755", "/tmp/native")
             subprocess.run(["podman", "exec", "-i", identity, "sh", "-ec",
                             "cat > destination.bin"], input=b"".join(targets), check=True)
+            if qualify:
+                reader = stack.enter_context(ThreadPoolExecutor(max_workers=1))
             router = stack.enter_context(subprocess.Popen([
                 "podman", "exec", "--env", f"LAB_STREAMS={width}",
                 "--env", f"LAB_WAVES={waves + WARMUP}",
@@ -250,8 +312,10 @@ def transfer(ids, role, mode, waves):
                 "sh", "-ec", 'echo $$ > /tmp/interop.pid; exec ./native '
                 '--ignored --exact tcp::tests::torrent::multi::native::private_native_origin '
                 '--nocapture',
-            ]))
+            ], stdout=subprocess.PIPE if qualify else None, stderr=subprocess.STDOUT if qualify else None))
             stack.callback(router.terminate)
+            if qualify:
+                evidence = reader.submit(qualify_paths, router.stdout)
             Thread(target=watch_router, args=(router, origin, peers), daemon=True).start()
         for peer, (_, command, count) in zip(peers, paths, strict=True):
             peer.stdin.write(b"FINAL " + command)
@@ -261,7 +325,7 @@ def transfer(ids, role, mode, waves):
         print(f"origin={role} stage=warmup", flush=True)
         ready(origin)
         if mode == "parallel":
-            report_tunnels(before, tunnel_counts(ids, role, trace))
+            report_tunnels(before, tunnel_counts(ids, probe_role, trace), qualify=qualify)
         sampler = start(["podman", "exec", "-i", identity, "sh", "-ec", SAMPLE,
                          "measure", "native" if role == "weaver" else "i2pd-daemon"])
         if trace:
@@ -299,16 +363,21 @@ def transfer(ids, role, mode, waves):
         require(all(peer.wait() == 0 for peer in peers), "echo failed")
         if trace:
             after = java_end.result()
-            current, _ = east_end.result()
+            current, last_retry = east_end.result()
             compare.java_timeline(ids["java"], drops, after)
             delta = [a - b for a, b in zip(after, drops, strict=True)]
             absent = current - missing
-            require(min(delta) >= 0 and absent >= 0, "counter reset")
+            repeated = last_retry - retries
+            require(min(delta) >= 0 and absent >= 0 and repeated >= 0, "counter reset")
             print(f"origin={role} per_tunnel={delta[0]} shared={delta[1]} "
                   f"gateway={delta[2]} endpoint={delta[3]} participant={delta[4]} "
                   f"short_gateway={delta[5]} short_endpoint={delta[6]} "
-                  f"east_missing_outbound={absent}", flush=True)
+                  f"east_missing_outbound={absent} east_retries={repeated}", flush=True)
+        if qualify:
+            evidence.result()
         report(role, first, last, verified, mode)
+        if qualify:
+            print("parallel_qualified=true preflight_sampled=false", flush=True)
 
 
 if __name__ == "__main__":
@@ -318,6 +387,9 @@ if __name__ == "__main__":
             and all(role in ("weaver", "i2pd") for role in sys.argv[2:]),
             "expected fast|shared|parallel|mixed|duplex|replacement|blackout followed by origin names")
     mode = sys.argv[1]
+    qualify = os.environ.get("WEAVER_I2P_QUALIFY_PARALLEL") == "1"
+    if qualify:
+        require(sys.argv[1:] == ["parallel", "weaver"], "qualification requires parallel weaver")
     if mode in ("replacement", "blackout"):
         require(sys.argv[2:] == ["weaver"], "native recovery probes require weaver alone")
         print(f"recovery_probe={mode} comparable=false", flush=True)
@@ -326,4 +398,4 @@ if __name__ == "__main__":
     ids = compare.checked("check")
     compare.require_stock(ids)
     for role in sys.argv[2:]:
-        transfer(ids, role, mode, waves)
+        transfer(ids, role, mode, waves, qualify=qualify)

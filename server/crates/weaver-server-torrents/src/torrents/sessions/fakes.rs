@@ -64,6 +64,7 @@ pub fn pool_ladder(pool: u32) -> LegPath {
 #[derive(Default)]
 pub struct FakeRoutes {
     pub proxies: Mutex<BTreeMap<String, u32>>,
+    pub last_naming: Mutex<Option<TorrentScope>>,
     // The scopes routed through a pool: the pool, and its members in order.
     pub pools: Mutex<BTreeMap<String, (u32, Vec<u32>)>>,
     // The scopes routed through a ladder of several exits, in order.
@@ -472,6 +473,7 @@ impl Routes for FakeRoutes {
 
     // Through the legs, each scope's torrents name by its route's profile.
     fn scope_names(&self, plan: &RoutePlan) -> Option<Arc<NamesSlot>> {
+        *self.last_naming.lock().unwrap() = Some(plan.scope);
         if !self.through_legs.load(Ordering::SeqCst) {
             return None;
         }

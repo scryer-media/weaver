@@ -3,14 +3,14 @@
 
 use weaver_server_db::persistence::{
     StateError,
-    sql_runtime::{SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_engine},
+    sql_runtime::{Commit, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_engine},
 };
 use weaver_server_settings::settings::model::tracker_host;
 
 use super::model::{
     FilePriority, KeptIntent, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
-    TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEntry, UnpackEnd,
-    file_priorities_str, named_by_str,
+    TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEdit, TrackerEntry,
+    UnpackEnd, file_priorities_str, named_by_str, on_i2p,
 };
 use super::pieces::Kept;
 use super::queries::{
@@ -39,6 +39,48 @@ const TRACKER_CONFLICT: &str = " ON CONFLICT (job_id, tier, url_key) DO NOTHING"
 const TRACKER_HOST_INSERT: &str = "INSERT INTO tracker_hosts (host) VALUES ";
 const TRACKER_HOST_ROW: &str = "({})";
 const TRACKER_HOST_CONFLICT: &str = " ON CONFLICT (host) DO NOTHING";
+
+// A change of trackers and its sticky mark commit together. A tracker
+// removed before the next restart cannot then put the torrent back on IP.
+async fn mark_i2p_tx(
+    tx: &mut SqlTx<'_>,
+    ids: &[i64],
+    observe: bool,
+) -> Result<Option<i64>, StateError> {
+    let mut changed = None;
+    for chunk in ids.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
+        tx, 1,
+    )) {
+        let placeholders = vec!["{}"; chunk.len()].join(", ");
+        let args: Vec<_> = chunk.iter().copied().map(SqlArg::I64).collect();
+        let sql = format!(
+            "UPDATE torrents SET i2p = TRUE WHERE job_id IN ({placeholders}) AND i2p = FALSE"
+        );
+        if !observe || changed.is_some() {
+            tx.execute(&sql, &args).await?;
+        } else {
+            let query = match tx {
+                SqlTx::Postgres(_) => format!(
+                    "WITH marked AS ({sql} RETURNING job_id) SELECT job_id FROM marked LIMIT 1"
+                ),
+                SqlTx::Sqlite(_) => format!("{sql} RETURNING job_id"),
+            };
+            changed = tx
+                .fetch_optional(&query, &args)
+                .await?
+                .map(|row| row.i64("job_id"))
+                .transpose()?;
+        }
+    }
+    Ok(changed)
+}
+
+pub struct TrackerBatch {
+    pub written: std::collections::HashSet<JobId>,
+    // Only an actual transition returned by the write can prove the
+    // transaction landed. A previously set mark proves nothing.
+    pub changed: Option<i64>,
+}
 
 // A torrent's tracker rows (`insert_tracker_rows`).
 pub async fn insert_trackers(
@@ -1581,35 +1623,12 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         job_id: JobId,
         trackers: &[TrackerEntry],
     ) -> Result<bool, StateError> {
-        let id = stored(job_id.0)?;
-        let trackers = trackers.to_vec();
-        let key = self.borrow().encryption_key().cloned();
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_torrent_trackers", |tx| {
-                let trackers = trackers.clone();
-                let key = key.clone();
-                Box::pin(async move {
-                    let known = tx
-                        .fetch_optional(
-                            "SELECT job_id FROM torrents WHERE job_id = {}",
-                            &[SqlArg::I64(id)],
-                        )
-                        .await?;
-                    if known.is_none() {
-                        return Ok(false);
-                    }
-                    tx.execute(
-                        "DELETE FROM torrent_trackers WHERE job_id = {}",
-                        &[SqlArg::I64(id)],
-                    )
-                    .await?;
-                    insert_trackers(tx, id, &trackers, key.as_ref()).await?;
-                    Ok(true)
-                })
-            })
-            .await
-        })
+        let edit = TrackerEdit::new(job_id, trackers.to_vec(), false);
+        Ok(self
+            .set_torrents_trackers(vec![edit])?
+            .confirmed()?
+            .written
+            .contains(&job_id))
     }
 
     // The web seeds a magnet holds before its metainfo, as edited, in their
@@ -1725,6 +1744,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::I64(id),
         ];
         let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
+        let i2p = on_i2p(trackers);
         let trackers = trackers.to_vec();
         let held = held.to_vec();
         let datastore = self.borrow().datastore();
@@ -1761,6 +1781,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     )
                     .await?;
                     insert_trackers(tx, id, &trackers, key.as_ref()).await?;
+                    if i2p {
+                        mark_i2p_tx(tx, &[id], false).await?;
+                    }
                     tx.execute(
                         "DELETE FROM torrent_held_paths WHERE job_id = {}",
                         &[SqlArg::I64(id)],
@@ -1914,37 +1937,19 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // is not, in bind-limit chunks in one transaction, and never cleared.
     // Nothing is written for no torrents.
     fn mark_torrents_i2p(&self, job_ids: &[JobId]) -> Result<(), StateError> {
-        use weaver_server_db::persistence::sql_runtime::max_rows_for_engine;
-
         if job_ids.is_empty() {
             return Ok(());
         }
         let datastore = self.borrow().datastore();
-        let rows = max_rows_for_engine(datastore.engine(), 1);
-        let mut statements: Vec<(String, Vec<SqlArg>)> = Vec::new();
-        for chunk in job_ids.chunks(rows) {
-            let placeholders = vec!["{}"; chunk.len()].join(", ");
-            let args = chunk
-                .iter()
-                .map(|job_id| Ok(SqlArg::I64(stored(job_id.0)?)))
-                .collect::<Result<Vec<_>, StateError>>()?;
-            statements.push((
-                format!(
-                    "UPDATE torrents SET i2p = TRUE WHERE job_id IN ({placeholders}) AND i2p = FALSE"
-                ),
-                args,
-            ));
-        }
-        let statements = std::sync::Arc::new(statements);
+        let ids = job_ids
+            .iter()
+            .map(|id| stored(id.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ids = std::sync::Arc::new(ids);
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "mark_torrents_i2p", |tx| {
-                let statements = std::sync::Arc::clone(&statements);
-                Box::pin(async move {
-                    for (sql, args) in statements.iter() {
-                        tx.execute(sql, args).await?;
-                    }
-                    Ok(())
-                })
+                let ids = std::sync::Arc::clone(&ids);
+                Box::pin(async move { mark_i2p_tx(tx, &ids, false).await.map(|_| ()) })
             })
             .await
         })
@@ -2158,8 +2163,9 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
     fn torrents_made(&self, job_ids: &[JobId]) -> HashMap<JobId, MadeRead>;
     fn set_torrents_trackers(
         &self,
-        edits: &[(JobId, Vec<TrackerEntry>)],
-    ) -> Result<std::collections::HashSet<JobId>, StateError>;
+        edits: Vec<TrackerEdit>,
+    ) -> Result<Commit<TrackerBatch>, StateError>;
+    fn tracker_mark_after_commit(&self, id: i64) -> Result<Option<bool>, StateError>;
     fn set_torrents_unpack_in_force(&self, unpacks: &[(JobId, bool)]) -> Result<(), StateError>;
     fn clear_torrents_completed(&self, job_ids: &[JobId]) -> Result<(), StateError>;
     fn set_torrent_categories_and_forced(
@@ -2962,25 +2968,23 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
     // the torrents that exist, which alone are written.
     fn set_torrents_trackers(
         &self,
-        edits: &[(JobId, Vec<TrackerEntry>)],
-    ) -> Result<std::collections::HashSet<JobId>, StateError> {
+        edits: Vec<TrackerEdit>,
+    ) -> Result<Commit<TrackerBatch>, StateError> {
         if edits.is_empty() {
-            return Ok(std::collections::HashSet::new());
+            return Ok(Commit::Confirmed(TrackerBatch {
+                written: Default::default(),
+                changed: None,
+            }));
         }
-        let ids: Vec<(JobId, i64)> = edits
-            .iter()
-            .map(|(job_id, _)| Ok((*job_id, stored(job_id.0)?)))
+        let edits: Vec<(i64, TrackerEdit)> = edits
+            .into_iter()
+            .map(|edit| Ok((stored(edit.job_id.0)?, edit)))
             .collect::<Result<_, StateError>>()?;
-        let edits: Vec<(i64, Vec<TrackerEntry>)> = ids
-            .iter()
-            .zip(edits)
-            .map(|((_, id), (_, trackers))| (*id, trackers.clone()))
-            .collect();
         let edits = std::sync::Arc::new(edits);
         let key = self.borrow().encryption_key().cloned();
         let datastore = self.borrow().datastore();
-        let known = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_torrents_trackers", |tx| {
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_observed_transaction(&datastore, "set_torrents_trackers", |tx| {
                 let edits = std::sync::Arc::clone(&edits);
                 let key = key.clone();
                 Box::pin(async move {
@@ -3009,21 +3013,49 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     let rows: Vec<(i64, &TrackerEntry)> = edits
                         .iter()
                         .filter(|(id, _)| known.contains(id))
-                        .flat_map(|(id, trackers)| {
-                            trackers.iter().map(move |tracker| (*id, tracker))
+                        .flat_map(|(id, edit)| {
+                            edit.trackers.iter().map(move |tracker| (*id, tracker))
                         })
                         .collect();
                     insert_tracker_rows(tx, &rows, key.as_ref()).await?;
-                    Ok(known)
+                    let marked: Vec<_> = edits
+                        .iter()
+                        .filter_map(|(id, edit)| (edit.i2p && known.contains(id)).then_some(*id))
+                        .collect();
+                    let changed = mark_i2p_tx(tx, &marked, true).await?;
+                    let written = edits
+                        .iter()
+                        .filter_map(|(id, edit)| known.contains(id).then_some(edit.job_id))
+                        .collect();
+                    Ok(TrackerBatch { written, changed })
                 })
             })
             .await
-        })?;
-        Ok(ids
-            .into_iter()
-            .filter(|(_, id)| known.contains(id))
-            .map(|(job_id, _)| job_id)
-            .collect())
+        })
+    }
+
+    // The service still excludes every other writer of the torrent's
+    // mark. If the original backend still holds its row lock we cannot
+    // trust a snapshot yet. Refuse the read so the caller stays closed.
+    fn tracker_mark_after_commit(&self, id: i64) -> Result<Option<bool>, StateError> {
+        let db = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&db, "tracker_mark_after_commit", |tx| {
+                Box::pin(async move {
+                    let query = match tx {
+                        SqlTx::Postgres(_) => {
+                            "SELECT i2p FROM torrents WHERE job_id = {} FOR UPDATE NOWAIT"
+                        }
+                        SqlTx::Sqlite(_) => "SELECT i2p FROM torrents WHERE job_id = {}",
+                    };
+                    tx.fetch_optional(query, &[SqlArg::I64(id)])
+                        .await?
+                        .map(|row| row.bool("i2p"))
+                        .transpose()
+                })
+            })
+            .await
+        })
     }
 
     // Whether each of a batch of torrents unpacks, that column alone, in

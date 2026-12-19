@@ -11,7 +11,7 @@ use super::{Instance, NetDb, Route, unavailable};
 use std::sync::Weak;
 #[cfg(feature = "test-support")]
 use tokio::sync::watch;
-use weaver_i2p_router::driver::Reason;
+use weaver_i2p_router::driver::{self, Reason};
 use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
 use weaver_server_db::persistence::i2p::Settings;
 use weaver_server_net::bandwidth::limits::{ClassRates, tighter};
@@ -67,6 +67,15 @@ impl Route {
     }
 }
 
+// Discovery runs a hidden driver until a new generation can bind the
+// verified endpoint. Keep the requested relay policy on the instance.
+pub(super) fn driver_config(mut config: driver::Settings, discovering: bool) -> driver::Settings {
+    if discovering {
+        config.relay = None;
+    }
+    config
+}
+
 impl Instance {
     pub(super) fn with_hardware(&self, settings: Settings) -> Settings {
         settings.with_allowance(self.global.lock().expect("router bandwidth").allowance)
@@ -75,7 +84,7 @@ impl Instance {
     pub(super) async fn effective_limits(
         &self,
         settings: Settings,
-    ) -> Result<weaver_i2p_router::driver::Settings, TunnelError> {
+    ) -> Result<driver::Settings, TunnelError> {
         let r = &self.route;
         let mut config = settings.router;
         let cap = |rate: Option<u64>| -> Result<Option<u32>, TunnelError> {
@@ -126,27 +135,29 @@ impl Instance {
             .lock()
             .expect("router run")
             .as_ref()
-            .map(|run| run.effective);
-        let Some(current) = current else {
+            .map(|run| (run.effective, run.discovering));
+        let Some((current, discovering)) = current else {
             return Ok(());
         };
         let mut next = self.with_hardware(edit.unwrap_or(current));
         next.router = self.effective_limits(next).await?;
-        if !current.router.can_apply(next.router) {
+        let active = driver_config(current.router, discovering);
+        let config = driver_config(next.router, discovering);
+        if !active.can_apply(config) {
             // Structural limits size the driver's queues and sockets.
             // Keep its route and let the relay or next demand start the
             // replacement under the latest profile.
             self.shutdown_locked().await;
             return Ok(());
         }
-        if current.router != next.router {
+        if active != config {
             let update = self
                 .running
                 .lock()
                 .expect("router run")
                 .as_ref()
                 .and_then(|run| run.control.as_ref())
-                .map(|control| control.apply(next.router));
+                .map(|control| control.apply(config));
             if let Some(apply) = update {
                 apply.await.map_err(|_| unavailable())?;
             }
@@ -277,4 +288,40 @@ impl NetworkRuntime {
             .applied
             .subscribe()
     }
+}
+
+#[test]
+fn live_edits_keep_discovery_hidden_until_the_verified_generation() {
+    use weaver_i2p_router::relay::Options;
+
+    let saved = driver::Settings {
+        relay: Some(Options::default()),
+        ..Default::default()
+    };
+    let hidden = driver_config(saved, true);
+    let options = Options {
+        share_percent: 50,
+        max_tunnels: 120,
+        stop_after: std::time::Duration::from_secs(45),
+        ..Default::default()
+    };
+    let mut edited = driver::Settings {
+        relay: Some(options),
+        ..saved
+    };
+    // A policy-only edit has no effect on the hidden driver.
+    assert_eq!(driver_config(edited, true), hidden);
+    edited.limits.outbound_kib = Some(75);
+    assert!(saved.can_apply(edited));
+    // Applying the saved settings directly would retire this generation.
+    assert!(!hidden.can_apply(edited));
+    let live = driver_config(edited, true);
+    assert!(hidden.can_apply(live));
+    assert_eq!(live.relay, None);
+    assert_eq!(live.limits.outbound_kib, Some(75));
+
+    let verified = driver_config(edited, false);
+    assert_eq!(verified.relay, Some(options));
+    assert_eq!(verified.limits, live.limits);
+    assert!(!live.can_apply(verified));
 }

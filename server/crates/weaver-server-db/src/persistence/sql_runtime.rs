@@ -173,6 +173,22 @@ pub fn max_rows_for_tx(tx: &SqlTx<'_>, binds_per_row: usize) -> usize {
     max_rows_for_engine(engine, binds_per_row)
 }
 
+/// Only callers with an independent way to check the committed state may
+/// use the tentative result after a lost PostgreSQL acknowledgement.
+pub enum Commit<T> {
+    Confirmed(T),
+    Unknown(T, StateError),
+}
+
+impl<T> Commit<T> {
+    pub fn confirmed(self) -> SqlResult<T> {
+        match self {
+            Self::Confirmed(value) => Ok(value),
+            Self::Unknown(_, error) => Err(error),
+        }
+    }
+}
+
 pub struct SqlRuntime;
 
 impl SqlRuntime {
@@ -521,6 +537,20 @@ impl SqlRuntime {
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
+        Self::run_observed_transaction(datastore, op_name, op)
+            .await?
+            .confirmed()
+    }
+
+    pub async fn run_observed_transaction<T, F>(
+        datastore: &StoreDatastore,
+        op_name: &'static str,
+        op: F,
+    ) -> SqlResult<Commit<T>>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
         Self::transaction(datastore, op_name, false, op).await
     }
 
@@ -535,7 +565,9 @@ impl SqlRuntime {
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
-        Self::transaction(datastore, op_name, true, op).await
+        Self::transaction(datastore, op_name, true, op)
+            .await?
+            .confirmed()
     }
 
     #[expect(
@@ -547,7 +579,7 @@ impl SqlRuntime {
         op_name: &'static str,
         durable: bool,
         op: F,
-    ) -> SqlResult<T>
+    ) -> SqlResult<Commit<T>>
     where
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
@@ -612,7 +644,7 @@ impl SqlRuntime {
                     op_name,
                     started.elapsed(),
                 );
-                result
+                result.map(Commit::Confirmed)
             }
             StoreDatastore::Postgres { pool } => {
                 // Phase-aware retry. A begin/op failure applied nothing durable,
@@ -640,9 +672,9 @@ impl SqlRuntime {
                             .await
                             .map_err(|e| PostgresTxError::new(TxPhase::BeforeCommit, e))?
                     };
-                    tx.commit()
-                        .await
-                        .map_err(|e| PostgresTxError::new(TxPhase::Commit, e))?;
+                    if let Err(error) = tx.commit().await {
+                        return postgres_commit_failure(op_name, result, error);
+                    }
                     // Record the successful attempt's real duration only (retry
                     // sleeps and failed attempts are excluded).
                     weaver_server_base::runtime::perf_probe::record_sql_op(
@@ -650,7 +682,7 @@ impl SqlRuntime {
                         op_name,
                         started.elapsed(),
                     );
-                    Ok(result)
+                    Ok(Commit::Confirmed(result))
                 })
                 .await
             }
@@ -1406,6 +1438,24 @@ fn postgres_tx_retry_eligible(phase: TxPhase, error: &StateError) -> bool {
     }
 }
 
+// Preserve the tentative result only for a connection lost at COMMIT.
+// Definite failures take the existing phase-aware retry path unchanged.
+fn postgres_commit_failure<T>(
+    op_name: &str,
+    result: T,
+    error: StateError,
+) -> Result<Commit<T>, PostgresTxError> {
+    if !postgres_tx_retry_eligible(TxPhase::Commit, &error) && is_postgres_connection_error(&error)
+    {
+        Ok(Commit::Unknown(
+            result,
+            commit_outcome_unknown(op_name, error),
+        ))
+    } else {
+        Err(PostgresTxError::new(TxPhase::Commit, error))
+    }
+}
+
 // Run a Postgres transaction (`begin` + `op` + `commit`) with phase-aware
 // transient retries bounded by [`POSTGRES_TRANSIENT_RETRY_DELAYS`]. The closure
 // tags each failure with the phase it came from via [`PostgresTxError`]; the
@@ -1952,6 +2002,19 @@ mod tests {
             attempts.load(std::sync::atomic::Ordering::SeqCst),
             1 + POSTGRES_TRANSIENT_RETRY_DELAYS.len()
         );
+    }
+
+    #[test]
+    fn only_an_ambiguous_postgres_commit_retains_the_tentative_result() {
+        let lost = StateError::Database("connection_error; broken pipe".into());
+        let Ok(outcome @ Commit::Unknown(7, _)) = postgres_commit_failure("edit", 7, lost) else {
+            panic!("expected an unconfirmed result");
+        };
+        assert!(outcome.confirmed().is_err());
+        for message in ["sqlstate=40001", "sqlstate=23505"] {
+            let error = StateError::Database(message.into());
+            assert!(postgres_commit_failure("edit", 7, error).is_err());
+        }
     }
 
     #[tokio::test]

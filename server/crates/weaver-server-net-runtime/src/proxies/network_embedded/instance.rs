@@ -3,7 +3,7 @@
 
 //! Start one generation on demand and retain the writer permit until shutdown.
 
-use super::{Instance, Running, router, storage_handle, unavailable};
+use super::{Instance, Running, rates::driver_config, router, storage_handle, unavailable};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -78,7 +78,7 @@ impl Instance {
             _ => State::Degraded,
         };
         if let Some(run) = slot.take()
-            && run.relay
+            && run.effective.router.relay.is_some()
             && !self.stopped.load(Ordering::Acquire)
         {
             if let Some(endpoint) = run.sockets.next_endpoint() {
@@ -163,7 +163,7 @@ impl Instance {
                 weaver_i2p_router::IdentityError::Store(_) => self.blocked(Reason::Storage),
             })?;
         let settings = self.with_hardware(settings);
-        let mut config = self.effective_limits(settings).await?;
+        let config = self.effective_limits(settings).await?;
         let observed = *self.observed.lock().expect("router endpoint");
         let sockets = router::Sockets::with_observation(
             r.inner.clone(),
@@ -175,9 +175,7 @@ impl Instance {
         )
         .await
         .map_err(|_| self.blocked(Reason::NoTransport))?;
-        if sockets.discovering() {
-            config.relay = None;
-        }
+        let discovering = sockets.discovering();
         let accepted = store.bootstrap().await.map_err(storage)?;
         if settings.dns_profile_id.is_none()
             && accepted
@@ -196,11 +194,16 @@ impl Instance {
         let bootstrap = sockets
             .bootstrap_from(r.names.clone(), accepted.sources, Some(store.clone()))
             .map_err(|_| self.blocked(Reason::InvalidSources))?;
-        let configured = Configured::new(sockets.clone(), bootstrap, generation_store, config)
-            .map_err(|e| {
-                *self.state.lock().expect("router state") = State::failure(&e);
-                unavailable()
-            })?;
+        let configured = Configured::new(
+            sockets.clone(),
+            bootstrap,
+            generation_store,
+            driver_config(config, discovering),
+        )
+        .map_err(|e| {
+            *self.state.lock().expect("router state") = State::failure(&e);
+            unavailable()
+        })?;
         let mut entries = Vec::<NameTarget>::new();
         loop {
             let cursor = entries.last().map(|row| row.name.as_str());
@@ -247,7 +250,7 @@ impl Instance {
             #[cfg(feature = "test-support")]
             applied: watch::Sender::new((config.limits.inbound_kib, config.limits.outbound_kib)),
             control: Some(control),
-            relay: settings.router.relay.is_some(),
+            discovering,
             lifetime: watch::Sender::new(()),
             names: Arc::new(Mutex::new(names)),
             sockets,

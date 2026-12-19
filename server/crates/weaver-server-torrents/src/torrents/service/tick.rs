@@ -652,8 +652,9 @@ impl TorrentService {
                 }
                 // One whose job is still to come back is the restore pass's:
                 // it joins its route as its job is back, held there if the
-                // route is down.
-                if torrent.awaits_restore() {
+                // route is down. An unconfirmed tracker list stays held
+                // until a restart can read its authoritative rows.
+                if torrent.awaits_restore() || torrent.sealed.is_some() {
                     continue;
                 }
                 let terms = PeerTerms::of(&settings, rule);
@@ -713,16 +714,7 @@ impl TorrentService {
             }
         }
         for (job_id, plan, session) in renamed {
-            let naming = self.inner.sessions.scope_naming(&plan, &session).await;
-            let mut live = self.inner.live.lock().await;
-            if let Some(attached) = live
-                .get_mut(&job_id)
-                .and_then(|torrent| torrent.attached.as_mut())
-                .filter(|attached| Arc::ptr_eq(&attached.session, &session))
-            {
-                attached.names.follow(naming);
-                attached.scope = plan.scope;
-            }
+            self.follow_scope(job_id, &plan, &session).await;
         }
         for key in &outdated {
             self.inner.sessions.drop_route(key).await;
@@ -752,6 +744,46 @@ impl TorrentService {
         for job_id in unresolved {
             self.resolve(job_id).await;
         }
+    }
+
+    async fn follow_scope(&self, job_id: JobId, plan: &RoutePlan, session: &Arc<Session>) {
+        let naming = self.inner.sessions.scope_naming(plan, session).await;
+        let mut live = self.inner.live.lock().await;
+        let Some(torrent) = live.get_mut(&job_id) else {
+            return;
+        };
+        // A tracker edit can select another scope on the same session
+        // while the naming was being built. Its choice must survive.
+        let rules = self.rules();
+        let scope = self
+            .inner
+            .settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .scope(torrent.record.category_id, torrent.rule(&rules));
+        if scope == plan.scope
+            && let Some(attached) = torrent.attached.as_mut()
+            && Arc::ptr_eq(&attached.session, session)
+        {
+            attached.names.follow(naming);
+            attached.scope = plan.scope;
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn finish_scope_change(
+        &self,
+        job_id: JobId,
+        plan: &RoutePlan,
+        session: &Arc<Session>,
+    ) -> TorrentScope {
+        self.follow_scope(job_id, plan, session).await;
+        self.inner.live.lock().await[&job_id]
+            .attached
+            .as_ref()
+            .unwrap()
+            .scope
     }
 
     /// Set the operator's level for each given file, by its index in the

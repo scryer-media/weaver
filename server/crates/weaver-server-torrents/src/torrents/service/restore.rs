@@ -1185,18 +1185,35 @@ impl TorrentService {
     // moved in the session it ran in before.
     // Returns the route whose session did not open for it, and why.
     pub async fn attach(&self, job_id: JobId) -> Option<(RouteKey, Held)> {
-        let joining = self.joining(job_id, false).await?;
-        let session = match self.open_session(&joining.plan, &joining.identity).await {
-            Ok(session) => session,
-            Err(error) => {
-                let held = held_by(error);
-                self.held(job_id, Some(joining.plan.key.clone()), held.clone())
-                    .await;
-                return Some((joining.plan.key, held));
-            }
-        };
-        self.join(job_id, joining, session).await;
-        None
+        let (plan, identity) = self.route_for(job_id).await?;
+        self.open_and_join(job_id, plan, identity).await
+    }
+
+    // Open outside the torrent's gate. If a tracker edit selected another
+    // route meanwhile, only that route may see the new list.
+    async fn open_and_join(
+        &self,
+        job_id: JobId,
+        mut plan: RoutePlan,
+        mut identity: Identity,
+    ) -> Option<(RouteKey, Held)> {
+        loop {
+            let session = match self.open_session(&plan, &identity).await {
+                Ok(session) => session,
+                Err(error) => {
+                    let current = self.route_for(job_id).await?;
+                    if current.0.key != plan.key {
+                        (plan, identity) = current;
+                        continue;
+                    }
+                    let held = held_by(error);
+                    self.held(job_id, Some(plan.key.clone()), held.clone())
+                        .await;
+                    return Some((plan.key, held));
+                }
+            };
+            (plan, identity) = self.join(job_id, session).await?;
+        }
     }
 
     // `attach`, answered at once: a torrent whose route's session runs
@@ -1219,7 +1236,7 @@ impl TorrentService {
         else {
             return;
         };
-        let Some((plan, identity)) = self.route_for(job_id).await else {
+        let Some((mut plan, mut identity)) = self.route_for(job_id).await else {
             return;
         };
         if attaching {
@@ -1227,15 +1244,15 @@ impl TorrentService {
         }
         if let Some(session) = self.inner.sessions.running_session(&plan).await {
             self.read_sessions().await;
-            if let Some(joining) = self.joining(job_id, false).await {
-                self.join(job_id, joining, session).await;
-            }
-            return;
+            let Some(current) = self.join(job_id, session).await else {
+                return;
+            };
+            (plan, identity) = current;
         }
         // A route its plan holds down builds nothing, so it says why at
         // once.
         if plan.down.is_some() {
-            self.attach(job_id).await;
+            self.open_and_join(job_id, plan, identity).await;
             return;
         }
         let service = self.clone();
@@ -1249,38 +1266,24 @@ impl TorrentService {
         // The task takes this lock before it touches the torrent, so the
         // handle is the torrent's before the task lets it go.
         let task = tokio::spawn(async move {
-            let (mut plan, mut identity) = (plan, identity);
-            loop {
-                let session = match service.open_session(&plan, &identity).await {
-                    Ok(session) => session,
-                    Err(error) => {
-                        service.held(job_id, Some(plan.key), held_by(error)).await;
-                        break;
-                    }
-                };
-                let Some(joining) = service.joining(job_id, false).await else {
-                    break;
-                };
-                if joining.plan.key == plan.key {
-                    service.join(job_id, joining, session).await;
-                    break;
-                }
-                // Its route changed while that one opened: it waits for the
-                // one it runs on now, and keeps what it read for the join.
-                if let Some(torrent) = service.inner.live.lock().await.get_mut(&job_id)
-                    && torrent.verified_at_boot.is_none()
-                {
-                    torrent.verified_at_boot = joining.verified;
-                }
-                (plan, identity) = (joining.plan, joining.identity);
-            }
+            service.open_and_join(job_id, plan, identity).await;
             if let Some(torrent) = service.inner.live.lock().await.get_mut(&job_id) {
-                torrent.attaching = None;
+                Self::finish_attach(torrent);
             }
             service.publish_job(job_id).await;
             service.inner.attaches.send_modify(|ended| *ended += 1);
         });
         torrent.attaching = Some(task.abort_handle());
+    }
+
+    // A move can start a replacement open as soon as the handle lands.
+    // Cleanup for the previous open must leave that task alone.
+    fn finish_attach(torrent: &mut Live) {
+        if let Some(owner) = &torrent.attaching
+            && Some(owner.id()) == tokio::task::try_id()
+        {
+            torrent.attaching = None;
+        }
     }
 
     // The route a torrent that may join a session runs on, and who opens
@@ -1294,6 +1297,7 @@ impl TorrentService {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id)?;
             if torrent.attached.is_some()
+                || torrent.sealed.is_some()
                 || matches!(torrent.resolving, Some(Resolving::Adding))
                 || torrent.files_missing
                 || torrent.record.metainfo.is_none()
@@ -1396,6 +1400,7 @@ impl TorrentService {
             // One whose files are missing joins no session: it would claim
             // pieces it cannot read and write where its files are not.
             if torrent.attached.is_some()
+                || torrent.sealed.is_some()
                 || torrent.files_missing
                 || (!by_add && matches!(torrent.resolving, Some(Resolving::Adding)))
             {
@@ -1470,37 +1475,41 @@ impl TorrentService {
         })
     }
 
-    // Put a torrent in `session`, its route's, with what `joining` read of
-    // it.
-    async fn join(&self, job_id: JobId, joining: Joining, session: Arc<Session>) {
+    // Return a replacement plan only if this session no longer fits.
+    async fn join(&self, job_id: JobId, session: Arc<Session>) -> Option<(RoutePlan, Identity)> {
         // The session takes it only while it is still here: a remove made
         // while the route's session opened has deleted its files, and the
         // session would make them again. A remove made from here on waits
         // until the session has it, then takes it out.
-        let Some(gate) = self
+        let gate = self
             .inner
             .live
             .lock()
             .await
             .get(&job_id)
-            .map(|torrent| Arc::clone(&torrent.gate))
-        else {
-            return;
-        };
+            .map(|torrent| Arc::clone(&torrent.gate))?;
         let _taking = gate.lock().await;
-        // One join of a torrent at a time holds its gate, so a torrent
-        // another join put in a session while this one waited is left
-        // there: nothing of it reaches a second session, on this route or
-        // another, and no tracker hears it start twice.
-        if self
-            .inner
-            .live
-            .lock()
-            .await
-            .get(&job_id)
-            .is_none_or(|torrent| torrent.attached.is_some())
+        // Read the trackers, sticky mark, rule and identity together while
+        // edits wait. Another join that already took it leaves nothing to do.
+        let joining = self.joining(job_id, false).await?;
+        if joining.plan.down.is_some()
+            || !self
+                .inner
+                .sessions
+                .running_on(&joining.plan.key)
+                .await
+                .is_some_and(|current| Arc::ptr_eq(&current, &session))
         {
-            return;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id)?;
+            if torrent.verified_at_boot.is_none() {
+                torrent.verified_at_boot = joining.verified;
+            }
+            if let Some(reason) = joining.plan.down {
+                torrent.held = Some(Held::RouteDown(reason));
+                return None;
+            }
+            return Some((joining.plan, joining.identity));
         }
         // Its trackers and web seeds name by its route's profile, and follow
         // it to another route on the same session.
@@ -1518,6 +1527,7 @@ impl TorrentService {
             .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
             .await;
         self.joined(job_id, added, join).await;
+        None
     }
 
     // What `joining` gives a torrent's add in `session`, and what the step
@@ -1781,6 +1791,7 @@ impl TorrentService {
                     names,
                     scope,
                 });
+                Self::finish_attach(torrent);
                 torrent.route.set(Some(plan.key), &self.inner.route_loads);
                 torrent.held = None;
                 torrent.run_error = None;
@@ -1845,6 +1856,10 @@ impl TorrentService {
         let Some(torrent) = live.get_mut(&job_id) else {
             return plan;
         };
+        self.pinned_live(torrent, plan).await
+    }
+
+    pub(super) async fn pinned_live(&self, torrent: &mut Live, plan: RoutePlan) -> RoutePlan {
         // Counted among the others: not on the route it reads as now.
         let own = torrent.route.key();
         let (plan, pin) = plan.place(own, torrent.record.pool_member, |key| {
@@ -1889,6 +1904,66 @@ impl TorrentService {
         }
     }
 
+    // The new rule is known, but its trackers have not reached the engine.
+    // Give them only to the session and naming their rule selects. A move
+    // returns true so the caller can reattach after releasing the live lock.
+    pub(super) async fn refresh_attached_trackers(&self, torrent: &mut Live) -> bool {
+        if !torrent.record.i2p {
+            return false;
+        }
+        let settings = self.settings();
+        let rules = self.rules();
+        let rule = torrent.rule(&rules);
+        let Some(attached) = torrent.attached.as_mut() else {
+            return false;
+        };
+        let scope = settings.scope(torrent.record.category_id, rule);
+        let terms = PeerTerms::of(&settings, rule);
+        if attached.terms == terms
+            && (!attached.handle.is_ssl()
+                || attached.ssl.as_ref() == rule.and_then(|r| r.ssl.as_ref()))
+        {
+            if attached.scope == scope {
+                return false;
+            }
+            // Two scopes can share an exit but name through different DNS
+            // profiles. Follow the new profile before replacing the list.
+            let (plan, _) = self.inner.sessions.routes().plan(scope).place(
+                torrent.route.key(),
+                torrent.record.pool_member,
+                |key| self.inner.route_loads.of(key),
+            );
+            if plan.down.is_none() && torrent.route.key() == Some(&plan.key) {
+                let naming = self
+                    .inner
+                    .sessions
+                    .scope_naming(&plan, &attached.session)
+                    .await;
+                attached.names.follow(naming);
+                attached.scope = scope;
+                return false;
+            }
+        }
+        // Keep the ledger and peers for the normal batched save. A tracker
+        // batch must not enqueue a separate write for each session it moves.
+        let moving = attached.terms.client == terms.client;
+        self.leave_for_tracker_edit(torrent, moving).await;
+        true
+    }
+
+    pub(super) async fn leave_for_tracker_edit(&self, torrent: &mut Live, moving: bool) {
+        if let Some(peers) = torrent
+            .attached
+            .as_ref()
+            .and_then(|a| a.handle.resume_peers())
+        {
+            torrent.resume = peers;
+        }
+        torrent.settle(self.inner.clock.unix_ms());
+        self.leave_session(torrent, moving).await;
+        torrent.held = None;
+    }
+
     // Take a torrent out of its session, its checkpoint written first when
     // it is behind the job, and what changed in its ledger and peers taken
     // before the session lets it go. Its tee stays with it, and writes its
@@ -1931,22 +2006,27 @@ impl TorrentService {
             (true, true) => self.queue_resume_behind(torrent, now),
             (true, false) => self.queue_resume(torrent, now, true),
         };
-        // A move takes its I2P mark with it: the session it joins reads the
-        // mark from its row, saved here if its session marked it since.
-        if moving
+        // Carry a session-only mark into the next attachment even when
+        // saving it fails. Tracker edits also preserve it in their write.
+        if !for_good
             && !torrent.record.i2p
             && torrent
                 .attached
                 .as_ref()
                 .is_some_and(|attached| attached.handle.is_i2p())
         {
-            match self.db(move |db| db.mark_torrents_i2p(&[job_id])).await {
-                Ok(()) => torrent.record.i2p = true,
-                Err(error) => {
-                    tracing::warn!(error = %error, "a torrent's I2P mark was not saved");
-                }
+            torrent.record.i2p = true;
+            if let Err(error) = self.db(move |db| db.mark_torrents_i2p(&[job_id])).await {
+                tracing::warn!(error = %error, "a torrent's I2P mark was not saved");
             }
         }
+        self.leave_session(torrent, moving).await;
+        let _ = self.landed(landing).await;
+    }
+
+    // These sessions keep no engine persistence. Removing the handle with
+    // its files retained does not wait on the database or the next route.
+    async fn leave_session(&self, torrent: &mut Live, moving: bool) {
         if let Some(attached) = torrent.attached.take() {
             if moving {
                 attached.handle.hand_over();
@@ -1956,7 +2036,6 @@ impl TorrentService {
                 tracing::debug!(error = %error, "a torrent was already gone from its session");
             }
         }
-        let _ = self.landed(landing).await;
         torrent.engine = Engine::Absent;
         torrent.run_error = None;
         self.end_disk_room(torrent);

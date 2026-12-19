@@ -1089,6 +1089,14 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
     assert!(after.keys == before.keys);
 }
 
+#[tokio::test]
+async fn shutdown_rejects_a_first_built_in_leg_created_after_the_drain() {
+    let (_db, runtime) = local_router();
+    runtime.shutdown().await;
+    assert!(runtime.torrent_leg(SCOPE, 0, 1, WAIT).is_err());
+    assert!(runtime.i2p_diagnostics().1.is_none());
+}
+
 // Without accepted sources a built-in leg fails closed. A draft cannot
 // start a second router with the installed identity.
 #[tokio::test]

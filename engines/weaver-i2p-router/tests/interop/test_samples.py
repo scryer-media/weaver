@@ -39,6 +39,8 @@ class IdleBudget(unittest.TestCase):
                 check_idle(counters, 1200)
         with self.assertRaises(ValueError):
             check_idle({"wakeups": 0}, 0)
+        with self.assertRaisesRegex(ValueError, "did not advance"):
+            check_idle({"wakeups": 0}, 1200, require_schedstats=True)
 
     def test_scheduler_totals_across_threads_take_priority_over_proxy(self):
         totals = sample_delta(snapshot(7, 2), snapshot(24, 15))

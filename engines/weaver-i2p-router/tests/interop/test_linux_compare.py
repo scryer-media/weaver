@@ -4,12 +4,14 @@
 """Offline framing and accounting checks. No lab or sockets required."""
 
 import base64
+from contextlib import nullcontext
 import io
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
 import compare_sidecar as sidecar
+import linux_compare as linux
 from linux_compare import check_delivery, plan, report, report_tunnels, snapshot, tunnel_counts
 
 WAVE = sidecar.WAVE
@@ -122,6 +124,104 @@ class Comparison(unittest.TestCase):
         self.assertIn("java joined_ibgw=2 joined_obep=2", output.getvalue())
         with self.assertRaises(SystemExit):
             report_tunnels(after, before)
+        with patch.object(sys, "stdout", io.StringIO()), self.assertRaises(SystemExit):
+            report_tunnels(before, after, qualify=True)
+
+    evidence = (b"native_ready_inbound=4 native_ready_outbound=4 fresh_via=2 fresh_leases=2 "
+                b"live_lease_choices_min=2 live_lease_choices_max=2 parallel_observed=true\n")
+
+    def test_preflight_checks_echo_and_receipts_without_reporting_a_trial(self):
+        remote = base64.b64encode(bytes(387))
+        stdin = io.TextIOWrapper(io.BytesIO(remote + b"\n++++++"))
+        stdout = io.TextIOWrapper(io.BytesIO(), write_through=True)
+        streams = [MagicMock() for _ in range(3)]
+        for stream in streams:
+            stream.read1.side_effect = lambda _, s=stream: bytes(s.write.call_args.args[0])
+            stream.read.return_value = b"!"
+        args = ["test", "linux-origin", "relay", "i2pd", "3", "2", "preflight"]
+        with (patch.object(sys, "argv", args), patch.object(sys, "stdin", stdin),
+              patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", io.StringIO()) as trace,
+              patch.object(sidecar, "TRACE_WAVES", True),
+              patch.object(sidecar, "sam", side_effect=[MagicMock(), *streams]),
+              patch.object(sidecar, "session", return_value=b"ID=test") as session,
+              patch.object(sidecar, "request") as request):
+            sidecar.shared_origin()
+        session.assert_called_once()
+        self.assertEqual(session.call_args.kwargs, {"quantity": 2})
+        self.assertEqual([call.args[1].split(b"DESTINATION=")[1] for call in request.call_args_list],
+                         [remote] * 3)
+        self.assertEqual(stdout.buffer.getvalue(), b"+" + (6 * WAVE).to_bytes(8, "big") + b"+")
+        self.assertEqual(trace.getvalue(), "")
+        for stream in streams:
+            stream.write.assert_called_with(b"=")
+
+    def test_qualification_reports_only_numeric_repair_counters(self):
+        repairs = (b"measured_stream_resend_bytes=821 measured_stream_resend_attempt_bytes=910 "
+                   b"measured_fresh_probe_segments=3\n")
+        malformed = repairs.rstrip() + b" unexpected\n"
+        with patch.object(sys, "stdout", io.StringIO()) as output:
+            linux.qualify_paths(io.BytesIO(malformed + repairs + self.evidence))
+        self.assertEqual(output.getvalue(), (repairs + self.evidence).decode())
+
+    def test_qualification_requires_live_choices_and_fresh_sends(self):
+        with patch.object(sys, "stdout", io.StringIO()) as output:
+            linux.qualify_paths(io.BytesIO(b"discarded\n" + self.evidence))
+            self.assertEqual(output.getvalue(), self.evidence.decode())
+            for data in (b"", self.evidence * 2, self.evidence.replace(b"min=2", b"min=1"),
+                         self.evidence.replace(b"via=2", b"via=1"),
+                         self.evidence.replace(b"leases=2", b"leases=1"),
+                         self.evidence.replace(b"true", b"false"),
+                         self.evidence.replace(b"true", b"true extra")):
+                with self.assertRaises(SystemExit):
+                    linux.qualify_paths(io.BytesIO(data))
+
+    def test_qualification_reuses_only_the_echo_session_and_samples_once(self):
+        remote = base64.b64encode(bytes(387)) + b"\n"
+        verified = (6 * WAVE).to_bytes(8, "big")
+
+        def child(data):
+            process = MagicMock(stdin=io.BytesIO(), stdout=io.BytesIO(data))
+            process.__enter__.return_value = process
+            process.wait.return_value = 0
+            return process
+
+        peer = child(remote + b"++++++++")
+        prior = child(b"+" + verified + b"+")
+        origin = child(b"++" + verified + b"+")
+        router = child(self.evidence)
+        sampler = child(b"")
+        before = dict(east=(0, 1), i2pd=(1, 2))
+        after = dict(east=(2, 3), i2pd=(3, 4))
+
+        def cut(process, marker):
+            self.assertIs(process, sampler)
+            prior.wait.assert_called_once()
+            self.assertEqual(prior.stdin.getvalue(), remote + b"++++++")
+            return {(1, 2): (1 if marker == b"start" else 2, 0, b"worker")}
+
+        with (patch.object(sys, "stdout", io.StringIO()) as output,
+              patch.dict(linux.os.environ, WEAVER_I2P_TRACE_DROPS="1"),
+              patch.object(linux, "native", return_value=nullcontext("local")),
+              patch.object(linux.compare, "command", side_effect=lambda _, action: [action]),
+              patch.object(linux.compare, "java_drops", side_effect=[(1,) * 7, (2,) * 7]),
+              patch.object(linux.compare, "java_timeline"),
+              patch.object(linux.compare, "east_snapshot", side_effect=[(9, 16), (11, 19)]) as east,
+              patch.object(linux.lab, "podman"), patch.object(linux.lab, "await_publication"),
+              patch.object(linux, "tunnel_counts", side_effect=[before, after]),
+              patch.object(linux, "snapshot", side_effect=cut) as snapshot,
+              patch.object(linux.subprocess, "run"),
+              patch.object(linux.subprocess, "Popen",
+                           side_effect=[peer, prior, origin, router, sampler]) as popen):
+            ids = dict(pipe="app", java="relay", east="echo")
+            linux.transfer(ids, "weaver", "parallel", 2, qualify=True)
+        east.assert_called_with("echo", since=16)
+        self.assertIn("east_missing_outbound=2 east_retries=3", output.getvalue())
+        self.assertEqual(popen.call_args_list[1].args[0][-1], "preflight")
+        self.assertEqual([call.args[1] for call in snapshot.call_args_list], [b"start", b"finish"])
+        self.assertEqual(origin.stdin.getvalue(), remote + b"++++++")
+        self.assertEqual(peer.stdin.getvalue(), b"PREFLIGHT SHARED 6\nFINAL SHARED 6\nQUIT\n")
+        self.assertIn("parallel_qualified=true", output.getvalue())
+        self.assertEqual(output.getvalue().count("cpu_seconds_per_verified_GB"), 1)
 
     def test_replacement_requires_marker_and_subsequent_waves(self):
         self.assertEqual(plan("replacement", 4), [("east", b"RENEW\n", 1)])

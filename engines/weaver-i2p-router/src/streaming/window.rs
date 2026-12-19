@@ -246,6 +246,8 @@ pub(super) struct SendWindow {
     base: u32,
     pub next: u32,
     pub delivered: u64,
+    // Earliest dispatch in a newly acknowledged, unambiguous data batch.
+    pub clean_since: Option<Instant>,
     pub migrated_acks: u32,
     path_start: u32,
     path: Generations,
@@ -272,6 +274,7 @@ impl SendWindow {
             base: 0,
             next: 0,
             delivered: 0,
+            clean_since: None,
             migrated_acks: 0,
             path_start: 1,
             path: [0; 2],
@@ -394,6 +397,7 @@ impl SendWindow {
     }
 
     pub fn acknowledge(&mut self, packet: &Packet, now: Instant) -> Result<()> {
+        self.clean_since = None;
         if let Some(ms) = packet.delay {
             match ms {
                 0 => self.pause = None,
@@ -423,6 +427,7 @@ impl SendWindow {
             .copied()
             .filter(|&n| n >= base)
             .peekable();
+        let mut clean = packet.nacks.is_empty() && self.probe.is_none_or(|(tail, _)| tail < base);
         let mut sample = None;
         for seq in self.base..=through {
             let i = slot(seq);
@@ -467,6 +472,14 @@ impl SendWindow {
             } else if seq != 0 && sent.path == self.path {
                 self.migrated_acks += 1;
             }
+            clean &= sent.retries == 0
+                && sent.path == self.path
+                && seq >= self.path_start
+                && !sent.message.data.is_empty()
+                && phase == Phase::InFlight;
+            if clean {
+                self.clean_since = Some(self.clean_since.unwrap_or(stamp).min(stamp));
+            }
             if sent.retries == 0 && sent.path == self.path {
                 sample = Some(now.saturating_duration_since(stamp));
             }
@@ -476,6 +489,9 @@ impl SendWindow {
                 self.window = (self.window + 1).min(WINDOW);
                 self.credits = 0;
             }
+        }
+        if !clean {
+            self.clean_since = None;
         }
         while self.base < self.next && self.slots[slot(self.base)].is_none() {
             self.base += 1;
@@ -773,6 +789,32 @@ mod tests {
         assert_eq!(tx.deadline(at), None);
         assert!(tx.complete(seq, Some(at)));
         assert_eq!(tx.slots[slot(seq)].as_ref().unwrap().retries, 0);
+    }
+
+    #[test]
+    fn only_fresh_ack_batches_supply_a_dispatch_watermark() {
+        let now = Instant::now();
+        let mut tx = SendWindow::new();
+        tx.remember(message(), now, false);
+        tx.acknowledge(&ack(0), now).unwrap();
+        assert_eq!(tx.clean_since, None);
+        tx.remember(message(), now, false);
+        tx.remember(message(), now + Duration::from_millis(4), false);
+        tx.acknowledge(&ack(2), now + Duration::from_millis(9))
+            .unwrap();
+        assert_eq!(tx.clean_since, Some(now));
+        tx.acknowledge(&ack(2), now + Duration::from_millis(10))
+            .unwrap();
+        assert_eq!(tx.clean_since, None);
+        let next = now + Duration::from_secs(1);
+        tx.remember(message(), next, false);
+        let due = next + tx.rto;
+        let (seq, _) = tx.retransmit_pending(due).unwrap().unwrap();
+        assert!(tx.complete(seq, Some(due)));
+        tx.remember(message(), due, false);
+        tx.acknowledge(&ack(4), due + Duration::from_millis(10))
+            .unwrap();
+        assert_eq!(tx.clean_since, None);
     }
 
     #[test]

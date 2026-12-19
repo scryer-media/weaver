@@ -629,6 +629,50 @@ pub struct TrackerEntry {
     pub named_by: NamedBy,
 }
 
+/// The tiers a session announces to, each tracker with who named it.
+pub fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<weaver_torrent::tracker::Tracker>> {
+    use weaver_torrent::tracker::Tracker;
+
+    let mut tiers: Vec<(u32, Vec<Tracker>)> = Vec::new();
+    for entry in trackers {
+        let Ok(url) = weaver_torrent::Url::parse(&entry.url) else {
+            continue;
+        };
+        let tracker = Tracker {
+            url,
+            named_by: entry.named_by,
+        };
+        match tiers.last_mut() {
+            Some((tier, named)) if *tier == entry.tier => named.push(tracker),
+            _ => tiers.push((entry.tier, vec![tracker])),
+        }
+    }
+    tiers.into_iter().map(|(_, named)| named).collect()
+}
+
+/// Use the session's own classification when saving the sticky I2P mark.
+pub fn on_i2p(trackers: &[TrackerEntry]) -> bool {
+    weaver_torrent::AddTorrentOptions::on_i2p(&tracker_tiers(trackers))
+}
+
+/// One replacement list and the network it leaves the torrent on.
+#[derive(Clone)]
+pub struct TrackerEdit {
+    pub job_id: JobId,
+    pub trackers: Vec<TrackerEntry>,
+    pub i2p: bool,
+}
+
+impl TrackerEdit {
+    pub fn new(job_id: JobId, trackers: Vec<TrackerEntry>, was_i2p: bool) -> Self {
+        Self {
+            job_id,
+            i2p: was_i2p || on_i2p(&trackers),
+            trackers,
+        }
+    }
+}
+
 /// A web seed a magnet holds before its metainfo is known, and who named
 /// it: its link (`NamedBy::Torrent`) or the operator. A magnet's list is in
 /// the order they were named; it goes into the metainfo's `url-list` when

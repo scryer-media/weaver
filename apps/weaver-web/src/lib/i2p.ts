@@ -174,6 +174,31 @@ const scalarFields = [
   "dnsProfileId",
 ] as const;
 
+// The server recalculates the automatic limits and worker count together.
+// Keep only edits made after submission, including a pin at the old value.
+export function draftAfterSave(
+  submitted: I2pSettings,
+  current: I2pSettings,
+  saved: I2pSettings,
+): I2pSettings {
+  if (current === submitted) return saved;
+  const next = { ...saved };
+  const keepEdit = <K extends keyof I2pSettings>(key: K) => {
+    if (current[key] !== submitted[key]) next[key] = current[key];
+  };
+  scalarFields.forEach(keepEdit);
+  keepEdit("publicEndpoint");
+  keepEdit("relay");
+  for (const key of Object.keys(i2pResourceMode) as I2pResource[]) {
+    const mode = i2pResourceMode[key];
+    if (current[mode] !== submitted[mode] || current[key] !== submitted[key]) {
+      next[mode] = current[mode];
+      next[key] = current[mode] ? saved.profile[key] : current[key];
+    }
+  }
+  return next;
+}
+
 // Sending an endpoint, even an unchanged one, binds it to the current
 // route. Keep that decision separate from ordinary edits to the limits.
 export function settingsPatch(

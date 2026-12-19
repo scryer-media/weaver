@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { I2P_DEFAULT_TUNNELS, I2P_SAM_PORT } from "../src/lib/proxies.ts";
 import {
   compatibleDns,
+  draftAfterSave,
   editI2pSources,
   i2pModeChoices,
   i2pProxyInput,
@@ -117,6 +118,46 @@ const saved: I2pSettings = {
   relay: null,
   dnsProfileId: 7,
 };
+
+test("saving lower memory adopts the server profile before pinning a limit", () => {
+  const submitted = { ...saved, memoryMib: 64 };
+  const limits = { tcpMaxLinks: 32, udpMaxLinks: 64, maxAddresses: 4 };
+  const canonical = {
+    ...submitted,
+    ...limits,
+    socketCeiling: 100,
+    profile: { ...submitted.profile, ...limits, workers: 1 },
+  };
+  const draft = draftAfterSave(submitted, submitted, canonical);
+  assert.deepEqual(draft, canonical);
+  assert.deepEqual(settingsPatch(canonical, draft, false), {});
+  assert.deepEqual(
+    settingsPatch(canonical, { ...draft, autoTcp: false }, false),
+    {
+      tcpMaxLinks: 32,
+    },
+  );
+});
+
+test("a late settings read preserves only newer edits and explicit pins", () => {
+  const submitted = { ...saved, memoryMib: 64, autoTcp: false };
+  const canonical = {
+    ...submitted,
+    udpMaxLinks: 64,
+    socketCeiling: 132,
+    profile: { ...saved.profile, tcpMaxLinks: 32, udpMaxLinks: 64, workers: 1 },
+  };
+  const current = { ...submitted, autoTcp: true, autoUdp: false, ipv6: true };
+  const draft = draftAfterSave(submitted, current, canonical);
+  assert.deepEqual(draft.profile, canonical.profile);
+  assert.equal(draft.socketCeiling, 132);
+  assert.equal(draft.tcpMaxLinks, 32);
+  assert.deepEqual(settingsPatch(canonical, draft, false), {
+    ipv6: true,
+    tcpMaxLinks: null,
+    udpMaxLinks: 128,
+  });
+});
 
 test("pinning an equal value and resuming one limit preserve unrelated resources", () => {
   assert.deepEqual(settingsPatch(saved, { ...saved, autoTcp: false }, false), {

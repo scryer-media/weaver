@@ -145,6 +145,9 @@ fn private_native_origin() {
                 .await
                 .unwrap();
             let mut streams = Vec::new();
+            if case == "mixed" && std::env::var("WEAVER_I2P_TRACE_PACING").as_deref() == Ok("1") {
+                crate::streaming::trace::enable();
+            }
             for hash in hashes {
                 let dialed = egress()
                     .connect_address(SocketAddr::from(([10, 77, 190, 4], 17656)))
@@ -166,21 +169,24 @@ fn private_native_origin() {
                 recovery::exercise(&mut streams[0], &mut status, gate).await;
             } else {
                 use futures::future::try_join_all;
-                let mut waves: u64 = std::env::var("LAB_WAVES").unwrap().parse().unwrap();
+                let waves: u64 = std::env::var("LAB_WAVES").unwrap().parse().unwrap();
                 assert!((5..=65536).contains(&waves));
+                // Match the external application's four warmup waves.
+                // Duplex adds one start or receipt byte per direction.
+                let wave = 32768 + u64::from(case == "duplex");
+                try_join_all(
+                    streams
+                        .iter_mut()
+                        .map(|(client, stream)| bridge::payload(client, stream, 4 * wave)),
+                )
+                .await
+                .unwrap();
                 if parallel {
-                    try_join_all(
-                        streams
-                            .iter_mut()
-                            .map(|(client, stream)| bridge::payload(client, stream, 4 * 32768)),
-                    )
-                    .await
-                    .unwrap();
-                    waves -= 4;
                     crate::streaming::measure_paths();
                 }
-                // Duplex adds one start or receipt byte per direction.
-                let bytes = waves * (32768 + u64::from(case == "duplex"));
+                crate::streaming::measure_resends();
+                crate::streaming::trace::arm();
+                let bytes = (waves - 4) * wave;
                 try_join_all(
                     streams
                         .iter_mut()
@@ -188,6 +194,8 @@ fn private_native_origin() {
                 )
                 .await
                 .unwrap();
+                let resends = crate::streaming::observed_resends();
+                let trace = crate::streaming::trace::take();
                 let observed = parallel.then(crate::streaming::observed_paths);
                 try_join_all(
                     streams
@@ -196,10 +204,17 @@ fn private_native_origin() {
                 )
                 .await
                 .unwrap();
+                if let Some(trace) = trace {
+                    trace.report();
+                }
+                eprintln!(
+                    "measured_stream_resend_bytes={} measured_stream_resend_attempt_bytes={} measured_fresh_probe_segments={}",
+                    resends.committed_bytes, resends.attempted_bytes, resends.fresh_probes
+                );
                 if let Some((via, leases, min, max)) = observed {
                     eprintln!(
                         "native_ready_inbound={ready} native_ready_outbound={ready} fresh_via={via} fresh_leases={leases} live_lease_choices_min={min} live_lease_choices_max={max} parallel_observed={}",
-                        via >= 2 && leases >= 2
+                        via >= 2 && leases >= 2 && min >= 2
                     );
                     assert!(
                         via > 0 && leases > 0 && min > 0,
@@ -208,7 +223,7 @@ fn private_native_origin() {
                 }
             }
             eprintln!(
-                "session_stream_resend_bytes={}",
+                "session_stream_resend_attempt_bytes_sampled={}",
                 status.borrow().stream_resend_bytes
             );
         },

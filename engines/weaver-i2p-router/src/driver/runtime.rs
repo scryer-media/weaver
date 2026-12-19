@@ -320,13 +320,22 @@ impl Active<'_> {
     // Editing either replaces the generation through the server registry.
     async fn blocked(
         &mut self,
+        requests: Requests,
+        save: Option<recovery::Save>,
         mut stop: watch::Receiver<bool>,
         status: &watch::Sender<Diagnostics>,
         mut changes: tokio::sync::mpsc::Receiver<Update>,
     ) -> Result<()> {
+        // No address can open until a replacement generation starts. Fence
+        // existing handles and release queued commands before waiting on I/O.
+        self.addresses.take();
+        drop(requests);
         self.listener = None;
         self.incoming_udp = None;
         self.tcp.shared.route.retire();
+        if let Some(batch) = save {
+            batch.drain(&mut self.run, &mut self.directory).await;
+        }
         self.progress.blocked = Some(Reason::NeedsSources);
         self.retry.at = None;
         status.send_replace(self.diagnostics(Owner::Router));
@@ -477,7 +486,9 @@ impl Active<'_> {
         let mut state = StateLoop::new(env.now());
         let no_sources = self.owner.settings.is_some() && self.owner.port.sources().is_empty();
         if no_sources && self.needs_seed() {
-            return self.blocked(stop, status, changes).await;
+            return self
+                .blocked(requests, save.take(), stop, status, changes)
+                .await;
         }
         let mut input = events::Inputs {
             requests,
@@ -542,10 +553,15 @@ impl Active<'_> {
                     if no_sources {
                         drop(state);
                         input.hubs = [None, None];
-                        if let Some(batch) = save.take() {
-                            batch.drain(&mut self.run, &mut self.directory).await;
-                        }
-                        return self.blocked(input.stop, status, input.changes).await;
+                        return self
+                            .blocked(
+                                input.requests,
+                                save.take(),
+                                input.stop,
+                                status,
+                                input.changes,
+                            )
+                            .await;
                     }
                     state.seed(self, ms, &signers)
                 }

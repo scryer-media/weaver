@@ -206,6 +206,37 @@ async fn a_magnet_added_on_a_route_that_is_down_is_held() {
     rig.service.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_fetch_refuses_a_down_route_even_on_an_open_session() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("open", 7)))
+        })
+        .await
+        .unwrap();
+    let session = session_of(&rig.service, job).await;
+    rig.routes.set_down(Some("tunnel gone"));
+    *rig.routes.last_naming.lock().unwrap() = None;
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=http%3A%2F%2Ftracker.i2p%2Fannounce";
+    let id = rig
+        .service
+        .add(request(AddSource::Magnet(magnet.into())))
+        .await
+        .unwrap();
+    magnet_held(&rig.service, id).await;
+    assert!(matches!(
+        rig.service.inner.live.lock().await[&id].held,
+        Some(Held::RouteDown(_))
+    ));
+    assert!(rig.routes.last_naming.lock().unwrap().is_none());
+    assert!(Arc::ptr_eq(&session, &session_of(&rig.service, job).await));
+    rig.service.stop().await;
+}
+
 // A magnet's add is answered while its route's session is still opening: it
 // does not wait on the route, and its fetch does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -606,6 +637,51 @@ async fn started_answered(service: &TorrentService, job_id: JobId) {
             return;
         }
     }
+}
+
+// The first I2P tracker changes an active magnet's network even when the
+// route stays the same. Its old IP tracker hears a stop and no new start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_moved_to_i2p_releases_its_ip_fetch_before_claiming_the_hash_again() {
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let hash = [0x78; 20];
+    let xt = format!("urn:btih:{}", hex::encode(hash));
+    let mut add = fetching_by(&rig.service, &xt, None).await;
+    add.open(Vec::new());
+    started_answered(&rig.service, add.job_id).await;
+    let mut published = rig.service.inner.published.subscribe();
+    let hidden = "http://tracker.i2p/announce";
+    rig.service
+        .add_trackers(add.job_id, vec![vec![hidden.into()]])
+        .await
+        .unwrap();
+    add.heard
+        .wait_for(|heard| heard.iter().any(|(_, event)| event == "stopped"))
+        .await
+        .unwrap();
+    let fetch = loop {
+        published.borrow_and_update();
+        if let Some(fetch) = rig.service.inner.live.lock().await[&add.job_id]
+            .fetching
+            .clone()
+        {
+            break fetch;
+        }
+        published.changed().await.unwrap();
+    };
+    // The route has no I2P transport. Its table may keep the unavailable
+    // tracker but must have no IP tracker to fall back to.
+    let table = fetch.trackers.unwrap();
+    assert!(
+        table
+            .announces()
+            .iter()
+            .all(|tracker| tracker.url == hidden)
+    );
+    rig.service.stop().await;
+    assert_eq!(add.events(&hash), ["started", "stopped"]);
 }
 
 // A peer on loopback holding the hybrid's metainfo and none of its pieces,

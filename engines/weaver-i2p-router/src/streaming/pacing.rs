@@ -62,7 +62,9 @@ struct Meter {
     loss_rate: Option<u64>,
     clean: u8,
     granted: bool,
-    // One allowance for the entire outbound tunnel per observation.
+    // All leases share a probe allowance and a single refill clock.
+    // Offset in ms from start, always inside one observation interval.
+    refill_ms: u16,
     probe_left: u32,
     // Bytes of forward progress needed to dilute repairs to 1 in 32.
     repair_debt: u64,
@@ -90,6 +92,7 @@ impl Meter {
             loss_rate: None,
             clean: 0,
             granted: false,
+            refill_ms: 0,
             probe_left: 0,
             repair_debt: 0,
         }
@@ -184,16 +187,47 @@ impl Meter {
         // At most half a flight of growth from independent leases.
         // After repeated loss, reduce that to an eighth until there is
         // sustained delivery at the current rate.
+        self.refill_ms = 0;
+        self.probe_left = self.probe_allowance();
+        #[cfg(test)]
+        self.trace(now, "ack", delivery);
+        self.start = now;
+        self.delivered = 0;
+    }
+
+    fn probe_allowance(&self) -> u32 {
         let divisor = if self.loss_rate.is_some() && self.sustained < self.rate {
             8
         } else {
             2
         };
-        self.probe_left = (self.rate / divisor) as u32;
-        #[cfg(test)]
-        self.trace(now, "ack", delivery);
-        self.start = now;
-        self.delivered = 0;
+        (self.rate / divisor) as u32
+    }
+
+    fn independent_delivery(
+        &mut self,
+        now: Instant,
+        previous: Instant,
+        first: Option<Instant>,
+        bytes: u64,
+    ) {
+        let epoch = self.start + Duration::from_millis(u64::from(self.refill_ms));
+        let elapsed = now.saturating_duration_since(epoch);
+        // Require two successive ACKs and a whole fresh flight sent
+        // after the last refill. A compressed ACK train, repairs or old
+        // packets cannot each restart growth on the shared tunnel.
+        let interval =
+            if elapsed >= ACK_DELAY && previous > epoch && first.is_some_and(|at| at > epoch) {
+                self.refill_ms = now.duration_since(self.start).as_micros().div_ceil(1000) as u16;
+                self.probe_left = self.probe_allowance();
+                elapsed
+            } else {
+                INTERVAL
+            };
+        let probe =
+            (bytes * 1_000_000 / interval.as_micros() as u64).min(u64::from(self.probe_left));
+        self.probe_left -= probe as u32;
+        self.rate = self.rate.saturating_add(probe).min(self.ceiling);
     }
 
     fn loss(&mut self, now: Instant, sent: Instant, gap: bool, bytes: usize) {
@@ -201,6 +235,7 @@ impl Meter {
         // Bound the history so a blackout cannot suppress growth forever.
         self.repair_debt = (self.repair_debt + 32 * bytes as u64).min(512 * CELL);
         self.probe_left = 0;
+        self.refill_ms = INTERVAL.as_millis() as u16;
         // Multiple NACKs and timeouts in one delayed loss interval are
         // evidence about a single flight, even across different streams.
         if self
@@ -336,6 +371,8 @@ pub(super) struct Pacing {
 
 #[derive(Default)]
 pub(super) struct Lane {
+    #[cfg(test)]
+    pub trace_id: u32,
     pub path: Option<Path>,
     // Comparison only. A parked path owns no meters or reservations
     // and can never be used for dispatch without a new live offer.
@@ -507,7 +544,12 @@ impl Pacing {
         lane.path = Some(path);
     }
 
-    pub fn ack(&mut self, lane: &mut Lane, now: Instant, bytes: u64) {
+    #[cfg(test)]
+    fn ack(&mut self, lane: &mut Lane, now: Instant, bytes: u64) {
+        self.feedback(lane, now, bytes, None);
+    }
+
+    pub fn feedback(&mut self, lane: &mut Lane, now: Instant, bytes: u64, first: Option<Instant>) {
         if bytes > 0
             && let Some(path) = lane.path
         {
@@ -531,10 +573,7 @@ impl Pacing {
                     .loss
                     .is_some_and(|at| previous > at && now.duration_since(at) >= INTERVAL)
             {
-                let probe =
-                    (bytes * 1000 / INTERVAL.as_millis() as u64).min(u64::from(local.probe_left));
-                local.probe_left -= probe as u32;
-                local.rate = local.rate.saturating_add(probe).min(local.ceiling);
+                local.independent_delivery(now, previous, first, bytes);
             }
         }
     }
@@ -613,12 +652,21 @@ impl Pacing {
         }
         let mut due = [now; 2];
         for (i, hop) in hops.iter().enumerate() {
-            let meter = &self.meters[hop];
+            let meter = self.meters.get_mut(hop).unwrap();
             if let Some(offset) = lane.booked[i] {
-                // Shift existing bookings together. Otherwise two waiters
-                // can end up racing for the same dispatch time after a pair.
-                let shift = meter.inserted - offset;
-                due[i] = now.max(lane.reserved.unwrap() + shift);
+                let booked = lane.reserved.unwrap() + (meter.inserted - offset);
+                // A probe or a rate cut can overtake several bookings.
+                // Move the queue with its first delayed waiter. Clamping
+                // each waiter separately gives them all the same slot
+                // and lets a returning sender win it repeatedly.
+                let floor = meter.dispatch.max(meter.probe);
+                if floor > booked.max(now) && meter.next > booked {
+                    // A long scheduler pause is not additional path debt.
+                    let slip = floor.duration_since(booked.max(now));
+                    meter.next += slip;
+                    meter.inserted += slip;
+                }
+                due[i] = now.max(booked);
                 lane.booked[i] = Some(meter.inserted);
             } else {
                 due[i] = now.max(meter.available(now, repair.is_some()));
@@ -626,6 +674,20 @@ impl Pacing {
             due[i] = due[i].max(meter.dispatch).max(meter.probe);
         }
         let at = due[0].max(due[1]);
+        #[cfg(test)]
+        trace::record(lane.trace_id, now, |bin| {
+            // Clocks run concurrently. Report only the limiting wait and
+            // count ties separately, once per booking, never per wakeup.
+            if at > now {
+                let limiting = match due[0].cmp(&due[1]) {
+                    std::cmp::Ordering::Greater => 0,
+                    std::cmp::Ordering::Less => 1,
+                    std::cmp::Ordering::Equal => 2,
+                };
+                bin.wait_us[limiting] += at.duration_since(now).as_micros();
+            }
+            bin.rate = hops.map(|hop| self.meters[&hop].rate);
+        });
         if at == now && repair.is_some() {
             lane.repairing_since.get_or_insert(now);
         }
@@ -1134,6 +1196,34 @@ mod tests {
     }
 
     #[test]
+    fn independent_refill_requires_a_new_flight_and_one_clock_for_all_senders() {
+        let now = Instant::now();
+        let mut meter = Meter::new(now);
+        let previous = now + ACK_DELAY / 2;
+        let at = now + ACK_DELAY;
+        meter.probe_left = 0;
+        for first in [None, Some(now)] {
+            meter.independent_delivery(at, previous, first, 8 * CELL);
+        }
+        assert_eq!(meter.rate, INITIAL);
+        meter.independent_delivery(at, previous, Some(previous), 8 * CELL);
+        let raised = INITIAL + INITIAL / 2;
+        assert_eq!(meter.rate, raised);
+        meter.independent_delivery(at + ACK_DELAY, at, Some(previous), 8 * CELL);
+        assert_eq!(meter.rate, raised);
+        // A new loss suppresses the extra probe until another full sample.
+        meter.loss(at, now, true, 1700);
+        let cut = meter.rate;
+        meter.independent_delivery(
+            at + ACK_DELAY * 2,
+            at + ACK_DELAY,
+            Some(at + ACK_DELAY),
+            8 * CELL,
+        );
+        assert_eq!(meter.rate, cut);
+    }
+
+    #[test]
     fn repeated_loss_bounds_probes_across_all_leases_and_ack_sizes() {
         let now = Instant::now();
         let via = TunnelId::fixture(1);
@@ -1276,6 +1366,40 @@ mod tests {
             assert!(!pacing.admit(&mut lanes[0], now, 1800, repair.then_some((now, true))));
             assert!(!pacing.admit(&mut lanes[1], now, 1800, None));
         }
+    }
+
+    #[test]
+    fn blackout_preserves_the_order_of_waiters_and_the_next_sender() {
+        let start = Instant::now();
+        let mut pacing = Pacing::default();
+        let mut lanes = [Lane::default(), Lane::default(), Lane::default()];
+        for lane in &mut lanes {
+            pacing.select(lane, &[TunnelId::fixture(1)], &[lease(1)], 0, 1, start);
+        }
+        let now = start + INTERVAL * 2 - Duration::from_millis(40);
+        assert!(pacing.admit(&mut lanes[0], now, 1700, Some((start, true))));
+        lanes[0].reserved = None;
+        for i in [1, 2, 0] {
+            assert!(!pacing.admit(&mut lanes[i], now, 1700, None));
+        }
+        let first = lanes[1].reserved.unwrap();
+        assert!(pacing.admit(&mut lanes[1], first, 1700, None));
+        lanes[1].reserved = None;
+        // The first send crossed the silence threshold. Even if its ACK
+        // arrives before the next probe, the two sleepers need distinct slots.
+        for i in [2, 0] {
+            let wake = lanes[i].reserved.unwrap();
+            assert!(!pacing.admit(&mut lanes[i], wake, 1700, None));
+        }
+        let second = lanes[2].reserved.unwrap();
+        let third = lanes[0].reserved.unwrap();
+        assert_eq!(second, first + INTERVAL);
+        assert!(third > second);
+        pacing.ack(&mut lanes[1], second - Duration::from_millis(1), 2 * CELL);
+        assert!(!pacing.admit(&mut lanes[1], second, 1700, None));
+        assert!(lanes[1].reserved.unwrap() > third);
+        assert!(pacing.admit(&mut lanes[2], second, 1700, None));
+        assert!(pacing.admit(&mut lanes[0], third, 1700, None));
     }
 
     #[test]

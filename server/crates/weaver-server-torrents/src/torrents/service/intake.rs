@@ -298,13 +298,27 @@ async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
 // pausing the torrent, or moving it to another route, aborts a running
 // fetch, which lets its trackers go with one `stopped`.
 pub enum Resolving {
-    Fetching(tokio::task::AbortHandle),
+    Fetching(FetchTask),
+    // The old fetch must release its claim before its I2P replacement
+    // asks the same session for the same hash.
+    Restarting,
     Paused,
     // Its metadata is in, and the same add goes on to put it in its
     // session (`TorrentService::metadata_in`). Nothing aborts it, and
     // nothing else joins the torrent to a session meanwhile: a pause, a
     // move or a removal ends the add from within.
     Adding,
+}
+
+pub struct FetchTask {
+    task: tokio::task::AbortHandle,
+    ended: tokio::sync::watch::Receiver<()>,
+}
+
+impl FetchTask {
+    pub fn abort(&self) {
+        self.task.abort();
+    }
 }
 
 // Where a magnet's add stands once its metadata is in, for the step after
@@ -435,9 +449,17 @@ pub(super) fn session_seeds(pending: &[PendingWebSeed]) -> Vec<WebSeed> {
         .collect()
 }
 
+struct MagnetLink {
+    listed: Arc<[TrackerEntry]>,
+    uri: String,
+    tiers: Option<Vec<Vec<Tracker>>>,
+}
+
 // What a magnet's add began with, for its metadata hook.
 struct FetchAdd {
     session: Arc<Session>,
+    scope: TorrentScope,
+    i2p: bool,
     identity: Identity,
     terms: PeerTerms,
     names: Arc<crate::torrents::naming::TorrentNames>,
@@ -744,14 +766,13 @@ impl TorrentService {
                     .insert(record, &trackers, &Adopted::default(), None, peers, pending)
                     .await?;
                 self.tag_added(job_id, &request.tags).await;
-                let identity = identity_of(torrent.rule(&rules), &torrent.identity);
-                let terms = PeerTerms::of(&self.settings(), torrent.rule(&rules));
+                let listed = Arc::clone(&torrent.trackers);
                 torrent
                     .route
                     .set(Some(plan.key.clone()), &self.inner.route_loads);
                 self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
                 self.enqueue(torrent).await;
-                self.spawn_resolve(job_id, plan, uri, tiers, identity, terms)
+                self.resolve_link(job_id, Some(MagnetLink { listed, uri, tiers }))
                     .await;
                 self.inner.counters.event(TorrentEvent::Added);
                 self.publish_added(job_id).await;
@@ -1241,15 +1262,16 @@ impl TorrentService {
     // fetch ends, removing or pausing the torrent ends it (see
     // `Resolving`). A magnet already being added goes on with that add; a
     // paused one waits for its resume to fetch.
-    async fn spawn_resolve(
+    fn spawn_resolve(
         &self,
-        job_id: JobId,
+        torrent: &mut Live,
         plan: RoutePlan,
         uri: String,
         tracker_tiers: Option<Vec<Vec<Tracker>>>,
         identity: Identity,
         terms: PeerTerms,
     ) {
+        let job_id = torrent.record.job_id;
         #[cfg(any(test, feature = "test-support"))]
         super::locked(&self.inner.holds.seams.resolve_tiers).push((
             job_id,
@@ -1261,19 +1283,17 @@ impl TorrentService {
             }),
         ));
         let service = self.clone();
-        let mut live = self.inner.live.lock().await;
-        let Some(torrent) = live.get_mut(&job_id) else {
-            return;
-        };
         match torrent.resolving {
-            Some(Resolving::Fetching(_) | Resolving::Adding) => return,
+            Some(Resolving::Fetching(_) | Resolving::Adding | Resolving::Restarting) => return,
             _ if !torrent.resumed() => {
                 torrent.resolving = Some(Resolving::Paused);
                 return;
             }
             _ => {}
         }
+        let (end, ended) = tokio::sync::watch::channel(());
         let task = tokio::spawn(async move {
+            let _end = end;
             service
                 .resolve_on(job_id, plan, uri, tracker_tiers, identity, terms)
                 .await;
@@ -1281,9 +1301,45 @@ impl TorrentService {
             // which reads the same table, or the add lets its trackers go.
             service.fetching(job_id, None).await;
         });
-        torrent.resolving = Some(Resolving::Fetching(task.abort_handle()));
-        drop(live);
+        torrent.resolving = Some(Resolving::Fetching(FetchTask {
+            task: task.abort_handle(),
+            ended,
+        }));
         self.keep(task);
+    }
+
+    // A fetch has fixed peer sources. Drop its old tracker task and IP
+    // peers before re-reading the torrent's route, identity and trackers.
+    pub(super) fn restart_fetch(&self, torrent: &mut Live) {
+        let Some(Resolving::Fetching(fetch)) = torrent
+            .resolving
+            .take_if(|state| matches!(state, Resolving::Fetching(_)))
+        else {
+            return;
+        };
+        fetch.abort();
+        self.inner.counters.fetch(FetchOutcome::Cancelled);
+        torrent.fetching = None;
+        torrent.resolving = Some(Resolving::Restarting);
+        let job_id = torrent.record.job_id;
+        let gate = Arc::clone(&torrent.gate);
+        let service = self.clone();
+        self.keep(tokio::spawn(async move {
+            let mut ended = fetch.ended;
+            let _ = ended.changed().await;
+            {
+                let _gated = gate.lock().await;
+                let mut live = service.inner.live.lock().await;
+                let Some(torrent) = live.get_mut(&job_id) else {
+                    return;
+                };
+                if !matches!(torrent.resolving, Some(Resolving::Restarting)) || torrent.removing {
+                    return;
+                }
+                torrent.resolving = None;
+            }
+            service.resolve(job_id).await;
+        }));
     }
 
     async fn resolve_on(
@@ -1295,7 +1351,12 @@ impl TorrentService {
         identity: Identity,
         terms: PeerTerms,
     ) {
-        let session = match self.open_session(&plan, &identity).await {
+        // Another scope may still have a live session on this exit.
+        let opened = match &plan.down {
+            Some(reason) => Err(SessionError::RouteDown(reason.clone())),
+            None => self.open_session(&plan, &identity).await,
+        };
+        let session = match opened {
             Ok(session) => session,
             Err(error) => {
                 self.fetch_ended(job_id).await;
@@ -1305,13 +1366,13 @@ impl TorrentService {
         };
         // Its saved peers and bans: its `x.pe` peers, and those a fetch or
         // run of it before knew (libtorrent `torrent::read_resume_data`).
-        let Some(saved) = self
+        let Some((saved, i2p)) = self
             .inner
             .live
             .lock()
             .await
             .get(&job_id)
-            .map(|torrent| torrent.resume.clone())
+            .map(|torrent| (torrent.resume.clone(), torrent.record.i2p))
         else {
             return;
         };
@@ -1335,6 +1396,8 @@ impl TorrentService {
         let names = self.inner.sessions.torrent_names(&plan, &session).await;
         let mut options = AddTorrentOptions {
             tracker_tiers,
+            // The last I2P tracker may have been removed while paused.
+            i2p,
             identity: Some(identity.clone()),
             naming: Some(names.naming()),
             initial_peers: (!saved.peers.is_empty()).then(|| saved.peers.clone()),
@@ -1348,6 +1411,8 @@ impl TorrentService {
         let end = Arc::new(std::sync::Mutex::new(None));
         let fetch = FetchAdd {
             session: Arc::clone(&session),
+            scope: plan.scope,
+            i2p,
             identity,
             terms,
             names,
@@ -1423,12 +1488,13 @@ impl TorrentService {
         };
         {
             let mut live = self.inner.live.lock().await;
-            let Some(torrent) = live
-                .get_mut(&job_id)
-                .filter(|torrent| matches!(torrent.resolving, Some(Resolving::Fetching(_))))
-            else {
+            let Some(torrent) = live.get_mut(&job_id) else {
                 anyhow::bail!("the magnet's fetch was ended");
             };
+            let Some(Resolving::Fetching(task)) = &torrent.resolving else {
+                anyhow::bail!("the magnet's fetch was ended");
+            };
+            torrent.adding_done = Some(task.ended.clone());
             torrent.resolving = Some(Resolving::Adding);
         }
         // The levels its `so=` gave its files go with its metainfo, and the
@@ -1488,20 +1554,43 @@ impl TorrentService {
         let Some(joining) = self.joining(job_id, true).await else {
             return Err(let_go("removed"));
         };
-        let same = self
-            .inner
-            .sessions
-            .running_session(&joining.plan)
-            .await
-            .is_some_and(|running| Arc::ptr_eq(&running, &fetch.session))
+        let same = joining.plan.down.is_none()
+            && self
+                .inner
+                .sessions
+                .running_session(&joining.plan)
+                .await
+                .is_some_and(|running| Arc::ptr_eq(&running, &fetch.session))
             && joining.identity == fetch.identity
             && joining.terms == fetch.terms;
         if !same {
             return Err(let_go("its route changed"));
         }
+        // The fetch's live clients follow the torrent into its run. The
+        // new metadata can select different naming on the same exit.
+        if fetch.scope != joining.plan.scope {
+            let naming = self
+                .inner
+                .sessions
+                .scope_naming(&joining.plan, &fetch.session)
+                .await;
+            fetch.names.follow(naming);
+        }
         let (_, options, mut join) = self
             .add_options(job_id, joining, Arc::clone(&fetch.session), fetch.names)
             .await;
+        // The engine can switch a metadata handover by its new tracker
+        // tiers. If the triggering tracker is already gone, use a fresh
+        // add with the saved mark instead of carrying over IP connections.
+        if options.i2p
+            && !fetch.i2p
+            && !options
+                .tracker_tiers
+                .as_deref()
+                .is_some_and(AddTorrentOptions::on_i2p)
+        {
+            return Err(let_go("its network changed"));
+        }
         join.saved = fetch.saved;
         let after = AfterMetadata {
             output_folder: options.output_folder.map(PathBuf::from).unwrap_or_default(),
@@ -1555,6 +1644,9 @@ impl TorrentService {
         if let Some(torrent) = self.inner.live.lock().await.get_mut(&job_id)
             && (fetch.is_none() || matches!(torrent.resolving, Some(Resolving::Fetching(_))))
         {
+            if fetch.is_none() {
+                torrent.adding_done = None;
+            }
             torrent.fetching = fetch;
         }
         self.publish_fetch(job_id).await;
@@ -1736,8 +1828,7 @@ impl TorrentService {
         let trackers = tidy_trackers(trackers);
         // A tracker on I2P its metainfo lists puts it on I2P, marked in the
         // same save as its metainfo, once.
-        let marks = !took.record.i2p && super::on_i2p(&trackers);
-        took.record.i2p |= marks;
+        took.record.i2p |= super::on_i2p(&trackers);
         let peers = taking.peers;
         let written = {
             let (v1, v2) = (took.record.infohash_v1, took.record.infohash_v2);
@@ -1765,12 +1856,6 @@ impl TorrentService {
                         peers.as_ref(),
                         &operator,
                     )
-                    .and_then(|stored| {
-                        if marks && stored {
-                            db.mark_torrents_i2p(&[job_id])?;
-                        }
-                        Ok(stored)
-                    })
                 })
                 .map(|_| trackers)
             })
@@ -1846,6 +1931,7 @@ impl TorrentService {
                     torrent.record.private = record.private;
                 }
                 if let Some(written) = took.written {
+                    torrent.record.i2p |= record.i2p;
                     if let Some(peers) = written.peers {
                         torrent.peers_written(peers);
                     }
@@ -1910,53 +1996,48 @@ impl TorrentService {
     // Fetch a stored magnet's metainfo again, on its route's session once
     // the route is up.
     pub(super) async fn resolve(&self, job_id: JobId) {
-        let rules = self.rules();
-        // One whose stored secrets did not decrypt is held: nothing of it is
-        // fetched.
-        let Some((record, rule, own)) = self
-            .inner
-            .live
-            .lock()
-            .await
-            .get(&job_id)
-            .filter(|torrent| torrent.sealed.is_none())
-            .map(|torrent| {
-                (
-                    torrent.record.clone(),
-                    torrent.rule(&rules),
-                    torrent.identity.clone(),
-                )
-            })
-        else {
+        self.resolve_link(job_id, None).await;
+    }
+
+    // Read the tracker rule, pin and tiers together with installing the
+    // task. An edit then either precedes this snapshot or sees a fetch.
+    async fn resolve_link(&self, job_id: JobId, initial: Option<MagnetLink>) {
+        let mut live = self.inner.live.lock().await;
+        let Some(torrent) = live.get_mut(&job_id) else {
             return;
         };
-        let scope = self.settings().scope(record.category_id, rule);
-        let plan = self
-            .pinned(job_id, self.inner.sessions.routes().plan(scope))
-            .await;
-        // The trackers it lists, in their tiers: a magnet's fetch announces
-        // to tiers, not to a bare list.
-        let mut tiers = Vec::new();
-        if let Some(torrent) = self.inner.live.lock().await.get_mut(&job_id) {
-            torrent
-                .route
-                .set(Some(plan.key.clone()), &self.inner.route_loads);
-            torrent.held = None;
-            tiers = tracker_tiers(&torrent.trackers);
+        if torrent.sealed.is_some() || torrent.removing || torrent.record.metainfo.is_some() {
+            return;
         }
-        // The link names its hashes alone: its trackers go as tiers, and its
-        // saved peers, the `x.pe` ones of the link it was added by among
-        // them, are its add's peers (see `resolve_on`).
-        let uri = Magnet::of(hashes_of(&record), None, Vec::new()).to_string();
+        let rules = self.rules();
+        let settings = self.settings();
+        let rule = torrent.rule(&rules);
+        let scope = settings.scope(torrent.record.category_id, rule);
+        let plan = self
+            .pinned_live(torrent, self.inner.sessions.routes().plan(scope))
+            .await;
+        torrent
+            .route
+            .set(Some(plan.key.clone()), &self.inner.route_loads);
+        torrent.held = None;
+        // A stored magnet uses its current list, even if an edit raced
+        // the original add. Its x.pe peers are already in its resume data.
+        let (uri, tiers) = match initial {
+            Some(link) if Arc::ptr_eq(&torrent.trackers, &link.listed) => (link.uri, link.tiers),
+            _ => (
+                Magnet::of(hashes_of(&torrent.record), None, Vec::new()).to_string(),
+                Some(tracker_tiers(&torrent.trackers)),
+            ),
+        };
+        let identity = identity_of(rule, &torrent.identity);
         self.spawn_resolve(
-            job_id,
+            torrent,
             plan,
             uri,
-            Some(tiers),
-            identity_of(rule, &own),
-            PeerTerms::of(&self.settings(), rule),
-        )
-        .await;
+            tiers,
+            identity,
+            PeerTerms::of(&settings, rule),
+        );
     }
 
     /// The bytes at `url` for a torrent added in `category`, fetched over

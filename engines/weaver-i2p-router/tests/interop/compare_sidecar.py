@@ -59,10 +59,11 @@ def confirm_peer(stream):
     require(exact(stream, 1) == b"=", "missing final application receipt")
 
 
-def shared_echo(host, handle, waves, confirm=False):
+def shared_echo(host, handle, waves, confirm=False, *, preflight=False):
     # Only one pending SAM accept per destination. Start the next accept
     # after this one has a peer, then echo all three independently.
     from concurrent.futures import ThreadPoolExecutor
+    trace = TRACE_WAVES and not preflight
     trace_lock = threading.Lock()
     first_measured = None
 
@@ -77,7 +78,7 @@ def shared_echo(host, handle, waves, confirm=False):
                 first = exact(stream, 1)
                 began = time.monotonic()
                 utc = None
-                if TRACE_WAVES and wave == 5:
+                if trace and wave == 5:
                     with trace_lock:
                         began = time.monotonic()
                         if first_measured is None:
@@ -94,7 +95,7 @@ def shared_echo(host, handle, waves, confirm=False):
                 previous = time.monotonic()
                 if utc is not None:
                     print(f"wave_side=echo start_utc_s={utc}", file=sys.stderr)
-                if TRACE_WAVES and 5 <= wave <= 68:
+                if trace and 5 <= wave <= 68:
                     print(f"wave_side=echo stream={index} wave={wave - 4} "
                           f"offset_s={began - first_measured:.6f} body_s={received:.6f}",
                           file=sys.stderr)
@@ -113,7 +114,9 @@ def shared_echo(host, handle, waves, confirm=False):
             destination(line(stream).split(b" ")[0])
             tasks.append(workers.submit(echo, len(tasks), stream))
         for task in tasks:
-            print(task.result(), file=sys.stderr)
+            result = task.result()
+            if not preflight:
+                print(result, file=sys.stderr)
 
 
 def duplex_frame(wave, direction):
@@ -160,11 +163,15 @@ def receiver():
             command = commands.get()
             if command == b"QUIT\n":
                 return
-            confirm = command.startswith(b"FINAL ")
-            if confirm:
+            preflight = command.startswith(b"PREFLIGHT SHARED ")
+            confirm = preflight or command.startswith(b"FINAL ")
+            if preflight:
+                require(transit and sys.argv[4:] == ["parallel"], "unexpected preflight")
+                command = command.removeprefix(b"PREFLIGHT ")
+            elif confirm:
                 command = command[6:]
             if command.startswith(b"SHARED "):
-                shared_echo(host, handle, count(command[7:].strip()), confirm)
+                shared_echo(host, handle, count(command[7:].strip()), confirm, preflight=preflight)
                 print("+", end="", flush=True)
                 continue
             renewal = command == b"RENEW\n"
@@ -208,16 +215,22 @@ def shared_origin():
     import socket
 
     mode = "shared"
+    preflight = False
     role, width, measured = "i2pd", 3, 8
     if sys.argv[1] == "linux-origin":
         require(len(sys.argv) in (6, 7), "unexpected comparison arguments")
         role, width, measured = sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
         mode = sys.argv[6] if len(sys.argv) == 7 else ("fast" if width == 1 else "shared")
+        if mode == "preflight":
+            require(role == "i2pd", "unexpected preflight router")
+            mode = "parallel"
+            preflight = True
         widths = {"fast": (1,), "shared": (3,), "parallel": (3,), "mixed": (4,), "duplex": (1,),
                   "replacement": (1,), "blackout": (1,)}
         require(role in ("i2pd", "weaver") and width in widths.get(mode, ())
                 and (role == "weaver" or mode not in ("replacement", "blackout"))
                 and 1 <= measured <= max_measured(mode), "invalid comparison shape")
+    trace = TRACE_WAVES and not preflight
     host = PEERS["i2pd"]
     remote = line(sys.stdin.buffer)
     destination(remote)
@@ -266,7 +279,7 @@ def shared_origin():
                     renewed_at = wave
                 if renewed_at is not None and wave - renewed_at == count:
                     break
-            if TRACE_WAVES and 4 <= wave < 68:
+            if trace and 4 <= wave < 68:
                 print(f"wave_side=origin stream={index} wave={wave - 3} "
                       f"offset_s={sent - began:.6f} first_byte_s={first - sent:.6f} "
                       f"last_byte_s={last - sent:.6f}", file=sys.stderr)
@@ -316,7 +329,7 @@ def shared_origin():
                     print("+", end="", flush=True)
                     require(exact(sys.stdin.buffer, 1) == b"+", "missing sampler start")
                 began = time.monotonic()
-                if start and TRACE_WAVES:
+                if start and trace:
                     print(f"wave_side=origin start_utc_s={int(time.time()) % 86400}", file=sys.stderr)
                 tasks = [workers.submit(transfer, i, s, start, count) for i, s in enumerate(streams)]
                 totals = [task.result() for task in tasks]
@@ -328,6 +341,8 @@ def shared_origin():
                     # echo is checked, before formatting or printing results.
                     sys.stdout.buffer.write(verified.to_bytes(8, "big"))
                     sys.stdout.buffer.flush()
+                    if preflight:
+                        continue
                     results = [(duration, gap) for duration, gap, _ in totals]
                     timing = "per_stream_elapsed_gap_s"
                     if mode == "duplex":

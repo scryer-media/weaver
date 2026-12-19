@@ -74,6 +74,9 @@ pub struct Diagnostics {
     pub settings: Settings,
     /// A saved-route listener with a current authenticated reachability test.
     pub inbound: bool,
+    /// No inbound transport requested. A relay awaiting a peer test is
+    /// neither verified inbound nor configured for outbound-only use.
+    pub outbound_only: bool,
     pub known_routers: usize,
     pub tcp_links: usize,
     pub udp_links: usize,
@@ -142,6 +145,7 @@ impl Active<'_> {
             state,
             settings: self.owner.settings.unwrap_or_default(),
             inbound: valid && self.reachable && self.listener.is_some() && !self.relay.draining(),
+            outbound_only: self.tier.is_none(),
             known_routers: self.known(),
             tcp_links,
             udp_links,

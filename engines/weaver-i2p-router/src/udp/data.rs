@@ -26,6 +26,7 @@ use ack::Receiver;
 use assemble::Assembler;
 pub(crate) use assemble::Fragments;
 use send::Sender;
+pub(crate) use send::send_bytes;
 
 // IPv6 minimum path MTU less the IP and UDP headers. The caller also
 // enforces the family minimum and the peer's advertised MTU.
@@ -159,8 +160,24 @@ impl Data {
         now: Instant,
         wall_ms: u64,
     ) -> Result<()> {
+        self.queue_frame(bytes, priority, now, wall_ms, None)
+    }
+
+    pub(crate) fn queue_frame(
+        &mut self,
+        bytes: &[u8],
+        priority: Priority,
+        now: Instant,
+        wall_ms: u64,
+        reserved: Option<&mut Charge>,
+    ) -> Result<()> {
         self.send.queue(
-            &self.budget,
+            |class, size| {
+                Ok(match reserved {
+                    Some(frame) => self.budget.split(class, frame, size)?,
+                    None => self.budget.charge(class, size)?,
+                })
+            },
             message(bytes, wall_ms)?,
             bytes,
             priority,

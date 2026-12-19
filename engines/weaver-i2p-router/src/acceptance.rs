@@ -233,6 +233,96 @@ async fn failed_start_drops_partial_listener_and_down_route_stays_closed() {
 }
 
 #[tokio::test]
+async fn client_only_stays_hidden_on_a_forwarded_route_and_sends_outbound() {
+    let sim = world();
+    let left = route(&sim, addr(1));
+    let right = route(&sim, addr(2));
+    let empty = Arc::new(Empty::default());
+    let mut configured = driver::Configured::new(
+        Arc::new(left.clone()),
+        empty.clone(),
+        empty,
+        driver::Settings::default(),
+    )
+    .unwrap();
+    let mut a = sim.env(1);
+    assert!(
+        configured
+            .activate(&mut a, driver::Demand::default(), false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let demand = driver::Demand {
+        downloading: 1,
+        ..Default::default()
+    };
+    let mut client = configured
+        .activate(&mut a, demand, false)
+        .await
+        .unwrap()
+        .unwrap();
+    // The provider offers a forwarded address for both transports.
+    // Only a saved relay policy can turn it into a listener.
+    assert_eq!(left.bindings(), Counts::default());
+    assert!(client.relay().unwrap().2.is_none());
+    assert!(matches!(client.accept(&a).await, Err(driver::Error::Route)));
+    assert!(
+        matches!(right.connect(addr(1)).await, Err(e) if e.kind() == ErrorKind::ConnectionRefused)
+    );
+
+    let mut b = sim.env(2);
+    let mut responder = router(&right);
+    let server = responder
+        .start_with_relay(
+            &mut b,
+            Limits::default(),
+            false,
+            Some(relay::Options::default()),
+        )
+        .await
+        .unwrap();
+    client
+        .directory()
+        .restore(published(&sim, &right, 2))
+        .unwrap();
+    let first = Entropy::draw(&mut a);
+    let reply = Entropy::draw(&mut b);
+    let (out, incoming) = tokio::join!(client.connect(&a, server.hash(), first), async {
+        server.accept(&b).await.unwrap().establish(&b, reply).await
+    });
+    let mut out = out.unwrap();
+    let mut incoming = incoming.unwrap();
+    // Inspect the signed record actually received by the other peer.
+    let record = &incoming.confirmed_record.as_ref().unwrap().0;
+    assert_eq!(record.hash(), client.hash());
+    let info = record.view();
+    assert_eq!(info.options().get(b"caps"), Some(b"HU".as_slice()));
+    assert!(
+        info.addresses()
+            .all(|addr| addr.options.get(b"host").is_none() && addr.options.get(b"port").is_none())
+    );
+    out.queue(&[Block::DateTime(1_800_000_000)]).unwrap();
+    out.flush(&a).await.unwrap();
+    assert!(
+        incoming
+            .receive(&b, |mut blocks| blocks
+                .any(|block| matches!(block, Block::DateTime(1_800_000_000))))
+            .await
+            .unwrap()
+    );
+    assert_eq!(client.publish_due(&mut a).await.unwrap(), 0);
+    let status = client.diagnostics(Owner::Router);
+    assert!(!status.inbound);
+    assert!(status.outbound_only);
+    let pending = server.diagnostics(Owner::Router);
+    assert!(!pending.inbound);
+    assert!(!pending.outbound_only);
+    assert_eq!((status.tcp_links, status.relayed_tunnels), (1, 0));
+    assert_eq!(left.bindings(), Counts::default());
+}
+
+#[tokio::test]
 async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() {
     let sim = world();
     let left = route(&sim, addr(1));

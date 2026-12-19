@@ -219,10 +219,12 @@ impl Port {
     fn push(&self, capacity: usize, wire: Bytes) -> std::result::Result<(), tunnels::Error> {
         let mut q = self.locked().map_err(|_| tunnels::Error::Full)?;
         let i = self.priority.link_lane();
-        let encoded = if self.udp.is_none() {
-            wire.len() + 32
-        } else {
-            0
+        // The original wire overlaps its encoded copy at handoff. Reserve
+        // both before committing a local batch. Transit remains expendable.
+        let encoded = match self.udp {
+            None => wire.len() + 32,
+            Some(_) if !self.priority.relayed() => udp::data::send_bytes(wire.len()),
+            Some(_) => 0,
         };
         let charge = q.reserve(self.priority, capacity + 128 + encoded)?;
         if let Some(ready) = &self.ready
@@ -634,12 +636,13 @@ impl Links {
             let Ok(link) = net.hub.writable(id) else {
                 continue;
             };
-            let Some((i, frame)) = port.pop() else {
+            let Some((i, mut frame)) = port.pop() else {
                 port.locked().ok()?.scheduled = false;
                 continue;
             };
             let priority = Priority::ORDER[i];
-            match link.queue_frame(env, &frame.bytes, priority) {
+            let reserved = (!priority.relayed()).then_some(&mut frame._charge);
+            match link.queue_frame(env, &frame.bytes, priority, reserved) {
                 Ok(()) => {}
                 Err(udp::Error::Data(udp::data::Error::Full)) if !priority.relayed() => {
                     port.locked().ok()?.lanes[i].push_front(frame);
@@ -655,6 +658,70 @@ impl Links {
             }
         }
         (!ready.is_empty()).then(|| env.now())
+    }
+}
+
+#[test]
+fn udp_handoff_under_pressure_keeps_local_data_until_ack() {
+    use udp::data::Data;
+    use weaver_i2p_proto::ssu2::packet;
+
+    let now = Instant::now();
+    let mut payload = vec![0x51; 2404];
+    payload[..4].copy_from_slice(&2400u32.to_be_bytes());
+    let wire: Bytes = Message {
+        kind: MessageType::Data,
+        id: 1,
+        expiration_ms: 120_000,
+        payload: &payload,
+    }
+    .encode(Header::Short, 65535)
+    .unwrap()
+    .into();
+    for priority in [Priority::Own, Priority::Control] {
+        let class = Class::Links;
+        let budget = Budget::configured(64).unwrap();
+        let port = Port {
+            peer: RouterHash::new([1; 32]),
+            generation: Generation(1),
+            priority,
+            queues: Arc::new(Mutex::new(Queues::new(budget.clone()).unwrap())),
+            wake: Arc::default(),
+            udp: Some((Family::V4, 1)),
+            ready: None,
+        };
+        let mut tx = Data::new(budget.clone(), 1232, 0, 0).unwrap();
+        let mut rx = Data::new(Budget::new(64).unwrap(), 1232, 0, 0).unwrap();
+        port.push(wire.len(), wire.clone()).unwrap();
+        let full = budget.general_limit(class);
+        let pressure = budget.charge(class, full - budget.used(class)).unwrap();
+        assert!(port.push(wire.len(), wire.clone()).is_err());
+        let (_, mut frame) = port.pop().unwrap();
+        assert!(port.empty());
+        tx.queue_frame(&frame.bytes, priority, now, 0, Some(&mut frame._charge))
+            .unwrap();
+        assert_eq!(budget.used(class), full);
+        drop(frame);
+        let retained = full - wire.len() - 128;
+        assert_eq!(budget.used(class), retained);
+
+        let mut received = Vec::new();
+        while let Some(out) = tx.output(now, 0).unwrap() {
+            let blocks = packet::blocks(&out.payload).unwrap();
+            received.extend(rx.input(out.number, true, &blocks, now, 0).unwrap());
+        }
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].bytes, wire);
+        assert_eq!(budget.used(class), retained);
+        let ack = rx.output(now, 0).unwrap().unwrap();
+        let blocks = packet::blocks(&ack.payload).unwrap();
+        tx.input(ack.number, false, &blocks, now, 0).unwrap();
+        assert_eq!(
+            budget.used(class),
+            retained - udp::data::send_bytes(wire.len())
+        );
+        drop((tx, port, pressure));
+        assert_eq!(budget.used(class), 0);
     }
 }
 

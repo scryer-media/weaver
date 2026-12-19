@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, watch};
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant};
+use weaver_server_torrent_store::torrents::model::{on_i2p, tracker_tiers};
 use weaver_torrent::core::{Id20, Id32, InfoHashes};
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
     AddTorrentOptions, Identity, ManagedTorrent, PeerConnectionOptions, SslIdentity, TorrentTotals,
-    tracker::Tracker,
 };
 
 use crate::StateError;
@@ -484,32 +484,6 @@ fn in_table_order(mut trackers: Vec<TrackerEntry>) -> Arc<[TrackerEntry]> {
     trackers.into()
 }
 
-// Whether `trackers` put a torrent on I2P, as its session marks it: one of
-// them is on I2P.
-fn on_i2p(trackers: &[TrackerEntry]) -> bool {
-    AddTorrentOptions::on_i2p(&tracker_tiers(trackers))
-}
-
-// The tiers of `trackers`, listed by tier, as a session announces to them,
-// each with who named it.
-fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<Tracker>> {
-    let mut tiers: Vec<(u32, Vec<Tracker>)> = Vec::new();
-    for entry in trackers {
-        let Ok(url) = weaver_torrent::Url::parse(&entry.url) else {
-            continue;
-        };
-        let tracker = Tracker {
-            url,
-            named_by: entry.named_by,
-        };
-        match tiers.last_mut() {
-            Some((tier, named)) if *tier == entry.tier => named.push(tracker),
-            _ => tiers.push((entry.tier, vec![tracker])),
-        }
-    }
-    tiers.into_iter().map(|(_, named)| named).collect()
-}
-
 // The hashes `record` goes by.
 pub fn hashes_of(record: &TorrentRecord) -> InfoHashes {
     InfoHashes {
@@ -953,7 +927,9 @@ pub struct Inner {
     rules: RwLock<Arc<live::Rules>>,
     pub env: JobEnv,
     pub clock: Arc<dyn Clock>,
-    pub live: tokio::sync::Mutex<BTreeMap<JobId, Live>>,
+    pub live: Arc<tokio::sync::Mutex<BTreeMap<JobId, Live>>>,
+    // At most one admitted tracker transaction and handoff per service.
+    tracker_write: Arc<tokio::sync::Mutex<()>>,
     // How many torrents read as each route, kept by their route slots.
     pub route_loads: live::RouteLoads,
     // Held while a torrent's job is restored, from the check that it waits
@@ -1146,7 +1122,8 @@ impl TorrentService {
                 rules: RwLock::new(Arc::default()),
                 env,
                 clock,
-                live: tokio::sync::Mutex::new(BTreeMap::new()),
+                live: Arc::default(),
+                tracker_write: Arc::default(),
                 route_loads: live::RouteLoads::default(),
                 restoring: std::sync::Mutex::new(HashMap::new()),
                 restore_permits: Arc::new(tokio::sync::Semaphore::new(RESTORES_AT_ONCE)),
@@ -1342,6 +1319,9 @@ impl TorrentService {
     /// Stop the tick and the job tasks, and close every session.
     pub async fn stop(&self) {
         self.inner.stopping.store(true, Ordering::Release);
+        // Finish any admitted tracker handoff before draining the tasks
+        // it can start. Later requests see stopping under this same lock.
+        drop(self.inner.tracker_write.lock().await);
         let tasks = std::mem::take(
             &mut *self
                 .inner
@@ -1644,15 +1624,16 @@ impl TorrentService {
     pub(super) async fn live_for_edit(
         &self,
         job_ids: &[JobId],
-    ) -> tokio::sync::MutexGuard<'_, BTreeMap<JobId, Live>> {
+    ) -> tokio::sync::OwnedMutexGuard<BTreeMap<JobId, Live>> {
         let ids: BTreeSet<JobId> = job_ids.iter().copied().collect();
         let mut turns: Vec<(JobId, tokio::sync::OwnedMutexGuard<()>)> = Vec::new();
         loop {
-            let live = self.inner.live.lock().await;
+            let live = Arc::clone(&self.inner.live).lock_owned().await;
             let before = ids.iter().find_map(|job_id| {
                 let claim = &live.get(job_id)?.unlocked;
                 // Its turn had, only a step begun since holds it back.
-                let before = if turns.iter().any(|(had, _)| had == job_id) {
+                // Turns are acquired in strictly increasing job order.
+                let before = if turns.binary_search_by_key(job_id, |(had, _)| *had).is_ok() {
                     claim.held().then(|| claim.before_an_edit()).flatten()
                 } else {
                     claim.before_an_edit()
@@ -1953,6 +1934,8 @@ pub struct Holds {
     // A magnet's metadata step, its writes made, before what they made is
     // set on the torrent.
     pub took: Hold,
+    // The tracker transaction committed, before the live handoff.
+    pub tracker_commit: Hold,
     // A batch pause or resume, its torrents claimed, before its write.
     pub intents: Hold,
     // A move of placed files that will check the torrent again, once the
@@ -1971,6 +1954,8 @@ pub type Tiers = Vec<Vec<String>>;
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct Seams {
+    // Lose the acknowledgement of the next committed tracker transaction.
+    pub tracker_ack_lost: std::sync::atomic::AtomicBool,
     // The write that ends a failed move of placed files, of what the
     // torrent made as the move left it, is refused once.
     pub move_undo_fails: std::sync::atomic::AtomicBool,

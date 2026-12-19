@@ -464,6 +464,59 @@ async fn following_the_routes_while_a_magnets_add_is_built_leaves_it_be() {
     at.scene.seeding.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_metadata_handoff_follows_new_tracker_naming_on_the_same_session() {
+    let mut at = at_gate(scene().await).await;
+    let rig = &at.scene.rig;
+    assert_eq!(
+        *rig.routes.last_naming.lock().unwrap(),
+        Some(TorrentScope::Default)
+    );
+    let rule = rig
+        .db
+        .insert_tracker_rule(
+            &TrackerRule {
+                id: 0,
+                name: "local".into(),
+                host_patterns: vec!["127.0.0.1".into()],
+                torrent_route: true,
+                ..chain().1
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    rig.service.reload_tracker_rules().await.unwrap();
+    let scope = TorrentScope::TrackerRule(rule.id);
+    assert_eq!(
+        rig.routes.plan(scope).key,
+        rig.routes.plan(TorrentScope::Default).key
+    );
+    drop(at.gate);
+    heard_event_named(&mut at.hearing, "completed").await;
+    assert_eq!(events(&at.hearing), ["started", "completed"]);
+    assert_eq!(*rig.routes.last_naming.lock().unwrap(), Some(scope));
+    rig.service.stop().await;
+    at.scene.seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_metadata_handoff_refuses_a_down_route_even_on_an_open_session() {
+    let mut at = at_gate(scene().await).await;
+    let rig = &at.scene.rig;
+    rig.routes.set_down(Some("tunnel gone"));
+    drop(at.gate);
+    rig.service.fetches_ended(1).await;
+    heard_event_named(&mut at.hearing, "stopped").await;
+    assert_eq!(events(&at.hearing), ["started", "stopped"]);
+    assert!(in_no_session(&rig.service).await);
+    assert!(matches!(
+        rig.service.inner.live.lock().await[&at.job_id].held,
+        Some(Held::RouteDown(_))
+    ));
+    rig.service.stop().await;
+    at.scene.seeding.stop().await;
+}
+
 // A magnet removed with its files while its add is built leaves nothing
 // behind: no torrent, no file, nothing in a session, and its tracker hears
 // `started` once and last `stopped`.
@@ -493,6 +546,41 @@ async fn a_magnet_removed_while_its_add_is_built_leaves_nothing() {
     assert!(in_no_session(&service).await);
     service.stop().await;
     at.scene.seeding.stop().await;
+}
+
+// The engine keeps its fetch alive while the metadata hook is preparing
+// the store. A network edit cannot commit while those IP peers are held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_i2p_edit_waits_for_the_metadata_hook_before_its_write_claim() {
+    use super::magnet_metadata::{edits_waiting, waits_so_far};
+    use crate::torrents::queries::TorrentsQueries;
+
+    let scene = scene().await;
+    let service = scene.rig.service.clone();
+    let (prepared, at_prepare) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    service.inner.holds.prepare.set(prepared, released);
+    let magnet = format!("magnet:?xt=urn:btih:{}&x.pe={}", scene.hash, scene.peer);
+    let job_id = scene.add(magnet, None, true).await;
+    at_prepare.await.unwrap();
+    let waits = waits_so_far(&service);
+    let editing = tokio::spawn({
+        let service = service.clone();
+        async move {
+            service
+                .add_trackers(job_id, vec![vec!["http://tracker.i2p/announce".into()]])
+                .await
+        }
+    });
+    edits_waiting(&service, waits + 1).await;
+    assert!(!scene.rig.db.get_torrent(job_id).unwrap().unwrap().i2p);
+    assert!(!service.inner.live.lock().await[&job_id].in_unlocked_step());
+    release.send(()).unwrap();
+    editing.await.unwrap().unwrap();
+    assert!(handle_of(&service, job_id).await.is_i2p());
+    assert!(scene.rig.db.get_torrent(job_id).unwrap().unwrap().i2p);
+    service.stop().await;
+    scene.seeding.stop().await;
 }
 
 // A magnet whose metadata is kept only once its removal has begun, the

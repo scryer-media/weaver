@@ -31,11 +31,13 @@ mod pipe;
 mod scheduler;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod trace;
 mod window;
 
 pub(crate) use dispatch::{Dispatch, Receipt};
 #[cfg(test)]
-pub(crate) use dispatch::{measure_paths, observed_paths};
+pub(crate) use dispatch::{measure_paths, measure_resends, observed_paths, observed_resends};
 use flow::{Kind, Prepared};
 pub(crate) use pacing::Path;
 use pipe::{Mail, Ready};
@@ -291,6 +293,8 @@ impl Streams {
         self.reserve_meters()?;
         let id = flow.id;
         let handle = flow.mail.handle();
+        #[cfg(test)]
+        trace::opened(id);
         self.unreported.insert(id);
         self.per_peer.entry(flow.peer).or_default().push(id);
         self.flows.insert(id, Box::new(flow));
@@ -457,8 +461,17 @@ impl Streams {
             // another waiter claims the freed bytes before rx does.
             if received.is_ok() || (!opening && matches!(received, Err(Error::Budget(_)))) {
                 if flow.tx.delivered != before {
-                    self.pacing
-                        .ack(&mut flow.lane, now, flow.tx.delivered - before);
+                    #[cfg(test)]
+                    trace::record(id, now, |bin| {
+                        bin.acks += 1;
+                        bin.acked_cost += flow.tx.delivered - before;
+                    });
+                    self.pacing.feedback(
+                        &mut flow.lane,
+                        now,
+                        flow.tx.delivered - before,
+                        flow.tx.clean_since,
+                    );
                 } else if flow.tx.migrated_acks != migrated {
                     self.pacing.migrated_progress(&mut flow.lane, now);
                 }

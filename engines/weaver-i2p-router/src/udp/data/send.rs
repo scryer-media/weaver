@@ -18,6 +18,11 @@ const MIN_WINDOW: usize = 2 * MSS;
 const BODY: usize = MIN_UDP - OVERHEAD - 8;
 const MAX_RTO: Duration = Duration::from_secs(16);
 
+/// The encoded fragments and their retained send-window entries.
+pub(crate) fn send_bytes(len: usize) -> usize {
+    len + len.div_ceil(BODY) * 384
+}
+
 fn lane(priority: Priority) -> usize {
     match priority {
         Priority::Control | Priority::Own => 0,
@@ -160,7 +165,7 @@ impl Sender {
 
     pub fn queue(
         &mut self,
-        budget: &Budget,
+        reserve: impl FnOnce(Class, usize) -> Result<Charge>,
         msg: Message<'_>,
         bytes: &[u8],
         priority: Priority,
@@ -178,7 +183,8 @@ impl Sender {
             return Err(Error::Full);
         }
         let class = if transit { Class::Relay } else { Class::Links };
-        let charge = Arc::new(budget.charge(class, bytes.len() + count * 384)?);
+        // A full window leaves the port's reservation intact for its retry.
+        let charge = Arc::new(reserve(class, send_bytes(bytes.len()))?);
         let deadline = weaver_i2p_proto::i2np::deadline_ms(msg.expiration_ms).saturating_add(1);
         let expires = now + Duration::from_millis(deadline.saturating_sub(wall_ms));
         let queue = &mut self.queued[lane(priority)];
