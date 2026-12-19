@@ -1333,6 +1333,7 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Fișierul depășește 512 KiB",
   "next.i2p.issue.read": "Fișierul nu a putut fi citit",
   "next.i2p.issue.expired": "Fișierul SU3 a expirat",
+  "next.i2p.issue.stale": "Înregistrările routerelor sunt învechite",
   "next.i2p.issue.wrongSigner": "Semnatarul SU3 nu este de încredere",
   "next.i2p.issue.invalidEnvelope": "Fișier sau semnătură SU3 nevalide",
   "next.i2p.issue.invalidArchive": "Arhivă reseed nevalidă",

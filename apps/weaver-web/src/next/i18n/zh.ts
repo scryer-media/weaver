@@ -1191,6 +1191,7 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "文件超过 512 KiB",
   "next.i2p.issue.read": "无法读取文件",
   "next.i2p.issue.expired": "SU3 文件已过期",
+  "next.i2p.issue.stale": "路由器记录已过时",
   "next.i2p.issue.wrongSigner": "SU3 签名者不受信任",
   "next.i2p.issue.invalidEnvelope": "SU3 文件或签名无效",
   "next.i2p.issue.invalidArchive": "reseed 归档无效",

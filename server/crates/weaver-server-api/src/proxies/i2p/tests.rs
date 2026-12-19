@@ -183,7 +183,19 @@ fn a_source_issue_reason_is_served_as_an_enum_value() {
     let issue = served(&sdl, "type I2pSourceIssue");
     assert!(issue.contains("reason: I2pSourceIssueReason!"), "{issue}");
     let reasons = served(&sdl, "enum I2pSourceIssueReason");
-    for value in ["UNKNOWN_SOURCE", "ROUTE_DOWN", "WRONG_SIGNER", "DUPLICATE"] {
+    for value in [
+        "UNKNOWN_SOURCE",
+        "ROUTE_DOWN",
+        "NAME",
+        "NO_SUCH_NAME",
+        "NO_ADDRESS",
+        "LOOKUP_TIMED_OUT",
+        "NOT_VALIDATED",
+        "ADDRESS_REFUSED",
+        "STALE",
+        "WRONG_SIGNER",
+        "DUPLICATE",
+    ] {
         assert!(reasons.contains(value), "missing {value}");
     }
 }

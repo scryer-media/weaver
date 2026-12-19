@@ -1293,6 +1293,7 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Bestand groter dan 512 KiB",
   "next.i2p.issue.read": "Kan bestand niet lezen",
   "next.i2p.issue.expired": "SU3-bestand verlopen",
+  "next.i2p.issue.stale": "Routerrecords verouderd",
   "next.i2p.issue.wrongSigner": "SU3-ondertekenaar niet vertrouwd",
   "next.i2p.issue.invalidEnvelope":
     "Ongeldig SU3-bestand of ongeldige handtekening",

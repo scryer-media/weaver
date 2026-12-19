@@ -1270,6 +1270,7 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Dosya 512 KiB sınırını aşıyor",
   "next.i2p.issue.read": "Dosya okunamadı",
   "next.i2p.issue.expired": "SU3 dosyasının süresi doldu",
+  "next.i2p.issue.stale": "Yönlendirici kayıtları güncel değil",
   "next.i2p.issue.wrongSigner": "SU3 imzacısı güvenilir değil",
   "next.i2p.issue.invalidEnvelope": "Geçersiz SU3 dosyası veya imza",
   "next.i2p.issue.invalidArchive": "Geçersiz reseed arşivi",

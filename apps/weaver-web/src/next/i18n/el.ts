@@ -1306,6 +1306,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Το αρχείο υπερβαίνει τα 512 KiB",
   "next.i2p.issue.read": "Αδυναμία ανάγνωσης αρχείου",
   "next.i2p.issue.expired": "Το αρχείο SU3 έληξε",
+  "next.i2p.issue.stale": "Οι εγγραφές δρομολογητών είναι παρωχημένες",
   "next.i2p.issue.wrongSigner": "Ο υπογράφων του SU3 δεν είναι έμπιστος",
   "next.i2p.issue.invalidEnvelope": "Μη έγκυρο αρχείο ή υπογραφή SU3",
   "next.i2p.issue.invalidArchive": "Μη έγκυρο αρχείο reseed",

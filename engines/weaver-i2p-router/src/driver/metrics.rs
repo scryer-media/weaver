@@ -119,6 +119,8 @@ pub enum IssueReason {
     TooLarge,
     Read,
     Expired,
+    /// Every router record the source gave was out of date.
+    Stale,
     WrongSigner,
     InvalidEnvelope,
     InvalidArchive,
@@ -150,6 +152,7 @@ impl IssueReason {
             Failure::Archive => Self::InvalidArchive,
             Failure::Limit => Self::Limit,
             Failure::Empty => Self::Empty,
+            Failure::Stale => Self::Stale,
             Failure::Duplicate => Self::Duplicate,
         }
     }
@@ -263,6 +266,48 @@ impl Progress {
         self.seeds.source_failures += failures.len() as u64;
         self.seeds.single_source += u64::from(single);
     }
+}
+
+#[test]
+fn a_pass_whose_only_source_was_out_of_date_is_a_failed_source_with_its_skips() {
+    let mut progress = Progress::default();
+    let report = bootstrap::Report {
+        tried: 1,
+        productive: 0,
+        skipped: bootstrap::Skipped {
+            age: 75,
+            ..Default::default()
+        },
+    };
+    progress.failed(
+        &bootstrap::Error::Failed(bootstrap::Rejected {
+            failures: vec![(SourceId(7), bootstrap::Failure::Stale)],
+            report,
+        }),
+        vec![SourceId(7)],
+    );
+    assert_eq!(
+        &*progress.issues,
+        &[SourceIssue {
+            position: 1,
+            reason: IssueReason::Stale
+        }]
+    );
+    assert_eq!(progress.blocked, Some(Reason::BootstrapFailed));
+    let seeds = progress.seeds;
+    assert_eq!(
+        (seeds.failed, seeds.source_failures, seeds.imported),
+        (1, 1, 0)
+    );
+    assert_eq!(seeds.skipped.age, 75);
+    assert_eq!(
+        progress.last,
+        Some(SeedPass {
+            succeeded: false,
+            imported: 0,
+            report,
+        })
+    );
 }
 
 #[test]

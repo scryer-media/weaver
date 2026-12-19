@@ -1267,6 +1267,7 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "ファイルが 512 KiB を超えています",
   "next.i2p.issue.read": "ファイルを読み取れませんでした",
   "next.i2p.issue.expired": "SU3 ファイルの有効期限が切れています",
+  "next.i2p.issue.stale": "ルーター記録が古すぎます",
   "next.i2p.issue.wrongSigner": "SU3 の署名者は信頼されていません",
   "next.i2p.issue.invalidEnvelope": "SU3 ファイルまたは署名が無効です",
   "next.i2p.issue.invalidArchive": "reseed アーカイブが無効です",

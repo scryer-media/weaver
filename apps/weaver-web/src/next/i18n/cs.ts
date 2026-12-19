@@ -1290,6 +1290,7 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Soubor přesahuje 512 KiB",
   "next.i2p.issue.read": "Soubor nelze přečíst",
   "next.i2p.issue.expired": "Platnost souboru SU3 vypršela",
+  "next.i2p.issue.stale": "Záznamy routerů jsou zastaralé",
   "next.i2p.issue.wrongSigner": "Podepisující SU3 není důvěryhodný",
   "next.i2p.issue.invalidEnvelope": "Neplatný soubor SU3 nebo podpis",
   "next.i2p.issue.invalidArchive": "Neplatný archiv reseed",

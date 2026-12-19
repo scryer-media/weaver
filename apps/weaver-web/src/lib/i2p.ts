@@ -141,6 +141,7 @@ export type I2pSourceIssueReason =
   | "TOO_LARGE"
   | "READ"
   | "EXPIRED"
+  | "STALE"
   | "WRONG_SIGNER"
   | "INVALID_ENVELOPE"
   | "INVALID_ARCHIVE"
@@ -161,6 +162,7 @@ export const i2pIssueKey: Record<I2pSourceIssueReason, string> = {
   TOO_LARGE: "next.i2p.issue.tooLarge",
   READ: "next.i2p.issue.read",
   EXPIRED: "next.i2p.issue.expired",
+  STALE: "next.i2p.issue.stale",
   WRONG_SIGNER: "next.i2p.issue.wrongSigner",
   INVALID_ENVELOPE: "next.i2p.issue.invalidEnvelope",
   INVALID_ARCHIVE: "next.i2p.issue.invalidArchive",

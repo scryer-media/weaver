@@ -1363,6 +1363,7 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Plik przekracza 512 KiB",
   "next.i2p.issue.read": "Nie można odczytać pliku",
   "next.i2p.issue.expired": "Plik SU3 wygasł",
+  "next.i2p.issue.stale": "Rekordy routerów są nieaktualne",
   "next.i2p.issue.wrongSigner": "Podpisujący SU3 nie jest zaufany",
   "next.i2p.issue.invalidEnvelope": "Nieprawidłowy plik SU3 lub podpis",
   "next.i2p.issue.invalidArchive": "Nieprawidłowe archiwum reseed",

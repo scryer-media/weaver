@@ -1296,6 +1296,7 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Датотека прелази 512 KiB",
   "next.i2p.issue.read": "Читање датотеке није успело",
   "next.i2p.issue.expired": "SU3 датотека је истекла",
+  "next.i2p.issue.stale": "Записи рутера су застарели",
   "next.i2p.issue.wrongSigner": "SU3 потписник није поуздан",
   "next.i2p.issue.invalidEnvelope": "Неважећа SU3 датотека или потпис",
   "next.i2p.issue.invalidArchive": "Неважећа reseed архива",

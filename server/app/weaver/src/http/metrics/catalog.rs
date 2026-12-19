@@ -1005,6 +1005,8 @@ metric_families! {
         "Individual source failures across I2P bootstrap attempts.");
     I2P_ROUTERS_IMPORTED = ("weaver_i2p_router_routers_imported_total", Counter, [],
         "Router records imported through I2P bootstrap.");
+    I2P_ROUTERS_SKIPPED = ("weaver_i2p_router_routers_skipped_total", Counter, ["reason"],
+        "Router records an I2P bootstrap skipped, by reason.");
     I2P_SINGLE_SOURCE_IMPORTS = ("weaver_i2p_router_single_source_imports_total", Counter, [],
         "Successful I2P bootstrap imports from a single source.");
     I2P_MEMORY_BYTES = ("weaver_i2p_router_memory_bytes", Gauge, ["class"],

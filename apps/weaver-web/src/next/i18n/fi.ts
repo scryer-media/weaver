@@ -1283,6 +1283,7 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Tiedosto ylittää 512 KiB",
   "next.i2p.issue.read": "Tiedostoa ei voitu lukea",
   "next.i2p.issue.expired": "SU3-tiedosto vanhentunut",
+  "next.i2p.issue.stale": "Reititintietueet ovat vanhentuneita",
   "next.i2p.issue.wrongSigner": "SU3-allekirjoittaja ei ole luotettu",
   "next.i2p.issue.invalidEnvelope":
     "Virheellinen SU3-tiedosto tai allekirjoitus",

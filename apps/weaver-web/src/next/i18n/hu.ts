@@ -1282,6 +1282,7 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "A fájl meghaladja az 512 KiB-ot",
   "next.i2p.issue.read": "A fájl nem olvasható",
   "next.i2p.issue.expired": "Az SU3-fájl lejárt",
+  "next.i2p.issue.stale": "Az útválasztó-rekordok elavultak",
   "next.i2p.issue.wrongSigner": "Az SU3 aláírója nem megbízható",
   "next.i2p.issue.invalidEnvelope": "Érvénytelen SU3-fájl vagy aláírás",
   "next.i2p.issue.invalidArchive": "Érvénytelen reseed-archívum",

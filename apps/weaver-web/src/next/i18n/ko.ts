@@ -1244,6 +1244,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "파일이 512KiB를 초과함",
   "next.i2p.issue.read": "파일을 읽을 수 없음",
   "next.i2p.issue.expired": "SU3 파일 만료됨",
+  "next.i2p.issue.stale": "라우터 기록이 오래됨",
   "next.i2p.issue.wrongSigner": "신뢰하지 않는 SU3 서명자",
   "next.i2p.issue.invalidEnvelope": "잘못된 SU3 파일 또는 서명",
   "next.i2p.issue.invalidArchive": "잘못된 reseed 아카이브",

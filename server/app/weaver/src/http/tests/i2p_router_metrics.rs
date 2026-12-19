@@ -276,6 +276,11 @@ bootstrap_attempts_total{result="success"} 31
 bootstrap_attempts_total{result="failed"} 32
 bootstrap_source_failures_total 33
 routers_imported_total 34
+routers_skipped_total{reason="malformed"} 35
+routers_skipped_total{reason="network"} 36
+routers_skipped_total{reason="age"} 37
+routers_skipped_total{reason="name"} 38
+routers_skipped_total{reason="refused"} 39
 single_source_imports_total 1"#
             .lines()
             .map(str::to_owned),

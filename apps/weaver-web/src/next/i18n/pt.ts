@@ -1290,6 +1290,7 @@ export const nextPt: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "O ficheiro excede 512 KiB",
   "next.i2p.issue.read": "Não foi possível ler o ficheiro",
   "next.i2p.issue.expired": "Ficheiro SU3 expirado",
+  "next.i2p.issue.stale": "Registos de routers desatualizados",
   "next.i2p.issue.wrongSigner": "Signatário SU3 não fidedigno",
   "next.i2p.issue.invalidEnvelope": "Ficheiro ou assinatura SU3 inválidos",
   "next.i2p.issue.invalidArchive": "Arquivo de reseed inválido",

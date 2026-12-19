@@ -1330,6 +1330,7 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Файл больше 512 КиБ",
   "next.i2p.issue.read": "Не удалось прочитать файл",
   "next.i2p.issue.expired": "Срок действия файла SU3 истёк",
+  "next.i2p.issue.stale": "Записи маршрутизаторов устарели",
   "next.i2p.issue.wrongSigner": "Подписант SU3 не является доверенным",
   "next.i2p.issue.invalidEnvelope": "Недействительный файл или подпись SU3",
   "next.i2p.issue.invalidArchive": "Недействительный архив reseed",

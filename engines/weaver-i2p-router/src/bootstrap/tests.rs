@@ -274,6 +274,20 @@ fn a_skipped_record_in_the_middle_of_an_archive_leaves_the_rest_imported_and_cou
 }
 
 #[test]
+fn a_source_of_only_out_of_date_records_is_stale_and_any_other_mix_is_empty() {
+    let stale = NOW - (crate::directory::MAX_AGE_SECS * 1000 + 1);
+    let members = vec![member(1, stale), member(2, stale)];
+    let (rows, skipped) = verify_all(archive::Import::members(members, NOW));
+    assert!(matches!(rows, Err(Failure::Stale)));
+    assert_eq!(skipped.age, 2);
+    assert_eq!(skipped.total(), 2);
+    let mixed = vec![member(1, stale), (member(9, NOW).0, wire(2, NOW))];
+    let (rows, skipped) = verify_all(archive::Import::members(mixed, NOW));
+    assert!(matches!(rows, Err(Failure::Empty)));
+    assert_eq!((skipped.age, skipped.name), (1, 1));
+}
+
+#[test]
 fn batched_reseed_rejects_partial_results_and_preserves_archive_order_on_retry() {
     let (file, trusted, expected) = full_archive();
     let begin = || archive::verify(&file.0, &trusted, NOW).unwrap();

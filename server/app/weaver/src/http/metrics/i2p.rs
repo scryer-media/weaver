@@ -151,6 +151,16 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         seeds.source_failures,
     );
     out.sample(&f::I2P_ROUTERS_IMPORTED, &[], seeds.imported);
+    let skipped = seeds.skipped;
+    for (reason, count) in [
+        ("malformed", skipped.malformed),
+        ("network", skipped.network),
+        ("age", skipped.age),
+        ("name", skipped.name),
+        ("refused", skipped.refused),
+    ] {
+        out.sample(&f::I2P_ROUTERS_SKIPPED, &[("reason", reason)], count);
+    }
     out.sample(&f::I2P_SINGLE_SOURCE_IMPORTS, &[], seeds.single_source);
 
     for usage in &d.memory.classes {

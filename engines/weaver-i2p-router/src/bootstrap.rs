@@ -67,6 +67,9 @@ pub enum Failure {
     Limit,
     #[error("no usable router records")]
     Empty,
+    /// Every record the source gave was outside the freshness window.
+    #[error("every router record is out of date")]
+    Stale,
     #[error("no additional router identities")]
     Duplicate,
 }

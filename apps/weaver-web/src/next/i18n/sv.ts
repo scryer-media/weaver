@@ -1260,6 +1260,7 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.issue.tooLarge": "Filen överstiger 512 KiB",
   "next.i2p.issue.read": "Kunde inte läsa filen",
   "next.i2p.issue.expired": "SU3-filen har gått ut",
+  "next.i2p.issue.stale": "Routerposterna är inaktuella",
   "next.i2p.issue.wrongSigner": "SU3-signeraren är inte betrodd",
   "next.i2p.issue.invalidEnvelope": "Ogiltig SU3-fil eller signatur",
   "next.i2p.issue.invalidArchive": "Ogiltigt reseed-arkiv",
