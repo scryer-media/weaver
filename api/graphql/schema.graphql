@@ -7123,6 +7123,12 @@ type StagedNzbUploadResult {
 	totalFiles: Int
 	totalBytes: Int
 	error: String
+	"""
+	For a zip, tar or 7z upload, each NZB it holds, staged on its own.
+	The archive itself is not staged and has no id. Empty for any other
+	upload.
+	"""
+	members: [StagedNzbUploadResult!]!
 }
 
 """

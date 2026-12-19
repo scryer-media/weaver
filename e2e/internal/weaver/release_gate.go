@@ -457,6 +457,14 @@ func runWeaverReleaseGate(parent context.Context, mode string) error {
 				return fmt.Errorf("prepare torrent peer image before release fanout: %w", err)
 			}
 		}
+		if slices.ContainsFunc(specs, func(spec weaverReleaseFlowSpec) bool { return spec.Name == nzbArchiveFlow }) {
+			if err := buildNzbArchiveFixtures(parent); err != nil {
+				manifest.FinishedAt = time.Now().UTC()
+				manifest.Status = "failed"
+				_ = writeWeaverReleaseJSON(manifestPath, manifest)
+				return fmt.Errorf("build NZB archive fixtures before release fanout: %w", err)
+			}
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
