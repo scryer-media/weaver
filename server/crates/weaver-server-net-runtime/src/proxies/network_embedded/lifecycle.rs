@@ -195,9 +195,11 @@ impl NetworkRuntime {
         if !old.router.can_apply(next.router) {
             return false;
         }
-        // The effective counts already match. Keep the new inheritance
-        // flags on the running instance for future profile changes.
-        let memory_changed = old.automatic.memory != next.automatic.memory;
+        // The effective counts already match, and the memory ceiling moves
+        // live. Keep the new inheritance flags on the running instance for
+        // future profile changes.
+        let memory_changed = old.automatic.memory != next.automatic.memory
+            || old.router.memory_mib != next.router.memory_mib;
         old.automatic = next.automatic;
         old.router = next.router;
         old.inherit_inbound = next.inherit_inbound;

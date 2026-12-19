@@ -53,7 +53,7 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
         let budget = Budget::configured(mib).unwrap();
         let charges = Class::ALL.map(|class| {
             budget
-                .charge(class, budget.pools[class as usize].general)
+                .charge(class, budget.pools[class as usize].general())
                 .unwrap()
         });
         let mut reserved = Vec::new();
@@ -168,7 +168,9 @@ async fn scratch_prefers_general_and_wakes_on_either_pool_in_fifo_order() {
     let pool = &budget.pools[class as usize];
     let general = budget.worker_scratch(WORKER_SCRATCH).await.unwrap();
     assert!(Arc::ptr_eq(general.permit.semaphore(), &pool.permits));
-    let held = budget.charge(class, pool.general - WORKER_SCRATCH).unwrap();
+    let held = budget
+        .charge(class, pool.general() - WORKER_SCRATCH)
+        .unwrap();
     let protected = budget.worker_scratch(WORKER_SCRATCH).await.unwrap();
     let mut first = Box::pin(budget.worker_scratch(WORKER_SCRATCH));
     let mut second = Box::pin(budget.worker_scratch(1));
@@ -266,11 +268,109 @@ fn streams_per_address_is_an_even_share_of_the_streams_class() {
         let alone = budget.streams_per_address();
         assert_eq!(
             alone,
-            budget.pools[Class::Streams as usize].general / STREAM_BYTES
+            budget.pools[Class::Streams as usize].general() / STREAM_BYTES
         );
         let _first = budget.address();
         let _second = budget.address();
         assert_eq!(budget.streams_per_address(), alone / 2);
         eprintln!("STREAMS {mib} MiB: {alone} for one address");
     }
+}
+
+#[tokio::test]
+async fn a_lowered_ceiling_keeps_live_work_and_refuses_new_work_until_use_falls() {
+    let budget = Budget::configured(256).unwrap();
+    let class = Class::Streams;
+    let high = budget.general_limit(class);
+    let low = Budget::configured(64).unwrap().general_limit(class);
+    // Live work holds more than the lower ceiling allows.
+    let q = low / 4;
+    let mut held: Vec<_> = [q, q, q, low - 3 * q, q, q, q, low - 3 * q]
+        .into_iter()
+        .map(|bytes| budget.charge(class, bytes).unwrap())
+        .collect();
+    budget.set_ceiling(64).unwrap();
+    assert_eq!(budget.general_limit(class), low);
+    assert_eq!(
+        budget.limit(class),
+        Budget::configured(64).unwrap().limit(class)
+    );
+    // Nothing held is taken back; new work is refused.
+    assert_eq!(budget.used(class), 2 * low);
+    assert_eq!(budget.snapshot().get(class).used, 2 * low);
+    assert_eq!(budget.free(class), 0);
+    assert!(budget.charge(class, 1).is_err());
+    let mut waiting = Box::pin(budget.wait(class, 1));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    // Use falls: still refused while at or above the new size.
+    held.truncate(4);
+    assert_eq!(budget.used(class), low);
+    assert_eq!(budget.free(class), 0);
+    assert!(futures::poll!(&mut waiting).is_pending());
+    // Below it, new work is admitted again, the waiter first.
+    held.truncate(3);
+    let first = waiting.await.unwrap();
+    assert_eq!(budget.free(class), low - 3 * q - 1);
+    drop(first);
+    drop(held);
+    assert_eq!(budget.used(class), 0);
+    assert_eq!(budget.free(class), low);
+    // Every class returns to exactly the lower layout once idle.
+    let fresh = Budget::configured(64).unwrap();
+    for class in Class::ALL {
+        assert_eq!(budget.used(class), 0, "{class:?}");
+        assert_eq!(budget.free(class), fresh.free(class), "{class:?}");
+        assert_eq!(budget.limit(class), fresh.limit(class), "{class:?}");
+    }
+    assert!(high > low);
+}
+
+#[tokio::test]
+async fn a_raised_ceiling_widens_every_class_and_serves_waiters_at_once() {
+    let budget = Budget::configured(64).unwrap();
+    let class = Class::Sessions;
+    let full = budget.charge(class, budget.free(class)).unwrap();
+    let mut waiting = Box::pin(budget.wait(class, 4096));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    budget.set_ceiling(512).unwrap();
+    let wider = Budget::configured(512).unwrap();
+    for class in Class::ALL {
+        assert_eq!(budget.limit(class), wider.limit(class), "{class:?}");
+        assert_eq!(
+            budget.general_limit(class),
+            wider.general_limit(class),
+            "{class:?}"
+        );
+    }
+    let served = waiting.await.unwrap();
+    assert_eq!(served.bytes(), 4096);
+    let more = budget.charge(class, 1024 * 1024).unwrap();
+    drop((full, served, more));
+    for class in Class::ALL {
+        assert_eq!(budget.used(class), 0, "{class:?}");
+        assert_eq!(budget.free(class), wider.free(class), "{class:?}");
+    }
+}
+
+#[test]
+fn a_ceiling_raised_again_before_use_falls_settles_on_the_raised_layout() {
+    let budget = Budget::configured(512).unwrap();
+    let class = Class::Directory;
+    let held = budget.charge(class, budget.free(class)).unwrap();
+    budget.set_ceiling(64).unwrap();
+    budget.set_ceiling(128).unwrap();
+    assert!(budget.charge(class, 1).is_err());
+    budget.set_ceiling(512).unwrap();
+    assert_eq!(budget.free(class), 0);
+    drop(held);
+    let fresh = Budget::configured(512).unwrap();
+    for class in Class::ALL {
+        assert_eq!(budget.used(class), 0, "{class:?}");
+        assert_eq!(budget.free(class), fresh.free(class), "{class:?}");
+    }
+    assert_eq!(budget.set_ceiling(63), Err(Error::InvalidLimit));
+    assert_eq!(
+        budget.set_ceiling(MAX_MEMORY_MIB + 1),
+        Err(Error::InvalidLimit)
+    );
 }

@@ -143,7 +143,8 @@ impl Instance {
         let active = driver_config(current.router, discovering);
         let config = driver_config(next.router, discovering);
         if !active.can_apply(config) {
-            // Structural limits size the driver's queues and sockets.
+            // Structural limits size the driver's queues and sockets; the
+            // memory ceiling alone is applied live below.
             // Keep its route and let the relay or next demand start the
             // replacement under the latest profile.
             self.shutdown_locked().await;
@@ -318,6 +319,15 @@ fn live_edits_keep_discovery_hidden_until_the_verified_generation() {
     assert!(hidden.can_apply(live));
     assert_eq!(live.relay, None);
     assert_eq!(live.limits.outbound_kib, Some(75));
+
+    // The memory ceiling alone moves within the generation, both ways.
+    for memory_mib in [64, 512] {
+        assert!(live.can_apply(driver::Settings { memory_mib, ..live }));
+    }
+    assert!(!live.can_apply(driver::Settings {
+        memory_mib: 63,
+        ..live
+    }));
 
     let verified = driver_config(edited, false);
     assert_eq!(verified.relay, Some(options));

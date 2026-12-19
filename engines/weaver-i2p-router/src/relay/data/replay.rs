@@ -241,8 +241,33 @@ impl Array {
 struct Adaptive {
     budget: Budget,
     class: Class,
+    bytes_per_second: Option<u64>,
+}
+
+/// The relay data filter's admission rate and its smallest and largest
+/// array, in words, under the ceiling of the moment.
+#[derive(Clone, Copy)]
+struct Sizing {
+    rate: u64,
     floor: usize,
     max: usize,
+}
+
+impl Adaptive {
+    fn sizing(&self) -> Sizing {
+        // One IV and up to one complete message per ordinary 1 KiB packet.
+        // Sixteen bits per insertion, per window. Reserve one extra second
+        // for the two partial admission intervals straddling a rotation.
+        let seconds = LIFETIME.as_secs() + 1;
+        let ceiling = self.budget.limit(self.class) as u64 / 3 / 4 / seconds;
+        let rate = self
+            .bytes_per_second
+            .map_or(ceiling, |n| n.div_ceil(512).max(256))
+            .min(ceiling);
+        let max = (rate * seconds).div_ceil(4) as usize;
+        let floor = ((FLOOR_RATE * seconds).div_ceil(4) as usize).min(max);
+        Sizing { rate, floor, max }
+    }
 }
 
 const FLOOR_RATE: u64 = 64;
@@ -263,24 +288,17 @@ pub(crate) struct Filter {
 
 impl Filter {
     pub(super) fn new(budget: &Budget, bytes_per_second: Option<u64>) -> Result<Self> {
-        // One IV and up to one complete message per ordinary 1 KiB packet.
-        // Sixteen bits per insertion, per window. Reserve one extra second
-        // for the two partial admission intervals straddling a rotation.
-        let seconds = LIFETIME.as_secs() + 1;
-        let ceiling = budget.limit(Class::Relay) as u64 / 3 / 4 / seconds;
-        let rate = bytes_per_second
-            .map_or(ceiling, |n| n.div_ceil(512).max(256))
-            .min(ceiling);
-        let max = (rate * seconds).div_ceil(4) as usize;
-        let floor = ((FLOOR_RATE * seconds).div_ceil(4) as usize).min(max);
-        let permit = budget.charge(Class::Relay, 1024)?;
-        let mut filter = Self::with(permit, 0, LIFETIME, Some(rate as u32));
-        filter.adaptive = Some(Adaptive {
+        // The rate and array sizes follow the ceiling, read again at each
+        // rotation.
+        let adaptive = Adaptive {
             budget: budget.clone(),
             class: Class::Relay,
-            floor,
-            max,
-        });
+            bytes_per_second,
+        };
+        let rate = adaptive.sizing().rate;
+        let permit = budget.charge(Class::Relay, 1024)?;
+        let mut filter = Self::with(permit, 0, LIFETIME, Some(rate as u32));
+        filter.adaptive = Some(adaptive);
         Ok(filter)
     }
 
@@ -389,13 +407,13 @@ impl Filter {
 
     // The words the next array takes: a fixed filter's, or for the relay
     // data filter twice the peak of the array before it, or the floor.
-    fn next_words(&self) -> usize {
-        let Some(adaptive) = &self.adaptive else {
+    fn next_words(&self, sizing: Sizing) -> usize {
+        if self.adaptive.is_none() {
             return self.words;
-        };
+        }
         let peak = self.arrays.last().map_or(0, |a| u64::from(a.peak));
         let seconds = self.window.as_secs() + 1;
-        ((2 * peak * seconds).div_ceil(4) as usize).clamp(adaptive.floor, adaptive.max)
+        ((2 * peak * seconds).div_ceil(4) as usize).clamp(sizing.floor, sizing.max)
     }
 
     /// Closes the array taking keys, gives back those that ended a window
@@ -404,7 +422,8 @@ impl Filter {
     /// ones or its class has no room even for the floor.
     fn start_array(&mut self, now: Instant) -> bool {
         let window = self.window;
-        let words = self.next_words();
+        let sizing = self.adaptive.as_ref().map(Adaptive::sizing);
+        let words = sizing.map_or(self.words, |sizing| self.next_words(sizing));
         let expired = |a: &Array| {
             let ended = a.ended.unwrap_or_else(|| now.min(a.started + window));
             now.saturating_duration_since(ended) >= window
@@ -421,11 +440,16 @@ impl Filter {
                 let fits = |w: usize| adaptive.budget.free(adaptive.class) >= w * 8;
                 let words = if fits(words) {
                     words
-                } else if fits(adaptive.floor) {
-                    adaptive.floor
+                } else if let Some(sizing) = sizing
+                    && fits(sizing.floor)
+                {
+                    sizing.floor
                 } else {
                     return false;
                 };
+                if let Some(sizing) = sizing {
+                    self.per_second = Some(sizing.rate as u32);
+                }
                 match adaptive.budget.charge(adaptive.class, words * 8) {
                     Ok(charge) => Some((charge, words)),
                     Err(_) => return false,
@@ -646,7 +670,7 @@ mod tests {
         let mut env = sim.env(98);
         let mut small = Filter::new(&budget, Some(1024)).unwrap();
         let large = Filter::new(&budget, None).unwrap();
-        let max = |f: &Filter| f.adaptive.as_ref().unwrap().max;
+        let max = |f: &Filter| f.adaptive.as_ref().unwrap().sizing().max;
         assert!(max(&small) < max(&large));
         let rate = small.per_second.unwrap();
         for n in 0..rate {
@@ -718,7 +742,7 @@ mod tests {
         let mut filter = Filter::new(&budget, None).unwrap();
         // Idle, it holds the key's charge alone.
         assert_eq!(budget.used(Class::Relay) - before, 1024);
-        let Adaptive { floor, max, .. } = *filter.adaptive.as_ref().unwrap();
+        let Sizing { floor, max, .. } = filter.adaptive.as_ref().unwrap().sizing();
         assert_eq!(floor, 9_616);
         let start = env.now();
         filter
@@ -749,7 +773,7 @@ mod tests {
         let mut env = sim.env(101);
         let before = budget.used(Class::Relay);
         let mut filter = Filter::new(&budget, None).unwrap();
-        let Adaptive { floor, max, .. } = *filter.adaptive.as_ref().unwrap();
+        let Sizing { floor, max, .. } = filter.adaptive.as_ref().unwrap().sizing();
         record(&sim, &mut env, &mut filter, 0, floor as u32 * 4 + 1);
         assert_eq!(filter.sizes(), [floor, max]);
         // The busy array's window passes with one key a minute.

@@ -32,28 +32,31 @@ pub(crate) struct Fragments(Arc<Mutex<Store>>, Arc<Counts>);
 impl Default for Fragments {
     fn default() -> Self {
         // A standalone link already reserves its local indices.
-        Self::new(INCOMPLETE, false)
+        Self::new(Some(INCOMPLETE), false)
     }
 }
 
 impl Fragments {
     pub(crate) fn shared(budget: &Budget) -> std::result::Result<Self, crate::budget::Error> {
-        // The reassembly permit bounds the number of simultaneous slots.
-        // The timer and hash table grow with the assemblies held, and are
-        // charged with them, so they compete with the buffers they index.
-        let limit = limit(budget);
-        Ok(Self::new(limit, true))
+        // The reassembly permit bounds the number of simultaneous slots,
+        // under the ceiling of the moment. The timer and hash table grow
+        // with the assemblies held, and are charged with them, so they
+        // compete with the buffers they index.
+        let _ = budget;
+        Ok(Self::new(None, true))
     }
 
-    fn new(limit: usize, charged: bool) -> Self {
+    // `limit` bounds a standalone link's slots; the shared store's are
+    // bounded by its class.
+    fn new(limit: Option<usize>, charged: bool) -> Self {
         let counts = Arc::new(Counts::default());
         Self(
             Arc::new(Mutex::new(Store {
                 rows: HashMap::new(),
-                timers: crate::timers::Timers::bounded(limit),
+                timers: limit
+                    .map_or_else(crate::timers::Timers::lazy, crate::timers::Timers::bounded),
                 serial: 0,
                 counts: counts.clone(),
-                limit,
                 charged,
                 index: None,
             })),
@@ -82,7 +85,6 @@ struct Store {
     rows: HashMap<Key, Box<Assembly>>,
     timers: crate::timers::Timers<Instant, (u64, u32)>,
     counts: Arc<Counts>,
-    limit: usize,
     // Whether the indices are charged here; a standalone link's are not.
     charged: bool,
     // The timer and hash table, INDEX_BYTES an assembly in steps of
@@ -221,7 +223,10 @@ impl Store {
             return Ok(());
         }
         // A whole step when the class has it, else the one entry.
-        let step = need.next_multiple_of(INDEX_STEP).min(self.limit.max(need)) - have;
+        let step = need
+            .next_multiple_of(INDEX_STEP)
+            .min(limit(budget).max(need))
+            - have;
         let entries = if budget.free(Class::Reassembly) >= step * INDEX_BYTES {
             step
         } else {

@@ -751,6 +751,25 @@ struct Window {
     due_ms: u64,
 }
 
+// The record cache takes what the rows leave of the class, less room for
+// the record being admitted, which is charged before the cache evicts for
+// it. An address's own directory is bounded by its records instead.
+fn cache_bytes(budget: &Budget, limit: usize, reserved: usize, owner: Option<DestHash>) -> usize {
+    if owner.is_some() {
+        return usize::MAX;
+    }
+    let fixed = limit * ROW_BYTES + reserved * (ROUTER_INFO_MAX + 32);
+    (budget.general_limit(Class::Directory)).saturating_sub(fixed + ROUTER_INFO_MAX + 32)
+}
+
+fn cache_limit(limit: usize, owner: Option<DestHash>) -> usize {
+    if owner.is_some() {
+        limit
+    } else {
+        limit.min(CACHE_ROUTERS)
+    }
+}
+
 impl Records {
     fn new(
         budget: Budget,
@@ -765,15 +784,7 @@ impl Records {
         } else {
             0
         };
-        let fixed = limit * ROW_BYTES + reserved * (ROUTER_INFO_MAX + 32);
-        // The record cache takes what the rows leave of the class, less
-        // room for the record being admitted, which is charged before the
-        // cache evicts for it.
-        let cache_bytes = if owner.is_some() {
-            usize::MAX
-        } else {
-            (budget.general_limit(Class::Directory)).saturating_sub(fixed + ROUTER_INFO_MAX + 32)
-        };
+        let cache_bytes = cache_bytes(&budget, limit, reserved, owner);
         // The reseed's rows are held from the start, so a reseed into a
         // full class still finds them.
         let indices = budget.charge(
@@ -804,11 +815,7 @@ impl Records {
             taken: Vec::new(),
             taken_removed: Vec::new(),
             checkpoint: CHECKPOINT_ROUTERS,
-            cache_limit: if owner.is_some() {
-                limit
-            } else {
-                limit.min(CACHE_ROUTERS)
-            },
+            cache_limit: cache_limit(limit, owner),
             cache_bytes,
             hand: 0,
             wanted: Mutex::new(Vec::new()),
@@ -1557,6 +1564,16 @@ impl Directory {
     /// The most routers it holds.
     pub(crate) fn limit(&self) -> usize {
         self.0.limit
+    }
+    /// Follows a new ceiling: at most `limit` routers, and a record cache
+    /// sized from what the class now holds. Rows already held stay; past
+    /// a lowered limit a new router takes a replaced row until expiry
+    /// brings the count under it, and the cache evicts by its own rule.
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        let records = &mut self.0;
+        records.limit = limit;
+        records.cache_limit = cache_limit(limit, records.owner);
+        records.cache_bytes = cache_bytes(&records.budget, limit, records.reserved, records.owner);
     }
     pub(crate) fn has_direct_floodfill(&self) -> bool {
         !self.0.floodfills[List::All as usize].direct.is_empty()

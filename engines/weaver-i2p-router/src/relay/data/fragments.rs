@@ -39,7 +39,6 @@ pub(super) struct Table {
     tunnels: HashMap<u32, Vec<u32>>,
     head: Option<Key>,
     tail: Option<Key>,
-    limit: usize,
     retained: usize,
     pub(super) evictions: u64,
     // The maps' charge, in steps of INDEX_STEP up to the limit. Grown as
@@ -48,17 +47,21 @@ pub(super) struct Table {
     index: Option<Charge>,
 }
 
+// The assemblies held at once under the ceiling of the moment.
+fn limit(budget: &Budget) -> usize {
+    (budget.limit(Class::Relay) / 8192).min(4096)
+}
+
 impl Table {
     pub(super) fn new(budget: &Budget) -> Result<Self> {
         // The two maps grow with the assemblies held and are charged as
         // they grow, separately from live fragment buffers.
-        let limit = (budget.limit(Class::Relay) / 8192).min(4096);
+        let _ = budget;
         Ok(Self {
             entries: HashMap::new(),
             tunnels: HashMap::new(),
             head: None,
             tail: None,
-            limit,
             retained: 0,
             evictions: 0,
             index: None,
@@ -128,7 +131,10 @@ impl Table {
             return Ok(());
         }
         // A whole step when the class has it, else the one entry.
-        let step = need.next_multiple_of(INDEX_STEP).min(self.limit.max(need)) - have;
+        let step = need
+            .next_multiple_of(INDEX_STEP)
+            .min(limit(budget).max(need))
+            - have;
         let entries = if budget.free(Class::Relay) >= step * INDEX_BYTES {
             step
         } else {
@@ -213,7 +219,7 @@ impl Table {
         {
             return Err(Error::Full);
         }
-        if self.entries.len() >= self.limit && !self.evict(None) {
+        if self.entries.len() >= limit(budget) && !self.evict(None) {
             return Err(Error::Full);
         }
         // With the class short, the oldest assembly makes room, as for

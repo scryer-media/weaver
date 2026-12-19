@@ -496,6 +496,7 @@ async fn revocation_and_clean_stop_cancel_bootstrap_and_fence_address_handles() 
 async fn live_limits_preserve_the_generation_and_pending_download() {
     let port = Arc::new(Held::default());
     let (_, clock, net, configured) = configured_fixture(port.clone(), true);
+    let budget = configured.budget();
     let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
     let control = configured.serve(clock, vec![signer]).await.unwrap();
     port.started.notified().await;
@@ -508,13 +509,24 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
     policy.stop_after = Duration::from_secs(15);
     control.apply(settings).await.unwrap();
     assert_eq!(control.diagnostics().borrow().settings, settings);
+    // The memory ceiling moves both ways within the generation.
+    let streams = |mib| Budget::configured(mib).unwrap().limit(Class::Streams);
+    for mib in [256, settings.memory_mib] {
+        let moved = Settings {
+            memory_mib: mib,
+            ..settings
+        };
+        control.apply(moved).await.unwrap();
+        assert_eq!(control.diagnostics().borrow().settings, moved);
+        assert_eq!(budget.limit(Class::Streams), streams(mib));
+    }
     for invalid in [
         Settings {
             workers: 1,
             ..settings
         },
         Settings {
-            memory_mib: 256,
+            memory_mib: 63,
             ..settings
         },
         Settings {

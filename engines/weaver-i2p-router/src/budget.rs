@@ -95,20 +95,91 @@ impl Snapshot {
     }
 }
 
+/// One semaphore of a pool and the bytes it is sized for. A ceiling
+/// lowered past what is held leaves a debt: bytes that leave a charge
+/// against this semaphore pay it before any return to it, so new work is
+/// refused until use falls below the new size, and nothing held is taken.
+struct Part {
+    sem: Arc<Semaphore>,
+    size: AtomicUsize,
+    debt: AtomicUsize,
+}
+
+impl Part {
+    fn new(size: usize) -> Self {
+        Self {
+            sem: Arc::new(Semaphore::new(size)),
+            size: AtomicUsize::new(size),
+            debt: AtomicUsize::new(0),
+        }
+    }
+
+    fn reserve(size: usize) -> Option<Self> {
+        (size != 0).then(|| Self::new(size))
+    }
+
+    // Bytes held or owed: what the semaphore is sized for, past what it
+    // has free.
+    fn used(&self) -> usize {
+        (self.size.load(Relaxed) + self.debt.load(Relaxed))
+            .saturating_sub(self.sem.available_permits())
+    }
+
+    fn resize(&self, size: usize) {
+        let old = self.size.swap(size, Relaxed);
+        if size >= old {
+            let mut add = size - old;
+            let _ = self.debt.try_update(Relaxed, Relaxed, |debt| {
+                let paid = debt.min(size - old);
+                add = size - old - paid;
+                Some(debt - paid)
+            });
+            self.sem.add_permits(add);
+        } else {
+            let cut = old - size;
+            let forgotten = self.sem.forget_permits(cut);
+            self.debt.fetch_add(cut - forgotten, Relaxed);
+        }
+    }
+
+    // The part of `bytes` leaving a charge that pays this part's debt.
+    fn pay(&self, bytes: usize) -> usize {
+        let mut paid = 0;
+        let _ = self.debt.try_update(Relaxed, Relaxed, |debt| {
+            paid = debt.min(bytes);
+            (paid != 0).then_some(debt - paid)
+        });
+        paid
+    }
+}
+
+impl std::ops::Deref for Part {
+    type Target = Arc<Semaphore>;
+    fn deref(&self) -> &Self::Target {
+        &self.sem
+    }
+}
+
+impl Part {
+    fn owned(&self) -> Arc<Semaphore> {
+        self.sem.clone()
+    }
+}
+
 struct Pool {
     // A private subpool keeps its parent reservation until the last
     // packet leaves the driver, even if its destination has closed.
     _backing: Option<Charge>,
-    limit: usize,
-    general: usize,
-    permits: Arc<Semaphore>,
-    reseed: Option<Arc<Semaphore>>,
+    limit: AtomicUsize,
+    general: AtomicUsize,
+    permits: Part,
+    reseed: Option<Part>,
     // Worker scratch, address packets, direct lookups or new destinations.
-    progress: Option<Arc<Semaphore>>,
-    checkpoint: Option<Arc<Semaphore>>,
+    progress: Option<Part>,
+    checkpoint: Option<Part>,
     // Address directory floors, outside the general bytes the router
     // directory charges.
-    floors: Option<Arc<Semaphore>>,
+    floors: Option<Part>,
     issued: AtomicUsize,
     high_water: AtomicUsize,
     refusals: AtomicU64,
@@ -119,13 +190,13 @@ impl Pool {
         let general = limit - reseed - progress - checkpoint - floors;
         Self {
             _backing: None,
-            limit,
-            general,
-            permits: Arc::new(Semaphore::new(general)),
-            reseed: (reseed != 0).then(|| Arc::new(Semaphore::new(reseed))),
-            progress: (progress != 0).then(|| Arc::new(Semaphore::new(progress))),
-            checkpoint: (checkpoint != 0).then(|| Arc::new(Semaphore::new(checkpoint))),
-            floors: (floors != 0).then(|| Arc::new(Semaphore::new(floors))),
+            limit: AtomicUsize::new(limit),
+            general: AtomicUsize::new(general),
+            permits: Part::new(general),
+            reseed: Part::reserve(reseed),
+            progress: Part::reserve(progress),
+            checkpoint: Part::reserve(checkpoint),
+            floors: Part::reserve(floors),
             issued: AtomicUsize::new(0),
             high_water: AtomicUsize::new(0),
             refusals: AtomicU64::new(0),
@@ -146,11 +217,47 @@ impl Pool {
         self.refusals.fetch_add(1, Relaxed);
         Error::Exhausted(class)
     }
+
+    fn general(&self) -> usize {
+        self.general.load(Relaxed)
+    }
+
+    fn parts(&self) -> impl Iterator<Item = &Part> {
+        [&self.reseed, &self.progress, &self.checkpoint, &self.floors]
+            .into_iter()
+            .flatten()
+            .chain([&self.permits])
+    }
+
+    // Sizes every part from `layout`, in Layout order, and the limit.
+    fn resize(&self, layout: Layout) {
+        let [limit, reseed, progress, checkpoint, floors] = layout;
+        for (part, size) in [
+            (&self.reseed, reseed),
+            (&self.progress, progress),
+            (&self.checkpoint, checkpoint),
+            (&self.floors, floors),
+        ] {
+            if let Some(part) = part {
+                part.resize(size);
+            }
+        }
+        let general = limit - reseed - progress - checkpoint - floors;
+        self.general.store(general, Relaxed);
+        self.permits.resize(general);
+        self.limit.store(limit, Relaxed);
+    }
 }
+
+/// A class's limit, then its reseed, progress, checkpoint and floor
+/// reservations.
+type Layout = [usize; 5];
 
 #[derive(Clone)]
 pub struct Budget {
     pools: [Arc<Pool>; Class::ALL.len()],
+    // The reservations it was configured with, which a new ceiling keeps.
+    reserve: [usize; Class::ALL.len()],
     local_packets: Option<Arc<Pool>>,
     local_directory: Option<Arc<Pool>>,
     addresses: Arc<AtomicUsize>,
@@ -217,6 +324,16 @@ impl Drop for Charge {
         let bytes = self.permit.num_permits();
         if bytes != 0 {
             self.pool.issued.fetch_sub(bytes, Relaxed);
+            // Bytes owed under a lowered ceiling leave the semaphore.
+            let semaphore = self.permit.semaphore();
+            if let Some(part) = self.pool.parts().find(|p| Arc::ptr_eq(p, semaphore)) {
+                let paid = part.pay(bytes);
+                if paid != 0
+                    && let Some(owed) = self.permit.split(paid)
+                {
+                    owed.forget();
+                }
+            }
         }
     }
 }
@@ -234,91 +351,40 @@ impl Budget {
     }
 
     fn allocate(mib: u32, reserve: [usize; Class::ALL.len()]) -> Result<Self, Error> {
-        if !valid_memory_mib(mib) {
-            return Err(Error::InvalidLimit);
-        }
-        let mut limits =
-            SHARES.map(|pct| (u64::from(mib) * 1024 * 1024 * pct as u64 / 100) as usize);
-        // At maximum settings, recovery, TCP, two UDP hubs and controllers,
-        // tunnel indices and the hidden build filter need just under 9 MiB.
-        // Leave 6 MiB for pending addresses and stream control. Workers,
-        // the single checkpoint and the own-endpoint TunnelData filter have
-        // dedicated space. Directory indices
-        // and imported wire records must still fit during a reseed.
-        let mut extra = 0;
-        for (class, floor) in [
-            (
-                Class::Control,
-                15 * 1024 * 1024
-                    + WORKER_SCRATCH
-                    + crate::recovery::CHECKPOINT_BYTES
-                    + crate::relay::data::replay::ENDPOINT_BYTES,
-            ),
-            (Class::Directory, 6 * 1024 * 1024),
-        ] {
-            let i = class as usize;
-            if reserve[i] != 0 {
-                let needed = (floor + reserve[i]).saturating_sub(limits[i]);
-                limits[i] += needed;
-                extra += needed;
-            }
-        }
-        // Fund only the shortfall from elastic packet buffers.
-        limits[Class::Links as usize] -= extra / 2;
-        limits[Class::Streams as usize] -= extra - extra / 2;
-        if limits.iter().any(|&n| n > Semaphore::MAX_PERMITS) {
-            return Err(Error::InvalidLimit);
-        }
+        let layout = layout(mib, reserve)?;
         Ok(Self {
             local_packets: None,
             local_directory: None,
             addresses: Arc::new(AtomicUsize::new(0)),
+            reserve,
             pools: std::array::from_fn(|i| {
-                let limit = limits[i];
-                let progress = match Class::ALL[i] {
-                    Class::Control if reserve[i] != 0 => WORKER_SCRATCH,
-                    Class::Links if reserve[Class::Control as usize] != 0 => ADDRESS_PACKETS,
-                    Class::Directory if reserve[i] != 0 => crate::directory::lookup::DIRECT_BYTES,
-                    // A busy destination can open additional ratchets only from
-                    // the shared remainder. Protect the first ratchet and base
-                    // state of four destinations per 64 MiB (up to 64).
-                    Class::Sessions if reserve[Class::Control as usize] != 0 => {
-                        protected(mib) * crate::address::DESTINATION_RESERVE
-                    }
-                    _ => 0,
-                };
-                // The same destinations keep a directory floor each.
-                let floors = match Class::ALL[i] {
-                    Class::Directory if reserve[i] != 0 => protected(mib) * ADDRESS_DIRECTORY,
-                    _ => 0,
-                };
-                let checkpoint = if Class::ALL[i] == Class::Control && reserve[i] != 0 {
-                    crate::recovery::CHECKPOINT_BYTES
-                } else {
-                    0
-                };
-                Arc::new(Pool::new(limit, reserve[i], progress, checkpoint, floors))
+                let [limit, reseed, progress, checkpoint, floors] = layout[i];
+                Arc::new(Pool::new(limit, reseed, progress, checkpoint, floors))
             }),
         })
     }
 
-    /// Unavailable capacity, including reservations for pending waiters.
+    /// Moves the ceiling to `mib` at once, laid out as at the start.
+    /// Raised, every class widens and its waiters are served. Lowered,
+    /// nothing held is taken back: a class above its new size refuses new
+    /// work until enough is released, and reaches it as use falls.
+    pub fn set_ceiling(&self, mib: u32) -> Result<(), Error> {
+        let layout = layout(mib, self.reserve)?;
+        for (pool, layout) in self.pools.iter().zip(layout) {
+            pool.resize(layout);
+        }
+        Ok(())
+    }
+
+    /// Unavailable capacity, including reservations for pending waiters
+    /// and bytes held past a lowered ceiling.
     pub fn used(&self, class: Class) -> usize {
-        let pool = &self.pools[class as usize];
-        pool.limit
-            - pool.permits.available_permits()
-            - pool.reseed.as_ref().map_or(0, |p| p.available_permits())
-            - pool.progress.as_ref().map_or(0, |p| p.available_permits())
-            - pool
-                .checkpoint
-                .as_ref()
-                .map_or(0, |p| p.available_permits())
-            - pool.floors.as_ref().map_or(0, |p| p.available_permits())
+        self.pools[class as usize].parts().map(Part::used).sum()
     }
 
     /// Total class capacity, including any private reservations.
     pub fn limit(&self, class: Class) -> usize {
-        self.pools[class as usize].limit
+        self.pools[class as usize].limit.load(Relaxed)
     }
 
     /// Bytes of the class's general capacity no charge holds; the private
@@ -329,7 +395,7 @@ impl Budget {
 
     /// Class capacity outside its private reservations.
     pub(crate) fn general_limit(&self, class: Class) -> usize {
-        self.pools[class as usize].general
+        self.pools[class as usize].general()
     }
 
     /// Sample each class independently, in Class::ALL order. Peaks and
@@ -342,7 +408,7 @@ impl Budget {
                 Usage {
                     class,
                     used,
-                    limit: pool.limit,
+                    limit: pool.limit.load(Relaxed),
                     high_water: pool.high_water.load(Relaxed).max(used),
                     refusals: pool.refusals.load(Relaxed),
                 }
@@ -358,7 +424,7 @@ impl Budget {
         let reserve = if inbound { 1024 * 1024 } else { 512 * 1024 };
         let mut permits = pool
             .permits
-            .clone()
+            .owned()
             .try_acquire_many_owned((bytes + reserve) as u32)
             .map_err(|_| pool.refused(class))?;
         let part = permits.split(bytes).ok_or_else(|| pool.refused(class))?;
@@ -377,7 +443,7 @@ impl Budget {
         };
         let count = u32::try_from(bytes).map_err(|_| pool.refused(class))?;
         reserve
-            .clone()
+            .owned()
             .try_acquire_many_owned(count)
             .map(|permit| pool.issued(permit))
             .map_err(|_| pool.refused(class))
@@ -394,7 +460,7 @@ impl Budget {
             tokio::select! {
                 biased;
                 charge = self.wait(class, bytes) => charge,
-                permit = progress.clone().acquire_many_owned(bytes as u32) => {
+                permit = progress.owned().acquire_many_owned(bytes as u32) => {
                     permit.map(|p| pool.issued(p)).map_err(|_| pool.refused(class))
                 }
             }
@@ -446,7 +512,7 @@ impl Budget {
 
     fn share(&self, class: Class, each: usize) -> usize {
         let addresses = self.addresses.load(Relaxed).max(1);
-        self.pools[class as usize].general / each / addresses
+        self.pools[class as usize].general() / each / addresses
     }
 
     /// A destination without a path can pin its whole queue. Give each
@@ -468,7 +534,7 @@ impl Budget {
         let pool = &self.pools[class as usize];
         let backing = match pool.floors.as_ref().map(|floors| {
             floors
-                .clone()
+                .owned()
                 .try_acquire_many_owned(ADDRESS_DIRECTORY as u32)
         }) {
             Some(Ok(permit)) => pool.issued(permit),
@@ -486,13 +552,13 @@ impl Budget {
         let class = Class::Directory;
         let pool = &self.pools[class as usize];
         let count = u32::try_from(bytes).map_err(|_| pool.refused(class))?;
-        if bytes <= pool.general
-            && let Ok(permit) = pool.permits.clone().try_acquire_many_owned(count)
+        if bytes <= pool.general()
+            && let Ok(permit) = pool.permits.owned().try_acquire_many_owned(count)
         {
             return Ok(pool.issued(permit));
         }
         if let Some(local) = &self.local_directory
-            && let Ok(permit) = local.permits.clone().try_acquire_many_owned(count)
+            && let Ok(permit) = local.permits.owned().try_acquire_many_owned(count)
         {
             return Ok(local.issued(permit));
         }
@@ -505,11 +571,11 @@ impl Budget {
             return self.charge(Class::Links, bytes);
         };
         let count = u32::try_from(bytes).map_err(|_| pool.refused(Class::Links))?;
-        if let Ok(permit) = queue.clone().try_acquire_many_owned(count) {
+        if let Ok(permit) = queue.owned().try_acquire_many_owned(count) {
             return Ok(pool.issued(permit));
         }
         if let Some(local) = &self.local_packets
-            && let Ok(permit) = local.permits.clone().try_acquire_many_owned(count)
+            && let Ok(permit) = local.permits.owned().try_acquire_many_owned(count)
         {
             return Ok(local.issued(permit));
         }
@@ -524,12 +590,12 @@ impl Budget {
         if bytes > ADDRESS_PACKETS {
             return Err(pool.refused(Class::Links));
         }
-        let shared = queue.clone().acquire_many_owned(bytes as u32);
-        if let Some(local) = &self.local_packets && bytes <= local.limit {
+        let shared = queue.owned().acquire_many_owned(bytes as u32);
+        if let Some(local) = &self.local_packets && bytes <= local.limit.load(Relaxed) {
             tokio::select! {
                 biased;
                 p = shared => p.map(|p| pool.issued(p)),
-                p = local.permits.clone().acquire_many_owned(bytes as u32) => p.map(|p| local.issued(p)),
+                p = local.permits.owned().acquire_many_owned(bytes as u32) => p.map(|p| local.issued(p)),
             }
         } else {
             shared.await.map(|p| pool.issued(p))
@@ -548,7 +614,7 @@ impl Budget {
         let pool = &self.pools[class as usize];
         if let Some(permits) = &pool.progress
             && let Ok(count) = u32::try_from(bytes)
-            && let Ok(permit) = permits.clone().try_acquire_many_owned(count)
+            && let Ok(permit) = permits.owned().try_acquire_many_owned(count)
         {
             return Ok(pool.issued(permit));
         }
@@ -564,7 +630,7 @@ impl Budget {
             return Err(pool.refused(class));
         }
         permits
-            .clone()
+            .owned()
             .try_acquire_many_owned(bytes as u32)
             .map(|permit| pool.issued(permit))
             .map_err(|_| pool.refused(class))
@@ -591,11 +657,11 @@ impl Budget {
 
     pub fn charge(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[class as usize];
-        if bytes > pool.general {
+        if bytes > pool.general() {
             return Err(pool.refused(class));
         }
         pool.permits
-            .clone()
+            .owned()
             .try_acquire_many_owned(bytes as u32)
             .map(|permit| pool.issued(permit))
             .map_err(|_| pool.refused(class))
@@ -603,16 +669,83 @@ impl Budget {
 
     pub async fn wait(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[class as usize];
-        if bytes > pool.general {
+        if bytes > pool.general() {
             return Err(pool.refused(class));
         }
         pool.permits
-            .clone()
+            .owned()
             .acquire_many_owned(bytes as u32)
             .await
             .map(|permit| pool.issued(permit))
             .map_err(|_| pool.refused(class))
     }
+}
+
+/// Each class's limit and reservations at `mib`.
+fn layout(
+    mib: u32,
+    reserve: [usize; Class::ALL.len()],
+) -> Result<[Layout; Class::ALL.len()], Error> {
+    if !valid_memory_mib(mib) {
+        return Err(Error::InvalidLimit);
+    }
+    let mut limits = SHARES.map(|pct| (u64::from(mib) * 1024 * 1024 * pct as u64 / 100) as usize);
+    // At maximum settings, recovery, TCP, two UDP hubs and controllers,
+    // tunnel indices and the hidden build filter need just under 9 MiB.
+    // Leave 6 MiB for pending addresses and stream control. Workers,
+    // the single checkpoint and the own-endpoint TunnelData filter have
+    // dedicated space. Directory indices
+    // and imported wire records must still fit during a reseed.
+    let mut extra = 0;
+    for (class, floor) in [
+        (
+            Class::Control,
+            15 * 1024 * 1024
+                + WORKER_SCRATCH
+                + crate::recovery::CHECKPOINT_BYTES
+                + crate::relay::data::replay::ENDPOINT_BYTES,
+        ),
+        (Class::Directory, 6 * 1024 * 1024),
+    ] {
+        let i = class as usize;
+        if reserve[i] != 0 {
+            let needed = (floor + reserve[i]).saturating_sub(limits[i]);
+            limits[i] += needed;
+            extra += needed;
+        }
+    }
+    // Fund only the shortfall from elastic packet buffers.
+    limits[Class::Links as usize] -= extra / 2;
+    limits[Class::Streams as usize] -= extra - extra / 2;
+    if limits.iter().any(|&n| n > Semaphore::MAX_PERMITS) {
+        return Err(Error::InvalidLimit);
+    }
+    Ok(std::array::from_fn(|i| {
+        let limit = limits[i];
+        let progress = match Class::ALL[i] {
+            Class::Control if reserve[i] != 0 => WORKER_SCRATCH,
+            Class::Links if reserve[Class::Control as usize] != 0 => ADDRESS_PACKETS,
+            Class::Directory if reserve[i] != 0 => crate::directory::lookup::DIRECT_BYTES,
+            // A busy destination can open additional ratchets only from
+            // the shared remainder. Protect the first ratchet and base
+            // state of four destinations per 64 MiB (up to 64).
+            Class::Sessions if reserve[Class::Control as usize] != 0 => {
+                protected(mib) * crate::address::DESTINATION_RESERVE
+            }
+            _ => 0,
+        };
+        // The same destinations keep a directory floor each.
+        let floors = match Class::ALL[i] {
+            Class::Directory if reserve[i] != 0 => protected(mib) * ADDRESS_DIRECTORY,
+            _ => 0,
+        };
+        let checkpoint = if Class::ALL[i] == Class::Control && reserve[i] != 0 {
+            crate::recovery::CHECKPOINT_BYTES
+        } else {
+            0
+        };
+        [limit, reserve[i], progress, checkpoint, floors]
+    }))
 }
 
 /// Destinations whose admission and directory floor are held back, four

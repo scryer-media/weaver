@@ -75,7 +75,9 @@ impl Settings {
     }
     /// Worker, link and address counts size pools, queues and indices
     /// at startup. A route family or relay mode change replaces sockets.
+    /// The memory ceiling moves live.
     pub fn can_apply(mut self, next: Self) -> bool {
+        self.memory_mib = next.memory_mib;
         self.limits.inbound_kib = next.limits.inbound_kib;
         self.limits.outbound_kib = next.limits.outbound_kib;
         if let (Some(current), Some(new)) = (&mut self.relay, next.relay) {

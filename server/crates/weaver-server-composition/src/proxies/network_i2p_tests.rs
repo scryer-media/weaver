@@ -931,9 +931,11 @@ async fn built_in_reservation_follows_saved_memory_and_disabled_profiles() {
     assert!(runtime.apply_i2p_limits(settings, automatic).await);
     assert_eq!(runtime.i2p_memory(), I2pMemory::Automatic);
     assert!(!runtime.i2p_reload_pending());
+    // A new ceiling alone applies to the running router.
     settings.router.memory_mib = 192;
     store.save_settings(&settings).await.unwrap();
-    assert!(!runtime.apply_i2p_limits(automatic, settings).await);
+    assert!(runtime.apply_i2p_limits(automatic, settings).await);
+    assert_eq!(runtime.i2p_memory(), I2pMemory::Manual(192));
     proxies.reload().await.unwrap();
     assert_eq!(runtime.i2p_memory(), I2pMemory::Manual(192));
     profile.enabled = false;

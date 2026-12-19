@@ -318,6 +318,13 @@ impl Active<'_> {
         status: &watch::Sender<Diagnostics>,
     ) {
         let settings = update.settings;
+        // Every clone of the budget shares its pools, so each class moves
+        // at once. Validated settings always lay out.
+        if self.owner.budget.set_ceiling(settings.memory_mib).is_ok()
+            && let Ok(routers) = settings.routers(&self.owner.budget)
+        {
+            self.directory.set_limit(routers);
+        }
         self.tcp
             .shared
             .input
