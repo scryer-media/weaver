@@ -209,8 +209,10 @@ fn compact(hashes: &[I2pHash], extra: usize) -> Vec<u8> {
 // the port 1, no address of ours, and our destination as `ip` last,
 // unescaped (libtorrent 2.0.15 src/http_tracker_connection.cpp:173-185,
 // 198-215; src/session_impl.cpp:1326-1338). Its answer's 32-byte entries
-// are I2P peers, entered in the peer book, a short one at the end left out
-// (602-611). The `.i2p` name is handed to the route, never to a resolver.
+// are I2P peers, entered in the peer book, a short one at the end left out,
+// where libtorrent 2.1 refuses the answer (src/http_tracker_connection.cpp:
+// 46-50, 605-609). The `.i2p` name is handed to the route, never to a
+// resolver.
 #[tokio::test]
 async fn an_i2p_tracker_hears_our_destination_and_port_one_at_every_event() {
     let listener = listener().await;

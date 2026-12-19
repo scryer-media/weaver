@@ -274,9 +274,10 @@ impl<P> TrackerResponse<'_, P> {
 }
 
 /// The `peers` of a tracker on I2P's answer. A string is the hash of each
-/// peer's destination, 32 bytes apiece, a short one at its end left out
-/// (libtorrent 2.0.15 `parse_tracker_response`,
-/// src/http_tracker_connection.cpp:602-611). A list holds dictionaries
+/// peer's destination, 32 bytes apiece, a short one at its end left out;
+/// libtorrent 2.1 refuses a string whose length is not a multiple of 32
+/// (`parse_tracker_response`, src/http_tracker_connection.cpp:46-50,
+/// 605-609). A list holds dictionaries
 /// whose `ip` is a whole destination in I2P base64, with or without
 /// `.i2p`, or a `.b32.i2p` name, or holds 32-byte hashes (i2psnark
 /// `TrackerInfo.getPeers`, `PeerID(Map)`; libtorrent `torrent::tracker_response`
@@ -284,8 +285,9 @@ impl<P> TrackerResponse<'_, P> {
 /// hash, computed here, so either router dials it as it dials a compact
 /// entry. A dictionary naming its peer by any other `.i2p` name is counted
 /// in `named` and not taken, and an entry of any other kind is left out.
-/// At most [`MAX_I2P_PEERS`] are taken, as many as a compact answer of the
-/// longest length read holds. `peers6` names no I2P peer.
+/// A compact answer is bounded by the longest length read, and a listed
+/// one gives at most [`MAX_I2P_PEERS`], as many as that length could hold
+/// compact. `peers6` names no I2P peer.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct I2pPeers {
     pub hashes: Vec<crate::peer_book::I2pHash>,
@@ -305,7 +307,6 @@ impl I2pPeers {
                 .as_chunks::<I2P_HASH_LEN>()
                 .0
                 .iter()
-                .take(MAX_I2P_PEERS)
                 .map(|hash| crate::peer_book::I2pHash(*hash))
                 .collect(),
             named: 0,
@@ -1691,6 +1692,37 @@ mod tests {
         .await
         .unwrap_err();
         assert!(format!("{e:#}").contains("longer than"), "{e:#}");
+    }
+
+    // The longest answer read holds fewer than MAX_I2P_PEERS compact I2P
+    // peers: the shortest answer that holds that many is refused before it
+    // is parsed, so the length cap is what bounds a compact answer.
+    #[tokio::test(start_paused = true)]
+    async fn the_length_cap_bounds_a_compact_i2p_answer() {
+        let answer = |hashes: usize| {
+            let mut body = format!("d5:peers{}:", hashes * I2P_HASH_LEN).into_bytes();
+            body.extend((0..hashes * I2P_HASH_LEN).map(|at| (at / I2P_HASH_LEN) as u8));
+            body.push(b'e');
+            body
+        };
+        let longest = (0..MAX_I2P_PEERS)
+            .rev()
+            .find(|&hashes| answer(hashes).len() <= MAX_RESPONSE_LENGTH)
+            .unwrap();
+        let body = read_body(trickle(vec![answer(longest)], Duration::ZERO))
+            .await
+            .unwrap();
+        let read = crate::bencode::from_bytes::<TrackerResponse<'_, I2pPeers>>(&body)
+            .unwrap()
+            .peers;
+        assert_eq!(read.hashes.len(), longest);
+        assert!(longest < MAX_I2P_PEERS);
+        for hashes in [longest + 1, MAX_I2P_PEERS] {
+            let e = read_body(trickle(vec![answer(hashes)], Duration::ZERO))
+                .await
+                .unwrap_err();
+            assert!(format!("{e:#}").contains("longer than"), "{e:#}");
+        }
     }
 
     // libtorrent's `http_connection` bounds a GET by its completion timeout
