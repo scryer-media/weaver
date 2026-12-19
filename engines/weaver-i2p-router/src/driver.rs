@@ -57,6 +57,8 @@ pub enum Error {
     Unknown,
     #[error("invalid clock")]
     Clock,
+    #[error("random source unavailable")]
+    Random,
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -174,6 +176,8 @@ impl Router {
         reset: bool,
         policy: Option<crate::relay::Options>,
     ) -> Result<Active<'_>> {
+        // Every key below is drawn from the source: never start without it.
+        env.check_random().map_err(|_| Error::Random)?;
         let caps = self.net.capabilities();
         let initial = caps.borrow().clone();
         let generation = initial.generation;

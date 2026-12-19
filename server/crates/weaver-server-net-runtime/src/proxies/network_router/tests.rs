@@ -946,3 +946,18 @@ async fn only_accepted_bounded_files_and_https_sources_are_available() {
         Err(BootstrapError::RouteDown)
     ));
 }
+
+#[test]
+fn a_failed_random_source_is_recorded_and_returned_without_a_panic() {
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let mut bytes = [7; 32];
+    assert!(draw(|_| Err(getrandom::Error::UNEXPECTED), &failed, &mut bytes).is_err());
+    assert!(failed.load(Ordering::Acquire));
+    let fresh = std::sync::atomic::AtomicBool::new(false);
+    draw(getrandom::fill, &fresh, &mut bytes).unwrap();
+    assert!(!fresh.load(Ordering::Acquire));
+    // The production source draws, and has not failed in this process.
+    let mut env = SystemEnv;
+    env.check_random().unwrap();
+    assert!(!env.random_failed());
+}

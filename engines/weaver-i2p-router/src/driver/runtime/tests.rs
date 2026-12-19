@@ -203,6 +203,76 @@ async fn relay_stays_bound_through_wind_down_while_hidden_router_goes_idle() {
     }
 }
 
+/// An environment whose random source fails once `failed` is set.
+#[derive(Clone)]
+struct Sourceless {
+    clock: Clock,
+    failed: Arc<std::sync::atomic::AtomicBool>,
+}
+impl Env for Sourceless {
+    fn now(&self) -> Instant {
+        self.clock.now()
+    }
+    fn wall(&self) -> std::time::SystemTime {
+        self.clock.wall()
+    }
+    fn fill(&mut self, out: &mut [u8]) {
+        if self.random_failed() {
+            out.fill(0);
+        } else {
+            self.clock.fill(out);
+        }
+    }
+    fn check_random(&mut self) -> std::io::Result<()> {
+        if self.random_failed() {
+            return Err(std::io::Error::other("no source"));
+        }
+        Ok(())
+    }
+    fn random_failed(&self) -> bool {
+        self.failed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[tokio::test]
+async fn a_failed_random_source_stops_the_router_with_its_own_error_and_no_panic() {
+    // Unavailable at activation: nothing is drawn, bound or saved.
+    let store = Arc::new(recovery::tests::Fake::default());
+    let (_, clock, net, configured) =
+        fixture_with_store(Arc::new(Held::default()), true, store.clone());
+    let env = Sourceless {
+        clock,
+        failed: Arc::new(true.into()),
+    };
+    assert!(matches!(
+        configured.serve(env, vec![]).await,
+        Err(Error::Random)
+    ));
+    assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
+    assert!(store.load_identity().await.unwrap().is_none());
+
+    // Failing later: the next turn stops the generation.
+    let port = Arc::new(Held::default());
+    let (_, clock, net, configured) = configured_fixture(port.clone(), true);
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let env = Sourceless {
+        clock,
+        failed: failed.clone(),
+    };
+    let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
+    let control = configured.serve(env, vec![signer]).await.unwrap();
+    let mut status = control.diagnostics();
+    port.started.notified().await;
+    failed.store(true, std::sync::atomic::Ordering::Relaxed);
+    port.release.notify_one();
+    status
+        .wait_for(|s| s.state == State::failure(&Error::Random))
+        .await
+        .unwrap();
+    assert!(matches!(control.shutdown().await, Err(Error::Random)));
+    assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
+}
+
 #[tokio::test]
 async fn relay_without_sources_is_blocked_before_binding() {
     let (_, clock, net, configured) =

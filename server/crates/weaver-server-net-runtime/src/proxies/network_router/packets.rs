@@ -198,6 +198,9 @@ impl State {
         if let Some(kind) = self.terminal {
             return Err(kind.into());
         }
+        if random_failed() {
+            return Err(down());
+        }
         match &self.carrier {
             Carrier::Local(_, gate) => gate.check(),
             Carrier::Tunnel(s) if s.is_closed() => Err(down()),

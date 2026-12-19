@@ -504,6 +504,9 @@ impl Active<'_> {
             let stopping = input.stopping;
             state.turn.spend(env, 1).await;
             check(&self.caps, self.generation)?;
+            if env.random_failed() {
+                return Err(Error::Random);
+            }
             let now = env.now();
             let ms = tcp::wall(env)?;
             if !stopping {

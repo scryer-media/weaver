@@ -32,6 +32,22 @@ pub trait Env: Send + 'static {
         (self.wall_millis()? / 1000).try_into().ok()
     }
 
-    /// Fills `bytes` with randomness fit for keys.
+    /// Fills `bytes` with randomness fit for keys. It does not fail: an
+    /// environment whose source can fail reports that through
+    /// [`Env::random_failed`] instead.
     fn fill(&mut self, bytes: &mut [u8]);
+
+    /// Says whether the source can be drawn from. The router asks once,
+    /// before it draws a key. Nothing is taken from the stream `fill`
+    /// returns, so a deterministic environment keeps its sequence.
+    fn check_random(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Whether a draw has failed. Bytes from a failed draw are not
+    /// random, so the router stops at its next turn, and the environment
+    /// keeps everything drawn after the failure off the network.
+    fn random_failed(&self) -> bool {
+        false
+    }
 }

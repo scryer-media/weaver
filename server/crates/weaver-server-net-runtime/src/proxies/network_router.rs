@@ -8,7 +8,10 @@ use std::{
     io::{self, ErrorKind},
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::{Instant, SystemTime},
 };
@@ -36,6 +39,14 @@ pub use saved::Underlay;
 #[path = "network_router/tests.rs"]
 mod tests;
 
+/// Set once the operating system's random source has failed a draw. The
+/// source is the process's, so one failure holds for every router.
+static RANDOM_FAILED: AtomicBool = AtomicBool::new(false);
+
+fn random_failed() -> bool {
+    RANDOM_FAILED.load(Ordering::Acquire)
+}
+
 #[derive(Clone, Copy)]
 pub struct SystemEnv;
 
@@ -47,8 +58,32 @@ impl Env for SystemEnv {
         SystemTime::now()
     }
     fn fill(&mut self, bytes: &mut [u8]) {
-        getrandom::fill(bytes).expect("operating system random source unavailable")
+        if draw(getrandom::fill, &RANDOM_FAILED, bytes).is_err() {
+            // Not random: never leaves, since every send, dial and write
+            // refuses once the source has failed, and the router stops
+            // at its next turn.
+            bytes.fill(0);
+        }
     }
+    fn check_random(&mut self) -> io::Result<()> {
+        draw(getrandom::fill, &RANDOM_FAILED, &mut [0; 32])
+    }
+    fn random_failed(&self) -> bool {
+        random_failed()
+    }
+}
+
+/// One draw from `source`. A failure is recorded before it is returned,
+/// so nothing that ran on its bytes can reach the network.
+fn draw(
+    source: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+    failed: &AtomicBool,
+    bytes: &mut [u8],
+) -> io::Result<()> {
+    source(bytes).map_err(|_| {
+        failed.store(true, Ordering::Release);
+        io::Error::other("random source unavailable")
+    })
 }
 
 fn headers(family: Family) -> u16 {
@@ -238,7 +273,7 @@ impl Sockets {
     }
 
     fn check(&self) -> io::Result<()> {
-        if self.leg.is_revoked() || self.caps.borrow().route.is_none() {
+        if random_failed() || self.leg.is_revoked() || self.caps.borrow().route.is_none() {
             return Err(down());
         }
         Ok(())
@@ -474,6 +509,9 @@ impl AsyncWrite for Tracked {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if random_failed() {
+            return Poll::Ready(Err(down()));
+        }
         Pin::new(self.0.get_mut().expect("router stream")).poll_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
