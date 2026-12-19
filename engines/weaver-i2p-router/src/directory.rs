@@ -1344,17 +1344,26 @@ pub(crate) const RESEED_BYTES: usize = crate::driver::MIN_KNOWN * (ROUTER_INFO_M
 /// class's general bytes go to rows, in whole thousands, and the rest to
 /// the record cache. An explicit count wins, giving the cache what its rows
 /// leave, and is refused (None) when that is less than the reseed's rows.
+/// Either way recovery's control charge for the count must fit the control
+/// class; the default steps down by thousands until it does.
 pub(crate) fn routers_for(budget: &Budget, explicit: Option<u32>) -> Option<usize> {
     let general = budget.general_limit(Class::Directory);
+    let control = budget.general_limit(Class::Control);
+    let fits_control = |n| crate::recovery::control_bytes(n) <= control;
     match explicit {
         Some(n) => {
             let n = n as usize;
-            (n * ROW_BYTES <= general.saturating_sub(RESEED_BYTES)).then_some(n)
+            (n * ROW_BYTES <= general.saturating_sub(RESEED_BYTES) && fits_control(n)).then_some(n)
         }
-        None => Some(
-            (general / 2 / ROW_BYTES / 1000 * 1000)
-                .clamp(MIN_ROUTERS as usize, MAX_ROUTERS as usize),
-        ),
+        None => {
+            let rows = (general / 2 / ROW_BYTES / 1000 * 1000)
+                .clamp(MIN_ROUTERS as usize, MAX_ROUTERS as usize);
+            let most = (MIN_ROUTERS as usize..=rows)
+                .rev()
+                .step_by(1000)
+                .find(|&n| fits_control(n));
+            most.or_else(|| fits_control(MIN_ROUTERS as usize).then_some(MIN_ROUTERS as usize))
+        }
     }
 }
 

@@ -85,6 +85,13 @@ const _: () = assert!(
 
 // At most one snapshot can be outstanding. A lost commit response can
 // require deleting both the prior generation and the speculative one.
+/// What a running recovery holds in the control class for a directory of
+/// `routers`: history entries, expiry index, dirty and removed sets,
+/// rejected router hashes, identity material and the local signed record.
+pub(crate) const fn control_bytes(routers: usize) -> usize {
+    history::LIMIT * 512 + routers * 96 + 16384
+}
+
 const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize, sql: bool) -> usize {
     // Two row vectors, retry keys, pinned directory wires and encoded history.
     let snapshot = 512 + writes * 240 + deletes * 96 + slots * (ROUTER_INFO_MAX + 32);
@@ -241,12 +248,10 @@ impl Recovery {
             (false, true) => b"6",
             _ => return Err(Error::Route),
         };
-        // History entries, expiry index, dirty and removed sets, rejected
-        // router hashes, identity material and the local signed record.
-        let control = self.0.budget.charge(
-            Class::Control,
-            history::LIMIT * 512 + self.0.routers * 96 + 16384,
-        )?;
+        let control = self
+            .0
+            .budget
+            .charge(Class::Control, control_bytes(self.0.routers))?;
         let _writer = self.0.writer.lock().await;
         check(&caps, generation)?;
         let saved = if reset {

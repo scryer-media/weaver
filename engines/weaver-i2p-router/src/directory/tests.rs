@@ -746,6 +746,28 @@ fn the_default_routers_and_a_full_record_cache_fit_the_directory_class() {
 }
 
 #[test]
+fn recovery_control_charge_for_the_routers_fits_the_control_class() {
+    use crate::recovery::control_bytes;
+    for mib in [64, 128] {
+        let budget = Budget::configured(mib).unwrap();
+        let control = budget.general_limit(Class::Control);
+        let routers = routers_for(&budget, None).unwrap();
+        assert!(control_bytes(routers) <= control, "{mib} MiB");
+        // 250,000 routers' control charge alone is past the class here,
+        // so the explicit count is refused whatever its rows need.
+        assert!(control_bytes(MAX_ROUTERS as usize) > control, "{mib} MiB");
+        assert_eq!(routers_for(&budget, Some(MAX_ROUTERS)), None, "{mib} MiB");
+    }
+    // A budget whose control class holds it accepts 250,000.
+    let budget = Budget::configured(1024).unwrap();
+    assert!(control_bytes(MAX_ROUTERS as usize) <= budget.general_limit(Class::Control));
+    assert_eq!(
+        routers_for(&budget, Some(MAX_ROUTERS)),
+        Some(MAX_ROUTERS as usize)
+    );
+}
+
+#[test]
 fn a_cache_of_maximum_size_records_stays_within_its_bytes() {
     let value = [b'v'; 250];
     let names: Vec<[u8; 2]> = (0..10u8).map(|i| [b'o', b'a' + i]).collect();
