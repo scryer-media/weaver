@@ -16,8 +16,8 @@ import (
 
 // The Add dialog's archive fixtures: one archive of each type it opens, each
 // holding NZBs, one of them in a folder, beside loose files that are not
-// NZBs. They are built before a run that includes the flow and are not
-// committed. Go writes the zip and the tars, the pinned 7-Zip the xz and the
+// NZBs. Each run of the flow builds them into its own fixtures directory;
+// they are not committed. Go writes the zip and the tars, the pinned 7-Zip the xz and the
 // 7z. The browser flow reads the manifest.
 
 const nzbArchiveFlow = "ui-ingress-automation"
@@ -76,7 +76,7 @@ var nzbArchiveKinds = []nzbArchiveKind{
 		for _, member := range members {
 			names = append(names, member.Name)
 		}
-		return sevenZipInto(ctx, env, destination, fixturegen.SevenZipSpec{Members: names})
+		return sevenZipInto(ctx, env, destination, fixturegen.SevenZipSpec{Members: names, Deterministic: true})
 	}},
 }
 
@@ -90,10 +90,10 @@ func writeStageTar(env *fixturegen.Env, members []fixturegen.Member) (string, er
 }
 
 // sevenZipInto has the pinned 7-Zip write the archive into the env's output
-// directory, then moves it to destination.
+// directory, then moves it to destination. Its xz writer refuses the
+// timestamp switches deterministic mode adds, so only the 7z asks for it.
 func sevenZipInto(ctx context.Context, env *fixturegen.Env, destination string, spec fixturegen.SevenZipSpec) error {
 	spec.Archive = filepath.Base(destination)
-	spec.Deterministic = true
 	if err := env.SevenZip(ctx, spec); err != nil {
 		return err
 	}
