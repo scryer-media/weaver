@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { Translate } from "./context/translate-context";
 import {
   I2P_BOUNDS,
   type I2pMode,
@@ -126,12 +127,70 @@ export interface I2pSettings {
   dnsProfileId: number | null;
 }
 
+/** Why one accepted bootstrap source failed its last pass. */
+export type I2pSourceIssueReason =
+  | "UNKNOWN_SOURCE"
+  | "ROUTE_DOWN"
+  | "NAME"
+  | "ADDRESS_FAMILY"
+  | "CONNECT"
+  | "CERTIFICATE"
+  | "STATUS"
+  | "REDIRECTED"
+  | "TOO_LARGE"
+  | "READ"
+  | "EXPIRED"
+  | "WRONG_SIGNER"
+  | "INVALID_ENVELOPE"
+  | "INVALID_ARCHIVE"
+  | "LIMIT"
+  | "EMPTY"
+  | "DUPLICATE";
+
+/** The dictionary key that words each source issue reason. */
+export const i2pIssueKey: Record<I2pSourceIssueReason, string> = {
+  UNKNOWN_SOURCE: "next.i2p.issue.unknownSource",
+  ROUTE_DOWN: "next.i2p.issue.routeDown",
+  NAME: "next.i2p.issue.name",
+  ADDRESS_FAMILY: "next.i2p.issue.addressFamily",
+  CONNECT: "next.i2p.issue.connect",
+  CERTIFICATE: "next.i2p.issue.certificate",
+  STATUS: "next.i2p.issue.status",
+  REDIRECTED: "next.i2p.issue.redirected",
+  TOO_LARGE: "next.i2p.issue.tooLarge",
+  READ: "next.i2p.issue.read",
+  EXPIRED: "next.i2p.issue.expired",
+  WRONG_SIGNER: "next.i2p.issue.wrongSigner",
+  INVALID_ENVELOPE: "next.i2p.issue.invalidEnvelope",
+  INVALID_ARCHIVE: "next.i2p.issue.invalidArchive",
+  LIMIT: "next.i2p.issue.limit",
+  EMPTY: "next.i2p.issue.empty",
+  DUPLICATE: "next.i2p.issue.duplicate",
+};
+
+/** The dictionary key for each code a starter list download fails with. */
+const i2pFetchKey: Record<string, string> = {
+  I2P_LIST_FETCH: "next.i2p.fetch.unreachable",
+  I2P_LIST_NOT_PUBLISHED: "next.i2p.fetch.notPublished",
+  I2P_LIST_STATUS: "next.i2p.fetch.status",
+};
+
+/** What to show for a failed starter list download, chosen by its code. */
+export function i2pFetchFailure(
+  t: Translate,
+  error: { message: string; extensions?: Record<string, unknown> } | undefined,
+): string {
+  const code = error?.extensions?.code;
+  const key = typeof code === "string" ? i2pFetchKey[code] : undefined;
+  return key ? t(key) : (error?.message ?? t("next.networking.loadFailed"));
+}
+
 export interface I2pStatus {
   state: string;
   reason: string | null;
   supported: boolean;
   outboundOnly: boolean | null;
-  sourceIssues: { position: number; reason: string }[];
+  sourceIssues: { position: number; reason: I2pSourceIssueReason }[];
   counters: {
     knownRouters: number;
     tcpLinks: number;

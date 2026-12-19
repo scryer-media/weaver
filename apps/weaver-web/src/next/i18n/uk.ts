@@ -1346,11 +1346,25 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.shared": "Спільний маршрутизатор I2P",
   "next.i2p.list": "Початковий список I2P",
   "next.i2p.outboundOnly": "Лише вихідні з’єднання",
-  "next.i2p.nameRisk":
-    "Перевірте назви трекерів. Хибна адреса може спрямувати анонси на підроблений трекер.",
-  "next.i2p.hopRisk": "Коротші тунелі гірше захищають приватність.",
+  "next.i2p.issue.unknownSource": "Джерело більше не прийнято",
+  "next.i2p.issue.routeDown": "Маршрут недоступний",
+  "next.i2p.issue.name": "Не вдалося розпізнати ім'я",
+  "next.i2p.issue.addressFamily": "Немає адреси в увімкненому сімействі IP",
+  "next.i2p.issue.connect": "Не вдалося під'єднатися",
+  "next.i2p.issue.certificate": "Сертифікат TLS відхилено",
+  "next.i2p.issue.status": "Неочікуваний статус HTTP",
+  "next.i2p.issue.redirected": "Переспрямування відхилено",
+  "next.i2p.issue.tooLarge": "Файл перевищує 512 КіБ",
+  "next.i2p.issue.read": "Не вдалося прочитати файл",
+  "next.i2p.issue.expired": "Термін дії файлу SU3 минув",
+  "next.i2p.issue.wrongSigner": "Підписувач SU3 не є довіреним",
+  "next.i2p.issue.invalidEnvelope": "Недійсний файл або підпис SU3",
+  "next.i2p.issue.invalidArchive": "Недійсний архів reseed",
+  "next.i2p.issue.limit":
+    "Архів перевищує обмеження розміру або кількості записів",
+  "next.i2p.issue.empty": "Немає придатних записів маршрутизаторів",
+  "next.i2p.issue.duplicate": "Немає нових записів маршрутизаторів",
   "next.i2p.fetchList": "Отримати підписаний список з GitHub",
-  "next.i2p.singleSource": "Один сервер вибере всі початкові маршрутизатори.",
   "next.i2p.editSources":
     "Редагувати джерела HTTPS або використати локальний файл SU3",
   "next.i2p.httpsLines": "Джерела HTTPS, одна URL-адреса на рядок",
@@ -1371,8 +1385,6 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.endpoint": "Публічна IP-адреса й порт",
   "next.i2p.rebind": "Повторно прив’язати до поточного маршруту",
   "next.i2p.relay": "Ретрансляція",
-  "next.i2p.risk":
-    "Ретрансляція публікує вашу адресу й передає чужий трафік. Потрібен вхідний маршрут.",
   "next.i2p.drain": "Час на зупинку",
   "next.i2p.clearRouters": "Очистити список маршрутизаторів",
   "next.i2p.clearHistory": "Очистити історію маршрутизатора",
@@ -2408,6 +2420,11 @@ export const nextUk: LocaleDictionary = {
     "Проксі I2P може використовувати лише торрент-маршрут.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут з I2P може використовувати лише проксі I2P, без прямого шляху.",
+  "next.i2p.fetch.unreachable":
+    "Вихідний маршрут не досяг початкового списку I2P.",
+  "next.i2p.fetch.notPublished": "Початковий список I2P не опубліковано.",
+  "next.i2p.fetch.status":
+    "Сервер початкового списку I2P повернув неочікуваний статус HTTP.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Вбудований маршрутизатор I2P недоступний на цьому маршруті.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

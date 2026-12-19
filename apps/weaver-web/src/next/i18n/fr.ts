@@ -1283,11 +1283,24 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.shared": "Routeur I2P partagé",
   "next.i2p.list": "Liste de démarrage I2P",
   "next.i2p.outboundOnly": "Sortant uniquement",
-  "next.i2p.nameRisk":
-    "Vérifiez les noms des trackers. Une mauvaise adresse peut envoyer les annonces à un imposteur.",
-  "next.i2p.hopRisk": "Les tunnels plus courts protègent moins la vie privée.",
+  "next.i2p.issue.unknownSource": "Source plus acceptée",
+  "next.i2p.issue.routeDown": "Route indisponible",
+  "next.i2p.issue.name": "Échec de la résolution du nom",
+  "next.i2p.issue.addressFamily": "Aucune adresse dans une famille IP activée",
+  "next.i2p.issue.connect": "Connexion impossible",
+  "next.i2p.issue.certificate": "Certificat TLS refusé",
+  "next.i2p.issue.status": "Statut HTTP inattendu",
+  "next.i2p.issue.redirected": "Redirection refusée",
+  "next.i2p.issue.tooLarge": "Le fichier dépasse 512 Kio",
+  "next.i2p.issue.read": "Lecture du fichier impossible",
+  "next.i2p.issue.expired": "Fichier SU3 expiré",
+  "next.i2p.issue.wrongSigner": "Signataire SU3 non approuvé",
+  "next.i2p.issue.invalidEnvelope": "Fichier ou signature SU3 non valide",
+  "next.i2p.issue.invalidArchive": "Archive de reseed non valide",
+  "next.i2p.issue.limit": "L’archive dépasse la limite de taille ou d’entrées",
+  "next.i2p.issue.empty": "Aucune entrée de routeur utilisable",
+  "next.i2p.issue.duplicate": "Aucune nouvelle entrée de routeur",
   "next.i2p.fetchList": "Récupérer la liste signée sur GitHub",
-  "next.i2p.singleSource": "Un seul hôte choisira tous les routeurs initiaux.",
   "next.i2p.editSources":
     "Modifier les sources HTTPS ou utiliser un fichier SU3 local",
   "next.i2p.httpsLines": "Sources HTTPS, une URL par ligne",
@@ -1309,8 +1322,6 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.endpoint": "IP publique et port",
   "next.i2p.rebind": "Relier à nouveau à la route actuelle",
   "next.i2p.relay": "Relais",
-  "next.i2p.risk":
-    "Le relais publie votre adresse et transfère le trafic de tiers. Il nécessite une route entrante.",
   "next.i2p.drain": "Délai d’arrêt",
   "next.i2p.clearRouters": "Effacer les routeurs connus",
   "next.i2p.clearHistory": "Effacer l’historique du routeur",
@@ -2348,6 +2359,11 @@ export const nextFr: LocaleDictionary = {
     "Seule une route torrent peut utiliser un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Une route qui utilise I2P ne peut utiliser que des proxys I2P, sans chemin direct.",
+  "next.i2p.fetch.unreachable":
+    "La route sortante n’a pas atteint la liste de départ I2P.",
+  "next.i2p.fetch.notPublished": "La liste de départ I2P n’est pas publiée.",
+  "next.i2p.fetch.status":
+    "L’hôte de la liste de départ I2P a répondu avec un statut HTTP inattendu.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Le routeur I2P intégré est indisponible sur cette route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

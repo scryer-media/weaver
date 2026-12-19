@@ -18,7 +18,6 @@ use crate::schema_migrations::{
 };
 pub(crate) use runner::max_recorded_migration_version;
 use sqlx::{AssertSqlSafe, PgPool};
-use weaver_server_db::persistence::i2p::name_storage;
 use weaver_server_migrations::postgres_migrations as runner;
 use weaver_server_migrations::schema_migrations::db_err;
 
@@ -129,7 +128,6 @@ async fn run_postgres_rust_hook(
         candidate_attributes_v160::HOOK_ID => {
             candidate_attributes_v160::move_candidate_attributes(&mut SqlConn::Postgres(tx)).await
         }
-        name_storage::HOOK_ID => name_storage::migrate(&mut SqlConn::Postgres(tx)).await,
         other => Err(StateError::Database(format!(
             "PostgreSQL migration hook '{other}' is not implemented"
         ))),
@@ -160,7 +158,6 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         rss_attributes_v158::HOOK_ID,
         history_attributes_v159::HOOK_ID,
         candidate_attributes_v160::HOOK_ID,
-        name_storage::HOOK_ID,
     ]
 }
 

@@ -92,19 +92,68 @@ pub struct BootstrapTotals {
     pub single_source: u64,
 }
 
-/// One-based position in the accepted list. Never include an authority,
-/// path, storage id or nested transport error in a diagnostic.
+/// Why one accepted source failed its last pass. Carries no authority,
+/// path, storage id or nested transport error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueReason {
+    UnknownSource,
+    RouteDown,
+    Name,
+    AddressFamily,
+    Connect,
+    Certificate,
+    Status,
+    Redirected,
+    TooLarge,
+    Read,
+    Expired,
+    WrongSigner,
+    InvalidEnvelope,
+    InvalidArchive,
+    Limit,
+    Empty,
+    Duplicate,
+}
+
+impl IssueReason {
+    fn of(failure: &bootstrap::Failure) -> Self {
+        use bootstrap::Failure;
+        use weaver_i2p_proto::su3::Error as Su3;
+        match failure {
+            Failure::Fetch(error) => match error {
+                BootstrapError::UnknownSource => Self::UnknownSource,
+                BootstrapError::RouteDown => Self::RouteDown,
+                BootstrapError::Name => Self::Name,
+                BootstrapError::AddressFamily => Self::AddressFamily,
+                BootstrapError::Connect(_) => Self::Connect,
+                BootstrapError::Certificate => Self::Certificate,
+                BootstrapError::Status(_) => Self::Status,
+                BootstrapError::Redirected => Self::Redirected,
+                BootstrapError::TooLarge => Self::TooLarge,
+                BootstrapError::Read(_) => Self::Read,
+            },
+            Failure::Envelope(Su3::Expired) => Self::Expired,
+            Failure::Envelope(Su3::WrongSigner) => Self::WrongSigner,
+            Failure::Envelope(_) => Self::InvalidEnvelope,
+            Failure::Archive => Self::InvalidArchive,
+            Failure::Limit => Self::Limit,
+            Failure::Empty => Self::Empty,
+            Failure::Duplicate => Self::Duplicate,
+        }
+    }
+}
+
+/// One-based position in the accepted list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceIssue {
     pub position: u8,
-    pub reason: &'static str,
+    pub reason: IssueReason,
 }
 
 fn source_issues(
     order: Vec<SourceId>,
     failures: &[(SourceId, bootstrap::Failure)],
 ) -> Arc<[SourceIssue]> {
-    use bootstrap::Failure;
     let positions: std::collections::HashMap<_, _> = order
         .into_iter()
         .take(32)
@@ -115,32 +164,10 @@ fn source_issues(
         .iter()
         .filter_map(|(id, failure)| {
             let position = *positions.get(id)?;
-            let reason = match failure {
-                Failure::Fetch(error) => match error {
-                    BootstrapError::UnknownSource => "Source is no longer accepted",
-                    BootstrapError::RouteDown => "Route unavailable",
-                    BootstrapError::Name => "Check the source and DNS profile",
-                    BootstrapError::AddressFamily => {
-                        "Use DNS that returns addresses on an enabled IP family"
-                    }
-                    BootstrapError::Connect(_) => "Could not connect",
-                    BootstrapError::Certificate => "TLS certificate refused",
-                    BootstrapError::Status(_) => "Unexpected HTTP status",
-                    BootstrapError::Redirected => "Redirect refused",
-                    BootstrapError::TooLarge => "File exceeds 512 KiB",
-                    BootstrapError::Read(_) => "Could not read file",
-                },
-                Failure::Envelope(weaver_i2p_proto::su3::Error::Expired) => "SU3 file expired",
-                Failure::Envelope(weaver_i2p_proto::su3::Error::WrongSigner) => {
-                    "SU3 signer is not trusted"
-                }
-                Failure::Envelope(_) => "Invalid SU3 file or signature",
-                Failure::Archive => "Invalid reseed archive",
-                Failure::Limit => "Archive exceeds size or record limit",
-                Failure::Empty => "No usable router records",
-                Failure::Duplicate => "No new router records",
-            };
-            Some(SourceIssue { position, reason })
+            Some(SourceIssue {
+                position,
+                reason: IssueReason::of(failure),
+            })
         })
         .collect()
 }
@@ -171,8 +198,9 @@ impl Progress {
                 self.seeds.source_failures += failures.len() as u64;
                 Some(Reason::BootstrapFailed)
             }
-            // An interrupted pass gives no new verdict on the sources.
-            Error::Route | Error::Budget(_) | Error::Worker(_) => self.blocked,
+            // An interrupted pass gives no new verdict on the sources and
+            // is not a failed bootstrap.
+            Error::Route | Error::Budget(_) | Error::Worker(_) => return,
         };
         self.seeds.failed += 1;
     }
@@ -206,7 +234,7 @@ fn bootstrap_issues_hide_transport_details_and_expire_on_success() {
         &*progress.issues,
         &[SourceIssue {
             position: 2,
-            reason: "Could not connect"
+            reason: IssueReason::Connect
         }]
     );
     let previous = progress.issues.clone();
@@ -218,6 +246,14 @@ fn bootstrap_issues_hide_transport_details_and_expire_on_success() {
     );
     assert_eq!(progress.issues, previous);
     assert_eq!(progress.blocked, Some(Reason::BootstrapFailed));
+    // Only a verdict on the sources counts as a failed bootstrap.
+    assert_eq!(progress.seeds.failed, 1);
+    progress.failed(&bootstrap::Error::Route, order.clone());
+    assert_eq!(progress.seeds.failed, 1);
+    progress.failed(&bootstrap::Error::NoSources, order.clone());
+    progress.failed(&bootstrap::Error::InvalidManifest, order.clone());
+    assert_eq!(progress.seeds.failed, 3);
+    assert_eq!(progress.blocked, Some(Reason::InvalidSources));
     progress.imported(
         4,
         &[(SourceId(55), bootstrap::Failure::Empty)],

@@ -356,18 +356,48 @@ async fn may_seed_source(ctx: &Context<'_>, source: String) -> Result<()> {
     ))
 }
 
-fn i2p_available(ctx: &Context<'_>) -> Result<bool> {
-    use weaver_server_core::proxies::ProxyKind;
+// A created torrent is added with no category, so it seeds on the route
+// its add resolves: that of the tracker rule its trackers fall under when
+// the rule routes its torrents, else the default torrent route
+// (`TorrentSettings::scope`). I2P-only creation needs that route to end in
+// an I2P profile. With no trackers yet, the creator offers I2P when any
+// route a created torrent can take ends in one.
+async fn i2p_available(ctx: &Context<'_>, trackers: Option<&[Vec<String>]>) -> Result<bool> {
+    use weaver_server_core::settings::model::TrackerRules;
+    use weaver_server_core::settings::repository::SettingsRepositoryQueries;
+    use weaver_server_core::torrents::service::TorrentSettings;
+
     let runtime = crate::proxies::runtime(ctx)?;
-    let config = runtime
-        .network
-        .configuration
-        .read()
-        .expect("network configuration");
-    Ok(config
-        .profiles
-        .values()
-        .any(|profile| profile.enabled && profile.kind == ProxyKind::I2p))
+    let settings = TorrentSettings::of(&*ctx.data::<SharedConfig>()?.read().await);
+    let db = ctx.data::<weaver_server_core::Database>()?.clone();
+    let rules = crate::observability::spawn_blocking_with(
+        move || db.list_tracker_rules(),
+        crate::observability::state_error,
+    )
+    .await?;
+    Ok(
+        created_scopes(&settings, &TrackerRules::new(rules), trackers)
+            .into_iter()
+            .any(|scope| runtime.network.torrent_route_reaches_i2p(scope)),
+    )
+}
+
+// The scopes a created torrent announcing to `trackers` may seed under:
+// the one its add resolves, or with no trackers every one it can.
+fn created_scopes(
+    settings: &weaver_server_core::torrents::service::TorrentSettings,
+    rules: &weaver_server_core::settings::model::TrackerRules,
+    trackers: Option<&[Vec<String>]>,
+) -> Vec<weaver_server_core::proxies::TorrentScope> {
+    match trackers {
+        Some(trackers) => vec![settings.scope(
+            None,
+            rules.rule_for(trackers.iter().flatten().map(String::as_str)),
+        )],
+        None => std::iter::once(weaver_server_core::proxies::TorrentScope::Default)
+            .chain(rules.iter().map(|rule| settings.scope(None, Some(rule))))
+            .collect(),
+    }
 }
 
 fn i2p_only(trackers: &[Vec<String>], web_seeds: &[String]) -> bool {
@@ -450,7 +480,9 @@ async fn torrent_request_of(
         .map(|url| url.trim().to_owned())
         .filter(|url| !url.is_empty())
         .collect();
-    if input.i2p_only && (!i2p_only(&request.trackers, &request.web_seeds) || !i2p_available(ctx)?)
+    if input.i2p_only
+        && (!i2p_only(&request.trackers, &request.web_seeds)
+            || !i2p_available(ctx, Some(&request.trackers)).await?)
     {
         return Err(graphql_error(
             "INVALID_INPUT",
@@ -479,4 +511,118 @@ fn i2p_creation_requires_exclusively_i2p_trackers() {
     ] {
         assert!(!i2p_only(&[vec![valid.into()], vec![url.into()]], &[]));
     }
+}
+
+#[tokio::test]
+async fn i2p_creation_needs_the_torrent_route_to_end_in_i2p() {
+    use async_graphql::{EmptyMutation, EmptySubscription, Schema};
+    use weaver_server_core::settings::model::{TrackerRule, TrackerRules};
+    use weaver_server_core::settings::repository::SettingsRepositoryQueries;
+    use weaver_server_core::settings::service::SettingsServiceQueries;
+    use weaver_server_core::torrents::service::TorrentSettings;
+    use weaver_server_core::{
+        Database, SchedulerHandle,
+        auth::CallerScope,
+        jobs::handle::SharedPipelineState,
+        operations::metrics::PipelineMetrics,
+        proxies::{
+            Consumer, LegPath, ProxyProfile, ProxyRuntime, RouteLeg, RoutingPolicy, Rung,
+            SYSTEM_EGRESS_ID, TorrentScope,
+        },
+    };
+    use weaver_server_db::persistence::encryption::EncryptionKey;
+
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    let settings = db.load_config().unwrap();
+    let shared: SharedConfig = std::sync::Arc::new(tokio::sync::RwLock::new(settings.clone()));
+    let runtime = ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let handle = SchedulerHandle::new(
+        tokio::sync::broadcast::channel(1).0,
+        SharedPipelineState::new(PipelineMetrics::new(), Vec::new()),
+    );
+    handle.set_proxy_runtime(runtime.clone());
+    let schema = Schema::build(query::PostingQuery, EmptyMutation, EmptySubscription)
+        .data(handle)
+        .data(CallerScope::Admin)
+        .data(shared)
+        .data(db.clone())
+        .finish();
+    let available = || async {
+        let answer = schema.execute("{i2pTorrentAvailable}").await;
+        assert!(answer.errors.is_empty(), "{:?}", answer.errors);
+        answer.data.into_json().unwrap()["i2pTorrentAvailable"]
+            .as_bool()
+            .unwrap()
+    };
+    let network = &runtime.network;
+    let mut config = network.configuration.read().unwrap().clone();
+    let profile: ProxyProfile = serde_json::from_value(serde_json::json!({
+        "id": 5, "name": "i2p", "kind": "I2p", "enabled": true,
+        "host": "127.0.0.1", "port": 7656, "tunnel_addresses": [],
+        "peer_public_key": null, "mtu": 1420, "keepalive_seconds": null,
+        "timeout_seconds": 30, "host_key_fingerprint": null, "revision": 1
+    }))
+    .unwrap();
+    config.profiles.insert(5, profile);
+    network.apply_configuration(config.clone()).unwrap();
+    // An enabled I2P profile that no torrent route uses offers nothing.
+    assert!(!available().await);
+    assert!(!network.torrent_route_reaches_i2p(TorrentScope::Default));
+
+    let through_i2p = || RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Proxy { id: 5 }],
+                direct_fallback: false,
+            },
+        }],
+        ..Default::default()
+    };
+    // A tracker rule that routes its torrents through I2P: a created torrent
+    // announcing to its tracker seeds there, though the default route does
+    // not reach I2P.
+    let rule = db
+        .insert_tracker_rule(
+            &TrackerRule {
+                name: "postman".into(),
+                host_patterns: vec!["tracker.i2p".into()],
+                torrent_route: true,
+                ..Default::default()
+            },
+            0,
+        )
+        .unwrap();
+    let consumer = Consumer::Torrent(TorrentScope::TrackerRule(rule.id)).key();
+    config.consumers.insert(consumer.clone());
+    config.policies.insert(consumer, through_i2p());
+    network.apply_configuration(config.clone()).unwrap();
+    assert!(!network.torrent_route_reaches_i2p(TorrentScope::Default));
+    assert!(available().await);
+    let rules = TrackerRules::new(db.list_tracker_rules().unwrap());
+    let reaches = |trackers: &[Vec<String>]| {
+        created_scopes(&TorrentSettings::of(&settings), &rules, Some(trackers))
+            .into_iter()
+            .any(|scope| network.torrent_route_reaches_i2p(scope))
+    };
+    assert!(reaches(&[vec!["http://tracker.i2p/a".into()]]));
+    assert!(!reaches(&[vec!["http://other.i2p/a".into()]]));
+    config
+        .policies
+        .remove(&Consumer::Torrent(TorrentScope::TrackerRule(rule.id)).key());
+    network.apply_configuration(config.clone()).unwrap();
+    assert!(!available().await);
+    assert!(!reaches(&[vec!["http://tracker.i2p/a".into()]]));
+
+    let consumer = Consumer::Torrent(TorrentScope::Default).key();
+    config.consumers.insert(consumer.clone());
+    config.policies.insert(consumer, through_i2p());
+    network.apply_configuration(config.clone()).unwrap();
+    assert!(available().await);
+    config.profiles.get_mut(&5).unwrap().enabled = false;
+    network.apply_configuration(config).unwrap();
+    assert!(!available().await);
+    runtime.stop_all().await;
 }

@@ -10,6 +10,7 @@ use weaver_i2p_router::{SourceId, UnixSeconds, names};
 pub(super) mod list;
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pBootstrap")]
 pub(super) struct I2pBootstrap {
     sources: Vec<String>,
     su3_sha256: Option<String>,
@@ -22,7 +23,7 @@ fn missing_field() -> async_graphql::Error {
     crate::auth::internal_error("Missing I2P signer field")
 }
 
-#[Object]
+#[Object(name = "I2pSigner")]
 impl I2pSigner {
     async fn name(&self) -> Result<&str> {
         self.0.name.as_deref().ok_or_else(missing_field)
@@ -158,12 +159,14 @@ pub(super) fn canonical(name: &str) -> Result<String> {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pNamesPage")]
 pub(super) struct I2pNamesPage {
     items: Vec<I2pName>,
     more: bool,
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pName")]
 struct I2pName {
     name: String,
     address_base64: String,

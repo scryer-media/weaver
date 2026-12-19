@@ -8,6 +8,7 @@ use store::{Reachability, Settings};
 use weaver_i2p_router::{Family, RouteKey, relay};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Enum)]
+#[graphql(name = "I2pReachability")]
 enum I2pReachability {
     Auto,
     Published,
@@ -15,6 +16,7 @@ enum I2pReachability {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Enum)]
+#[graphql(name = "I2pRelayFamily")]
 enum I2pRelayFamily {
     #[graphql(name = "IPV4")]
     V4,
@@ -23,7 +25,7 @@ enum I2pRelayFamily {
 }
 
 #[derive(SimpleObject, InputObject)]
-#[graphql(input_name = "I2pRelayInput")]
+#[graphql(name = "I2pRelay", input_name = "I2pRelayInput")]
 struct I2pRelay {
     family: I2pRelayFamily,
     #[graphql(default = 80)]
@@ -63,6 +65,7 @@ impl From<I2pRelay> for relay::Options {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pProfileLimits")]
 struct I2pProfileLimits {
     memory_mib: u32,
     tcp_max_links: u16,
@@ -72,6 +75,7 @@ struct I2pProfileLimits {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pRouterSettings")]
 pub(super) struct I2pRouterSettings {
     profile: I2pProfileLimits,
     max_memory_mib: u32,

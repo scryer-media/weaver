@@ -1296,11 +1296,25 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.shared": "Gemeinsamer I2P-Router",
   "next.i2p.list": "I2P-Startliste",
   "next.i2p.outboundOnly": "Nur ausgehend",
-  "next.i2p.nameRisk":
-    "Prüfe die Trackernamen. Eine falsche Adresse kann Ankündigungen an einen gefälschten Tracker senden.",
-  "next.i2p.hopRisk": "Kürzere Tunnel bieten weniger Privatsphäre.",
+  "next.i2p.issue.unknownSource": "Quelle nicht mehr akzeptiert",
+  "next.i2p.issue.routeDown": "Route nicht verfügbar",
+  "next.i2p.issue.name": "Namensauflösung fehlgeschlagen",
+  "next.i2p.issue.addressFamily":
+    "Keine Adresse in einer aktivierten IP-Familie",
+  "next.i2p.issue.connect": "Verbindung fehlgeschlagen",
+  "next.i2p.issue.certificate": "TLS-Zertifikat abgelehnt",
+  "next.i2p.issue.status": "Unerwarteter HTTP-Status",
+  "next.i2p.issue.redirected": "Weiterleitung abgelehnt",
+  "next.i2p.issue.tooLarge": "Datei größer als 512 KiB",
+  "next.i2p.issue.read": "Datei konnte nicht gelesen werden",
+  "next.i2p.issue.expired": "SU3-Datei abgelaufen",
+  "next.i2p.issue.wrongSigner": "SU3-Unterzeichner nicht vertrauenswürdig",
+  "next.i2p.issue.invalidEnvelope": "Ungültige SU3-Datei oder Signatur",
+  "next.i2p.issue.invalidArchive": "Ungültiges Reseed-Archiv",
+  "next.i2p.issue.limit": "Archiv überschreitet Größen- oder Eintragsgrenze",
+  "next.i2p.issue.empty": "Keine verwendbaren Router-Einträge",
+  "next.i2p.issue.duplicate": "Keine neuen Router-Einträge",
   "next.i2p.fetchList": "Signierte Liste von GitHub abrufen",
-  "next.i2p.singleSource": "Ein einziger Host wählt alle ersten Router aus.",
   "next.i2p.editSources":
     "HTTPS-Quellen bearbeiten oder lokale SU3-Datei verwenden",
   "next.i2p.httpsLines": "HTTPS-Quellen, eine URL pro Zeile",
@@ -1321,8 +1335,6 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.endpoint": "Öffentliche IP und Port",
   "next.i2p.rebind": "Erneut an aktuelle Route binden",
   "next.i2p.relay": "Weiterleitung",
-  "next.i2p.risk":
-    "Die Weiterleitung veröffentlicht deinen Endpunkt und überträgt fremden Datenverkehr. Sie erfordert eine eingehende Route.",
   "next.i2p.drain": "Wartezeit beim Beenden",
   "next.i2p.clearRouters": "Bekannte Router löschen",
   "next.i2p.clearHistory": "Routerverlauf löschen",
@@ -2354,6 +2366,11 @@ export const nextDe: LocaleDictionary = {
     "Nur eine Torrent-Route kann einen I2P-Proxy nutzen.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Eine Route, die I2P nutzt, kann nur I2P-Proxys nutzen, ohne direkten Weg.",
+  "next.i2p.fetch.unreachable":
+    "Die ausgehende Route hat die I2P-Startliste nicht erreicht.",
+  "next.i2p.fetch.notPublished": "Die I2P-Startliste ist nicht veröffentlicht.",
+  "next.i2p.fetch.status":
+    "Der Host der I2P-Startliste hat mit einem unerwarteten HTTP-Status geantwortet.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Der integrierte I2P-Router ist auf dieser Route nicht verfügbar.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

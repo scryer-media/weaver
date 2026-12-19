@@ -61,12 +61,13 @@ impl NetworkRuntime {
                 {
                     continue;
                 }
-                let bottom = Self::bottom(&config, egress, p.timeout()).ok()?;
-                let mut stage: Arc<dyn Dialer> = bottom.clone();
-                for (i, id) in ids.iter().enumerate() {
-                    stage = self
-                        .hop(&config, *id, stage, bottom.clone(), &ids[..i])
-                        .ok()?;
+                // A path that does not build is skipped. Another policy may
+                // reach the same router on a path that does.
+                let Ok(bottom) = Self::bottom(&config, egress, p.timeout()) else {
+                    continue;
+                };
+                if !self.builds(&config, &ids, bottom) {
+                    continue;
                 }
                 let instance = self
                     .embedded
@@ -80,5 +81,21 @@ impl NetworkRuntime {
             }
         }
         None
+    }
+
+    fn builds(
+        &self,
+        config: &super::super::Configuration,
+        ids: &[u32],
+        bottom: Arc<weaver_tunnel::pipe::Egress>,
+    ) -> bool {
+        let mut stage: Arc<dyn Dialer> = bottom.clone();
+        for (i, id) in ids.iter().enumerate() {
+            match self.hop(config, *id, stage, bottom.clone(), &ids[..i]) {
+                Ok(next) => stage = next,
+                Err(_) => return false,
+            }
+        }
+        true
     }
 }

@@ -212,7 +212,6 @@ export function NewTorrentJob() {
           {
             id: "torrent-i2p",
             label: t("next.posting.torrent.i2p"),
-            help: t("next.i2p.nameRisk"),
             control: {
               kind: "toggle",
               value: !!draft.i2pOnly,

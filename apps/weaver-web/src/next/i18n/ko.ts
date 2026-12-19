@@ -1233,11 +1233,24 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.shared": "공유 I2P 라우터",
   "next.i2p.list": "I2P 시작 목록",
   "next.i2p.outboundOnly": "발신 전용",
-  "next.i2p.nameRisk":
-    "트래커 이름을 확인하세요. 주소가 잘못되면 가짜 트래커에 알림이 전송될 수 있습니다.",
-  "next.i2p.hopRisk": "터널이 짧을수록 개인정보 보호 수준이 낮아집니다.",
+  "next.i2p.issue.unknownSource": "더 이상 허용되지 않는 소스",
+  "next.i2p.issue.routeDown": "경로를 사용할 수 없음",
+  "next.i2p.issue.name": "이름 조회 실패",
+  "next.i2p.issue.addressFamily": "사용 중인 IP 계열의 주소 없음",
+  "next.i2p.issue.connect": "연결할 수 없음",
+  "next.i2p.issue.certificate": "TLS 인증서 거부됨",
+  "next.i2p.issue.status": "예기치 않은 HTTP 상태",
+  "next.i2p.issue.redirected": "리디렉션 거부됨",
+  "next.i2p.issue.tooLarge": "파일이 512KiB를 초과함",
+  "next.i2p.issue.read": "파일을 읽을 수 없음",
+  "next.i2p.issue.expired": "SU3 파일 만료됨",
+  "next.i2p.issue.wrongSigner": "신뢰하지 않는 SU3 서명자",
+  "next.i2p.issue.invalidEnvelope": "잘못된 SU3 파일 또는 서명",
+  "next.i2p.issue.invalidArchive": "잘못된 reseed 아카이브",
+  "next.i2p.issue.limit": "아카이브가 크기 또는 레코드 한도를 초과함",
+  "next.i2p.issue.empty": "사용할 수 있는 라우터 레코드 없음",
+  "next.i2p.issue.duplicate": "새 라우터 레코드 없음",
   "next.i2p.fetchList": "GitHub에서 서명된 목록 가져오기",
-  "next.i2p.singleSource": "한 호스트가 초기 라우터를 모두 선택합니다.",
   "next.i2p.editSources": "HTTPS 소스 편집 또는 로컬 SU3 파일 사용",
   "next.i2p.httpsLines": "HTTPS 소스, 한 줄에 URL 하나",
   "next.i2p.dnsHelp":
@@ -1257,8 +1270,6 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.endpoint": "공인 IP와 포트",
   "next.i2p.rebind": "현재 경로에 다시 연결",
   "next.i2p.relay": "중계",
-  "next.i2p.risk":
-    "중계는 내 주소를 공개하고 다른 사용자의 트래픽을 전달합니다. 수신 경로가 필요합니다.",
   "next.i2p.drain": "종료 유예 시간",
   "next.i2p.clearRouters": "알려진 라우터 지우기",
   "next.i2p.clearHistory": "라우터 기록 지우기",
@@ -2245,6 +2256,11 @@ export const nextKo: LocaleDictionary = {
     "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
+  "next.i2p.fetch.unreachable":
+    "발신 경로가 I2P 시작 목록에 도달하지 못했습니다.",
+  "next.i2p.fetch.notPublished": "I2P 시작 목록이 게시되지 않았습니다.",
+  "next.i2p.fetch.status":
+    "I2P 시작 목록 호스트가 예기치 않은 HTTP 상태를 반환했습니다.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

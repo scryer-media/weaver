@@ -1271,12 +1271,24 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.shared": "Közös I2P-útválasztó",
   "next.i2p.list": "I2P-indítólista",
   "next.i2p.outboundOnly": "Csak kimenő",
-  "next.i2p.nameRisk":
-    "Ellenőrizze a trackerek nevét. Hibás cím esetén a bejelentések hamis trackerhez kerülhetnek.",
-  "next.i2p.hopRisk": "A rövidebb alagutak kevésbé védik a magánszférát.",
+  "next.i2p.issue.unknownSource": "A forrás már nem elfogadott",
+  "next.i2p.issue.routeDown": "Az útvonal nem érhető el",
+  "next.i2p.issue.name": "A névfeloldás sikertelen",
+  "next.i2p.issue.addressFamily": "Nincs cím engedélyezett IP-családban",
+  "next.i2p.issue.connect": "Nem sikerült csatlakozni",
+  "next.i2p.issue.certificate": "TLS-tanúsítvány elutasítva",
+  "next.i2p.issue.status": "Váratlan HTTP-állapot",
+  "next.i2p.issue.redirected": "Átirányítás elutasítva",
+  "next.i2p.issue.tooLarge": "A fájl meghaladja az 512 KiB-ot",
+  "next.i2p.issue.read": "A fájl nem olvasható",
+  "next.i2p.issue.expired": "Az SU3-fájl lejárt",
+  "next.i2p.issue.wrongSigner": "Az SU3 aláírója nem megbízható",
+  "next.i2p.issue.invalidEnvelope": "Érvénytelen SU3-fájl vagy aláírás",
+  "next.i2p.issue.invalidArchive": "Érvénytelen reseed-archívum",
+  "next.i2p.issue.limit": "Az archívum túllépi a méret- vagy rekordkorlátot",
+  "next.i2p.issue.empty": "Nincs használható routerrekord",
+  "next.i2p.issue.duplicate": "Nincs új routerrekord",
   "next.i2p.fetchList": "Aláírt lista lekérése a GitHubról",
-  "next.i2p.singleSource":
-    "Egyetlen kiszolgáló választja ki az összes kezdeti útválasztót.",
   "next.i2p.editSources":
     "HTTPS-források szerkesztése vagy helyi SU3-fájl használata",
   "next.i2p.httpsLines": "HTTPS-források, soronként egy URL",
@@ -1298,8 +1310,6 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.endpoint": "Nyilvános IP és port",
   "next.i2p.rebind": "Újbóli kötés az aktuális útvonalhoz",
   "next.i2p.relay": "Továbbítás",
-  "next.i2p.risk":
-    "A továbbítás közzéteszi a végpontját, és mások forgalmát továbbítja. Bejövő útvonal szükséges.",
   "next.i2p.drain": "Leállítási türelmi idő",
   "next.i2p.clearRouters": "Ismert útválasztók törlése",
   "next.i2p.clearHistory": "Útválasztó előzményeinek törlése",
@@ -2313,6 +2323,11 @@ export const nextHu: LocaleDictionary = {
     "I2P-proxyt csak torrentútvonal használhat.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
+  "next.i2p.fetch.unreachable":
+    "A kimenő útvonal nem érte el az I2P kezdőlistát.",
+  "next.i2p.fetch.notPublished": "Az I2P kezdőlista nincs közzétéve.",
+  "next.i2p.fetch.status":
+    "Az I2P kezdőlista kiszolgálója váratlan HTTP-állapottal válaszolt.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

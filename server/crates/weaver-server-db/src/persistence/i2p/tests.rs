@@ -7,39 +7,11 @@ use std::time::Duration;
 use weaver_i2p_router::{Family, RouteKey, SourceId, relay};
 use zeroize::Zeroizing;
 
-const SQLITE: &str = concat!(
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/sqlite.sql"
-    ),
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0166_i2p_bootstrap_file/sqlite.sql"
-    ),
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/sqlite.sql"
-    ),
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/drop.sql"
-    ),
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0168_i2p_automatic_limits.sql"
-    )
+const SQLITE: &str = include_str!(
+    "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/sqlite.sql"
 );
-const POSTGRES: &str = concat!(
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/postgres.sql"
-    ),
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0166_i2p_bootstrap_file/postgres.sql"
-    ),
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/postgres.sql"
-    ),
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/drop.sql"
-    ),
-    include_str!(
-        "../../../../weaver-server-migrations/src/db/migrations/0168_i2p_automatic_limits.sql"
-    )
+const POSTGRES: &str = include_str!(
+    "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/postgres.sql"
 );
 
 mod names;
@@ -108,58 +80,6 @@ async fn number(db: &StoreDatastore, sql: &str, column: &str) -> i64 {
         .unwrap()
         .i64(column)
         .unwrap()
-}
-
-#[tokio::test]
-async fn only_a_matching_legacy_route_upgrades_identity_and_endpoint() {
-    let s = store().await;
-    check_upgrade(&s).await;
-    assert_eq!(number(&s.db, "PRAGMA synchronous", "synchronous").await, 1);
-}
-
-async fn check_upgrade(s: &SqlRouterStore) {
-    let mut saved = identity();
-    s.commit_identity(&saved).await.unwrap();
-    let mut settings = Settings {
-        public_endpoint: Some((saved.route, saved.published.unwrap())),
-        ..Default::default()
-    };
-    s.save_settings(&settings).await.unwrap();
-    let current = RouteKey([2; 32]);
-    s.upgrade_route(&mut settings, RouteKey([3; 32]), current)
-        .await
-        .unwrap();
-    assert_eq!(s.load_identity().await.unwrap().unwrap(), saved);
-    assert_eq!(
-        s.settings().await.unwrap().public_endpoint,
-        settings.public_endpoint
-    );
-    // A concurrently changed endpoint must roll back the resealed
-    // identity as well, even when the route key itself still matches.
-    let mut edited = settings;
-    edited.public_endpoint.as_mut().unwrap().1.set_port(23041);
-    s.save_settings(&edited).await.unwrap();
-    assert!(
-        s.upgrade_route(&mut settings, saved.route, current)
-            .await
-            .is_err()
-    );
-    assert_eq!(s.load_identity().await.unwrap().unwrap(), saved);
-    assert_eq!(
-        s.settings().await.unwrap().public_endpoint,
-        edited.public_endpoint
-    );
-    assert_eq!(settings.public_endpoint.unwrap().0, saved.route);
-    s.save_settings(&settings).await.unwrap();
-    s.upgrade_route(&mut settings, saved.route, current)
-        .await
-        .unwrap();
-    saved.route = current;
-    assert_eq!(s.load_identity().await.unwrap().unwrap(), saved);
-    assert_eq!(
-        s.settings().await.unwrap().public_endpoint,
-        Some((current, saved.published.unwrap()))
-    );
 }
 
 #[tokio::test]

@@ -1285,11 +1285,24 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.shared": "Дељени I2P рутер",
   "next.i2p.list": "Почетни I2P списак",
   "next.i2p.outboundOnly": "Само одлазне везе",
-  "next.i2p.nameRisk":
-    "Проверите називе трекера. Погрешна адреса може усмерити најаве ка лажном трекеру.",
-  "next.i2p.hopRisk": "Краћи тунели нуде мање приватности.",
+  "next.i2p.issue.unknownSource": "Извор више није прихваћен",
+  "next.i2p.issue.routeDown": "Рута није доступна",
+  "next.i2p.issue.name": "Разрешавање назива није успело",
+  "next.i2p.issue.addressFamily": "Нема адресе у укљученој IP породици",
+  "next.i2p.issue.connect": "Повезивање није успело",
+  "next.i2p.issue.certificate": "TLS сертификат је одбијен",
+  "next.i2p.issue.status": "Неочекиван HTTP статус",
+  "next.i2p.issue.redirected": "Преусмеравање је одбијено",
+  "next.i2p.issue.tooLarge": "Датотека прелази 512 KiB",
+  "next.i2p.issue.read": "Читање датотеке није успело",
+  "next.i2p.issue.expired": "SU3 датотека је истекла",
+  "next.i2p.issue.wrongSigner": "SU3 потписник није поуздан",
+  "next.i2p.issue.invalidEnvelope": "Неважећа SU3 датотека или потпис",
+  "next.i2p.issue.invalidArchive": "Неважећа reseed архива",
+  "next.i2p.issue.limit": "Архива прелази ограничење величине или броја записа",
+  "next.i2p.issue.empty": "Нема употребљивих записа рутера",
+  "next.i2p.issue.duplicate": "Нема нових записа рутера",
   "next.i2p.fetchList": "Преузми потписани списак са GitHub-а",
-  "next.i2p.singleSource": "Један сервер ће изабрати све почетне рутере.",
   "next.i2p.editSources": "Уреди HTTPS изворе или користи локалну SU3 датотеку",
   "next.i2p.httpsLines": "HTTPS извори, један URL по реду",
   "next.i2p.dnsHelp":
@@ -1309,8 +1322,6 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.endpoint": "Јавна IP адреса и порт",
   "next.i2p.rebind": "Поново вежи за тренутну руту",
   "next.i2p.relay": "Прослеђивање",
-  "next.i2p.risk":
-    "Прослеђивање објављује вашу адресу и преноси туђи саобраћај. Потребна је долазна рута.",
   "next.i2p.drain": "Време за гашење",
   "next.i2p.clearRouters": "Обриши познате рутере",
   "next.i2p.clearHistory": "Обриши историју рутера",
@@ -2318,6 +2329,11 @@ export const nextSr: LocaleDictionary = {
     "Само торент рута може да користи I2P прокси.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
+  "next.i2p.fetch.unreachable":
+    "Одлазна рута није стигла до почетног I2P списка.",
+  "next.i2p.fetch.notPublished": "Почетни I2P списак није објављен.",
+  "next.i2p.fetch.status":
+    "Сервер почетног I2P списка је вратио неочекиван HTTP статус.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Уграђени I2P рутер није доступан на овој рути.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

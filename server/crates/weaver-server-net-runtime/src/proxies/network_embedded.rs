@@ -36,7 +36,7 @@ mod relay;
 #[path = "network_embedded/settings.rs"]
 mod settings;
 
-pub(super) use settings::{legacy_key, path_key};
+pub(super) use settings::path_key;
 
 type Store = Arc<Mutex<Option<Arc<SqlRouterStore>>>>;
 
@@ -57,7 +57,6 @@ pub(super) struct Route {
     pub session: String,
     pub db: NetDb,
     pub key: RouteKey,
-    pub legacy: RouteKey,
     pub inner: Arc<dyn Dialer>,
     pub names: Arc<NamesSlot>,
     pub dns: std::sync::atomic::AtomicU32,

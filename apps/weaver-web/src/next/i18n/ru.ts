@@ -1319,11 +1319,24 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.shared": "Общий маршрутизатор I2P",
   "next.i2p.list": "Начальный список I2P",
   "next.i2p.outboundOnly": "Только исходящие",
-  "next.i2p.nameRisk":
-    "Проверьте имена трекеров. Неверный адрес может отправить анонсы поддельному трекеру.",
-  "next.i2p.hopRisk": "Короткие туннели хуже защищают конфиденциальность.",
+  "next.i2p.issue.unknownSource": "Источник больше не принят",
+  "next.i2p.issue.routeDown": "Маршрут недоступен",
+  "next.i2p.issue.name": "Не удалось разрешить имя",
+  "next.i2p.issue.addressFamily": "Нет адреса во включённом семействе IP",
+  "next.i2p.issue.connect": "Не удалось подключиться",
+  "next.i2p.issue.certificate": "Сертификат TLS отклонён",
+  "next.i2p.issue.status": "Неожиданный статус HTTP",
+  "next.i2p.issue.redirected": "Перенаправление отклонено",
+  "next.i2p.issue.tooLarge": "Файл больше 512 КиБ",
+  "next.i2p.issue.read": "Не удалось прочитать файл",
+  "next.i2p.issue.expired": "Срок действия файла SU3 истёк",
+  "next.i2p.issue.wrongSigner": "Подписант SU3 не является доверенным",
+  "next.i2p.issue.invalidEnvelope": "Недействительный файл или подпись SU3",
+  "next.i2p.issue.invalidArchive": "Недействительный архив reseed",
+  "next.i2p.issue.limit": "Архив превышает предел размера или числа записей",
+  "next.i2p.issue.empty": "Нет пригодных записей маршрутизаторов",
+  "next.i2p.issue.duplicate": "Нет новых записей маршрутизаторов",
   "next.i2p.fetchList": "Получить подписанный список с GitHub",
-  "next.i2p.singleSource": "Один сервер выберет все начальные маршрутизаторы.",
   "next.i2p.editSources":
     "Изменить источники HTTPS или использовать локальный файл SU3",
   "next.i2p.httpsLines": "Источники HTTPS, один URL в строке",
@@ -1345,8 +1358,6 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.endpoint": "Публичный IP и порт",
   "next.i2p.rebind": "Заново привязать к текущему маршруту",
   "next.i2p.relay": "Ретрансляция",
-  "next.i2p.risk":
-    "Ретрансляция публикует ваш адрес и передаёт чужой трафик. Нужен входящий маршрут.",
   "next.i2p.drain": "Время на остановку",
   "next.i2p.clearRouters": "Очистить список маршрутизаторов",
   "next.i2p.clearHistory": "Очистить историю маршрутизатора",
@@ -2368,6 +2379,11 @@ export const nextRu: LocaleDictionary = {
     "Прокси I2P может использовать только торрент-маршрут.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут с I2P может использовать только прокси I2P, без прямого пути.",
+  "next.i2p.fetch.unreachable":
+    "Исходящий маршрут не достиг начального списка I2P.",
+  "next.i2p.fetch.notPublished": "Начальный список I2P не опубликован.",
+  "next.i2p.fetch.status":
+    "Сервер начального списка I2P вернул неожиданный статус HTTP.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Встроенный маршрутизатор I2P недоступен на этом маршруте.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

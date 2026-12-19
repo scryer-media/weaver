@@ -39,6 +39,16 @@ fn admin() -> Admin {
     }
 }
 
+// Wait for the router work a change left behind: it holds the mutation
+// permit until the refresh after it has finished.
+async fn settle(runtime: &ProxyRuntime) {
+    drop(runtime.network.lock_i2p_mutations().await.unwrap());
+}
+
+fn code(response: &async_graphql::Response) -> Option<&async_graphql::Value> {
+    response.errors.first()?.extensions.as_ref()?.get("code")
+}
+
 #[tokio::test]
 async fn resource_limits_distinguish_omitted_pinned_and_automatic_values() {
     let Admin {
@@ -61,6 +71,7 @@ async fn resource_limits_distinguish_omitted_pinned_and_automatic_values() {
         let save = format!("mutation {{saveI2pRouterSettings(input:{{{fields}}})}}");
         let result = schema.execute(save).await;
         assert!(result.errors.is_empty(), "{:?}", result.errors);
+        settle(&runtime).await;
         let read = schema.execute(query).await;
         assert!(read.errors.is_empty(), "{:?}", read.errors);
         let data = read.data.into_json().unwrap();
@@ -89,8 +100,10 @@ async fn failed_refresh_recovers_on_identical_edit_different_edit_or_regular_rel
     for (index, port) in [12001u16, 12002, 12003].into_iter().enumerate() {
         let save = format!("mutation {{saveI2pRouterSettings(input:{{listenPort:{port}}})}}");
         let busy = runtime.begin_reload().unwrap();
-        let failed = schema.execute(save.clone()).await;
-        assert_eq!(failed.errors.len(), 1);
+        // The save answers before its refresh, which then fails.
+        let saved = schema.execute(save.clone()).await;
+        assert!(saved.errors.is_empty(), "{:?}", saved.errors);
+        settle(&runtime).await;
         assert_eq!(store.settings().await.unwrap().listen_port, Some(port));
         assert!(network.i2p_reload_pending());
         drop(busy);
@@ -102,8 +115,10 @@ async fn failed_refresh_recovers_on_identical_edit_different_edit_or_regular_rel
             }
             _ => runtime.reload().await.unwrap(),
         }
+        settle(&runtime).await;
         assert!(!network.i2p_reload_pending());
         assert!(schema.execute(save).await.errors.is_empty());
+        settle(&runtime).await;
         assert_eq!(*reloads.borrow(), index as u64 + 1);
     }
     runtime.stop_all().await;
@@ -121,7 +136,9 @@ async fn lost_commit_reply_retires_the_old_state_and_unchanged_save_reconciles()
     let network = &runtime.network;
     let reloads = network.reloads();
     let rejected = Err::<(), _>(io::Error::from(io::ErrorKind::InvalidData));
-    assert!(write_result(&runtime, rejected).await.is_err());
+    let (result, retire) = write_result(&runtime, rejected);
+    assert!(result.is_err());
+    assert!(retire.is_none());
     assert!(!network.i2p_reload_pending());
 
     // Model a lost reply after a real durable change. The client sees
@@ -135,17 +152,20 @@ async fn lost_commit_reply_retires_the_old_state_and_unchanged_save_reconciles()
         .await;
     saved.unwrap();
     let lost = Err::<(), _>(io::Error::other("lost commit reply"));
-    assert!(write_result(&runtime, lost).await.is_err());
+    let (result, retire) = write_result(&runtime, lost);
+    assert!(result.is_err());
+    retire.expect("a lost reply retires the old state").await;
     assert!(network.i2p_reload_pending());
     let retry = "mutation {saveI2pRouterSettings(input:{listenPort:12004})}";
     assert!(schema.execute(retry).await.errors.is_empty());
+    settle(&runtime).await;
     assert_eq!(*reloads.borrow(), 1);
     assert!(!network.i2p_reload_pending());
     runtime.stop_all().await;
 }
 
 #[tokio::test]
-async fn disconnected_bootstrap_update_finishes_its_refresh_before_the_next_edit() {
+async fn a_change_answers_before_its_refresh_and_a_second_change_conflicts() {
     use tokio::sync::oneshot;
     use weaver_i2p_router::SourceId;
     use weaver_server_db::persistence::i2p::{Bootstrap, Source, SourceKind};
@@ -170,21 +190,31 @@ async fn disconnected_bootstrap_update_finishes_its_refresh_before_the_next_edit
     *runtime.pause.lock().unwrap() = Some((read, release));
     let reloads = runtime.network.reloads();
     let clear = "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}";
-    tokio::select! {
-        result = reached => result.unwrap(),
-        response = schema.execute(clear) => panic!("refresh was skipped: {:?}", response.errors),
-    }
+    let first = schema.execute(clear).await;
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
     assert!(!store.has_https_sources().await.unwrap());
+    // The refresh is held inside the reload, well after the answer.
+    reached.await.unwrap();
     assert!(runtime.network.i2p_reload_pending());
+    for second in [clear, "mutation {resetI2pIdentity}"] {
+        let refused = schema.execute(second).await;
+        assert_eq!(
+            code(&refused),
+            Some(&async_graphql::Value::from("CONFLICT")),
+            "{second} {:?}",
+            refused.errors
+        );
+    }
     resume.send(()).unwrap();
-    assert!(schema.execute(clear).await.errors.is_empty());
+    settle(&runtime).await;
     assert_eq!(*reloads.borrow(), 1);
     assert!(!runtime.network.i2p_reload_pending());
+    assert!(schema.execute(clear).await.errors.is_empty());
     runtime.stop_all().await;
 }
 
 #[tokio::test]
-async fn disconnected_reset_finishes_without_holding_proxy_mutations() {
+async fn reset_answers_before_storage_and_finishes_without_holding_proxy_mutations() {
     let Admin {
         schema,
         runtime,
@@ -195,16 +225,13 @@ async fn disconnected_reset_finishes_without_holding_proxy_mutations() {
     };
     let held = writer_gate.lock().await;
     let reloads = runtime.network.reloads();
-    {
-        let request = schema.execute("mutation {resetI2pIdentity}");
-        tokio::select! {
-            () = writer_gate.until_waiting(1) => {}
-            response = request => panic!("reset did not wait for storage: {:?}", response.errors),
-        }
-    }
+    // The answer comes while the storage it clears is still locked.
+    let answer = schema.execute("mutation {resetI2pIdentity}").await;
+    assert!(answer.errors.is_empty(), "{:?}", answer.errors);
+    writer_gate.until_waiting(1).await;
     let routes = runtime.mutations.try_lock().unwrap();
     drop(held);
-    // The writer permit is returned, but the disconnected task is still
+    // The writer permit is returned, but the background task is still
     // waiting to refresh the graph. Shutdown must not overtake it.
     runtime.network.wait_i2p_retired().await;
     let mut stop = std::pin::pin!(runtime.stop_all());

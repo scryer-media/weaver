@@ -1276,12 +1276,26 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.shared": "Enrutador I2P compartido",
   "next.i2p.list": "Lista inicial de I2P",
   "next.i2p.outboundOnly": "Solo salientes",
-  "next.i2p.nameRisk":
-    "Verifica los nombres de los rastreadores. Una dirección incorrecta puede enviar anuncios a un impostor.",
-  "next.i2p.hopRisk": "Los túneles más cortos ofrecen menos privacidad.",
+  "next.i2p.issue.unknownSource": "La fuente ya no se acepta",
+  "next.i2p.issue.routeDown": "Ruta no disponible",
+  "next.i2p.issue.name": "Falló la resolución del nombre",
+  "next.i2p.issue.addressFamily":
+    "Ninguna dirección en una familia IP habilitada",
+  "next.i2p.issue.connect": "No se pudo conectar",
+  "next.i2p.issue.certificate": "Certificado TLS rechazado",
+  "next.i2p.issue.status": "Estado HTTP inesperado",
+  "next.i2p.issue.redirected": "Redirección rechazada",
+  "next.i2p.issue.tooLarge": "El archivo supera 512 KiB",
+  "next.i2p.issue.read": "No se pudo leer el archivo",
+  "next.i2p.issue.expired": "El archivo SU3 caducó",
+  "next.i2p.issue.wrongSigner": "El firmante SU3 no es de confianza",
+  "next.i2p.issue.invalidEnvelope": "Archivo o firma SU3 no válidos",
+  "next.i2p.issue.invalidArchive": "Archivo de reseed no válido",
+  "next.i2p.issue.limit":
+    "El archivo supera el límite de tamaño o de registros",
+  "next.i2p.issue.empty": "No hay registros de routers utilizables",
+  "next.i2p.issue.duplicate": "No hay registros de routers nuevos",
   "next.i2p.fetchList": "Obtener lista firmada de GitHub",
-  "next.i2p.singleSource":
-    "Un solo servidor elegirá todos los enrutadores iniciales.",
   "next.i2p.editSources": "Editar fuentes HTTPS o usar un archivo SU3 local",
   "next.i2p.httpsLines": "Fuentes HTTPS, una URL por línea",
   "next.i2p.dnsHelp":
@@ -1301,8 +1315,6 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.endpoint": "IP pública y puerto",
   "next.i2p.rebind": "Vincular de nuevo a la ruta actual",
   "next.i2p.relay": "Retransmisión",
-  "next.i2p.risk":
-    "La retransmisión publica tu dirección y transporta tráfico de terceros. Requiere una ruta entrante.",
   "next.i2p.drain": "Espera al apagar",
   "next.i2p.clearRouters": "Borrar enrutadores conocidos",
   "next.i2p.clearHistory": "Borrar historial del enrutador",
@@ -2325,6 +2337,11 @@ export const nextEs: LocaleDictionary = {
     "Solo una ruta de torrents puede usar un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Una ruta que usa I2P solo puede usar proxies I2P, sin ruta directa.",
+  "next.i2p.fetch.unreachable":
+    "La ruta saliente no alcanzó la lista inicial de I2P.",
+  "next.i2p.fetch.notPublished": "La lista inicial de I2P no está publicada.",
+  "next.i2p.fetch.status":
+    "El servidor de la lista inicial de I2P respondió con un estado HTTP inesperado.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "El router I2P integrado no está disponible en esta ruta.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

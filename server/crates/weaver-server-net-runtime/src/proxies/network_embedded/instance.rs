@@ -146,22 +146,13 @@ impl Instance {
         let storage = |_| self.blocked(Reason::Storage);
         let store = storage_handle(&self.store, &r.db).map_err(storage)?;
         let generation_store = store.for_generation();
-        let mut settings = store.settings().await.map_err(storage)?;
+        let settings = store.settings().await.map_err(storage)?;
         if settings
             .dns_profile_id
             .is_some_and(|id| id != i64::from(r.dns.load(Ordering::Acquire)))
         {
             return Err(self.blocked(Reason::InvalidSources));
         }
-        store
-            .upgrade_route(&mut settings, r.legacy, r.key)
-            .await
-            .map_err(|err| match err {
-                weaver_i2p_router::IdentityError::Unreadable => {
-                    self.blocked(Reason::UnreadableIdentity)
-                }
-                weaver_i2p_router::IdentityError::Store(_) => self.blocked(Reason::Storage),
-            })?;
         let settings = self.with_hardware(settings);
         let config = self.effective_limits(settings).await?;
         let observed = *self.observed.lock().expect("router endpoint");

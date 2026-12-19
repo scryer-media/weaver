@@ -20,6 +20,27 @@ enum Reset {
     History = 4,
 }
 
+type NameEdits = [(String, Option<weaver_i2p_router::DestHash>)];
+
+// Refuse the whole change before any table is touched.
+fn valid_names(edits: &NameEdits) -> bool {
+    edits
+        .iter()
+        .all(|(key, _)| weaver_i2p_router::names::normalize(key).is_ok())
+}
+
+// Apply every edit, even after one fails, so each table ends the same way.
+// A false result asks the caller to rebuild the table from storage.
+fn edit_names(names: &mut weaver_i2p_router::names::Names, edits: &NameEdits) -> bool {
+    edits.iter().fold(true, |applied, (key, target)| {
+        let done = match target {
+            Some(hash) => names.set(key, *hash).is_ok(),
+            None => names.remove(key).is_ok(),
+        };
+        applied && done
+    })
+}
+
 impl NetworkRuntime {
     #[cfg(feature = "test-support")]
     fn live_i2p_sockets(&self) -> Arc<router::Sockets> {
@@ -57,6 +78,15 @@ impl NetworkRuntime {
     /// Acquire before spawning so a cancelled request cannot queue work.
     pub async fn lock_i2p_mutations(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
         self.embedded.mutations.clone().acquire_owned().await.ok()
+    }
+
+    /// Admit a change only when no other one is still applying, so a
+    /// request never waits on the router. The permit outlives the request
+    /// for the work that follows the save.
+    pub fn try_lock_i2p_mutations(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::TryAcquireError> {
+        self.embedded.mutations.clone().try_acquire_owned()
     }
 
     pub fn i2p_reload_pending(&self) -> bool {
@@ -171,7 +201,7 @@ impl NetworkRuntime {
     /// that may have loaded the table before the transaction committed.
     pub async fn apply_i2p_names(
         &self,
-        edits: &[(String, Option<weaver_i2p_router::DestHash>)],
+        edits: &NameEdits,
     ) -> bool {
         let _guard = self.embedded.edits.lock().await;
         let routes: Vec<_> = self
@@ -182,19 +212,18 @@ impl NetworkRuntime {
             .values()
             .filter_map(Weak::upgrade)
             .collect();
+        if !valid_names(edits) {
+            return false;
+        }
+        let mut applied = true;
         for instance in routes {
             let _start = instance.starting.lock().await;
             let running = instance.running.lock().expect("router run");
-            let Some(run) = running.as_ref() else {
-                continue;
-            };
-            let mut names = run.names.lock().expect("router names");
-            return edits.iter().all(|(key, target)| match target {
-                Some(hash) => names.set(key, *hash).is_ok(),
-                None => names.remove(key).is_ok(),
-            });
+            if let Some(run) = running.as_ref() {
+                applied &= edit_names(&mut run.names.lock().expect("router names"), edits);
+            }
         }
-        true
+        applied
     }
 
     pub async fn restart_i2p(&self) {
@@ -230,5 +259,43 @@ impl NetworkRuntime {
         }?;
         pending.fetch_and(!(scope as u8), Ordering::Release);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{edit_names, valid_names};
+    use weaver_i2p_router::{DestHash, budget::Budget, names::Names};
+
+    #[test]
+    fn a_name_change_is_refused_whole_and_reaches_every_table() {
+        let budget = Budget::new(64).unwrap();
+        let mut tables = [Names::new(&budget).unwrap(), Names::new(&budget).unwrap()];
+        let target = DestHash::new([7; 32]);
+        let bad = [
+            ("one.i2p".to_owned(), Some(target)),
+            ("not a name".to_owned(), Some(target)),
+        ];
+        assert!(!valid_names(&bad));
+        let good = [
+            ("one.i2p".to_owned(), Some(target)),
+            ("two.i2p".to_owned(), Some(target)),
+        ];
+        assert!(valid_names(&good));
+        for table in &mut tables {
+            assert!(edit_names(table, &good));
+        }
+        for table in &tables {
+            assert_eq!(table.resolve("one.i2p"), Ok(target));
+            assert_eq!(table.resolve("two.i2p"), Ok(target));
+        }
+        let mixed = [
+            ("one.i2p".to_owned(), None),
+            ("missing-from-the-table.i2p".to_owned(), None),
+            ("two.i2p".to_owned(), None),
+        ];
+        assert!(valid_names(&mixed));
+        assert!(edit_names(&mut tables[0], &mixed));
+        assert!(tables[0].resolve("two.i2p").is_err());
     }
 }

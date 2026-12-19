@@ -1254,11 +1254,25 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.shared": "Delt I2P-ruter",
   "next.i2p.list": "I2P-startliste",
   "next.i2p.outboundOnly": "Bare utgående",
-  "next.i2p.nameRisk":
-    "Kontroller navnene på trackerne. Feil adresse kan sende kunngjøringer til en falsk tracker.",
-  "next.i2p.hopRisk": "Kortere tunneler gir svakere personvern.",
+  "next.i2p.issue.unknownSource": "Kilden godtas ikke lenger",
+  "next.i2p.issue.routeDown": "Ruten er utilgjengelig",
+  "next.i2p.issue.name": "Navneoppslag mislyktes",
+  "next.i2p.issue.addressFamily": "Ingen adresse i en aktivert IP-familie",
+  "next.i2p.issue.connect": "Kunne ikke koble til",
+  "next.i2p.issue.certificate": "TLS-sertifikat avvist",
+  "next.i2p.issue.status": "Uventet HTTP-status",
+  "next.i2p.issue.redirected": "Omdirigering avvist",
+  "next.i2p.issue.tooLarge": "Filen overstiger 512 KiB",
+  "next.i2p.issue.read": "Kunne ikke lese filen",
+  "next.i2p.issue.expired": "SU3-filen er utløpt",
+  "next.i2p.issue.wrongSigner": "SU3-signereren er ikke klarert",
+  "next.i2p.issue.invalidEnvelope": "Ugyldig SU3-fil eller signatur",
+  "next.i2p.issue.invalidArchive": "Ugyldig reseed-arkiv",
+  "next.i2p.issue.limit":
+    "Arkivet overstiger grensen for størrelse eller oppføringer",
+  "next.i2p.issue.empty": "Ingen brukbare ruteroppføringer",
+  "next.i2p.issue.duplicate": "Ingen nye ruteroppføringer",
   "next.i2p.fetchList": "Hent signert liste fra GitHub",
-  "next.i2p.singleSource": "Én vert velger alle de første ruterne dine.",
   "next.i2p.editSources": "Rediger HTTPS-kilder eller bruk en lokal SU3-fil",
   "next.i2p.httpsLines": "HTTPS-kilder, én URL per linje",
   "next.i2p.dnsHelp":
@@ -1278,8 +1292,6 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.endpoint": "Offentlig IP og port",
   "next.i2p.rebind": "Bind til gjeldende rute på nytt",
   "next.i2p.relay": "Videresending",
-  "next.i2p.risk":
-    "Videresending publiserer endepunktet ditt og fører andres trafikk. Det krever en innkommende rute.",
   "next.i2p.drain": "Ventetid ved avslutning",
   "next.i2p.clearRouters": "Tøm kjente rutere",
   "next.i2p.clearHistory": "Tøm ruterhistorikk",
@@ -2277,6 +2289,11 @@ export const nextNb: LocaleDictionary = {
     "Bare en torrentrute kan bruke en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rute som bruker I2P, kan bare bruke I2P-proxyer, uten direkte vei.",
+  "next.i2p.fetch.unreachable":
+    "Den utgående ruten nådde ikke I2P-startlisten.",
+  "next.i2p.fetch.notPublished": "I2P-startlisten er ikke publisert.",
+  "next.i2p.fetch.status":
+    "Verten for I2P-startlisten svarte med en uventet HTTP-status.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den innebygde I2P-ruteren er ikke tilgjengelig på denne ruten.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

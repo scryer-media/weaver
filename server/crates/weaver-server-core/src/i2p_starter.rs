@@ -13,9 +13,22 @@ const LIST: &str =
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
-    Download,
+    /// The route could not reach the host, or the transfer broke off.
+    Unreachable,
+    /// The host answered that the file does not exist (HTTP 404).
+    NotPublished,
+    /// The host answered with another status than 200 or 404.
+    Status,
     Signature,
     Encoding,
+}
+
+fn answered(status: reqwest::StatusCode) -> Result<(), Failure> {
+    match status {
+        reqwest::StatusCode::OK => Ok(()),
+        reqwest::StatusCode::NOT_FOUND => Err(Failure::NotPublished),
+        _ => Err(Failure::Status),
+    }
 }
 
 fn signer() -> artifact_trust::RequiredSigner {
@@ -35,7 +48,7 @@ async fn download(runtime: &ProxyRuntime, url: &str) -> Result<Vec<u8>, Failure>
         https_only: true,
         allow_private_network: false,
     };
-    let url = reqwest::Url::parse(url).map_err(|_| Failure::Download)?;
+    let url = reqwest::Url::parse(url).map_err(|_| Failure::Unreachable)?;
     let response = routed_fetch(
         runtime,
         Consumer::Outbound,
@@ -44,13 +57,11 @@ async fn download(runtime: &ProxyRuntime, url: &str) -> Result<Vec<u8>, Failure>
         |request, _, _| request.header(reqwest::header::ACCEPT_ENCODING, "identity"),
     )
     .await
-    .map_err(|_| Failure::Download)?;
-    if response.status() != reqwest::StatusCode::OK {
-        return Err(Failure::Download);
-    }
+    .map_err(|_| Failure::Unreachable)?;
+    answered(response.status())?;
     read_body(response, MAX_BYTES as u64)
         .await
-        .map_err(|_| Failure::Download)
+        .map_err(|_| Failure::Unreachable)
 }
 
 async fn verify(list: Vec<u8>, bundle: Vec<u8>) -> Result<String, Failure> {
@@ -85,5 +96,22 @@ mod tests {
             verify(br#"{"version":1}"#.to_vec(), b"{}".to_vec()).await,
             Err(Failure::Signature)
         );
+    }
+
+    #[test]
+    fn a_missing_list_is_not_reported_as_a_route_failure() {
+        use reqwest::StatusCode;
+        assert_eq!(answered(StatusCode::OK), Ok(()));
+        assert_eq!(
+            answered(StatusCode::NOT_FOUND),
+            Err(Failure::NotPublished)
+        );
+        for status in [
+            StatusCode::GONE,
+            StatusCode::FORBIDDEN,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert_eq!(answered(status), Err(Failure::Status), "{status}");
+        }
     }
 }

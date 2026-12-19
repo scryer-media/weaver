@@ -10,8 +10,6 @@ use base64::Engine;
 use weaver_i2p_router::names::BASE64 as I2P;
 use weaver_i2p_router::{DestHash, names};
 
-pub const HOOK_ID: &str = "i2p_name_targets_v167";
-pub const VERSION: i64 = 167;
 pub const PAGE: usize = 64;
 pub const LIMIT: usize = names::MAX_NAMES;
 
@@ -57,7 +55,7 @@ pub(super) fn decode(entry: NameTarget, destination: &str) -> io::Result<Name> {
     })
 }
 
-/// Only validated entries may pass from migration or backup into the table.
+/// Only validated entries may pass from a backup into the table.
 pub struct Record {
     name: String,
     destination: String,
@@ -65,18 +63,6 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn legacy(name: String, address: &[u8]) -> io::Result<Self> {
-        if names::normalize(&name).map_err(|_| invalid())? != name {
-            return Err(invalid());
-        }
-        let hash = names::destination(address).map_err(|_| invalid())?;
-        Ok(Self {
-            name,
-            destination: I2P.encode(address),
-            hash,
-        })
-    }
-
     pub fn current(name: String, destination: String, hash: &str) -> io::Result<Self> {
         let entry = target(name, hash)?;
         let hash = entry.hash;
@@ -89,7 +75,7 @@ impl Record {
     }
 }
 
-/// Migration and restore both hold the owning transaction. Each page
+/// Restore holds the owning transaction. Each page
 /// binds at most 192 arguments, below both engines' bind limits.
 pub async fn insert_page(conn: &mut SqlConn<'_>, page: Vec<Record>) -> SqlResult<()> {
     if page.is_empty() || page.len() > PAGE {
@@ -111,37 +97,5 @@ pub async fn insert_page(conn: &mut SqlConn<'_>, page: Vec<Record>) -> SqlResult
         &args,
     )
     .await?;
-    Ok(())
-}
-
-/// Migration 167. The legacy table holds at most 1,000 entries. Convert
-/// only one bounded keyset page of old wire-format addresses at a time.
-pub async fn migrate(conn: &mut SqlConn<'_>) -> SqlResult<()> {
-    let mut after = String::new();
-    let mut count = 0;
-    loop {
-        let rows = conn
-            .fetch_all(
-                "SELECT name, address FROM i2p_name_legacy WHERE name > {} ORDER BY name LIMIT {}",
-                &[Arg::Text(after), Arg::I64(PAGE as i64)],
-            )
-            .await?;
-        let Some(last) = rows.last() else {
-            break;
-        };
-        count += rows.len();
-        if count > LIMIT {
-            return Err(invalid().into());
-        }
-        after = last.text("name")?;
-        let page = tokio::task::spawn_blocking(move || {
-            rows.into_iter()
-                .map(|row| Ok(Record::legacy(row.text("name")?, &row.bytes("address")?)?))
-                .collect::<SqlResult<Vec<_>>>()
-        })
-        .await
-        .map_err(|_| invalid())??;
-        insert_page(conn, page).await?;
-    }
     Ok(())
 }

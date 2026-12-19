@@ -117,7 +117,8 @@ async function open(t, dns) {
     ["I2pBootstrap"],
   );
   await action("fetch-list").click();
-  await page.getByTestId(testIds.sectionNote("i2p-proposal")).waitFor();
+  // The fetched proposal lists its one source.
+  await page.getByTestId(testIds.row("i2p-proposal-sources", "1")).waitFor();
   await field("trust").click();
   await action("edit-sources").click();
   return { page, action, field, calls, proposal };
@@ -129,9 +130,8 @@ test("a changed proposal requires a fresh review before replacing trust", async 
     "https://other.invalid/\nhttps://second.invalid/",
   );
   await action("preview-edits").click();
-  await page
-    .getByTestId(testIds.sectionNote("i2p-proposal"))
-    .waitFor({ state: "detached" });
+  // The preview now lists both edited sources.
+  await page.getByTestId(testIds.row("i2p-proposal-sources", "2")).waitFor();
   await expect(
     action("accept"),
     "a new source set needs fresh consent",

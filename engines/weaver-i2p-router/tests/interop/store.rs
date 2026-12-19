@@ -21,22 +21,8 @@ use weaver_server_db::persistence::{
 };
 use weaver_tunnel::i2p::contract::linked_router::{self as linked, RouterStore as _};
 
-const SCHEMA: &str = concat!(
-    include_str!(
-        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0165_i2p_router/sqlite.sql"
-    ),
-    include_str!(
-        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0166_i2p_bootstrap_file/sqlite.sql"
-    ),
-    include_str!(
-        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/sqlite.sql"
-    ),
-    include_str!(
-        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/drop.sql"
-    ),
-    include_str!(
-        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0168_i2p_automatic_limits.sql"
-    )
+const SCHEMA: &str = include_str!(
+    "../../../../server/crates/weaver-server-migrations/src/db/migrations/0165_i2p_router/sqlite.sql"
 );
 
 #[derive(Clone)]

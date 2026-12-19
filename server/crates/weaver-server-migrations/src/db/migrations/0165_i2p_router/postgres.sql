@@ -54,7 +54,13 @@ CREATE TABLE i2p_router_settings (
     relay_share_percent BIGINT NOT NULL CHECK (relay_share_percent BETWEEN 10 AND 90),
     relay_max_tunnels BIGINT NOT NULL CHECK (relay_max_tunnels BETWEEN 0 AND 25000),
     relay_stop_ms BIGINT NOT NULL CHECK (relay_stop_ms BETWEEN 0 AND 600000),
-    dns_profile_id BIGINT CHECK (dns_profile_id > 0)
+    dns_profile_id BIGINT CHECK (dns_profile_id > 0),
+    -- Each flag marks a limit that follows the current machine's plan
+    -- instead of the operator's saved value.
+    auto_memory INTEGER NOT NULL CHECK (auto_memory IN (0,1)),
+    auto_tcp INTEGER NOT NULL CHECK (auto_tcp IN (0,1)),
+    auto_udp INTEGER NOT NULL CHECK (auto_udp IN (0,1)),
+    auto_addresses INTEGER NOT NULL CHECK (auto_addresses IN (0,1))
 );
 
 CREATE TABLE i2p_bootstrap_source (
@@ -70,7 +76,19 @@ CREATE TABLE i2p_bootstrap_signer (
     added_at BIGINT NOT NULL CHECK (added_at >= 0)
 );
 
+-- A single operator-uploaded SU3 survives restart until its source is replaced.
+-- No server-side path is accepted or disclosed. The source holds its SHA-256.
+CREATE TABLE i2p_bootstrap_file (
+    source_id BIGINT PRIMARY KEY NOT NULL CHECK (source_id = 0)
+        REFERENCES i2p_bootstrap_source(source_id) ON DELETE CASCADE,
+    format_version BIGINT NOT NULL CHECK (format_version = 1),
+    su3 BYTEA NOT NULL CHECK (length(su3) BETWEEN 1 AND 524288)
+);
+
+-- Each accepted name keeps its public I2P address and the validated
+-- destination hash needed to load the runtime name table.
 CREATE TABLE i2p_name (
     name TEXT COLLATE "C" PRIMARY KEY NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
-    address BYTEA NOT NULL CHECK (length(address) BETWEEN 1 AND 391)
+    destination TEXT NOT NULL CHECK (length(destination) IN (516, 524)),
+    target TEXT COLLATE "C" NOT NULL CHECK (length(target) = 44)
 );

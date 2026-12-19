@@ -4,10 +4,11 @@
 use async_graphql::{ComplexObject, Enum, SimpleObject};
 use weaver_i2p_router::{
     budget::Class,
-    driver::{Diagnostics, Reason, State},
+    driver::{Diagnostics, IssueReason, Reason, State},
 };
 
 #[derive(Clone, Copy, Eq, PartialEq, Enum)]
+#[graphql(name = "I2pState")]
 enum I2pState {
     Off,
     Idle,
@@ -22,6 +23,7 @@ enum I2pState {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Enum)]
+#[graphql(name = "I2pBlockedReason")]
 enum I2pBlockedReason {
     NeedsSources,
     InvalidSources,
@@ -45,6 +47,7 @@ impl From<Reason> for I2pBlockedReason {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pRouterStatus")]
 pub(super) struct I2pRouterStatus {
     state: I2pState,
     reason: Option<I2pBlockedReason>,
@@ -56,10 +59,57 @@ pub(super) struct I2pRouterStatus {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pSourceIssue")]
 struct I2pSourceIssue {
     /// One-based position in the accepted list.
     position: u8,
-    reason: &'static str,
+    reason: I2pSourceIssueReason,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Enum)]
+#[graphql(name = "I2pSourceIssueReason")]
+enum I2pSourceIssueReason {
+    UnknownSource,
+    RouteDown,
+    Name,
+    AddressFamily,
+    Connect,
+    Certificate,
+    Status,
+    Redirected,
+    TooLarge,
+    Read,
+    Expired,
+    WrongSigner,
+    InvalidEnvelope,
+    InvalidArchive,
+    Limit,
+    Empty,
+    Duplicate,
+}
+
+impl From<IssueReason> for I2pSourceIssueReason {
+    fn from(reason: IssueReason) -> Self {
+        match reason {
+            IssueReason::UnknownSource => Self::UnknownSource,
+            IssueReason::RouteDown => Self::RouteDown,
+            IssueReason::Name => Self::Name,
+            IssueReason::AddressFamily => Self::AddressFamily,
+            IssueReason::Connect => Self::Connect,
+            IssueReason::Certificate => Self::Certificate,
+            IssueReason::Status => Self::Status,
+            IssueReason::Redirected => Self::Redirected,
+            IssueReason::TooLarge => Self::TooLarge,
+            IssueReason::Read => Self::Read,
+            IssueReason::Expired => Self::Expired,
+            IssueReason::WrongSigner => Self::WrongSigner,
+            IssueReason::InvalidEnvelope => Self::InvalidEnvelope,
+            IssueReason::InvalidArchive => Self::InvalidArchive,
+            IssueReason::Limit => Self::Limit,
+            IssueReason::Empty => Self::Empty,
+            IssueReason::Duplicate => Self::Duplicate,
+        }
+    }
 }
 
 impl I2pRouterStatus {
@@ -97,7 +147,7 @@ impl I2pRouterStatus {
                 .flat_map(|d| d.source_issues.iter())
                 .map(|s| I2pSourceIssue {
                     position: s.position,
-                    reason: s.reason,
+                    reason: s.reason.into(),
                 })
                 .collect(),
             counters: details.filter(|_| show_counts).map(Into::into),
@@ -106,7 +156,7 @@ impl I2pRouterStatus {
 }
 
 #[derive(SimpleObject)]
-#[graphql(complex)]
+#[graphql(name = "I2pRouterCounters", complex)]
 struct I2pRouterCounters {
     memory_mib: u32,
     workers: u8,
@@ -153,9 +203,36 @@ struct I2pRouterCounters {
     snapshot: weaver_i2p_router::budget::Snapshot,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Enum)]
+#[graphql(name = "I2pMemoryClass")]
+enum I2pMemoryClass {
+    Control,
+    Links,
+    Streams,
+    Sessions,
+    Reassembly,
+    Directory,
+    Relay,
+}
+
+impl From<Class> for I2pMemoryClass {
+    fn from(class: Class) -> Self {
+        match class {
+            Class::Control => Self::Control,
+            Class::Links => Self::Links,
+            Class::Streams => Self::Streams,
+            Class::Sessions => Self::Sessions,
+            Class::Reassembly => Self::Reassembly,
+            Class::Directory => Self::Directory,
+            Class::Relay => Self::Relay,
+        }
+    }
+}
+
 #[derive(SimpleObject)]
+#[graphql(name = "I2pMemoryUsage")]
 struct I2pMemoryUsage {
-    class: &'static str,
+    class: I2pMemoryClass,
     used_bytes: u64,
     limit_bytes: u64,
     high_water_bytes: u64,
@@ -218,15 +295,7 @@ impl I2pRouterCounters {
             .classes
             .into_iter()
             .map(|usage| I2pMemoryUsage {
-                class: match usage.class {
-                    Class::Control => "CONTROL",
-                    Class::Links => "LINKS",
-                    Class::Streams => "STREAMS",
-                    Class::Sessions => "SESSIONS",
-                    Class::Reassembly => "REASSEMBLY",
-                    Class::Directory => "DIRECTORY",
-                    Class::Relay => "RELAY",
-                },
+                class: usage.class.into(),
                 used_bytes: usage.used as u64,
                 limit_bytes: usage.limit as u64,
                 high_water_bytes: usage.high_water as u64,

@@ -1352,11 +1352,24 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.shared": "Współdzielony router I2P",
   "next.i2p.list": "Lista startowa I2P",
   "next.i2p.outboundOnly": "Tylko ruch wychodzący",
-  "next.i2p.nameRisk":
-    "Sprawdź nazwy trackerów. Błędny adres może skierować zgłoszenia do fałszywego trackera.",
-  "next.i2p.hopRisk": "Krótsze tunele zapewniają mniej prywatności.",
+  "next.i2p.issue.unknownSource": "Źródło nie jest już akceptowane",
+  "next.i2p.issue.routeDown": "Trasa niedostępna",
+  "next.i2p.issue.name": "Rozpoznawanie nazwy nie powiodło się",
+  "next.i2p.issue.addressFamily": "Brak adresu w włączonej rodzinie IP",
+  "next.i2p.issue.connect": "Nie można połączyć",
+  "next.i2p.issue.certificate": "Certyfikat TLS odrzucony",
+  "next.i2p.issue.status": "Nieoczekiwany stan HTTP",
+  "next.i2p.issue.redirected": "Przekierowanie odrzucone",
+  "next.i2p.issue.tooLarge": "Plik przekracza 512 KiB",
+  "next.i2p.issue.read": "Nie można odczytać pliku",
+  "next.i2p.issue.expired": "Plik SU3 wygasł",
+  "next.i2p.issue.wrongSigner": "Podpisujący SU3 nie jest zaufany",
+  "next.i2p.issue.invalidEnvelope": "Nieprawidłowy plik SU3 lub podpis",
+  "next.i2p.issue.invalidArchive": "Nieprawidłowe archiwum reseed",
+  "next.i2p.issue.limit": "Archiwum przekracza limit rozmiaru lub rekordów",
+  "next.i2p.issue.empty": "Brak użytecznych rekordów routerów",
+  "next.i2p.issue.duplicate": "Brak nowych rekordów routerów",
   "next.i2p.fetchList": "Pobierz podpisaną listę z GitHub",
-  "next.i2p.singleSource": "Jeden host wybierze wszystkie początkowe routery.",
   "next.i2p.editSources": "Edytuj źródła HTTPS lub użyj lokalnego pliku SU3",
   "next.i2p.httpsLines": "Źródła HTTPS, jeden adres URL w wierszu",
   "next.i2p.dnsHelp":
@@ -1376,8 +1389,6 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.endpoint": "Publiczny IP i port",
   "next.i2p.rebind": "Ponownie powiąż z bieżącą trasą",
   "next.i2p.relay": "Przekazywanie",
-  "next.i2p.risk":
-    "Przekazywanie ujawnia Twój adres i przesyła ruch innych osób. Wymaga trasy przychodzącej.",
   "next.i2p.drain": "Czas na zamknięcie",
   "next.i2p.clearRouters": "Wyczyść znane routery",
   "next.i2p.clearHistory": "Wyczyść historię routera",
@@ -2416,6 +2427,11 @@ export const nextPl: LocaleDictionary = {
     "Tylko trasa torrentów może używać serwera proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa korzystająca z I2P może używać tylko proxy I2P, bez ścieżki bezpośredniej.",
+  "next.i2p.fetch.unreachable":
+    "Trasa wychodząca nie dotarła do listy startowej I2P.",
+  "next.i2p.fetch.notPublished": "Lista startowa I2P nie jest opublikowana.",
+  "next.i2p.fetch.status":
+    "Serwer listy startowej I2P zwrócił nieoczekiwany stan HTTP.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Wbudowany router I2P jest niedostępny na tej trasie.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
