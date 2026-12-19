@@ -1003,6 +1003,30 @@ metric_families! {
         "I2P reseed passes that ended, by outcome.");
     I2P_RESEED_IMPORTED = ("weaver_i2p_router_reseed_imported_total", Counter, ["router"],
         "I2P router records added or changed by reseed passes.");
+    I2P_GARLIC_OPENED = ("weaver_i2p_router_garlic_sessions_opened_total", Counter, ["router", "by"],
+        "I2P garlic sessions opened, by whether this router or the remote destination began the handshake.");
+    I2P_GARLIC_ESTABLISH_DURATION = ("weaver_i2p_router_garlic_session_establish_duration_seconds", Histogram, ["router", "by"],
+        "Time from a garlic session's first handshake message to its establishment, by which side began it.");
+    I2P_GARLIC_EVENTS = ("weaver_i2p_router_garlic_session_events_total", Counter, ["router", "event"],
+        "I2P garlic session restarts after silence, exhausted tag windows, terminations, displacements, and expiries by phase.");
+    I2P_LEASE_SET_PUBLICATIONS = ("weaver_i2p_router_lease_set_publications_total", Counter, ["router", "trigger"],
+        "I2P lease set stores sent to floodfills, by what caused them.");
+    I2P_LEASE_SET_CONFIRM_DURATION = ("weaver_i2p_router_lease_set_confirm_duration_seconds", Histogram, ["router"],
+        "Time from sending an I2P lease set store to its acknowledgement.");
+    I2P_LEASE_SET_VERIFY_DURATION = ("weaver_i2p_router_lease_set_verify_duration_seconds", Histogram, ["router"],
+        "Time from sending an I2P lease set store to a floodfill not sent it returning the record.");
+    I2P_PEER_LEASE_SETS = ("weaver_i2p_router_peer_lease_sets_updated_total", Counter, ["router", "source"],
+        "Remote destinations' lease sets taken in, by whether they came in garlic or from a lookup.");
+    I2P_TUNNEL_TESTS = ("weaver_i2p_router_tunnel_tests_total", Counter, ["router", "result"],
+        "I2P tunnel tests that passed, or that went unanswered once, by the direction of the tunnel tested.");
+    I2P_TUNNELS_REMOVED = ("weaver_i2p_router_tunnels_removed_total", Counter, ["router", "direction", "reason", "draining"],
+        "I2P tunnels taken out of use before their end, by direction, reason, and whether they stay to drain.");
+    I2P_TUNNELS_EXPIRED = ("weaver_i2p_router_tunnels_expired_total", Counter, ["router", "direction"],
+        "Built I2P tunnels that reached the end of their lifetime, by direction.");
+    I2P_DRAINING_BYTES = ("weaver_i2p_router_draining_tunnel_bytes_total", Counter, ["router"],
+        "Bytes that arrived on inbound I2P tunnels kept only to drain.");
+    I2P_MEMORY_EXHAUSTED = ("weaver_i2p_router_memory_class_exhausted_total", Counter, ["router", "class"],
+        "Times an I2P memory class began refusing charges after an interval without refusals.");
     I2P_EVENT_RING_SKIPPED = ("weaver_i2p_router_event_ring_skipped_total", Counter, ["router"],
         "I2P router events left out of the diagnostics ring while a bundle was reading it.");
     I2P_FLOODFILLS = ("weaver_i2p_router_floodfills", Gauge, ["window"],

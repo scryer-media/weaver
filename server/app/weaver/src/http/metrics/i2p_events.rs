@@ -9,9 +9,10 @@
 use super::{catalog as f, encode::Encoder};
 use std::sync::Arc;
 use weaver_server_core::proxies::network_metrics::i2p::events::{
-    Admission, Attempt, Built, DURATION_BOUNDS_MS, Decline, Dial, Direction, Events, Histogram,
-    IssueReason, Label, LinkError, Lookup, LookupKind, Near, Pass, Pool, RecordSource, Refusal,
-    Role, Termination, Transport, admissions, build_results, dial_results, lookup_results,
+    Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial, Direction, Events, Garlic,
+    Histogram, IssueReason, Label, LeaseSource, LinkError, Lookup, LookupKind, Near, Pass, Pool,
+    RecordSource, Refusal, Removal, Role, SessionPhase, Side, Termination, Transport, Trigger,
+    admissions, build_results, dial_results, garlic_events, lookup_results, tunnel_tests,
 };
 
 pub(super) fn transport(value: Transport) -> &'static str {
@@ -211,6 +212,79 @@ pub(super) fn issue(value: IssueReason) -> &'static str {
     }
 }
 
+pub(super) fn side(value: Side) -> &'static str {
+    match value {
+        Side::Local => "local",
+        Side::Remote => "remote",
+    }
+}
+
+pub(super) fn garlic(value: Garlic) -> &'static str {
+    match value {
+        Garlic::Opened { by: Side::Local } => "opened_local",
+        Garlic::Opened { by: Side::Remote } => "opened_remote",
+        Garlic::Established {
+            by: Side::Local,
+            ms: _,
+        } => "established_local",
+        Garlic::Established {
+            by: Side::Remote,
+            ms: _,
+        } => "established_remote",
+        Garlic::Restarted => "restarted",
+        Garlic::Exhausted => "tags_exhausted",
+        Garlic::Terminated => "terminated",
+        Garlic::Displaced => "displaced",
+        Garlic::Expired { phase } => match phase {
+            SessionPhase::Opening => "expired_opening",
+            SessionPhase::Answering => "expired_answering",
+            SessionPhase::Active => "expired_active",
+        },
+    }
+}
+
+pub(super) fn trigger(value: Trigger) -> &'static str {
+    match value {
+        Trigger::Paths => "paths",
+        Trigger::Unconfirmed => "unconfirmed",
+        Trigger::VerifyFailed => "verify_failed",
+    }
+}
+
+pub(super) fn lease_source(value: LeaseSource) -> &'static str {
+    match value {
+        LeaseSource::Garlic => "garlic",
+        LeaseSource::Lookup => "lookup",
+    }
+}
+
+pub(super) fn tunnel_test(value: Option<Direction>) -> &'static str {
+    match value {
+        None => "passed",
+        Some(Direction::Inbound) => "missed_inbound",
+        Some(Direction::Outbound) => "missed_outbound",
+    }
+}
+
+pub(super) fn removal(value: Removal) -> &'static str {
+    match value {
+        Removal::TestFailed => "test_failed",
+        Removal::Surplus => "surplus",
+    }
+}
+
+pub(super) fn class(value: Class) -> &'static str {
+    match value {
+        Class::Control => "control",
+        Class::Links => "links",
+        Class::Streams => "streams",
+        Class::Sessions => "sessions",
+        Class::Reassembly => "reassembly",
+        Class::Directory => "directory",
+        Class::Relay => "relay",
+    }
+}
+
 const BOUNDS_SECONDS: [f64; DURATION_BOUNDS_MS.len()] = {
     let mut out = [0.0; DURATION_BOUNDS_MS.len()];
     let mut i = 0;
@@ -239,7 +313,7 @@ fn histogram(
 
 /// Every family [`render_events`] writes.
 #[cfg(test)]
-static FAMILIES: [&super::encode::MetricFamily; 14] = [
+static FAMILIES: [&super::encode::MetricFamily; 26] = [
     &f::I2P_DIALS_STARTED,
     &f::I2P_DIALS,
     &f::I2P_DIAL_DURATION,
@@ -253,6 +327,18 @@ static FAMILIES: [&super::encode::MetricFamily; 14] = [
     &f::I2P_RESEED_SOURCE_FAILURES,
     &f::I2P_RESEED_PASSES,
     &f::I2P_RESEED_IMPORTED,
+    &f::I2P_GARLIC_OPENED,
+    &f::I2P_GARLIC_ESTABLISH_DURATION,
+    &f::I2P_GARLIC_EVENTS,
+    &f::I2P_LEASE_SET_PUBLICATIONS,
+    &f::I2P_LEASE_SET_CONFIRM_DURATION,
+    &f::I2P_LEASE_SET_VERIFY_DURATION,
+    &f::I2P_PEER_LEASE_SETS,
+    &f::I2P_TUNNEL_TESTS,
+    &f::I2P_TUNNELS_REMOVED,
+    &f::I2P_TUNNELS_EXPIRED,
+    &f::I2P_DRAINING_BYTES,
+    &f::I2P_MEMORY_EXHAUSTED,
     &f::I2P_EVENT_RING_SKIPPED,
 ];
 
@@ -373,6 +459,88 @@ fn render_one(out: &mut Encoder, r: (&'static str, &'static str), events: &Event
         );
     }
     out.sample(&f::I2P_RESEED_IMPORTED, &[r], events.reseed_imported());
+    for &by in Side::VALUES {
+        out.sample(
+            &f::I2P_GARLIC_OPENED,
+            &[r, ("by", side(by))],
+            events.garlic_opened(by),
+        );
+        histogram(
+            out,
+            &f::I2P_GARLIC_ESTABLISH_DURATION,
+            &[r, ("by", side(by))],
+            events.garlic_establish_ms(by),
+        );
+    }
+    for event in garlic_events() {
+        out.sample(
+            &f::I2P_GARLIC_EVENTS,
+            &[r, ("event", garlic(event))],
+            events.garlic_events(event),
+        );
+    }
+    for &t in Trigger::VALUES {
+        out.sample(
+            &f::I2P_LEASE_SET_PUBLICATIONS,
+            &[r, ("trigger", trigger(t))],
+            events.leases_published(t),
+        );
+    }
+    histogram(
+        out,
+        &f::I2P_LEASE_SET_CONFIRM_DURATION,
+        &[r],
+        events.lease_confirm_ms(),
+    );
+    histogram(
+        out,
+        &f::I2P_LEASE_SET_VERIFY_DURATION,
+        &[r],
+        events.lease_verify_ms(),
+    );
+    for &source in LeaseSource::VALUES {
+        out.sample(
+            &f::I2P_PEER_LEASE_SETS,
+            &[r, ("source", lease_source(source))],
+            events.peer_leases(source),
+        );
+    }
+    for result in tunnel_tests() {
+        out.sample(
+            &f::I2P_TUNNEL_TESTS,
+            &[r, ("result", tunnel_test(result))],
+            events.tunnel_tests(result),
+        );
+    }
+    for &d in Direction::VALUES {
+        for &reason in Removal::VALUES {
+            for (draining, spelled) in [(false, "false"), (true, "true")] {
+                out.sample(
+                    &f::I2P_TUNNELS_REMOVED,
+                    &[
+                        r,
+                        ("direction", direction(d)),
+                        ("reason", removal(reason)),
+                        ("draining", spelled),
+                    ],
+                    events.tunnels_removed(d, reason, draining),
+                );
+            }
+        }
+        out.sample(
+            &f::I2P_TUNNELS_EXPIRED,
+            &[r, ("direction", direction(d))],
+            events.tunnels_expired(d),
+        );
+    }
+    out.sample(&f::I2P_DRAINING_BYTES, &[r], events.drained_bytes());
+    for &c in Class::VALUES {
+        out.sample(
+            &f::I2P_MEMORY_EXHAUSTED,
+            &[r, ("class", class(c))],
+            events.budget_exhausted(c),
+        );
+    }
     out.sample(&f::I2P_EVENT_RING_SKIPPED, &[r], events.ring_skipped());
 }
 
@@ -412,6 +580,13 @@ mod tests {
         distinct(Pass::VALUES.iter().copied(), pass);
         distinct(IssueReason::VALUES.iter().copied(), issue);
         distinct(Role::ALL, role);
+        distinct(Side::VALUES.iter().copied(), side);
+        distinct(garlic_events(), garlic);
+        distinct(Trigger::VALUES.iter().copied(), trigger);
+        distinct(LeaseSource::VALUES.iter().copied(), lease_source);
+        distinct(tunnel_tests(), tunnel_test);
+        distinct(Removal::VALUES.iter().copied(), removal);
+        distinct(Class::VALUES.iter().copied(), class);
     }
 
     #[test]
