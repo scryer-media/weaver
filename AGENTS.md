@@ -25,6 +25,18 @@ GPL-3.0-or-later (`LICENSE`). Read to learn: ok. Copy/adapt/translate code:
 - New `#[expect(clippy::disallowed_methods)]`, change to `clippy.toml`, `lints/`, guard test (`route_guard_tests.rs`, `write_guard_tests.rs`): operator approval. Never widen guard to pass a change.
 - Security bound must not break real downloads: measured margin, else escalate.
 
+## Typed, never stringly
+
+Stringly typed code forbidden. Every change + review.
+
+- Status, kind, state, mode, cause, reason: closed enum, exhaustive `match` (no `_` arm hiding new variants). Never a string compared, searched (`contains`, `starts_with`), parsed, or switched on.
+- Errors: enum variant per cause, typed across every seam + crate. No cause in `io::Error::other(text)`, `detail: String`, `anyhow` text, or `to_string()` before the edge. Operator text derived from the type, at the edge only.
+- Codes (error codes, wire reply codes, API codes, stored states): one enum, one conversion each way, unknown value handled. No bare literal at a use site.
+- Decide on variant/`code`, never message text.
+- Third-party type with text only: convert to enum once at the boundary; typed from there in.
+- New variant: compiler finds every use. Design for that.
+- Violation = defect. Touched + in scope: fix same change. Else report; blocking in review.
+
 ## Security (summary; `SECURITY.md` is the rule)
 
 - App does what operator configured, no surprise leaks. Every connection, datagram, listener, name lookup leaves on saved route.
