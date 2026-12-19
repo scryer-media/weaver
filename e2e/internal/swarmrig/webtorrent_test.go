@@ -21,13 +21,100 @@ func goodWebTorrentProof() webTorrentProof {
 		Size: 100, Received: 141, Sent: 124, Expected: "abc", WeaverSHA256: "abc", RecipientSHA256: "abc",
 		Seed: "js-seed", Recipient: "qbt-fetch",
 		Events: map[string]webTorrentPeer{
-			"js-seed": {Starts: 1, Answers: 1, Closed: true},
+			// In the tracker's order: the seed starts (1), Weaver starts (2),
+			// the seed answers (3), Weaver completes (4), the recipient
+			// starts (5), Weaver answers (6), the recipient completes (7).
+			"js-seed": {Starts: 1, Answers: 1, Closed: true, StartedAt: 1, AnswerAt: []int{3}},
 			"weaver": {Starts: 1, Completions: 1, Stops: 1, Offers: 1, Answers: 1, PeerID: "2d5756",
+				StartedAt: 2, CompletedAt: 4, AnswerAt: []int{6},
 				Started:   &announceCounters{Left: 100},
 				Completed: &announceCounters{Downloaded: 100},
 				Stopped:   &announceCounters{Downloaded: 100, Uploaded: 100}},
-			"qbt-fetch": {Starts: 1, Offers: 1, Completions: 1},
+			"qbt-fetch": {Starts: 1, Offers: 1, Completions: 1, StartedAt: 5, CompletedAt: 7},
 		},
+	}
+}
+
+// goodReversedProof is the other start order: Weaver starts (1), the seed
+// starts (2), Weaver answers (3) and completes (4), Weaver is paused, the
+// recipient starts (6), Weaver starts again (7), the recipient answers (8)
+// and completes (9).
+func goodReversedProof() webTorrentProof {
+	return webTorrentProof{
+		Size: 100, Received: 141, Sent: 124, Expected: "abc", WeaverSHA256: "abc", RecipientSHA256: "abc",
+		Seed: "js-late-seed", Recipient: "qbt-early-fetch", Reversed: true,
+		Events: map[string]webTorrentPeer{
+			"js-late-seed": {Starts: 1, Offers: 1, Closed: true, StartedAt: 2},
+			"weaver": {Starts: 2, Completions: 1, Stops: 2, Offers: 2, Answers: 1, PeerID: "2d5756",
+				StartedAt: 7, CompletedAt: 4, AnswerAt: []int{3},
+				Started:   &announceCounters{},
+				Completed: &announceCounters{Downloaded: 100},
+				Stopped:   &announceCounters{Uploaded: 100}},
+			"qbt-early-fetch": {Starts: 1, Offers: 1, Answers: 1, Completions: 1, StartedAt: 6, CompletedAt: 9, AnswerAt: []int{8}},
+		},
+	}
+}
+
+// Each start order proves its own pair of roles, and neither passes as the
+// other.
+func TestWebTorrentProvesWhoAnsweredEachTransfer(t *testing.T) {
+	if err := goodReversedProof().verify(); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(role string, change func(*webTorrentPeer)) func(*webTorrentProof) {
+		return func(p *webTorrentProof) {
+			if role == "seed" {
+				role = p.Seed
+			} else if role == "recipient" {
+				role = p.Recipient
+			}
+			a := p.Events[role]
+			change(&a)
+			p.Events[role] = a
+		}
+	}
+	for name, c := range map[string]struct {
+		good   func() webTorrentProof
+		change func(*webTorrentProof)
+	}{
+		"forward run read as reversed": {goodWebTorrentProof, func(p *webTorrentProof) { p.Reversed = true }},
+		"reversed run read as forward": {goodReversedProof, func(p *webTorrentProof) { p.Reversed = false }},
+		"forward, the seed never answered": {goodWebTorrentProof,
+			edit("seed", func(a *webTorrentPeer) { a.AnswerAt = nil })},
+		"forward, the seed answered after the download": {goodWebTorrentProof,
+			edit("seed", func(a *webTorrentPeer) { a.AnswerAt = []int{5} })},
+		"forward, Weaver also answered the seed": {goodWebTorrentProof,
+			edit("weaver", func(a *webTorrentPeer) { a.AnswerAt = []int{3, 6} })},
+		"forward, the recipient also answered": {goodWebTorrentProof,
+			edit("recipient", func(a *webTorrentPeer) { a.AnswerAt = []int{6} })},
+		"forward, Weaver answered after the upload": {goodWebTorrentProof,
+			edit("weaver", func(a *webTorrentPeer) { a.AnswerAt = []int{8} })},
+		"reversed, Weaver never answered": {goodReversedProof,
+			edit("weaver", func(a *webTorrentPeer) { a.AnswerAt = nil })},
+		"reversed, the seed also answered": {goodReversedProof,
+			edit("seed", func(a *webTorrentPeer) { a.AnswerAt = []int{3} })},
+		"reversed, the recipient never answered": {goodReversedProof,
+			edit("recipient", func(a *webTorrentPeer) { a.AnswerAt = nil })},
+		"reversed, the recipient answered before the resume": {goodReversedProof,
+			edit("recipient", func(a *webTorrentPeer) { a.AnswerAt = []int{6} })},
+		"reversed, Weaver also answered the recipient": {goodReversedProof,
+			edit("weaver", func(a *webTorrentPeer) { a.AnswerAt = []int{3, 8} })},
+		"reversed, no resume": {goodReversedProof,
+			edit("weaver", func(a *webTorrentPeer) { a.Starts, a.Stops = 1, 1 })},
+		"reversed, the resume reports the download again": {goodReversedProof,
+			edit("weaver", func(a *webTorrentPeer) { a.Started = &announceCounters{Downloaded: 100} })},
+		"reversed, the stop reports the download of an earlier start": {goodReversedProof,
+			edit("weaver", func(a *webTorrentPeer) { a.Stopped = &announceCounters{Downloaded: 100, Uploaded: 100} })},
+		"reversed, completed sent again on resume": {goodReversedProof,
+			edit("weaver", func(a *webTorrentPeer) { a.Completions = 2 })},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := c.good()
+			c.change(&p)
+			if p.verify() == nil {
+				t.Fatal("accepted the wrong roles or events")
+			}
+		})
 	}
 }
 
@@ -77,7 +164,7 @@ func TestWebTorrentRequiresBothTransfersAndExactEvents(t *testing.T) {
 		"seed left at stop":             func(w *webTorrentPeer) { w.Stopped = &announceCounters{Left: 1, Downloaded: 100, Uploaded: 100} },
 		"no stopped counters":           func(w *webTorrentPeer) { w.Stopped = nil },
 		"missing offer":                 func(w *webTorrentPeer) { w.Offers = 0 },
-		"missing answer":                func(w *webTorrentPeer) { w.Answers = 0 },
+		"missing answer":                func(w *webTorrentPeer) { w.AnswerAt = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := goodWebTorrentProof()
@@ -95,6 +182,7 @@ func TestWebTorrentRequiresBothTransfersAndExactEvents(t *testing.T) {
 func TestWebTorrentTrackerRecordDecodes(t *testing.T) {
 	raw := `{"*":{"weaver":{"starts":0,"completions":0,"stops":0,"offers":0,"answers":0,"scrapes":2}},
 	"0a1b":{"weaver":{"starts":1,"completions":1,"stops":1,"offers":3,"answers":2,"scrapes":0,"peerId":"2d5756",
+	"startedAt":4,"completedAt":9,"answerAt":[11,12],
 	"wrongIdentity":true,"badSequence":true,"closed":true,
 	"started":{"left":100,"downloaded":0,"uploaded":0},
 	"completed":{"left":0,"downloaded":100,"uploaded":0},
@@ -108,6 +196,7 @@ func TestWebTorrentTrackerRecordDecodes(t *testing.T) {
 	}
 	w := all["0a1b"]["weaver"]
 	if w.Starts != 1 || w.Completions != 1 || w.Stops != 1 || w.Offers != 3 || w.Answers != 2 || w.PeerID != "2d5756" ||
+		w.StartedAt != 4 || w.CompletedAt != 9 || !slices.Equal(w.AnswerAt, []int{11, 12}) ||
 		!w.WrongIdentity || !w.BadSequence || !w.Closed ||
 		!reported(w.Started, 100, 0, 0) || !reported(w.Completed, 0, 100, 0) || !reported(w.Stopped, 0, 100, 100) {
 		t.Fatalf("decoded %+v", w)

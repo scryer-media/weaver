@@ -66,3 +66,27 @@ services:
       wt:
         ipv4_address: 192.88.99.7
     entrypoint: ["sh", "/test/rig/peer.sh", "js", "fetch"]
+  wt-js-late-seed:
+    <<: *node
+    networks:
+      wt:
+        ipv4_address: 192.88.99.8
+    entrypoint: ["sh", "/test/rig/peer.sh", "js", "seed"]
+  wt-qbt-early-fetch:
+    <<: *qbt
+    networks:
+      wt:
+        ipv4_address: 192.88.99.9
+    entrypoint: ["sh", "/test/rig/peer.sh", "qbt", "fetch"]
+  wt-qbt-late-seed:
+    <<: *qbt
+    networks:
+      wt:
+        ipv4_address: 192.88.99.10
+    entrypoint: ["sh", "/test/rig/peer.sh", "qbt", "seed"]
+  wt-js-early-fetch:
+    <<: *node
+    networks:
+      wt:
+        ipv4_address: 192.88.99.11
+    entrypoint: ["sh", "/test/rig/peer.sh", "js", "fetch"]

@@ -32,6 +32,7 @@ const (
 	opCreate   = `mutation($input: TorrentJobInput!) { createTorrentJob(input: $input) { id status } }`
 	opPrio     = `mutation($id: Int!, $priorities: [TorrentFilePriorityInput!]!) { setTorrentFilePriorities(id: $id, priorities: $priorities) { id } }`
 	opResume   = `mutation($id: Int!) { resumeQueueItem(id: $id) { success message } }`
+	opPause    = `mutation($id: Int!) { pauseQueueItem(id: $id) { success message } }`
 	opRates    = `mutation($id: Int!, $uploadBps: Int, $downloadBps: Int) { setTorrentRateLimits(id: $id, uploadBps: $uploadBps, downloadBps: $downloadBps) { id } }`
 	opUpload   = `query($id: Int!) { uploadJob(id: $id) { id status errorCode errorText torrent { format infoHashV1 infoHashV2 seedJobId } } }`
 	opI2PProxy = `mutation($input: ProxyProfileInput!) { saveProxyProfile(input: $input) { id } }`
@@ -46,7 +47,7 @@ func Operations() map[string]string {
 		"settings": opSettings, "submit": opSubmit, "torrent": opTorrent, "peers": opPeers, "trackers": opTrackers,
 		"remove": opRemove, "recheck": opRecheck, "superSeed": opSuper, "dhtAnnounce": opDHTAnn,
 		"bandwidth": opBand, "rule": opRule, "createTorrentJob": opCreate, "uploadJob": opUpload,
-		"filePriorities": opPrio, "resume": opResume, "rates": opRates,
+		"filePriorities": opPrio, "resume": opResume, "pause": opPause, "rates": opRates,
 		"i2pProxy": opI2PProxy, "i2pRoute": opI2PRoute,
 	}
 }
@@ -307,22 +308,25 @@ func (w *weaver) priorities(id int, prio map[int]string) error {
 }
 
 // resume starts a torrent added paused.
-func (w *weaver) resume(id int) error {
-	var out struct {
-		R struct {
-			Success bool    `json:"success"`
-			Message *string `json:"message"`
-		} `json:"resumeQueueItem"`
+func (w *weaver) resume(id int) error { return w.queueCommand(opResume, "resumeQueueItem", id) }
+
+func (w *weaver) pause(id int) error { return w.queueCommand(opPause, "pauseQueueItem", id) }
+
+// queueCommand runs a mutation that answers with a queue command result.
+func (w *weaver) queueCommand(op, field string, id int) error {
+	var out map[string]struct {
+		Success bool    `json:"success"`
+		Message *string `json:"message"`
 	}
-	if err := w.gql(opResume, map[string]any{"id": id}, &out); err != nil {
+	if err := w.gql(op, map[string]any{"id": id}, &out); err != nil {
 		return err
 	}
-	if !out.R.Success {
+	if r := out[field]; !r.Success {
 		msg := ""
-		if out.R.Message != nil {
-			msg = *out.R.Message
+		if r.Message != nil {
+			msg = *r.Message
 		}
-		return fmt.Errorf("resumeQueueItem %d: %s", id, msg)
+		return fmt.Errorf("%s %d: %s", field, id, msg)
 	}
 	return nil
 }

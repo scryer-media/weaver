@@ -19,9 +19,10 @@ const webTorrentFlow = "webtorrent"
 
 func webTorrentReleaseFlow() weaverReleaseFlowSpec {
 	return weaverReleaseFlowSpec{
-		Name:         webTorrentFlow,
-		Kind:         weaverReleaseFlowCommand,
-		Services:     []string{"nntp", "nntp2", "weaver", "wt-tracker", "wt-js-seed", "wt-qbt-seed", "wt-js-fetch", "wt-qbt-fetch"},
+		Name: webTorrentFlow,
+		Kind: weaverReleaseFlowCommand,
+		Services: []string{"nntp", "nntp2", "weaver", "wt-tracker", "wt-js-seed", "wt-qbt-seed", "wt-js-fetch", "wt-qbt-fetch",
+			"wt-js-late-seed", "wt-qbt-early-fetch", "wt-qbt-late-seed", "wt-js-early-fetch"},
 		Datastores:   []weaverDatastore{weaverDatastoreSQLite},
 		Artifacts:    []string{"status.json", "flow.log", "docker-compose.log", "webtorrent"},
 		Timeout:      15 * time.Minute,

@@ -7,10 +7,13 @@ import { renameSync, writeFileSync } from "node:fs";
 import Tracker from "/test/node_modules/bittorrent-tracker/server.js";
 
 const host = "192.88.99.3";
-const roles = new Map(["weaver", "tracker", "js-seed", "qbt-fetch", "qbt-seed", "js-fetch"]
+const roles = new Map(["weaver", "tracker", "js-seed", "qbt-fetch", "qbt-seed", "js-fetch",
+  "js-late-seed", "qbt-early-fetch", "qbt-late-seed", "js-early-fetch"]
   .map((role, i) => ["192.88.99." + (i + 2), role]));
 const tracker = new Tracker({ http: false, udp: false, stats: false, ws: true });
 const swarms = {};
+// One count over every message, so the order of two peers' messages is known.
+let seq = 0;
 const hex = (s) => Buffer.from(s, "latin1").toString("hex");
 function publish() {
   writeFileSync("/tmp/current.new", JSON.stringify(swarms));
@@ -21,7 +24,7 @@ tracker.ws.on("connection", (socket, req) => {
   if (!role) throw Error("foreign peer");
   const joined = new Set();
   const record = (hash) => ((swarms[hash] ??= {})[role] ??=
-    { starts: 0, completions: 0, stops: 0, offers: 0, answers: 0, scrapes: 0 });
+    { starts: 0, completions: 0, stops: 0, offers: 0, answers: 0, scrapes: 0, answerAt: [] });
   socket.on("message", (data) => {
     const p = JSON.parse(data);
     if (p.action === "scrape") {
@@ -39,15 +42,18 @@ tracker.ws.on("connection", (socket, req) => {
       const id = typeof p.peer_id === "string" ? p.peer_id : "";
       r.peerId ??= hex(id);
       if (!id.startsWith("-WV") || hex(id) !== r.peerId) r.wrongIdentity = true;
-      if ((!r.starts && p.event !== "started") || r.stops ||
+      // A stop is followed by nothing but the start of a resume.
+      if (((!r.starts || r.down) && p.event !== "started") ||
           (p.event === "completed" && p.left !== 0) ||
           (p.event === "stopped" && !r.completions)) r.badSequence = true;
     }
     const counters = { left: p.left, downloaded: p.downloaded, uploaded: p.uploaded };
-    if (p.event === "started") { r.starts++; r.started = counters; }
-    if (p.event === "completed") { r.completions++; r.completed = counters; }
-    if (p.event === "stopped") { r.stops++; r.stopped = counters; }
-    if (p.answer) r.answers++;
+    seq++;
+    if (p.event === "started") { r.starts++; r.started = counters; r.startedAt = seq; r.down = false; }
+    if (p.event === "completed") { r.completions++; r.completed = counters; r.completedAt = seq; }
+    if (p.event === "stopped") { r.stops++; r.stopped = counters; r.down = true; }
+    // The first answers are enough to tell who answered whom, and bound the list.
+    if (p.answer && r.answers++ < 64) r.answerAt.push(seq);
     r.offers += p.offers?.length ?? 0;
     publish();
   });
