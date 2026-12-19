@@ -727,13 +727,9 @@ impl Crypto {
         } else {
             let mut unknown = ratchet::Opening::new(wire)?;
             let key = unknown.replay_key();
+            // A recorded opening is refused before any key agreement.
             if self.recent.contains(&key, now) {
                 return Err(Error::Unreachable);
-            }
-            // A full period needs no peer identity to refuse, so it is
-            // refused before any key agreement or learned record.
-            if !self.recent.admits(now) {
-                return Err(Error::Busy);
             }
             let ((responder, plain), kem) = [
                 Some(MlKem::MlKem768),
@@ -860,6 +856,9 @@ impl Crypto {
                 local,
                 self.revision,
             )?;
+            // Past the period's cap the opening is answered but not
+            // recorded; a replay of it then meets the per-remote opening
+            // rate and the session share like any fresh opening.
             self.recent.insert(&key, now);
             id
         } else {
@@ -1141,8 +1140,18 @@ mod tests {
         assert!(quiet[1..].iter().all(|&q| busy.primary(q).is_some()));
     }
 
+    fn fill_replay_period(a: &mut Crypto, now: u32) {
+        let mut n = 0u32;
+        while a.recent.admits(now) {
+            let mut key = [7; 32];
+            key[..4].copy_from_slice(&n.to_be_bytes());
+            a.recent.insert(&key, now);
+            n += 1;
+        }
+    }
+
     #[test]
-    fn a_full_replay_period_refuses_openings_before_key_agreement_without_recording_them() {
+    fn a_full_replay_period_answers_an_honest_opening_without_recording_it() {
         let mut env = Simulation::new(UNIX_EPOCH).env(45);
         let mut a = party(&mut env, 1);
         let mut b = party(&mut env, 2);

@@ -3,10 +3,11 @@
 
 //! Keep at least 421 seconds of authenticated ephemeral keys in eight
 //! fixed-size buckets of one period each. A bucket admits at most `CAP`
-//! openings: at that load, a fresh key matches one of the eight live
-//! buckets by chance at most once in 1,000 openings. Past it, openings are
-//! refused as busy until the next period begins. A match only rejects an
-//! opening, never traffic on an existing session.
+//! keys: at that load, a fresh key matches one of the eight live buckets
+//! by chance at most once in 1,000 openings. Past it, openings are still
+//! answered but not recorded until the next period begins, so a flood never
+//! refuses an honest opening and never raises the false-match rate. A match
+//! only rejects an opening, never traffic on an existing session.
 
 use aws_lc_rs::digest::{SHA256, digest};
 
@@ -55,7 +56,8 @@ impl Replay {
         })
     }
 
-    /// Whether the current period's bucket can take another opening.
+    /// Whether the current period's bucket can record another key.
+    #[cfg(test)]
     pub fn admits(&self, now: u32) -> bool {
         let epoch = now / PERIOD;
         self.buckets[epoch as usize % BUCKETS]
@@ -63,8 +65,9 @@ impl Replay {
             .is_none_or(|bucket| bucket.epoch != epoch || bucket.count < CAP)
     }
 
-    /// Record an opening the caller checked with `admits` first.
-    pub fn insert(&mut self, key: &[u8; 32], now: u32) {
+    /// Record an opening's key while the current period has room; past
+    /// `CAP` the key is not recorded. Returns whether it was.
+    pub fn insert(&mut self, key: &[u8; 32], now: u32) -> bool {
         let epoch = now / PERIOD;
         let bucket = self.buckets[epoch as usize % BUCKETS].get_or_insert_with(|| Bucket {
             epoch,
@@ -76,11 +79,14 @@ impl Replay {
             bucket.count = 0;
             bucket.bits.fill(0);
         }
-        debug_assert!(bucket.count < CAP);
+        if bucket.count >= CAP {
+            return false;
+        }
         bucket.count += 1;
         for i in Self::indexes(key) {
             bucket.bits[i / 64] |= 1u64 << (i % 64);
         }
+        true
     }
 }
 
@@ -107,15 +113,18 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_full_window_and_refuses_past_the_cap() {
+    fn keeps_a_full_window_and_records_nothing_past_the_cap() {
         let mut recent = Replay::default();
         for period in 0..BUCKETS as u32 {
             let now = period * PERIOD;
             for n in 0..u64::from(CAP) {
                 assert!(recent.admits(now));
-                recent.insert(&key(n, period as u8), now);
+                assert!(recent.insert(&key(n, period as u8), now));
             }
             assert!(!recent.admits(now));
+            // Past the cap a key is not recorded and the bucket is unchanged.
+            assert!(!recent.insert(&key(u64::MAX, 0xee), now));
+            assert!(!recent.contains(&key(u64::MAX, 0xee), now));
         }
         let now = (BUCKETS as u32 - 1) * PERIOD;
         assert!(recent.contains(&key(0, 0), now));
