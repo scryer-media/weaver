@@ -201,6 +201,7 @@ impl Pool {
         }
         let (id, body) = packet.split_first_chunk_mut::<4>().unwrap();
         let id = TunnelId(NonZeroU32::new(u32::from_be_bytes(*id)).ok_or(Error::Unknown)?);
+        let inbound = self.stats.inbound;
         let path = self.active.get_mut(&id).ok_or(Error::Unknown)?;
         if !path.inbound || path.hops.last() != Some(&link.peer()) {
             return Err(Error::Scope);
@@ -213,9 +214,9 @@ impl Pool {
         let body: &mut [u8; 1024] = body.try_into().unwrap();
         // A repeated packet is dropped before any layer is undone, keyed
         // as a relayed one is: the IV with the first block, in any of our
-        // tunnels. Past the filter's capacity a new packet is delivered,
-        // not recorded.
-        match replay.packet(now, body) {
+        // tunnels. Past the filter's capacity, or this tunnel's share of
+        // it, a new packet is delivered, not recorded.
+        match replay.packet(now, body, &mut path.recorded, inbound) {
             Err(Refused::Replay) => return Err(Error::Replay),
             Err(Refused::Random) => return Err(Error::Random),
             Ok(()) | Err(Refused::Full) => {}

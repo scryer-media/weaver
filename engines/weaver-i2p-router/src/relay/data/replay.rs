@@ -16,6 +16,31 @@ const BUILD_WINDOW: Duration = Duration::from_secs(14 * 60);
 pub(crate) const ENDPOINT_WORDS: usize = 128 * 1024;
 /// What the own-endpoint filter charges: both arrays and the key.
 pub(crate) const ENDPOINT_BYTES: usize = ENDPOINT_WORDS * 16 + 1024;
+/// The fewest keys an inbound tunnel may record per second at the
+/// endpoint filter, however many tunnels share its rate.
+pub(crate) const TUNNEL_FLOOR: u32 = 8;
+
+/// Keys recorded in the current second, against a limit.
+#[derive(Default)]
+pub(crate) struct Allowance(Option<(Instant, u32)>);
+
+impl Allowance {
+    /// Whether one more key fits this second, starting a new second when
+    /// the last has passed.
+    fn room(&mut self, now: Instant, limit: u32) -> bool {
+        let (start, used) = self.0.get_or_insert((now, 0));
+        if now.saturating_duration_since(*start) >= Duration::from_secs(1) {
+            *start = now;
+            *used = 0;
+        }
+        *used < limit
+    }
+    fn spend(&mut self) {
+        if let Some((_, used)) = &mut self.0 {
+            *used += 1;
+        }
+    }
+}
 
 /// Why a key was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,13 +69,23 @@ pub(crate) struct Keyed<'a>(&'a mut Filter);
 
 impl Keyed<'_> {
     /// A TunnelData body at one of this router's own inbound endpoints,
-    /// under the key a relayed one is checked with.
+    /// under the key a relayed one is checked with. `tunnel` is the
+    /// allowance of the inbound tunnel it arrived on, one of `tunnels`
+    /// live ones: each records at most its equal share of the filter's
+    /// rate, and never fewer than `TUNNEL_FLOOR` keys a second.
     pub(crate) fn packet(
         &mut self,
         now: Instant,
         body: &[u8; 1024],
+        tunnel: &mut Allowance,
+        tunnels: usize,
     ) -> std::result::Result<(), Refused> {
-        self.0.check_at(now, 0, &packet_key(body))
+        let share = self.0.per_second.map(|rate| {
+            let tunnels = u32::try_from(tunnels.max(1)).unwrap_or(u32::MAX);
+            (rate / tunnels).max(TUNNEL_FLOOR)
+        });
+        let share = share.map(|limit| (tunnel, limit));
+        self.0.check_at(now, 0, &packet_key(body), share)
     }
 }
 
@@ -66,7 +101,7 @@ pub(crate) struct Filter {
     epoch: Option<Instant>,
     window: Duration,
     per_second: Option<u32>,
-    second: Option<(Instant, u32)>,
+    second: Allowance,
     key: Option<hmac::Key>,
     _permit: Charge,
 }
@@ -128,7 +163,7 @@ impl Filter {
             epoch: None,
             window,
             per_second,
-            second: None,
+            second: Allowance::default(),
             key: None,
             _permit: permit,
         }
@@ -183,7 +218,7 @@ impl Filter {
 
     fn check(&mut self, env: &mut impl Env, scope: u32, data: &[u8]) -> Result<()> {
         let now = env.now();
-        Ok(self.keyed(env)?.0.check_at(now, scope, data)?)
+        Ok(self.keyed(env)?.0.check_at(now, scope, data, None)?)
     }
 
     fn check_at(
@@ -191,6 +226,7 @@ impl Filter {
         now: Instant,
         scope: u32,
         data: &[u8],
+        share: Option<(&mut Allowance, u32)>,
     ) -> std::result::Result<(), Refused> {
         let start = self.epoch.get_or_insert(now);
         let elapsed = now.saturating_duration_since(*start);
@@ -223,17 +259,20 @@ impl Filter {
             return Err(Refused::Replay);
         }
         // A short budget must throttle new traffic instead of erasing live
-        // evidence or approaching saturation. Duplicate probes cost no slot.
+        // evidence or approaching saturation. Duplicate probes cost no slot,
+        // and a key one tunnel cannot record costs no other tunnel's.
         if let Some(rate) = self.per_second {
-            let (start, used) = self.second.get_or_insert((now, 0));
-            if now.saturating_duration_since(*start) >= Duration::from_secs(1) {
-                *start = now;
-                *used = 0;
-            }
-            if *used >= rate {
+            let mut share = share;
+            let tunnel_room = share
+                .as_mut()
+                .is_none_or(|(tunnel, limit)| tunnel.room(now, *limit));
+            if !tunnel_room || !self.second.room(now, rate) {
                 return Err(Refused::Full);
             }
-            *used += 1;
+            self.second.spend();
+            if let Some((tunnel, _)) = share {
+                tunnel.spend();
+            }
         }
         for (index, bit) in locations {
             self.current[index] |= bit;
@@ -275,6 +314,41 @@ mod tests {
         assert_eq!(budget.used(Class::Relay), 0);
         drop(endpoints);
         assert_eq!(budget.used(Class::Control), before);
+    }
+
+    #[test]
+    fn each_tunnel_records_its_equal_share_and_never_below_the_floor() {
+        let budget = Budget::new(64).unwrap();
+        let mut env = Simulation::new(UNIX_EPOCH).env(97);
+        let now = env.now();
+        let mut filter = Filter::endpoints(&budget, Class::Control).unwrap();
+        let rate = filter.per_second.unwrap();
+        let mut keyed = filter.keyed(&mut env).unwrap();
+        let mut next = 0u32;
+        let mut body = || {
+            next += 1;
+            let mut body = [0; 1024];
+            body[..4].copy_from_slice(&next.to_be_bytes());
+            body
+        };
+        // One of four tunnels records a quarter of the rate.
+        let mut quarter = Allowance::default();
+        for _ in 0..rate / 4 {
+            assert_eq!(keyed.packet(now, &body(), &mut quarter, 4), Ok(()));
+        }
+        assert_eq!(
+            keyed.packet(now, &body(), &mut quarter, 4),
+            Err(Refused::Full)
+        );
+        // Among more tunnels than the rate can share, each keeps the floor.
+        let mut floor = Allowance::default();
+        for _ in 0..TUNNEL_FLOOR {
+            assert_eq!(keyed.packet(now, &body(), &mut floor, 4096), Ok(()));
+        }
+        assert_eq!(
+            keyed.packet(now, &body(), &mut floor, 4096),
+            Err(Refused::Full)
+        );
     }
 
     #[test]

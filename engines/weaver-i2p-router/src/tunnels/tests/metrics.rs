@@ -359,6 +359,7 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
                 until: env.now() + LIFETIME,
                 layers: vec![layer()],
                 grant: None,
+                recorded: Default::default(),
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
             },
         );
@@ -429,20 +430,26 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
 
 /// An inbound path whose last hop is `last`, under one layer.
 fn inbound_from(pool: &mut Pool, last: &Peer, now: Instant) -> (TunnelId, Layer) {
-    let tunnel = id(30);
+    inbound_at(pool, last, now, 30)
+}
+
+/// As `inbound_from`, as tunnel `n`.
+fn inbound_at(pool: &mut Pool, last: &Peer, now: Instant, n: u32) -> (TunnelId, Layer) {
+    let tunnel = id(n);
     pool.install(
         tunnel,
         Path {
             owner: ADDRESS,
             gateway: Gateway {
                 router: RouterHash::new([18; 32]),
-                tunnel: id(31),
+                tunnel: id(n + 1),
             },
             hops: vec![last.hash],
             inbound: true,
             until: now + LIFETIME,
             layers: vec![Layer::new(&[4; 32], &[5; 32]).unwrap()],
             grant: None,
+            recorded: Default::default(),
             _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
         },
     );
@@ -537,6 +544,43 @@ fn an_honest_stream_past_the_filter_rate_is_all_delivered() {
         pool.receive(&env, keyed, &last, &mut packet, |_, _, _| delivered += 1),
         Err(Error::Replay)
     ));
+}
+
+#[test]
+fn one_tunnel_flooded_past_the_whole_allowance_leaves_another_recording() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(86);
+    let mut pool = pool();
+    let mut replay = Filter::endpoints(&pool.budget, Class::Control).unwrap();
+    let (_, hostile) = Peer::fixture();
+    let (_, mut honest) = Peer::fixture();
+    honest.hash = RouterHash::new([19; 32]);
+    let now = env.now();
+    let (flooded, flooded_layer) = inbound_at(&mut pool, &hostile, now, 30);
+    let (quiet, quiet_layer) = inbound_at(&mut pool, &honest, now, 40);
+    // Within one second, more new packets than the whole filter records.
+    let count = replay.per_second().unwrap() + 100;
+    let mut delivered = 0u32;
+    for n in 0..count {
+        let mut packet = tunnel_data(&mut env, flooded, &flooded_layer, n + 1);
+        let keyed = replay.keyed(&mut env).unwrap();
+        pool.receive(&env, keyed, &hostile, &mut packet, |_, _, _| delivered += 1)
+            .unwrap();
+    }
+    assert_eq!(delivered, count);
+    // The other tunnel still records: its repeat, the same second, is refused.
+    let sent = tunnel_data(&mut env, quiet, &quiet_layer, 1);
+    let mut packet = sent;
+    let keyed = replay.keyed(&mut env).unwrap();
+    pool.receive(&env, keyed, &honest, &mut packet, |_, _, _| delivered += 1)
+        .unwrap();
+    let mut packet = sent;
+    let keyed = replay.keyed(&mut env).unwrap();
+    assert!(matches!(
+        pool.receive(&env, keyed, &honest, &mut packet, |_, _, _| delivered += 1),
+        Err(Error::Replay)
+    ));
+    assert_eq!(delivered, count + 1);
 }
 
 #[test]

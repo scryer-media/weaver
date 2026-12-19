@@ -198,6 +198,7 @@ fn scope_cancellation_and_ten_minute_lifetime() {
                 until,
                 layers: vec![],
                 grant: Some(42_000),
+                recorded: Default::default(),
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
             },
         );

@@ -334,7 +334,10 @@ fn a_relayed_packet_and_the_same_body_at_an_own_endpoint_are_independent() {
     let body: [u8; 1024] = payload[4..].try_into().unwrap();
     let now = env.now();
     assert_eq!(
-        endpoints.keyed(&mut env).unwrap().packet(now, &body),
+        endpoints
+            .keyed(&mut env)
+            .unwrap()
+            .packet(now, &body, &mut replay::Allowance::default(), 1),
         Ok(())
     );
     // Seen first at an own endpoint, a body is still relayed once.
@@ -342,7 +345,10 @@ fn a_relayed_packet_and_the_same_body_at_an_own_endpoint_are_independent() {
     other[..4].copy_from_slice(&8u32.to_be_bytes());
     let body: [u8; 1024] = other[4..].try_into().unwrap();
     assert_eq!(
-        endpoints.keyed(&mut env).unwrap().packet(now, &body),
+        endpoints
+            .keyed(&mut env)
+            .unwrap()
+            .packet(now, &body, &mut replay::Allowance::default(), 1),
         Ok(())
     );
     let relayed = |data: &mut Data, env: &mut SimEnv| {
@@ -356,7 +362,10 @@ fn a_relayed_packet_and_the_same_body_at_an_own_endpoint_are_independent() {
     // Each filter still refuses its own repeat.
     assert!(matches!(relayed(&mut data, &mut env), Err(Error::Replay)));
     assert_eq!(
-        endpoints.keyed(&mut env).unwrap().packet(now, &body),
+        endpoints
+            .keyed(&mut env)
+            .unwrap()
+            .packet(now, &body, &mut replay::Allowance::default(), 1),
         Err(replay::Refused::Replay)
     );
 }

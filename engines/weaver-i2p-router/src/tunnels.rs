@@ -18,6 +18,7 @@ use crate::{
     budget::{Budget, Charge, Class},
     directory::Verified,
     recovery,
+    relay::data::replay::Allowance,
     tcp::Link,
 };
 use std::{
@@ -182,6 +183,9 @@ struct Path {
     inbound: bool,
     until: Instant,
     layers: Vec<Layer>,
+    /// Keys this inbound tunnel recorded this second at the endpoint
+    /// filter.
+    recorded: Allowance,
     _charge: Charge,
 }
 
@@ -666,6 +670,7 @@ impl Pool {
             inbound: via.is_none(),
             until: now.checked_add(LIFETIME).ok_or(Error::Clock)?,
             layers: Vec::new(),
+            recorded: Allowance::default(),
             _charge: state,
         };
         let expires = now.checked_add(BUILD_LIMIT).ok_or(Error::Clock)?;
