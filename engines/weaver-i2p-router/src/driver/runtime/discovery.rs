@@ -124,15 +124,23 @@ impl StateLoop {
             .retain(|_, dial| now.saturating_duration_since(dial.since) < Duration::from_secs(35));
         let caps = a.caps.borrow().clone();
         let udp = hubs.iter().any(Option::is_some);
-        let fallback = std::mem::take(&mut self.links.fallback);
-        'peers: for (peer, next) in fallback
-            .into_iter()
-            .map(|(p, t)| (p, Some(t)))
-            .chain(wanted.into_iter().map(|p| (p, None)))
-        {
+        // A fallback not started at the cap waits for the next pass. Every
+        // entry is a dial that ended, dials are capped, and the list is
+        // drained before any new first dial starts.
+        let mut fallback = std::mem::take(&mut self.links.fallback).into_iter();
+        let mut wanted = wanted.into_iter();
+        'peers: loop {
             if self.links.connecting.len() >= 12 {
+                self.links.fallback.extend(fallback);
                 break;
             }
+            let (peer, next) = match fallback.next() {
+                Some((peer, transport)) => (peer, Some(transport)),
+                None => match wanted.next() {
+                    Some(peer) => (peer, None),
+                    None => break,
+                },
+            };
             if peer == a.hash()
                 || self.links.ports.contains_key(&peer)
                 || self.links.banned(peer, now)

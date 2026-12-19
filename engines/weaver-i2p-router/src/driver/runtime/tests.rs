@@ -975,6 +975,86 @@ async fn a_link_dial_never_shapes_hop_history() {
 }
 
 #[tokio::test]
+async fn a_dial_that_fails_after_its_entry_aged_out_still_backs_the_router_off() {
+    let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let peer = RouterHash::new([9; 32]);
+    let mut state = StateLoop::new(clock.now());
+    // The dial outlived its 35 second entry; its result still counts.
+    assert!(state.links.connecting.is_empty());
+    let failed = Event::Open(Some(peer), Box::new(Err(tcp::Error::Closed)));
+    state.event(&mut active, &mut clock, failed).await.unwrap();
+    assert!(state.links.banned(peer, clock.now()));
+    assert!(state.links.fallback.is_empty());
+    for transport in [
+        crate::directory::Transport::Ssu2,
+        crate::directory::Transport::Ntcp2,
+    ] {
+        assert!(state.links.dial_failed(peer, transport));
+    }
+}
+
+#[tokio::test]
+async fn fallback_dials_past_the_cap_wait_for_the_next_pass() {
+    let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
+    let active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let mut state = StateLoop::new(clock.now());
+    for n in 0..12 {
+        state.links.connecting.insert(
+            RouterHash::new([n; 32]),
+            links::Dial {
+                since: clock.now(),
+                last: false,
+            },
+        );
+    }
+    let waiting = [
+        (
+            RouterHash::new([20; 32]),
+            crate::directory::Transport::Ntcp2,
+        ),
+        (RouterHash::new([21; 32]), crate::directory::Transport::Ssu2),
+    ];
+    state.links.fallback.extend(waiting);
+    let mut hubs = [None, None];
+    state.dial(
+        &active,
+        &mut clock,
+        &mut hubs,
+        vec![RouterHash::new([30; 32])],
+    );
+    assert_eq!(state.links.fallback, waiting);
+    // Once a slot is free the waiting routers come first.
+    state.links.connecting.clear();
+    state.dial(&active, &mut clock, &mut hubs, Vec::new());
+    assert!(state.links.fallback.is_empty());
+    // Neither is in the directory, so each is looked up instead.
+    assert!(waiting.iter().all(|(peer, _)| state.wanted.contains(peer)));
+}
+
+#[tokio::test]
 async fn relay_dispatches_both_long_build_formats_to_verification() {
     let (_, mut clock, _net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
     let mut active = configured

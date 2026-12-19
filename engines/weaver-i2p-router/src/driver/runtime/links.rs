@@ -500,15 +500,15 @@ impl Links {
     }
     /// Ends a dial to `peer` that `tried` did not complete. A first dial
     /// moves on to the other transport. True when no transport is left
-    /// and the router is to be backed off.
+    /// and the router is to be backed off, which is also the case for a
+    /// dial whose entry has already aged out.
     pub fn dial_failed(&mut self, peer: RouterHash, tried: crate::directory::Transport) -> bool {
         match self.connecting.remove(&peer) {
             Some(Dial { last: false, .. }) => {
                 self.fallback.push_back((peer, tried.other()));
                 false
             }
-            Some(Dial { last: true, .. }) => true,
-            None => false,
+            Some(Dial { last: true, .. }) | None => true,
         }
     }
     pub fn banned(&self, peer: RouterHash, now: Instant) -> bool {
