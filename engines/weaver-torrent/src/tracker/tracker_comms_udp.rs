@@ -20,7 +20,6 @@ use crate::core::{
 };
 use anyhow::{Context, bail};
 use parking_lot::RwLock;
-use rand::RngExt;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span, trace, warn};
 
@@ -54,8 +53,25 @@ pub(crate) const CONNECTION_ID_MAGIC: ConnectionId = 0x41727101980;
 
 pub type TransactionId = u32;
 
-pub fn new_transaction_id() -> TransactionId {
-    rand::rng().random()
+/// Where random bytes are drawn from: the system's source
+/// ([`system_random`]), or the bytes a deterministic test injects.
+pub(crate) type Random = Arc<dyn Fn(&mut [u8]) -> Result<(), getrandom::Error> + Send + Sync>;
+
+/// The system's random source.
+pub(crate) fn system_random() -> Random {
+    Arc::new(getrandom::fill)
+}
+
+/// The random source failed; the request was not sent.
+#[derive(Debug, thiserror::Error)]
+#[error("the system's random source failed")]
+pub(crate) struct RandomFailed;
+
+/// A transaction id drawn from `random`.
+pub(crate) fn new_transaction_id(random: &Random) -> Result<TransactionId, RandomFailed> {
+    let mut bytes = [0; 4];
+    random(&mut bytes).map_err(|_| RandomFailed)?;
+    Ok(TransactionId::from_be_bytes(bytes))
 }
 
 #[derive(Debug)]
@@ -316,6 +332,8 @@ struct ClientLocked {
 
 struct ClientShared {
     sock: Arc<dyn DatagramSocket>,
+    // What transaction ids are drawn from.
+    random: Random,
     locked: RwLock<ClientLocked>,
 }
 
@@ -377,17 +395,29 @@ impl UdpTrackerClient {
         resolver: Option<Arc<dyn Resolver>>,
     ) -> Self {
         let resolver = resolver.unwrap_or_else(|| Arc::new(NoNames));
-        Self::spawn(cancel_token, socket, resolver)
+        Self::spawn(cancel_token, socket, resolver, system_random())
+    }
+
+    /// A client whose transaction ids are drawn from `random`.
+    #[cfg(test)]
+    pub(crate) fn new_with_random(
+        cancel_token: CancellationToken,
+        socket: Arc<dyn DatagramSocket>,
+        random: Random,
+    ) -> Self {
+        Self::spawn(cancel_token, socket, Arc::new(NoNames), random)
     }
 
     fn spawn(
         cancel_token: CancellationToken,
         sock: Arc<dyn DatagramSocket>,
         resolver: Arc<dyn Resolver>,
+        random: Random,
     ) -> Self {
         let client = Self {
             state: Arc::new(ClientShared {
                 sock,
+                random,
                 locked: RwLock::new(Default::default()),
             }),
             resolver,
@@ -567,7 +597,7 @@ impl UdpTrackerClient {
     ) -> anyhow::Result<TransactionIdGuard<'_>> {
         let mut g = self.state.locked.write();
         for _ in 0..10 {
-            let t = new_transaction_id();
+            let t = new_transaction_id(&self.state.random)?;
             match g.transactions.entry(t) {
                 Entry::Occupied(_) => continue,
                 Entry::Vacant(vac) => {
@@ -656,6 +686,55 @@ mod tests {
             fake_tracker
         );
         assert_eq!(connection_id.unwrap(), CONNECTION_ID);
+        token.cancel();
+    }
+
+    // A connect's transaction id is the source's bytes; a draw that fails
+    // fails the request, typed, and sends nothing: the first datagram the
+    // tracker reads is the next request's.
+    #[tokio::test]
+    async fn transaction_ids_are_drawn_from_the_source() {
+        let tracker = crate::test_support::loopback_udp().await;
+        let tracker_addr = tracker.bind_addr();
+        let draws = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let random: super::Random = Arc::new({
+            let draws = Arc::clone(&draws);
+            move |bytes: &mut [u8]| match draws.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => Err(getrandom::Error::UNEXPECTED),
+                _ => {
+                    bytes.copy_from_slice(&0x0a0b_0c0d_u32.to_be_bytes());
+                    Ok(())
+                }
+            }
+        });
+        let token = CancellationToken::new();
+        let client = UdpTrackerClient::new_with_random(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            random,
+        );
+
+        let failed = client
+            .get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(failed.is::<super::RandomFailed>(), "{failed:#}");
+
+        let fake_tracker = async {
+            let mut buf = [0u8; 1024];
+            let (len, from) = tracker.recv_from(&mut buf).await.unwrap();
+            assert_eq!(len, 16);
+            assert_eq!(buf[12..16], [0x0a, 0x0b, 0x0c, 0x0d]);
+            let mut reply = ACTION_CONNECT.to_be_bytes().to_vec();
+            reply.extend_from_slice(&buf[12..16]);
+            reply.extend_from_slice(&9u64.to_be_bytes());
+            tracker.send_to(&reply, from).await.unwrap();
+        };
+        let (connection_id, ()) = tokio::join!(
+            client.get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT),
+            fake_tracker
+        );
+        assert_eq!(connection_id.unwrap(), 9);
         token.cancel();
     }
 

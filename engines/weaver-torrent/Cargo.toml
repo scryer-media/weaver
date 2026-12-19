@@ -35,6 +35,7 @@ data-encoding = { workspace = true }
 either = { workspace = true }
 encoding_rs = { workspace = true }
 futures = { workspace = true }
+getrandom = { workspace = true }
 governor = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }

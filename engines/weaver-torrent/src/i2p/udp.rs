@@ -43,8 +43,8 @@ use weaver_tunnel::pipe::DialError;
 
 use crate::network::DestHash;
 use crate::tracker::tracker_comms_udp::{
-    ACTION_ANNOUNCE, ACTION_CONNECT, ACTION_ERROR, AnnounceFields, ConnectionId, Request,
-    TransactionId, new_transaction_id,
+    ACTION_ANNOUNCE, ACTION_CONNECT, ACTION_ERROR, AnnounceFields, ConnectionId, Random, Request,
+    TransactionId, new_transaction_id, system_random,
 };
 
 /// The port our requests leave from and replies come to: i2psnark's, one
@@ -92,6 +92,10 @@ pub enum UdpFault {
     /// as are kept hold a connection.
     #[error("too many requests to UDP trackers on I2P wait for a reply")]
     Busy,
+    /// The system's random source gave no transaction id; nothing was
+    /// sent.
+    #[error("the system's random source failed")]
+    Random,
     /// No reply came in the announce's time, or the connect it waited on
     /// failed.
     #[error("the tracker did not answer")]
@@ -113,6 +117,7 @@ impl UdpFault {
             Self::Bind(_)
             | Self::Send(_)
             | Self::Busy
+            | Self::Random
             | Self::Unanswered
             | Self::Refused(_)
             | Self::Unparsed => None,
@@ -138,6 +143,8 @@ pub(crate) struct UdpTrackers {
 
 struct Shared {
     leg: Arc<dyn I2pLeg>,
+    // What transaction ids are drawn from.
+    random: Random,
     stop: CancellationToken,
     // The bound port, while its reads go on.
     bound: tokio::sync::Mutex<Option<Arc<dyn I2pDatagrams>>>,
@@ -183,10 +190,16 @@ impl UdpTrackers {
     /// The trackers spoken to over `leg`'s datagrams. No port is bound
     /// until the first announce.
     pub fn new(leg: Arc<dyn I2pLeg>) -> Self {
+        Self::with_random(leg, system_random())
+    }
+
+    /// As [`Self::new`], transaction ids drawn from `random`.
+    pub(crate) fn with_random(leg: Arc<dyn I2pLeg>, random: Random) -> Self {
         let stop = CancellationToken::new();
         Self {
             shared: Arc::new(Shared {
                 leg,
+                random,
                 stop: stop.clone(),
                 bound: tokio::sync::Mutex::new(None),
                 pending: Mutex::default(),
@@ -366,7 +379,7 @@ impl Shared {
             return Err(UdpFault::Busy);
         }
         let tid = loop {
-            let tid = new_transaction_id();
+            let tid = new_transaction_id(&self.random).map_err(|_| UdpFault::Random)?;
             if let Entry::Vacant(slot) = pending.entry(tid) {
                 slot.insert(Waiter { from: None, reply });
                 break tid;

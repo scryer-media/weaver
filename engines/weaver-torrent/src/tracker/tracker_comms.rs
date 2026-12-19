@@ -3573,9 +3573,11 @@ impl TrackerProtocol for UdpTracker {
                 UdpFault::Refused(_) => Some(TrackerResult::Refused),
                 UdpFault::Unparsed => Some(TrackerResult::BadReply),
                 UdpFault::Unanswered => Some(TrackerResult::Timeout),
-                UdpFault::Bind(_) | UdpFault::Send(_) | UdpFault::Closed(_) | UdpFault::Busy => {
-                    None
-                }
+                UdpFault::Bind(_)
+                | UdpFault::Send(_)
+                | UdpFault::Closed(_)
+                | UdpFault::Busy
+                | UdpFault::Random => None,
             };
         }
         match cause.downcast_ref::<tracker_comms_udp::NoAnswer>()? {

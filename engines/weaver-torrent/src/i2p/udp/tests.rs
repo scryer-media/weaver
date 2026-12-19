@@ -40,10 +40,27 @@ fn fields(event: u32) -> AnnounceFields {
 }
 
 fn setup() -> (Arc<FakeEndpoint>, FakeDatagrams, Arc<UdpTrackers>) {
+    setup_with(system_random())
+}
+
+fn setup_with(random: Random) -> (Arc<FakeEndpoint>, FakeDatagrams, Arc<UdpTrackers>) {
     let endpoint = FakeI2p::default().endpoint(7);
     let datagrams = endpoint.datagrams();
-    let trackers = Arc::new(UdpTrackers::new(Arc::clone(&endpoint) as Arc<dyn I2pLeg>));
+    let trackers = Arc::new(UdpTrackers::with_random(
+        Arc::clone(&endpoint) as Arc<dyn I2pLeg>,
+        random,
+    ));
     (endpoint, datagrams, trackers)
+}
+
+// A source that gives `ids` in turn, each as its four big-endian bytes.
+fn ids(ids: &[u32]) -> Random {
+    let ids = Mutex::new(ids.to_vec().into_iter());
+    Arc::new(move |bytes: &mut [u8]| {
+        let id = ids.lock().next().expect("an id is left");
+        bytes.copy_from_slice(&id.to_be_bytes());
+        Ok(())
+    })
 }
 
 // An announce to the test's tracker on 6969, given 60 s.
@@ -315,4 +332,44 @@ async fn a_closed_port_is_bound_again_by_the_next_announce() {
     assert_eq!(connect.sender, Sender::Signed);
     assert_eq!(endpoint.binds.load(Ordering::Relaxed), 2);
     running.abort();
+}
+
+// Transaction ids are the source's bytes: the connect's the first drawn,
+// the announce's the next.
+#[tokio::test(start_paused = true)]
+async fn transaction_ids_are_drawn_from_the_source() {
+    let (_endpoint, mut datagrams, trackers) = setup_with(ids(&[0x0a0b_0c0d, 0x0102_0304]));
+    let running = announce(&trackers, 0);
+    let connect = datagrams.next().await;
+    assert_eq!(tid(&connect), [0x0a, 0x0b, 0x0c, 0x0d]);
+    datagrams.reply(TRACKER, 6969, &connect_reply(tid(&connect), 5, None));
+    let sent = datagrams.next().await;
+    assert_eq!(sent.payload, announce_bytes(5, [1, 2, 3, 4], 0));
+    datagrams.reply(TRACKER, 6969, &announce_reply(tid(&sent), &[], &[]));
+    running.await.unwrap().unwrap();
+}
+
+// An id a request already waits under is drawn again.
+#[tokio::test]
+async fn an_id_that_waits_is_drawn_again() {
+    let (_endpoint, _datagrams, trackers) = setup_with(ids(&[7, 7, 8]));
+    let (first, _) = trackers.shared.register().unwrap();
+    let (second, _) = trackers.shared.register().unwrap();
+    assert_eq!((first.tid, second.tid), (7, 8));
+}
+
+// A source that fails sends nothing: the announce fails, typed, and no
+// request is left waiting.
+#[tokio::test]
+async fn a_failed_source_sends_nothing() {
+    let (_endpoint, mut datagrams, trackers) =
+        setup_with(Arc::new(|_: &mut [u8]| Err(getrandom::Error::UNEXPECTED)));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let fault = trackers
+        .announce(&host(), 6969, fields(0), deadline)
+        .await
+        .unwrap_err();
+    assert!(matches!(fault, UdpFault::Random), "{fault:?}");
+    assert!(datagrams.try_next().is_none());
+    assert_eq!(trackers.pending(), 0);
 }
