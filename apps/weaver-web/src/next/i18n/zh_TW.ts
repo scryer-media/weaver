@@ -2182,6 +2182,23 @@ export const nextZhTw: LocaleDictionary = {
     "另一項 I2P 路由器變更仍在套用中。請在完成後重試。",
   "next.i2p.conflict.stopping":
     "I2P 路由器正在關閉。請在 Weaver 重新啟動後重試。",
+  "next.i2p.route.noPath": "沒有已儲存的路由以已啟用的內建 I2P 代理結尾。",
+  "next.i2p.route.pathsDiffer": "所有使用內建 I2P 的代理必須經由同一路徑到達。",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "尋找公開端點需要在已啟用的出口上使用直接路徑。",
+  "next.i2p.route.listenPortDiffers":
+    "在直接路徑上，監聽連接埠必須是公開端點的連接埠。",
+  "next.i2p.route.endpointNotPublic":
+    "公開端點必須是使用非特權連接埠的公開位址。",
+  "next.i2p.route.pathDisabled":
+    "內建 I2P 路徑的出口或其上的代理已關閉或已刪除。",
+  "next.i2p.route.exitUnfit": "內建 I2P 路徑的最後一個代理無法承載公開端點。",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P 路由器的 DNS 設定檔無法找到代理的位址。",
+  "next.i2p.route.endpointMissing": "發布的中繼需要公開端點。",
+  "next.i2p.route.endpointStale": "公開端點是為另一條路徑儲存的。",
+  "next.i2p.route.familyDiffers": "公開端點的位址族與中繼的不同。",
+  "next.i2p.route.firewalled": "位於防火牆後的路由器無法發布中繼。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此路由無法使用內建 I2P 路由器。",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "所有使用內建 I2P 的代理伺服器必須使用相同的出口、代理鏈和啟動 DNS 設定檔。",

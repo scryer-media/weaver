@@ -2308,6 +2308,30 @@ export const nextNb: LocaleDictionary = {
     "En annen endring av I2P-ruteren pågår fortsatt. Prøv igjen når den er ferdig.",
   "next.i2p.conflict.stopping":
     "I2P-ruteren avsluttes. Prøv igjen etter at Weaver er startet på nytt.",
+  "next.i2p.route.noPath":
+    "Ingen lagret rute ender i en aktivert proxy med innebygd I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Alle proxyer med innebygd I2P må nås via samme sti.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Å finne det offentlige endepunktet krever en direkte sti på en aktivert utgang.",
+  "next.i2p.route.listenPortDiffers":
+    "På en direkte sti må lytteporten være porten til det offentlige endepunktet.",
+  "next.i2p.route.endpointNotPublic":
+    "Det offentlige endepunktet må være en offentlig adresse med en ikke-privilegert port.",
+  "next.i2p.route.pathDisabled":
+    "Utgangen til den innebygde I2P-stien, eller en proxy på den, er slått av eller fjernet.",
+  "next.i2p.route.exitUnfit":
+    "Den siste proxyen på den innebygde I2P-stien kan ikke bære det offentlige endepunktet.",
+  "next.i2p.route.dnsProfileUnfit":
+    "DNS-profilen til I2P-ruteren finner ikke adressene til proxyene.",
+  "next.i2p.route.endpointMissing":
+    "Et publisert relé trenger et offentlig endepunkt.",
+  "next.i2p.route.endpointStale":
+    "Det offentlige endepunktet ble lagret for en annen sti.",
+  "next.i2p.route.familyDiffers":
+    "Adressefamilien til det offentlige endepunktet er ikke reléets.",
+  "next.i2p.route.firewalled":
+    "En ruter bak brannmur kan ikke publisere et relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den innebygde I2P-ruteren er ikke tilgjengelig på denne ruten.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

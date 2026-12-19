@@ -202,9 +202,29 @@ export const i2pConflictKey: Record<string, string> = {
 };
 
 /**
+ * The dictionary key for each reason a router change is refused with
+ * `INVALID_INPUT` because the built-in router's path does not fit.
+ */
+export const i2pRouteKey: Record<string, string> = {
+  I2P_ROUTE_NO_PATH: "next.i2p.route.noPath",
+  I2P_ROUTE_PATHS_DIFFER: "next.i2p.route.pathsDiffer",
+  I2P_ROUTE_DISCOVERY_NEEDS_DIRECT_PATH:
+    "next.i2p.route.discoveryNeedsDirectPath",
+  I2P_ROUTE_LISTEN_PORT_DIFFERS: "next.i2p.route.listenPortDiffers",
+  I2P_ROUTE_ENDPOINT_NOT_PUBLIC: "next.i2p.route.endpointNotPublic",
+  I2P_ROUTE_PATH_DISABLED: "next.i2p.route.pathDisabled",
+  I2P_ROUTE_EXIT_UNFIT: "next.i2p.route.exitUnfit",
+  I2P_ROUTE_DNS_PROFILE_UNFIT: "next.i2p.route.dnsProfileUnfit",
+  I2P_ROUTE_ENDPOINT_MISSING: "next.i2p.route.endpointMissing",
+  I2P_ROUTE_ENDPOINT_STALE: "next.i2p.route.endpointStale",
+  I2P_ROUTE_FAMILY_DIFFERS: "next.i2p.route.familyDiffers",
+  I2P_ROUTE_FIREWALLED: "next.i2p.route.firewalled",
+};
+
+/**
  * What to show for a router change the daemon refused or failed. A busy
- * router is named by its code and reason, and any other refusal by its code,
- * never by the daemon's wording.
+ * router or a path that does not fit is named by its code and reason, and
+ * any other refusal by its code, never by the daemon's wording.
  */
 export function i2pChangeFailure(
   t: Translate,
@@ -213,8 +233,13 @@ export function i2pChangeFailure(
 ): string {
   const refusal = error?.graphQLErrors[0];
   const { code, reason } = refusal?.extensions ?? {};
-  if (code === "CONFLICT" && typeof reason === "string") {
-    const key = i2pConflictKey[reason];
+  if (typeof reason === "string") {
+    const key =
+      code === "CONFLICT"
+        ? i2pConflictKey[reason]
+        : code === "INVALID_INPUT"
+          ? i2pRouteKey[reason]
+          : undefined;
     if (key) return t(key);
   }
   if (!refusal) return fallback;

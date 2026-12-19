@@ -2446,6 +2446,30 @@ export const nextPl: LocaleDictionary = {
     "Inna zmiana routera I2P jest jeszcze wprowadzana. Spróbuj ponownie po jej zakończeniu.",
   "next.i2p.conflict.stopping":
     "Router I2P jest zamykany. Spróbuj ponownie po ponownym uruchomieniu Weavera.",
+  "next.i2p.route.noPath":
+    "Żadna zapisana trasa nie kończy się włączonym proxy z wbudowanym I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Do wszystkich proxy z wbudowanym I2P trzeba docierać tą samą ścieżką.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Znalezienie publicznego punktu końcowego wymaga bezpośredniej ścieżki na włączonym wyjściu.",
+  "next.i2p.route.listenPortDiffers":
+    "Na ścieżce bezpośredniej port nasłuchu musi być portem publicznego punktu końcowego.",
+  "next.i2p.route.endpointNotPublic":
+    "Publiczny punkt końcowy musi być adresem publicznym z nieuprzywilejowanym portem.",
+  "next.i2p.route.pathDisabled":
+    "Wyjście wbudowanej ścieżki I2P lub proxy na niej jest wyłączone albo usunięte.",
+  "next.i2p.route.exitUnfit":
+    "Ostatnie proxy wbudowanej ścieżki I2P nie może przenosić publicznego punktu końcowego.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Profil DNS routera I2P nie może znaleźć adresów proxy.",
+  "next.i2p.route.endpointMissing":
+    "Opublikowany przekaźnik wymaga publicznego punktu końcowego.",
+  "next.i2p.route.endpointStale":
+    "Publiczny punkt końcowy zapisano dla innej ścieżki.",
+  "next.i2p.route.familyDiffers":
+    "Rodzina adresów publicznego punktu końcowego nie jest rodziną przekaźnika.",
+  "next.i2p.route.firewalled":
+    "Router za zaporą nie może publikować przekaźnika.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Wbudowany router I2P jest niedostępny na tej trasie.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

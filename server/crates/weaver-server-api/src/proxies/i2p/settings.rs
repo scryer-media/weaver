@@ -196,7 +196,7 @@ impl I2pRouterSettingsInput {
     pub(super) fn apply(
         self,
         current: Settings,
-        route: impl FnOnce() -> io::Result<RouteKey>,
+        route: impl FnOnce() -> std::result::Result<RouteKey, I2pRouteMismatch>,
     ) -> Result<Option<Settings>> {
         let mut saved = current;
         let r = &mut saved.router;
@@ -232,9 +232,7 @@ impl I2pRouterSettingsInput {
                 let addr = text
                     .parse::<SocketAddr>()
                     .map_err(|_| invalid_input("Enter a public IP address and port."))?;
-                let key = route().map_err(|_| {
-                    invalid_input("A single enabled built-in I2P path is required.")
-                })?;
+                let key = route().map_err(super::route_mismatch)?;
                 saved.public_endpoint = Some((key, addr));
             }
         }
@@ -335,5 +333,52 @@ mod tests {
         let updated = disable.apply(changed, || panic!()).unwrap().unwrap();
         assert!(updated.router.relay.is_none());
         assert_eq!(updated.public_endpoint, changed.public_endpoint);
+    }
+
+    // The reason a caller decides on, read off the error's extensions.
+    fn refusal(error: &async_graphql::Error) -> (String, String) {
+        let extensions = error.extensions.as_ref().expect("extensions");
+        let text = |key| match extensions.get(key) {
+            Some(async_graphql::Value::String(text)) => text.clone(),
+            other => panic!("{key}: {other:?}"),
+        };
+        (text("code"), text("reason"))
+    }
+
+    #[test]
+    fn an_endpoint_on_a_path_that_does_not_fit_is_refused_by_its_cause() {
+        use I2pRouteMismatch::*;
+        let causes = [
+            NoPath,
+            PathsDiffer,
+            DiscoveryNeedsDirectPath,
+            ListenPortDiffers,
+            EndpointNotPublic,
+            PathDisabled,
+            ExitUnfit,
+            DnsProfileUnfit,
+            EndpointMissing,
+            EndpointStale,
+            FamilyDiffers,
+            Firewalled,
+        ];
+        let mut reasons = std::collections::HashSet::new();
+        for cause in causes {
+            let input = I2pRouterSettingsInput {
+                public_endpoint: MaybeUndefined::Value("8.8.4.4:4444".into()),
+                ..Default::default()
+            };
+            let Err(error) = input.apply(Settings::default(), || Err(cause)) else {
+                panic!("{cause:?} was taken");
+            };
+            let (code, reason) = refusal(&error);
+            assert_eq!(code, "INVALID_INPUT");
+            assert_eq!(reason, super::super::mismatch_reason(cause));
+            assert!(reasons.insert(reason), "{cause:?} shares its reason");
+            // The validator's error carries the same cause to the same reason.
+            let carried = std::io::Error::new(std::io::ErrorKind::InvalidInput, cause);
+            let decided = refusal(&super::super::rejected(carried)).1;
+            assert_eq!(decided, super::super::mismatch_reason(cause));
+        }
     }
 }

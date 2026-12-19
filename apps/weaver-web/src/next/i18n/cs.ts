@@ -2343,6 +2343,29 @@ export const nextCs: LocaleDictionary = {
     "Jiná změna routeru I2P se ještě provádí. Zkuste to znovu, až skončí.",
   "next.i2p.conflict.stopping":
     "Router I2P se vypíná. Zkuste to znovu po restartu Weaveru.",
+  "next.i2p.route.noPath":
+    "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Všechny proxy s vestavěným I2P musí být dosažitelné stejnou cestou.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Zjištění veřejného koncového bodu vyžaduje přímou cestu na povoleném výstupu.",
+  "next.i2p.route.listenPortDiffers":
+    "Na přímé cestě musí být port pro naslouchání portem veřejného koncového bodu.",
+  "next.i2p.route.endpointNotPublic":
+    "Veřejný koncový bod musí být veřejná adresa s neprivilegovaným portem.",
+  "next.i2p.route.pathDisabled":
+    "Výstup vestavěné cesty I2P nebo proxy na ní je vypnutý nebo odstraněný.",
+  "next.i2p.route.exitUnfit":
+    "Poslední proxy vestavěné cesty I2P nemůže nést veřejný koncový bod.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Profil DNS routeru I2P nemůže najít adresy proxy.",
+  "next.i2p.route.endpointMissing":
+    "Zveřejněné relé potřebuje veřejný koncový bod.",
+  "next.i2p.route.endpointStale":
+    "Veřejný koncový bod byl uložen pro jinou cestu.",
+  "next.i2p.route.familyDiffers":
+    "Rodina adres veřejného koncového bodu není rodinou relé.",
+  "next.i2p.route.firewalled": "Router za firewallem nemůže zveřejnit relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Vestavěný směrovač I2P není na této trase dostupný.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

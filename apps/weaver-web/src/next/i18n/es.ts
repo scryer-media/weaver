@@ -2357,6 +2357,30 @@ export const nextEs: LocaleDictionary = {
     "Otro cambio del router I2P aún se está aplicando. Vuelve a intentarlo cuando termine.",
   "next.i2p.conflict.stopping":
     "El router I2P se está deteniendo. Vuelve a intentarlo cuando Weaver se reinicie.",
+  "next.i2p.route.noPath":
+    "Ninguna ruta guardada termina en un proxy activado con I2P integrado.",
+  "next.i2p.route.pathsDiffer":
+    "Todos los proxies con I2P integrado deben alcanzarse por la misma ruta de acceso.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Encontrar el punto de acceso público requiere una ruta directa en una salida activada.",
+  "next.i2p.route.listenPortDiffers":
+    "En una ruta directa, el puerto de escucha debe ser el del punto de acceso público.",
+  "next.i2p.route.endpointNotPublic":
+    "El punto de acceso público debe ser una dirección pública con un puerto no privilegiado.",
+  "next.i2p.route.pathDisabled":
+    "La salida de la ruta I2P integrada, o un proxy en ella, está desactivada o ya no existe.",
+  "next.i2p.route.exitUnfit":
+    "El último proxy de la ruta I2P integrada no puede transportar el punto de acceso público.",
+  "next.i2p.route.dnsProfileUnfit":
+    "El perfil DNS del router I2P no puede encontrar las direcciones de los proxies.",
+  "next.i2p.route.endpointMissing":
+    "Un relé publicado necesita un punto de acceso público.",
+  "next.i2p.route.endpointStale":
+    "El punto de acceso público se guardó para otra ruta.",
+  "next.i2p.route.familyDiffers":
+    "La familia de direcciones del punto de acceso público no es la del relé.",
+  "next.i2p.route.firewalled":
+    "Un router detrás de un cortafuegos no puede publicar un relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "El router I2P integrado no está disponible en esta ruta.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

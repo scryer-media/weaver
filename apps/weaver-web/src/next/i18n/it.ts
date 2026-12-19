@@ -2358,6 +2358,30 @@ export const nextIt: LocaleDictionary = {
     "Un’altra modifica del router I2P è ancora in corso. Riprova quando termina.",
   "next.i2p.conflict.stopping":
     "Il router I2P si sta arrestando. Riprova dopo il riavvio di Weaver.",
+  "next.i2p.route.noPath":
+    "Nessun percorso salvato termina in un proxy attivo con I2P integrato.",
+  "next.i2p.route.pathsDiffer":
+    "Tutti i proxy con I2P integrato devono essere raggiunti dallo stesso percorso.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Per trovare l’endpoint pubblico serve un percorso diretto su un’uscita attiva.",
+  "next.i2p.route.listenPortDiffers":
+    "Su un percorso diretto, la porta di ascolto deve essere quella dell’endpoint pubblico.",
+  "next.i2p.route.endpointNotPublic":
+    "L’endpoint pubblico deve essere un indirizzo pubblico con una porta non privilegiata.",
+  "next.i2p.route.pathDisabled":
+    "L’uscita del percorso I2P integrato, o un proxy su di esso, è disattivata o rimossa.",
+  "next.i2p.route.exitUnfit":
+    "L’ultimo proxy del percorso I2P integrato non può trasportare l’endpoint pubblico.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Il profilo DNS del router I2P non riesce a trovare gli indirizzi dei proxy.",
+  "next.i2p.route.endpointMissing":
+    "Un relay pubblicato richiede un endpoint pubblico.",
+  "next.i2p.route.endpointStale":
+    "L’endpoint pubblico è stato salvato per un altro percorso.",
+  "next.i2p.route.familyDiffers":
+    "La famiglia di indirizzi dell’endpoint pubblico non è quella del relay.",
+  "next.i2p.route.firewalled":
+    "Un router dietro firewall non può pubblicare un relay.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Il router I2P integrato non è disponibile su questo percorso.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

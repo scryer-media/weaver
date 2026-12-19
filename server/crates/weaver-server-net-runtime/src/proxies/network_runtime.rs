@@ -3,6 +3,7 @@
 
 #[path = "network_embedded.rs"]
 mod embedded;
+pub use embedded::I2pRouteMismatch;
 #[cfg(feature = "test-support")]
 pub mod i2p_fixture {
     pub use weaver_i2p_router::{

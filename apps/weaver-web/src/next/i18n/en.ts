@@ -2281,6 +2281,29 @@ export const nextEn: LocaleDictionary = {
     "Another I2P router change is still applying. Try again when it finishes.",
   "next.i2p.conflict.stopping":
     "The I2P router is shutting down. Try again after Weaver restarts.",
+  "next.i2p.route.noPath":
+    "No saved route ends in an enabled built-in I2P proxy.",
+  "next.i2p.route.pathsDiffer":
+    "Every built-in I2P proxy must be reached by the same path.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Finding the public endpoint needs a direct path on an enabled egress.",
+  "next.i2p.route.listenPortDiffers":
+    "On a direct path, the listen port must be the public endpoint's port.",
+  "next.i2p.route.endpointNotPublic":
+    "The public endpoint must be a public address with an unprivileged port.",
+  "next.i2p.route.pathDisabled":
+    "The built-in I2P path's egress or a proxy on it is turned off or gone.",
+  "next.i2p.route.exitUnfit":
+    "The built-in I2P path's last proxy cannot carry the public endpoint.",
+  "next.i2p.route.dnsProfileUnfit":
+    "The I2P router's DNS profile cannot find the proxies' addresses.",
+  "next.i2p.route.endpointMissing":
+    "A published relay needs a public endpoint.",
+  "next.i2p.route.endpointStale":
+    "The public endpoint was saved for another path.",
+  "next.i2p.route.familyDiffers":
+    "The public endpoint's address family is not the relay's.",
+  "next.i2p.route.firewalled": "A firewalled router cannot publish a relay.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "The built-in I2P router is unavailable on this route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

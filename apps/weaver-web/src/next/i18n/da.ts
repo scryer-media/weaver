@@ -2302,6 +2302,30 @@ export const nextDa: LocaleDictionary = {
     "En anden ændring af I2P-routeren er stadig i gang. Prøv igen, når den er færdig.",
   "next.i2p.conflict.stopping":
     "I2P-routeren lukker ned. Prøv igen, når Weaver er genstartet.",
+  "next.i2p.route.noPath":
+    "Ingen gemt rute ender i en aktiveret proxy med indbygget I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Alle proxyer med indbygget I2P skal nås via den samme sti.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "At finde det offentlige endepunkt kræver en direkte sti på en aktiveret udgang.",
+  "next.i2p.route.listenPortDiffers":
+    "På en direkte sti skal lytteporten være det offentlige endepunkts port.",
+  "next.i2p.route.endpointNotPublic":
+    "Det offentlige endepunkt skal være en offentlig adresse med en ikke-privilegeret port.",
+  "next.i2p.route.pathDisabled":
+    "Udgangen for den indbyggede I2P-sti, eller en proxy på den, er slået fra eller fjernet.",
+  "next.i2p.route.exitUnfit":
+    "Den sidste proxy på den indbyggede I2P-sti kan ikke bære det offentlige endepunkt.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P-routerens DNS-profil kan ikke finde proxyernes adresser.",
+  "next.i2p.route.endpointMissing":
+    "Et offentliggjort relæ kræver et offentligt endepunkt.",
+  "next.i2p.route.endpointStale":
+    "Det offentlige endepunkt blev gemt for en anden sti.",
+  "next.i2p.route.familyDiffers":
+    "Det offentlige endepunkts adressefamilie er ikke relæets.",
+  "next.i2p.route.firewalled":
+    "En router bag en firewall kan ikke offentliggøre et relæ.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den indbyggede I2P-router er ikke tilgængelig på denne rute.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

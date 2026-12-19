@@ -2378,6 +2378,30 @@ export const nextFr: LocaleDictionary = {
     "Une autre modification du routeur I2P est encore en cours. Réessayez une fois terminée.",
   "next.i2p.conflict.stopping":
     "Le routeur I2P s’arrête. Réessayez après le redémarrage de Weaver.",
+  "next.i2p.route.noPath":
+    "Aucune route enregistrée ne se termine par un proxy activé utilisant le routeur I2P intégré.",
+  "next.i2p.route.pathsDiffer":
+    "Tous les proxys utilisant le routeur I2P intégré doivent être atteints par le même chemin.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Trouver le point d’accès public exige un chemin direct sur une sortie activée.",
+  "next.i2p.route.listenPortDiffers":
+    "Sur un chemin direct, le port d’écoute doit être celui du point d’accès public.",
+  "next.i2p.route.endpointNotPublic":
+    "Le point d’accès public doit être une adresse publique avec un port non privilégié.",
+  "next.i2p.route.pathDisabled":
+    "La sortie du chemin I2P intégré, ou un proxy sur ce chemin, est désactivé ou supprimé.",
+  "next.i2p.route.exitUnfit":
+    "Le dernier proxy du chemin I2P intégré ne peut pas porter le point d’accès public.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Le profil DNS du routeur I2P ne peut pas trouver les adresses des proxys.",
+  "next.i2p.route.endpointMissing":
+    "Un relais publié exige un point d’accès public.",
+  "next.i2p.route.endpointStale":
+    "Le point d’accès public a été enregistré pour un autre chemin.",
+  "next.i2p.route.familyDiffers":
+    "La famille d’adresses du point d’accès public n’est pas celle du relais.",
+  "next.i2p.route.firewalled":
+    "Un routeur derrière un pare-feu ne peut pas publier de relais.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Le routeur I2P intégré est indisponible sur cette route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

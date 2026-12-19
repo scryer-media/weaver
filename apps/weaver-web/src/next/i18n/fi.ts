@@ -2343,6 +2343,30 @@ export const nextFi: LocaleDictionary = {
     "Toinen I2P-reitittimen muutos on vielä käynnissä. Yritä uudelleen, kun se on valmis.",
   "next.i2p.conflict.stopping":
     "I2P-reititin sammuu. Yritä uudelleen, kun Weaver on käynnistynyt uudelleen.",
+  "next.i2p.route.noPath":
+    "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",
+  "next.i2p.route.pathsDiffer":
+    "Kaikkiin sisäänrakennetun I2P:n välityspalvelimiin on päästävä samaa polkua.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Julkisen päätepisteen löytäminen vaatii suoran polun käytössä olevalla lähtöliitännällä.",
+  "next.i2p.route.listenPortDiffers":
+    "Suoralla polulla kuunteluportin on oltava julkisen päätepisteen portti.",
+  "next.i2p.route.endpointNotPublic":
+    "Julkisen päätepisteen on oltava julkinen osoite, jossa on etuoikeudeton portti.",
+  "next.i2p.route.pathDisabled":
+    "Sisäänrakennetun I2P-polun lähtöliitäntä tai sen välityspalvelin on poistettu käytöstä tai poistettu.",
+  "next.i2p.route.exitUnfit":
+    "Sisäänrakennetun I2P-polun viimeinen välityspalvelin ei pysty kuljettamaan julkista päätepistettä.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P-reitittimen DNS-profiili ei löydä välityspalvelinten osoitteita.",
+  "next.i2p.route.endpointMissing":
+    "Julkaistu välitys tarvitsee julkisen päätepisteen.",
+  "next.i2p.route.endpointStale":
+    "Julkinen päätepiste tallennettiin toiselle polulle.",
+  "next.i2p.route.familyDiffers":
+    "Julkisen päätepisteen osoiteperhe ei ole välityksen.",
+  "next.i2p.route.firewalled":
+    "Palomuurin takana oleva reititin ei voi julkaista välitystä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

@@ -31,7 +31,7 @@ use std::{
 use tokio::sync::TryAcquireError;
 use weaver_i2p_router::{UnixSeconds, recovery::Clear};
 use weaver_server_core::proxies::{
-    NetworkRefusal, ProxyRuntime, network_runtime::router::public_endpoint,
+    I2pRouteMismatch, NetworkRefusal, ProxyRuntime, network_runtime::router::public_endpoint,
 };
 use weaver_server_db::persistence::i2p as store;
 
@@ -39,17 +39,76 @@ fn unavailable(_: io::Error) -> async_graphql::Error {
     graphql_error("I2P_STORAGE", "I2P router storage is unavailable.")
 }
 
-// A refusal the validator names by its code is reported under that code.
+// A refusal the validator names by its code is reported under that code,
+// and a path that does not fit the built-in router by its cause.
 fn rejected(error: io::Error) -> async_graphql::Error {
-    if let Some(refusal) = error
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<NetworkRefusal>())
-    {
+    let cause = error.get_ref();
+    if let Some(refusal) = cause.and_then(|e| e.downcast_ref::<NetworkRefusal>()) {
         return refusal_error(refusal.clone());
+    }
+    if let Some(mismatch) = cause.and_then(|e| e.downcast_ref::<I2pRouteMismatch>()) {
+        return route_mismatch(*mismatch);
     }
     invalid_input(
         "The I2P settings are incompatible with the saved route, DNS profile or relay endpoint.",
     )
+}
+
+/// The stable reason a caller decides on, beside `INVALID_INPUT`, for a
+/// path that does not fit the built-in router.
+const fn mismatch_reason(cause: I2pRouteMismatch) -> &'static str {
+    match cause {
+        I2pRouteMismatch::NoPath => "I2P_ROUTE_NO_PATH",
+        I2pRouteMismatch::PathsDiffer => "I2P_ROUTE_PATHS_DIFFER",
+        I2pRouteMismatch::DiscoveryNeedsDirectPath => "I2P_ROUTE_DISCOVERY_NEEDS_DIRECT_PATH",
+        I2pRouteMismatch::ListenPortDiffers => "I2P_ROUTE_LISTEN_PORT_DIFFERS",
+        I2pRouteMismatch::EndpointNotPublic => "I2P_ROUTE_ENDPOINT_NOT_PUBLIC",
+        I2pRouteMismatch::PathDisabled => "I2P_ROUTE_PATH_DISABLED",
+        I2pRouteMismatch::ExitUnfit => "I2P_ROUTE_EXIT_UNFIT",
+        I2pRouteMismatch::DnsProfileUnfit => "I2P_ROUTE_DNS_PROFILE_UNFIT",
+        I2pRouteMismatch::EndpointMissing => "I2P_ROUTE_ENDPOINT_MISSING",
+        I2pRouteMismatch::EndpointStale => "I2P_ROUTE_ENDPOINT_STALE",
+        I2pRouteMismatch::FamilyDiffers => "I2P_ROUTE_FAMILY_DIFFERS",
+        I2pRouteMismatch::Firewalled => "I2P_ROUTE_FIREWALLED",
+    }
+}
+
+/// `INVALID_INPUT` for a path that does not fit the built-in router, with
+/// its cause under `reason`.
+fn route_mismatch(cause: I2pRouteMismatch) -> async_graphql::Error {
+    use async_graphql::ErrorExtensions;
+    let message = match cause {
+        I2pRouteMismatch::NoPath => "No saved route ends in an enabled built-in I2P proxy.",
+        I2pRouteMismatch::PathsDiffer => {
+            "Every built-in I2P proxy must be reached by the same path."
+        }
+        I2pRouteMismatch::DiscoveryNeedsDirectPath => {
+            "Finding the public endpoint needs a direct path on an enabled egress."
+        }
+        I2pRouteMismatch::ListenPortDiffers => {
+            "On a direct path, the listen port must be the public endpoint's port."
+        }
+        I2pRouteMismatch::EndpointNotPublic => {
+            "The public endpoint must be a public address with an unprivileged port."
+        }
+        I2pRouteMismatch::PathDisabled => {
+            "The built-in I2P path's egress or a proxy on it is turned off or gone."
+        }
+        I2pRouteMismatch::ExitUnfit => {
+            "The built-in I2P path's last proxy cannot carry the public endpoint."
+        }
+        I2pRouteMismatch::DnsProfileUnfit => {
+            "The I2P router's DNS profile cannot find the proxies' addresses."
+        }
+        I2pRouteMismatch::EndpointMissing => "A published relay needs a public endpoint.",
+        I2pRouteMismatch::EndpointStale => "The public endpoint was saved for another path.",
+        I2pRouteMismatch::FamilyDiffers => {
+            "The public endpoint's address family is not the relay's."
+        }
+        I2pRouteMismatch::Firewalled => "A firewalled router cannot publish a relay.",
+    };
+    invalid_input(message)
+        .extend_with(|_, extensions| extensions.set("reason", mismatch_reason(cause)))
 }
 
 fn now() -> Result<UnixSeconds> {

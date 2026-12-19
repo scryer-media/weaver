@@ -2310,6 +2310,30 @@ export const nextSv: LocaleDictionary = {
     "En annan ändring av I2P-routern tillämpas fortfarande. Försök igen när den är klar.",
   "next.i2p.conflict.stopping":
     "I2P-routern stängs av. Försök igen när Weaver har startats om.",
+  "next.i2p.route.noPath":
+    "Ingen sparad rutt slutar i en aktiverad proxy med inbyggd I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Alla proxyer med inbyggd I2P måste nås via samma sökväg.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Att hitta den offentliga slutpunkten kräver en direkt sökväg på en aktiverad utgång.",
+  "next.i2p.route.listenPortDiffers":
+    "På en direkt sökväg måste lyssningsporten vara den offentliga slutpunktens port.",
+  "next.i2p.route.endpointNotPublic":
+    "Den offentliga slutpunkten måste vara en offentlig adress med en oprivilegierad port.",
+  "next.i2p.route.pathDisabled":
+    "Utgången för den inbyggda I2P-sökvägen, eller en proxy på den, är avstängd eller borttagen.",
+  "next.i2p.route.exitUnfit":
+    "Den sista proxyn på den inbyggda I2P-sökvägen kan inte bära den offentliga slutpunkten.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P-routerns DNS-profil hittar inte proxyernas adresser.",
+  "next.i2p.route.endpointMissing":
+    "Ett publicerat relä behöver en offentlig slutpunkt.",
+  "next.i2p.route.endpointStale":
+    "Den offentliga slutpunkten sparades för en annan sökväg.",
+  "next.i2p.route.familyDiffers":
+    "Den offentliga slutpunktens adressfamilj är inte reläets.",
+  "next.i2p.route.firewalled":
+    "En router bakom brandvägg kan inte publicera ett relä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

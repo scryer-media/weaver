@@ -2325,6 +2325,30 @@ export const nextJa: LocaleDictionary = {
     "別の I2P ルーターの変更をまだ適用中です。完了してからもう一度お試しください。",
   "next.i2p.conflict.stopping":
     "I2P ルーターを停止しています。Weaver の再起動後にもう一度お試しください。",
+  "next.i2p.route.noPath":
+    "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",
+  "next.i2p.route.pathsDiffer":
+    "内蔵 I2P を使うすべてのプロキシには、同じ経路で到達する必要があります。",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "公開エンドポイントを見つけるには、有効な出口上の直接経路が必要です。",
+  "next.i2p.route.listenPortDiffers":
+    "直接経路では、待ち受けポートを公開エンドポイントのポートにする必要があります。",
+  "next.i2p.route.endpointNotPublic":
+    "公開エンドポイントは、特権ポート以外のポートを持つ公開アドレスにしてください。",
+  "next.i2p.route.pathDisabled":
+    "内蔵 I2P 経路の出口、またはその経路上のプロキシが無効か削除されています。",
+  "next.i2p.route.exitUnfit":
+    "内蔵 I2P 経路の最後のプロキシでは公開エンドポイントを運べません。",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P ルーターの DNS プロファイルでプロキシのアドレスを見つけられません。",
+  "next.i2p.route.endpointMissing":
+    "公開するリレーには公開エンドポイントが必要です。",
+  "next.i2p.route.endpointStale":
+    "公開エンドポイントは別の経路用に保存されています。",
+  "next.i2p.route.familyDiffers":
+    "公開エンドポイントのアドレスファミリーがリレーのものと異なります。",
+  "next.i2p.route.firewalled":
+    "ファイアウォール内のルーターはリレーを公開できません。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "この経路では内蔵 I2P ルーターを利用できません。",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

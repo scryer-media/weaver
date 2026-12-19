@@ -2318,6 +2318,30 @@ export const nextTr: LocaleDictionary = {
     "Başka bir I2P yönlendirici değişikliği hâlâ uygulanıyor. Tamamlandığında yeniden deneyin.",
   "next.i2p.conflict.stopping":
     "I2P yönlendiricisi kapanıyor. Weaver yeniden başladıktan sonra tekrar deneyin.",
+  "next.i2p.route.noPath":
+    "Kayıtlı hiçbir rota, yerleşik I2P kullanan etkin bir proxy ile bitmiyor.",
+  "next.i2p.route.pathsDiffer":
+    "Yerleşik I2P kullanan tüm proxy'lere aynı yoldan ulaşılmalıdır.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Genel uç noktayı bulmak için etkin bir çıkışta doğrudan yol gerekir.",
+  "next.i2p.route.listenPortDiffers":
+    "Doğrudan yolda dinleme bağlantı noktası, genel uç noktanın bağlantı noktası olmalıdır.",
+  "next.i2p.route.endpointNotPublic":
+    "Genel uç nokta, ayrıcalıksız bağlantı noktasına sahip genel bir adres olmalıdır.",
+  "next.i2p.route.pathDisabled":
+    "Yerleşik I2P yolunun çıkışı veya üzerindeki bir proxy kapalı ya da kaldırılmış.",
+  "next.i2p.route.exitUnfit":
+    "Yerleşik I2P yolunun son proxy'si genel uç noktayı taşıyamaz.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P yönlendiricisinin DNS profili proxy'lerin adreslerini bulamıyor.",
+  "next.i2p.route.endpointMissing":
+    "Yayımlanan bir aktarıcı için genel uç nokta gerekir.",
+  "next.i2p.route.endpointStale":
+    "Genel uç nokta başka bir yol için kaydedildi.",
+  "next.i2p.route.familyDiffers":
+    "Genel uç noktanın adres ailesi aktarıcınınki değil.",
+  "next.i2p.route.firewalled":
+    "Güvenlik duvarı arkasındaki bir yönlendirici aktarıcı yayımlayamaz.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

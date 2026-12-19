@@ -14,6 +14,7 @@ import {
   i2pChangeOutcome,
   i2pConflictKey,
   i2pIssueKey,
+  i2pRouteKey,
   i2pModeChoices,
   i2pProxyInput,
   tunnelRanges,
@@ -398,6 +399,43 @@ test("a busy router is named by its reason, never the daemon's wording", () => {
   const keys = Object.values(i2pConflictKey);
   assert.equal(new Set(keys).size, keys.length);
   for (const key of keys) assert.ok(nextEn[key], key);
+});
+
+test("a path that does not fit is named by its reason, never the daemon's wording", () => {
+  const fail = (code: string, reason: string) =>
+    i2pChangeFailure(
+      englishTranslate,
+      {
+        message: "request words",
+        graphQLErrors: [
+          { message: "daemon words", extensions: { code, reason } },
+        ],
+      },
+      "fallback",
+    );
+  for (const [reason, key] of Object.entries(i2pRouteKey)) {
+    assert.ok(nextEn[key], key);
+    assert.equal(fail("INVALID_INPUT", reason), nextEn[key], reason);
+    // The reason is read only beside the code that carries it.
+    assert.notEqual(fail("CONFLICT", reason), nextEn[key], reason);
+  }
+  const keys = Object.values(i2pRouteKey);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.equal(new Set(keys.map((key) => nextEn[key])).size, keys.length);
+  // A reason the interface does not word keeps the code's sentence.
+  assert.equal(
+    fail("INVALID_INPUT", "I2P_ROUTE_SOMETHING_NEW"),
+    i2pChangeFailure(
+      englishTranslate,
+      {
+        message: "request words",
+        graphQLErrors: [
+          { message: "daemon words", extensions: { code: "INVALID_INPUT" } },
+        ],
+      },
+      "fallback",
+    ),
+  );
 });
 
 test("a change is done only once the router has nothing left to apply", () => {

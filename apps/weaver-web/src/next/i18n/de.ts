@@ -2385,6 +2385,30 @@ export const nextDe: LocaleDictionary = {
     "Eine andere Änderung am I2P-Router wird noch übernommen. Versuche es erneut, wenn sie abgeschlossen ist.",
   "next.i2p.conflict.stopping":
     "Der I2P-Router wird beendet. Versuche es nach dem Neustart von Weaver erneut.",
+  "next.i2p.route.noPath":
+    "Keine gespeicherte Route endet an einem aktivierten Proxy mit integriertem I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Alle Proxys mit integriertem I2P müssen über denselben Pfad erreicht werden.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Zum Ermitteln des öffentlichen Endpunkts ist ein direkter Pfad über einen aktivierten Ausgang nötig.",
+  "next.i2p.route.listenPortDiffers":
+    "Auf einem direkten Pfad muss der Empfangsport der Port des öffentlichen Endpunkts sein.",
+  "next.i2p.route.endpointNotPublic":
+    "Der öffentliche Endpunkt muss eine öffentliche Adresse mit einem nicht privilegierten Port sein.",
+  "next.i2p.route.pathDisabled":
+    "Der Ausgang des integrierten I2P-Pfads oder ein Proxy darauf ist deaktiviert oder entfernt.",
+  "next.i2p.route.exitUnfit":
+    "Der letzte Proxy des integrierten I2P-Pfads kann den öffentlichen Endpunkt nicht tragen.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Das DNS-Profil des I2P-Routers kann die Adressen der Proxys nicht finden.",
+  "next.i2p.route.endpointMissing":
+    "Ein veröffentlichtes Relay braucht einen öffentlichen Endpunkt.",
+  "next.i2p.route.endpointStale":
+    "Der öffentliche Endpunkt wurde für einen anderen Pfad gespeichert.",
+  "next.i2p.route.familyDiffers":
+    "Die Adressfamilie des öffentlichen Endpunkts ist nicht die des Relays.",
+  "next.i2p.route.firewalled":
+    "Ein Router hinter einer Firewall kann kein Relay veröffentlichen.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Der integrierte I2P-Router ist auf dieser Route nicht verfügbar.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

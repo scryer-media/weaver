@@ -2274,6 +2274,30 @@ export const nextKo: LocaleDictionary = {
     "다른 I2P 라우터 변경 사항을 아직 적용하는 중입니다. 완료된 후 다시 시도하세요.",
   "next.i2p.conflict.stopping":
     "I2P 라우터가 종료되는 중입니다. Weaver가 다시 시작된 후 다시 시도하세요.",
+  "next.i2p.route.noPath":
+    "저장된 경로 중 활성화된 내장 I2P 프록시로 끝나는 경로가 없습니다.",
+  "next.i2p.route.pathsDiffer":
+    "내장 I2P를 쓰는 모든 프록시는 같은 경로로 도달해야 합니다.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "공개 엔드포인트를 찾으려면 활성화된 출구에 직접 경로가 필요합니다.",
+  "next.i2p.route.listenPortDiffers":
+    "직접 경로에서는 수신 포트가 공개 엔드포인트의 포트여야 합니다.",
+  "next.i2p.route.endpointNotPublic":
+    "공개 엔드포인트는 비특권 포트를 쓰는 공개 주소여야 합니다.",
+  "next.i2p.route.pathDisabled":
+    "내장 I2P 경로의 출구 또는 그 위의 프록시가 꺼져 있거나 삭제되었습니다.",
+  "next.i2p.route.exitUnfit":
+    "내장 I2P 경로의 마지막 프록시는 공개 엔드포인트를 전달할 수 없습니다.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P 라우터의 DNS 프로필로 프록시 주소를 찾을 수 없습니다.",
+  "next.i2p.route.endpointMissing":
+    "게시된 릴레이에는 공개 엔드포인트가 필요합니다.",
+  "next.i2p.route.endpointStale":
+    "공개 엔드포인트가 다른 경로용으로 저장되었습니다.",
+  "next.i2p.route.familyDiffers":
+    "공개 엔드포인트의 주소 계열이 릴레이와 다릅니다.",
+  "next.i2p.route.firewalled":
+    "방화벽 뒤의 라우터는 릴레이를 게시할 수 없습니다.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

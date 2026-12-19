@@ -2348,6 +2348,30 @@ export const nextSr: LocaleDictionary = {
     "Друга измена I2P рутера се још примењује. Покушајте поново када се заврши.",
   "next.i2p.conflict.stopping":
     "I2P рутер се гаси. Покушајте поново након поновног покретања Weaver-а.",
+  "next.i2p.route.noPath":
+    "Nijedna sačuvana ruta se ne završava uključenim proksijem sa ugrađenim I2P-om.",
+  "next.i2p.route.pathsDiffer":
+    "Svim proksijima sa ugrađenim I2P-om mora se pristupati istom putanjom.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Pronalaženje javne krajnje tačke zahteva direktnu putanju na uključenom izlazu.",
+  "next.i2p.route.listenPortDiffers":
+    "Na direktnoj putanji port za slušanje mora biti port javne krajnje tačke.",
+  "next.i2p.route.endpointNotPublic":
+    "Javna krajnja tačka mora biti javna adresa sa neprivilegovanim portom.",
+  "next.i2p.route.pathDisabled":
+    "Izlaz ugrađene I2P putanje, ili proksi na njoj, isključen je ili uklonjen.",
+  "next.i2p.route.exitUnfit":
+    "Poslednji proksi ugrađene I2P putanje ne može da prenese javnu krajnju tačku.",
+  "next.i2p.route.dnsProfileUnfit":
+    "DNS profil I2P rutera ne može da pronađe adrese proksija.",
+  "next.i2p.route.endpointMissing":
+    "Objavljenom releju je potrebna javna krajnja tačka.",
+  "next.i2p.route.endpointStale":
+    "Javna krajnja tačka je sačuvana za drugu putanju.",
+  "next.i2p.route.familyDiffers":
+    "Porodica adresa javne krajnje tačke nije porodica releja.",
+  "next.i2p.route.firewalled":
+    "Ruter iza zaštitnog zida ne može da objavi relej.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Уграђени I2P рутер није доступан на овој рути.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

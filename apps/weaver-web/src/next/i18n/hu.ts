@@ -2342,6 +2342,30 @@ export const nextHu: LocaleDictionary = {
     "Az I2P-útválasztó egy másik módosítása még folyamatban van. Próbálja újra, ha befejeződött.",
   "next.i2p.conflict.stopping":
     "Az I2P-útválasztó leáll. Próbálja újra a Weaver újraindítása után.",
+  "next.i2p.route.noPath":
+    "Egyetlen mentett útvonal sem végződik engedélyezett, beépített I2P-t használó proxyban.",
+  "next.i2p.route.pathsDiffer":
+    "Minden beépített I2P-t használó proxyt ugyanazon az úton kell elérni.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "A nyilvános végpont megtalálásához közvetlen út kell egy engedélyezett kimeneten.",
+  "next.i2p.route.listenPortDiffers":
+    "Közvetlen úton a figyelő portnak a nyilvános végpont portjának kell lennie.",
+  "next.i2p.route.endpointNotPublic":
+    "A nyilvános végpontnak nyilvános címnek kell lennie, nem privilegizált porttal.",
+  "next.i2p.route.pathDisabled":
+    "A beépített I2P út kimenete vagy egy rajta lévő proxy ki van kapcsolva vagy törölve lett.",
+  "next.i2p.route.exitUnfit":
+    "A beépített I2P út utolsó proxyja nem tudja hordozni a nyilvános végpontot.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Az I2P-útválasztó DNS-profilja nem találja a proxyk címét.",
+  "next.i2p.route.endpointMissing":
+    "A közzétett továbbítóhoz nyilvános végpont kell.",
+  "next.i2p.route.endpointStale":
+    "A nyilvános végpontot egy másik úthoz mentették.",
+  "next.i2p.route.familyDiffers":
+    "A nyilvános végpont címcsaládja nem a továbbítóé.",
+  "next.i2p.route.firewalled":
+    "Tűzfal mögötti útválasztó nem tehet közzé továbbítót.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

@@ -2411,6 +2411,30 @@ export const nextRo: LocaleDictionary = {
     "O altă modificare a routerului I2P este încă în curs. Încearcă din nou după ce se termină.",
   "next.i2p.conflict.stopping":
     "Routerul I2P se oprește. Încearcă din nou după repornirea Weaver.",
+  "next.i2p.route.noPath":
+    "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",
+  "next.i2p.route.pathsDiffer":
+    "Toate proxy-urile cu I2P integrat trebuie atinse pe aceeași cale.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Găsirea punctului final public necesită o cale directă pe o ieșire activată.",
+  "next.i2p.route.listenPortDiffers":
+    "Pe o cale directă, portul de ascultare trebuie să fie portul punctului final public.",
+  "next.i2p.route.endpointNotPublic":
+    "Punctul final public trebuie să fie o adresă publică cu un port neprivilegiat.",
+  "next.i2p.route.pathDisabled":
+    "Ieșirea căii I2P integrate, sau un proxy de pe ea, este dezactivată sau a fost eliminată.",
+  "next.i2p.route.exitUnfit":
+    "Ultimul proxy al căii I2P integrate nu poate transporta punctul final public.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Profilul DNS al routerului I2P nu poate găsi adresele proxy-urilor.",
+  "next.i2p.route.endpointMissing":
+    "Un releu publicat are nevoie de un punct final public.",
+  "next.i2p.route.endpointStale":
+    "Punctul final public a fost salvat pentru o altă cale.",
+  "next.i2p.route.familyDiffers":
+    "Familia de adrese a punctului final public nu este cea a releului.",
+  "next.i2p.route.firewalled":
+    "Un router din spatele unui firewall nu poate publica un releu.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Routerul I2P integrat nu este disponibil pe această rută.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

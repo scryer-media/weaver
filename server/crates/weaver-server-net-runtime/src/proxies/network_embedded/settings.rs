@@ -151,8 +151,11 @@ impl NetworkRuntime {
                     })
             })
     }
-    pub fn i2p_route_key(&self) -> std::io::Result<RouteKey> {
-        self.i2p_path(None, false)
+    /// The one path every saved route that ends in an enabled built-in I2P
+    /// proxy takes, or why there is not one.
+    pub fn i2p_route_key(&self) -> Result<RouteKey, I2pRouteMismatch> {
+        let config = self.configuration.read().expect("network configuration");
+        Self::i2p_path_in(&config, None, false)
     }
     fn i2p_path(
         &self,
