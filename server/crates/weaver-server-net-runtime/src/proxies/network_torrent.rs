@@ -338,6 +338,17 @@ impl Carried {
             self.route.carry(&*stage, dialed);
         }
     }
+    // `port`, what it receives counted as the route's, as what the leg
+    // dials reads is.
+    fn count_datagrams(
+        &self,
+        port: Box<dyn weaver_tunnel::i2p::I2pDatagrams>,
+    ) -> Box<dyn weaver_tunnel::i2p::I2pDatagrams> {
+        match self.counted.upgrade() {
+            Some(stage) => self.route.carry_datagrams(&*stage, port),
+            None => port,
+        }
+    }
 }
 #[async_trait::async_trait]
 impl Dialer for Carried {
@@ -365,8 +376,8 @@ impl Dialer for Carried {
             carried: self,
         }))
     }
-    // The stage's I2P leg, what it opens and accepts counted as the
-    // route's, as what the leg dials is.
+    // The stage's I2P leg, what it opens and accepts, and the datagrams it
+    // receives, counted as the route's, as what the leg dials is.
     fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
         let leg = Arc::clone(&self.stage).i2p()?;
         Some(Arc::new(CarriedI2p { leg, carried: self }))
@@ -479,7 +490,8 @@ impl I2pLeg for CarriedI2p {
         &self,
         port: u16,
     ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
-        self.leg.bind_datagrams(port).await
+        let port = self.leg.bind_datagrams(port).await?;
+        Ok(self.carried.count_datagrams(port))
     }
 }
 // A pool leg's I2P leg: each open goes through the member held at that

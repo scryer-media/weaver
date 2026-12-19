@@ -12,6 +12,8 @@ use tokio::{
     sync::{Notify, watch},
     time::Instant,
 };
+use weaver_tunnel::i2p::session::{Received, Sender};
+use weaver_tunnel::i2p::{DestHash, I2pDatagrams, Peer};
 use weaver_tunnel::pipe::{DialError, Dialed, Dialer, Resolution, Target, cooldown_from};
 
 use super::{EgressHealth, Route};
@@ -240,6 +242,33 @@ impl AllocationState {
     }
 }
 
+// A datagram port whose received bytes count in its leg's throughput.
+struct CarriedDatagrams {
+    port: Box<dyn I2pDatagrams>,
+    reads: Arc<AtomicU64>,
+    shared: Arc<Shared>,
+}
+#[async_trait::async_trait]
+impl I2pDatagrams for CarriedDatagrams {
+    fn port(&self) -> u16 {
+        self.port.port()
+    }
+    fn send(
+        &self,
+        peer: Peer<'_>,
+        to_port: u16,
+        sender: Sender,
+        payload: &[u8],
+    ) -> Result<DestHash, DialError> {
+        self.port.send(peer, to_port, sender, payload)
+    }
+    async fn recv(&self) -> Result<Received, DialError> {
+        let got = self.port.recv().await?;
+        self.shared.read(&self.reads, got.payload.len() as u64);
+        Ok(got)
+    }
+}
+
 pub struct PreparedUpdate {
     route: Route,
     legs: Vec<Arc<dyn Dialer>>,
@@ -270,13 +299,9 @@ impl Shared {
         dialed: &mut Dialed,
     ) {
         let wake = self.clone();
-        dialed.outcome.on_read(move |bytes| {
-            // Only the first read after the timer drained the counter can
-            // find it parked, so steady traffic pays one extra load at most.
-            if reads.fetch_add(bytes as u64, Ordering::SeqCst) == 0 {
-                wake.wake_timer();
-            }
-        });
+        dialed
+            .outcome
+            .on_read(move |bytes| wake.read(&reads, bytes as u64));
         let shared = self.clone();
         dialed.outcome.on_close(move || {
             let mut state = shared.state.lock().expect("leg allocation");
@@ -289,6 +314,14 @@ impl Shared {
             }
             shared.publish(&state);
         });
+    }
+    // Count `bytes` read into a leg's `reads`. Only the first read after
+    // the timer drained the counter can find it parked, so steady traffic
+    // pays one extra load at most.
+    fn read(&self, reads: &AtomicU64, bytes: u64) {
+        if reads.fetch_add(bytes, Ordering::SeqCst) == 0 {
+            self.wake_timer();
+        }
     }
     // Wake a parked rate timer so it re-plans its next wake: a publish may
     // have set or cleared a leg's cooldown.
@@ -492,6 +525,33 @@ impl Weighted {
         self.shared.publish(&state);
         drop(state);
         self.shared.follow(position, generation, reads, dialed);
+    }
+    /// `port`, bound through `stage`, its received datagrams counted in the
+    /// throughput of the leg that stage is now, as a carried connection's
+    /// reads are: in memory, with no publish of its own. A stage the route
+    /// no longer holds counts on no leg.
+    pub fn carry_datagrams(
+        &self,
+        stage: &dyn Dialer,
+        port: Box<dyn I2pDatagrams>,
+    ) -> Box<dyn I2pDatagrams> {
+        let state = self.shared.state.lock().expect("leg allocation");
+        let position = self
+            .legs
+            .read()
+            .expect("route stages")
+            .iter()
+            .position(|leg| std::ptr::addr_eq(Arc::as_ptr(leg), stage));
+        let Some(leg) = position.and_then(|position| state.legs.get(position)) else {
+            return port;
+        };
+        let reads = leg.reads.clone();
+        drop(state);
+        Box::new(CarriedDatagrams {
+            port,
+            reads,
+            shared: self.shared.clone(),
+        })
     }
     pub fn allocations(&self) -> Vec<LegAllocation> {
         self.shared.state.lock().expect("leg allocation").snapshot()
