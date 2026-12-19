@@ -17,7 +17,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
-const ACCEPT: usize = 16;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 // The pump answers every dial, lookup and SYN together, with its cause
 // by this deadline from when it takes the dial.
@@ -31,6 +30,7 @@ mod datagrams;
 mod pump;
 mod records;
 mod sessions;
+pub(crate) use records::PEER_BYTES;
 pub(crate) use sessions::DESTINATION_RESERVE;
 pub(crate) mod transport;
 pub use datagrams::{DatagramPort, MAX_PAYLOAD, PORTS, QUEUE, Received, Sender};
@@ -54,6 +54,14 @@ pub enum Error {
     Settings,
     #[error("I2P address capacity exhausted")]
     Busy,
+    /// No garlic session could be held for the peer: the session budget
+    /// is spent and every session it could end carries a live stream.
+    #[error("no room for another I2P garlic session")]
+    Sessions,
+    /// No peer record could be held: the address's rows or its directory
+    /// bytes are spent and every row it could drop has a live stream.
+    #[error("no room for another I2P peer record")]
+    Records,
     #[error("I2P destination unreachable")]
     Unreachable,
     /// Why an open or a connect to a destination failed.
@@ -82,7 +90,7 @@ impl Dropped {
     /// A full or stopping router is the reason, whatever the step.
     pub(crate) fn of(error: Error, reason: Discard) -> Self {
         let reason = match error {
-            Error::Busy => Discard::Busy,
+            Error::Busy | Error::Sessions | Error::Records => Discard::Busy,
             Error::Down | Error::Closed | Error::Random => Discard::Stopped,
             Error::Settings
             | Error::Unreachable
@@ -388,7 +396,11 @@ impl AddressHandle {
     pub async fn listen(&self) -> Result<Listener> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
-        let (incoming, accepted) = mpsc::channel(ACCEPT);
+        // Streams handed over and not yet taken, scaled with the stream
+        // table; past them the pump holds the rest in its backlog.
+        let (incoming, accepted) = mpsc::channel(crate::streaming::per_limit(
+            self.budget.streams_per_address(),
+        ));
         self.tx
             .try_send(Command::Listen { incoming, reply })
             .map_err(admission)?;

@@ -36,6 +36,8 @@ pub(super) const MOST_MARK: usize = HOLD_CHUNKS * MTU;
 pub(super) struct Chunk {
     pub bytes: Bytes,
     pub charge: Arc<Charge>,
+    // Held by the receive window's packet taken next in order.
+    pub _progress: Option<Arc<()>>,
 }
 
 #[derive(Default)]
@@ -59,10 +61,16 @@ struct Neighbors {
 }
 
 impl Order {
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.by_id.capacity()
+    }
+
     pub(super) fn remove(&mut self, id: u32) {
         let Some(Neighbors { prev, next }) = self.by_id.remove(&id) else {
             return;
         };
+        super::shrink::trim(&mut self.by_id);
         if let Some(before) = prev {
             self.by_id.get_mut(&before).unwrap().next = next;
         } else {
@@ -113,6 +121,11 @@ impl Ready {
 
     pub fn remove(&self, id: u32) {
         self.ordered.lock().unwrap().remove(id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.ordered.lock().unwrap().room()
     }
 }
 
@@ -193,15 +206,19 @@ impl Buffers {
 
 pub(super) struct Mail {
     id: u32,
-    budget: Budget,
+    pub(super) budget: Budget,
     ready: Arc<Ready>,
     buffers: Mutex<Buffers>,
     _charge: Charge,
 }
 
+/// A mailbox and its allocation header. Queued chunks charge their own
+/// entries.
+pub(super) const MAIL_BYTES: usize = size_of::<Mail>() + 64;
+
 impl Mail {
     pub fn new(id: u32, budget: Budget, ready: Arc<Ready>) -> Result<Arc<Self>, Error> {
-        let charge = budget.charge(Class::Streams, 4096)?;
+        let charge = budget.charge(Class::Streams, MAIL_BYTES)?;
         Ok(Arc::new(Self {
             id,
             budget,
@@ -348,12 +365,6 @@ impl AsyncRead for Handle {
             }
         }
         if before == 0 || into.remaining() != before || io.eof {
-            #[cfg(test)]
-            if before != into.remaining() {
-                super::trace::record(self.mail.id, std::time::Instant::now(), |bin| {
-                    bin.read += before - into.remaining();
-                });
-            }
             return Poll::Ready(Ok(()));
         }
         io.room = before;
@@ -388,11 +399,10 @@ impl AsyncWrite for Handle {
             }
         };
         let n = bytes.len().min(io.mtu);
-        #[cfg(test)]
-        super::trace::write(self.mail.id, n);
         io.outgoing.push_back(Chunk {
             bytes: Bytes::copy_from_slice(&bytes[..n]),
             charge: Arc::new(charge),
+            _progress: None,
         });
         self.mail.schedule(&io);
         Poll::Ready(Ok(n))

@@ -15,6 +15,13 @@ use zeroize::Zeroizing;
 const REKEY: usize = 4096;
 const MAX_ACKS: usize = 32;
 
+/// The most bytes a session holds: two full receive windows, a full
+/// journal and a full acknowledgement queue.
+pub const MAX_HELD: usize = size_of::<Session>()
+    + 2 * super::chain::WINDOW_MAX
+    + (MAX_TAGS * 2 + 1).next_power_of_two() * size_of::<TagChange>()
+    + (MAX_ACKS * 4).next_power_of_two();
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TagChange {
     Add(Tag),
@@ -100,12 +107,27 @@ impl Session {
             forward: None,
             reverse: None,
             offer: None,
-            acks: Vec::with_capacity(MAX_ACKS * 4),
+            acks: Vec::new(),
             journal: Journal {
-                entries: Vec::with_capacity(MAX_TAGS * 2),
+                entries: Vec::new(),
                 reset: false,
             },
         })
+    }
+
+    /// Bytes the session holds now, itself included: tag windows grow as
+    /// the peer's messages open them, and queues as they fill.
+    pub fn held_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.recv.held_bytes()
+            + self.previous.as_ref().map_or(0, Window::held_bytes)
+            + self.journal.entries.capacity() * size_of::<TagChange>()
+            + self.acks.capacity()
+    }
+
+    /// The tags the session's receive windows hold.
+    pub fn tag_count(&self) -> usize {
+        self.recv.len() + self.previous.as_ref().map_or(0, Window::len)
     }
 
     /// Seed the caller's per-address tag index once, then drain changes.

@@ -690,10 +690,12 @@ async fn exercise(rounds: u32) {
         budget.clone(),
         active.workers(),
         active.generation(),
-        256,
     )
     .unwrap();
-    let handles: Vec<_> = (0..256)
+    // As many streams as the address's share admits, up to 32 a peer.
+    let held = u16::try_from(streams.limit().min(256)).unwrap();
+    assert!(held >= 64, "{held}");
+    let handles: Vec<_> = (0..held)
         .map(|port| {
             streams
                 .open(&mut env, remote[usize::from(port / 32)].clone(), port, 80)

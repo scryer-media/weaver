@@ -306,9 +306,7 @@ def transfer(ids, role, mode, waves, *, qualify=False):
             router = stack.enter_context(subprocess.Popen([
                 lab.ENGINE, "exec", "--env", f"LAB_STREAMS={width}",
                 "--env", f"LAB_WAVES={waves + WARMUP}",
-                *(["--env", f"LAB_CASE={mode}"] if extra else []),
-                *(["--env", "WEAVER_I2P_TRACE_PACING=1"]
-                  if os.getenv("WEAVER_I2P_TRACE_PACING") == "1" else []), identity,
+                *(["--env", f"LAB_CASE={mode}"] if extra else []), identity,
                 "sh", "-ec", 'echo $$ > /tmp/interop.pid; exec ./native '
                 '--ignored --exact tcp::tests::torrent::multi::native::private_native_origin '
                 '--nocapture',

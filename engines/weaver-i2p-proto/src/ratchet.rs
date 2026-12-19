@@ -14,7 +14,7 @@ use crate::{
     noise::{ChaChaPoly, CryptoError, MlKem, MlKemKey, SymmetricState, X25519, hkdf_sha256},
 };
 use payload::Stage;
-pub use session::{Session, TagChange};
+pub use session::{MAX_HELD, Session, TagChange};
 use zeroize::Zeroizing;
 
 #[cfg(test)]
@@ -25,9 +25,10 @@ const MAX_WIRE: usize = u16::MAX as usize - 4;
 const REPLY_TAGS: usize = 12;
 /// Two overlapping receive generations with 160 ahead and 80 behind.
 pub const MAX_TAGS: usize = 480;
-/// Conservative charges for retained state. Indexes outside the session,
-/// wire buffers, decoded payloads and temporary crypto work are separate.
-pub const SESSION_BYTES: usize = 65536;
+
+// The provider holds an ML-KEM decapsulation key out of line: up to
+// 3,168 bytes for ML-KEM-1024, with its own bookkeeping.
+const KEM_KEY_BYTES: usize = 4096;
 
 type Key = Zeroizing<[u8; 32]>;
 type Tag = [u8; 8];
@@ -214,6 +215,11 @@ pub struct Initiator {
 }
 
 impl Initiator {
+    /// Bytes the handshake holds now, itself included.
+    pub fn held_bytes(&self) -> usize {
+        size_of::<Self>() + self.kem.as_ref().map_or(0, |_| KEM_KEY_BYTES)
+    }
+
     /// Send one bound New Session using the suite advertised by the peer.
     /// The payload must begin with a DateTime.
     pub fn start(
@@ -386,6 +392,11 @@ pub struct Responder {
 }
 
 impl Responder {
+    /// Bytes the handshake holds now, itself included.
+    pub fn held_bytes(&self) -> usize {
+        size_of::<Self>() + self.kem.as_ref().map_or(0, |(_, plain)| plain.capacity())
+    }
+
     pub fn accept(
         suite: Suite,
         local: &X25519,

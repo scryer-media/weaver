@@ -4,11 +4,16 @@
 //! Independent forward-only KDFs for session tags and message keys.
 
 use super::{Error, Key, MAX_TAGS, Result, Tag, hkdf_sha256};
-use zeroize::{Zeroize, Zeroizing};
+use std::collections::VecDeque;
+use zeroize::Zeroizing;
 
 const LIMIT: usize = u16::MAX as usize + 1;
 const AHEAD: usize = 160;
 const SLOTS: usize = MAX_TAGS / 2;
+
+/// The most heap bytes one window holds: its full span, at the capacity
+/// the queue rounds it up to.
+pub(super) const WINDOW_MAX: usize = SLOTS.next_power_of_two() * size_of::<Option<Entry>>();
 
 pub(super) struct Chain {
     pub id: u16,
@@ -63,25 +68,32 @@ impl Chain {
 struct Entry {
     tag: Tag,
     key: Key,
-    number: u16,
-    link: Option<u8>,
+    // The next message number in this entry's tag bucket.
+    link: Option<u16>,
 }
 
-/// The ring is indexed by message number. For packets arriving by tag,
-/// use the first uniformly random tag byte as a bucket. Both the index
-/// and skipped keys have a fixed maximum size, even under reordering.
+/// The live entries cover message numbers `base..chain.next`, so the
+/// window holds only the span the peer has opened, at most `SLOTS`. For
+/// packets arriving by tag, the first uniformly random tag byte picks a
+/// bucket. Both the index and skipped keys have a fixed maximum size, even
+/// under reordering.
 pub(super) struct Window {
     pub chain: Chain,
-    slots: Box<[Option<Entry>]>,
-    buckets: [Option<u8>; 256],
+    slots: VecDeque<Option<Entry>>,
+    base: usize,
+    live: usize,
+    buckets: [Option<u16>; 256],
     floor: usize,
 }
 
 impl Window {
     pub fn new(chain: Chain) -> Result<Self> {
+        let base = chain.next;
         let mut window = Self {
             chain,
-            slots: std::iter::repeat_with(|| None).take(SLOTS).collect(),
+            slots: VecDeque::new(),
+            base,
+            live: 0,
             buckets: [None; 256],
             floor: 0,
         };
@@ -99,16 +111,30 @@ impl Window {
         }
     }
 
+    /// Heap bytes the window holds now.
+    pub fn held_bytes(&self) -> usize {
+        self.slots.capacity() * size_of::<Option<Entry>>()
+    }
+
+    /// The tags the window holds.
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
     pub fn tags(&self) -> impl Iterator<Item = Tag> + '_ {
         self.slots.iter().flatten().map(|e| e.tag)
     }
 
+    fn entry(&self, number: usize) -> Option<&Entry> {
+        self.slots.get(number.checked_sub(self.base)?)?.as_ref()
+    }
+
     pub fn lookup(&self, tag: &Tag) -> Option<(u16, &Key)> {
         let mut link = self.buckets[usize::from(tag[0])];
-        while let Some(slot) = link {
-            let e = self.slots[usize::from(slot)].as_ref()?;
+        while let Some(number) = link {
+            let e = self.entry(usize::from(number))?;
             if e.tag == *tag {
-                return Some((e.number, &e.key));
+                return Some((number, &e.key));
             }
             link = e.link;
         }
@@ -117,37 +143,41 @@ impl Window {
 
     fn add(&mut self) -> Result<Tag> {
         let number = u16::try_from(self.chain.next).map_err(|_| Error::Exhausted)?;
-        let slot = usize::from(number) % SLOTS;
-        let (tag, key) = self.chain.step()?;
-        if self.slots[slot].is_some() || self.lookup(&tag).is_some() {
+        // The oldest live entry would share this one's ring position.
+        if self.slots.len() >= SLOTS {
             return Err(Error::Tag);
         }
-        let link = self.buckets[usize::from(tag[0])].replace(slot as u8);
-        self.slots[slot] = Some(Entry {
-            tag,
-            key,
-            number,
-            link,
-        });
+        let (tag, key) = self.chain.step()?;
+        if self.lookup(&tag).is_some() {
+            return Err(Error::Tag);
+        }
+        let link = self.buckets[usize::from(tag[0])].replace(number);
+        if self.slots.is_empty() {
+            self.base = usize::from(number);
+        }
+        self.slots.push_back(Some(Entry { tag, key, link }));
+        self.live += 1;
         Ok(tag)
     }
 
     fn remove(&mut self, number: usize) -> Option<Tag> {
-        let slot = number % SLOTS;
-        let entry = self.slots[slot].as_mut()?;
-        if usize::from(entry.number) != number {
-            return None;
-        }
-        entry.key.zeroize();
-        let entry = self.slots[slot].take()?;
+        let index = number.checked_sub(self.base)?;
+        let entry = self.slots.get_mut(index)?.take()?;
+        self.live -= 1;
         let mut link = &mut self.buckets[usize::from(entry.tag[0])];
-        while let Some(index) = *link {
-            if usize::from(index) == slot {
+        while let Some(at) = *link {
+            if usize::from(at) == number {
                 *link = entry.link;
                 break;
             }
-            link = &mut self.slots[usize::from(index)].as_mut()?.link;
+            let next = usize::from(at).checked_sub(self.base)?;
+            link = &mut self.slots.get_mut(next)?.as_mut()?.link;
         }
+        while self.slots.front().is_some_and(Option::is_none) {
+            self.slots.pop_front();
+            self.base += 1;
+        }
+        // The key zeroizes as the entry drops.
         Some(entry.tag)
     }
 
@@ -169,5 +199,28 @@ impl Window {
             notify(Add(self.add()?));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A first window holds the 24 tags a new session opens, and grows to
+    // the full span only as the peer's messages move it on.
+    #[test]
+    fn a_window_holds_the_span_the_peer_has_opened() {
+        let mut window = Window::new(Chain::new(&[7; 32], b"s", 0).unwrap()).unwrap();
+        let entry = size_of::<Option<Entry>>();
+        assert_eq!(window.tags().count(), 24);
+        assert_eq!(window.len(), 24);
+        assert!(window.held_bytes() <= 32 * entry);
+        for n in 0..1000 {
+            window.consume(n, |_| {}).unwrap();
+        }
+        assert_eq!(window.tags().count(), AHEAD);
+        assert_eq!(window.len(), AHEAD);
+        assert!(window.held_bytes() <= WINDOW_MAX);
+        let _ = entry;
     }
 }

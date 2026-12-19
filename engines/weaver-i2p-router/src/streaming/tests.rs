@@ -26,15 +26,15 @@ fn endpoint(seed: u8, budget: &Budget, workers: &Arc<Workers>) -> (Streams, Byte
     dest[352..384].copy_from_slice(key.public_key().as_ref());
     dest[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
     let dest: Bytes = dest.into();
-    let streams = Streams::new(
+    let mut streams = Streams::new(
         dest.clone(),
         Zeroizing::new([seed; 32]),
         budget.clone(),
         workers.clone(),
         Generation(1),
-        4,
     )
     .unwrap();
+    streams.cap = Some(4);
     (streams, dest)
 }
 
@@ -128,7 +128,7 @@ async fn streams_to_one_destination_share_its_hold_until_the_last_closes() {
 #[tokio::test]
 async fn each_stream_knows_its_place_among_its_destination_streams() {
     let mut pair = Pair::new();
-    let _held: Vec<_> = (0..pair.a.limit)
+    let _held: Vec<_> = (0..pair.a.limit())
         .map(|_| {
             pair.a
                 .open(&mut pair.env, pair.remote.clone(), 0, 0)
@@ -136,12 +136,17 @@ async fn each_stream_knows_its_place_among_its_destination_streams() {
         })
         .collect();
     let peer = *pair.a.per_peer.keys().next().unwrap();
-    let order: Vec<u32> = pair.a.per_peer[&peer].clone();
+    let order: Vec<u32> = pair.a.per_peer[&peer].ids.clone();
     assert_eq!(order.len(), 4);
     // The last, the first, then one in the middle.
     for id in [order[3], order[0], order[2], order[1]] {
         pair.a.remove(id, StreamEnd::Closed);
-        let ids = pair.a.per_peer.get(&peer).cloned().unwrap_or_default();
+        let ids = pair
+            .a
+            .per_peer
+            .get(&peer)
+            .map(|peer| peer.ids.clone())
+            .unwrap_or_default();
         for (&stream, flow) in &pair.a.flows {
             let walked = ids.iter().position(|&other| other == stream);
             assert_eq!(walked, Some(flow.peer_slot));
@@ -1181,7 +1186,7 @@ fn selective_acks_unlink_retries_across_window_wrap() {
     let pair = Pair::new();
     let mut tx = SendWindow::new();
     let now = pair.env.now();
-    let wrap = WINDOW as u32;
+    let wrap = window::WINDOW as u32;
     for n in 0..wrap + 4 {
         assert!(tx.room(now));
         tx.remember(
@@ -1424,7 +1429,7 @@ async fn inactive_streams_release_their_peer_slots() {
     assert!(pair.b.output(&pair.env).await.unwrap().is_none());
     assert!(pair.a.per_peer.is_empty());
     assert!(pair.b.incoming.is_empty());
-    pair.a.limit = 256;
+    pair.a.cap = Some(256);
     let holds: Vec<_> = (0..PER_PEER)
         .map(|_| {
             pair.a
@@ -1712,7 +1717,7 @@ async fn lost_syn_retries_on_deadline_and_missing_listener_returns_signed_reset(
 async fn cancelled_dials_reserve_completion_slots_until_drained() {
     let mut pair = Pair::new();
     let mut ids = Vec::new();
-    for _ in 0..pair.a.limit {
+    for _ in 0..pair.a.limit() {
         let (id, stream) = pair
             .a
             .open(&mut pair.env, pair.remote.clone(), 0, 0)
@@ -1723,7 +1728,9 @@ async fn cancelled_dials_reserve_completion_slots_until_drained() {
     }
     assert!(matches!(
         pair.a.open(&mut pair.env, pair.remote.clone(), 0, 0),
-        Err(Error::Full)
+        Err(Error::Budget(crate::budget::Error::Exhausted(
+            Class::Streams
+        )))
     ));
     for id in ids {
         assert_eq!(pair.a.completed(), Some(id));
@@ -1778,6 +1785,11 @@ async fn a_missing_packet_can_unlock_the_receive_window_at_the_stream_limit() {
     let _held = pair.budget.charge(Class::Streams, free).unwrap();
 
     pair.b.input(&mut pair.env, peer, first.data).await.unwrap();
+    // The hole closed, so its slot table went back to the budget.
+    let _table = pair
+        .budget
+        .charge(Class::Streams, window::TABLE_BYTES)
+        .unwrap();
     assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(1))));
     // A partial read cannot release the stream's reserved packet.
     assert!(matches!(
@@ -1829,8 +1841,12 @@ async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() 
         let peer = pair.b.local.hash();
         let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
         let pressure = pair.budget.charge(Class::Streams, free).unwrap();
+        // The ACK empties the send window, whose slot table goes to the
+        // waiter queued after the writer.
+        let mut table = Box::pin(pair.budget.wait(Class::Streams, window::TABLE_BYTES));
         if writer_waiting {
             assert!(once(left.write(b"x")).is_pending());
+            assert!(once(table.as_mut()).is_pending());
         }
         let result = pair.a.input(&mut pair.env, peer, reply.data.clone()).await;
         let flow = pair.a.flows.values().next().unwrap();
@@ -1841,6 +1857,7 @@ async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() 
             assert!(matches!(result, Err(Error::Budget(_))));
             assert_eq!(flow.rx.ack(false).0, Some(1));
             assert!(matches!(once(left.write(b"x")), Poll::Ready(Ok(1))));
+            assert!(matches!(once(table.as_mut()), Poll::Ready(Ok(_))));
             drop(pressure);
             pair.a.input(&mut pair.env, peer, reply.data).await.unwrap();
         } else {
@@ -2360,7 +2377,7 @@ fn stream_events(env: &SimEnv) -> Vec<Typed> {
 }
 
 #[tokio::test]
-async fn stream_events_count_opens_resends_answers_requests_and_resets() {
+async fn stream_counts_cover_opens_resends_answers_requests_and_resets() {
     use crate::driver::metrics::AddressBytes;
     let mut pair = Pair::new();
     let (ours, theirs) = (
@@ -2370,6 +2387,7 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
     pair.a.count_into(ours.clone());
     pair.b.count_into(theirs.clone());
     pair.b.listen(8080).unwrap();
+    let start = pair.env.now();
     let (id, left) = pair
         .a
         .open(&mut pair.env, pair.remote.clone(), 3211, 8080)
@@ -2382,6 +2400,8 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
     pair.sim.advance(retry - pair.env.now());
     assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
     let (_, _right) = pair.b.accept().unwrap();
+    // The stream waited on its answer from its first SYN to the second.
+    let opening = u64::try_from((retry - start).as_millis()).unwrap();
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(pair.a.is_established(id).unwrap());
     let events = ours.stream_events();
@@ -2390,18 +2410,15 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
         (1, 1, 1)
     );
     assert_eq!(events.first_answer.iter().sum::<u64>(), 1);
-    let typed = stream_events(&pair.env);
-    assert!(
-        matches!(
-            typed[..],
-            [
-                Typed::Opened,
-                Typed::Timeout,
-                Typed::SynResent,
-                Typed::Answered { ms: 9000 }
-            ]
-        ),
-        "{typed:?}"
+    // Opens, repeats and answers are in the address's status; only the
+    // sender's timeout is reported, once the answer is heard.
+    use crate::events::StreamSignal;
+    assert_eq!(
+        stream_events(&pair.env),
+        [Typed::Signal {
+            signal: StreamSignal::Timeout,
+            count: 1
+        }]
     );
     assert_eq!(theirs.stream_events().incoming_accepted, 1);
     // An answer is not an open of the peer's own.
@@ -2426,19 +2443,34 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(pair.a.is_established(refused).is_err());
     use crate::events::{OpenFailure, ResetCause};
+    // The peer had reported nothing yet; ours waits out its interval.
+    assert_eq!(
+        stream_events(&pair.env),
+        [Typed::ResetSent {
+            cause: ResetCause::Refused,
+            count: 1
+        }]
+    );
+    pair.sim.advance(tally::EVERY);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
     assert_eq!(
         stream_events(&pair.env),
         [
-            Typed::Opened,
-            Typed::ResetSent {
-                cause: ResetCause::Refused
-            },
-            Typed::ResetReceived,
             Typed::OpenFailed {
-                cause: OpenFailure::Reset
+                cause: OpenFailure::Reset,
+                count: 1
+            },
+            Typed::ResetReceived { count: 1 },
+            Typed::Held {
+                limit: crate::events::SendLimit::Opening,
+                ms: opening,
             },
         ]
     );
+    // Nothing moved since: nothing more is sent.
+    pair.sim.advance(tally::EVERY);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    assert_eq!(stream_events(&pair.env), []);
     let theirs = theirs.stream_events();
     assert_eq!((theirs.incoming_refused, theirs.resets_sent), (1, 1));
     let ours = ours.stream_events();
@@ -2479,4 +2511,233 @@ async fn a_destination_turns_live_with_its_first_stream_and_idle_with_its_last()
     pair.a.revoke();
     assert_eq!(pair.a.peer_changes(), None);
     assert_eq!(pair.a.peer_changes.order.len(), 0);
+}
+
+#[tokio::test]
+async fn an_idle_stream_holds_its_own_state_and_nothing_up_front() {
+    let mut pair = Pair::new();
+    let used = |pair: &Pair| {
+        (
+            pair.budget.used(Class::Streams),
+            pair.budget.used(Class::Control),
+        )
+    };
+    let before = used(&pair);
+    let first = pair.connect().await;
+    let one = used(&pair);
+    // Each end holds one stream, its destination's only one.
+    assert_eq!(one.0 - before.0, 2 * IDLE_STREAM_BYTES);
+    assert_eq!(one.1 - before.1, 2 * FIN_BYTES);
+    let second = pair.connect().await;
+    let two = used(&pair);
+    assert_eq!(two.0 - one.0, 2 * (IDLE_STREAM_BYTES - PEER_BYTES));
+    assert_eq!(two.1 - one.1, 2 * FIN_BYTES);
+    assert!(IDLE_STREAM_BYTES <= 10 * 1024);
+    drop((first, second));
+}
+
+#[tokio::test]
+async fn the_open_past_the_limit_is_refused_by_the_budget_and_open_streams_go_on() {
+    let mut pair = Pair::new();
+    let mut connected = vec![pair.connect().await, pair.connect().await];
+    let mut dialing = Vec::new();
+    while pair.a.stream_count() < pair.a.limit() {
+        let (_, handle) = pair
+            .a
+            .open(&mut pair.env, pair.remote.clone(), 0, 0)
+            .unwrap();
+        dialing.push(handle);
+    }
+    assert!(matches!(
+        pair.a.open(&mut pair.env, pair.remote.clone(), 0, 0),
+        Err(Error::Budget(crate::budget::Error::Exhausted(
+            Class::Streams
+        )))
+    ));
+    assert_eq!(pair.a.stream_count(), pair.a.limit());
+    for (left, _) in &mut connected {
+        left.write_u8(7).await.unwrap();
+    }
+    while forward(&mut pair.env, &mut pair.a, &mut pair.b).await {}
+    for (_, right) in &mut connected {
+        assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(7))));
+    }
+    assert_eq!(pair.a.stream_count(), pair.a.limit());
+    drop(dialing);
+}
+
+/// A destination of its own for each `index`.
+fn destination(index: u32) -> Bytes {
+    let mut seed = [7; 32];
+    seed[..4].copy_from_slice(&index.to_le_bytes());
+    let key = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let mut dest = vec![9; 391];
+    dest[352..384].copy_from_slice(key.public_key().as_ref());
+    dest[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+    dest.into()
+}
+
+#[tokio::test]
+async fn a_second_address_shrinks_room_for_new_streams_and_closes_none() {
+    let mut pair = Pair::new();
+    pair.a.cap = None;
+    let _first = pair.budget.address();
+    let alone = pair.a.limit();
+    let mut handles = Vec::new();
+    let open = |pair: &mut Pair, index: u32| {
+        pair.a
+            .open(&mut pair.env, destination(index), 0, 0)
+            .map(|(_, handle)| handle)
+    };
+    let held = alone * 3 / 4;
+    for index in 0..held as u32 {
+        handles.push(open(&mut pair, index).unwrap());
+    }
+
+    let _second = pair.budget.address();
+    let shared = pair.a.limit();
+    assert_eq!(shared, alone / 2);
+    assert!(held > shared);
+    // Every stream stays; none is admitted above the new share.
+    assert_eq!(pair.a.stream_count(), held);
+    assert!(matches!(
+        open(&mut pair, u32::MAX),
+        Err(Error::Budget(crate::budget::Error::Exhausted(
+            Class::Streams
+        )))
+    ));
+    assert_eq!(pair.a.stream_count(), held);
+
+    // Below the share again, it admits.
+    handles.truncate(shared - 1);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    while pair.a.completed().is_some() {}
+    assert_eq!(pair.a.stream_count(), shared - 1);
+    handles.push(open(&mut pair, u32::MAX).unwrap());
+    assert!(matches!(
+        open(&mut pair, u32::MAX - 1),
+        Err(Error::Budget(crate::budget::Error::Exhausted(
+            Class::Streams
+        )))
+    ));
+}
+
+#[tokio::test]
+async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
+    use crate::events::{PathChange, SendLimit};
+    let via = [crate::tunnels::TunnelId::fixture(1)];
+    let grants = [(via[0], 8192)];
+    let leases = [weaver_i2p_proto::lease::Lease {
+        gateway: crate::RouterHash::new([3; 32]),
+        tunnel: 9,
+        expires: 600,
+    }];
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let mut seen = stream_events(&pair.env);
+    left.write_all(&[1; MTU]).await.unwrap();
+    let (_, token) = pair
+        .a
+        .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+        .await
+        .unwrap()
+        .unwrap();
+    token.unwrap().sent(pair.env.now());
+    // The peer's lease is gone before the next packet.
+    left.write_all(&[2; MTU]).await.unwrap();
+    let lost = pair.env.now();
+    assert!(
+        pair.a
+            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &[])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    seen.extend(stream_events(&pair.env));
+    // It comes back, and the stream takes it at its next lookup.
+    let token = loop {
+        pair.sim
+            .advance(pair.a.next_deadline().unwrap() - pair.env.now());
+        if let Some((_, Some(token))) = pair
+            .a
+            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap()
+        {
+            break token;
+        }
+    };
+    let back = pair.env.now();
+    token.sent(back);
+    seen.extend(stream_events(&pair.env));
+    pair.sim.advance(tally::EVERY);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    seen.extend(stream_events(&pair.env));
+    let mut paths = [0; 2];
+    for event in &seen {
+        if let Typed::Path { change, count } = event {
+            paths[*change as usize] += count;
+        }
+    }
+    assert_eq!(
+        (
+            paths[PathChange::Chosen as usize],
+            paths[PathChange::Left as usize]
+        ),
+        (2, 1),
+        "{seen:?}"
+    );
+    // The stream waited on a path from the loss to its return.
+    let held: u64 = seen
+        .iter()
+        .filter_map(|event| match event {
+            Typed::Held {
+                limit: SendLimit::Path,
+                ms,
+            } => Some(*ms),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(
+        held,
+        u64::try_from((back - lost).as_millis()).unwrap(),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn streams_that_close_give_back_their_charge_and_their_tables_room() {
+    let mut pair = Pair::new();
+    pair.a.cap = None;
+    let used = |pair: &Pair| {
+        (
+            pair.budget.used(Class::Streams),
+            pair.budget.used(Class::Control),
+        )
+    };
+    let (before, room) = (used(&pair), pair.a.room());
+    let mut handles = Vec::new();
+    for index in 0..1000 {
+        let (_, handle) = pair
+            .a
+            .open(&mut pair.env, destination(index), 0, 0)
+            .unwrap();
+        handles.push(handle);
+    }
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    let full = pair.a.room();
+    assert!(full >= 1000 * 4, "{full}");
+    assert!(used(&pair).0 > before.0);
+    drop(handles);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    while pair.a.completed().is_some() {}
+    while pair.a.peer_changes().is_some() {}
+    assert_eq!(pair.a.stream_count(), 0);
+    assert_eq!(used(&pair), before);
+    // Each table keeps at most its floor once empty.
+    assert!(
+        pair.a.room() <= room + 16 * shrink::FLOOR,
+        "{} of {full}, idle {room}",
+        pair.a.room()
+    );
 }

@@ -31,13 +31,13 @@ mod output;
 mod pacing;
 mod pipe;
 mod scheduler;
+mod shrink;
+mod tally;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(crate) mod trace;
 mod window;
 
-use crate::events::{Event, OpenFailure, Stream, StreamEnd};
+use crate::events::{OpenFailure, StreamEnd};
 pub(crate) use dispatch::{Dispatch, Receipt};
 #[cfg(test)]
 pub(crate) use dispatch::{measure_paths, measure_resends, observed_paths, observed_resends};
@@ -45,17 +45,82 @@ use flow::{Kind, Prepared};
 pub(crate) use pacing::{LEASE_LEAD, Path};
 use pipe::{Mail, Ready};
 pub use pipe::{Opened, ReadMark};
-use window::{Receive, SendWindow, WINDOW};
+use window::{Receive, Reserve, SendWindow};
 
 const ACK_DELAY: Duration = Duration::from_millis(50);
 const BACKLOG_AGE: Duration = Duration::from_secs(10);
-const MAX_REJECTIONS: usize = 16;
+/// Pending resets, and listener handoffs, per sixteen streams of the
+/// limit, and never fewer than 16.
+const PER_SIXTEEN: usize = 16;
 // One bounded set of deferred packets plus one pump output batch.
 const TRANSIENT_SLOTS: usize = crate::address::PENDING + 8;
 const ACK_BYTES: usize = 1280;
 const SIGNED_BYTES: usize = 1024;
+// What the reservation keeps once the SYN is acknowledged: the FIN (115
+// bytes) and its allocation headers.
+const FIN_BYTES: usize = 256;
+// A stream's own state: its flow and the cells it shares with its handle
+// (retirement flag, progress marker), with their allocation headers.
+const FLOW_BYTES: usize = size_of::<Flow>() + 256;
+// A stream's entries in the address's indexes, with bucket and growth
+// slack: the flow map, its destination's list, the open, incoming,
+// backlog and timer indexes, the ready, full and dispatch queues, the
+// local-path set, its destination's lookup and its tunnel's set.
+const INDEX_BYTES: usize = 2
+    * (size_of::<(u32, Box<Flow>)>()
+        + 1
+        + size_of::<u32>()
+        + size_of::<u32>()
+        + 1
+        + size_of::<((DestHash, u32), u32)>()
+        + 1
+        + size_of::<(Instant, u32)>()
+        + 2 * size_of::<Option<(Instant, u32, u32)>>()
+        + size_of::<u32>()
+        + 2 * (size_of::<(u32, [Option<u32>; 2])>() + 1)
+        + size_of::<(u32, usize)>()
+        + 1
+        + 3 * (size_of::<u32>() + 1));
+// A destination's entries, with bucket slack: its stream list, its held
+// count and the shared counter, a pending change, its lookup, and its
+// pacing entry with kept leases.
+const PEER_BYTES: usize = 2
+    * (size_of::<(DestHash, Peer)>()
+        + 1
+        + size_of::<(DestHash, Arc<std::sync::atomic::AtomicUsize>)>()
+        + 1
+        + size_of::<std::sync::atomic::AtomicUsize>()
+        + 16
+        + size_of::<(DestHash, Option<Liveness>)>()
+        + 1
+        + size_of::<DestHash>())
+    + scheduler::LOOKUP_BYTES
+    + pacing::PEER_METER_BYTES;
+/// Streams bytes an idle stream holds when it is its destination's only
+/// stream: its flow, indexes, mailbox and lease meter, and the
+/// destination's entries. What it buffers, and its slot tables while it
+/// has packets in them, are charged as they are held.
+pub(crate) const IDLE_STREAM_BYTES: usize =
+    FLOW_BYTES + INDEX_BYTES + pipe::MAIL_BYTES + pacing::LEASE_METER_BYTES + PEER_BYTES;
+// A queued reset and its charge, with growth slack.
+const REPLY_BYTES: usize = 2 * size_of::<(Reply, Option<Charge>)>();
+/// How long a stream whose slot table the budget refused waits to ask
+/// again.
+const TABLE_RETRY: Duration = Duration::from_millis(250);
+
+/// Resets that may wait to be sent, and incoming streams handed to a
+/// listener at once, for a stream limit.
+pub(crate) fn per_limit(limit: usize) -> usize {
+    (limit / PER_SIXTEEN).max(PER_SIXTEEN)
+}
 const PER_PEER: usize = 32;
 const IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// The refusal an open meets at the address's stream limit: the budget's,
+/// for the share of it the limit stands for.
+fn at_limit() -> Error {
+    Error::Budget(crate::budget::Error::Exhausted(Class::Streams))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -149,6 +214,10 @@ struct Flow {
     idle: Instant,
     // When our first SYN went out, until the peer answers.
     syn_at: Option<Instant>,
+    // When to ask again for the slot table the budget refused.
+    table_retry: Option<Instant>,
+    // What holds the next send, and since when.
+    held: Option<(limits::Limit, Instant)>,
     // The only distinct signed packets are the SYN (at most 540 bytes
     // with our 391-byte destination) and FIN (115). Reserve both in case
     // a queued SYN retransmission outlives its ACK. Retries share bytes.
@@ -163,6 +232,13 @@ struct Flow {
     silent: bool,
     silence_changed: bool,
     _charge: Charge,
+}
+
+/// A destination's live streams on this address, by their position, and
+/// what is charged for them: its entries and lease meters.
+struct Peer {
+    ids: Vec<u32>,
+    charge: Charge,
 }
 
 struct Reply {
@@ -208,12 +284,16 @@ impl PeerChanges {
     }
 
     fn pop(&mut self) -> Option<(DestHash, Liveness)> {
+        let mut found = None;
         while let Some(peer) = self.order.pop_front() {
             if let Some(Some(change)) = self.pending.remove(&peer) {
-                return Some((peer, change));
+                found = Some((peer, change));
+                break;
             }
         }
-        None
+        shrink::trim(&mut self.order);
+        shrink::trim(&mut self.pending);
+        found
     }
 }
 
@@ -222,11 +302,13 @@ pub struct Streams {
     budget: Budget,
     workers: Arc<Workers>,
     generation: Generation,
-    limit: usize,
+    // A ceiling below the share, for tests that fill the table.
+    #[cfg(test)]
+    cap: Option<usize>,
     listener: Option<u16>,
     // Retired flows release their charge even when the map retains its buckets.
     flows: HashMap<u32, Box<Flow>>,
-    per_peer: HashMap<DestHash, Vec<u32>>,
+    per_peer: HashMap<DestHash, Peer>,
     peer_changes: PeerChanges,
     // Bytes each destination's streams hold ahead of their holes.
     held: HashMap<DestHash, Arc<std::sync::atomic::AtomicUsize>>,
@@ -236,14 +318,18 @@ pub struct Streams {
     backlog: BTreeSet<(Instant, u32)>,
     timers: crate::timers::Timers<Instant, u32>,
     ready: Arc<Ready>,
-    rejects: VecDeque<Reply>,
+    // The first `PER_SIXTEEN` are within the address's own charge.
+    rejects: VecDeque<(Reply, Option<Charge>)>,
     scheduler: scheduler::Scheduler,
     pacing: pacing::Pacing,
-    meter_charge: Option<Charge>,
+    reserve: Arc<Reserve>,
     transient: Arc<Charge>,
     revoked: bool,
     counts: Arc<AddressBytes>,
-    events: crate::events::Outbox,
+    tally: tally::Tally,
+    // The clock of the address's last turn, where a stream that closes
+    // outside one ends the span of its last limit.
+    turn: Option<Instant>,
     _charge: Charge,
 }
 
@@ -254,26 +340,23 @@ impl Streams {
         budget: Budget,
         workers: Arc<Workers>,
         generation: Generation,
-        limit: usize,
     ) -> Result<Self> {
-        if limit == 0 {
-            return Err(Error::Full);
-        }
-        // Include retained per-peer ID vectors, their bucket slack, kept
-        // tunnel estimates and pending listener replies, even with no
-        // active streams.
-        let bytes = limit
-            .checked_mul(1024 + 64 + PER_PEER * size_of::<u32>())
-            .and_then(|n| n.checked_add(8192 + wire::MAX_PACKET * 2 + pacing::GRANT_BYTES))
-            .ok_or(Error::Full)?;
-        let charge = budget.charge(Class::Control, bytes)?;
+        // The address's own state and frame scratch, its kept tunnel
+        // estimates and its first pending resets. Each stream and
+        // destination charges its own entries as it joins.
+        let charge = budget.charge(
+            Class::Control,
+            8192 + wire::MAX_PACKET * 2 + pacing::GRANT_BYTES + PER_SIXTEEN * REPLY_BYTES,
+        )?;
+        let reserve = Arc::new(Reserve::new(&budget)?);
         let transient = Arc::new(budget.charge(Class::Control, TRANSIENT_SLOTS * ACK_BYTES)?);
         Ok(Self {
             local: Arc::new(Local::new(local, &signing_seed)?),
             budget,
             workers,
             generation,
-            limit,
+            #[cfg(test)]
+            cap: None,
             listener: None,
             flows: HashMap::new(),
             per_peer: HashMap::new(),
@@ -283,18 +366,37 @@ impl Streams {
             completed: VecDeque::new(),
             incoming: HashMap::new(),
             backlog: BTreeSet::new(),
-            timers: crate::timers::Timers::new(limit),
+            timers: crate::timers::Timers::lazy(),
             ready: Arc::default(),
             rejects: VecDeque::new(),
             scheduler: scheduler::Scheduler::new(),
             pacing: pacing::Pacing::default(),
-            meter_charge: None,
+            reserve,
             transient,
             revoked: false,
             counts: Arc::default(),
-            events: crate::events::Outbox::default(),
+            tally: tally::Tally::default(),
+            turn: None,
             _charge: charge,
         })
+    }
+
+    /// Entries the address's tables can hold without growing.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.flows.capacity()
+            + self.per_peer.capacity()
+            + self.held.capacity()
+            + self.unreported.capacity()
+            + self.completed.capacity()
+            + self.incoming.capacity()
+            + self.rejects.capacity()
+            + self.peer_changes.order.capacity()
+            + self.peer_changes.pending.capacity()
+            + self.timers.len()
+            + self.ready.room()
+            + self.scheduler.room()
+            + self.pacing.room()
     }
 
     /// Count stream events into the address's totals.
@@ -367,18 +469,6 @@ impl Streams {
         Some((flow.peer, flow.mail.open()))
     }
 
-    // The map retains its high-water capacity until the last stream
-    // closes. Reserve two meters per stream, including bucket slack.
-    fn reserve_meters(&mut self) -> Result<()> {
-        if self.meter_charge.is_none() {
-            self.meter_charge = Some(
-                self.budget
-                    .charge(Class::Streams, self.limit * pacing::METER_BYTES)?,
-            );
-        }
-        Ok(())
-    }
-
     pub fn open(
         &mut self,
         env: &mut impl Env,
@@ -387,30 +477,68 @@ impl Streams {
         to_port: u16,
     ) -> Result<(u32, Opened)> {
         self.active()?;
-        if self.unreported.len() >= self.limit {
-            return Err(Error::Full);
+        if self.unreported.len() >= self.limit() {
+            return Err(at_limit());
         }
         let verifier = Verifier::destination(&peer)?;
-        let flow = self.allocate(env, verifier, from_port, to_port)?;
-        self.reserve_meters()?;
+        let mut flow = self.allocate(env, verifier, from_port, to_port)?;
+        self.join(&mut flow)?;
         let id = flow.id;
         let handle = flow.mail.open();
-        #[cfg(test)]
-        trace::opened(id);
         self.unreported.insert(id);
-        let mut flow = flow;
-        let ids = self.per_peer.entry(flow.peer).or_default();
-        if ids.is_empty() {
-            self.peer_changes.push(flow.peer, Liveness::First);
-        }
-        flow.peer_slot = ids.len();
-        ids.push(id);
-        self.held
-            .entry(flow.peer)
-            .or_insert_with(|| flow.rx.peer_held().clone());
         self.flows.insert(id, Box::new(flow));
         self.ready.push(id);
         Ok((id, handle))
+    }
+
+    /// The streams this address may hold now: its share of the Streams
+    /// class, read at each admission, so another address joining shrinks
+    /// the room for new streams and tears down none.
+    pub(crate) fn limit(&self) -> usize {
+        let share = self.budget.streams_per_address();
+        #[cfg(test)]
+        if let Some(cap) = self.cap {
+            return share.min(cap);
+        }
+        share
+    }
+
+    /// Send the counts that moved, at most once per report interval.
+    fn report(&mut self, env: &impl Env) {
+        self.tally.held(&mut self.scheduler.held);
+        self.tally.paths(&mut self.scheduler.paths);
+        self.tally.report(env);
+    }
+
+    /// Enter `flow` in its destination's list, charging the destination's
+    /// entries for its first stream and a lease meter for each of its
+    /// first `pacing::LEASES`.
+    fn join(&mut self, flow: &mut Flow) -> Result<()> {
+        let meter = |budget: &Budget| budget.charge(Class::Streams, pacing::LEASE_METER_BYTES);
+        let entry = match self.per_peer.entry(flow.peer) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let peer = entry.into_mut();
+                if peer.ids.len() < pacing::LEASES {
+                    peer.charge.merge(meter(&self.budget)?)?;
+                }
+                peer
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let mut charge = self.budget.charge(Class::Streams, PEER_BYTES)?;
+                charge.merge(meter(&self.budget)?)?;
+                self.peer_changes.push(flow.peer, Liveness::First);
+                entry.insert(Peer {
+                    ids: Vec::new(),
+                    charge,
+                })
+            }
+        };
+        flow.peer_slot = entry.ids.len();
+        entry.ids.push(flow.id);
+        self.held
+            .entry(flow.peer)
+            .or_insert_with(|| flow.rx.peer_held().clone());
+        Ok(())
     }
 
     /// The next destination that gained its first live stream or lost its
@@ -424,6 +552,8 @@ impl Streams {
     pub fn completed(&mut self) -> Option<u32> {
         let id = self.completed.pop_front()?;
         self.unreported.remove(&id);
+        shrink::trim(&mut self.completed);
+        shrink::trim(&mut self.unreported);
         Some(id)
     }
 
@@ -438,8 +568,14 @@ impl Streams {
     }
 
     fn allocate(&self, env: &mut impl Env, verifier: Verifier, from: u16, to: u16) -> Result<Flow> {
-        if self.flows.len() >= self.limit
-            || self.per_peer.get(&verifier.hash()).map_or(0, Vec::len) >= PER_PEER
+        if self.flows.len() >= self.limit() {
+            return Err(at_limit());
+        }
+        if self
+            .per_peer
+            .get(&verifier.hash())
+            .map_or(0, |peer| peer.ids.len())
+            >= PER_PEER
         {
             return Err(Error::Full);
         }
@@ -455,10 +591,15 @@ impl Streams {
                 .then_some(id)
             })
             .ok_or(Error::Full)?;
-        const { assert!(size_of::<Flow>() <= 2048) };
-        let charge = self
-            .budget
-            .charge(Class::Streams, WINDOW * 2 * size_of::<usize>() + 2048)?;
+        let limits = limits::Limits::new(env.now());
+        let charge = self.budget.charge(
+            Class::Streams,
+            FLOW_BYTES
+                + INDEX_BYTES
+                + limits
+                    .as_ref()
+                    .map_or(0, |_| size_of::<limits::Limits>() + 64),
+        )?;
         let mail = Mail::new(id, self.budget.clone(), self.ready.clone())?;
         let held = self.held.get(&verifier.hash()).cloned().unwrap_or_default();
         Ok(Flow {
@@ -473,7 +614,7 @@ impl Streams {
             tx: SendWindow::new(),
             lane: pacing::Lane::new(id),
             peer_slot: 0,
-            rx: Receive::new(&self.budget, held)?,
+            rx: Receive::new(&self.budget, self.reserve.clone(), held),
             ack: None,
             unacked: 0,
             gap_repeats: 0,
@@ -483,10 +624,12 @@ impl Streams {
             linger: None,
             idle: env.now() + IDLE,
             syn_at: None,
+            table_retry: None,
+            held: None,
             choked: false,
             resume_at: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
-            limits: limits::Limits::new(env.now()),
+            limits,
             sent_bytes: 0,
             choke_said: false,
             moved: None,
@@ -565,7 +708,7 @@ impl Streams {
         decoded: Decoded,
     ) -> Result<()> {
         let out = self.take(env, peer, decoded);
-        self.events.flush(env);
+        self.report(env);
         out
     }
 
@@ -578,10 +721,11 @@ impl Streams {
         let remote = packet.receive_id;
         let id = self.identify(peer, packet.send_id, remote, from, to)?;
         let now = env.now();
+        self.turn = Some(now);
         if let Some(id) = id {
             if packet.reset {
                 self.counts.stream(StreamEvent::ResetReceived);
-                self.emit(Stream::ResetReceived);
+                self.tally.reset_received();
                 self.remove(id, StreamEnd::Reset);
                 return Ok(());
             }
@@ -614,11 +758,18 @@ impl Streams {
                 limits.heard();
             }
             let received = flow.input(packet, now, &self.budget);
+            // Once the SYN is acknowledged only the FIN may need signing.
+            if flow.tx.syn_acked()
+                && flow.signed.bytes() > FIN_BYTES
+                && let Some(signed) = Arc::get_mut(&mut flow.signed)
+                && let Ok(fin) = signed.take(FIN_BYTES)
+            {
+                flow.signed = Arc::new(fin);
+            }
             if flow.tx.undone != undone {
                 self.counts.stream(StreamEvent::TimeoutUndone);
-                self.events.emit(Event::Stream(Stream::TimeoutUndone));
             }
-            flow.report(&mut self.events);
+            flow.report(&mut self.tally);
             // An established stream can process the peer's ACK even if
             // another waiter claims the freed bytes before rx does.
             if received.is_ok()
@@ -629,11 +780,6 @@ impl Streams {
                     if let Some(limits) = &mut flow.limits {
                         limits.advanced();
                     }
-                    #[cfg(test)]
-                    trace::record(id, now, |bin| {
-                        bin.acks += 1;
-                        bin.acked_cost += flow.tx.delivered - before;
-                    });
                     self.pacing.feedback(
                         &mut flow.lane,
                         now,
@@ -658,8 +804,6 @@ impl Streams {
                 if let Some(at) = flow.syn_at.take() {
                     let wait = now.saturating_duration_since(at);
                     self.counts.answered_after(wait);
-                    let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
-                    self.events.emit(Event::Stream(Stream::Answered { ms }));
                 }
                 self.completed.push_back(id);
             }
@@ -667,10 +811,11 @@ impl Streams {
             if !packet.syn {
                 return Err(Error::Unknown);
             }
+            let limit = self.limit();
             if self.listener.is_none_or(|port| port != 0 && port != to)
-                || self.flows.len() >= self.limit
-                || self.incoming.len() >= self.limit.div_ceil(2)
-                || self.per_peer.get(&peer).map_or(0, Vec::len) >= PER_PEER / 2
+                || self.flows.len() >= limit
+                || self.incoming.len() >= limit.div_ceil(2)
+                || self.per_peer.get(&peer).map_or(0, |peer| peer.ids.len()) >= PER_PEER / 2
             {
                 self.counts.stream(StreamEvent::IncomingRefused);
                 self.queue_reset(Reply {
@@ -686,21 +831,12 @@ impl Streams {
             let mut flow = self.allocate(env, received.signer.ok_or(Error::Peer)?, to, from)?;
             flow.tx.span = span;
             flow.input(packet, now, &self.budget)?;
-            self.reserve_meters()?;
+            self.join(&mut flow)?;
             let id = flow.id;
             flow.backlog = Some((now, id));
             self.counts.stream(StreamEvent::IncomingAccepted);
             self.backlog.insert((now, id));
             self.incoming.insert((peer, remote), id);
-            let ids = self.per_peer.entry(peer).or_default();
-            if ids.is_empty() {
-                self.peer_changes.push(peer, Liveness::First);
-            }
-            flow.peer_slot = ids.len();
-            ids.push(id);
-            self.held
-                .entry(peer)
-                .or_insert_with(|| flow.rx.peer_held().clone());
             self.flows.insert(id, Box::new(flow));
             self.ready.push(id);
         }
@@ -708,10 +844,18 @@ impl Streams {
     }
 
     fn queue_reset(&mut self, reply: Reply) {
-        if self.rejects.len() < MAX_REJECTIONS {
-            self.rejects.push_back(reply);
-            self.ready.notify.notify_one();
-        }
+        let charge = match self.rejects.len() {
+            n if n < PER_SIXTEEN => None,
+            n if n < per_limit(self.limit()) => {
+                match self.budget.charge(Class::Control, REPLY_BYTES) {
+                    Ok(charge) => Some(charge),
+                    Err(_) => return,
+                }
+            }
+            _ => return,
+        };
+        self.rejects.push_back((reply, charge));
+        self.ready.notify.notify_one();
     }
 
     fn reject(&mut self, id: u32, cause: crate::events::ResetCause) {
@@ -728,31 +872,19 @@ impl Streams {
         self.remove(id, StreamEnd::Aborted);
     }
 
-    fn emit(&mut self, event: Stream) {
-        self.events.emit(Event::Stream(event));
-    }
-
     fn remove(&mut self, id: u32, end: StreamEnd) {
         if let Some(mut flow) = self.flows.remove(&id) {
-            self.events.emit(Event::Stream(if flow.remote == 0 {
-                Stream::OpenFailed {
-                    cause: match end {
-                        StreamEnd::Reset => OpenFailure::Reset,
-                        StreamEnd::TimedOut | StreamEnd::Idle => OpenFailure::TimedOut,
-                        StreamEnd::Invalid => OpenFailure::Invalid,
-                        StreamEnd::Closed | StreamEnd::Aborted => OpenFailure::Abandoned,
-                    },
-                }
+            if flow.remote == 0 {
+                self.tally.open_failed(match end {
+                    StreamEnd::Reset => OpenFailure::Reset,
+                    StreamEnd::TimedOut | StreamEnd::Idle => OpenFailure::TimedOut,
+                    StreamEnd::Invalid => OpenFailure::Invalid,
+                    StreamEnd::Closed | StreamEnd::Aborted => OpenFailure::Abandoned,
+                });
             } else {
-                Stream::Closed {
-                    end,
-                    bytes: flow.sent_bytes + flow.rx.taken,
-                    rtt_ms: flow
-                        .tx
-                        .smoothed()
-                        .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
-                }
-            }));
+                self.tally
+                    .closed(end, flow.sent_bytes + flow.rx.taken, flow.tx.smoothed());
+            }
             let error = match end {
                 StreamEnd::Closed => None,
                 StreamEnd::Reset => Some(ErrorKind::ConnectionReset),
@@ -760,19 +892,25 @@ impl Streams {
                 StreamEnd::Idle | StreamEnd::TimedOut => Some(ErrorKind::TimedOut),
                 StreamEnd::Invalid => Some(ErrorKind::InvalidData),
             };
+            if let (Some((limit, since)), Some(turn)) = (flow.held, self.turn) {
+                self.scheduler.held[limit as usize] += turn.saturating_duration_since(since);
+            }
             self.scheduler.remove(id, flow.peer);
             self.pacing.release(&mut flow.lane);
             if self.flows.is_empty() {
                 self.pacing.idle();
-                self.meter_charge = None;
             }
-            let ids = self.per_peer.get_mut(&flow.peer).unwrap();
-            debug_assert_eq!(ids[flow.peer_slot], id);
-            ids.swap_remove(flow.peer_slot);
-            if let Some(&moved) = ids.get(flow.peer_slot) {
+            let entry = self.per_peer.get_mut(&flow.peer).unwrap();
+            debug_assert_eq!(entry.ids[flow.peer_slot], id);
+            if entry.ids.len() <= pacing::LEASES {
+                drop(entry.charge.take(pacing::LEASE_METER_BYTES));
+            }
+            entry.ids.swap_remove(flow.peer_slot);
+            shrink::trim(&mut entry.ids);
+            if let Some(&moved) = entry.ids.get(flow.peer_slot) {
                 self.flows.get_mut(&moved).unwrap().peer_slot = flow.peer_slot;
             }
-            if ids.is_empty() {
+            if entry.ids.is_empty() {
                 self.per_peer.remove(&flow.peer);
                 self.held.remove(&flow.peer);
                 self.peer_changes.push(flow.peer, Liveness::Last);
@@ -782,6 +920,9 @@ impl Streams {
                 self.ready.notify.notify_one();
             }
             self.timers.release(flow.timer);
+            if self.flows.is_empty() {
+                self.timers.reset();
+            }
             if let Some(key) = flow.backlog {
                 self.backlog.remove(&key);
             }
@@ -789,6 +930,10 @@ impl Streams {
                 self.incoming.remove(&(flow.peer, flow.remote));
             }
             flow.mail.retire(error);
+            shrink::trim(&mut self.flows);
+            shrink::trim(&mut self.per_peer);
+            shrink::trim(&mut self.held);
+            shrink::trim(&mut self.incoming);
         }
     }
 
@@ -798,7 +943,7 @@ impl Streams {
         self.listener = None;
         self.rejects.clear();
         self.pacing = pacing::Pacing::default();
-        self.meter_charge = None;
+        self.reserve = Arc::default();
         for (_, flow) in self.flows.drain() {
             self.scheduler.remove(flow.id, flow.peer);
             self.timers.release(flow.timer);
@@ -807,6 +952,7 @@ impl Streams {
             }
             flow.mail.retire(Some(ErrorKind::ConnectionAborted));
         }
+        self.timers.reset();
         self.backlog.clear();
         self.incoming.clear();
         for (peer, _) in self.per_peer.drain() {

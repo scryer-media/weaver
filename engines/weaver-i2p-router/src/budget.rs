@@ -65,8 +65,9 @@ pub(crate) const ADDRESS_PACKETS: usize = 1024 * 1024;
 /// the router directory cannot leave it unable to learn any.
 pub(crate) const ADDRESS_DIRECTORY: usize = 16 * 1024;
 /// Streams bytes an address plans per stream when it sizes its stream
-/// table. A stream's held Streams charge stays within it.
-pub(crate) const STREAM_BYTES: usize = 32 * 1024;
+/// table: what an idle stream holds as its destination's only stream.
+/// What a stream buffers is charged as it is held.
+pub(crate) const STREAM_BYTES: usize = crate::streaming::IDLE_STREAM_BYTES;
 
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.
@@ -398,9 +399,17 @@ impl Budget {
     }
 
     /// An even share of the general Sessions bytes among the addresses
-    /// holding a claim, counted in reservations of `each` bytes.
-    pub(crate) fn session_share(&self, each: usize) -> usize {
-        self.share(Class::Sessions, each)
+    /// holding a claim.
+    pub(crate) fn session_share_bytes(&self) -> usize {
+        self.share(Class::Sessions, 1)
+    }
+
+    /// The peer records one address may hold: its even share, at their
+    /// largest, of the half of the general Directory bytes the router's
+    /// own rows leave by default, and always at least one.
+    pub(crate) fn lease_rows_per_address(&self) -> usize {
+        self.share(Class::Directory, 2 * crate::address::PEER_BYTES)
+            .max(1)
     }
 
     /// The streams one address may hold: its even share of the general

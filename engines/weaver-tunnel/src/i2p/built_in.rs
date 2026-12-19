@@ -90,7 +90,9 @@ fn fault(error: Error) -> Fault {
         Error::Down => Fault::Lost(Lost::RouterDown),
         Error::Closed => Fault::Lost(Lost::Closed),
         Error::Settings => Fault::Settings,
-        Error::Busy | Error::Name(names::Error::Full) => Fault::Busy,
+        Error::Busy | Error::Sessions | Error::Records | Error::Name(names::Error::Full) => {
+            Fault::Busy
+        }
         Error::Unreachable => Fault::Unreached(Unreached::Session),
         Error::Open(cause) => Fault::Unreached(cause),
         Error::Listener => Fault::Lost(Lost::Closed),

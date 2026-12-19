@@ -201,7 +201,6 @@ impl<E: Env + Sync> Pump<E> {
                 budget.clone(),
                 work,
                 generation,
-                budget.streams_per_address(),
             )
             .map_err(|_| Error::Busy)?;
             let signer =
@@ -378,6 +377,16 @@ impl<E: Env + Sync> Pump<E> {
     }
 
     fn finish(&mut self) {
+        // A peer's sessions are pinned while it has a live stream. The
+        // changes wait in the streams while a worker holds the sessions.
+        if let Some(crypto) = self.crypto.as_mut() {
+            while let Some((peer, liveness)) = self.streams.peer_changes() {
+                match liveness {
+                    crate::streaming::Liveness::First => crypto.pin(peer),
+                    crate::streaming::Liveness::Last => crypto.unpin(peer),
+                }
+            }
+        }
         while let Some(id) = self.streams.completed() {
             if let Some((stream, dial)) = self.connecting.remove(&id) {
                 if !self.streams.is_established(id).unwrap_or(false) {

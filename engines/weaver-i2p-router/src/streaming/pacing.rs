@@ -374,8 +374,6 @@ impl Meter {
             Mode::Cruise(phase) => self.mode = Mode::Cruise((phase + 1) % CYCLE.len() as u8),
         }
         self.drained();
-        #[cfg(test)]
-        self.trace(now, sample);
         self.round_start = now;
         self.round_bytes = 0;
         self.round_lost = 0;
@@ -403,26 +401,6 @@ impl Meter {
 
     fn lost(&mut self, cost: u64) {
         self.round_lost += cost;
-    }
-
-    #[cfg(test)]
-    fn trace(&self, now: Instant, sample: u64) {
-        static TRACE: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var_os("WEAVER_I2P_TRACE_PACING").is_some());
-        if *TRACE {
-            eprintln!(
-                "pacing round={} users={} sample={sample} rate={} mode={:?} min_rtt_us={} cap={} flight={} lost={} round_ms={}",
-                self.round,
-                self.users,
-                self.bandwidth(),
-                self.mode,
-                self.min_rtt().as_micros(),
-                self.cap(),
-                self.flight,
-                self.round_lost,
-                now.duration_since(self.round_start).as_millis(),
-            );
-        }
     }
 
     // An unused path wins first. For occupied paths, balance stream
@@ -453,21 +431,25 @@ const KEPT_TUNNELS: usize = 2 * crate::address::MAX_QUANTITY as usize;
 /// default (`TunnelPoolSettings.DEFAULT_QUANTITY`) and 5 by i2pd's
 /// (`DEFAULT_INBOUND_TUNNELS_QUANTITY`, Destination.h). 4 keeps a Java
 /// peer's lease set across one rotation and most of an i2pd peer's, at a
-/// fixed charge per stream. Provisional until the lab's loss cells settle
+/// fixed charge per destination. Provisional until the lab's loss cells settle
 /// it.
 const KEPT_LEASES: usize = 4;
-// Kept tunnel meters and the attached set, with bucket slack.
+// Tunnel meters, kept or in use, and the attached set, with bucket slack.
+// A stream on a tunnel that leaves the attached set moves off it.
 pub(super) const GRANT_BYTES: usize =
     2 * KEPT_TUNNELS * (size_of::<(Hop, Meter)>() + size_of::<TunnelId>() * 2 + 2);
-// Per stream: its two active meters and a destination's kept leases, its
-// entry in the tunnel index and its destination's entry, with bucket slack.
-pub(super) const METER_BYTES: usize = 2
-    * ((2 + KEPT_LEASES) * (size_of::<(Hop, Meter)>() + 1)
-        + size_of::<(TunnelId, HashSet<u32>)>()
-        + size_of::<u32>()
-        + size_of::<(DestHash, Peer)>()
-        + KEPT_LEASES * size_of::<Hop>()
-        + 3);
+/// The leases one destination publishes at most (`MAX_NUM_LEASES`,
+/// LeaseSet.h): the lease meters its streams can hold in use.
+pub(super) const LEASES: usize = 16;
+/// One lease meter in use, with bucket slack. A destination's first
+/// `LEASES` streams each hold one; tunnel meters are the address's own,
+/// within `GRANT_BYTES`.
+pub(super) const LEASE_METER_BYTES: usize = 2 * (size_of::<(Hop, Meter)>() + 1);
+/// A destination's entry and its kept leases' meters, with bucket slack.
+pub(super) const PEER_METER_BYTES: usize = 2
+    * (size_of::<(DestHash, Peer)>()
+        + 1
+        + KEPT_LEASES * (size_of::<(Hop, Meter)>() + 1 + size_of::<Hop>()));
 
 /// Seconds before its end at which a lease stops taking new streams, and
 /// a destination is looked up again: i2pd's `LEASE_ENDDATE_THRESHOLD`.
@@ -517,8 +499,6 @@ pub(super) enum Flight {
 
 #[derive(Default)]
 pub(super) struct Lane {
-    #[cfg(test)]
-    pub trace_id: u32,
     pub id: u32,
     peer: Option<DestHash>,
     pub path: Option<Path>,
@@ -564,6 +544,15 @@ impl Lane {
 }
 
 impl Pacing {
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.meters.capacity()
+            + self.on_via.capacity()
+            + self.peers.capacity()
+            + self.attached.capacity()
+            + self.kept.capacity()
+    }
+
     pub fn idle(&mut self) {
         debug_assert!(self.meters.values().all(|m| m.users == 0) && self.peers.is_empty());
         self.on_via = HashMap::new();
@@ -670,6 +659,9 @@ impl Pacing {
         ids.remove(&lane.id);
         if ids.is_empty() {
             self.on_via.remove(&path.via);
+            super::shrink::trim(&mut self.on_via);
+        } else {
+            super::shrink::trim(ids);
         }
         let entry = self.peers.get_mut(&peer).unwrap();
         entry.lanes -= 1;
@@ -677,7 +669,9 @@ impl Pacing {
             for hop in self.peers.remove(&peer).unwrap().kept {
                 self.meters.remove(&hop);
             }
+            super::shrink::trim(&mut self.peers);
         }
+        super::shrink::trim(&mut self.meters);
     }
 
     #[cfg(test)]
@@ -1039,20 +1033,6 @@ impl Pacing {
                 std::cmp::Ordering::Equal => Limit::Tied,
             });
         }
-        #[cfg(test)]
-        trace::record(lane.trace_id, now, |bin| {
-            // Clocks run concurrently. Report only the limiting wait and
-            // count ties separately, once per booking, never per wakeup.
-            if at > now {
-                let limiting = match due[0].cmp(&due[1]) {
-                    std::cmp::Ordering::Greater => 0,
-                    std::cmp::Ordering::Less => 1,
-                    std::cmp::Ordering::Equal => 2,
-                };
-                bin.wait_us[limiting] += at.duration_since(now).as_micros();
-            }
-            bin.rate = hops.map(|hop| self.meters[&hop].bandwidth());
-        });
         if at == now && repair.is_some() {
             lane.repairing_since.get_or_insert(now);
         }

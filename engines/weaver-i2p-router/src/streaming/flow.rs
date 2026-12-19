@@ -37,41 +37,44 @@ impl Drop for Flow {
 }
 
 impl Flow {
-    pub(super) fn limit(&mut self, state: limits::Limit, now: Instant) {
+    /// Note what holds the next send. Returns the span of the limit this
+    /// one ends.
+    pub(super) fn limit(
+        &mut self,
+        state: limits::Limit,
+        now: Instant,
+    ) -> Option<(limits::Limit, std::time::Duration)> {
         if let Some(limits) = &mut self.limits {
             limits.set(state, now);
+        }
+        match self.held {
+            Some((current, _)) if current == state => None,
+            previous => {
+                self.held = Some((state, now));
+                previous.map(|(current, since)| (current, now.saturating_duration_since(since)))
+            }
         }
     }
 
     /// Hand over what the sender met since the last report. Each count is
     /// at most a few per packet heard or sent.
-    pub(super) fn report(&mut self, events: &mut crate::events::Outbox) {
-        use crate::events::{LossRule, Outbox};
-        let mut emit = |event, times: u32| {
-            for _ in 0..times.min(Outbox::LIMIT as u32) {
-                events.emit(Event::Stream(event));
-            }
-        };
+    pub(super) fn report(&mut self, tally: &mut super::tally::Tally) {
+        use crate::events::{LossRule, StreamSignal};
         let signals = std::mem::take(&mut self.tx.signals);
-        emit(Stream::ChokeReceived, signals.chokes);
-        emit(Stream::Timeout, signals.timeouts);
-        emit(Stream::TailProbe, signals.tail_probes);
-        for (rule, packets) in [
-            (LossRule::Time, signals.lost_time),
-            (LossRule::Tail, signals.lost_tail),
-        ] {
-            emit(
-                Stream::LossDetected { rule, packets },
-                u32::from(packets > 0),
-            );
-        }
+        tally.signal(StreamSignal::ChokeReceived, signals.chokes);
+        tally.signal(StreamSignal::Timeout, signals.timeouts);
+        tally.signal(StreamSignal::TailProbe, signals.tail_probes);
+        tally.lost(LossRule::Time, signals.lost_time);
+        tally.lost(LossRule::Tail, signals.lost_tail);
         if let Some((half, cause)) = self.moved.take() {
-            emit(Stream::PathMoved { half, cause }, 1);
+            tally.path_moved(half, cause);
         }
         if std::mem::take(&mut self.silence_changed) {
-            emit(
-                Stream::Blackout {
-                    entered: self.silent,
+            tally.signal(
+                if self.silent {
+                    StreamSignal::BlackoutEntered
+                } else {
+                    StreamSignal::BlackoutLeft
                 },
                 1,
             );
@@ -190,11 +193,6 @@ impl Flow {
         if !had_gap || advanced {
             self.gap_repeats = 0;
         }
-        #[cfg(test)]
-        trace::record(self.id, now, |bin| {
-            bin.incoming += 1;
-            bin.gaps += usize::from(self.rx.has_gaps());
-        });
         if !immediate || self.rx.closed || self.rx.blocked {
             // New in-order data shows progress. An old duplicate or
             // standalone ACK does not establish that a resume arrived.
@@ -276,6 +274,13 @@ impl Flow {
         } else {
             return Ok(None);
         };
+        // A packet the window keeps needs its slot table. Refused, the
+        // stream asks again after `TABLE_RETRY`.
+        if !matches!(kind, Kind::Ack) && !self.tx.reserve(&self.mail.budget) {
+            self.table_retry = Some(now + TABLE_RETRY);
+            return Ok(None);
+        }
+        self.table_retry = None;
         if packet.seq == u32::MAX {
             return Err(Error::Sequence);
         }
@@ -335,11 +340,6 @@ impl Flow {
         }
         self.choked = self.rx.blocked;
         if matches!(kind, Kind::Ack) {
-            #[cfg(test)]
-            trace::record(self.id, now, |bin| {
-                bin.replies += 1;
-                bin.selective += usize::from(self.rx.has_gaps());
-            });
             return;
         }
         self.idle = now + IDLE;
@@ -369,6 +369,7 @@ impl Flow {
             self.resume_at,
             self.backlog.map(|(at, _)| at + BACKLOG_AGE),
             self.linger,
+            self.table_retry,
             Some(self.idle),
         ]
         .into_iter()

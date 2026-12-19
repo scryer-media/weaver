@@ -11,9 +11,10 @@ use std::sync::Arc;
 use weaver_server_core::proxies::network_metrics::i2p::events::{
     Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial, Direction, Events, Garlic,
     Histogram, IssueReason, Label, LeaseSource, LinkError, Lookup, LookupKind, LossRule, MoveCause,
-    Near, OpenFailure, Pass, PathHalf, Pool, RecordSource, Refusal, Removal, ResetCause, Role,
-    SIZE_BOUNDS_BYTES, SessionPhase, Side, Signal, StreamEnd, Termination, Transport, Trigger,
-    admissions, build_results, dial_results, garlic_events, lookup_results, tunnel_tests,
+    Near, OpenFailure, Pass, PathChange, PathHalf, Pool, RecordSource, Refusal, Removal,
+    ResetCause, Role, SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd,
+    Termination, Transport, Trigger, admissions, build_results, dial_results, garlic_events,
+    lookup_results, tunnel_tests,
 };
 
 pub(super) fn transport(value: Transport) -> &'static str {
@@ -339,6 +340,30 @@ pub(super) fn move_cause(value: MoveCause) -> &'static str {
     }
 }
 
+pub(super) fn send_limit(value: SendLimit) -> &'static str {
+    match value {
+        SendLimit::App => "app",
+        SendLimit::Opening => "opening",
+        SendLimit::Choke => "choke",
+        SendLimit::Window => "window",
+        SendLimit::Ring => "ring",
+        SendLimit::Path => "path",
+        SendLimit::Receipts => "receipts",
+        SendLimit::Local => "local",
+        SendLimit::Lease => "lease",
+        SendLimit::Tied => "tied",
+        SendLimit::Probe => "probe",
+        SendLimit::Sending => "sending",
+    }
+}
+
+pub(super) fn path_change(value: PathChange) -> &'static str {
+    match value {
+        PathChange::Chosen => "chosen",
+        PathChange::Left => "left",
+    }
+}
+
 pub(super) fn signal(value: Signal) -> &'static str {
     match value {
         Signal::ChokeSent => "choke_sent",
@@ -388,7 +413,7 @@ fn histogram(
 
 /// Every family [`render_events`] writes.
 #[cfg(test)]
-static FAMILIES: [&super::encode::MetricFamily; 35] = [
+static FAMILIES: [&super::encode::MetricFamily; 37] = [
     &f::I2P_DIALS_STARTED,
     &f::I2P_DIALS,
     &f::I2P_DIAL_DURATION,
@@ -423,6 +448,8 @@ static FAMILIES: [&super::encode::MetricFamily; 35] = [
     &f::I2P_STREAM_LOST_PACKETS,
     &f::I2P_STREAM_PATH_MOVES,
     &f::I2P_STREAM_SIGNALS,
+    &f::I2P_STREAM_HELD_SECONDS,
+    &f::I2P_STREAM_PATHS,
     &f::I2P_EVENT_RING_SKIPPED,
 ];
 
@@ -686,6 +713,20 @@ fn render_streams(out: &mut Encoder, r: (&'static str, &'static str), events: &E
             events.stream_signals(s),
         );
     }
+    for &limit in SendLimit::VALUES {
+        out.sample_f64(
+            &f::I2P_STREAM_HELD_SECONDS,
+            &[r, ("limit", send_limit(limit))],
+            events.stream_held_ms(limit) as f64 / 1000.0,
+        );
+    }
+    for &change in PathChange::VALUES {
+        out.sample(
+            &f::I2P_STREAM_PATHS,
+            &[r, ("change", path_change(change))],
+            events.stream_paths(change),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -738,6 +779,8 @@ mod tests {
         distinct(PathHalf::VALUES.iter().copied(), path_half);
         distinct(MoveCause::VALUES.iter().copied(), move_cause);
         distinct(Signal::VALUES.iter().copied(), signal);
+        distinct(SendLimit::VALUES.iter().copied(), send_limit);
+        distinct(PathChange::VALUES.iter().copied(), path_change);
     }
 
     #[test]

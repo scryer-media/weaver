@@ -143,16 +143,7 @@ impl Receipt {
 
     pub(crate) fn sent(mut self, at: Instant) {
         #[cfg(test)]
-        {
-            self.sample.sent();
-            super::trace::record(self.id, at, |bin| match self.sample {
-                Sample::Repair(_) => bin.repairs += 1,
-                Sample::Fresh { probe, .. } => {
-                    bin.fresh += 1;
-                    bin.probes += usize::from(probe);
-                }
-            });
-        }
+        self.sample.sent();
         self.finish(Some(at));
     }
 

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 pub(super) const BURST: u32 = super::PER_PEER as u32;
 pub(super) const INTERVAL: u32 = 15;
-pub(super) const CAPACITY: usize = super::MAX_SESSIONS;
+pub(super) const CAPACITY: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Openings {
