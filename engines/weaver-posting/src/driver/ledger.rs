@@ -429,6 +429,9 @@ pub(super) struct OnServer {
     // no lane of it was left and one redial was allowed, whose refusal sets
     // it aside.
     doubt: Option<bool>,
+    // That one redial has been dialled and has not yet ended: no other new
+    // lane is dialled to the server until its refusal or answer.
+    redial_out: bool,
 }
 
 // One server's connection faults in a row, and when its next new lane may be
@@ -1571,6 +1574,7 @@ impl State {
         if self.refused.len() <= server.0 {
             self.refused.resize(server.0 + 1, None);
         }
+        self.on_server_mut(server).redial_out = false;
         if self.refused[server.0].is_none() {
             let on = self.on_server_now(server);
             let redialled = on.doubt == Some(true);
@@ -1668,6 +1672,57 @@ impl State {
     // Whether `server` refused the job on one connection and is in doubt.
     pub(super) fn doubted(&self, server: ServerId) -> bool {
         self.on_server_now(server).doubt.is_some()
+    }
+
+    // Whether the one redial of `server`, in doubt with no lane left, has
+    // been dialled and has not ended.
+    pub(super) fn redial_out(&self, server: ServerId) -> bool {
+        let on = self.on_server_now(server);
+        on.doubt == Some(true) && on.redial_out
+    }
+
+    // Whether a new lane from `servers` (any server, when none is named)
+    // waits for a redial that is out: every one of them has one out, or,
+    // with none named, any server has.
+    pub(super) fn waits_for_redial(&self, servers: &[ServerId]) -> bool {
+        if servers.is_empty() {
+            (0..self.on_servers.len()).any(|index| self.redial_out(ServerId(index)))
+        } else {
+            servers.iter().all(|&server| self.redial_out(server))
+        }
+    }
+
+    // A new lane is about to be dialled from `servers` (any server, when
+    // none is named): each of them owed its one redial now has it out. The
+    // servers it was taken for.
+    pub(super) fn take_redials(&mut self, servers: &[ServerId]) -> Vec<ServerId> {
+        let owed = |on: &OnServer| on.doubt == Some(true) && !on.redial_out && on.live == 0;
+        let taken: Vec<ServerId> = if servers.is_empty() {
+            (0..self.on_servers.len())
+                .map(ServerId)
+                .filter(|&server| owed(&self.on_server_now(server)))
+                .collect()
+        } else {
+            servers
+                .iter()
+                .copied()
+                .filter(|&server| owed(&self.on_server_now(server)))
+                .collect()
+        };
+        for &server in &taken {
+            self.on_server_mut(server).redial_out = true;
+        }
+        taken
+    }
+
+    // The dial `taken` was out for ended without a lane of, or a refusal
+    // from, each of them but `kept`: each may be redialled again.
+    pub(super) fn give_back_redials(&mut self, taken: &[ServerId], kept: Option<ServerId>) {
+        for &server in taken {
+            if Some(server) != kept {
+                self.on_server_mut(server).redial_out = false;
+            }
+        }
     }
 
     // The pool dials `server` no new lane after a refused login, as the one
@@ -1806,6 +1861,7 @@ impl State {
     fn server_answered(&mut self, server: ServerId) {
         if let Some(on) = self.on_servers.get_mut(server.0) {
             on.doubt = None;
+            on.redial_out = false;
         }
         if let Some(redial) = self.redials.get_mut(server.0) {
             *redial = Redial {

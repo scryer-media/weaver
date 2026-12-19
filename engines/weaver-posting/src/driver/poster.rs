@@ -54,6 +54,9 @@ enum NoLaneNow {
     RouteDown,
     // Ask again at once.
     Again,
+    // Every server a new lane may come from has its one redial out after a
+    // refusal: wait until it ends.
+    RedialOut,
     // Every server a lane may come from is backing off after connection
     // faults: wait until one may be dialled.
     BackingOff,
@@ -485,7 +488,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
     ) -> Result<&'l mut BlockingPostLane, NoLaneNow> {
         let shared = &self.ledger.shared;
         if lane.is_none() {
-            let (clear, signal) = {
+            let (clear, signal, redials) = {
                 let mut state = shared.lock();
                 // No lane opens while the lanes switch, nor from servers read
                 // before they did.
@@ -504,6 +507,9 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                         if state.dial_block(server, now).is_some() {
                             return Err(NoLaneNow::Again);
                         }
+                        if state.redial_out(server) {
+                            return Err(NoLaneNow::RedialOut);
+                        }
                         Some(vec![server])
                     }
                     None => {
@@ -516,20 +522,30 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                         if state.redial_wait(&usable, now).is_some() {
                             return Err(NoLaneNow::BackingOff);
                         }
-                        let backing_off =
-                            usable.iter().any(|&server| state.backing_off(server, now));
+                        // A server whose one redial is out is dialled no
+                        // other lane until it ends.
+                        let ready: Vec<ServerId> = usable
+                            .iter()
+                            .copied()
+                            .filter(|&server| !state.backing_off(server, now))
+                            .collect();
+                        if state.waits_for_redial(&ready) {
+                            return Err(NoLaneNow::RedialOut);
+                        }
+                        let redial_out = ready.iter().any(|&server| state.redial_out(server));
+                        let backing_off = ready.len() != usable.len();
                         let set_aside = usable.len() != self.servers.len();
-                        (backing_off || set_aside).then(|| {
-                            usable
-                                .iter()
-                                .copied()
-                                .filter(|&server| !state.backing_off(server, now))
+                        (backing_off || set_aside || redial_out).then(|| {
+                            ready
+                                .into_iter()
+                                .filter(|&server| !state.redial_out(server))
                                 .collect::<Vec<_>>()
                         })
                     }
                 };
+                let redials = state.take_redials(clear.as_deref().unwrap_or(&self.servers));
                 state.lanes_open += 1;
-                (clear, Arc::clone(&state.lane_signal))
+                (clear, Arc::clone(&state.lane_signal), redials)
             };
             let acquired = match &clear {
                 Some(servers) => self.run.lanes.acquire_from(servers, &signal),
@@ -537,6 +553,19 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             };
             if acquired.is_err() {
                 self.lane_closed();
+            }
+            // The redials taken for this dial stay out only for the server
+            // that gave the lane or refused it.
+            if !redials.is_empty() {
+                let kept = match &acquired {
+                    Ok(lane) => Some(lane.server_id()),
+                    Err(NoLane::Stop { server, .. }) => Some(*server),
+                    Err(_) => None,
+                };
+                let mut state = shared.lock();
+                state.give_back_redials(&redials, kept);
+                drop(state);
+                shared.woken.notify_all();
             }
             match acquired {
                 Ok(acquired) => {
@@ -738,7 +767,23 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             }
             NoLaneNow::BackingOff => self.wait_redial(),
             NoLaneNow::SetAside => self.wait_set_aside(),
+            NoLaneNow::RedialOut => self.wait_redial_out(),
             NoLaneNow::Stopped | NoLaneNow::Again => {}
+        }
+    }
+
+    // Every server a new lane may come from has its one redial out: wait
+    // until one ends, the lanes switch or the job ends.
+    fn wait_redial_out(&self) {
+        let shared = &self.ledger.shared;
+        let mut state = shared.lock();
+        while !state.finished() && !state.switching && !shared.halted() {
+            let now = self.run.clock.now();
+            let usable = state.usable(&self.servers, now);
+            if !state.waits_for_redial(&usable) {
+                return;
+            }
+            state = self.run.clock.wait(&shared.woken, state, None);
         }
     }
 
