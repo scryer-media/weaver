@@ -29,8 +29,8 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The most routers an exploratory lookup lists as excluded: one answer's
-/// worth. Java lists up to 20 and i2pd reads up to 512.
+/// The most floodfills an exploratory lookup lists as already asked.
+/// i2pd reads up to 512.
 pub const MAX_EXCLUDED: usize = 16;
 
 /// Request only a RouterInfo, with direct delivery over the authenticated

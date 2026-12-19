@@ -503,7 +503,7 @@ async fn a_tunnel_lookup_is_sealed_garlic_and_a_plaintext_answer_confirms_nothin
 }
 
 #[tokio::test]
-async fn an_exploratory_lookup_lists_the_known_routers_near_the_key_and_takes_16_referrals() {
+async fn an_exploratory_lookup_is_flagged_and_takes_16_referrals() {
     use crate::directory::tests::{floodfill, peer as router};
     let budget = Budget::new(64).unwrap();
     let workers = Workers::new(budget.clone()).unwrap();
@@ -530,19 +530,8 @@ async fn an_exploratory_lookup_lists_the_known_routers_near_the_key_and_takes_16
     let body = lookup.payload;
     assert_eq!(&body[..32], key.as_bytes());
     assert_eq!(&body[32..64], LOCAL.as_bytes());
-    // Exploratory, answered directly, listing the 16 known routers
-    // nearest the key.
-    assert_eq!(body[64], 0x0c);
-    assert_eq!(u16::from_be_bytes([body[65], body[66]]), 16);
-    let listed: Vec<_> = body[67..]
-        .chunks_exact(32)
-        .map(|h| RouterHash::new(h.try_into().unwrap()))
-        .collect();
-    let known: Vec<_> = dir.iter().map(Verified::hash).collect();
-    assert_eq!(
-        listed,
-        routing::closest(key.as_bytes(), NOW / 1000, &known, 16).unwrap()
-    );
+    // Exploratory, answered directly, with no floodfill asked before.
+    assert_eq!(&body[64..], &[0x0c, 0, 0]);
     // The floodfill names 16 routers this directory lacks; all are taken.
     let mut reply = key.as_bytes().to_vec();
     reply.push(16);
