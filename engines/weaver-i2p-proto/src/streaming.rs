@@ -349,6 +349,15 @@ impl Local {
         self.hash
     }
 
+    pub fn destination(&self) -> &[u8] {
+        &self.destination
+    }
+
+    pub(crate) fn sign(&self, message: &[u8]) -> Option<[u8; 64]> {
+        let signature = self.key.try_sign(message).ok()?;
+        signature.as_ref().try_into().ok()
+    }
+
     /// One stored DEFLATE block keeps torrent data byte-for-byte and
     /// avoids compression CPU and scratch space on every write.
     pub fn encode(&self, p: &Packet, peer: DestHash, from: u16, to: u16, rto: u8) -> Result<Bytes> {

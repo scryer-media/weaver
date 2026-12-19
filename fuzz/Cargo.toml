@@ -97,6 +97,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "i2p_datagram"
+path = "fuzz_targets/i2p_datagram.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "i2p_ratchet"
 path = "fuzz_targets/i2p_ratchet.rs"
 test = false

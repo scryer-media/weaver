@@ -181,6 +181,11 @@ impl<'a> Mapping<'a> {
         Ok(Self(bytes))
     }
 
+    /// The pairs as they appear on the wire, without the length prefix.
+    pub(crate) fn wire(&self) -> &'a [u8] {
+        self.0
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&'a [u8], &'a [u8])> + use<'a> {
         let mut pairs = Reader(self.0);
         std::iter::from_fn(move || Self::pair(&mut pairs).ok())

@@ -12,6 +12,7 @@
 
 pub mod build;
 pub mod cipher;
+pub mod datagram;
 pub mod elligator;
 pub mod frame;
 pub mod i2np;
