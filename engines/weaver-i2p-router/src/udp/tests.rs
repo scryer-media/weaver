@@ -1065,6 +1065,15 @@ async fn repeated_challenges_from_one_prefix_leave_room_for_another_without_ampl
     );
 }
 
+/// The connection IDs `session_request(.., local, ..)` carries, as the
+/// responder reads them.
+fn seen(local: u64) -> weaver_i2p_proto::ssu2::handshake::Ids {
+    weaver_i2p_proto::ssu2::handshake::Ids {
+        local: local + 1,
+        remote: local,
+    }
+}
+
 /// A Session Request to `to` offering `token`, with a fresh ephemeral.
 fn session_request(env: &mut SimEnv, to: &Verified, local: u64, token: u64) -> Bytes {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};
@@ -1089,13 +1098,19 @@ async fn a_retry_token_admits_one_session_request() {
     let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
     b.hub.allow_incoming(true);
     let from = address(3);
-    let token = b.hub.retry_token(&mut b.env, from);
+    let token = b.hub.retry_token(&mut b.env, from, seen(20));
     let first = session_request(&mut c.env, &b.info, 20, token);
-    let again = session_request(&mut c.env, &b.info, 22, token);
+    let again = session_request(&mut c.env, &b.info, 20, token);
     assert!(b.hub.admits(&mut b.env, from, first));
-    // The same token again, under a new ephemeral, is answered with a
-    // new Retry and never reaches key agreement.
+    // The same request again, under a new ephemeral, is answered with a
+    // Retry naming the same spent token and never reaches key agreement.
+    let sent = b.hub.outgoing();
     assert!(!b.hub.admits(&mut b.env, from, again));
+    assert_eq!(b.hub.outgoing(), sent + 1);
+    assert_eq!(b.hub.retry_token(&mut b.env, from, seen(20)), token);
+    // The token answers only the IDs it was minted for.
+    let moved = session_request(&mut c.env, &b.info, 22, token);
+    assert!(!b.hub.admits(&mut b.env, from, moved));
 }
 
 #[tokio::test]
@@ -1112,20 +1127,21 @@ async fn a_retry_token_refused_for_capacity_is_spent_and_the_host_needs_a_new_re
         .clone()
         .try_acquire_many_owned(u32::try_from(slots.available_permits()).unwrap())
         .unwrap();
-    let token = b.hub.retry_token(&mut b.env, from);
+    let token = b.hub.retry_token(&mut b.env, from, seen(22));
     let refused = session_request(&mut c.env, &b.info, 22, token);
     assert!(!b.hub.admits(&mut b.env, from, refused));
     drop(held);
-    // The capacity is back, but the token was spent when it matched:
-    // the resend is answered with a new Retry, not key agreement.
+    // The capacity is back, but the token was spent when it matched: a
+    // replay of the request is answered with a Retry naming the same
+    // spent token, not key agreement.
     let sent = b.hub.outgoing();
-    let again = session_request(&mut c.env, &b.info, 24, token);
+    let again = session_request(&mut c.env, &b.info, 22, token);
     assert!(!b.hub.admits(&mut b.env, from, again));
     assert_eq!(b.hub.outgoing(), sent + 1);
-    // Retry tokens are minted per 8-second bucket, so the new one
-    // differs from the spent one once the bucket turns.
-    sim.advance(Duration::from_secs(8));
-    let fresh = b.hub.retry_token(&mut b.env, from);
+    assert_eq!(b.hub.retry_token(&mut b.env, from, seen(22)), token);
+    // The host's next attempt, under new connection IDs and in the same
+    // bucket, is minted a different token, and that one works.
+    let fresh = b.hub.retry_token(&mut b.env, from, seen(26));
     assert_ne!(fresh, token);
     let request = session_request(&mut c.env, &b.info, 26, fresh);
     assert!(b.hub.admits(&mut b.env, from, request));
@@ -1139,7 +1155,7 @@ async fn a_spent_retry_token_stays_spent_when_the_wall_clock_steps_back() {
     b.hub.allow_incoming(true);
     let from = address(3);
     let minted = b.env.wall();
-    let token = b.hub.retry_token(&mut b.env, from);
+    let token = b.hub.retry_token(&mut b.env, from, seen(20));
     let first = session_request(&mut c.env, &b.info, 20, token);
     assert!(b.hub.admits(&mut b.env, from, first));
     // Three 8-second buckets on, a check forgets the spent set of the
@@ -1150,7 +1166,7 @@ async fn a_spent_retry_token_stays_spent_when_the_wall_clock_steps_back() {
     assert!(!b.hub.admits(&mut b.env, other, probe));
     // The wall clock returns to the bucket the token was minted in.
     sim.set_wall(minted);
-    let again = session_request(&mut c.env, &b.info, 24, token);
+    let again = session_request(&mut c.env, &b.info, 20, token);
     assert!(!b.hub.admits(&mut b.env, from, again));
 }
 
@@ -1357,7 +1373,19 @@ async fn a_newcomer_holding_an_issued_token_is_answered_while_spoofed_token_requ
             b.hub.grant(&b.env, address(1), 77).unwrap();
             77
         } else {
-            b.hub.retry_token(&mut b.env, address(1))
+            // a's connect draws its connection IDs first.
+            let mut next = a.env.fork();
+            let mut draw = || {
+                let mut bytes = [0; 8];
+                next.fill(&mut bytes);
+                u64::from_be_bytes(bytes)
+            };
+            let (local, remote) = (draw(), draw());
+            let ids = hs::Ids {
+                local: remote,
+                remote: local,
+            };
+            b.hub.retry_token(&mut b.env, address(1), ids)
         };
         // Spoofed Token Requests from sixteen prefixes, more than the
         // tokenless lane's burst, arrive first.

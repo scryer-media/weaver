@@ -171,6 +171,16 @@ pub(crate) struct SimEnv {
     seed: u64,
 }
 
+impl SimEnv {
+    /// An environment that draws what this one will draw next.
+    pub(crate) fn fork(&self) -> SimEnv {
+        SimEnv {
+            sim: self.sim.clone(),
+            seed: self.seed,
+        }
+    }
+}
+
 impl Env for SimEnv {
     fn now(&self) -> Instant {
         self.sim.world().now

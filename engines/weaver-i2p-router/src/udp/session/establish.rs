@@ -185,6 +185,7 @@ impl Admission {
     pub(super) fn issued(
         &mut self,
         from: SocketAddr,
+        ids: Ids,
         token: u64,
         accept: bool,
         now: Instant,
@@ -192,7 +193,7 @@ impl Admission {
         self.grants.matches(from, token, now)
             || (accept
                 && (self.sessions.matches(from, token, now)
-                    || self.minter.check(from, token, now).is_some()))
+                    || self.minter.check(from, ids, token, now).is_some()))
     }
 
     fn challenge(&mut self, env: &mut impl Env, from: SocketAddr, now: Instant) -> bool {
@@ -807,12 +808,14 @@ impl Hub {
         } else if a.sessions.matches(addr, offered, now) {
             Some(Used::Session)
         } else {
-            a.minter.check(addr, offered, now).map(Used::Retry)
+            a.minter.check(addr, ids, offered, now).map(Used::Retry)
         };
         // A Retry token is spent once it matches, whatever happens to the
         // request after: one refused by the challenge or capacity needs a
         // new Retry, so one token never buys more than one key agreement
-        // attempt.
+        // attempt. The token is bound to the request's connection IDs, so
+        // the host's next attempt, under new IDs, is minted a new one in
+        // the same bucket.
         if let (Some(_), Some(Used::Retry(bucket))) = (initial.ephemeral(), used) {
             self.core.admission.minter.spend(bucket, offered);
         }
@@ -840,7 +843,7 @@ impl Hub {
                 .core
                 .admission
                 .minter
-                .mint(addr, now)
+                .mint(addr, ids, now)
                 .ok_or(Error::Full)?;
             let retry = initial.retry(n, token, &body)?;
             // Never an amplifier: the answer is no larger than what asked.
@@ -893,11 +896,17 @@ impl Hub {
 
 #[cfg(test)]
 impl Hub {
-    /// The Retry token this router sends `addr` now.
-    pub(in super::super) fn retry_token(&mut self, env: &mut impl Env, addr: SocketAddr) -> u64 {
+    /// The Retry token this router sends `addr` now, for a request whose
+    /// connection IDs, as this router reads them, are `ids`.
+    pub(in super::super) fn retry_token(
+        &mut self,
+        env: &mut impl Env,
+        addr: SocketAddr,
+        ids: Ids,
+    ) -> u64 {
         let now = env.now();
         self.core.admission.minter.rotate(env, now);
-        self.core.admission.minter.mint(addr, now).unwrap().0
+        self.core.admission.minter.mint(addr, ids, now).unwrap().0
     }
 
     /// Counts one Retry towards `ip`'s prefix, as a spoofed source would.

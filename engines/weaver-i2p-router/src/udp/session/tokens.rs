@@ -2,7 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! SSU2 tokens. A Retry token is a keyed MAC of the peer's address,
-//! port and a time bucket, checked by recomputation, and spent once.
+//! port, the connection IDs of the request it answers and a time bucket,
+//! checked by recomputation, and spent once.
 //! Its buckets and secrets follow the monotonic clock: a wall clock
 //! that steps back cannot reopen a bucket whose spent tokens were
 //! already forgotten. A
@@ -29,8 +30,8 @@ const HOLD_MAX: u32 = 2 * EPOCH;
 /// next: for 8 to 16 seconds.
 pub(super) const RETRY_BUCKET: u32 = 8;
 /// Retry tokens spent per bucket. Only a token that verifies is
-/// recorded, and one verifies only for the address, port and bucket it
-/// was minted for: the sender must have received the Retry at that
+/// recorded, and one verifies only for the address, port, connection IDs
+/// and bucket it was minted for: the sender must have received the Retry at that
 /// address, so a spoofed source cannot add one. A full set refuses
 /// further tokens until its bucket passes, and the peer is sent a new
 /// Retry in the next one.
@@ -88,15 +89,22 @@ impl Minter {
         ];
     }
 
-    fn mac(key: &hmac::Key, addr: SocketAddr, bucket: u32) -> [u8; 8] {
-        let mut input = [0; 1 + 16 + 2 + 4];
+    // The connection IDs are part of the MAC: a peer keeps them from a
+    // Retry to the Session Request that answers it, and draws new ones
+    // for a new attempt, so a host whose token was spent on a refused
+    // attempt is minted a different one at once, while a replay of that
+    // request names the spent token again.
+    fn mac(key: &hmac::Key, addr: SocketAddr, ids: Ids, bucket: u32) -> [u8; 8] {
+        let mut input = [0; 1 + 16 + 2 + 16 + 4];
         input[0] = 1;
         input[1..17].copy_from_slice(&match addr.ip().to_canonical() {
             IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
             IpAddr::V6(v6) => v6.octets(),
         });
         input[17..19].copy_from_slice(&addr.port().to_be_bytes());
-        input[19..].copy_from_slice(&bucket.to_be_bytes());
+        input[19..27].copy_from_slice(&ids.local.to_be_bytes());
+        input[27..35].copy_from_slice(&ids.remote.to_be_bytes());
+        input[35..].copy_from_slice(&bucket.to_be_bytes());
         let tag = hmac::sign(key, &input);
         let mut token: [u8; 8] = tag.as_ref()[..8].try_into().unwrap();
         // Zero asks for a token in a Session Request and is never one.
@@ -106,9 +114,9 @@ impl Minter {
         token
     }
 
-    /// The Retry token for `addr` and the second since the origin it
-    /// stops being accepted at.
-    pub fn mint(&self, addr: SocketAddr, now: Instant) -> Option<(u64, u32)> {
+    /// The Retry token for a request from `addr` with `ids`, and the
+    /// second since the origin it stops being accepted at.
+    pub fn mint(&self, addr: SocketAddr, ids: Ids, now: Instant) -> Option<(u64, u32)> {
         let sec = self.seconds(now)?;
         let (epoch, key) = self.keys[0].as_ref()?;
         if *epoch != sec / EPOCH {
@@ -116,13 +124,17 @@ impl Minter {
         }
         let bucket = sec / RETRY_BUCKET;
         let expires = (bucket + 2).checked_mul(RETRY_BUCKET)?;
-        Some((u64::from_be_bytes(Self::mac(key, addr, bucket)), expires))
+        Some((
+            u64::from_be_bytes(Self::mac(key, addr, ids, bucket)),
+            expires,
+        ))
     }
 
     /// The bucket `token` was minted in, when it is a Retry token this
-    /// router issued to `addr`, is still accepted and was not spent.
-    /// Every candidate is compared, in constant time.
-    pub fn check(&mut self, addr: SocketAddr, token: u64, now: Instant) -> Option<u32> {
+    /// router issued to `addr` for a request with `ids`, is still
+    /// accepted and was not spent. Every candidate is compared, in
+    /// constant time.
+    pub fn check(&mut self, addr: SocketAddr, ids: Ids, token: u64, now: Instant) -> Option<u32> {
         let current = (self.seconds(now)? / RETRY_BUCKET).max(self.latest);
         self.latest = current;
         self.prune(current);
@@ -133,9 +145,11 @@ impl Minter {
                 .into_iter()
                 .flatten()
             {
-                let matched =
-                    constant_time::verify_slices_are_equal(&Self::mac(key, addr, bucket), &offered)
-                        .is_ok();
+                let matched = constant_time::verify_slices_are_equal(
+                    &Self::mac(key, addr, ids, bucket),
+                    &offered,
+                )
+                .is_ok();
                 if matched {
                     found = Some(bucket);
                 }
@@ -414,6 +428,11 @@ mod tests {
         SocketAddr::from(([192, 0, 2, n], 9000))
     }
 
+    const IDS: Ids = Ids {
+        local: 11,
+        remote: 12,
+    };
+
     fn secs(n: u32) -> Duration {
         Duration::from_secs(u64::from(n))
     }
@@ -426,32 +445,56 @@ mod tests {
         minter.rotate(&mut env, origin);
         let start = origin + secs(EPOCH / 2);
         minter.rotate(&mut env, start);
-        let (token, expires) = minter.mint(addr(1), start).unwrap();
+        let (token, expires) = minter.mint(addr(1), IDS, start).unwrap();
         let expires = origin + secs(expires);
-        assert_eq!(minter.check(addr(2), token, start), None);
+        assert_eq!(minter.check(addr(2), IDS, token, start), None);
         let other_port = SocketAddr::from(([192, 0, 2, 1], 9001));
-        assert_eq!(minter.check(other_port, token, start), None);
+        assert_eq!(minter.check(other_port, IDS, token, start), None);
         let last = expires - secs(1);
-        let bucket = minter.check(addr(1), token, last).unwrap();
+        let bucket = minter.check(addr(1), IDS, token, last).unwrap();
         // Spent once, it is never accepted again in its lifetime.
         minter.spend(bucket, token);
-        assert_eq!(minter.check(addr(1), token, last), None);
+        assert_eq!(minter.check(addr(1), IDS, token, last), None);
         // Unspent, it is still refused once its two buckets pass.
-        let (unspent, _) = minter.mint(addr(3), last).unwrap();
+        let (unspent, _) = minter.mint(addr(3), IDS, last).unwrap();
         assert_eq!(
-            minter.check(addr(3), unspent, expires + secs(RETRY_BUCKET)),
+            minter.check(addr(3), IDS, unspent, expires + secs(RETRY_BUCKET)),
             None
         );
         // A token minted at the end of an epoch is still accepted under
         // the next epoch's secret, and not after that one.
         let late = origin + secs(EPOCH - 1);
         minter.rotate(&mut env, late);
-        let (token, expires) = minter.mint(addr(1), late).unwrap();
+        let (token, expires) = minter.mint(addr(1), IDS, late).unwrap();
         let last = origin + secs(expires - 1);
         minter.rotate(&mut env, last);
-        assert!(minter.check(addr(1), token, last).is_some());
+        assert!(minter.check(addr(1), IDS, token, last).is_some());
         minter.rotate(&mut env, last + secs(EPOCH));
-        assert_eq!(minter.check(addr(1), token, last), None);
+        assert_eq!(minter.check(addr(1), IDS, token, last), None);
+    }
+
+    #[test]
+    fn a_retry_token_answers_only_the_connection_ids_it_was_minted_for() {
+        let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(5);
+        let start = env.now();
+        let mut minter = Minter::default();
+        minter.rotate(&mut env, start);
+        let (token, _) = minter.mint(addr(1), IDS, start).unwrap();
+        let swapped = Ids {
+            local: IDS.remote,
+            remote: IDS.local,
+        };
+        let other = Ids { local: 13, ..IDS };
+        assert_eq!(minter.check(addr(1), swapped, token, start), None);
+        assert_eq!(minter.check(addr(1), other, token, start), None);
+        // A new attempt, with new IDs, in the same bucket, is minted a
+        // different token, and spending one leaves the other unspent.
+        let (fresh, _) = minter.mint(addr(1), other, start).unwrap();
+        assert_ne!(fresh, token);
+        let bucket = minter.check(addr(1), IDS, token, start).unwrap();
+        minter.spend(bucket, token);
+        assert_eq!(minter.check(addr(1), IDS, token, start), None);
+        assert!(minter.check(addr(1), other, fresh, start).is_some());
     }
 
     #[test]
@@ -462,16 +505,16 @@ mod tests {
         minter.rotate(&mut env, start);
         let peer = |n: usize| SocketAddr::from(([198, 51, 100, n as u8], 9000 + n as u16));
         for n in 0..SPENT {
-            let (token, _) = minter.mint(peer(n), start).unwrap();
-            let bucket = minter.check(peer(n), token, start).unwrap();
+            let (token, _) = minter.mint(peer(n), IDS, start).unwrap();
+            let bucket = minter.check(peer(n), IDS, token, start).unwrap();
             minter.spend(bucket, token);
         }
-        let (token, _) = minter.mint(peer(SPENT), start).unwrap();
-        assert_eq!(minter.check(peer(SPENT), token, start), None);
+        let (token, _) = minter.mint(peer(SPENT), IDS, start).unwrap();
+        assert_eq!(minter.check(peer(SPENT), IDS, token, start), None);
         // The next bucket mints a new token with room to spend it.
         let next = start + secs(RETRY_BUCKET);
-        let (token, _) = minter.mint(peer(SPENT), next).unwrap();
-        assert!(minter.check(peer(SPENT), token, next).is_some());
+        let (token, _) = minter.mint(peer(SPENT), IDS, next).unwrap();
+        assert!(minter.check(peer(SPENT), IDS, token, next).is_some());
     }
 
     #[test]
@@ -480,23 +523,23 @@ mod tests {
         let start = env.now();
         let mut minter = Minter::default();
         minter.rotate(&mut env, start);
-        let (token, _) = minter.mint(addr(1), start).unwrap();
-        let bucket = minter.check(addr(1), token, start).unwrap();
+        let (token, _) = minter.mint(addr(1), IDS, start).unwrap();
+        let bucket = minter.check(addr(1), IDS, token, start).unwrap();
         minter.spend(bucket, token);
         // Both slots hold a bucket, and each later check prunes.
         for n in 1..=3 {
             let at = start + secs(n * RETRY_BUCKET);
             minter.rotate(&mut env, at);
-            let (other, _) = minter.mint(addr(2), at).unwrap();
-            let bucket = minter.check(addr(2), other, at).unwrap();
+            let (other, _) = minter.mint(addr(2), IDS, at).unwrap();
+            let bucket = minter.check(addr(2), IDS, other, at).unwrap();
             minter.spend(bucket, other);
-            assert_eq!(minter.check(addr(2), other, at), None);
-            assert_eq!(minter.check(addr(1), token, at), None);
+            assert_eq!(minter.check(addr(2), IDS, other, at), None);
+            assert_eq!(minter.check(addr(1), IDS, token, at), None);
         }
         // An instant read before the latest check counts as that check's
         // bucket, so the pruned bucket is never accepted again.
-        assert_eq!(minter.check(addr(1), token, start), None);
-        assert_eq!(minter.check(addr(1), token, start - secs(60)), None);
+        assert_eq!(minter.check(addr(1), IDS, token, start), None);
+        assert_eq!(minter.check(addr(1), IDS, token, start - secs(60)), None);
     }
 
     #[test]

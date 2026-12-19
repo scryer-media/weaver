@@ -685,8 +685,9 @@ fn admit(
     });
     let proved = pending
         || (!core.flights.contains_key(&addr)
-            && hs::offered_token(wire, target)
-                .is_some_and(|token| core.admission.issued(addr, token, core.accept, now)));
+            && hs::offered_token(wire, target).is_some_and(|(ids, token)| {
+                core.admission.issued(addr, ids, token, core.accept, now)
+            }));
     let lane = if proved { Gate::Token } else { Gate::Handshake };
     if !gates.open(lane) {
         return None;

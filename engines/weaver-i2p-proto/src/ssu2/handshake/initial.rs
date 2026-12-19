@@ -65,11 +65,12 @@ pub fn read_retry(target: &Target, ids: Ids, wire: &[u8], now: u64) -> Result<(u
     Ok((token, payload))
 }
 
-/// The nonzero token a Session Request offers, read from its long header
-/// alone: nothing is decrypted past the header and nothing is allocated.
+/// The connection IDs and the nonzero token a Session Request offers,
+/// read from its long header alone: nothing is decrypted past the header
+/// and nothing is allocated. The IDs are those `Initial::ids` reads.
 /// Untrusted, for choosing which allowance a datagram spends before it
 /// is parsed.
-pub fn offered_token(wire: &[u8], target: &Target) -> Option<u64> {
+pub fn offered_token(wire: &[u8], target: &Target) -> Option<(Ids, u64)> {
     const LONG: usize = Header::Long.size();
     if !(LONG + packet::SAMPLE..=MAX_PACKET).contains(&wire.len()) {
         return None;
@@ -83,8 +84,12 @@ pub fn offered_token(wire: &[u8], target: &Target) -> Option<u64> {
         && (2..=target.version).contains(&head[13])
         && head[14] == target.network
         && head[15] == 0;
+    let ids = Ids {
+        local: u64::from_be_bytes(*head.first_chunk()?),
+        remote: u64::from_be_bytes(*head[16..].first_chunk()?),
+    };
     let token = u64::from_be_bytes(*head[24..].first_chunk()?);
-    (request && token != 0).then_some(token)
+    (request && token != 0).then_some((ids, token))
 }
 
 /// Untrusted header fields, suitable for token lookup and replay checks.
