@@ -131,8 +131,8 @@ impl Run {
             checked: None,
             started,
             slots: Some(slots),
-            open: torrent.open.clone(),
             held: None,
+            closed_here: false,
             marked: None,
             reason: Err(Exit::Revoked),
             last: Default::default(),
@@ -189,8 +189,9 @@ struct Peer {
     checked: Option<Arc<AtomicBool>>,
     started: Instant,
     slots: Option<Slots>,
-    open: Arc<super::OpenChannels>,
-    held: Option<super::OpenChannel>,
+    held: Option<super::Engaged>,
+    /// This side began the close while the channel was still open.
+    closed_here: bool,
     marked: Option<SocketAddr>,
     reason: Result<Reason, Exit>,
     last: weaver_webrtc::connection::Counters,
@@ -296,7 +297,7 @@ impl Peer {
                 if let Some(slots) = self.slots.take() {
                     self.metrics.opened(self.dest.ours, self.started.elapsed());
                     self.channel.core.lock().admitted();
-                    self.held = Some(self.open.opened(self.dest.peer));
+                    self.held = Some(slots.engaged);
                     let link = self.channel.link(
                         addr,
                         Offer {
@@ -333,7 +334,9 @@ impl Peer {
                 }
                 closing = true;
                 self.channel.shutdown.cancel();
-                self.channel.core.lock().close(Instant::now());
+                let mut core = self.channel.core.lock();
+                self.closed_here = !matches!(core.state(), State::Closing | State::Closed(_));
+                core.close(Instant::now());
             }
             // Once the torrent is finished, only the last admitted path is
             // used. A refusal seen as it finishes falls back to that path.
@@ -466,6 +469,66 @@ impl Peer {
     }
 }
 
+impl Peer {
+    /// How a setup or an open channel ended, for the torrent's memory of
+    /// peer ids.
+    fn ending(&self) -> super::Ending {
+        if self.slots.is_some() {
+            return setup_ending(self.reason, self.channel.core.lock().timeout_ice());
+        }
+        let checked = self
+            .checked
+            .as_ref()
+            .is_some_and(|passed| passed.load(Relaxed));
+        ending(
+            checked,
+            self.closed_here,
+            self.reason,
+            self.last.stream_received,
+        )
+    }
+}
+
+/// A setup that never opened failed only when the remote never answered it:
+/// it ended by the silent setup rule. Every other end of a setup, a local
+/// one or a timeout after the remote was heard, is not held against it.
+fn setup_ending(reason: Result<Reason, Exit>, timed_out: Option<IceProgress>) -> super::Ending {
+    if matches!(reason, Ok(Reason::SetupTimeout)) && timed_out == Some(IceProgress::NoBinding) {
+        super::Ending::Failed
+    } else {
+        super::Ending::Other
+    }
+}
+
+/// A BitTorrent handshake is 68 bytes.
+const HANDSHAKE: u64 = 68;
+
+/// An open channel failed when the remote closed it before its handshake. A
+/// channel that carried a whole handshake from the remote did not close
+/// before it, even when the check of that handshake has not finished.
+fn ending(
+    checked: bool,
+    closed_here: bool,
+    reason: Result<Reason, Exit>,
+    received: u64,
+) -> super::Ending {
+    if checked {
+        super::Ending::Handshake
+    } else if !closed_here
+        && received < HANDSHAKE
+        && matches!(
+            reason,
+            Ok(Reason::Shutdown
+                | Reason::PeerClosed
+                | Reason::Sctp(Sctp::PeerAbort | Sctp::PeerUserAbort | Sctp::Shutdown))
+        )
+    {
+        super::Ending::Failed
+    } else {
+        super::Ending::Other
+    }
+}
+
 impl Drop for Peer {
     fn drop(&mut self) {
         self.account();
@@ -485,6 +548,12 @@ impl Drop for Peer {
             Ok(reason) => self.metrics.ended(reason, self.stage),
             Err(exit) => self.metrics.exit(exit),
         }
+        let ending = self.ending();
+        if let Some(held) = &mut self.held {
+            held.ended(ending);
+        } else if let Some(slots) = &mut self.slots {
+            slots.engaged.ended(ending);
+        }
         if let Some(addr) = self.marked {
             self.port.mark(addr, false)
         }
@@ -500,5 +569,73 @@ impl Drop for Peer {
                 routes.addresses.remove(addr);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+    use crate::webtorrent::driver::{Ending, Refusal};
+
+    #[test]
+    fn a_remote_that_sent_its_handshake_and_closed_is_not_remembered() {
+        let shutdown = Ok(Reason::Shutdown);
+        let abort = Ok(Reason::Sctp(Sctp::PeerUserAbort));
+        // The check of the handshake has not finished when the channel ends.
+        assert_eq!(ending(false, false, shutdown, HANDSHAKE), Ending::Other);
+        assert_eq!(ending(false, false, abort, 4096), Ending::Other);
+        assert_eq!(ending(true, false, abort, HANDSHAKE), Ending::Handshake);
+        // Less than a handshake, then the remote closed.
+        assert_eq!(
+            ending(false, false, shutdown, HANDSHAKE - 1),
+            Ending::Failed
+        );
+        assert_eq!(ending(false, false, abort, 0), Ending::Failed);
+        // This side closed it, or it ended another way.
+        assert_eq!(ending(false, true, shutdown, 0), Ending::Other);
+        assert_eq!(ending(false, false, Err(Exit::Revoked), 0), Ending::Other);
+    }
+
+    #[test]
+    fn only_a_setup_the_remote_never_answered_failed() {
+        let timeout = Ok(Reason::SetupTimeout);
+        let silent = Some(IceProgress::NoBinding);
+        assert_eq!(setup_ending(timeout, silent), Ending::Failed);
+        // Heard, then timed out at the full setup time.
+        for heard in [
+            IceProgress::ErrorOnly,
+            IceProgress::RequestOnly,
+            IceProgress::Valid,
+            IceProgress::Nominated,
+        ] {
+            assert_eq!(setup_ending(timeout, Some(heard)), Ending::Other);
+        }
+        // Ended here: by a finish or shutdown, a revoke, or no path.
+        assert_eq!(setup_ending(Ok(Reason::Shutdown), None), Ending::Other);
+        assert_eq!(setup_ending(Err(Exit::Revoked), None), Ending::Other);
+        assert_eq!(setup_ending(Err(Exit::Refused), None), Ending::Other);
+    }
+
+    #[test]
+    fn a_silent_setup_and_an_early_close_share_one_streak() {
+        let ids = Arc::new(PeerIds::default());
+        let peer = Id20::new([1; 20]);
+        let start = Instant::now();
+        let mut setup = ids.engage(peer, start).unwrap();
+        setup.ended(setup_ending(
+            Ok(Reason::SetupTimeout),
+            Some(IceProgress::NoBinding),
+        ));
+        drop(setup);
+        assert_eq!(ids.0.lock().failed[&peer].streak, 1);
+        let first = ids.0.lock().failed[&peer].until;
+        assert_eq!(ids.refusal(peer, start), Some(Refusal::Failed));
+        let mut channel = ids.engage(peer, first).unwrap();
+        channel.ended(ending(false, false, Ok(Reason::PeerClosed), 0));
+        let closed = Instant::now();
+        drop(channel);
+        let memory = ids.0.lock();
+        assert_eq!(memory.failed[&peer].streak, 2);
+        assert!(memory.failed[&peer].until >= closed + Duration::from_secs(240));
     }
 }

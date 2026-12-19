@@ -742,6 +742,267 @@ async fn no_setup_starts_with_a_peer_that_holds_a_channel_under_its_announced_id
     b.stop().await;
 }
 
+fn as_offer(offer: &crate::webtorrent::LocalOffer, peer: Id20) -> Remote {
+    Remote {
+        peer,
+        id: offer.id,
+        description: Description::parse(&offer.description.encode(), false).unwrap(),
+    }
+}
+
+// The offerer never sees the answer, so the first setup cannot open.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_second_setup_starts_with_a_peer_whose_setup_is_running() {
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(None);
+    let a = session(&left, &wire, 1, Mode::Shared).await;
+    let b = session(&right, &wire, 2, Mode::Shared).await;
+    let transfer = Transfer::new("running", &a, &b).await;
+    let hash = transfer.seed.info_hash();
+    let announced = Id20::new([7; 20]);
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    let (offerer, endpoint) = (a.rtc.as_ref().unwrap(), b.rtc.as_ref().unwrap());
+    offerer
+        .prepare(hash, rtc_peer_id(a.identity().peer_id))
+        .await
+        .unwrap();
+    endpoint
+        .prepare(hash, rtc_peer_id(b.identity().peer_id))
+        .await
+        .unwrap();
+    let offers = offerer.offers(hash, &tracker, 2).unwrap();
+    assert_eq!(offers.len(), 2);
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&offers[0], announced))
+            .await
+            .is_some()
+    );
+    assert_eq!(
+        endpoint.refusal(hash, announced),
+        Some(crate::webtorrent::Refusal::Engaged)
+    );
+    assert!(!endpoint.permits(hash, announced));
+    assert!(endpoint.permits(hash, Id20::new([8; 20])));
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&offers[1], announced))
+            .await
+            .is_none()
+    );
+    let metrics: HashMap<_, _> = b.webrtc_metrics().into_iter().collect();
+    assert_eq!(metrics["setups_started"], 1);
+    assert_eq!(metrics["setup_peer_limit"], 1);
+    assert_eq!(metrics["ended_setup_timeout"], 0);
+    a.stop().await;
+    b.stop().await;
+}
+
+// The far end is a route driver no listener reads, so its channel opens and
+// never greets. Finishing its torrent closes that channel in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_closes_an_open_channel_before_the_handshake_gets_no_new_setup() {
+    use crate::{rtc::RtcEndpoint, webtorrent::Refusal};
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(None);
+    let a = session(&left, &wire, 1, Mode::Dedicated).await;
+    let b = session(&right, &wire, 2, Mode::Dedicated).await;
+    let transfer = Transfer::new("early", &a, &b).await;
+    let hash = transfer.seed.info_hash();
+    let announced = Id20::new([7; 20]);
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    let local = IpAddr::from([11, 0, 0, 1]);
+    let remote = crate::webtorrent::Endpoint::new(
+        Arc::new(Route {
+            local,
+            public: local,
+            mapping: None,
+            wire: wire.clone(),
+        }),
+        None,
+        String::new(),
+        None,
+    );
+    remote.attach(&a);
+    remote.watch_udp(tokio::sync::watch::channel(crate::tracker::ToldPorts::both(None)).1);
+    remote
+        .prepare(hash, rtc_peer_id(a.identity().peer_id))
+        .await
+        .unwrap();
+    let endpoint = b.rtc.as_ref().unwrap();
+    let ours = rtc_peer_id(b.identity().peer_id);
+    endpoint.prepare(hash, ours).await.unwrap();
+    let offer = remote.offers(hash, &tracker, 1).unwrap().pop().unwrap();
+    let answer = endpoint
+        .receive_offer(hash, &tracker, as_offer(&offer, announced))
+        .await
+        .unwrap();
+    assert!(remote.answered(
+        hash,
+        &tracker,
+        Remote {
+            peer: ours,
+            id: offer.id,
+            description: Description::parse(&answer.encode(), true).unwrap(),
+        }
+    ));
+    let opened = |metrics: Vec<(&str, u64)>| metrics.contains(&("channels_opened", 1));
+    let remote_metrics = || {
+        remote
+            .metrics()
+            .into_iter()
+            .map(|(k, n)| (k.name(), n))
+            .collect::<Vec<_>>()
+    };
+    while !opened(b.webrtc_metrics()) || !opened(remote_metrics()) {
+        tokio::task::yield_now().await;
+    }
+    remote.finish(hash);
+    while endpoint.refusal(hash, announced) == Some(Refusal::Engaged) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(endpoint.refusal(hash, announced), Some(Refusal::Failed));
+    assert!(!endpoint.permits(hash, announced));
+    assert!(endpoint.permits(hash, Id20::new([8; 20])));
+    let offerer = a.rtc.as_ref().unwrap();
+    offerer
+        .prepare(hash, rtc_peer_id(a.identity().peer_id))
+        .await
+        .unwrap();
+    let again = offerer.offers(hash, &tracker, 1).unwrap().pop().unwrap();
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&again, announced))
+            .await
+            .is_none()
+    );
+    let metrics: HashMap<_, _> = b.webrtc_metrics().into_iter().collect();
+    assert_eq!(metrics["setups_started"], 1);
+    assert_eq!(metrics["setup_peer_failed"], 1);
+    a.stop().await;
+    b.stop().await;
+}
+
+// The far end revokes its offer before it is answered, so it never answers
+// a check. The setup ends by the silent setup rule after 10 seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_whose_setup_heard_nothing_gets_no_new_setup() {
+    use crate::{rtc::RtcEndpoint, webtorrent::Refusal};
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(None);
+    let a = session(&left, &wire, 1, Mode::Dedicated).await;
+    let b = session(&right, &wire, 2, Mode::Dedicated).await;
+    let transfer = Transfer::new("silent", &a, &b).await;
+    let hash = transfer.seed.info_hash();
+    let (silent, stopped) = (Id20::new([7; 20]), Id20::new([9; 20]));
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    let local = IpAddr::from([11, 0, 0, 1]);
+    let endpoint = crate::webtorrent::Endpoint::new(
+        Arc::new(Route {
+            local,
+            public: local,
+            mapping: None,
+            wire: wire.clone(),
+        }),
+        None,
+        String::new(),
+        None,
+    );
+    endpoint.attach(&a);
+    endpoint.watch_udp(tokio::sync::watch::channel(crate::tracker::ToldPorts::both(None)).1);
+    endpoint
+        .prepare(hash, rtc_peer_id(a.identity().peer_id))
+        .await
+        .unwrap();
+    let far = b.rtc.as_ref().unwrap();
+    let far_id = rtc_peer_id(b.identity().peer_id);
+    // An offer whose sender has forgotten it.
+    let forgotten = || async {
+        far.prepare(hash, far_id).await.unwrap();
+        let offer = far.offers(hash, &tracker, 1).unwrap().pop().unwrap();
+        far.end(hash);
+        offer
+    };
+    let offer = forgotten().await;
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&offer, silent))
+            .await
+            .is_some()
+    );
+    while endpoint.refusal(hash, silent) == Some(Refusal::Engaged) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(endpoint.refusal(hash, silent), Some(Refusal::Failed));
+    assert!(!endpoint.permits(hash, silent));
+    let again = forgotten().await;
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&again, silent))
+            .await
+            .is_none()
+    );
+    let metrics: HashMap<_, _> = endpoint
+        .metrics()
+        .into_iter()
+        .map(|(k, n)| (k.name(), n))
+        .collect();
+    assert_eq!(metrics["setups_started"], 1);
+    assert_eq!(metrics["setup_peer_failed"], 1);
+
+    // A setup this side ends is not held against the peer.
+    let offer = forgotten().await;
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&offer, stopped))
+            .await
+            .is_some()
+    );
+    let memory = endpoint.memory(hash).unwrap();
+    assert_eq!(memory(stopped), Some(Refusal::Engaged));
+    endpoint.finish(hash);
+    while memory(stopped) == Some(Refusal::Engaged) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(memory(stopped), None);
+    assert_eq!(memory(silent), Some(Refusal::Failed));
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_closes_after_the_handshake_is_not_skipped() {
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(None);
+    let a = session(&left, &wire, 1, Mode::Shared).await;
+    let b = session(&right, &wire, 2, Mode::Shared).await;
+    // Two downloaders with nothing to trade keep the channel open.
+    let torrent = TestTorrent::new("checked", 65536, 16384).await.unwrap();
+    let one = add(&a, &torrent, &MemoryStorageFactory::default()).await;
+    let two = add(&b, &torrent, &MemoryStorageFactory::default()).await;
+    let hash = one.info_hash();
+    let announced = Id20::new([7; 20]);
+    let endpoint = b.rtc.as_ref().unwrap();
+    relay(&a, &b, hash, false, None, Some(announced))
+        .await
+        .unwrap();
+    while !two
+        .peers()
+        .iter()
+        .any(|peer| peer.connection == crate::ConnectionKind::Rtc)
+    {
+        tokio::task::yield_now().await;
+    }
+    one.pause().unwrap();
+    while endpoint.refusal(hash, announced) == Some(crate::webtorrent::Refusal::Engaged) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(endpoint.refusal(hash, announced), None);
+    assert!(endpoint.permits(hash, announced));
+    a.stop().await;
+    b.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_torrents_on_one_route_pair_use_distinct_dtls_paths() {
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());

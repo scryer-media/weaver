@@ -62,35 +62,135 @@ struct Torrent {
     peers: tokio_util::task::TaskTracker,
     slots: Arc<Semaphore>,
     cert: Arc<identity::Certificate>,
-    open: Arc<OpenChannels>,
+    engaged: Arc<PeerIds>,
 }
-/// The open channels of a torrent, counted by the peer id the tracker
-/// named for the peer at the far end. That id names the client. The id in
-/// its BitTorrent handshake need not: libtorrent sends a new one on each
-/// connection (`torrent::create_peer_connection`) and keeps one WebRTC
-/// peer per address (`peer_list::add_rtc_peer`), so it drops a second
-/// channel unread. No setup starts with a peer that holds a channel.
+/// The setups and open channels of a torrent, counted by the peer id the
+/// tracker named for the peer at the far end. That id names the client.
+/// The id in its BitTorrent handshake need not: libtorrent sends a new one
+/// on each connection (`torrent::create_peer_connection`) and keeps one
+/// WebRTC peer per address (`peer_list::add_rtc_peer`), so it drops a
+/// second channel unread. No setup starts with a peer that has a setup
+/// running or holds a channel.
+///
+/// A peer whose setup failed is skipped for a while: 120 seconds after the
+/// first failure, doubling with each further one in a row, up to 30 minutes.
+/// A setup failed when the remote never answered it, or when the remote
+/// closed the open channel before the BitTorrent handshake completed. Both
+/// count in one streak per peer id. A completed handshake forgets it.
 #[derive(Default)]
-pub(super) struct OpenChannels(Mutex<HashMap<Id20, u32>>);
-impl OpenChannels {
-    fn holds(&self, peer: Id20) -> bool {
-        self.0.lock().contains_key(&peer)
+pub(super) struct PeerIds(Mutex<Engagements>);
+#[derive(Default)]
+struct Engagements {
+    running: HashMap<Id20, u32>,
+    failed: HashMap<Id20, Failure>,
+}
+struct Failure {
+    until: Instant,
+    streak: u32,
+}
+const FAILED_FIRST: Duration = Duration::from_secs(120);
+const FAILED_MOST: Duration = Duration::from_secs(30 * 60);
+const FAILED_PEERS: usize = 256;
+
+/// Why a setup with a peer id does not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// A setup or an open channel already has this peer id.
+    Engaged,
+    /// The peer's last setups failed and it is skipped for now.
+    Failed,
+}
+/// How a channel counted in [`PeerIds`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ending {
+    /// The BitTorrent handshake completed on the channel.
+    Handshake,
+    /// The remote never answered the setup, or closed the open channel
+    /// before the handshake.
+    Failed,
+    /// Anything else: a local end, a revoke, or a remote that was heard and
+    /// then timed out.
+    Other,
+}
+impl PeerIds {
+    fn refusal(&self, peer: Id20, now: Instant) -> Option<Refusal> {
+        self.0.lock().refusal(peer, now)
     }
-    pub(super) fn opened(self: &Arc<Self>, peer: Id20) -> OpenChannel {
-        *self.0.lock().entry(peer).or_default() += 1;
-        OpenChannel(self.clone(), peer)
+    /// Count a setup with `peer` from now until the returned place drops.
+    pub(super) fn engage(self: &Arc<Self>, peer: Id20, now: Instant) -> Result<Engaged, Refusal> {
+        let mut ids = self.0.lock();
+        if let Some(refusal) = ids.refusal(peer, now) {
+            return Err(refusal);
+        }
+        *ids.running.entry(peer).or_default() += 1;
+        Ok(Engaged {
+            ids: self.clone(),
+            peer,
+            ending: Ending::Other,
+        })
     }
 }
-/// One open channel's place in [`OpenChannels`], given up when it drops.
-pub(super) struct OpenChannel(Arc<OpenChannels>, Id20);
-impl Drop for OpenChannel {
+impl Engagements {
+    fn refusal(&self, peer: Id20, now: Instant) -> Option<Refusal> {
+        if self.running.contains_key(&peer) {
+            Some(Refusal::Engaged)
+        } else if self.failed.get(&peer).is_some_and(|c| c.until > now) {
+            Some(Refusal::Failed)
+        } else {
+            None
+        }
+    }
+    fn record_failure(&mut self, peer: Id20, now: Instant) {
+        if !self.failed.contains_key(&peer) && self.failed.len() >= FAILED_PEERS {
+            self.failed.retain(|_, c| c.until > now);
+            if self.failed.len() >= FAILED_PEERS
+                && let Some(soonest) = self
+                    .failed
+                    .iter()
+                    .min_by_key(|(_, c)| c.until)
+                    .map(|(id, _)| *id)
+            {
+                self.failed.remove(&soonest);
+            }
+        }
+        let entry = self.failed.entry(peer).or_insert(Failure {
+            until: now,
+            streak: 0,
+        });
+        let delay = FAILED_FIRST
+            .saturating_mul(1 << entry.streak.min(16))
+            .min(FAILED_MOST);
+        entry.streak = entry.streak.saturating_add(1);
+        entry.until = now + delay;
+    }
+}
+/// One setup's place in [`PeerIds`], given up when it drops. The ending
+/// set on it is recorded in the same step.
+pub(super) struct Engaged {
+    ids: Arc<PeerIds>,
+    peer: Id20,
+    ending: Ending,
+}
+impl Engaged {
+    pub(super) fn ended(&mut self, ending: Ending) {
+        self.ending = ending;
+    }
+}
+impl Drop for Engaged {
     fn drop(&mut self) {
-        let mut open = self.0.0.lock();
-        if let std::collections::hash_map::Entry::Occupied(mut at) = open.entry(self.1) {
+        let mut ids = self.ids.0.lock();
+        if let std::collections::hash_map::Entry::Occupied(mut at) = ids.running.entry(self.peer) {
             *at.get_mut() -= 1;
             if *at.get() == 0 {
                 at.remove();
             }
+        }
+        match self.ending {
+            Ending::Handshake => {
+                ids.failed.remove(&self.peer);
+            }
+            Ending::Failed => ids.record_failure(self.peer, Instant::now()),
+            Ending::Other => {}
         }
     }
 }
@@ -143,6 +243,13 @@ impl Endpoint {
         forwarded: Option<u16>,
     ) -> Arc<Self> {
         Self::with_resources(factory, shared, server, forwarded, &super::PROCESS)
+    }
+
+    /// Reads the torrent's memory of peer ids, also after it is finished.
+    #[cfg(test)]
+    pub(crate) fn memory(&self, hash: Id20) -> Option<impl Fn(Id20) -> Option<Refusal> + use<>> {
+        let torrent = self.active.lock().torrents.get(&hash)?.clone();
+        Some(move |peer| torrent.engaged.refusal(peer, Instant::now()))
     }
 
     pub fn with_resources(
@@ -207,7 +314,10 @@ impl Endpoint {
                             .as_ref()
                             .map(|t| t.slots.clone())
                             .unwrap_or_else(|| Arc::new(Semaphore::new(10))),
-                        open: sibling.as_ref().map(|t| t.open.clone()).unwrap_or_default(),
+                        engaged: sibling
+                            .as_ref()
+                            .map(|t| t.engaged.clone())
+                            .unwrap_or_default(),
                         cert: sibling.map(|t| t.cert.clone()).unwrap_or_default(),
                     })
                 })
@@ -350,10 +460,17 @@ impl Endpoint {
             return None;
         }
         let events = &self.metrics.events;
-        if torrent.open.holds(peer) {
-            events.setup_peer_limit.fetch_add(1, Relaxed);
-            return None;
-        }
+        let engaged = match torrent.engaged.engage(peer, Instant::now()) {
+            Ok(engaged) => engaged,
+            Err(refusal) => {
+                match refusal {
+                    Refusal::Engaged => &events.setup_peer_limit,
+                    Refusal::Failed => &events.setup_peer_failed,
+                }
+                .fetch_add(1, Relaxed);
+                return None;
+            }
+        };
         let Ok(local) = torrent.slots.clone().try_acquire_owned() else {
             events.setup_torrent_limit.fetch_add(1, Relaxed);
             return None;
@@ -374,6 +491,7 @@ impl Endpoint {
             return None;
         };
         let slots = Slots {
+            engaged,
             _torrent: local,
             _process: process,
             accept,
@@ -459,8 +577,11 @@ impl RtcEndpoint for Endpoint {
         })
     }
     fn permits(&self, hash: Id20, peer: Id20) -> bool {
+        let now = Instant::now();
         let room = self.active.lock().torrents.get(&hash).is_some_and(|t| {
-            t.id != peer && !t.open.holds(peer) && t.slots.available_permits() > 0
+            t.id != peer
+                && t.engaged.refusal(peer, now).is_none()
+                && t.slots.available_permits() > 0
         });
         room && self.signal.setups.available_permits() > 0
             && self.accept.capacity() > 0
@@ -573,6 +694,11 @@ impl RtcEndpoint for Endpoint {
         self.snapshot()
     }
     #[cfg(test)]
+    fn refusal(&self, hash: Id20, peer: Id20) -> Option<Refusal> {
+        let torrent = self.active.lock().torrents.get(&hash)?.clone();
+        torrent.engaged.refusal(peer, Instant::now())
+    }
+    #[cfg(test)]
     fn hold_accept(&self, places: usize) -> Vec<mpsc::OwnedPermit<Link>> {
         (0..places)
             .map_while(|_| self.accept.clone().try_reserve_owned().ok())
@@ -580,6 +706,7 @@ impl RtcEndpoint for Endpoint {
     }
 }
 struct Slots {
+    engaged: Engaged,
     _torrent: OwnedSemaphorePermit,
     _process: OwnedSemaphorePermit,
     accept: mpsc::OwnedPermit<Link>,
@@ -776,5 +903,96 @@ mod tests {
         assert!(futures::poll!(&mut next).is_pending());
         assert!(futures::poll!(Box::pin(packets.take())).is_ready());
         next.await;
+    }
+
+    #[test]
+    fn a_peer_with_a_setup_running_is_refused_until_it_ends() {
+        let ids = Arc::new(PeerIds::default());
+        let (peer, other) = (Id20::new([1; 20]), Id20::new([2; 20]));
+        let now = Instant::now();
+        let first = ids.engage(peer, now).unwrap();
+        assert_eq!(ids.engage(peer, now).err(), Some(Refusal::Engaged));
+        assert_eq!(ids.refusal(peer, now), Some(Refusal::Engaged));
+        let _other = ids.engage(other, now).unwrap();
+        drop(first);
+        assert_eq!(ids.refusal(peer, now), None);
+        ids.engage(peer, now).unwrap();
+    }
+
+    #[test]
+    fn a_peer_whose_setups_fail_waits_and_the_wait_doubles() {
+        let ids = PeerIds::default();
+        let peer = Id20::new([1; 20]);
+        let start = Instant::now();
+        let mut at = start;
+        for wait in [120, 240, 480, 960, 1800, 1800] {
+            ids.0.lock().record_failure(peer, at);
+            let until = at + Duration::from_secs(wait);
+            assert_eq!(
+                ids.refusal(peer, until - Duration::from_millis(1)),
+                Some(Refusal::Failed),
+                "{wait}"
+            );
+            assert_eq!(ids.refusal(peer, until), None, "{wait}");
+            at = until;
+        }
+        assert_eq!(ids.refusal(Id20::new([2; 20]), start), None);
+    }
+
+    #[test]
+    fn a_completed_handshake_forgets_the_peer() {
+        let ids = Arc::new(PeerIds::default());
+        let peer = Id20::new([1; 20]);
+        let now = Instant::now();
+        let mut setup = ids.engage(peer, now).unwrap();
+        setup.ended(Ending::Failed);
+        drop(setup);
+        assert_eq!(ids.0.lock().failed[&peer].streak, 1);
+        let later = ids.0.lock().failed[&peer].until;
+        let mut setup = ids.engage(peer, later).unwrap();
+        setup.ended(Ending::Handshake);
+        drop(setup);
+        assert!(ids.0.lock().failed.is_empty());
+        let mut setup = ids.engage(peer, later).unwrap();
+        setup.ended(Ending::Other);
+        drop(setup);
+        assert!(ids.0.lock().failed.is_empty());
+    }
+
+    #[test]
+    fn the_memory_keeps_256_peers_and_drops_expired_ones_first() {
+        let ids = PeerIds::default();
+        let start = Instant::now();
+        let id = |n: u16| {
+            let mut bytes = [0; 20];
+            bytes[..2].copy_from_slice(&n.to_be_bytes());
+            Id20::new(bytes)
+        };
+        // Peer 0 closes twice and is skipped longest. Peer 1 expires first.
+        ids.0.lock().record_failure(id(0), start);
+        ids.0.lock().record_failure(id(0), start);
+        for n in 1..256 {
+            ids.0
+                .lock()
+                .record_failure(id(n), start + Duration::from_secs(u64::from(n)));
+        }
+        // Peers 1 and 2 have expired by then.
+        let late = start + Duration::from_secs(122);
+        let mut memory = ids.0.lock();
+        memory.record_failure(id(256), late);
+        assert_eq!(memory.failed.len(), 255, "the expired entries went");
+        assert!(!memory.failed.contains_key(&id(1)));
+        assert!(!memory.failed.contains_key(&id(2)));
+        memory.record_failure(id(257), late);
+        assert_eq!(memory.failed.len(), 256);
+        memory.record_failure(id(258), late);
+        assert_eq!(memory.failed.len(), 256);
+        assert!(
+            !memory.failed.contains_key(&id(3)),
+            "the one that expires soonest went next"
+        );
+        for n in [0, 4, 255, 256, 257, 258] {
+            assert!(memory.failed.contains_key(&id(n)), "{n}");
+        }
     }
 }

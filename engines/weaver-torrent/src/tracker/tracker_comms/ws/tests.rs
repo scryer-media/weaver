@@ -994,6 +994,16 @@ async fn an_answer_to_no_waiting_offer_is_dropped_before_its_description_is_read
 // longer than the delay before it starts the count again.
 #[tokio::test(start_paused = true)]
 async fn repeated_socket_losses_back_off_until_a_socket_lasts() {
+    repeated_losses(true).await
+}
+
+// A socket that fails when its connection drops counts as a loss as well.
+#[tokio::test(start_paused = true)]
+async fn repeated_failed_sockets_back_off_until_a_socket_lasts() {
+    repeated_losses(false).await
+}
+
+async fn repeated_losses(close_frame: bool) {
     // Time moves only when the test advances it.
     let _clock = crate::upnp::tests::hold_clock();
     let (listener, mut url) = http_listener().await;
@@ -1077,11 +1087,19 @@ async fn repeated_socket_losses_back_off_until_a_socket_lasts() {
             // The sixth socket stays open longer than the delay before it.
             tokio::time::advance(Duration::from_secs(250)).await;
         }
-        stream.close(None).await.unwrap();
+        if close_frame {
+            stream.close(None).await.unwrap();
+        } else {
+            drop(stream);
+        }
         // The actor reads at most one message each 10 ms.
         tokio::time::advance(Duration::from_millis(10)).await;
         let lost = Instant::now();
         open.closed.cancelled().await;
+        // A dropped connection ends the socket with an error.
+        assert_eq!(open.reason.get().is_some(), !close_frame);
+        let in_a_row = if loss == 6 { 1 } else { loss };
+        assert_eq!(endpoint.0.hub.losses_in_a_row(), [in_a_row]);
         let next = next_announce();
         if loss == 6 {
             reset = Some(next - lost);
@@ -1111,6 +1129,98 @@ async fn repeated_socket_losses_back_off_until_a_socket_lasts() {
         reset >= Duration::from_secs(10) && reset <= Duration::from_millis(12_500),
         "{reset:?}"
     );
+    token.cancel();
+}
+
+// A socket that ends because its last registration sent `stopped` is not
+// a loss: the next socket of that tracker starts the count from one.
+#[tokio::test]
+async fn a_socket_ended_by_the_last_stop_is_not_a_loss() {
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let token = CancellationToken::new();
+    let mut ctx = Signalling::default();
+    ctx.budget = Arc::new(Budget::default());
+    let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
+    let start = async |hash: u8| {
+        let protocols = TrackerProtocols::new(TrackerNet {
+            timeouts: Default::default(),
+            http_clients: crate::test_support::loopback(),
+            reachable: reach_all(),
+            udp_client: UdpTrackerClient::new_with_socket(
+                token.clone(),
+                crate::test_support::loopback_udp().await,
+                None,
+            ),
+            http_announces: Default::default(),
+            allow_idna: false,
+            contributions: AnnounceContributions::default().with_rtc(Ok(endpoint.clone())),
+        });
+        TrackerComms::start_with_tiers(TrackerSetup {
+            info_hashes: InfoHashes {
+                v1: Some(Id20::new([hash; 20])),
+                v2: None,
+            },
+            identity: identity(),
+            tiers: op(vec![vec![url.clone()]]),
+            stats: Box::new(Arc::new(ManualStats {
+                stats: Mutex::new(live(0, 42, false)),
+                completed: tokio::sync::watch::channel(false).0,
+            })),
+            force_interval: None,
+            listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
+            vote: no_vote(),
+            protocols,
+            stopped: Default::default(),
+            counts: Default::default(),
+        })
+    };
+    let socket = || {
+        endpoint
+            .0
+            .hub
+            .pools
+            .lock()
+            .values()
+            .next()
+            .unwrap()
+            .by_hash
+            .values()
+            .next()
+            .unwrap()
+            .clone()
+    };
+    let TrackerTask { mut peers, status } = start(1).await;
+    let mut stream = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        s = handshake(&listener) => s,
+    };
+    let started = message(&mut stream).await;
+    assert_eq!(started["event"], "started");
+    let ack = serde_json::json!({
+        "action": "announce", "info_hash": started["info_hash"], "interval": 1800
+    });
+    stream
+        .send(Message::Text(ack.to_string().into()))
+        .await
+        .unwrap();
+    table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    let first = socket();
+    drop(peers);
+    assert_eq!(message(&mut stream).await["event"], "stopped");
+    first.closed.cancelled().await;
+    assert!(endpoint.0.hub.losses_in_a_row().is_empty());
+    // The next socket of the tracker closes at once: its first loss.
+    let TrackerTask { mut peers, .. } = start(2).await;
+    let mut stream = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        s = handshake(&listener) => s,
+    };
+    assert_eq!(message(&mut stream).await["event"], "started");
+    let second = socket();
+    stream.close(None).await.unwrap();
+    second.closed.cancelled().await;
+    assert_eq!(endpoint.0.hub.losses_in_a_row(), [1]);
     token.cancel();
 }
 

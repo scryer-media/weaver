@@ -32,8 +32,12 @@ pub(super) fn spawn(
         };
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => Ok(()),
+            _ = cancel.cancelled() => Ok(Ended::Orderly),
             result = actor.run() => result,
+        };
+        let lost = match &result {
+            Ok(Ended::Orderly) => false,
+            Ok(Ended::ByTracker) | Err(_) => true,
         };
         if let Err(error) = result {
             let reason = CloseReason::from_error(&error);
@@ -50,8 +54,16 @@ pub(super) fn spawn(
             let _ = actor.socket.reason.set(reason);
             tracing::debug!(%reason, "WebSocket tracker connection ended");
         }
-        actor.retire(!cancel.is_cancelled());
+        actor.retire(lost && !cancel.is_cancelled());
     });
+}
+
+/// How a socket's run ended without an error.
+enum Ended {
+    /// No registration is left on it, or its route withheld the stops.
+    Orderly,
+    /// The tracker closed it.
+    ByTracker,
 }
 
 struct Row {
@@ -83,8 +95,8 @@ impl Actor {
         self.socket.detach(Some(hash))
     }
 
-    /// The socket ended, `lost` when neither the session nor its route
-    /// ended it.
+    /// The socket ended, `lost` when it failed or the tracker closed it,
+    /// and neither the session nor its route ended it.
     fn retire(&mut self, lost: bool) {
         self.socket.detach(None);
         // The registrations ended with the socket: each row announces again
@@ -404,7 +416,7 @@ impl Actor {
         }
         gone.into_iter().any(|hash| self.remove(hash))
     }
-    async fn run(&mut self) -> anyhow::Result<()> {
+    async fn run(&mut self) -> anyhow::Result<Ended> {
         // Admit reads and writes together before upgrading. Concurrent opens
         // cannot share a frame allowance, even across cancelled partial reads.
         // Even the last socket must leave room to make offers (which in
@@ -433,17 +445,17 @@ impl Actor {
         let mut read_at = send_at;
         let mut bad = 0;
         let mut prefer_answer = true;
-        loop {
+        let ended = loop {
             tokio::select! {
                 biased;
                 Some(req) = self.urgent.recv() => {
-                    if self.send(req, &mut stream).await? { break }
+                    if self.send(req, &mut stream).await? { break Ended::Orderly }
                 }
                 _ = self.socket.reap.notified() => {
-                    if self.sweep() { break }
+                    if self.sweep() { break Ended::Orderly }
                 }
                 _ = tokio::time::sleep_until(sweep) => {
-                    if self.sweep() { break }
+                    if self.sweep() { break Ended::Orderly }
                     sweep = Instant::now() + COMPLETION_TIMEOUT;
                 }
                 _ = tokio::time::sleep_until(ping) => {
@@ -478,7 +490,7 @@ impl Actor {
                     if send_at > Instant::now() { tokio::time::sleep_until(send_at).await }
                     self.regular.recv().await
                 } => {
-                    if self.send(req, &mut stream).await? { break }
+                    if self.send(req, &mut stream).await? { break Ended::Orderly }
                     prefer_answer = true;
                     send_at = Instant::now() + SEND_INTERVAL;
                 }
@@ -486,7 +498,7 @@ impl Actor {
                     if read_at > Instant::now() { tokio::time::sleep_until(read_at).await }
                     stream.next().await
                 } => {
-                    let Some(packet) = packet else { self.counts.websocket(Ws::Closed); break };
+                    let Some(packet) = packet else { self.counts.websocket(Ws::Closed); break Ended::ByTracker };
                     awaiting_pong = false;
                     ping = Instant::now() + FLOOR;
                     read_at = Instant::now() + Duration::from_millis(10);
@@ -502,13 +514,13 @@ impl Actor {
                             tokio::time::timeout(COMPLETION_TIMEOUT, stream.flush()).await??;
                             continue
                         }
-                        Message::Close(_) => { self.counts.websocket(Ws::Closed); break },
+                        Message::Close(_) => { self.counts.websocket(Ws::Closed); break Ended::ByTracker },
                         _ => continue,
                     };
                     if let Some(msg) = msg {
                         bad = 0;
                         if let Some(stop) = self.deliver(msg)
-                            && self.send(stop, &mut stream).await? { break }
+                            && self.send(stop, &mut stream).await? { break Ended::Orderly }
                     } else {
                         self.counts.unreadable_message();
                         bad += 1;
@@ -516,7 +528,7 @@ impl Actor {
                     }
                 }
             }
-        }
-        Ok(())
+        };
+        Ok(ended)
     }
 }
