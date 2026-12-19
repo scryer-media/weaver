@@ -65,6 +65,28 @@ pub fn read_retry(target: &Target, ids: Ids, wire: &[u8], now: u64) -> Result<(u
     Ok((token, payload))
 }
 
+/// The nonzero token a Session Request offers, read from its long header
+/// alone: nothing is decrypted past the header and nothing is allocated.
+/// Untrusted, for choosing which allowance a datagram spends before it
+/// is parsed.
+pub fn offered_token(wire: &[u8], target: &Target) -> Option<u64> {
+    const LONG: usize = Header::Long.size();
+    if !(LONG + packet::SAMPLE..=MAX_PACKET).contains(&wire.len()) {
+        return None;
+    }
+    // The masks read only the header and the trailing sample.
+    let mut head = [0; LONG + packet::SAMPLE];
+    head[..LONG].copy_from_slice(&wire[..LONG]);
+    head[LONG..].copy_from_slice(&wire[wire.len() - packet::SAMPLE..]);
+    packet::mask(&mut head, Header::Long, &target.intro, &target.intro).ok()?;
+    let request = head[12] == REQUEST
+        && (2..=target.version).contains(&head[13])
+        && head[14] == target.network
+        && head[15] == 0;
+    let token = u64::from_be_bytes(*head[24..].first_chunk()?);
+    (request && token != 0).then_some(token)
+}
+
 /// Untrusted header fields, suitable for token lookup and replay checks.
 /// Never send a Retry for type 10 until token_request() has succeeded.
 pub struct Initial {

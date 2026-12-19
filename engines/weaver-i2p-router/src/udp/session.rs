@@ -610,48 +610,71 @@ impl Hub {
                 }
                 Ready::Received(count) => count,
             };
-            let core = &mut self.core;
-            let inbox = &mut self.inbox;
-            let intro = &self.local.target.intro;
+            let (core, inbox, target) = (&mut self.core, &mut self.inbox, &self.local.target);
             self.socket.deliver(count, env.now(), |addr, wire, gates| {
-                let Ok(id) = packet::destination(wire, intro) else {
-                    return None;
-                };
-                let now = env.now();
-                // A datagram for an established session is recognised
-                // first and only ever charged to the session meter.
-                if core.links.contains_key(&id) {
-                    if !gates.open(Gate::Session) {
-                        return None;
-                    }
-                    let Ok(ms) = wall(env) else { return None };
-                    return core
-                        .input(id, addr, wire, now, ms, env)
-                        .then_some(Gate::Session);
-                }
-                if !gates.open(Gate::Handshake) {
-                    return None;
-                }
-                let pending = core.flights.get(&addr).is_some_and(|f| match &f.state {
-                    Stage::Token(peer) | Stage::Created(peer, ..) => {
-                        packet::destination(wire, &peer.target.intro) == Ok(f.ids.local)
-                    }
-                    Stage::Working(_) | Stage::Ack(_) | Stage::Confirmed(..) => id == f.ids.local,
-                });
-                let fresh = !core.flights.contains_key(&addr)
-                    && (core.accept || core.probes || core.admission.granted(addr, now))
-                    && ((core.probes
-                        && id >> 32 == u64::from(id as u32)
-                        && core.admission.probes.allow(addr, now))
-                        || hs::Initial::parse(wire, &self.local.target).is_ok());
-                if pending || fresh {
-                    inbox.push_back((addr, Bytes::copy_from_slice(wire)));
-                    return Some(Gate::Handshake);
-                }
-                None
+                admit(core, inbox, target, env, addr, wire, gates)
             });
         }
     }
+}
+
+/// Chooses the meter for one received datagram and queues handshake
+/// input for the hub, or None to drop it.
+fn admit(
+    core: &mut Core,
+    inbox: &mut VecDeque<Wire>,
+    target: &Target,
+    env: &mut impl Env,
+    addr: SocketAddr,
+    wire: &mut [u8],
+    gates: &Gates<'_>,
+) -> Option<Gate> {
+    let Ok(id) = packet::destination(wire, &target.intro) else {
+        return None;
+    };
+    let now = env.now();
+    // A datagram for an established session is recognised
+    // first and only ever charged to the session meter.
+    if core.links.contains_key(&id) {
+        if !gates.open(Gate::Session) {
+            return None;
+        }
+        let Ok(ms) = wall(env) else { return None };
+        return core
+            .input(id, addr, wire, now, ms, env)
+            .then_some(Gate::Session);
+    }
+    // A source that proved its address spends its own lane,
+    // so spoofed Token Requests cannot hold back a newcomer
+    // with a token or a handshake already admitted. A flight
+    // exists only for our own connection or for a request
+    // whose token checked, and the identifier it is matched
+    // on is never sent in the clear.
+    let pending = core.flights.get(&addr).is_some_and(|f| match &f.state {
+        Stage::Token(peer) | Stage::Created(peer, ..) => {
+            packet::destination(wire, &peer.target.intro) == Ok(f.ids.local)
+        }
+        Stage::Working(_) | Stage::Ack(_) | Stage::Confirmed(..) => id == f.ids.local,
+    });
+    let proved = pending
+        || (!core.flights.contains_key(&addr)
+            && hs::offered_token(wire, target)
+                .is_some_and(|token| core.admission.issued(addr, token, core.accept, now)));
+    let lane = if proved { Gate::Token } else { Gate::Handshake };
+    if !gates.open(lane) {
+        return None;
+    }
+    let fresh = !core.flights.contains_key(&addr)
+        && (core.accept || core.probes || core.admission.granted(addr, now))
+        && ((core.probes
+            && id >> 32 == u64::from(id as u32)
+            && core.admission.probes.allow(addr, now))
+            || hs::Initial::parse(wire, target).is_ok());
+    if pending || fresh {
+        inbox.push_back((addr, Bytes::copy_from_slice(wire)));
+        return Some(lane);
+    }
+    None
 }
 
 // IDs at or behind the cursor belong to the next round. Preserve the

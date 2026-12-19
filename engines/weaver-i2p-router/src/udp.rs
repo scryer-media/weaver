@@ -176,14 +176,19 @@ pub(crate) const HANDSHAKE_KIB: u32 = 512;
 pub(crate) enum Gate {
     /// A datagram for an established session.
     Session,
-    /// Handshake, probe and other input before authentication.
+    /// Token Requests, probes, tokenless or bad-token Session Requests
+    /// and other input from a source that has not proved its address.
     Handshake,
+    /// A Session Request with a token this router issued, and the rest
+    /// of a handshake already admitted. Spoofed sources cannot reach it.
+    Token,
 }
 
 /// Which meters have credit for the datagram being delivered.
 pub(crate) struct Gates<'a> {
     session: &'a tcp::Meter,
     handshake: &'a tcp::Meter,
+    token: &'a tcp::Meter,
     now: std::time::Instant,
 }
 
@@ -192,6 +197,7 @@ impl Gates<'_> {
         match gate {
             Gate::Session => self.session,
             Gate::Handshake => self.handshake,
+            Gate::Token => self.token,
         }
     }
     pub fn open(&self, gate: Gate) -> bool {
@@ -283,9 +289,11 @@ impl Socket {
         mut accept: impl FnMut(SocketAddr, &mut [u8], &Gates<'_>) -> Option<Gate>,
     ) -> usize {
         let mut accepted = 0;
+        let family = usize::from(self.limit.family == Family::V6);
         let gates = Gates {
             session: &self.shared.input,
-            handshake: &self.shared.udp_handshake[usize::from(self.limit.family == Family::V6)],
+            handshake: &self.shared.udp_handshake[family],
+            token: &self.shared.udp_token[family],
             now,
         };
         for (item, buf) in self.info[..count].iter().zip(self.buffers.iter_mut()) {

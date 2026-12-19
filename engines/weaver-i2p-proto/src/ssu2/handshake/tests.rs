@@ -372,3 +372,34 @@ fn retry_termination_cannot_be_used_as_a_token() {
         Err(Error::Rejected(7))
     );
 }
+
+#[test]
+fn the_offered_token_is_read_from_a_session_request_header_alone() {
+    for version in [2, 4] {
+        let target = target(version);
+        let (_, first) =
+            Initiator::request(&target, IDS, 9, COOKIE, &[37; 32], &request()).unwrap();
+        assert_eq!(offered_token(&first, &target), Some(COOKIE));
+        assert_eq!(
+            offered_token(&first, &target),
+            Some(Initial::parse(&first, &target).unwrap().token())
+        );
+        // A tampered payload still names the same token: the header and
+        // sample are all that is read.
+        let mut tampered = first.clone();
+        tampered[40] ^= 1;
+        assert_eq!(offered_token(&tampered, &target), Some(COOKIE));
+        // No token, a Token Request, another network or a short datagram
+        // offers none.
+        let (_, bare) = Initiator::request(&target, IDS, 9, 0, &[37; 32], &request()).unwrap();
+        assert_eq!(offered_token(&bare, &target), None);
+        let ask = token_request(&target, IDS, 9, &request()).unwrap();
+        assert_eq!(offered_token(&ask, &target), None);
+        let other = Target {
+            network: target.network ^ 1,
+            ..target
+        };
+        assert_eq!(offered_token(&first, &other), None);
+        assert_eq!(offered_token(&first[..55], &target), None);
+    }
+}

@@ -179,6 +179,22 @@ impl Rate {
 }
 
 impl Admission {
+    /// Whether `token` from `from` is one this router issued and would
+    /// accept now: a grant at any time, a New Token or an unspent Retry
+    /// token only while accepting. MACs and lookups; nothing is recorded.
+    pub(super) fn issued(
+        &mut self,
+        from: SocketAddr,
+        token: u64,
+        accept: bool,
+        now: Instant,
+    ) -> bool {
+        self.grants.matches(from, token, now)
+            || (accept
+                && (self.sessions.matches(from, token, now)
+                    || self.minter.check(from, token, now).is_some()))
+    }
+
     fn challenge(&mut self, env: &mut impl Env, from: SocketAddr, now: Instant) -> bool {
         self.challenges.admit(from, now, |ip, used, total| {
             if total >= PER_SECOND - FRESH_IPS && used != 0 {
@@ -914,6 +930,36 @@ impl Hub {
         let admitted = self.jobs.remove(&from).is_some();
         self.core.take(from);
         admitted
+    }
+
+    /// Receives one batch through the gates `next` uses and handles the
+    /// handshake input they admitted, without polling any job.
+    pub(in super::super) async fn receive_gated(&mut self, env: &mut impl Env) {
+        let Ready::Received(count) = self.socket.drive(env, &[], true).await.unwrap() else {
+            unreachable!("only reading");
+        };
+        let (core, inbox, target) = (&mut self.core, &mut self.inbox, &self.local.target);
+        self.socket.deliver(count, env.now(), |addr, wire, gates| {
+            super::admit(core, inbox, target, env, addr, wire, gates)
+        });
+        while let Some((from, wire)) = self.inbox.pop_front() {
+            let _ = self.process(env, from, wire);
+        }
+    }
+
+    /// The meters of handshake input before and after a source proved
+    /// its address, for this socket's family.
+    pub(in super::super) fn lanes(&self) -> (&tcp::Meter, &tcp::Meter) {
+        let family = usize::from(self.core.limit.family == Family::V6);
+        (
+            &self.core.shared.udp_handshake[family],
+            &self.core.shared.udp_token[family],
+        )
+    }
+
+    /// Whether a datagram from `from` began key agreement.
+    pub(in super::super) fn agreeing(&self, from: SocketAddr) -> bool {
+        self.jobs.contains_key(&from)
     }
 
     /// Stop after admission, before polling the verification job.

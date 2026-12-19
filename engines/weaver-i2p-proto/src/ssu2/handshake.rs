@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 mod confirmed;
 mod initial;
 pub use confirmed::{Confirmed, Confirming};
-pub use initial::{Initial, read_retry, token_request};
+pub use initial::{Initial, offered_token, read_retry, token_request};
 
 #[cfg(test)]
 mod tests;

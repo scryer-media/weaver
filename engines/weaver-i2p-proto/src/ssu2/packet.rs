@@ -27,7 +27,7 @@ pub const MAX_BLOCKS: usize = 128;
 const DATA: u8 = 6;
 const SHORT: usize = 16;
 const TAG: usize = 16;
-const SAMPLE: usize = 24;
+pub(crate) const SAMPLE: usize = 24;
 const MAX_DATA: usize = MAX_PACKET - SHORT - TAG;
 
 /// Compress one validated record on a worker. The fixed output budget

@@ -1138,6 +1138,108 @@ async fn a_spoofed_retry_flood_neither_starves_a_newcomer_nor_resets_a_victim_pr
     assert_eq!(listener.hub.grants(), 0);
 }
 
+/// Token Requests from `prefixes` distinct /24s, `each` from every one,
+/// padded near the route's size. Returns the bytes sent.
+async fn spoofed_token_requests(sim: &Simulation, to: &Verified, prefixes: u8, each: u32) -> u64 {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    let target = record::endpoint(to, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
+    let body =
+        packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 1250])]).unwrap();
+    let mut sent = 0;
+    for p in 0..prefixes {
+        let from = SocketAddr::from(([10, 100 + p, 0, 1], 19555));
+        let net = sim.router(from, KEY, caps(from, 1360, false));
+        let socket = net.udp(Family::V4).await.unwrap().unwrap().value;
+        for n in 0..each {
+            let ids = hs::Ids {
+                local: 2,
+                remote: 3,
+            };
+            let wire = hs::token_request(&target.target, ids, n, &body).unwrap();
+            let batch = [Outgoing {
+                to: target.addr,
+                payload: &wire,
+            }];
+            std::future::poll_fn(|cx| socket.poll_send(cx, &batch))
+                .await
+                .unwrap();
+            sent += wire.len() as u64;
+        }
+    }
+    sent
+}
+
+#[tokio::test]
+async fn a_newcomer_holding_an_issued_token_is_answered_while_spoofed_token_requests_hold_the_tokenless_lane()
+ {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    for granted in [false, true] {
+        let sim = world();
+        let mut a = Node::new(&sim, 1, 1360, false).await.open().await;
+        let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+        b.hub.allow_incoming(true);
+        let token = if granted {
+            b.hub.grant(&b.env, address(1), 77).unwrap();
+            77
+        } else {
+            b.hub.retry_token(&mut b.env, address(1))
+        };
+        // Spoofed Token Requests from sixteen prefixes, more than the
+        // tokenless lane's burst, arrive first.
+        let flood = spoofed_token_requests(&sim, &b.info, 16, 7).await;
+        a.hub
+            .connect(&mut a.env, &b.info, Some((address(2), token)))
+            .await
+            .unwrap();
+        a.hub.flush(&mut a.env).await.unwrap();
+        let dropped = b.hub.discarded_bytes();
+        while b.net.net.queued().udp > 0 {
+            b.hub.receive_gated(&mut b.env).await;
+        }
+        let now = b.env.now();
+        let (handshake, issued) = b.hub.lanes();
+        assert!(!handshake.delay(now).is_zero());
+        assert!(b.hub.discarded_bytes() > dropped);
+        assert!(handshake.bytes.load(Ordering::Relaxed) < flood);
+        // a's Session Request spent the other lane and began key
+        // agreement; a reads Session Created and the handshake completes.
+        let request = issued.bytes.load(Ordering::Relaxed);
+        assert!(request > 0);
+        assert!(b.hub.agreeing(address(1)));
+        let ((_, _), (_, peer)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+        assert_eq!(peer.unwrap().hash(), a.info.hash());
+        // Session Confirmed spent the same lane.
+        assert!(b.hub.lanes().1.bytes.load(Ordering::Relaxed) > request);
+
+        // A newcomer with no token waits for the tokenless lane, then is
+        // sent its Retry: its own prefix is not one the flood counted.
+        let target =
+            record::endpoint(&b.info, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
+        let ask = |n| {
+            let body = packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 32])])
+                .unwrap();
+            let ids = hs::Ids {
+                local: 4,
+                remote: 5,
+            };
+            Bytes::from(hs::token_request(&target.target, ids, n, &body).unwrap())
+        };
+        let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
+        let sent = b.hub.outgoing();
+        c.hub.probe(address(2), ask(1)).unwrap();
+        c.hub.flush(&mut c.env).await.unwrap();
+        b.hub.receive_gated(&mut b.env).await;
+        assert_eq!(b.hub.outgoing(), sent);
+        let wait = b.hub.lanes().0.delay(b.env.now());
+        assert!(!wait.is_zero());
+        sim.advance(wait);
+        c.hub.probe(address(2), ask(2)).unwrap();
+        c.hub.flush(&mut c.env).await.unwrap();
+        b.hub.receive_gated(&mut b.env).await;
+        assert_eq!(b.hub.outgoing(), sent + 1);
+    }
+}
+
 #[tokio::test]
 async fn malformed_packets_and_an_abandoned_challenge_do_not_exclude_a_fresh_dial() {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};

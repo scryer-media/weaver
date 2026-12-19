@@ -172,6 +172,11 @@ pub(crate) struct Shared {
     /// UDP input before authentication, one per family. It is not
     /// charged to `input`.
     pub(crate) udp_handshake: [Meter; 2],
+    /// UDP input from a source that proved its address: a Session
+    /// Request with a token this router issued, and the rest of a
+    /// handshake already admitted. One per family, the same size as
+    /// `udp_handshake`, and never charged to it.
+    pub(crate) udp_token: [Meter; 2],
     pub(crate) transit: crate::relay::WireLimit,
 }
 
@@ -341,6 +346,10 @@ impl Tcp {
             input: Meter::new(env.now(), limits.inbound_kib)?,
             output: Meter::new(env.now(), limits.outbound_kib)?,
             udp_handshake: [
+                Meter::new(env.now(), Some(crate::udp::HANDSHAKE_KIB))?,
+                Meter::new(env.now(), Some(crate::udp::HANDSHAKE_KIB))?,
+            ],
+            udp_token: [
                 Meter::new(env.now(), Some(crate::udp::HANDSHAKE_KIB))?,
                 Meter::new(env.now(), Some(crate::udp::HANDSHAKE_KIB))?,
             ],
