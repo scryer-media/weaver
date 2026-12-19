@@ -778,8 +778,10 @@ pub(crate) async fn get(
 /// (i2psnark `I2PSnarkUtil.EEPGET_CONNECT_TIMEOUT`, I2PSnarkUtil.java:95,
 /// handed to `EepGet.fetch` as its header timeout, I2PSnarkUtil.java:586;
 /// EepGet's `SocketTimeout` is made before the request is sent and reset
-/// once it is, EepGet.java:678-700).
-pub(crate) const I2P_HEADER_TIMEOUT: Duration = Duration::from_secs(45);
+/// once it is, EepGet.java:678-700). The built-in router's lookup bound,
+/// then 15 s to connect and send, so a lookup always ends first.
+pub(crate) const I2P_HEADER_TIMEOUT: Duration =
+    Duration::from_secs(weaver_i2p_proto::session::LOOKUP_BOUND.as_secs() + 15);
 
 /// How long a tracker on I2P may pause between reads of its answer's body
 /// (EepGet's default inactivity timeout, EepGet.java:103, 755-780).

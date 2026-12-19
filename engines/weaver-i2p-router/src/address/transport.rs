@@ -130,6 +130,9 @@ impl Requests {
             serial: 0,
             lookups: HashMap::new(),
             lookup_deadlines: BTreeSet::new(),
+            query_deadlines: BTreeSet::new(),
+            fill: VecDeque::new(),
+            rtt: Rtt::default(),
             paths_until: None,
             published: None,
             acknowledged: false,
@@ -148,7 +151,16 @@ impl Requests {
 const PARALLEL: usize = 3;
 const ATTEMPT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(1);
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(50);
+const LOOKUP_TIMEOUT: Duration = weaver_i2p_proto::session::LOOKUP_BOUND;
+/// The most floodfills one lookup asks: i2pd asks 7
+/// (`MAX_NUM_FLOODFILLS_PER_REQUEST`), Java 5 or more.
+const MAX_ASKED: usize = 8;
+/// A query lapses after the reply path's measured round trip with a
+/// margin, within these. Before any answer was timed it lapses after the
+/// floor: Java's default per-floodfill time (`SINGLE_SEARCH_TIME`, 3 s),
+/// above i2pd's 1.2 s plus 250 ms per hop of two 3-hop tunnels (2.7 s).
+const QUERY_FLOOR: Duration = Duration::from_secs(3);
+const QUERY_CAP: Duration = Duration::from_secs(10);
 // A floodfill acknowledges a store before it checks or floods the record,
 // so i2pd asks another floodfill for it 5 to 8 s later, then every 100 s.
 const VERIFY_AFTER: Duration = Duration::from_secs(5);
@@ -162,13 +174,10 @@ struct Attempt {
     item: Out,
     tried: Vec<RouterHash>,
     referrals: Vec<RouterHash>,
-    tries: u8,
     until: Instant,
     answers: Answers,
-    /// Queries of earlier rounds that went unanswered in their round. Their
-    /// replies count until the lookup ends, as i2pd's and Java's do; they
-    /// wait here while no round is out.
-    lapsed: Vec<([u8; 8], Query)>,
+    /// A lookup that ended with this cause and still has to tell the pump.
+    ended: Option<Unreached>,
     /// Why a store goes out; lookups ignore it.
     trigger: crate::events::Trigger,
 }
@@ -201,10 +210,9 @@ impl Attempt {
             item,
             tried: Vec::new(),
             referrals: Vec::new(),
-            tries: 0,
             until: now + LOOKUP_TIMEOUT,
             answers: Answers::default(),
-            lapsed: Vec::new(),
+            ended: None,
             trigger: crate::events::Trigger::Paths,
         }
     }
@@ -216,16 +224,57 @@ struct Query {
     target: DestHash,
     router: RouterHash,
     serial: u64,
+    /// When it went out, until its first answer times it.
+    sent: Option<Instant>,
+    /// When it lapses, while it is in flight.
+    until: Instant,
 }
 
+/// One lookup's queries. Up to PARALLEL are in flight; each is replaced as
+/// soon as it answers or lapses.
 struct Batch {
-    /// This round's queries: the round ends when all have answered.
+    /// Queries in flight.
     tags: Vec<[u8; 8]>,
-    /// Earlier rounds' queries, still answerable until the lookup ends.
+    /// Queries that lapsed unanswered: their answers count until the
+    /// lookup ends, as i2pd's and Java's do.
     lapsed: Vec<[u8; 8]>,
-    until: Instant,
+    /// When the lookup next needs a turn: a retry, or its end.
+    wake: Instant,
+    /// Whether it waits in `fill` for its next queries.
+    filling: bool,
     attempt: Attempt,
     _charge: Charge,
+}
+
+/// The smoothed round trip of this address's lookup replies, as a TCP
+/// retransmission timer keeps it (RFC 6298): a query lapses after
+/// `srtt + 4 * rttvar`, within QUERY_FLOOR and QUERY_CAP.
+#[derive(Clone, Copy, Default)]
+struct Rtt {
+    srtt: Option<Duration>,
+    rttvar: Duration,
+}
+
+impl Rtt {
+    fn sample(&mut self, rtt: Duration) {
+        match self.srtt {
+            None => {
+                self.srtt = Some(rtt);
+                self.rttvar = rtt / 2;
+            }
+            Some(srtt) => {
+                let delta = srtt.abs_diff(rtt);
+                self.rttvar = (self.rttvar * 3 + delta) / 4;
+                self.srtt = Some((srtt * 7 + rtt) / 8);
+            }
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        self.srtt
+            .map_or(QUERY_FLOOR, |srtt| srtt + self.rttvar * 4)
+            .clamp(QUERY_FLOOR, QUERY_CAP)
+    }
 }
 
 struct Publication {
@@ -335,6 +384,10 @@ pub struct Transport {
     lookups: HashMap<[u8; 8], Query>,
     batches: HashMap<DestHash, Batch>,
     lookup_deadlines: BTreeSet<(Instant, DestHash)>,
+    query_deadlines: BTreeSet<(Instant, [u8; 8])>,
+    /// Lookups that may send queries now.
+    fill: VecDeque<DestHash>,
+    rtt: Rtt,
     workers: Arc<Workers>,
     resolver: Resolver,
     serial: u64,
@@ -653,24 +706,19 @@ impl Transport {
         self.retries
             .retain(|(_, a)| !matches!(a.item, Out::Store(..)));
         self.resolver.retain_paths(&seen);
-        // A query whose reply tunnel is gone can never be answered. One of
-        // this round ends the round; one of an earlier round is dropped.
-        let mut dead = Vec::new();
-        for (tag, q) in &self.lookups {
-            if !seen.contains(&q.inbound) {
-                let batch = self.batches.get_mut(&q.target).unwrap();
-                if batch.lapsed.contains(tag) {
-                    batch.lapsed.retain(|t| t != tag);
-                    dead.push(*tag);
-                    continue;
-                }
-                self.lookup_deadlines.remove(&(batch.until, q.target));
-                batch.until = now;
-                self.lookup_deadlines.insert((now, q.target));
-            }
-        }
+        // A query whose reply tunnel is gone can never be answered: it is
+        // dropped, and its lookup asks another floodfill in its place.
+        let dead: Vec<[u8; 8]> = (self.lookups.iter())
+            .filter(|(_, q)| !seen.contains(&q.inbound))
+            .map(|(tag, _)| *tag)
+            .collect();
         for tag in dead {
-            self.lookups.remove(&tag);
+            let query = self.lookups.remove(&tag).unwrap();
+            self.query_deadlines.remove(&(query.until, tag));
+            let batch = self.batches.get_mut(&query.target).unwrap();
+            batch.tags.retain(|t| *t != tag);
+            batch.lapsed.retain(|t| *t != tag);
+            self.refill(query.target);
         }
         Ok(())
     }
@@ -680,6 +728,7 @@ impl Transport {
             .first()
             .map(|p| p.0)
             .into_iter()
+            .chain(self.query_deadlines.first().map(|p| p.0))
             .chain(self.paths_until)
             .chain(self.published.as_ref().map(|p| p.until))
             .chain(self.resolver.deadline())
@@ -731,14 +780,19 @@ impl Transport {
                 self.ready.push_back(Attempt::new(item, now));
             }
         }
-        while let Some(&(until, target)) = self.lookup_deadlines.first() {
+        while let Some(&(until, tag)) = self.query_deadlines.first() {
             if until > now {
                 break;
             }
-            let (attempt, unanswered) = self.end_round(target);
-            self.counts
-                .lease(crate::driver::metrics::LeaseEvent::TimedOut, unanswered);
-            self.ready.push_back(attempt);
+            self.query_deadlines.pop_first();
+            self.lapse(tag);
+        }
+        while let Some(&(wake, target)) = self.lookup_deadlines.first() {
+            if wake > now {
+                break;
+            }
+            self.lookup_deadlines.pop_first();
+            self.refill(target);
         }
         if self.paths_until.is_some_and(|at| at <= now) {
             self.paths_until = None;
@@ -752,6 +806,7 @@ impl Transport {
         if self.poll_pump(cx).is_ready()
             || self.resolver.poll(cx)
             || !self.parallel.is_empty()
+            || !self.fill.is_empty()
             || self.queued.is_some()
             || !self.ready.is_empty()
             || self.is_closed()
@@ -866,6 +921,11 @@ impl Transport {
         if let Some(packet) = self.verify_next(pool, dir, env)? {
             return Ok(Some(packet));
         }
+        while let Some(target) = self.fill.pop_front() {
+            if let Some(packet) = self.top_up(pool, dir, env, target)? {
+                return Ok(Some(packet));
+            }
+        }
         let Some(mut attempt) = self.next_attempt(now)? else {
             return Ok(None);
         };
@@ -915,11 +975,11 @@ impl Transport {
         }
         // Queue and memory pressure must not strand a coalesced lookup.
         // Retain a failed completion too, until the pump can receive it.
-        if let Out::Lookup(_) = attempt.item
-            && (now >= attempt.until || attempt.tries >= 5 || attempt.answers.refused.is_some())
-        {
-            let cause = attempt.answers.cause();
-            return self.give_up(attempt, cause, now);
+        if let Out::Lookup(target) = attempt.item {
+            if let Some(cause) = attempt.ended {
+                return self.give_up(attempt, cause, now);
+            }
+            return self.start(pool, dir, env, attempt, target);
         }
         match self.prepare(pool, dir, env, &mut attempt) {
             Ok(packet) => Ok(Some(packet)),
@@ -954,6 +1014,8 @@ impl Transport {
                 .counts
                 .lease(crate::driver::metrics::LeaseEvent::LookupFailed, 1),
             Err(mpsc::error::TrySendError::Full(_)) => {
+                let mut attempt = attempt;
+                attempt.ended = Some(cause);
                 self.retries.push_back((now + RETRY, attempt));
             }
             Err(mpsc::error::TrySendError::Closed(_)) => return Err(Error::Down),
@@ -1088,7 +1150,7 @@ impl Transport {
             return Ok(());
         }
         if let Some(query) = self.lookups.get(&tag) {
-            if id != query.inbound || self.batches[&query.target].until <= env.now() {
+            if id != query.inbound {
                 return Err(Dropped::new(Discard::Reply));
             }
             let key = query.key.as_deref().because(Discard::Reply)?;
@@ -1160,6 +1222,7 @@ impl Transport {
                         )
                         .because(Discard::Reply)?;
                     self.lookups.get_mut(&tag).unwrap().key = None;
+                    self.answered(tag, env.now());
                 }
                 _ => return Err(Dropped::new(Discard::Reply)),
             }

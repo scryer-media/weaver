@@ -6,7 +6,12 @@
 //! a session ended. The built-in router and an external one answer with
 //! these same causes. No value here names a destination, a hash or a name.
 
-use std::fmt;
+use std::{fmt, time::Duration};
+
+/// The longest the built-in router looks a destination's lease set up for
+/// one open. Every caller that bounds an open on I2P derives its own bound
+/// from this one, so the lookup always ends, with its cause, first.
+pub const LOOKUP_BOUND: Duration = Duration::from_secs(30);
 
 /// Why a stream to a destination was not opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

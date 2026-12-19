@@ -216,7 +216,9 @@ const I2P: Row = Row {
         over_ip: false,
         timeout_factor: 4,
         handshake_factor: 4,
-        connect_extra: Duration::from_secs(20),
+        // The lookup may take its whole bound before the stream opens in
+        // the configured connect time.
+        connect_extra: weaver_i2p_proto::session::LOOKUP_BOUND,
         sends_yourip: false,
         plain_first: false,
     },
@@ -441,7 +443,7 @@ mod tests {
                 Capabilities {
                     timeout_factor: 4,
                     handshake_factor: 4,
-                    connect_extra: Duration::from_secs(20),
+                    connect_extra: weaver_i2p_proto::session::LOOKUP_BOUND,
                     encrypted: true,
                     ..hostless
                 },

@@ -1,45 +1,70 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Parallel netDb requests for one address. Each floodfill receives
-//! fresh reply credentials. One verified answer completes the batch.
+//! netDb requests for one address. A lookup keeps up to three queries in
+//! flight and replaces each as it answers or lapses. Each floodfill
+//! receives fresh reply credentials. One verified answer completes it.
 
 use super::*;
 use weaver_i2p_proto::routing;
 
 impl Transport {
+    /// Ends a lookup: every query of it is forgotten.
     pub(super) fn take_batch(&mut self, target: DestHash) -> Batch {
         let batch = self.batches.remove(&target).unwrap();
-        self.lookup_deadlines.remove(&(batch.until, target));
+        self.lookup_deadlines.remove(&(batch.wake, target));
         for tag in batch.tags.iter().chain(&batch.lapsed) {
-            self.lookups.remove(tag);
+            if let Some(query) = self.lookups.remove(tag) {
+                self.query_deadlines.remove(&(query.until, *tag));
+            }
         }
         batch
     }
 
-    /// Ends a round and returns its attempt, and how many of the round's
-    /// queries went unanswered. Every query still unanswered goes with the
-    /// attempt, to be answerable again once the next round is out.
-    pub(super) fn end_round(&mut self, target: DestHash) -> (Attempt, usize) {
-        let batch = self.batches.remove(&target).unwrap();
-        self.lookup_deadlines.remove(&(batch.until, target));
-        let mut attempt = batch.attempt;
-        for tag in batch.tags.iter().chain(&batch.lapsed) {
-            if let Some(query) = self.lookups.remove(tag) {
-                attempt.lapsed.push((*tag, query));
-            }
+    /// Gives the lookup a turn to send queries, once until it takes it.
+    pub(super) fn refill(&mut self, target: DestHash) {
+        if let Some(batch) = self.batches.get_mut(&target)
+            && !batch.filling
+        {
+            batch.filling = true;
+            self.fill.push_back(target);
         }
-        (attempt, batch.tags.len())
+    }
+
+    /// A floodfill answered a query: the query cannot lapse any more, and
+    /// its first answer, late or not, times the reply path.
+    pub(super) fn answered(&mut self, tag: [u8; 8], now: Instant) {
+        let Some(query) = self.lookups.get_mut(&tag) else {
+            return;
+        };
+        self.query_deadlines.remove(&(query.until, tag));
+        if let Some(sent) = query.sent.take() {
+            self.rtt.sample(now.saturating_duration_since(sent));
+        }
+    }
+
+    /// A query in flight went unanswered for its time: another floodfill
+    /// takes its place, and its answer still counts if it comes.
+    pub(super) fn lapse(&mut self, tag: [u8; 8]) {
+        let Some(query) = self.lookups.get(&tag) else {
+            return;
+        };
+        let target = query.target;
+        let batch = self.batches.get_mut(&target).unwrap();
+        if let Some(at) = batch.tags.iter().position(|t| *t == tag) {
+            batch.tags.remove(at);
+            batch.lapsed.push(tag);
+            self.counts
+                .lease(crate::driver::metrics::LeaseEvent::TimedOut, 1);
+            self.refill(target);
+        }
     }
 
     pub(super) fn outstanding(&self, pending: &Pending, now: Instant) -> bool {
         match pending {
             Pending::Stream(until) => *until > now,
             Pending::Probe(hash, serial) => self.resolver.outstanding(*hash, *serial, now),
-            Pending::Lookup(tag) => self
-                .lookups
-                .get(tag)
-                .is_some_and(|q| self.batches[&q.target].until > now),
+            Pending::Lookup(tag) => self.lookups.contains_key(tag),
             Pending::Store(token) => self
                 .published
                 .as_ref()
@@ -73,7 +98,7 @@ impl Transport {
                     return Ok(());
                 };
                 let target = q.target;
-                if serial != q.serial || self.batches[&target].until <= now {
+                if serial != q.serial {
                     return Ok(());
                 }
                 match result {
@@ -92,8 +117,8 @@ impl Transport {
 
     /// A floodfill sent a lease set that cannot be used. One of a type or
     /// with keys this router does not support is what every floodfill
-    /// holds, so the lookup asks no further round. One that failed
-    /// verification may be a single floodfill's, so the lookup goes on.
+    /// holds, so the lookup asks no more. One that failed verification may
+    /// be a single floodfill's, so the lookup goes on.
     pub(super) fn refused(&mut self, tag: [u8; 8], refusal: Option<Refusal>, now: Instant) {
         let target = self.lookups[&tag].target;
         let answers = &mut self.batches.get_mut(&target).unwrap().attempt.answers;
@@ -112,16 +137,14 @@ impl Transport {
         self.negative(tag, &[], now);
     }
 
+    /// A query was answered without a usable lease set. The floodfills it
+    /// names are fetched, to be asked in turn, and its place is taken.
     pub(super) fn negative(&mut self, tag: [u8; 8], hints: &[RouterHash], now: Instant) {
+        self.answered(tag, now);
         let query = self.lookups.remove(&tag).unwrap();
         let batch = self.batches.get_mut(&query.target).unwrap();
-        // An earlier round's answer counts toward the cause only. The
-        // round out now still waits for its own floodfills.
-        if batch.lapsed.contains(&tag) {
-            batch.lapsed.retain(|t| *t != tag);
-            return;
-        }
         batch.tags.retain(|t| *t != tag);
+        batch.lapsed.retain(|t| *t != tag);
         let a = &mut batch.attempt;
         for &hash in hints {
             if a.referrals.len() == 8 {
@@ -133,16 +156,142 @@ impl Transport {
                     .suggest(query.router, hash, a.until.min(now + ATTEMPT));
             }
         }
-        if batch.tags.is_empty() {
-            let (attempt, _) = self.end_round(query.target);
-            // A refused record ends the lookup without another round.
-            let at = if attempt.answers.refused.is_some() {
-                now
-            } else {
-                now + RETRY
-            };
-            self.retries.push_back((at, attempt));
+        self.refill(query.target);
+    }
+
+    /// Starts a lookup. A second one for the same destination, or one past
+    /// the pending bound, waits its turn.
+    pub(super) fn start(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+        attempt: Attempt,
+        target: DestHash,
+    ) -> Result<Option<Outgoing>> {
+        let now = env.now();
+        let charge = if self.batches.len() >= PENDING || self.batches.contains_key(&target) {
+            None
+        } else {
+            self.budget.charge(Class::Directory, 2048).ok()
+        };
+        let Some(charge) = charge else {
+            self.retries.push_back((now + RETRY, attempt));
+            return Ok(None);
+        };
+        let wake = attempt.until;
+        self.lookup_deadlines.insert((wake, target));
+        self.batches.insert(
+            target,
+            Batch {
+                tags: Vec::new(),
+                lapsed: Vec::new(),
+                wake,
+                filling: false,
+                attempt,
+                _charge: charge,
+            },
+        );
+        self.top_up(pool, dir, env, target)
+    }
+
+    /// Sends a lookup as many queries as it has room for. It ends when it
+    /// was refused, at its time, or with nothing in flight, nothing still
+    /// owed an answer and no floodfill left to ask.
+    pub(super) fn top_up(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+        target: DestHash,
+    ) -> Result<Option<Outgoing>> {
+        let now = env.now();
+        let Some(mut batch) = self.batches.remove(&target) else {
+            return Ok(None);
+        };
+        batch.filling = false;
+        let a = &batch.attempt;
+        let room = (PARALLEL.saturating_sub(batch.tags.len()))
+            .min(MAX_ASKED.saturating_sub(a.tried.len()));
+        let waiting = !batch.tags.is_empty() || !batch.lapsed.is_empty();
+        let result = if a.answers.refused.is_some() || now >= a.until {
+            return self.end(target, batch, now);
+        } else if room == 0 {
+            Err(Error::Open(a.answers.cause()))
+        } else {
+            self.build(pool, dir, env, &mut batch.attempt, target, room)
+        };
+        let mut retry = None;
+        let first = match result {
+            Ok(built) => {
+                let timeout = self.rtt.timeout();
+                for (tag, secret, inbound, router) in built.queries {
+                    self.serial = self.serial.wrapping_add(1);
+                    let until = now + timeout;
+                    self.lookups.insert(
+                        tag,
+                        Query {
+                            key: Some(secret),
+                            inbound,
+                            target,
+                            router,
+                            serial: self.serial,
+                            sent: Some(now),
+                            until,
+                        },
+                    );
+                    self.query_deadlines.insert((until, tag));
+                    batch.tags.push(tag);
+                }
+                self.counts.lease(
+                    crate::driver::metrics::LeaseEvent::QuerySent,
+                    built.packets.len(),
+                );
+                batch.attempt.answers.sent = true;
+                let mut packets = built.packets.into_iter().map(|(router, len, packet)| {
+                    self.counts.directory.queued(len);
+                    batch.attempt.tried.push(router);
+                    packet
+                });
+                let first = packets.next();
+                self.parallel.extend(packets);
+                first
+            }
+            // Nothing left to ask: wait for what is owed, else end.
+            Err(Error::Open(_)) if waiting => None,
+            Err(Error::Open(_)) => return self.end(target, batch, now),
+            Err(error) => {
+                if !waiting {
+                    retry = Some(now + RETRY);
+                }
+                if !matches!(error, Error::Busy | Error::Unreachable) {
+                    self.keep(target, batch, retry);
+                    return Err(error);
+                }
+                None
+            }
+        };
+        self.keep(target, batch, retry);
+        Ok(first)
+    }
+
+    // Puts a lookup back, to wake at `retry` if given, else at its end.
+    fn keep(&mut self, target: DestHash, mut batch: Batch, retry: Option<Instant>) {
+        let wake = retry.map_or(batch.attempt.until, |at| at.min(batch.attempt.until));
+        if wake != batch.wake {
+            self.lookup_deadlines.remove(&(batch.wake, target));
+            self.lookup_deadlines.insert((wake, target));
+            batch.wake = wake;
         }
+        self.batches.insert(target, batch);
+    }
+
+    // Ends a lookup taken out of `batches` with what its floodfills said.
+    fn end(&mut self, target: DestHash, batch: Batch, now: Instant) -> Result<Option<Outgoing>> {
+        self.batches.insert(target, batch);
+        let attempt = self.take_batch(target).attempt;
+        let cause = attempt.answers.cause();
+        self.give_up(attempt, cause, now)
     }
 
     fn candidates(
@@ -211,29 +360,50 @@ impl Transport {
         attempt: &mut Attempt,
     ) -> Result<Outgoing> {
         let now = env.now();
+        let target = self.port.owner;
+        let built = self.build(pool, dir, env, attempt, target, PARALLEL)?;
+        attempt.answers.sent = true;
+        let mut packets = built.packets.into_iter().map(|(router, len, packet)| {
+            self.counts.directory.queued(len);
+            attempt.tried.push(router);
+            packet
+        });
+        let first = packets.next().unwrap();
+        self.parallel.extend(packets);
+        let attempt = std::mem::replace(attempt, Attempt::new(Out::Lookup(target), now));
+        self.counts
+            .lease(crate::driver::metrics::LeaseEvent::PublishSent, 1);
+        self.events
+            .emit(super::lease_event(super::LeaseSet::Published {
+                trigger: attempt.trigger,
+            }));
+        self.published = Some(Publication {
+            tokens: built.tokens,
+            sent: now,
+            until: now + ATTEMPT,
+            attempt,
+            jitter: Duration::from_millis(u64::from(draw(env) % (VERIFY_JITTER_MS + 1))),
+        });
+        Ok(first)
+    }
+
+    /// Builds up to `want` queries or stores of `attempt`, each to its own
+    /// floodfill. Nothing is committed to the transport here.
+    fn build(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+        attempt: &mut Attempt,
+        target: DestHash,
+        want: usize,
+    ) -> Result<Built> {
+        let now = env.now();
         let wall = seconds(env)?;
         let owner = self.owner();
         if self.outbound.is_empty() || self.inbound.is_empty() {
             return Err(Error::Unreachable);
         }
-        let target = match &attempt.item {
-            Out::Lookup(peer) => *peer,
-            _ => self.port.owner,
-        };
-        let reserve = if matches!(attempt.item, Out::Lookup(_)) {
-            if self.batches.len() >= PENDING || self.batches.contains_key(&target) {
-                return Err(Error::Busy);
-            }
-            Some(
-                self.budget
-                    .charge(Class::Directory, 2048)
-                    .map_err(|_| Error::Busy)?,
-            )
-        } else {
-            None
-        };
-        // Nothing is committed to the transport until every packet of the
-        // batch is built: a failure leaves no tag without its batch.
         let mut queries = Vec::new();
         let mut tokens = Vec::new();
         let mut built = Vec::new();
@@ -283,8 +453,7 @@ impl Transport {
                     let mut key = Zeroizing::new([0; 32]);
                     env.fill(&mut tag);
                     env.fill(&mut key[..]);
-                    let taken = queries.iter().any(|q: &(_, _, _, _)| q.0 == tag)
-                        || attempt.lapsed.iter().any(|(t, _)| *t == tag);
+                    let taken = queries.iter().any(|q: &(_, _, _, _)| q.0 == tag);
                     if taken || self.lookups.contains_key(&tag) {
                         continue;
                     }
@@ -350,76 +519,26 @@ impl Transport {
                 _charge: charge,
             };
             built.push((router, len, packet));
-            if built.len() == PARALLEL {
+            if built.len() == want {
                 break;
             }
         }
         if built.is_empty() {
             return Err(failed);
         }
-        let mut tags = Vec::with_capacity(queries.len());
-        for (tag, secret, inbound, router) in queries {
-            self.serial = self.serial.wrapping_add(1);
-            self.lookups.insert(
-                tag,
-                Query {
-                    key: Some(secret),
-                    inbound,
-                    target,
-                    router,
-                    serial: self.serial,
-                },
-            );
-            tags.push(tag);
-        }
-        attempt.answers.sent = true;
-        let mut packets = built.into_iter().map(|(router, len, packet)| {
-            self.counts.directory.queued(len);
-            attempt.tried.push(router);
-            packet
-        });
-        let first = packets.next().unwrap();
-        self.parallel.extend(packets);
-        attempt.tries = attempt.tries.saturating_add(1);
-        let mut attempt = std::mem::replace(attempt, Attempt::new(Out::Lookup(target), now));
-        let until = now + ATTEMPT;
-        if let Some(charge) = reserve {
-            let mut lapsed = Vec::with_capacity(attempt.lapsed.len());
-            for (tag, query) in attempt.lapsed.drain(..) {
-                self.lookups.insert(tag, query);
-                lapsed.push(tag);
-            }
-            self.counts
-                .lease(crate::driver::metrics::LeaseEvent::QuerySent, tags.len());
-            let until = until.min(attempt.until);
-            self.lookup_deadlines.insert((until, target));
-            self.batches.insert(
-                target,
-                Batch {
-                    tags,
-                    lapsed,
-                    until,
-                    attempt,
-                    _charge: charge,
-                },
-            );
-        } else {
-            self.counts
-                .lease(crate::driver::metrics::LeaseEvent::PublishSent, 1);
-            self.events
-                .emit(super::lease_event(super::LeaseSet::Published {
-                    trigger: attempt.trigger,
-                }));
-            self.published = Some(Publication {
-                tokens,
-                sent: now,
-                until,
-                attempt,
-                jitter: Duration::from_millis(u64::from(draw(env) % (VERIFY_JITTER_MS + 1))),
-            });
-        }
-        Ok(first)
+        Ok(Built {
+            queries,
+            tokens,
+            packets: built,
+        })
     }
+}
+
+/// What one turn of a lookup or publication built.
+struct Built {
+    queries: Vec<([u8; 8], Zeroizing<[u8; 32]>, TunnelId, RouterHash)>,
+    tokens: Vec<(u32, TunnelId)>,
+    packets: Vec<(RouterHash, usize, Outgoing)>,
 }
 
 impl Transport {

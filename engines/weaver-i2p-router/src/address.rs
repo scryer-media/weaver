@@ -20,8 +20,10 @@ pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 // The pump answers every dial, lookup and SYN together, with its cause
-// by this deadline from when it takes the dial.
-const DIAL_TIMEOUT: Duration = Duration::from_secs(90);
+// by this deadline from when it takes the dial: the lookup's bound, then
+// a minute for the SYN and its resends.
+const DIAL_TIMEOUT: Duration =
+    Duration::from_secs(weaver_i2p_proto::session::LOOKUP_BOUND.as_secs() + 60);
 /// The longest a stream open takes to answer. A caller waits this long, a
 /// little past the pump's deadline, so the pump's cause ends the dial and
 /// not the caller's own timer.

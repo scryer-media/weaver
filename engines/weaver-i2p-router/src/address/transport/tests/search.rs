@@ -303,8 +303,16 @@ impl Fixture {
     }
 
     async fn verified(&mut self) {
-        poll_fn(|cx| self.addr.poll_ready(cx)).await;
-        assert!(self.addr.resolver.ready.is_some());
+        // Other work may be ready first; wait for the verification itself.
+        poll_fn(|cx| {
+            let _ = self.addr.poll_ready(cx);
+            if self.addr.resolver.ready.is_some() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
         self.addr.complete(&self.env).unwrap();
     }
 }
@@ -383,9 +391,7 @@ async fn referrals_require_the_selected_source_tunnel_and_owner_and_stay_private
     }
     // A malformed reply counts as nothing; a referral is a not-found too.
     assert_eq!(f.addr.counts.lease_sets().not_found, 3);
-    assert!(f.next().is_none());
-    f.sim.advance(RETRY);
-    f.addr.expire(f.env.now()).unwrap();
+    // The referred floodfill, whose record is held, takes a freed place.
     assert!(matches!(f.next().unwrap().delivery,Delivery::Router(next) if next==hash));
     assert!(f.next().is_none());
 }
@@ -713,19 +719,25 @@ async fn retries_use_fresh_credentials_and_skip_the_return_gateway() {
     let peer = DestHash::new([77; 32]);
     let mut seen: HashSet<_> = f.launch(peer).into_iter().collect();
     let mut asked: HashSet<_> = seen.iter().map(|t| f.addr.lookups[t].router).collect();
-    for _ in 1..5 {
-        f.sim.advance(ATTEMPT);
+    while asked.len() < MAX_ASKED {
+        // Every query in flight lapses; each is replaced.
+        f.sim.advance(QUERY_FLOOR);
         f.addr.expire(f.env.now()).unwrap();
-        for _ in 0..PARALLEL {
-            assert!(f.next().is_some());
-        }
+        while f.next().is_some() {}
         for tag in &f.addr.batches[&peer].tags {
             assert!(seen.insert(*tag));
             // A floodfill that did not answer is not asked again.
             assert!(asked.insert(f.addr.lookups[tag].router));
         }
     }
-    f.sim.advance(ATTEMPT);
+    assert_eq!(asked.len(), MAX_ASKED);
+    // None is asked past the limit; the lookup waits for late answers to
+    // its end.
+    f.sim.advance(QUERY_FLOOR);
+    f.addr.expire(f.env.now()).unwrap();
+    assert!(f.next().is_none());
+    assert_eq!(f.addr.batches[&peer].lapsed.len(), MAX_ASKED);
+    f.sim.advance(LOOKUP_TIMEOUT);
     f.addr.expire(f.env.now()).unwrap();
     assert!(f.next().is_none());
     assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
@@ -821,7 +833,7 @@ async fn a_lease_set_two_referrals_away_is_found() {
 }
 
 #[tokio::test]
-async fn a_lease_set_sent_after_its_round_lapsed_completes_the_lookup() {
+async fn a_lease_set_sent_after_its_query_lapsed_completes_the_lookup() {
     let mut f = Fixture::new().await;
     for n in 40..44 {
         f.dir.direct(Hop::new(n).record).unwrap();
@@ -851,6 +863,84 @@ async fn a_lease_set_sent_after_its_round_lapsed_completes_the_lookup() {
     assert_eq!(f.addr.counts.lease_sets().found, 1);
     assert!(matches!(results.try_recv(), Ok(Input::Lookup(t, Ok(_))) if t == target));
     assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
+}
+
+#[tokio::test]
+async fn a_silent_floodfill_does_not_hold_back_the_others() {
+    let mut f = Fixture::new().await;
+    for n in 40..44 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let (mut results, _pump) = f.results();
+    let (target, wire) = signed_lease(&mut f.env);
+    let began = f.env.now();
+    let tags = f.launch(target);
+    f.sim.advance(Duration::from_millis(500));
+    // Two say not found; the third stays silent.
+    for &tag in &tags[..2] {
+        let from = f.addr.lookups[&tag].router;
+        let reply = negative(target, from, &[]);
+        f.answer(tag, message(MessageType::DatabaseSearchReply, &reply))
+            .unwrap();
+    }
+    // Their places are taken at once.
+    assert!(f.next().is_some() && f.next().is_some() && f.next().is_none());
+    let batch = &f.addr.batches[&target];
+    assert_eq!((batch.tags.len(), batch.attempt.tried.len()), (PARALLEL, 5));
+    let holder = batch.tags[1];
+    f.sim.advance(Duration::from_millis(500));
+    let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
+    f.answer(holder, store).unwrap();
+    f.verified().await;
+    assert!(matches!(results.try_recv(), Ok(Input::Lookup(t, Ok(_))) if t == target));
+    assert_eq!(f.env.now() - began, Duration::from_secs(1));
+    assert_eq!(f.addr.counts.lease_sets().timed_out, 0);
+    assert!(f.addr.lookups.is_empty() && f.addr.query_deadlines.is_empty());
+}
+
+#[tokio::test]
+async fn eight_not_founds_end_the_lookup_as_they_arrive() {
+    let mut f = Fixture::new().await;
+    for n in 40..50 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let (mut results, _pump) = f.results();
+    let target = DestHash::new([67; 32]);
+    let began = f.env.now();
+    f.launch(target);
+    let mut answered = 0;
+    while let Some(batch) = f.addr.batches.get(&target) {
+        let tag = batch.tags[0];
+        f.sim.advance(Duration::from_millis(200));
+        let from = f.addr.lookups[&tag].router;
+        let reply = negative(target, from, &[]);
+        f.answer(tag, message(MessageType::DatabaseSearchReply, &reply))
+            .unwrap();
+        answered += 1;
+        while f.next().is_some() {}
+    }
+    assert_eq!(answered, MAX_ASKED);
+    assert!(matches!(
+        results.try_recv(),
+        Ok(Input::Lookup(t, Err(Error::Open(Unreached::NotFound)))) if t == target
+    ));
+    assert!(f.env.now() - began < LOOKUP_TIMEOUT);
+    assert_eq!(f.addr.counts.lease_sets().queries_sent, MAX_ASKED as u64);
+    assert!(f.addr.lookup_deadlines.is_empty() && f.addr.query_deadlines.is_empty());
+}
+
+#[test]
+fn a_query_lapses_after_the_measured_round_trip_within_its_bounds() {
+    let mut rtt = Rtt::default();
+    assert_eq!(rtt.timeout(), QUERY_FLOOR);
+    rtt.sample(Duration::from_millis(400));
+    assert_eq!(rtt.timeout(), QUERY_FLOOR);
+    let mut slow = Rtt::default();
+    slow.sample(Duration::from_secs(2));
+    // 2 s, and four times half of it.
+    assert_eq!(slow.timeout(), Duration::from_secs(6));
+    slow.sample(Duration::from_secs(9));
+    assert_eq!(slow.timeout(), QUERY_CAP);
 }
 
 #[tokio::test]
