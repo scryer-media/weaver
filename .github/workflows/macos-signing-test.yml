@@ -19,7 +19,12 @@ permissions:
 
 jobs:
   test:
-    if: github.ref == 'refs/heads/release-0.18.0'
+    if: >-
+      github.repository == 'scryer-media/weaver' &&
+      github.ref == 'refs/heads/release-0.18.0' &&
+      vars.RELEASE_OWNER_ID != '' && github.actor_id == vars.RELEASE_OWNER_ID &&
+      github.triggering_actor == github.actor
+    environment: macos-signing-test
     strategy:
       fail-fast: false
       matrix:
@@ -86,9 +91,9 @@ jobs:
             --tray dist/bin/weaver-tray --output dist/app
       - name: Validate Apple credentials and sign test inputs
         env:
-          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
-          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_SIGNING_CERT_P12: ${{ secrets.RELEASE_APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.RELEASE_APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.RELEASE_APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: |
