@@ -557,7 +557,6 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
         | HopFault::PoolBlocked
         | HopFault::TrustUnavailable
         | HopFault::TrustNotPersisted
-        | HopFault::I2pRouteUnavailable
         | HopFault::StarterSourceUnavailable
         | HopFault::RouterListenerUnavailable
         | HopFault::DestinationNotAllowed { .. }

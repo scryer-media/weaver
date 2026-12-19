@@ -137,8 +137,6 @@ pub enum HopFault {
     TrustUnavailable,
     #[error("could not persist SSH host-key trust")]
     TrustNotPersisted,
-    #[error("built-in I2P route unavailable")]
-    I2pRouteUnavailable,
     #[error("starter source unavailable")]
     StarterSourceUnavailable,
     #[error("router listener unavailable")]
