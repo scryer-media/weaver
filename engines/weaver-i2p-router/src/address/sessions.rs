@@ -104,6 +104,9 @@ pub(super) struct Crypto {
     // The Sessions permits backing the committed sessions' allowances.
     promised: Option<Charge>,
     updates: BTreeSet<(u32, Slot)>,
+    // After a publish, the next owner index to offer the new lease set
+    // to: the sessions are reached a turn at a time, not in the publish.
+    sweep: Option<(u32, usize)>,
     pub(super) events: Outbox,
     _address: crate::budget::Address,
     _charge: Charge,
@@ -153,6 +156,12 @@ struct State {
 }
 
 impl State {
+    /// Whether no update of lease-set `revision` has been sent here yet.
+    fn stale(&self, revision: u64) -> bool {
+        self.pending
+            .back()
+            .is_none_or(|&(_, sent)| sent != revision)
+    }
     fn idle(&self, now: u32) -> bool {
         matches!(self.phase, Phase::Active(_))
             && now > self.received.saturating_add(INACTIVE)
@@ -267,6 +276,7 @@ impl Crypto {
             lru: BTreeSet::new(),
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
+            sweep: None,
             events: Outbox::default(),
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
@@ -288,18 +298,10 @@ impl Crypto {
         self.leases.clear();
         self.leases.extend_from_slice(leases);
         self.alternate = [None, None];
+        // Each active session learns of it at its next send or through
+        // the sweep; retries and acks for an older one no longer count.
         self.revision = self.revision.wrapping_add(1);
-        for slots in self.by_peer.values() {
-            let slot = slots[0];
-            let state = self.peers.get_mut(&slot).unwrap();
-            if matches!(state.phase, Phase::Active(_)) {
-                state.pending.clear();
-                if let Some(at) = state.update_due.replace(now) {
-                    self.updates.remove(&(at, slot));
-                }
-                self.updates.insert((now, slot));
-            }
-        }
+        self.sweep = (!self.by_peer.is_empty()).then_some((now, 0));
         Ok(())
     }
 
@@ -313,6 +315,31 @@ impl Crypto {
             if self.primary(slot.0) == Some(slot) {
                 return Some(slot.0);
             }
+        }
+        while let Some((since, next)) = self.sweep {
+            let Some(&owner) = self.owners.get(next) else {
+                self.sweep = None;
+                break;
+            };
+            self.sweep = Some((since, next + 1));
+            let Some(slot) = owner else { continue };
+            if self.primary(slot.0) != Some(slot) {
+                continue;
+            }
+            let revision = self.revision;
+            let state = self.peers.get_mut(&slot).unwrap();
+            // Skipped: not active, current, or already offered this one.
+            if !matches!(state.phase, Phase::Active(_))
+                || state.sent == revision
+                || !state.stale(revision)
+            {
+                continue;
+            }
+            state.pending.clear();
+            if let Some(at) = state.update_due.take() {
+                self.updates.remove(&(at, slot));
+            }
+            return Some(slot.0);
         }
         None
     }
@@ -752,6 +779,8 @@ impl Crypto {
             self.timers.first().map(|v| v.0),
             self.retirement.first().map(|v| v.0),
             self.updates.first().map(|v| v.0),
+            // Due from the publish until it has run.
+            self.sweep.map(|(since, _)| since),
             self.openings.deadline(),
         ]
         .into_iter()
@@ -1082,7 +1111,8 @@ impl Crypto {
         let store;
         let update = active
             && state.is_some_and(|s| {
-                s.sent != self.revision && s.update_due.is_none_or(|at| now >= at)
+                s.sent != self.revision
+                    && (s.stale(self.revision) || s.update_due.is_none_or(|at| now >= at))
             });
         if !active || update {
             // Bind the sender's static key to the negotiated suite, even
@@ -1127,6 +1157,7 @@ impl Crypto {
             let slot = slot.unwrap();
             let growth = self.growth(slot);
             let state = self.peers.get_mut(&slot).unwrap();
+            let stale = state.stale(self.revision);
             let Phase::Active(session) = &mut state.phase else {
                 unreachable!()
             };
@@ -1135,6 +1166,9 @@ impl Crypto {
                 let message = session.next_message()?;
                 let wire = session.seal_garlic(&blocks)?;
                 if update {
+                    if stale {
+                        state.pending.clear();
+                    }
                     if state.pending.len() == 8 {
                         state.pending.pop_front();
                     }
@@ -1142,15 +1176,15 @@ impl Crypto {
                     if let Some(at) = state.update_due.take() {
                         self.updates.remove(&(at, slot));
                     }
-                    // After the initial retries, piggyback at most once
-                    // per minute on application traffic until confirmed.
-                    if state.pending.len() >= 5 {
-                        state.update_due = Some(now.saturating_add(60));
+                    // After the initial retries, retry at most once per
+                    // minute until confirmed.
+                    let at = if state.pending.len() >= 5 {
+                        now.saturating_add(60)
                     } else {
-                        let at = now.saturating_add(1 << state.pending.len());
-                        state.update_due = Some(at);
-                        self.updates.insert((at, slot));
-                    }
+                        now.saturating_add(1 << state.pending.len())
+                    };
+                    state.update_due = Some(at);
+                    self.updates.insert((at, slot));
                 }
                 Ok(wire)
             });
@@ -2569,6 +2603,53 @@ mod tests {
         a.receive(parse(&ack), NOW + 3).unwrap();
         assert_eq!(a.peers[&a.primary(right).unwrap()].sent, a.revision);
         assert_eq!(a.due_update(NOW + 20), None);
+    }
+
+    #[test]
+    fn an_unconfirmed_lease_update_is_retried_every_minute_without_traffic() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(41);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut a, &b);
+        let left = a.keys.hash;
+        let right = b.keys.hash;
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        b.receive(parse(&open), NOW).unwrap();
+        let back = b.send(&mut env, left, None, NOW).unwrap();
+        a.receive(parse(&back), NOW).unwrap();
+        let lease = |expires| Lease {
+            gateway: RouterHash::new([3; 32]),
+            tunnel: 3,
+            expires,
+        };
+        a.publish(&[lease(NOW + 622)], NOW + 1).unwrap();
+        // The update is offered at once, then after 2, 4, 8 and 16 s, then
+        // a minute later, each one lost.
+        let mut at = NOW + 1;
+        let mut sent = Vec::new();
+        while sent.len() < 6 {
+            match a.due_update(at) {
+                Some(peer) => {
+                    assert_eq!(peer, right);
+                    let _lost = a.send(&mut env, right, None, at).unwrap();
+                    sent.push(at - NOW - 1);
+                }
+                None => at = a.deadline().unwrap().max(at + 1),
+            }
+            if at == NOW + 31 {
+                // The far end is still heard from, so the session stays.
+                let alive = b.send(&mut env, left, None, at).unwrap();
+                a.receive(parse(&alive), at).unwrap();
+            }
+        }
+        assert_eq!(sent, [0, 2, 6, 14, 30, 90]);
+        // A newer publish is offered at once, whatever the backoff was.
+        a.publish(&[lease(NOW + 700)], at).unwrap();
+        assert_eq!(a.deadline(), Some(at));
+        assert_eq!(a.due_update(at), Some(right));
+        let _lost = a.send(&mut env, right, None, at).unwrap();
+        assert_eq!(a.due_update(at), None);
+        assert_eq!(a.deadline(), Some(at + 2));
     }
 
     #[test]
