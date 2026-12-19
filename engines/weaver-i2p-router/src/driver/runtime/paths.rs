@@ -487,24 +487,34 @@ impl Paths {
                     self.owner != Owner::Router,
                 )
             } else {
-                tunnels::select::choose_avoiding(
+                tunnels::select::choose_near(
                     &a.directory,
                     a.hash(),
                     count.into(),
                     env,
                     &a.owner.budget,
                     |h| a.run.standing(&h, seconds, now),
-                    tunnels::select::Avoid {
-                        opposite,
-                        occupied: &occupied,
-                        cooling: |h| links.banned(h, now),
-                        direction: if inbound {
-                            tunnels::select::Direction::Inbound
-                        } else {
-                            tunnels::select::Direction::Outbound
+                    (
+                        tunnels::select::Avoid {
+                            opposite,
+                            occupied: &occupied,
+                            cooling: |h| links.banned(h, now),
+                            direction: if inbound {
+                                tunnels::select::Direction::Inbound
+                            } else {
+                                tunnels::select::Direction::Outbound
+                            },
+                            client: self.owner != Owner::Router,
+                            fixed: None,
                         },
-                        client: self.owner != Owner::Router,
-                    },
+                        tunnels::select::Linked {
+                            held: links.ports.len(),
+                            hashes: links.ports.keys().copied(),
+                            usable: |h| {
+                                !links.banned(h, now) && !a.run.standing(&h, seconds, now).declined
+                            },
+                        },
+                    ),
                 )
             };
             let Ok(peers) = candidates else {
