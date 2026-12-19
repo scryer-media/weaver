@@ -270,9 +270,6 @@ impl Dialer for PinnedMember {
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.dialing()?.resolve(host).await
     }
-    fn offers(&self) -> weaver_tunnel::pipe::Transports {
-        self.pin().offers()
-    }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.current().map_err(|_| Vec::new())?.room(purpose)
     }
@@ -351,9 +348,6 @@ impl Dialer for Carried {
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.stage.resolve(host).await
-    }
-    fn offers(&self) -> weaver_tunnel::pipe::Transports {
-        self.stage.offers()
     }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.stage.room(purpose)

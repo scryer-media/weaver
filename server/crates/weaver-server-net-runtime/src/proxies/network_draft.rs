@@ -5,7 +5,7 @@ use super::*;
 use weaver_tunnel::{
     TunnelError, TunnelStream,
     bridge::{Bridge, ConnectionOutcome},
-    pipe::{Purpose, Resolution, Transports},
+    pipe::{Purpose, Resolution},
 };
 
 pub struct DraftNetworkRoute {
@@ -180,9 +180,6 @@ impl Dialer for ServerProbe {
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.inner.resolve(host).await
-    }
-    fn offers(&self) -> Transports {
-        self.inner.offers()
     }
     fn failing_hop(&self) -> Option<weaver_tunnel::pipe::FailingHop> {
         self.inner.failing_hop()

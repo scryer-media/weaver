@@ -18,7 +18,7 @@ use std::time::Duration;
 use weaver_torrent::network::{BoxFuture, DatagramSocket, Resolved, Resolver};
 use weaver_torrent::{ClientShape, Egress, HttpClients, HttpTarget, TorrentNaming};
 use weaver_tunnel::pipe::{
-    Capacity, DialError, Dialed, Dialer, Names, NamesSlot, Purpose, Resolution, Target, Transports,
+    Capacity, DialError, Dialed, Dialer, Names, NamesSlot, Purpose, Resolution, Target,
 };
 
 use crate::proxies::{PathBridge, TorrentLeg, TorrentScope};
@@ -237,9 +237,6 @@ impl Dialer for Scoped {
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         Names::scope(self.names.get(), self.leg.resolve(host)).await
-    }
-    fn offers(&self) -> Transports {
-        self.leg.offers()
     }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.leg.room(purpose)

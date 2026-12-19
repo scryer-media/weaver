@@ -1158,9 +1158,6 @@ impl Dialer for MemberPin {
         self.state.current(&self.member)?;
         self.member.dialer.resolve(host).await
     }
-    fn offers(&self) -> weaver_tunnel::pipe::Transports {
-        self.member.dialer.offers()
-    }
     fn room(&self, purpose: &weaver_tunnel::pipe::Purpose) -> Result<(), Vec<Arc<Notify>>> {
         self.member.dialer.room(purpose)
     }

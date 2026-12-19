@@ -7,9 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use weaver_tunnel::bridge::ConnectionOutcome;
-use weaver_tunnel::pipe::{
-    DialError, DialPath, Dialed, Dialer, Purpose, Resolution, Target, Transports,
-};
+use weaver_tunnel::pipe::{DialError, DialPath, Dialed, Dialer, Purpose, Resolution, Target};
 use weaver_tunnel::{TunnelError, TunnelProvider, TunnelStream};
 
 use super::failure::SpeedTestFailure;
@@ -549,9 +547,6 @@ impl Dialer for RecordingDialer {
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.inner.resolve(host).await
-    }
-    fn offers(&self) -> Transports {
-        self.inner.offers()
     }
     fn budget(&self) -> Duration {
         self.inner.budget()

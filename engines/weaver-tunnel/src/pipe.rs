@@ -506,12 +506,6 @@ async fn hop_destinations(hop: &dyn Dialer, target: &Target) -> Result<Vec<Strin
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transports {
-    Tcp,
-    TcpUdp,
-}
-
 #[derive(Debug)]
 pub enum Resolution {
     Addresses(Vec<IpAddr>),
@@ -998,9 +992,6 @@ pub trait Dialer: Send + Sync {
     async fn resolve(&self, _host: &str) -> Result<Resolution, DialError> {
         Ok(Resolution::Unresolved)
     }
-    fn offers(&self) -> Transports {
-        Transports::Tcp
-    }
     // Datagrams through this stage, for a WireGuard tunnel stacked on it or
     // a torrent session's UDP. A WireGuard stage carries them, and so does a
     // SOCKS5 hop whose stage beneath carries datagrams to its relay.
@@ -1321,9 +1312,6 @@ impl Dialer for Egress {
             })??;
         addresses.sort();
         Ok(Resolution::Addresses(addresses))
-    }
-    fn offers(&self) -> Transports {
-        Transports::TcpUdp
     }
     fn relay_datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
         Some(Arc::new(socks5_udp::EgressDatagrams(self)))
