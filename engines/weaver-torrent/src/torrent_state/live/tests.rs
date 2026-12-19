@@ -11,6 +11,7 @@ mod disk_jobs;
 mod i2p_links;
 mod i2p_pex;
 mod lifecycle;
+mod link_polls;
 mod mapped_endpoint_tests;
 mod mapped_filter_tests;
 mod on_i2p;
@@ -324,6 +325,7 @@ impl Harness {
             disk: Default::default(),
             upload: upload.map_or_else(Default::default, Into::into),
             requests: Default::default(),
+            reads: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
         }

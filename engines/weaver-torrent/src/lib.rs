@@ -59,6 +59,7 @@ mod i2p;
 mod identity;
 mod ip_ranges;
 pub mod limits;
+mod link_poll;
 mod listen;
 pub mod lsd;
 mod merge_streams;

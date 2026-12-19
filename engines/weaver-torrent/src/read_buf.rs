@@ -21,6 +21,97 @@ use crate::{
 use futures::TryFutureExt;
 use tokio::io::AsyncReadExt;
 
+/// How long a read of a connection's socket may wait for bytes before the
+/// connection times out with [`Error::Timeout`] `"reading"`.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadTimeout<'a> {
+    /// A timer for each read.
+    Timer(Duration),
+    /// No timer: each read that waits sets its deadline in the watch, and
+    /// the connection's second tick times it out ([`ReadWatch::overdue`]).
+    Watched(&'a ReadWatch, Duration),
+}
+
+impl From<Duration> for ReadTimeout<'_> {
+    fn from(timeout: Duration) -> Self {
+        Self::Timer(timeout)
+    }
+}
+
+impl ReadTimeout<'_> {
+    /// `read`, bounded.
+    async fn bound<T>(self, read: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        match self {
+            Self::Timer(timeout) => with_timeout("reading", timeout, read).await,
+            Self::Watched(watch, timeout) => {
+                let mut read = std::pin::pin!(read);
+                let mut armed = None;
+                std::future::poll_fn(|cx| {
+                    let polled = std::future::Future::poll(read.as_mut(), cx);
+                    if polled.is_pending() && armed.is_none() {
+                        armed = Some(watch.arm(timeout));
+                    }
+                    polled
+                })
+                .await
+            }
+        }
+    }
+}
+
+/// The deadline of the read a connection waits on, if it waits on one:
+/// libtorrent `peer_connection::second_tick` times out a peer it reads that
+/// sent nothing for `timeout()` (`m_last_receive`), and this is the same
+/// look, taken at each second tick, with no timer for each read.
+pub(crate) struct ReadWatch {
+    base: tokio::time::Instant,
+    // Nanoseconds after `base`, plus one; none while zero.
+    deadline: std::sync::atomic::AtomicU64,
+}
+
+impl Default for ReadWatch {
+    fn default() -> Self {
+        Self {
+            base: tokio::time::Instant::now(),
+            deadline: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
+
+impl ReadWatch {
+    // A read waits from now for at most `timeout`; until the guard goes.
+    fn arm(&self, timeout: Duration) -> Armed<'_> {
+        let at = tokio::time::Instant::now()
+            .saturating_duration_since(self.base)
+            .saturating_add(timeout);
+        let at = u64::try_from(at.as_nanos()).unwrap_or(u64::MAX - 1);
+        self.deadline
+            .store(at + 1, std::sync::atomic::Ordering::Relaxed);
+        Armed(self)
+    }
+
+    /// Whether the read waited on has gone past its deadline at `now`.
+    pub(crate) fn overdue(&self, now: tokio::time::Instant) -> bool {
+        let deadline = self.deadline.load(std::sync::atomic::Ordering::Relaxed);
+        if deadline == 0 {
+            return false;
+        }
+        let since = now.saturating_duration_since(self.base);
+        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX) >= deadline - 1
+    }
+}
+
+// The read armed: it waits no more once dropped, done or not.
+struct Armed<'a>(&'a ReadWatch);
+
+impl Drop for Armed<'_> {
+    fn drop(&mut self) {
+        self.0
+            .deadline
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 // The buffer's size between frames longer than it. Greater than
 // MAX_MSG_LEN, so only a frame longer than every message but the bitfield
 // grows it.
@@ -517,10 +608,11 @@ impl ReadBuf {
     pub async fn read_message(
         &mut self,
         conn: &mut BoxAsyncReadVectored,
-        timeout: Duration,
+        timeout: impl Into<ReadTimeout<'_>>,
         num_pieces: Option<u32>,
         quota: &mut impl ReadQuota,
     ) -> Result<Message<'_>> {
+        let timeout = timeout.into();
         // The buffer takes the size the reads asked for, and a frame that
         // grew it past that was read.
         if self.buf.len() != self.wanted && self.len <= self.wanted {
@@ -573,7 +665,7 @@ impl ReadBuf {
     async fn read_more(
         &mut self,
         conn: &mut BoxAsyncReadVectored,
-        timeout: Duration,
+        timeout: ReadTimeout<'_>,
         quota: &mut impl ReadQuota,
         mut need_additional_bytes: usize,
     ) -> Result<()> {
@@ -584,13 +676,12 @@ impl ReadBuf {
         while need_additional_bytes > 0 {
             let room = self.buf.len() - self.len;
             let admitted = quota.admit(need_additional_bytes, room).await;
-            let size = with_timeout(
-                "reading",
-                timeout,
-                conn.read_vectored(&mut self.unfilled_ioslices(admitted))
-                    .map_err(Error::Write),
-            )
-            .await?;
+            let size = timeout
+                .bound(
+                    conn.read_vectored(&mut self.unfilled_ioslices(admitted))
+                        .map_err(Error::Write),
+                )
+                .await?;
             if size == 0 {
                 return Err(Error::PeerDisconnected);
             }
@@ -616,10 +707,11 @@ impl ReadBuf {
     pub async fn read_next(
         &mut self,
         conn: &mut BoxAsyncReadVectored,
-        timeout: Duration,
+        timeout: impl Into<ReadTimeout<'_>>,
         num_pieces: Option<u32>,
         quota: &mut impl ReadQuota,
     ) -> Result<Incoming<'_>> {
+        let timeout = timeout.into();
         if self.blocks.is_none() {
             return self
                 .read_message(conn, timeout, num_pieces, quota)
@@ -737,7 +829,7 @@ impl ReadBuf {
     async fn read_blocks(
         &mut self,
         conn: &mut BoxAsyncReadVectored,
-        timeout: Duration,
+        timeout: ReadTimeout<'_>,
         quota: &mut impl ReadQuota,
     ) -> Result<()> {
         let blocks = self
@@ -772,13 +864,12 @@ impl ReadBuf {
             count += 1;
         }
         let offered = &offered[..count];
-        let size = with_timeout(
-            "reading",
-            timeout,
-            std::future::poll_fn(|cx| self.poll_slots(cx, conn, lead, lead_offered, offered))
-                .map_err(Error::Write),
-        )
-        .await?;
+        let size = timeout
+            .bound(
+                std::future::poll_fn(|cx| self.poll_slots(cx, conn, lead, lead_offered, offered))
+                    .map_err(Error::Write),
+            )
+            .await?;
         if size == 0 {
             return Err(Error::PeerDisconnected);
         }

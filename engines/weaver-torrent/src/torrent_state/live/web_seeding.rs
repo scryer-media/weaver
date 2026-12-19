@@ -191,6 +191,7 @@ impl TorrentStateLive {
             disk: Default::default(),
             upload: Default::default(),
             requests: Default::default(),
+            reads: Default::default(),
             cancel_token: self.cancellation_token.child_token(),
             client_name_and_version: self.shared.client_name_and_version().to_owned(),
         };

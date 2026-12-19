@@ -791,6 +791,9 @@ struct PeerHandler {
     // connection offers block buffers to a read only then. Bound when the
     // connection goes live, as `upload` is.
     requests: std::sync::OnceLock<Arc<AtomicBool>>,
+    // The read the connection waits on, which the requester's second tick
+    // times out.
+    reads: crate::read_buf::ReadWatch,
     // Semantically, we don't need a lock here, as this is only requested from
     // one future (requester + manage_peer).
     //
