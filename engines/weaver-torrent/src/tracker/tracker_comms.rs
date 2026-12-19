@@ -3335,7 +3335,13 @@ impl HttpTracker {
             numwant: 0,
             key: Some(identity.tracker_key),
             trackerid: trackerid.as_deref(),
-            encryption: stats.encryption,
+            // A link to a peer on I2P takes no MSE, so an announce to a
+            // tracker on I2P claims none: i2psnark sends neither crypto flag
+            // (TrackerClient.java:904-933).
+            encryption: match i2p {
+                true => crate::EncryptionPolicy::Disabled,
+                false => stats.encryption,
+            },
             own_addrs: &own_addrs,
         };
         // Each route's announce carries the port of its family, as each of

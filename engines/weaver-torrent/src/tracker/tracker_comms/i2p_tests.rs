@@ -356,6 +356,65 @@ async fn a_tracker_off_i2p_hears_the_same_announce_with_or_without_i2p() {
     assert_eq!(query_param(&heard[0], "port"), Some("6881"));
 }
 
+// A link to a peer on I2P takes no MSE, so a tracker on I2P hears neither
+// crypto flag under any policy, as i2psnark sends neither; a tracker off
+// I2P hears them as the policy says.
+#[tokio::test]
+async fn an_i2p_tracker_hears_no_crypto_flag_under_any_policy() {
+    use crate::EncryptionPolicy;
+    let net = FakeI2p::default();
+    let endpoint = net.endpoint(7);
+    let i2p = transport(&endpoint);
+    for policy in [EncryptionPolicy::Prefer, EncryptionPolicy::Require] {
+        for on_i2p in [true, false] {
+            let listener = listener().await;
+            let (tracker, route): (Url, Arc<dyn HttpClients>) = match on_i2p {
+                true => (
+                    "http://tracker.i2p/announce".parse().unwrap(),
+                    Arc::new(I2pRoute {
+                        tracker: listener.local_addr().unwrap(),
+                        asked: Mutex::default(),
+                    }),
+                ),
+                false => (
+                    format!("http://{}/announce", listener.local_addr().unwrap())
+                        .parse()
+                        .unwrap(),
+                    crate::test_support::loopback(),
+                ),
+            };
+            let stats = manual();
+            stats.stats.lock().encryption = policy;
+            let stopped = StoppedAnnounces::default();
+            let token = CancellationToken::new();
+            let (peers, _status) = start(
+                &tracker,
+                route,
+                Some(&i2p),
+                Arc::new(Counting::default()),
+                &stats,
+                &stopped,
+                &token,
+            )
+            .await;
+            let (conn, q) = read_announce(&listener).await;
+            respond(conn, compact(&[], 0)).await;
+            let flags = (
+                query_param(&q, "supportcrypto"),
+                query_param(&q, "requirecrypto"),
+            );
+            let want = match (on_i2p, policy) {
+                (true, _) => (None, None),
+                (false, EncryptionPolicy::Require) => (Some("1"), Some("1")),
+                (false, _) => (Some("1"), None),
+            };
+            assert_eq!(flags, want, "{policy:?} on I2P {on_i2p}: {q}");
+            peers.stop().await;
+            token.cancel();
+        }
+    }
+}
+
 // On a route with no I2P, nothing is sent to an I2P tracker and no name is
 // looked up: the announce fails with its own reason, that the route has no
 // I2P (libtorrent `no_i2p_router`, src/http_connection.cpp:160-167), apart
