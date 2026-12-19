@@ -112,7 +112,7 @@ fn tracker_urls(trackers: &[TrackerEntry]) -> Result<(), ActionError> {
         .map(|tracker| tracker.url.trim())
         .filter(|url| !url.is_empty())
         .try_for_each(|url| {
-            weaver_torrent::Url::parse(url).map(drop).map_err(|error| {
+            weaver_torrent::tracker_url(url).map(drop).map_err(|error| {
                 ActionError::Invalid(format!("tracker {}: {error}", redacted_tracker_url(url)))
             })
         })
@@ -944,7 +944,7 @@ impl TorrentService {
                 redacted_tracker_url(url)
             )));
         }
-        let url = weaver_torrent::Url::parse(url).map_err(|error| {
+        let url = weaver_torrent::tracker_url(url).map_err(|error| {
             ActionError::Invalid(format!("tracker {}: {error}", redacted_tracker_url(url)))
         })?;
         if let Some(handle) = handle {
@@ -978,7 +978,7 @@ impl TorrentService {
                     )));
                     break;
                 }
-                match weaver_torrent::Url::parse(url) {
+                match weaver_torrent::tracker_url(url) {
                     Ok(url) => parsed.push(url),
                     Err(error) => {
                         refused = Err(ActionError::Invalid(format!(

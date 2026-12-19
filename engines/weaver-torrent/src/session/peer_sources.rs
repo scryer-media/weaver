@@ -32,7 +32,7 @@ use super::{PeerRxTorrentInfo, Session};
 
 fn parse_tracker_url(tracker: &[u8]) -> Option<url::Url> {
     match std::str::from_utf8(tracker) {
-        Ok(url) => url::Url::parse(url).ok(),
+        Ok(url) => crate::core::net::tracker_url(url).ok(),
         Err(_) => {
             warn!("cannot parse tracker url as utf-8, ignoring");
             None

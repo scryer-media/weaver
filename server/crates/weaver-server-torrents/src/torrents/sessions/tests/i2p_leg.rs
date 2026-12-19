@@ -393,6 +393,28 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
 // takes the tracker's answer: the route's own naming keeps the leg's I2P.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_torrent_naming_by_its_route_announces_to_its_i2p_tracker() {
+    announces_through_the_route(|_| ("route-tracker.i2p".into(), "route-tracker.i2p".into())).await;
+}
+
+// A tracker named in its announce URL by its whole destination, as
+// `<base64>.i2p`, is asked at that destination, by its hash: a URL's host
+// is case folded and a SOCKS5 name holds 255 bytes, so the base64 is put
+// as its `.b32.i2p` name when the URL is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tracker_named_by_its_base64_destination_is_asked_at_it() {
+    announces_through_the_route(|tracker| {
+        (
+            format!("{}.i2p", tracker.as_base64()),
+            tracker.hash().b32_host(),
+        )
+    })
+    .await;
+}
+
+// A torrent whose one tracker, on the router, is named `host` for its
+// destination announces to it over the route's I2P hop, and SAM is asked to
+// connect to `asked`.
+async fn announces_through_the_route(names: impl FnOnce(&Destination) -> (String, String)) {
     use weaver_torrent::{AddTorrent, AddTorrentOptions, CreateTorrentOptions};
     use weaver_tunnel::TunnelProvider;
 
@@ -407,7 +429,9 @@ async fn a_torrent_naming_by_its_route_announces_to_its_i2p_tracker() {
         bridge.transport(),
     );
     tracker.prepare().await.unwrap();
-    bridge.add_name("route-tracker.i2p", tracker.local_destination().unwrap());
+    let destination = tracker.local_destination().unwrap();
+    bridge.add_name("route-tracker.i2p", destination.clone());
+    let (host, asked) = names(&destination);
     let announced = Arc::new(tokio::sync::watch::Sender::new(Vec::new()));
     let serving = serve_tracker(
         I2pLeg::listen(&tracker).await.unwrap(),
@@ -423,7 +447,7 @@ async fn a_torrent_naming_by_its_route_announces_to_its_i2p_tracker() {
         CreateTorrentOptions {
             format: weaver_torrent::TorrentFormat::V1,
             meta: weaver_torrent::TorrentMeta {
-                trackers: vec![vec!["http://route-tracker.i2p/announce".into()]],
+                trackers: vec![vec![format!("http://{host}/announce")]],
                 ..Default::default()
             },
             piece_length: Some(16 * 1024),
@@ -471,11 +495,15 @@ async fn a_torrent_naming_by_its_route_announces_to_its_i2p_tracker() {
         answered.err().map(|error| (error.kind, error.message))
     );
     assert_eq!(ip_attempts(&side.session), 0);
-    assert_eq!(host_asked(&["route-tracker.i2p".into()]), 0);
+    assert_eq!(host_asked(&[host.clone()]), 0);
+    let asked = format!(" DESTINATION={asked}");
     bridge.state(|state| {
-        assert!(state.commands().iter().any(|line| {
-            line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=route-tracker.i2p")
-        }));
+        assert!(
+            state
+                .commands()
+                .iter()
+                .any(|line| line.starts_with("STREAM CONNECT ") && line.ends_with(&asked))
+        );
     });
 
     side.sessions.stop_all().await;

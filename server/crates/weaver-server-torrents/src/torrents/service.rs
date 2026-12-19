@@ -495,7 +495,7 @@ fn on_i2p(trackers: &[TrackerEntry]) -> bool {
 fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<Tracker>> {
     let mut tiers: Vec<(u32, Vec<Tracker>)> = Vec::new();
     for entry in trackers {
-        let Ok(url) = weaver_torrent::Url::parse(&entry.url) else {
+        let Ok(url) = weaver_torrent::tracker_url(&entry.url) else {
             continue;
         };
         let tracker = Tracker {

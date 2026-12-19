@@ -282,7 +282,7 @@ impl Session {
                         &magnet
                             .trackers
                             .iter()
-                            .filter_map(|t| url::Url::parse(t).ok())
+                            .filter_map(|t| crate::core::net::tracker_url(t).ok())
                             .map(|t| vec![Tracker::torrent(t)])
                             .collect::<Vec<_>>(),
                     );
@@ -295,7 +295,7 @@ impl Session {
                                 magnet
                                     .trackers
                                     .into_iter()
-                                    .filter_map(|t| url::Url::parse(&t).ok())
+                                    .filter_map(|t| crate::core::net::tracker_url(&t).ok())
                                     .map(|t| vec![Tracker::torrent(t)])
                                     .collect()
                             }),
@@ -337,7 +337,7 @@ impl Session {
                         opts.trackers
                             .iter()
                             .flatten()
-                            .filter_map(|t| url::Url::parse(t).ok()),
+                            .filter_map(|t| crate::core::net::tracker_url(t).ok()),
                         torrent.meta.info.data.private,
                     );
 

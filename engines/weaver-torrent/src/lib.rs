@@ -147,7 +147,7 @@ pub use crate::clone_to_owned::CloneToOwned;
 pub use crate::core::magnet::*;
 pub use crate::core::net::{
     ClientShape, ClientTls, ClientUse, Egress, HttpClients, HttpTarget, Ipv6Source, Ipv6Sources,
-    NamedBy, NoClients, TorrentNaming,
+    NamedBy, NoClients, TorrentNaming, tracker_url,
 };
 pub use crate::core::peer_id::*;
 pub use crate::core::torrent_metainfo::*;

@@ -30,7 +30,7 @@ pub use weaver_utp::{
 
 pub use crate::core::net::{
     BoxFuture, DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, NoI2p, NoNames,
-    RecordsDeparture, Resolved, Resolver, TorrentNaming, is_i2p_name,
+    RecordsDeparture, Resolved, Resolver, TorrentNaming, is_i2p_name, tracker_url,
 };
 pub use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 pub use crate::vectored_traits::{

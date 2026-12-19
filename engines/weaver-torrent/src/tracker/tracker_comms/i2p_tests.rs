@@ -716,6 +716,53 @@ fn an_i2p_trackers_list_is_bounded_as_its_compact_answer_is() {
     assert_eq!(peers.hashes.len(), MAX_I2P_PEERS);
 }
 
+// A tracker named by its whole destination is read as that destination's
+// `.b32.i2p` name, from a torrent and from a magnet's `tr=`, so the base64
+// is never case folded; its port, path and query stay as written.
+#[test]
+fn a_tracker_named_by_its_base64_destination_is_read_by_its_hash() {
+    let b32 = format!("{THEBLAND_B32}.b32.i2p");
+    for (raw, read) in [
+        (
+            format!("http://{THEBLAND}.i2p/a"),
+            format!("http://{b32}/a"),
+        ),
+        (
+            format!("http://{THEBLAND}.I2P.:8080/announce.php?passkey=Ab"),
+            format!("http://{b32}:8080/announce.php?passkey=Ab"),
+        ),
+        (
+            format!("http://{THEBLAND}/announce"),
+            format!("http://{b32}/announce"),
+        ),
+    ] {
+        assert_eq!(crate::tracker_url(&raw).unwrap().as_str(), read);
+    }
+    let magnet = crate::Magnet::parse(&format!(
+        "magnet:?xt=urn:btih:{}&tr=http%3A%2F%2F{THEBLAND}.i2p%2Fannounce",
+        "a".repeat(40)
+    ))
+    .unwrap();
+    assert_eq!(
+        crate::tracker_url(&magnet.trackers[0]).unwrap().as_str(),
+        format!("http://{b32}/announce")
+    );
+    // Any other host is parsed as it was: a name, a hash, a short or broken
+    // base64.
+    for raw in [
+        "http://tracker.thebland.i2p/announce".to_owned(),
+        format!("http://{b32}/announce"),
+        format!("http://{}.i2p/announce", &THEBLAND[..515]),
+        format!("http://{}.i2p/announce", THEBLAND.replace('g', "!")),
+        "http://192.0.2.1:6969/announce".to_owned(),
+    ] {
+        assert_eq!(
+            crate::tracker_url(&raw).map(String::from),
+            Url::parse(&raw).map(String::from)
+        );
+    }
+}
+
 // A tracker on I2P is spoken to over plain HTTP alone: not over TLS, and
 // never over UDP, whose name would be looked up off I2P (libtorrent 2.0.15
 // src/udp_tracker_connection.cpp:98-108).

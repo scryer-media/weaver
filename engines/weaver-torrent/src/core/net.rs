@@ -419,6 +419,46 @@ pub fn is_i2p_name(host: &str) -> bool {
         .is_some_and(|tld| tld.eq_ignore_ascii_case("i2p"))
 }
 
+/// `raw` as a tracker's URL. A host that is a whole I2P destination,
+/// `<base64>.i2p` or bare, is put as that destination's
+/// `<base32 hash>.b32.i2p` name before it is parsed: a URL's host is case
+/// folded, which corrupts base64, and a SOCKS5 name is at most 255 bytes
+/// (RFC 1928), which a destination passes. The hash names the same
+/// destination, on either router.
+pub fn tracker_url(raw: &str) -> Result<url::Url, url::ParseError> {
+    match destination_host_as_hash(raw) {
+        Some(hashed) => url::Url::parse(&hashed),
+        None => url::Url::parse(raw),
+    }
+}
+
+// `raw` with its host, a whole I2P destination, put as its `.b32.i2p` name;
+// None when the host is anything else.
+fn destination_host_as_hash(raw: &str) -> Option<String> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let authority = &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())];
+    let host_at = authority.rfind('@').map_or(0, |at| at + 1);
+    let host = &authority[host_at..];
+    let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+    let named = host.trim_suffix('.');
+    let bare = named
+        .len()
+        .checked_sub(4)
+        .filter(|&at| named.is_char_boundary(at) && named[at..].eq_ignore_ascii_case(".i2p"))
+        .map_or(named, |at| &named[..at]);
+    if bare.len() < weaver_tunnel::i2p::FULL_DESTINATION {
+        return None;
+    }
+    let destination = weaver_tunnel::i2p::Destination::from_base64(bare).ok()?;
+    let start = scheme.len() + "://".len() + host_at;
+    Some(format!(
+        "{}{}{}",
+        &raw[..start],
+        destination.hash().b32_host(),
+        &raw[start + host.len()..]
+    ))
+}
+
 /// A name only I2P resolves ([`is_i2p_name`]), asked of a route with no
 /// I2P: refused before any name is looked up or any address dialled, for a
 /// tracker, a web seed or any other request. libtorrent fails an I2P URL
