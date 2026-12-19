@@ -13,6 +13,8 @@ pub struct Settings {
     pub workers: u8,
     pub udp_links: u16,
     pub addresses: u8,
+    /// The most routers the directory holds.
+    pub routers: u32,
     pub ipv4: bool,
     pub ipv6: bool,
     pub relay: Option<crate::relay::Options>,
@@ -28,6 +30,7 @@ impl Default for Settings {
             workers: crate::worker::DEFAULT_THREADS,
             udp_links: 128,
             addresses: 8,
+            routers: crate::directory::DEFAULT_ROUTERS,
             ipv4: true,
             ipv6: false,
             relay: None,
@@ -42,6 +45,8 @@ impl Settings {
             || !budget::valid_memory_mib(self.memory_mib)
             || !(1..=crate::worker::MAX_THREADS).contains(&self.workers)
             || !(1..=64).contains(&self.addresses)
+            || !(crate::directory::MIN_ROUTERS..=crate::directory::MAX_ROUTERS)
+                .contains(&self.routers)
             || !(8..=4000).contains(&self.udp_links)
             || !(8..=2000).contains(&self.limits.links)
             || [self.limits.inbound_kib, self.limits.outbound_kib]

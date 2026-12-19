@@ -11,7 +11,8 @@ use crate::{
 };
 use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use weaver_i2p_proto::{record::RouterInfo, routing};
 
 pub mod lookup;
@@ -20,7 +21,6 @@ pub mod lookup;
 pub const MAX_AGE_SECS: u64 = 30 * 86400;
 /// The oldest record accepted from any other source.
 pub const NETWORK_AGE_SECS: u64 = 27 * 3600;
-const ROUTERS: usize = routing::MAX_PEERS;
 /// i2pd's `NETDB_MIN_ROUTERS` and `NETDB_MIN_FLOODFILLS`: the window never
 /// leaves fewer routers or floodfills than these to select from.
 const WINDOW_ROUTERS: usize = 90;
@@ -363,22 +363,144 @@ pub enum Source {
 /// The transport a dial to a router uses.
 pub(crate) use crate::events::Transport;
 
-struct Entry {
-    record: Verified,
-    source: Source,
-    direct_floodfill: bool,
-    // Published within NETWORK_AGE_SECS, as of the last age sweep.
-    current: bool,
+/// Where a record came from, without the destination an address
+/// directory's records all share: one byte a router.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Bootstrap,
+    Direct,
+    RouterLookup,
+    Restored,
+    Address,
+}
+
+impl Kind {
+    fn of(source: Source) -> Self {
+        match source {
+            Source::Bootstrap => Self::Bootstrap,
+            Source::Direct => Self::Direct,
+            Source::RouterLookup => Self::RouterLookup,
+            Source::Restored => Self::Restored,
+            Source::Address(_) => Self::Address,
+        }
+    }
+}
+
+/// A router's slot and the generation it had. A freed slot is reused with
+/// its generation moved on, so a handle kept across an await never names
+/// the router that took the slot after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Slot {
+    index: u32,
+    generation: u32,
+}
+
+/// Row flags.
+const DIRECT_FLOODFILL: u8 = 1;
+// Published within NETWORK_AGE_SECS, as of the last age sweep.
+const CURRENT: u8 = 2;
+const PERSISTED: u8 = 4;
+const FLOODFILL: u8 = 8;
+
+/// The full records held in memory at most, by default. A record past it
+/// that the store holds is dropped from memory and read back by key when
+/// it is next used.
+pub(crate) const CACHE_ROUTERS: usize = 5_000;
+// The records waiting to be read back at most, and the slots the clock
+// hand looks at for one eviction.
+const WANTED: usize = 64;
+const SWEEP: usize = 64;
+
+/// One router a slot, one column a field. A removed router's slot is
+/// reused; a free slot holds no record and no charge. An occupied slot
+/// holds its record only while it is cached.
+#[derive(Default)]
+struct Columns {
+    hash: Vec<RouterHash>,
+    record: Vec<Option<Verified>>,
+    // Used since the clock hand last passed.
+    referenced: Vec<AtomicBool>,
+    generation: Vec<u32>,
+    published_ms: Vec<u64>,
     // Admission order, in memory only. A newer record of the same router
     // keeps the order of the first; an evicted router is admitted afresh.
-    admitted: u64,
+    admitted: Vec<u64>,
+    // The slot's place in `Records::live`.
+    position: Vec<u32>,
+    flags: Vec<u8>,
+    kind: Vec<Kind>,
     // The transport the last outbound link to this router came up on, in
     // memory only. A newer record of the same router keeps it.
-    worked: Option<Transport>,
-    position: usize,
-    persisted: bool,
+    worked: Vec<Option<Transport>>,
     // None occupies one of the maximum-size slots charged with the indices.
-    bytes: Option<Arc<Charge>>,
+    bytes: Vec<Option<Arc<Charge>>>,
+    free: Vec<u32>,
+}
+
+/// What a router costs in the columns and indices, excluding its record:
+/// the columns, the hash map entry with its control byte and load factor,
+/// its place in `live`, and an entry in each age index and floodfill set
+/// it can be in.
+pub(crate) const ROW_BYTES: usize = size_of::<RouterHash>()
+    + size_of::<Option<Verified>>()
+    + 3 * size_of::<u64>()
+    + 3 * size_of::<u32>()
+    + 4
+    + size_of::<Option<Arc<Charge>>>()
+    + (size_of::<(RouterHash, u32)>() + 1) * 8 / 7
+    + 3 * 48
+    + 4 * 40;
+
+impl Columns {
+    fn open(&mut self, hash: RouterHash) -> u32 {
+        if let Some(index) = self.free.pop() {
+            self.hash[index as usize] = hash;
+            return index;
+        }
+        let index = self.hash.len() as u32;
+        self.hash.push(hash);
+        self.record.push(None);
+        self.referenced.push(AtomicBool::new(false));
+        self.generation.push(0);
+        self.published_ms.push(0);
+        self.admitted.push(0);
+        self.position.push(0);
+        self.flags.push(0);
+        self.kind.push(Kind::Restored);
+        self.worked.push(None);
+        self.bytes.push(None);
+        index
+    }
+
+    fn close(&mut self, index: u32) -> (Option<Verified>, Option<Arc<Charge>>) {
+        let i = index as usize;
+        let record = self.record[i].take();
+        let bytes = self.bytes[i].take();
+        self.generation[i] = self.generation[i].wrapping_add(1);
+        self.flags[i] = 0;
+        self.worked[i] = None;
+        self.free.push(index);
+        (record, bytes)
+    }
+
+    // A record that cannot have been evicted: changed since the last
+    // checkpoint, slot-backed, or held by an address directory.
+    fn record(&self, index: u32) -> &Verified {
+        self.record[index as usize].as_ref().expect("pinned record")
+    }
+
+    fn has(&self, index: u32, flag: u8) -> bool {
+        self.flags[index as usize] & flag != 0
+    }
+
+    fn set(&mut self, index: u32, flag: u8, on: bool) {
+        let flags = &mut self.flags[index as usize];
+        if on {
+            *flags |= flag;
+        } else {
+            *flags &= !flag;
+        }
+    }
 }
 
 struct Records {
@@ -387,9 +509,12 @@ struct Records {
     _indices: Charge,
     budget: Budget,
     limit: usize,
-    slots: usize,
+    reserved: usize,
     occupied: BTreeSet<(u64, RouterHash)>,
-    rows: HashMap<RouterHash, Entry>,
+    slots: HashMap<RouterHash, u32>,
+    columns: Columns,
+    // The destination an address directory's records are learned for.
+    owner: Option<DestHash>,
     oldest: BTreeSet<(u64, RouterHash)>,
     // Every floodfill, and the current ones, each ordered by hash.
     floodfills: [Floodfills; 2],
@@ -397,9 +522,22 @@ struct Records {
     // The records published within NETWORK_AGE_SECS. Records leave as
     // they age past it, oldest first, so the sweep never scans.
     current: BTreeSet<(u64, RouterHash)>,
-    peers: Vec<RouterHash>,
+    // The occupied slots, densely, for a uniform draw.
+    live: Vec<u32>,
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
+    // The full records held, the most held before evicting, and where the
+    // clock hand stands.
+    cached: usize,
+    cache_limit: usize,
+    hand: usize,
+    // Present routers whose records are wanted back from the store.
+    wanted: Mutex<Vec<Slot>>,
+    // The changes the last checkpoint took; the rest wait for the next.
+    taken: Vec<RouterHash>,
+    taken_removed: Vec<RouterHash>,
+    // The most of each a checkpoint takes: CHECKPOINT_ROUTERS.
+    checkpoint: usize,
     lookup: lookup::State,
     // The admission sequence the next new router receives.
     admissions: u64,
@@ -423,37 +561,183 @@ struct Window {
 }
 
 impl Records {
-    fn new(budget: Budget, limit: usize, route: Option<crate::Capabilities>) -> Result<Self> {
+    fn new(
+        budget: Budget,
+        limit: usize,
+        route: Option<crate::Capabilities>,
+        owner: Option<DestHash>,
+    ) -> Result<Self> {
         // Expiry must leave enough room to import a fresh working set
         // even if address directories have consumed every spare byte.
-        let slots = if route.is_some() && budget.has_reseed_reserve() {
+        let reserved = if route.is_some() && budget.has_reseed_reserve() {
             limit.min(crate::driver::MIN_KNOWN)
         } else {
             0
         };
         let indices = budget.charge(
             Class::Directory,
-            limit * 576 + slots * (ROUTER_INFO_MAX + 32),
+            limit * ROW_BYTES + reserved * (ROUTER_INFO_MAX + 32),
         )?;
         Ok(Self {
             _indices: indices,
             budget,
             limit,
-            slots,
+            reserved,
             occupied: BTreeSet::new(),
-            rows: HashMap::new(),
+            slots: HashMap::new(),
+            columns: Columns::default(),
+            owner,
             oldest: BTreeSet::new(),
             floodfills: Default::default(),
             lookup: lookup::State::new(route.is_some()),
             route,
             current: BTreeSet::new(),
-            peers: Vec::with_capacity(limit),
+            live: Vec::new(),
             removed: HashSet::new(),
             dirty: HashSet::new(),
+            taken: Vec::new(),
+            taken_removed: Vec::new(),
+            checkpoint: CHECKPOINT_ROUTERS,
+            cached: 0,
+            cache_limit: if owner.is_some() {
+                limit
+            } else {
+                limit.min(CACHE_ROUTERS)
+            },
+            hand: 0,
+            wanted: Mutex::new(Vec::new()),
             admissions: 0,
             started_ms: None,
             window: Window::default(),
         })
+    }
+
+    fn get(&self, hash: &RouterHash) -> Option<&Verified> {
+        self.cached(*self.slots.get(hash)?)
+    }
+
+    // The record of an occupied slot. An evicted one is asked back from
+    // the store, and is there from a later turn.
+    fn cached(&self, index: u32) -> Option<&Verified> {
+        let i = index as usize;
+        match &self.columns.record[i] {
+            Some(record) => {
+                self.columns.referenced[i].store(true, Ordering::Relaxed);
+                Some(record)
+            }
+            None => {
+                self.want(index);
+                None
+            }
+        }
+    }
+
+    fn want(&self, index: u32) {
+        let slot = Slot {
+            index,
+            generation: self.columns.generation[index as usize],
+        };
+        let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        if wanted.len() < WANTED && !wanted.contains(&slot) {
+            wanted.push(slot);
+        }
+    }
+
+    // A record can leave memory once the store holds this version of it,
+    // no checkpoint is writing it, and its bytes were charged on their own.
+    fn evictable(&self, index: u32) -> bool {
+        let i = index as usize;
+        self.columns.record[i].is_some()
+            && self.columns.has(index, PERSISTED)
+            && self.columns.kind[i] != Kind::Address
+            && !self.dirty.contains(&self.columns.hash[i])
+            && self.columns.bytes[i]
+                .as_ref()
+                .is_some_and(|c| Arc::strong_count(c) == 1)
+    }
+
+    // Drops cached records past the cache limit, least recently used first
+    // by the clock. Each eviction looks at most SWEEP slots, so the work is
+    // constant; a cache of only pinned records stays over the limit, and
+    // the budget still bounds it.
+    fn evict(&mut self) {
+        let len = self.columns.hash.len();
+        while self.cached > self.cache_limit && len > 0 {
+            let mut evicted = false;
+            for _ in 0..SWEEP {
+                let index = self.hand as u32;
+                self.hand = (self.hand + 1) % len;
+                if !self.evictable(index) {
+                    continue;
+                }
+                if self.columns.referenced[index as usize].swap(false, Ordering::Relaxed) {
+                    continue;
+                }
+                self.columns.record[index as usize] = None;
+                self.columns.bytes[index as usize] = None;
+                self.cached -= 1;
+                evicted = true;
+                break;
+            }
+            if !evicted {
+                return;
+            }
+        }
+    }
+
+    // A record read back from the store for a slot that wanted it.
+    fn loaded(&mut self, slot: Slot, record: Verified) {
+        let i = slot.index as usize;
+        let c = &self.columns;
+        if c.generation.get(i) != Some(&slot.generation)
+            || c.record[i].is_some()
+            || c.hash[i] != record.hash
+            || c.published_ms[i] != record.published_ms
+            || !self.slots.contains_key(&record.hash)
+        {
+            return;
+        }
+        let Ok(charge) = self
+            .budget
+            .charge(Class::Directory, record.wire().len() + 32)
+        else {
+            return;
+        };
+        self.columns.bytes[i] = Some(Arc::new(charge));
+        self.columns.record[i] = Some(record);
+        self.columns.referenced[i].store(true, Ordering::Relaxed);
+        self.cached += 1;
+        self.evict();
+    }
+
+    fn take_wanted(&self, most: usize) -> Vec<(Slot, RouterHash)> {
+        let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        let take = wanted.len().min(most);
+        wanted
+            .drain(..take)
+            .filter(|slot| {
+                let i = slot.index as usize;
+                self.columns.generation[i] == slot.generation && self.columns.record[i].is_none()
+            })
+            .map(|slot| (slot, self.columns.hash[slot.index as usize]))
+            .collect()
+    }
+
+    fn source(&self, hash: &RouterHash) -> Option<Source> {
+        let kind = self.columns.kind[*self.slots.get(hash)? as usize];
+        Some(match kind {
+            Kind::Bootstrap => Source::Bootstrap,
+            Kind::Direct => Source::Direct,
+            Kind::RouterLookup => Source::RouterLookup,
+            Kind::Restored => Source::Restored,
+            Kind::Address => Source::Address(self.owner?),
+        })
+    }
+
+    fn direct_floodfill(&self, hash: &RouterHash) -> bool {
+        self.slots
+            .get(hash)
+            .is_some_and(|&s| self.columns.has(s, DIRECT_FLOODFILL))
     }
 
     fn add_floodfill(&mut self, list: List, hash: RouterHash, direct: bool) {
@@ -471,7 +755,7 @@ impl Records {
         if now_ms < self.window.due_ms {
             return;
         }
-        let total = self.rows.len() as u64;
+        let total = self.slots.len() as u64;
         let span = if total > WINDOW_ROUTERS as u64
             && now_ms.saturating_sub(started) > WINDOW_UPTIME_SECS * 1000
         {
@@ -488,7 +772,7 @@ impl Records {
             .map_or(0, |&(date, _)| date);
         let mut newest = [0u64; WINDOW_FLOODFILLS];
         for hash in &self.floodfills[List::All as usize].any {
-            let date = self.rows[hash].record.published_ms;
+            let date = self.columns.published_ms[self.slots[hash] as usize];
             if date > newest[WINDOW_FLOODFILLS - 1] {
                 newest[WINDOW_FLOODFILLS - 1] = date;
                 newest.sort_unstable_by(|a, b| b.cmp(a));
@@ -510,9 +794,9 @@ impl Records {
                 break;
             }
             self.current.pop_first();
-            let entry = self.rows.get_mut(&id).expect("current row");
-            entry.current = false;
-            if entry.record.floodfill {
+            let slot = self.slots[&id];
+            self.columns.set(slot, CURRENT, false);
+            if self.columns.has(slot, FLOODFILL) {
                 self.remove_floodfill(List::Current, &id);
             }
         }
@@ -531,7 +815,7 @@ impl Records {
         direct: bool,
     ) -> Result<Vec<RouterHash>> {
         let [all, current] = &self.floodfills;
-        if count > routing::MAX_RESULTS || all.any.len() > routing::MAX_PEERS {
+        if count > routing::MAX_RESULTS || all.any.len() > self.limit {
             return Err(Error::Selection);
         }
         let key = routing::routing_key(target, seconds).map_err(|_| Error::Selection)?;
@@ -541,7 +825,8 @@ impl Records {
             (&current.any, &all.any)
         };
         let cutoff = self.window.floodfills_ms;
-        let windowed = |hash: &RouterHash| self.rows[hash].record.published_ms >= cutoff;
+        let windowed =
+            |hash: &RouterHash| self.columns.published_ms[self.slots[hash] as usize] >= cutoff;
         let mut peers = Vec::with_capacity(count);
         // The window holds at most the current floodfills; its size is
         // known once a pass has walked all of them.
@@ -570,28 +855,35 @@ impl Records {
     }
 
     fn remove(&mut self, hash: RouterHash) -> bool {
-        let Some(entry) = self.rows.remove(&hash) else {
+        let Some(slot) = self.slots.remove(&hash) else {
             return false;
         };
-        self.oldest.remove(&(entry.record.published_ms, hash));
-        if entry.bytes.is_none() {
-            self.occupied.remove(&(entry.record.published_ms, hash));
+        let current = self.columns.has(slot, CURRENT);
+        let persisted = self.columns.has(slot, PERSISTED);
+        let floodfill = self.columns.has(slot, FLOODFILL);
+        let published_ms = self.columns.published_ms[slot as usize];
+        let position = self.columns.position[slot as usize] as usize;
+        let (record, _bytes) = self.columns.close(slot);
+        if record.is_some() {
+            self.cached -= 1;
         }
-        self.peers.swap_remove(entry.position);
-        if let Some(moved) = self.peers.get(entry.position) {
-            self.rows.get_mut(moved).expect("peer index").position = entry.position;
+        self.oldest.remove(&(published_ms, hash));
+        self.occupied.remove(&(published_ms, hash));
+        self.live.swap_remove(position);
+        if let Some(&moved) = self.live.get(position) {
+            self.columns.position[moved as usize] = position as u32;
         }
-        if entry.record.floodfill {
+        if floodfill {
             self.remove_floodfill(List::All, &hash);
         }
-        if entry.current {
-            self.current.remove(&(entry.record.published_ms, hash));
-            if entry.record.floodfill {
+        if current {
+            self.current.remove(&(published_ms, hash));
+            if floodfill {
                 self.remove_floodfill(List::Current, &hash);
             }
         }
         self.dirty.remove(&hash);
-        if entry.persisted {
+        if persisted {
             self.removed.insert(hash);
         }
         true
@@ -610,17 +902,17 @@ impl Records {
         }
         let hash = record.hash;
         let age_key = (record.published_ms, hash);
-        if self
-            .rows
-            .get(&hash)
-            .is_some_and(|old| old.record.published_ms >= record.published_ms)
-        {
+        let old = self.slots.get(&hash).copied();
+        if old.is_some_and(|s| self.columns.published_ms[s as usize] >= record.published_ms) {
             return Ok(false);
         }
-        let replacing = self.rows.contains_key(&hash);
-        let admitted = self.rows.get(&hash).map(|old| old.admitted);
-        let worked = self.rows.get(&hash).and_then(|old| old.worked);
-        let reuse_slot = self.rows.get(&hash).is_some_and(|old| old.bytes.is_none());
+        let replacing = old.is_some();
+        let admitted = old.map(|s| self.columns.admitted[s as usize]);
+        let worked = old.and_then(|s| self.columns.worked[s as usize]);
+        let reuse_slot = old.is_some_and(|s| {
+            self.occupied
+                .contains(&(self.columns.published_ms[s as usize], hash))
+        });
         // Check transport compatibility once on admission. The route is
         // generation-scoped, and selection never needs to parse the records.
         let direct_floodfill = record.floodfill
@@ -632,13 +924,13 @@ impl Records {
         // cannot evict another destination's peers.
         let charge = loop {
             let mut pressured = false;
-            if self.rows.len() < self.limit || replacing {
-                if reuse_slot || self.occupied.len() < self.slots {
+            if self.slots.len() < self.limit || replacing {
+                if reuse_slot || self.occupied.len() < self.reserved {
                     break None;
                 }
                 match self.budget.charge(Class::Directory, bytes) {
                     Ok(c) => break Some(Arc::new(c)),
-                    Err(error) if self.rows.is_empty() => return Err(error.into()),
+                    Err(error) if self.slots.is_empty() => return Err(error.into()),
                     Err(_) => pressured = true,
                 }
             }
@@ -652,7 +944,7 @@ impl Records {
                     .iter()
                     .take(2)
                     .copied()
-                    .find(|&(_, id)| !protect || id == hash || !self.rows[&id].direct_floodfill)
+                    .find(|&(_, id)| !protect || id == hash || !self.direct_floodfill(&id))
             };
             let Some((mut date, mut id)) = victim(&self.oldest) else {
                 return Ok(false);
@@ -660,8 +952,7 @@ impl Records {
             // Test the eligible victim, which may follow a protected peer.
             // A pinned row cannot release bytes, so rotate a working slot.
             if pressured
-                && self.rows[&id]
-                    .bytes
+                && self.columns.bytes[self.slots[&id] as usize]
                     .as_ref()
                     .is_some_and(|c| Arc::strong_count(c) > 1)
             {
@@ -700,25 +991,30 @@ impl Records {
             self.current.insert(age_key);
         }
         self.oldest.insert(age_key);
-        self.peers.push(hash);
         let admitted = admitted.unwrap_or_else(|| {
             self.admissions += 1;
             self.admissions - 1
         });
-        self.rows.insert(
-            hash,
-            Entry {
-                admitted,
-                worked,
-                position: self.peers.len() - 1,
-                record,
-                source,
-                persisted,
-                direct_floodfill,
-                current,
-                bytes: charge,
-            },
-        );
+        let slot = self.columns.open(hash);
+        let i = slot as usize;
+        self.live.push(slot);
+        let c = &mut self.columns;
+        c.position[i] = (self.live.len() - 1) as u32;
+        c.published_ms[i] = record.published_ms;
+        c.admitted[i] = admitted;
+        c.worked[i] = worked;
+        c.kind[i] = Kind::of(source);
+        c.bytes[i] = charge;
+        c.record[i] = Some(record);
+        c.referenced[i].store(true, Ordering::Relaxed);
+        c.flags[i] = 0;
+        c.set(slot, FLOODFILL, c.record(slot).floodfill);
+        c.set(slot, DIRECT_FLOODFILL, direct_floodfill);
+        c.set(slot, CURRENT, current);
+        c.set(slot, PERSISTED, persisted);
+        self.slots.insert(hash, slot);
+        self.cached += 1;
+        self.evict();
         Ok(true)
     }
 
@@ -742,8 +1038,7 @@ enum List {
 }
 
 /// Floodfills ordered by hash, and the ones dialable on this generation.
-/// About 40 bytes a floodfill in each set it is in: at most 4 x 5,000
-/// entries over the two lists.
+/// About 40 bytes a floodfill in each set it is in.
 #[derive(Default)]
 struct Floodfills {
     any: BTreeSet<RouterHash>,
@@ -802,19 +1097,48 @@ fn nearest(
     }
 }
 
+/// The routers a checkpoint writes and the tombstones it deletes, at
+/// most: a larger change set is written over several checkpoints, so the
+/// checkpoint's memory does not grow with the directory's limit.
+pub(crate) use crate::CHECKPOINT_ROUTERS;
+
+/// The routers a directory holds by default, and the most it may be
+/// configured to hold.
+pub const DEFAULT_ROUTERS: u32 = 5_000;
+pub const MAX_ROUTERS: u32 = crate::MAX_ROUTERS as u32;
+pub const MIN_ROUTERS: u32 = 500;
+
 /// Persistable router records. There is deliberately no generic public
 /// insert operation taking an arbitrary source.
 pub struct Directory(Records);
 
 impl Directory {
-    pub(crate) fn at(&self, i: usize) -> &Verified {
-        &self.0.rows[&self.0.peers[i]].record
+    /// The `i`th present router, if its record is in memory. An evicted
+    /// one is asked back from the store.
+    pub(crate) fn at(&self, i: usize) -> Option<&Verified> {
+        self.0.cached(self.0.live[i])
     }
     pub fn new(budget: Budget) -> Result<Self> {
-        Ok(Self(Records::new(budget, ROUTERS, None)?))
+        Self::with_limit(budget, DEFAULT_ROUTERS as usize)
     }
+    pub(crate) fn with_limit(budget: Budget, limit: usize) -> Result<Self> {
+        Ok(Self(Records::new(budget, limit, None, None)?))
+    }
+    /// A directory for a route, holding at most `limit` routers.
+    pub(crate) fn for_route(
+        budget: Budget,
+        caps: crate::Capabilities,
+        limit: usize,
+    ) -> Result<Self> {
+        Ok(Self(Records::new(budget, limit, Some(caps), None)?))
+    }
+    #[cfg(test)]
     pub(crate) fn routed(budget: Budget, caps: crate::Capabilities) -> Result<Self> {
-        Ok(Self(Records::new(budget, ROUTERS, Some(caps))?))
+        Self::for_route(budget, caps, DEFAULT_ROUTERS as usize)
+    }
+    /// The most routers it holds.
+    pub(crate) fn limit(&self) -> usize {
+        self.0.limit
     }
     pub(crate) fn has_direct_floodfill(&self) -> bool {
         !self.0.floodfills[List::All as usize].direct.is_empty()
@@ -825,7 +1149,7 @@ impl Directory {
         !self.0.floodfills[List::Current as usize].direct.is_empty()
     }
     pub fn len(&self) -> usize {
-        self.0.rows.len()
+        self.0.slots.len()
     }
     /// The routers published within NETWORK_AGE_SECS, as of the last age
     /// sweep.
@@ -853,20 +1177,44 @@ impl Directory {
     pub(crate) fn age(&mut self, now_ms: u64) {
         self.0.age(now_ms)
     }
+    /// The records in memory. Evicted ones are not asked back.
     pub fn iter(&self) -> impl Iterator<Item = &Verified> {
-        self.0.rows.values().map(|entry| &entry.record)
+        self.0
+            .live
+            .iter()
+            .filter_map(|&s| self.0.columns.record[s as usize].as_ref())
+    }
+    /// The full records held in memory.
+    #[cfg(test)]
+    pub(crate) fn cached(&self) -> usize {
+        self.0.cached
+    }
+    #[cfg(test)]
+    pub(crate) fn set_cache_limit(&mut self, limit: usize) {
+        self.0.cache_limit = limit;
+        self.0.evict();
+    }
+    /// Up to `most` present routers whose records are wanted back from the
+    /// store, with the slot each must still hold when its record arrives.
+    pub(crate) fn take_wanted(&self, most: usize) -> Vec<(Slot, RouterHash)> {
+        self.0.take_wanted(most)
+    }
+    /// A record read back from the store. It is kept only if the slot still
+    /// holds the same version of the same router.
+    pub(crate) fn loaded(&mut self, slot: Slot, record: Verified) {
+        self.0.loaded(slot, record)
     }
     pub fn is_empty(&self) -> bool {
-        self.0.rows.is_empty()
+        self.0.slots.is_empty()
     }
     pub fn contains(&self, hash: &RouterHash) -> bool {
-        self.0.rows.contains_key(hash)
+        self.0.slots.contains_key(hash)
     }
     pub fn get(&self, hash: &RouterHash) -> Option<&Verified> {
-        self.0.rows.get(hash).map(|e| &e.record)
+        self.0.get(hash)
     }
     pub fn source(&self, hash: &RouterHash) -> Option<Source> {
-        self.0.rows.get(hash).map(|e| e.source)
+        self.0.source(hash)
     }
     /// The admission sequence the next new router will receive. Every
     /// router present now has a lower one.
@@ -875,17 +1223,19 @@ impl Directory {
     }
     /// The admission sequence of a present router.
     pub(crate) fn admitted(&self, hash: &RouterHash) -> Option<u64> {
-        self.0.rows.get(hash).map(|e| e.admitted)
+        let slot = *self.0.slots.get(hash)?;
+        Some(self.0.columns.admitted[slot as usize])
     }
     /// The transport the last outbound link to a present router came up on.
     pub(crate) fn worked(&self, hash: &RouterHash) -> Option<Transport> {
-        self.0.rows.get(hash).and_then(|e| e.worked)
+        let slot = *self.0.slots.get(hash)?;
+        self.0.columns.worked[slot as usize]
     }
     /// Remembers the transport an outbound link to a present router came
     /// up on. Nothing is written to the store.
     pub(crate) fn link_worked(&mut self, hash: &RouterHash, transport: Transport) {
-        if let Some(entry) = self.0.rows.get_mut(hash) {
-            entry.worked = Some(transport);
+        if let Some(&slot) = self.0.slots.get(hash) {
+            self.0.columns.worked[slot as usize] = Some(transport);
         }
     }
     pub fn direct(&mut self, record: Verified) -> Result<bool> {
@@ -922,7 +1272,7 @@ impl Directory {
         connected: impl Fn(&RouterHash) -> bool,
     ) -> Result<Vec<RouterHash>> {
         let mut peers = self.closest(target, now, count)?;
-        peers.retain(|hash| self.0.rows[hash].direct_floodfill || connected(hash));
+        peers.retain(|hash| self.0.direct_floodfill(hash) || connected(hash));
         if !peers.is_empty() || !self.has_direct_floodfill() {
             return Ok(peers);
         }
@@ -932,27 +1282,40 @@ impl Directory {
     pub fn expire(&mut self, now_ms: u64) {
         self.0.expire(now_ms)
     }
+    /// The routers and tombstones the next checkpoint writes, each at most
+    /// [`CHECKPOINT_ROUTERS`].
     pub(crate) fn change_counts(&self) -> (usize, usize) {
-        (self.0.dirty.len(), self.0.removed.len())
+        (
+            self.0.dirty.len().min(self.0.checkpoint),
+            self.0.removed.len().min(self.0.checkpoint),
+        )
     }
     // An evicted record can still be referenced by a background write.
     // Slot-backed records are covered by the checkpoint reservation.
     pub(crate) fn checkpoint_wires(&self) -> Vec<Arc<Charge>> {
-        let mut held = Vec::with_capacity(self.0.dirty.len());
-        for hash in &self.0.dirty {
-            if let Some(charge) = &self.0.rows[hash].bytes {
+        let mut held = Vec::with_capacity(self.0.taken.len());
+        for hash in &self.0.taken {
+            if let Some(&slot) = self.0.slots.get(hash)
+                && let Some(charge) = &self.0.columns.bytes[slot as usize]
+            {
                 held.push(charge.clone());
             }
         }
         held
     }
-    pub(crate) fn changes(&self) -> Delta {
+    /// The next checkpoint's changes: at most [`CHECKPOINT_ROUTERS`]
+    /// records and tombstones. [`Self::saved`] clears only these.
+    pub(crate) fn changes(&mut self) -> Delta {
+        self.0.taken.clear();
+        self.0
+            .taken
+            .extend(self.0.dirty.iter().take(self.0.checkpoint).copied());
         let routers = self
             .0
-            .dirty
+            .taken
             .iter()
             .map(|&hash| {
-                let record = &self.0.rows[&hash].record;
+                let record = self.0.columns.record(self.0.slots[&hash]);
                 let info = RouterInfoBytes::new(record.wire().clone()).expect("verified length");
                 StoredRouter {
                     hash,
@@ -962,42 +1325,68 @@ impl Directory {
                 }
             })
             .collect();
+        self.0.taken_removed.clear();
+        self.0
+            .taken_removed
+            .extend(self.0.removed.iter().take(self.0.checkpoint).copied());
         Delta {
             routers,
-            routers_removed: self.0.removed.iter().copied().collect(),
+            routers_removed: self.0.taken_removed.clone(),
             ..Delta::default()
         }
     }
+    /// The changes [`Self::changes`] last took were handed to the writer.
     pub(crate) fn saved(&mut self) {
-        for hash in self.0.dirty.drain() {
-            self.0.rows.get_mut(&hash).expect("dirty row").persisted = true;
+        for hash in self.0.taken.drain(..) {
+            if self.0.dirty.remove(&hash) {
+                let slot = self.0.slots[&hash];
+                self.0.columns.set(slot, PERSISTED, true);
+            }
         }
-        self.0.removed.clear();
+        for hash in self.0.taken_removed.drain(..) {
+            self.0.removed.remove(&hash);
+        }
+        // What was written may now leave memory.
+        self.0.evict();
         self.0.window = Window::default();
     }
     pub(crate) fn retry(&mut self, written: Vec<RouterHash>, removed: Vec<RouterHash>) {
-        let rows = &self.0.rows;
-        self.0
-            .dirty
-            .extend(written.into_iter().filter(|h| rows.contains_key(h)));
+        // A record is pinned while its write is in flight, so one still
+        // present is still in memory to be written again.
+        let (slots, columns) = (&self.0.slots, &self.0.columns);
+        self.0.dirty.extend(written.into_iter().filter(|h| {
+            slots
+                .get(h)
+                .is_some_and(|&s| columns.record[s as usize].is_some())
+        }));
         for hash in removed {
-            if let Some(row) = self.0.rows.get_mut(&hash) {
+            if let Some(&slot) = self.0.slots.get(&hash) {
                 // A failed deletion may have left the original durable.
                 // If its replacement is evicted it still owes a tombstone.
-                row.persisted = true;
+                self.0.columns.set(slot, PERSISTED, true);
             } else {
                 self.0.removed.insert(hash);
             }
         }
     }
     pub(crate) fn clear(&mut self) {
-        self.0.rows.clear();
+        self.0.slots.clear();
+        self.0.columns = Columns::default();
+        self.0.cached = 0;
+        self.0.hand = 0;
+        self.0
+            .wanted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.0.occupied.clear();
         self.0.oldest.clear();
         self.0.floodfills = Default::default();
         self.0.current.clear();
-        self.0.peers.clear();
+        self.0.live.clear();
         self.0.dirty.clear();
+        self.0.taken.clear();
+        self.0.taken_removed.clear();
         self.0.lookup.clear();
         self.0.removed.clear();
     }
@@ -1016,15 +1405,15 @@ impl AddressDirectory {
         Ok(Self {
             owner,
             generation,
-            records: Records::new(budget, ADDRESS_ROUTERS, None)?,
+            records: Records::new(budget, ADDRESS_ROUTERS, None, Some(owner))?,
         })
     }
     pub fn contains(&self, hash: &RouterHash) -> bool {
-        self.records.rows.contains_key(hash)
+        self.records.slots.contains_key(hash)
     }
     #[cfg(test)]
     pub fn source(&self, hash: &RouterHash) -> Option<Source> {
-        self.records.rows.get(hash).map(|e| e.source)
+        self.records.source(hash)
     }
 }
 

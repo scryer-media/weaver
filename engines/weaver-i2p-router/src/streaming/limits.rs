@@ -121,6 +121,30 @@ pub struct MeterSample {
     pub ceiling: u64,
     /// The ceiling is the hop's tunnel-build bandwidth grant.
     pub granted: bool,
+    pub phase: Phase,
+}
+
+/// Where a hop meter's controller is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Phase {
+    /// Doubling until the rate stops growing.
+    #[default]
+    Startup,
+    /// Draining the queue start-up built.
+    Drain,
+    /// Cycling its gain around the measured rate.
+    Cycle,
+}
+
+impl Phase {
+    /// Display name only.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Phase::Startup => "startup",
+            Phase::Drain => "drain",
+            Phase::Cycle => "cycle",
+        }
+    }
 }
 
 /// The outbound tunnel's and the remote lease's meters.
@@ -162,6 +186,16 @@ impl LimitSample {
     pub fn spent(&self, limit: Limit) -> Duration {
         self.spent[limit as usize]
     }
+
+    /// The limit that held the stream longest in the interval; the first
+    /// in [`Limit::ALL`] order on a tie.
+    pub fn bound(&self) -> Limit {
+        Limit::ALL
+            .into_iter()
+            .rev()
+            .max_by_key(|&limit| self.spent(limit))
+            .unwrap_or(Limit::App)
+    }
 }
 
 impl fmt::Display for LimitSample {
@@ -195,6 +229,13 @@ impl fmt::Display for LimitSample {
             self.lease_moves,
             m.lease.rate,
             m.lease.loss,
+        )?;
+        write!(
+            f,
+            " local_phase={} lease_phase={} bound={}",
+            m.local.phase.name(),
+            m.lease.phase.name(),
+            self.bound().name()
         )?;
         for limit in Limit::ALL {
             let spent = self.spent(limit);
@@ -368,8 +409,11 @@ fn time_is_charged_to_the_state_that_held_it() {
     assert_eq!((sample.via_moves, sample.lease_moves), (1, 0));
     assert_eq!(sample.age, REPORT);
     assert!(!sample.end);
+    assert_eq!(sample.bound(), Limit::Lease);
     let next = limits.sample(now + REPORT, WindowSample::default(), None, true);
     assert!(next.spent.iter().all(Duration::is_zero));
+    // Nothing held it: the tie goes to the first limit.
+    assert_eq!(next.bound(), Limit::App);
     assert_eq!((next.sent, next.heard, next.via_moves), (0, 0, 0));
     assert!(next.end);
     assert_eq!(limits.reported, now + REPORT);

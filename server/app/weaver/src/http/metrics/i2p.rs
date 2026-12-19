@@ -3,7 +3,7 @@
 
 use super::{catalog as f, encode::Encoder};
 use weaver_server_core::proxies::network_metrics::i2p::{
-    Class, Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, Reason, Snapshot,
+    Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, Reason, Snapshot,
     Ssu2Discard, State,
 };
 
@@ -370,16 +370,7 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     out.sample(&f::I2P_SINGLE_SOURCE_IMPORTS, &[], seeds.single_source);
 
     for usage in &d.memory.classes {
-        let class = match usage.class {
-            Class::Control => "control",
-            Class::Links => "links",
-            Class::Streams => "streams",
-            Class::Sessions => "sessions",
-            Class::Reassembly => "reassembly",
-            Class::Directory => "directory",
-            Class::Relay => "relay",
-        };
-        let labels = [("class", class)];
+        let labels = [("class", super::i2p_events::class(usage.class))];
         out.sample(&f::I2P_MEMORY_BYTES, &labels, usage.used);
         out.sample(&f::I2P_MEMORY_LIMIT_BYTES, &labels, usage.limit);
         out.sample(&f::I2P_MEMORY_HIGH_WATER_BYTES, &labels, usage.high_water);

@@ -70,6 +70,9 @@ impl RouterStore for Empty {
     ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>> {
         empty_page()
     }
+    fn load_router(&self, _: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+        Box::pin(async { Ok(None) })
+    }
     fn load_history(
         &self,
         _: Option<RouterHash>,

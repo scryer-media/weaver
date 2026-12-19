@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::persistence::sql_runtime::max_rows_for_tx;
-use weaver_i2p_router::{CHECKPOINT_BATCH, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE, ROUTER_PAGE};
+use weaver_i2p_router::{
+    CHECKPOINT_BATCH, CHECKPOINT_ROUTERS, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE, MAX_ROUTERS,
+    ROUTER_PAGE,
+};
 
 const PRUNE_BATCH: usize = 1000;
 // Sixteen hash-only binds fit inside one maximum-size RouterInfo's
@@ -15,7 +18,9 @@ pub(super) struct Table {
     name: &'static str,
     age: &'static str,
     blob: &'static str,
+    // The most rows held, and the most one save writes.
     cap: usize,
+    rows: usize,
     page_size: usize,
 }
 
@@ -23,7 +28,8 @@ pub(super) const INFO: Table = Table {
     name: "i2p_router_info",
     age: "published_at",
     blob: "info",
-    cap: 5000,
+    cap: MAX_ROUTERS,
+    rows: CHECKPOINT_ROUTERS,
     page_size: ROUTER_PAGE,
 };
 pub(super) const HISTORY: Table = Table {
@@ -31,6 +37,7 @@ pub(super) const HISTORY: Table = Table {
     age: "last_used_at",
     blob: "history",
     cap: 2600,
+    rows: 2600,
     page_size: HISTORY_PAGE,
 };
 
@@ -62,28 +69,56 @@ impl Table {
         let rows = result
             .into_iter()
             .take(limit)
-            .map(|row| {
-                let hash = RouterHash::new(
-                    row.bytes("router_hash")
-                        .map_err(storage)?
-                        .try_into()
-                        .map_err(|_| invalid())?,
-                );
-                let time = UnixSeconds(
-                    row.i64(self.age)
-                        .map_err(storage)?
-                        .try_into()
-                        .map_err(|_| invalid())?,
-                );
-                let version = row
-                    .i64("format_version")
-                    .map_err(storage)?
-                    .try_into()
-                    .map_err(|_| invalid())?;
-                decode(hash, time, version, row.bytes(self.blob).map_err(storage)?)
-            })
+            .map(|row| self.decode(&row, &decode))
             .collect::<io::Result<Vec<T>>>()?;
         Ok(Page { rows, more })
+    }
+
+    // One row by its primary key.
+    async fn one<T>(
+        self,
+        db: &StoreDatastore,
+        hash: RouterHash,
+        decode: impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        let query = format!(
+            "SELECT router_hash, {}, format_version, {} FROM {} WHERE router_hash = {{}}",
+            self.age, self.blob, self.name
+        );
+        Sql::fetch_optional(
+            db.read_exec(),
+            &query,
+            &[Arg::Bytes(hash.as_bytes().to_vec())],
+        )
+        .await
+        .map_err(storage)?
+        .map(|row| self.decode(&row, &decode))
+        .transpose()
+    }
+
+    fn decode<T>(
+        self,
+        row: &SqlRow,
+        decode: &impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let hash = RouterHash::new(
+            row.bytes("router_hash")
+                .map_err(storage)?
+                .try_into()
+                .map_err(|_| invalid())?,
+        );
+        let time = UnixSeconds(
+            row.i64(self.age)
+                .map_err(storage)?
+                .try_into()
+                .map_err(|_| invalid())?,
+        );
+        let version = row
+            .i64("format_version")
+            .map_err(storage)?
+            .try_into()
+            .map_err(|_| invalid())?;
+        decode(hash, time, version, row.bytes(self.blob).map_err(storage)?)
     }
 
     async fn remove(self, tx: &mut SqlTx<'_>, hashes: &[RouterHash]) -> SqlResult<()> {
@@ -111,7 +146,7 @@ impl Table {
         batch_size: usize,
         fields: impl Fn(&T) -> (RouterHash, UnixSeconds, u32, &[u8]) + Send,
     ) -> SqlResult<()> {
-        if rows.len() > self.cap {
+        if rows.len() > self.rows {
             return Err(invalid().into());
         }
         if rows.is_empty() {
@@ -232,6 +267,22 @@ impl SqlRouterStore {
         )
         .await
     }
+    pub(super) async fn read_router(&self, hash: RouterHash) -> io::Result<Option<StoredRouter>> {
+        INFO.one(
+            &self.db,
+            hash,
+            |hash, published_at, format_version, bytes| {
+                Ok(StoredRouter {
+                    hash,
+                    published_at,
+                    format_version,
+                    info: RouterInfoBytes::new(bytes.into()).map_err(|_| invalid())?,
+                })
+            },
+        )
+        .await
+    }
+
     pub(super) async fn read_history(
         &self,
         after: Option<RouterHash>,

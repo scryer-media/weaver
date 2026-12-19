@@ -52,6 +52,17 @@ impl Streams {
         on_resend: impl FnOnce(usize),
         routes: impl Fn(DestHash) -> Option<scheduler::Routes<'a>>,
     ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
+        let out = self.output_turn(env, on_resend, routes).await;
+        self.events.flush(env);
+        out
+    }
+
+    async fn output_turn<'a>(
+        &mut self,
+        env: &impl Env,
+        on_resend: impl FnOnce(usize),
+        routes: impl Fn(DestHash) -> Option<scheduler::Routes<'a>>,
+    ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
         self.active()?;
         self.drain_receipts();
         let now = env.now();
@@ -65,14 +76,15 @@ impl Streams {
             };
             if let Some(expiry) = flow.expiry(now) {
                 match expiry {
-                    Expiry::Reject => self.reject(id),
-                    Expiry::Remove(error) => self.remove(id, error),
+                    Expiry::Reject(cause) => self.reject(id, cause),
+                    Expiry::Remove(end) => self.remove(id, end),
                 }
                 continue;
             }
             let decision = self
                 .scheduler
                 .decide(flow, &mut self.pacing, &routes, now, &self.ready);
+            flow.report(&mut self.events);
             match decision {
                 Ok(Decision::Wait(at)) => {
                     self.timers.cancel(flow.timer);
@@ -86,6 +98,7 @@ impl Streams {
                         // Before an answer the SYN is the only packet sent.
                         if flow.remote == 0 {
                             self.counts.stream(StreamEvent::SynResent);
+                            self.events.emit(Event::Stream(Stream::SynResent));
                         }
                     }
                     self.ready.push(id);
@@ -100,10 +113,10 @@ impl Streams {
                     if flow.remote == 0 {
                         self.counts.stream(StreamEvent::OpenTimedOut);
                     }
-                    self.remove(id, Some(ErrorKind::TimedOut));
+                    self.remove(id, StreamEnd::TimedOut);
                     self.ready.notify.notify_one();
                 }
-                Err(_) => self.remove(id, Some(ErrorKind::InvalidData)),
+                Err(_) => self.remove(id, StreamEnd::Invalid),
             }
         }
         Ok(self.next_reset().await.map(|message| (message, None)))
@@ -131,6 +144,11 @@ impl Streams {
         // original data and sequence number still belong to the stream.
         self.ready.push(id);
         let signed = out.packet.syn || out.packet.close;
+        let payload = match out.kind {
+            Kind::Data => out.packet.payload.len() as u64,
+            Kind::Control | Kind::Ack => 0,
+        };
+        let choke = out.packet.delay.map(|delay| delay >= 60_000);
         let close = out.packet.close;
         let event = match out.kind {
             Kind::Control if out.packet.syn && flow.remote == 0 => Some(StreamEvent::Opened),
@@ -161,7 +179,7 @@ impl Streams {
                 .map_err(Error::Packet)
         };
         let Ok(message) = message else {
-            self.remove(id, Some(ErrorKind::InvalidData));
+            self.remove(id, StreamEnd::Invalid);
             return Ok(None);
         };
         let flow = self.flows.get_mut(&id).unwrap();
@@ -169,6 +187,16 @@ impl Streams {
             self.counts.stream(event);
             if event == StreamEvent::Opened {
                 flow.syn_at = Some(now);
+                self.events.emit(Event::Stream(Stream::Opened));
+            }
+        }
+        flow.sent_bytes += payload;
+        if let Some(choke) = choke
+            && choke != flow.choke_said
+        {
+            flow.choke_said = choke;
+            if choke {
+                self.events.emit(Event::Stream(Stream::ChokeSent));
             }
         }
         flow.commit(kind, message.clone(), now, close, pending);
@@ -177,6 +205,7 @@ impl Streams {
 
     async fn next_reset(&mut self) -> Option<Outbound> {
         while let Some(reply) = self.rejects.front() {
+            let cause = reply.cause;
             let packet = Packet {
                 send_id: reply.remote,
                 receive_id: reply.local,
@@ -191,6 +220,7 @@ impl Streams {
             self.rejects.pop_front();
             if let Ok(message) = message {
                 self.counts.stream(StreamEvent::ResetSent);
+                self.events.emit(Event::Stream(Stream::ResetSent { cause }));
                 return Some(message);
             }
         }

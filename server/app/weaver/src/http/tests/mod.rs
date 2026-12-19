@@ -2055,6 +2055,12 @@ fn fully_populated_render() -> String {
     let schedules = sample_schedules();
     let network = sample_network();
     let i2p = i2p_router_metrics::sample_i2p();
+    let i2p_events = [(
+        weaver_server_core::proxies::network_metrics::i2p::events::Role::Serving,
+        std::sync::Arc::new(
+            weaver_server_core::proxies::network_metrics::i2p::events::Events::new(),
+        ),
+    )];
     let tunnel = sample_tunnel();
     let dns = sample_dns();
     let speed_tests = sample_speed_tests();
@@ -2074,6 +2080,7 @@ fn fully_populated_render() -> String {
     input.schedules = Some(&schedules);
     input.network = Some(&network);
     input.i2p = Some(&i2p);
+    input.i2p_events = &i2p_events;
     input.tunnel = Some(&tunnel);
     input.dns = Some(&dns);
     input.speed_tests = Some(&speed_tests);

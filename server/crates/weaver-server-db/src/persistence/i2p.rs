@@ -159,6 +159,10 @@ impl RouterStore for SqlRouterStore {
         Box::pin(self.read_routers(after, limit))
     }
 
+    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+        Box::pin(self.read_router(hash))
+    }
+
     fn load_history(
         &self,
         after: Option<RouterHash>,

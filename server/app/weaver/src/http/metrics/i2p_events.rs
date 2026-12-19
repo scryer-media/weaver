@@ -9,9 +9,11 @@
 use super::{catalog as f, encode::Encoder};
 use std::sync::Arc;
 use weaver_server_core::proxies::network_metrics::i2p::events::{
-    Admission, Attempt, Built, DURATION_BOUNDS_MS, Decline, Dial, Direction, Events, Histogram,
-    IssueReason, Label, LinkError, Lookup, LookupKind, Near, Pass, Pool, RecordSource, Refusal,
-    Role, Termination, Transport, admissions, build_results, dial_results, lookup_results,
+    Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial, Direction, Events, Garlic,
+    Histogram, IssueReason, Label, LeaseSource, LinkError, Lookup, LookupKind, LossRule, MoveCause,
+    Near, OpenFailure, Pass, PathHalf, Pool, RecordSource, Refusal, Removal, ResetCause, Role,
+    SIZE_BOUNDS_BYTES, SessionPhase, Side, Signal, StreamEnd, Termination, Transport, Trigger,
+    admissions, build_results, dial_results, garlic_events, lookup_results, tunnel_tests,
 };
 
 pub(super) fn transport(value: Transport) -> &'static str {
@@ -211,6 +213,153 @@ pub(super) fn issue(value: IssueReason) -> &'static str {
     }
 }
 
+pub(super) fn side(value: Side) -> &'static str {
+    match value {
+        Side::Local => "local",
+        Side::Remote => "remote",
+    }
+}
+
+pub(super) fn garlic(value: Garlic) -> &'static str {
+    match value {
+        Garlic::Opened { by: Side::Local } => "opened_local",
+        Garlic::Opened { by: Side::Remote } => "opened_remote",
+        Garlic::Established {
+            by: Side::Local,
+            ms: _,
+        } => "established_local",
+        Garlic::Established {
+            by: Side::Remote,
+            ms: _,
+        } => "established_remote",
+        Garlic::Restarted => "restarted",
+        Garlic::Exhausted => "tags_exhausted",
+        Garlic::Terminated => "terminated",
+        Garlic::Displaced => "displaced",
+        Garlic::Expired { phase } => match phase {
+            SessionPhase::Opening => "expired_opening",
+            SessionPhase::Answering => "expired_answering",
+            SessionPhase::Active => "expired_active",
+        },
+    }
+}
+
+pub(super) fn trigger(value: Trigger) -> &'static str {
+    match value {
+        Trigger::Paths => "paths",
+        Trigger::Unconfirmed => "unconfirmed",
+        Trigger::VerifyFailed => "verify_failed",
+    }
+}
+
+pub(super) fn lease_source(value: LeaseSource) -> &'static str {
+    match value {
+        LeaseSource::Garlic => "garlic",
+        LeaseSource::Lookup => "lookup",
+    }
+}
+
+pub(super) fn tunnel_test(value: Option<Direction>) -> &'static str {
+    match value {
+        None => "passed",
+        Some(Direction::Inbound) => "missed_inbound",
+        Some(Direction::Outbound) => "missed_outbound",
+    }
+}
+
+pub(super) fn removal(value: Removal) -> &'static str {
+    match value {
+        Removal::TestFailed => "test_failed",
+        Removal::Surplus => "surplus",
+    }
+}
+
+pub(super) fn class(value: Class) -> &'static str {
+    match value {
+        Class::Control => "control",
+        Class::Links => "links",
+        Class::Streams => "streams",
+        Class::Sessions => "sessions",
+        Class::Reassembly => "reassembly",
+        Class::Directory => "directory",
+        Class::Relay => "relay",
+    }
+}
+
+pub(super) fn open_failure(value: OpenFailure) -> &'static str {
+    match value {
+        OpenFailure::TimedOut => "timed_out",
+        OpenFailure::Reset => "reset",
+        OpenFailure::Abandoned => "abandoned",
+        OpenFailure::Invalid => "invalid",
+    }
+}
+
+pub(super) fn reset_cause(value: ResetCause) -> &'static str {
+    match value {
+        ResetCause::Refused => "refused",
+        ResetCause::Abandoned => "abandoned",
+        ResetCause::Unaccepted => "unaccepted",
+        ResetCause::ListenerClosed => "listener_closed",
+    }
+}
+
+pub(super) fn stream_end(value: StreamEnd) -> &'static str {
+    match value {
+        StreamEnd::Closed => "closed",
+        StreamEnd::Reset => "reset",
+        StreamEnd::Aborted => "aborted",
+        StreamEnd::Idle => "idle",
+        StreamEnd::TimedOut => "timed_out",
+        StreamEnd::Invalid => "invalid",
+    }
+}
+
+pub(super) fn loss_rule(value: LossRule) -> &'static str {
+    match value {
+        LossRule::Time => "time",
+        LossRule::Tail => "tail",
+    }
+}
+
+pub(super) fn path_half(value: PathHalf) -> &'static str {
+    match value {
+        PathHalf::Local => "local",
+        PathHalf::Remote => "remote",
+        PathHalf::Both => "both",
+    }
+}
+
+pub(super) fn move_cause(value: MoveCause) -> &'static str {
+    match value {
+        MoveCause::Timeout => "timeout",
+        MoveCause::Stalled => "stalled",
+        MoveCause::Spread => "spread",
+        MoveCause::Gone => "gone",
+    }
+}
+
+pub(super) fn signal(value: Signal) -> &'static str {
+    match value {
+        Signal::ChokeSent => "choke_sent",
+        Signal::ChokeReceived => "choke_received",
+        Signal::Timeout => "timeout",
+        Signal::TailProbe => "tail_probe",
+        Signal::BlackoutEntered => "blackout_entered",
+        Signal::BlackoutLeft => "blackout_left",
+    }
+}
+
+const SIZE_BOUNDS: [f64; SIZE_BOUNDS_BYTES.len()] = {
+    let mut out = [0.0; SIZE_BOUNDS_BYTES.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = SIZE_BOUNDS_BYTES[i] as f64;
+        i += 1;
+    }
+    out
+};
+
 const BOUNDS_SECONDS: [f64; DURATION_BOUNDS_MS.len()] = {
     let mut out = [0.0; DURATION_BOUNDS_MS.len()];
     let mut i = 0;
@@ -239,7 +388,7 @@ fn histogram(
 
 /// Every family [`render_events`] writes.
 #[cfg(test)]
-static FAMILIES: [&super::encode::MetricFamily; 14] = [
+static FAMILIES: [&super::encode::MetricFamily; 35] = [
     &f::I2P_DIALS_STARTED,
     &f::I2P_DIALS,
     &f::I2P_DIAL_DURATION,
@@ -253,6 +402,27 @@ static FAMILIES: [&super::encode::MetricFamily; 14] = [
     &f::I2P_RESEED_SOURCE_FAILURES,
     &f::I2P_RESEED_PASSES,
     &f::I2P_RESEED_IMPORTED,
+    &f::I2P_GARLIC_OPENED,
+    &f::I2P_GARLIC_ESTABLISH_DURATION,
+    &f::I2P_GARLIC_EVENTS,
+    &f::I2P_LEASE_SET_PUBLICATIONS,
+    &f::I2P_LEASE_SET_CONFIRM_DURATION,
+    &f::I2P_LEASE_SET_VERIFY_DURATION,
+    &f::I2P_PEER_LEASE_SETS,
+    &f::I2P_TUNNEL_TESTS,
+    &f::I2P_TUNNELS_REMOVED,
+    &f::I2P_TUNNELS_EXPIRED,
+    &f::I2P_DRAINING_BYTES,
+    &f::I2P_MEMORY_EXHAUSTED,
+    &f::I2P_STREAM_OPEN_FAILURES,
+    &f::I2P_STREAM_RESET_CAUSES,
+    &f::I2P_STREAMS_CLOSED,
+    &f::I2P_STREAM_BYTES,
+    &f::I2P_STREAM_ROUND_TRIP,
+    &f::I2P_STREAM_LOSSES,
+    &f::I2P_STREAM_LOST_PACKETS,
+    &f::I2P_STREAM_PATH_MOVES,
+    &f::I2P_STREAM_SIGNALS,
     &f::I2P_EVENT_RING_SKIPPED,
 ];
 
@@ -373,7 +543,149 @@ fn render_one(out: &mut Encoder, r: (&'static str, &'static str), events: &Event
         );
     }
     out.sample(&f::I2P_RESEED_IMPORTED, &[r], events.reseed_imported());
+    for &by in Side::VALUES {
+        out.sample(
+            &f::I2P_GARLIC_OPENED,
+            &[r, ("by", side(by))],
+            events.garlic_opened(by),
+        );
+        histogram(
+            out,
+            &f::I2P_GARLIC_ESTABLISH_DURATION,
+            &[r, ("by", side(by))],
+            events.garlic_establish_ms(by),
+        );
+    }
+    for event in garlic_events() {
+        out.sample(
+            &f::I2P_GARLIC_EVENTS,
+            &[r, ("event", garlic(event))],
+            events.garlic_events(event),
+        );
+    }
+    for &t in Trigger::VALUES {
+        out.sample(
+            &f::I2P_LEASE_SET_PUBLICATIONS,
+            &[r, ("trigger", trigger(t))],
+            events.leases_published(t),
+        );
+    }
+    histogram(
+        out,
+        &f::I2P_LEASE_SET_CONFIRM_DURATION,
+        &[r],
+        events.lease_confirm_ms(),
+    );
+    histogram(
+        out,
+        &f::I2P_LEASE_SET_VERIFY_DURATION,
+        &[r],
+        events.lease_verify_ms(),
+    );
+    for &source in LeaseSource::VALUES {
+        out.sample(
+            &f::I2P_PEER_LEASE_SETS,
+            &[r, ("source", lease_source(source))],
+            events.peer_leases(source),
+        );
+    }
+    for result in tunnel_tests() {
+        out.sample(
+            &f::I2P_TUNNEL_TESTS,
+            &[r, ("result", tunnel_test(result))],
+            events.tunnel_tests(result),
+        );
+    }
+    for &d in Direction::VALUES {
+        for &reason in Removal::VALUES {
+            for (draining, spelled) in [(false, "false"), (true, "true")] {
+                out.sample(
+                    &f::I2P_TUNNELS_REMOVED,
+                    &[
+                        r,
+                        ("direction", direction(d)),
+                        ("reason", removal(reason)),
+                        ("draining", spelled),
+                    ],
+                    events.tunnels_removed(d, reason, draining),
+                );
+            }
+        }
+        out.sample(
+            &f::I2P_TUNNELS_EXPIRED,
+            &[r, ("direction", direction(d))],
+            events.tunnels_expired(d),
+        );
+    }
+    out.sample(&f::I2P_DRAINING_BYTES, &[r], events.drained_bytes());
+    for &c in Class::VALUES {
+        out.sample(
+            &f::I2P_MEMORY_EXHAUSTED,
+            &[r, ("class", class(c))],
+            events.budget_exhausted(c),
+        );
+    }
+    render_streams(out, r, events);
     out.sample(&f::I2P_EVENT_RING_SKIPPED, &[r], events.ring_skipped());
+}
+
+fn render_streams(out: &mut Encoder, r: (&'static str, &'static str), events: &Events) {
+    for &cause in OpenFailure::VALUES {
+        out.sample(
+            &f::I2P_STREAM_OPEN_FAILURES,
+            &[r, ("cause", open_failure(cause))],
+            events.stream_open_failures(cause),
+        );
+    }
+    for &cause in ResetCause::VALUES {
+        out.sample(
+            &f::I2P_STREAM_RESET_CAUSES,
+            &[r, ("cause", reset_cause(cause))],
+            events.stream_resets_sent(cause),
+        );
+    }
+    for &end in StreamEnd::VALUES {
+        out.sample(
+            &f::I2P_STREAMS_CLOSED,
+            &[r, ("end", stream_end(end))],
+            events.streams_closed(end),
+        );
+    }
+    let bytes = events.stream_bytes();
+    out.histogram(
+        &f::I2P_STREAM_BYTES,
+        &[r],
+        &SIZE_BOUNDS,
+        &bytes.buckets,
+        bytes.sum_bytes as f64,
+        bytes.count(),
+    );
+    histogram(out, &f::I2P_STREAM_ROUND_TRIP, &[r], events.stream_rtt_ms());
+    for &rule in LossRule::VALUES {
+        let labels = [r, ("rule", loss_rule(rule))];
+        out.sample(&f::I2P_STREAM_LOSSES, &labels, events.stream_losses(rule));
+        out.sample(
+            &f::I2P_STREAM_LOST_PACKETS,
+            &labels,
+            events.stream_lost_packets(rule),
+        );
+    }
+    for &half in PathHalf::VALUES {
+        for &cause in MoveCause::VALUES {
+            out.sample(
+                &f::I2P_STREAM_PATH_MOVES,
+                &[r, ("half", path_half(half)), ("cause", move_cause(cause))],
+                events.stream_moves(half, cause),
+            );
+        }
+    }
+    for &s in Signal::VALUES {
+        out.sample(
+            &f::I2P_STREAM_SIGNALS,
+            &[r, ("signal", signal(s))],
+            events.stream_signals(s),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -412,6 +724,20 @@ mod tests {
         distinct(Pass::VALUES.iter().copied(), pass);
         distinct(IssueReason::VALUES.iter().copied(), issue);
         distinct(Role::ALL, role);
+        distinct(Side::VALUES.iter().copied(), side);
+        distinct(garlic_events(), garlic);
+        distinct(Trigger::VALUES.iter().copied(), trigger);
+        distinct(LeaseSource::VALUES.iter().copied(), lease_source);
+        distinct(tunnel_tests(), tunnel_test);
+        distinct(Removal::VALUES.iter().copied(), removal);
+        distinct(Class::VALUES.iter().copied(), class);
+        distinct(OpenFailure::VALUES.iter().copied(), open_failure);
+        distinct(ResetCause::VALUES.iter().copied(), reset_cause);
+        distinct(StreamEnd::VALUES.iter().copied(), stream_end);
+        distinct(LossRule::VALUES.iter().copied(), loss_rule);
+        distinct(PathHalf::VALUES.iter().copied(), path_half);
+        distinct(MoveCause::VALUES.iter().copied(), move_cause);
+        distinct(Signal::VALUES.iter().copied(), signal);
     }
 
     #[test]

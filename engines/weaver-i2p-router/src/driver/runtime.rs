@@ -98,8 +98,15 @@ impl Turn {
 
 type Hubs = [Option<network::Network>; 2];
 
+// Records read back from the store at once, at most.
+const LOADS: usize = 16;
+
+type Load = crate::BoxFuture<'static, Option<(crate::directory::Slot, crate::directory::Verified)>>;
+
 struct StateLoop {
     opening: FuturesUnordered<network::Opening>,
+    // Records the directory let go of, being read back.
+    loads: FuturesUnordered<Load>,
     bind_at: [Option<Instant>; 2],
     turn: Turn,
     last_timer: Option<Instant>,
@@ -175,6 +182,7 @@ impl StateLoop {
         Self {
             links: Links::default(),
             opening: FuturesUnordered::new(),
+            loads: FuturesUnordered::new(),
             bind_at: [Some(now); 2],
             turn: Turn::new(now),
             last_timer: None,
@@ -603,6 +611,13 @@ impl Active<'_> {
 
             self.drain_relay(&mut state, env, now, &mut dial).await;
             state.dial(self, env, &mut input.hubs, dial);
+            if !stopping {
+                for (slot, hash) in self.directory.take_wanted(LOADS - state.loads.len()) {
+                    state
+                        .loads
+                        .push(Box::pin(self.run.load_router(slot, hash, ms)));
+                }
+            }
             let retry = state.links.drain(env, &mut input.hubs, &mut state.turn);
             if state.report <= now {
                 let mut report = self.diagnostics(Owner::Router);

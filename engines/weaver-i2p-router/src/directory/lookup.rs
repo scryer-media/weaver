@@ -292,9 +292,8 @@ impl AddressDirectory {
     /// Only a routing hint may leave this directory. Never expose a
     /// Verified value that a caller could insert in another directory.
     pub(crate) fn floodfill_key(&self, hash: &RouterHash, now_ms: u64) -> Option<[u8; 32]> {
-        let entry = self.records.rows.get(hash)?;
-        let record = &entry.record;
-        (entry.source == Source::Address(self.owner)
+        let record = self.records.get(hash)?;
+        (self.records.source(hash) == Some(Source::Address(self.owner))
             && record.is_floodfill()
             && super::fresh(record.published_ms(), now_ms))
         .then(|| *record.view().encryption_key())

@@ -37,6 +37,7 @@ mod tests;
 pub(crate) mod trace;
 mod window;
 
+use crate::events::{Event, OpenFailure, Stream, StreamEnd};
 pub(crate) use dispatch::{Dispatch, Receipt};
 #[cfg(test)]
 pub(crate) use dispatch::{measure_paths, measure_resends, observed_paths, observed_resends};
@@ -153,6 +154,14 @@ struct Flow {
     // a queued SYN retransmission outlives its ACK. Retries share bytes.
     signed: Arc<Charge>,
     limits: Option<Box<limits::Limits>>,
+    // Payload bytes first sent; the receive side counts its own.
+    sent_bytes: u64,
+    // The last delay option we sent was a choke.
+    choke_said: bool,
+    // A path move and a change of silence on the path, until reported.
+    moved: Option<(crate::events::PathHalf, crate::events::MoveCause)>,
+    silent: bool,
+    silence_changed: bool,
     _charge: Charge,
 }
 
@@ -164,6 +173,7 @@ struct Reply {
     // Our stream ID, 0 for a refused SYN. A peer that never heard from
     // us finds its stream by this when `remote` is 0, as Java and i2pd do.
     local: u32,
+    cause: crate::events::ResetCause,
 }
 
 pub struct Streams {
@@ -191,6 +201,7 @@ pub struct Streams {
     transient: Arc<Charge>,
     revoked: bool,
     counts: Arc<AddressBytes>,
+    events: crate::events::Outbox,
     _charge: Charge,
 }
 
@@ -238,6 +249,7 @@ impl Streams {
             transient,
             revoked: false,
             counts: Arc::default(),
+            events: crate::events::Outbox::default(),
             _charge: charge,
         })
     }
@@ -275,7 +287,7 @@ impl Streams {
     pub fn close_listener(&mut self) {
         self.listener = None;
         while let Some((_, id)) = self.backlog.pop_first() {
-            self.reject(id);
+            self.reject(id, crate::events::ResetCause::ListenerClosed);
         }
     }
 
@@ -298,9 +310,9 @@ impl Streams {
             });
         }
         if sent {
-            self.reject(id);
+            self.reject(id, crate::events::ResetCause::Abandoned);
         } else {
-            self.remove(id, Some(ErrorKind::ConnectionAborted));
+            self.remove(id, StreamEnd::Aborted);
         }
     }
 
@@ -423,6 +435,11 @@ impl Streams {
             resume_at: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
             limits: limits::Limits::new(env.now()),
+            sent_bytes: 0,
+            choke_said: false,
+            moved: None,
+            silent: false,
+            silence_changed: false,
             _charge: charge,
         })
     }
@@ -495,6 +512,12 @@ impl Streams {
         peer: DestHash,
         decoded: Decoded,
     ) -> Result<()> {
+        let out = self.take(env, peer, decoded);
+        self.events.flush(env);
+        out
+    }
+
+    fn take(&mut self, env: &mut impl Env, peer: DestHash, decoded: Decoded) -> Result<()> {
         self.active()?;
         self.drain_receipts();
         let Decoded { received, from, to } = decoded;
@@ -506,7 +529,8 @@ impl Streams {
         if let Some(id) = id {
             if packet.reset {
                 self.counts.stream(StreamEvent::ResetReceived);
-                self.remove(id, Some(ErrorKind::ConnectionReset));
+                self.emit(Stream::ResetReceived);
+                self.remove(id, StreamEnd::Reset);
                 return Ok(());
             }
             let flow = self.flows.get_mut(&id).unwrap();
@@ -540,7 +564,9 @@ impl Streams {
             let received = flow.input(packet, now, &self.budget);
             if flow.tx.undone != undone {
                 self.counts.stream(StreamEvent::TimeoutUndone);
+                self.events.emit(Event::Stream(Stream::TimeoutUndone));
             }
+            flow.report(&mut self.events);
             // An established stream can process the peer's ACK even if
             // another waiter claims the freed bytes before rx does.
             if received.is_ok()
@@ -578,8 +604,10 @@ impl Streams {
                     self.counts.stream(StreamEvent::ClosedAtZero);
                 }
                 if let Some(at) = flow.syn_at.take() {
-                    self.counts
-                        .answered_after(now.saturating_duration_since(at));
+                    let wait = now.saturating_duration_since(at);
+                    self.counts.answered_after(wait);
+                    let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
+                    self.events.emit(Event::Stream(Stream::Answered { ms }));
                 }
                 self.completed.push_back(id);
             }
@@ -599,6 +627,7 @@ impl Streams {
                     to: from,
                     remote,
                     local: 0,
+                    cause: crate::events::ResetCause::Refused,
                 });
                 return Ok(());
             }
@@ -630,7 +659,7 @@ impl Streams {
         }
     }
 
-    fn reject(&mut self, id: u32) {
+    fn reject(&mut self, id: u32, cause: crate::events::ResetCause) {
         if let Some(flow) = self.flows.get(&id) {
             self.queue_reset(Reply {
                 peer: flow.peer,
@@ -638,13 +667,44 @@ impl Streams {
                 to: flow.to,
                 remote: flow.remote,
                 local: id,
+                cause,
             });
         }
-        self.remove(id, Some(ErrorKind::ConnectionAborted));
+        self.remove(id, StreamEnd::Aborted);
     }
 
-    fn remove(&mut self, id: u32, error: Option<ErrorKind>) {
+    fn emit(&mut self, event: Stream) {
+        self.events.emit(Event::Stream(event));
+    }
+
+    fn remove(&mut self, id: u32, end: StreamEnd) {
         if let Some(mut flow) = self.flows.remove(&id) {
+            self.events.emit(Event::Stream(if flow.remote == 0 {
+                Stream::OpenFailed {
+                    cause: match end {
+                        StreamEnd::Reset => OpenFailure::Reset,
+                        StreamEnd::TimedOut | StreamEnd::Idle => OpenFailure::TimedOut,
+                        StreamEnd::Invalid => OpenFailure::Invalid,
+                        StreamEnd::Closed | StreamEnd::Aborted => OpenFailure::Abandoned,
+                    },
+                }
+            } else {
+                Stream::Closed {
+                    end,
+                    bytes: flow.sent_bytes + flow.rx.taken,
+                    rtt_ms: flow
+                        .tx
+                        .smoothed()
+                        .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
+                }
+            }));
+            let error = match end {
+                StreamEnd::Closed => None,
+                StreamEnd::Reset => Some(ErrorKind::ConnectionReset),
+                StreamEnd::Aborted => Some(ErrorKind::ConnectionAborted),
+                StreamEnd::Idle | StreamEnd::TimedOut => Some(ErrorKind::TimedOut),
+                StreamEnd::Invalid => Some(ErrorKind::InvalidData),
+            };
             self.scheduler.remove(id, flow.peer);
             self.pacing.release(&mut flow.lane);
             if self.flows.is_empty() {

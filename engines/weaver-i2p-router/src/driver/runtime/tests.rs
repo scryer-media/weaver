@@ -64,7 +64,8 @@ impl Clock {
                 | Event::Inbound(_)
                 | Event::Lease(_)
                 | Event::Tunnel(_)
-                | Event::Budget(_) => None,
+                | Event::Budget(_)
+                | Event::Stream(_) => None,
             })
             .collect()
     }
@@ -517,6 +518,11 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
         },
         Settings {
             udp_links: 512,
+            ..settings
+        },
+        // The directory is sized at start.
+        Settings {
+            routers: settings.routers + 1,
             ..settings
         },
         Settings {
@@ -1744,4 +1750,21 @@ async fn each_reseed_pass_of_a_running_router_draws_its_own_source_order() {
         first_asked.push(firsts[0]);
     }
     assert_ne!(first_asked[0], first_asked[1]);
+}
+
+#[test]
+fn the_directory_limit_is_checked_against_its_range() {
+    let ok = |routers| {
+        Settings {
+            routers,
+            ..Settings::default()
+        }
+        .validate()
+        .is_ok()
+    };
+    assert!(ok(crate::directory::DEFAULT_ROUTERS));
+    assert!(ok(crate::directory::MIN_ROUTERS));
+    assert!(ok(crate::directory::MAX_ROUTERS));
+    assert!(!ok(crate::directory::MIN_ROUTERS - 1));
+    assert!(!ok(crate::directory::MAX_ROUTERS + 1));
 }

@@ -29,6 +29,7 @@ struct Rows {
     commits: usize,
     saves: usize,
     router_pages: usize,
+    router_reads: usize,
     history_pages: usize,
     routers: BTreeMap<RouterHash, StoredRouter>,
     history: BTreeMap<RouterHash, StoredHistory>,
@@ -103,6 +104,14 @@ impl RouterStore for Fake {
             assert_eq!(limit, PAGE);
             db.router_pages += 1;
             Ok(page(&db.routers, after, limit))
+        })
+    }
+
+    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+        Box::pin(async move {
+            let mut db = self.0.lock().unwrap();
+            db.router_reads += 1;
+            Ok(db.routers.get(&hash).cloned())
         })
     }
 
@@ -216,7 +225,12 @@ impl Lab {
         };
         let db = Arc::new(Fake::default());
         let workers = Arc::new(Workers::new(budget.clone()).unwrap());
-        let recovery = Recovery::new(db.clone(), budget, workers);
+        let recovery = Recovery::new(
+            db.clone(),
+            budget,
+            workers,
+            crate::directory::DEFAULT_ROUTERS as usize,
+        );
         Self {
             sim,
             env,
@@ -424,7 +438,8 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
         let peer = lab.peer();
         lab.dir.direct(peer).unwrap();
     }
-    run.invalid.extend((0..MAX_PEERS).map(key));
+    run.invalid
+        .extend((0..crate::directory::CHECKPOINT_ROUTERS).map(key));
     for i in 0..history::LIMIT {
         run.history
             .observe(key(i), UnixSeconds(NOW), Outcome::Refused);
@@ -688,7 +703,10 @@ async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
 
 #[test]
 fn restore_rejects_oversized_pages_before_advancing_the_cursor() {
-    for (cap, size) in [(MAX_PEERS, PAGE), (history::LIMIT, HISTORY_PAGE)] {
+    for (cap, size) in [
+        (crate::directory::DEFAULT_ROUTERS as usize, PAGE),
+        (history::LIMIT, HISTORY_PAGE),
+    ] {
         let mut cursor = Cursor::new(cap, size);
         let mut page = Page {
             rows: (0..=size).map(key).collect(),
@@ -789,3 +807,52 @@ fn history_is_capped_even_under_churn_between_saves() {
 }
 
 mod driver;
+
+#[tokio::test]
+async fn an_evicted_record_is_read_back_by_key_and_verified() {
+    let mut lab = Lab::new();
+    let mut run = lab.start(false).await.unwrap();
+    let hashes: Vec<_> = (0..3)
+        .map(|_| {
+            let peer = lab.peer();
+            let hash = peer.hash();
+            lab.dir.direct(peer).unwrap();
+            hash
+        })
+        .collect();
+    let ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    ticket.drain(&mut run, &mut lab.dir).await;
+    assert_eq!(lab.db.0.lock().unwrap().routers.len(), 3);
+    lab.dir.set_cache_limit(1);
+    let missing: Vec<_> = hashes
+        .iter()
+        .filter(|h| lab.dir.get(h).is_none())
+        .copied()
+        .collect();
+    assert_eq!(missing.len(), 2);
+    let wanted = lab.dir.take_wanted(16);
+    assert_eq!(wanted.len(), 2);
+    for (slot, hash) in wanted {
+        let (back, record) = run.load_router(slot, hash, NOW * 1000).await.unwrap();
+        assert_eq!(record.hash(), hash);
+        lab.dir.loaded(back, record);
+    }
+    assert_eq!(lab.db.0.lock().unwrap().router_reads, 2);
+    assert!(lab.dir.get(&missing[1]).is_some());
+    // A router the store does not hold comes back as nothing.
+    let stranger = lab.peer();
+    let hash = stranger.hash();
+    lab.dir.direct(stranger).unwrap();
+    let slot = lab.dir.take_wanted(16).first().map(|w| w.0);
+    assert!(slot.is_none());
+    lab.db.0.lock().unwrap().routers.remove(&missing[1]);
+    lab.dir.set_cache_limit(0);
+    assert!(lab.dir.get(&missing[1]).is_none());
+    let (slot, _) = lab.dir.take_wanted(16)[0];
+    assert!(
+        run.load_router(slot, missing[1], NOW * 1000)
+            .await
+            .is_none()
+    );
+    assert!(lab.dir.contains(&hash));
+}

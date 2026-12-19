@@ -52,6 +52,12 @@ const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
 const FULL_ROUNDS: u8 = 3;
 /// A round losing more than one byte in this many sets the loss ceiling.
 const LOSS_SHARE: u64 = 50;
+/// A clean round that reached the loss ceiling raises it by one part in
+/// this many: a ceiling cut to 0.7 of its peak climbs back in about six
+/// clean rounds, slower than start-up's doubling so a path that lost at
+/// that peak is not refilled to the same loss in one or two rounds.
+/// Provisional until the lab's loss cells settle it.
+const CEILING_RISE: u64 = 16;
 /// The most a hop sends at once: the paced rate over this quantum.
 const QUANTUM: Duration = Duration::from_millis(2);
 /// The shortest gap between blackout probes on one hop.
@@ -348,7 +354,7 @@ impl Meter {
         } else if self.round_capped
             && let Some(ceiling) = &mut self.loss_cap
         {
-            *ceiling += *ceiling / 16;
+            *ceiling += *ceiling / CEILING_RISE;
         }
         match self.mode {
             Mode::Startup if lossy => self.mode = Mode::Drain,
@@ -442,7 +448,13 @@ impl Meter {
 /// Idle outbound tunnels whose estimates are kept while attached.
 const KEPT_TUNNELS: usize = 2 * crate::address::MAX_QUANTITY as usize;
 /// Idle leases of one destination whose estimates are kept while it has
-/// streams, the most recently used last.
+/// streams, the most recently used last. A lease set carries up to 16
+/// leases (`MAX_NUM_LEASES`, LeaseSet.h); a peer publishes 2 by Java's
+/// default (`TunnelPoolSettings.DEFAULT_QUANTITY`) and 5 by i2pd's
+/// (`DEFAULT_INBOUND_TUNNELS_QUANTITY`, Destination.h). 4 keeps a Java
+/// peer's lease set across one rotation and most of an i2pd peer's, at a
+/// fixed charge per stream. Provisional until the lab's loss cells settle
+/// it.
 const KEPT_LEASES: usize = 4;
 // Kept tunnel meters and the attached set, with bucket slack.
 pub(super) const GRANT_BYTES: usize =
@@ -488,6 +500,9 @@ pub(super) struct Room {
     /// A hop has heard nothing for the tail-probe bound and admits only
     /// probes.
     pub blackout: bool,
+    /// A full hop has heard nothing for the tail-probe bound, whether or
+    /// not this call admits its probe.
+    pub silent: bool,
 }
 
 /// What a stream's send window holds when it is routed.
@@ -703,7 +718,7 @@ impl Pacing {
         flight: Flight,
         seed: u32,
         now: Instant,
-    ) {
+    ) -> Option<crate::events::MoveCause> {
         let drained = flight == Flight::Drained;
         debug_assert!(lane.peer.is_none_or(|known| known == peer));
         lane.peer = Some(peer);
@@ -738,7 +753,7 @@ impl Pacing {
             })
         {
             lane.path = Some(Path { lease, ..path });
-            return;
+            return None;
         }
         // An unused path can take one of several senders. Once it has
         // a user, stay sticky. Preserve the surviving half on renewal.
@@ -775,14 +790,21 @@ impl Pacing {
             let parked = old.or(lane.parked);
             self.release(lane);
             lane.parked = parked;
-            return;
+            return None;
         };
         let path = Path { via, lease };
         lane.repairing_since = None;
         if old.is_some_and(|p| p.hops(peer) == path.hops(peer)) {
             lane.path = Some(path);
-            return;
+            return None;
         }
+        use crate::events::MoveCause;
+        let cause = old.map(|_| match () {
+            () if rotated.is_some() => MoveCause::Timeout,
+            () if stalled => MoveCause::Stalled,
+            () if spread => MoveCause::Spread,
+            () => MoveCause::Gone,
+        });
         // Take the new hops before leaving the old ones, so a hop on both
         // keeps its meter and a destination keeps its leases' estimates.
         self.peers.entry(peer).or_default().lanes += 1;
@@ -793,6 +815,7 @@ impl Pacing {
         self.on_via.entry(via).or_default().insert(lane.id);
         lane.path = Some(path);
         lane.answered = false;
+        cause
     }
 
     /// Which leases a stream may move to: those with more than
@@ -855,6 +878,7 @@ impl Pacing {
                 cap: INITIAL_WINDOW,
                 wake: None,
                 blackout: false,
+                silent: false,
             };
         };
         let mut room = u64::MAX;
@@ -888,6 +912,7 @@ impl Pacing {
             cap,
             wake: wake.filter(|_| held),
             blackout: blackout && held,
+            silent: blackout,
         }
     }
 
@@ -955,6 +980,11 @@ impl Pacing {
                     loss: m.loss_cap.is_some(),
                     ceiling: m.ceiling,
                     granted: m.granted,
+                    phase: match m.mode {
+                        Mode::Startup => super::limits::Phase::Startup,
+                        Mode::Drain => super::limits::Phase::Drain,
+                        Mode::Cruise(_) => super::limits::Phase::Cycle,
+                    },
                 })
         });
         Some(super::limits::MeterPair { local, lease })
@@ -1348,7 +1378,7 @@ mod tests {
             round(&mut pacing, &mut lane, &mut at, rtt, 100_000);
             assert_eq!(
                 meter(&pacing, &lane, 0).loss_cap,
-                Some(ceiling + ceiling / 16)
+                Some(ceiling + ceiling / CEILING_RISE)
             );
         }
     }

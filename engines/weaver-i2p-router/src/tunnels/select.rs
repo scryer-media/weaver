@@ -12,7 +12,6 @@ use crate::{
     recovery::{Profile, Standing},
 };
 use std::{collections::HashSet, net::IpAddr};
-use weaver_i2p_proto::routing::MAX_PEERS;
 
 const HOPS: usize = 8;
 const COLD: usize = 2;
@@ -313,7 +312,7 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         fixed,
     }: Avoid<'_, impl Fn(RouterHash) -> bool>,
 ) -> Result<Vec<&'a Verified>> {
-    if !(1..=HOPS).contains(&count) || count > dir.len() || dir.len() > MAX_PEERS {
+    if !(1..=HOPS).contains(&count) || count > dir.len() || dir.len() > dir.limit() {
         return Err(Error::Path);
     }
     let now = wall(env)?;
@@ -342,7 +341,8 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
             selected.insert(end);
             end
         };
-        let peer = dir.at(i);
+        // An evicted record is asked back and drawn on a later build.
+        let Some(peer) = dir.at(i) else { continue };
         let hash = peer.hash();
         if hash != local
             && !cooling(hash)

@@ -18,6 +18,13 @@ pub const CHECKPOINT_BATCH: usize = 64;
 /// Maximum history rows per SQL upsert, subject to the backend bind limit.
 pub const HISTORY_CHECKPOINT_BATCH: usize = 256;
 
+/// The most RouterInfo rows a store holds. The router keeps fewer when it
+/// is configured to.
+pub const MAX_ROUTERS: usize = 250_000;
+
+/// The most RouterInfo rows, and the most removals, one save carries.
+pub const CHECKPOINT_ROUTERS: usize = 5_000;
+
 /// Maximum number of RouterInfo records per recovery read.
 pub const ROUTER_PAGE: usize = 64;
 
@@ -43,6 +50,10 @@ pub trait RouterStore: Send + Sync + 'static {
         after: Option<RouterHash>,
         limit: usize,
     ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>>;
+
+    /// The record of one router, by its primary key, None when there is
+    /// none. Read again when a record the router let go of is used.
+    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>>;
 
     /// Router histories past `after`, by hash, at most `limit`.
     fn load_history(
