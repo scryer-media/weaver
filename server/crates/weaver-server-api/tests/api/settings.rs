@@ -1265,7 +1265,25 @@ async fn a_pinned_torrent_port_reads_as_pinned_and_saves_unchanged() {
     assert_eq!(torrent["maxActiveDownloads"], 9);
     assert_eq!(h.db.get_setting("torrent.base_port").unwrap(), None);
     assert!(h.config.read().await.torrent.base_port_pinned);
-    assert_eq!(h.db.load_config().unwrap().torrent.max_active_downloads, 9);
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.max_active_downloads,
+        weaver_server_core::settings::TorrentLimit::Count(std::num::NonZeroU32::new(9).unwrap())
+    );
+    // Zero is no limit, read back as zero.
+    let unlimited = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { maxActiveDownloads: 0 } }) { torrent { maxActiveDownloads } } }",
+        )
+        .await;
+    assert_no_errors(&unlimited);
+    assert_eq!(
+        response_data(&unlimited)["updateSettings"]["torrent"]["maxActiveDownloads"],
+        0
+    );
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.max_active_downloads,
+        weaver_server_core::settings::TorrentLimit::Unlimited
+    );
 
     // A saved port is kept as it was.
     h.db.set_setting("torrent.base_port", "6881").unwrap();

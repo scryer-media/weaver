@@ -4047,7 +4047,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "queueing_enabled": true,
         // An add without `addToTopOfQueue` goes to the bottom.
         "add_to_top_of_queue": false,
-        "max_active_downloads": torrent.max_active_downloads,
+        "max_active_downloads": limit(torrent.max_active_downloads),
         "max_active_uploads": -1,
         "max_active_torrents": -1,
         "listen_port": torrent.base_port,
@@ -4111,9 +4111,9 @@ fn limit(limit: TorrentLimit) -> i64 {
 
 // The torrent settings `changes` asks for over `current`, the keys as
 // qBittorrent's `AppController::setPreferencesAction` reads them. Every
-// count is one at least; for the connection and upload slot limits,
-// qBittorrent's zero or less is no limit (`SessionImpl::setMaxConnections`,
-// `setMaxUploads`), and a negative stop tracker timeout is none, as
+// count is one at least; for the active download, connection and upload
+// slot limits, zero or less is no limit (qBittorrent's
+// `SessionImpl::setMaxConnections`, `setMaxUploads`), and a negative stop tracker timeout is none, as
 // libtorrent takes it (`torrent::announce_with_tracker`). Any other value is
 // refused, and with it the whole request.
 fn torrent_preferences(
@@ -4147,8 +4147,8 @@ fn torrent_preferences(
     };
     let flag = |name: &str| changes.get(name).and_then(Value::as_bool);
     // Weaver has no seed queue, so only the download limit has a home.
-    if let Some(downloads) = count("max_active_downloads")? {
-        torrent.max_active_downloads = downloads.get();
+    if let Some(downloads) = limit("max_active_downloads")? {
+        torrent.max_active_downloads = downloads;
     }
     if let Some(peers) = count("max_connec_per_torrent")? {
         torrent.max_peers_total = peers.get();

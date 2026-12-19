@@ -1829,6 +1829,7 @@ pub struct TorrentSettings {
     pub announce_port: Option<u16>,
     pub upnp: bool,
     pub encryption: TorrentEncryptionGql,
+    /// Torrents downloading at once; 0 for no limit.
     pub max_active_downloads: u32,
     pub max_peers_total: u32,
     pub session_dir: Option<String>,
@@ -1889,7 +1890,10 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             announce_port: value.announce_port,
             upnp: value.upnp,
             encryption: value.encryption.into(),
-            max_active_downloads: value.max_active_downloads,
+            max_active_downloads: value
+                .max_active_downloads
+                .count()
+                .map_or(0, std::num::NonZeroU32::get),
             max_peers_total: value.max_peers_total,
             session_dir: value
                 .session_dir
@@ -1929,6 +1933,7 @@ pub struct TorrentSettingsInput {
     pub announce_port: MaybeUndefined<u16>,
     pub upnp: Option<bool>,
     pub encryption: Option<TorrentEncryptionGql>,
+    /// Torrents downloading at once; 0 for no limit.
     pub max_active_downloads: Option<u32>,
     pub max_peers_total: Option<u32>,
     pub session_dir: MaybeUndefined<String>,
@@ -2028,7 +2033,8 @@ impl TorrentSettingsInput {
             torrent.encryption = encryption.into();
         }
         if let Some(limit) = self.max_active_downloads {
-            torrent.max_active_downloads = limit;
+            torrent.max_active_downloads =
+                weaver_server_core::settings::TorrentLimit::of(std::num::NonZeroU32::new(limit));
         }
         if let Some(limit) = self.max_peers_total {
             torrent.max_peers_total = limit;

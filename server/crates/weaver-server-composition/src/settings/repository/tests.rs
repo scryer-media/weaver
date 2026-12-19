@@ -103,7 +103,8 @@ fn saving_pinned_torrent_settings_leaves_the_port_row_as_it_was() {
     let mut db = Database::open_in_memory().unwrap();
     db.set_torrent_port_pin(Some(51_413));
     let mut torrent = db.load_config().unwrap().torrent;
-    torrent.max_active_downloads = 7;
+    torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::new(7).unwrap());
     db.save_torrent_config(&torrent).unwrap();
     assert_eq!(db.get_setting("torrent.base_port").unwrap(), None);
     assert_eq!(
@@ -280,7 +281,7 @@ fn config_roundtrip() {
             announce_port: Some(40_000),
             upnp: false,
             encryption: crate::settings::TorrentEncryption::Require,
-            max_active_downloads: 7,
+            max_active_downloads: crate::settings::TorrentLimit::Unlimited,
             max_peers_total: 120,
             session_dir: Some("/data/session".into()),
             unpack: false,

@@ -2754,6 +2754,10 @@ export function TorrentsPanel() {
                     kind: "number",
                     value: values.torrent.maxActiveDownloads,
                     min: 0,
+                    suffix:
+                      values.torrent.maxActiveDownloads === 0
+                        ? t("next.networking.unlimited")
+                        : undefined,
                     onChange: (next) =>
                       patchTorrent({
                         maxActiveDownloads: Math.max(0, Math.round(next)),

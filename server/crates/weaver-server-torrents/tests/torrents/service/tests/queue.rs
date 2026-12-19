@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::settings::TorrentLimit;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::queries::TorrentsQueries;
 
@@ -756,8 +757,9 @@ async fn a_never_pause_rule_keeps_its_torrents_seeding_through_the_schedule() {
     assert_eq!(rig.service.torrent(kept).await.unwrap().tracker_rule, None);
 }
 
-// The download limit counts the torrents still downloading, and a change to
-// it applies when the settings are taken, not at the next tick.
+// The download limit counts the torrents still downloading, no limit runs
+// them all, and a change to it applies when the settings are taken, not at
+// the next tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_download_limit_counts_downloading_torrents_as_it_is_set() {
     let rig = rig(set_clock());
@@ -794,11 +796,14 @@ async fn the_download_limit_counts_downloading_torrents_as_it_is_set() {
         settings.torrent.max_active_downloads = max_active_downloads;
         rig.service.set_settings(settings)
     };
-    set(1).await;
+    let count = |n| TorrentLimit::Count(std::num::NonZeroU32::new(n).unwrap());
+    set(count(1)).await;
     assert_eq!(queued().await, [false, false, true, true]);
-    set(0).await;
-    assert_eq!(queued().await, [false, true, true, true]);
-    set(3).await;
+    set(TorrentLimit::Unlimited).await;
+    assert_eq!(queued().await, [false, false, false, false]);
+    set(count(1)).await;
+    assert_eq!(queued().await, [false, false, true, true]);
+    set(count(3)).await;
     assert_eq!(queued().await, [false, false, false, false]);
 }
 
@@ -839,7 +844,8 @@ async fn the_download_queue_keeps_its_order_and_moves_as_qbittorrent_does() {
         .record
         .completed_at_ms = Some(EPOCH_MS);
     let mut settings = rig.service.settings();
-    settings.torrent.max_active_downloads = 1;
+    settings.torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
     rig.service.set_settings(settings).await;
 
     let queued = || async {
@@ -938,7 +944,8 @@ async fn an_add_reads_no_other_torrent() {
     // Not opened: no job mail is heard and nothing settles, so only what
     // the test does publishes.
     let mut settings = rig.service.settings();
-    settings.torrent.max_active_downloads = 1;
+    settings.torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
     rig.service.set_settings(settings).await;
     let add = |seed: u8| {
         let service = rig.service.clone();
@@ -1003,7 +1010,8 @@ impl OneSlot {
         rig.routes.set_down(Some("down"));
         rig.service.publish_to(queue());
         let mut settings = rig.service.settings();
-        settings.torrent.max_active_downloads = 1;
+        settings.torrent.max_active_downloads =
+            crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
         rig.service.set_settings(settings).await;
         Self { rig }
     }

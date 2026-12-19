@@ -964,7 +964,7 @@ name = "tv"
             announce_port: Some(40_000),
             upnp: false,
             encryption: TorrentEncryption::Require,
-            max_active_downloads: 5,
+            max_active_downloads: TorrentLimit::Count(NonZeroU32::new(5).unwrap()),
             max_peers_total: 200,
             session_dir: Some(PathBuf::from("/var/lib/weaver/torrents")),
             unpack: false,

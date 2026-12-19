@@ -850,7 +850,8 @@ pub struct TorrentConfig {
     pub announce_port: Option<u16>,
     pub upnp: bool,
     pub encryption: TorrentEncryption,
-    pub max_active_downloads: u32,
+    // Torrents downloading at once; forced and seeding ones take no slot.
+    pub max_active_downloads: TorrentLimit,
     pub max_peers_total: u32,
     // Where each route's session keeps its DHT state. Absent means under
     // the data directory.
@@ -1047,7 +1048,7 @@ impl Default for TorrentConfig {
             announce_port: None,
             upnp: true,
             encryption: TorrentEncryption::Allowed,
-            max_active_downloads: 3,
+            max_active_downloads: TorrentLimit::Count(NonZeroU32::new(3).unwrap()),
             max_peers_total: 100,
             session_dir: None,
             unpack: false,

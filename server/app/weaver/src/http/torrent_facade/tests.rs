@@ -3134,10 +3134,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(before["temp_path_enabled"], false);
     assert_eq!(before["dl_limit"], 0);
     assert_eq!(before["encryption"], 0);
-    assert_eq!(
-        before["max_active_downloads"],
-        TorrentConfig::default().max_active_downloads
-    );
+    assert_eq!(before["max_active_downloads"], 3);
     assert_eq!(
         before["max_connec_per_torrent"],
         TorrentConfig::default().max_peers_total
@@ -3250,17 +3247,26 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         assert_eq!(rig.config.read().await.torrent.transports, before);
     }
 
-    // qBittorrent's zero or less is no limit for connections and upload
+    // Zero or less is no limit for active downloads, connections and upload
     // slots, and a negative stop tracker timeout is none.
-    let json = r#"{"max_connec":-1,"max_uploads":0,"stop_tracker_timeout":-1}"#;
-    assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
-    let after = rig.get("/api/v2/app/preferences").await.json();
-    assert_eq!(after["max_connec"], -1);
-    assert_eq!(after["max_uploads"], -1);
-    assert_eq!(after["stop_tracker_timeout"], 0);
+    for downloads in [0, -1] {
+        rig.config.write().await.torrent.max_active_downloads =
+            TorrentLimit::Count(std::num::NonZeroU32::new(2).unwrap());
+        let json = format!(
+            r#"{{"max_active_downloads":{downloads},"max_connec":-1,"max_uploads":0,"stop_tracker_timeout":-1}}"#
+        );
+        assert_eq!(rig.set_preferences(&json).await, StatusCode::OK);
+        let after = rig.get("/api/v2/app/preferences").await.json();
+        assert_eq!(after["max_active_downloads"], -1);
+        assert_eq!(after["max_connec"], -1);
+        assert_eq!(after["max_uploads"], -1);
+        assert_eq!(after["stop_tracker_timeout"], 0);
+        let saved = rig.config.read().await.torrent.clone();
+        assert_eq!(saved.max_active_downloads, TorrentLimit::Unlimited);
+        assert_eq!(saved.connections_limit, TorrentLimit::Unlimited);
+        assert_eq!(saved.unchoke_slots_limit, TorrentLimit::Unlimited);
+    }
     let saved = rig.config.read().await.torrent.clone();
-    assert_eq!(saved.connections_limit, TorrentLimit::Unlimited);
-    assert_eq!(saved.unchoke_slots_limit, TorrentLimit::Unlimited);
 
     for invalid in [
         r#"{"webtorrent_stun_server":42}"#,
@@ -3279,11 +3285,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
 
     // Every other count is one at least, and a request with one that is not
     // takes nothing.
-    for key in [
-        "max_active_downloads",
-        "max_connec_per_torrent",
-        "connection_speed",
-    ] {
+    for key in ["max_connec_per_torrent", "connection_speed"] {
         for value in [0, -1] {
             let json = format!(r#"{{"{key}":{value},"dl_limit":4096,"max_uploads":3}}"#);
             assert_eq!(
