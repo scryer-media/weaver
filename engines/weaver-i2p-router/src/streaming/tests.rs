@@ -1143,7 +1143,7 @@ async fn inactive_streams_release_their_peer_slots() {
         pair.a.open(&mut pair.env, pair.remote.clone(), 0, 0),
         Err(Error::Full)
     ));
-    pair.a.cancel_open(holds[0].0);
+    pair.a.abandon(holds[0].0);
     assert!(
         pair.a
             .open(&mut pair.env, pair.remote.clone(), 0, 0)

@@ -466,3 +466,116 @@ async fn expired_lease_refreshes_once_and_deferred_send_survives_control_pressur
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Packet(packet,_)) if packet.peer==keys.hash));
     assert!(f.port.out.try_recv().is_err());
 }
+
+// A peer whose lease set is cached, and its own end of the garlic sessions.
+fn remote_peer(f: &mut Fixture, seed: u64) -> Crypto {
+    remote_peer_on(f, seed, &lease(NOW + 600))
+}
+
+fn remote_peer_on(f: &mut Fixture, seed: u64, leases: &[Lease]) -> Crypto {
+    let keys = Keys::generate(&mut f.sim.env(seed)).unwrap();
+    let wire = keys.sign(leases, NOW).unwrap();
+    let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+        .unwrap()
+        .verify(NOW)
+        .unwrap();
+    f.pump
+        .crypto
+        .as_mut()
+        .unwrap()
+        .cache
+        .insert(&f.budget, &record, NOW)
+        .unwrap();
+    let mut remote = Crypto::new(keys, Budget::configured(64).unwrap()).unwrap();
+    remote.publish(&lease(NOW + 600), NOW).unwrap();
+    let ours = weaver_i2p_proto::lease::LeaseSet::parse(&f.pump.crypto.as_ref().unwrap().local)
+        .unwrap()
+        .verify(NOW)
+        .unwrap();
+    remote.cache.insert(&remote.budget, &ours, NOW).unwrap();
+    remote
+}
+
+// What the peer reads from one garlic packet the address sent it.
+fn received_stream_packet(
+    f: &Fixture,
+    remote: &mut Crypto,
+    out: Out,
+) -> weaver_i2p_proto::streaming::Packet {
+    let Out::Packet(packet, _) = out else {
+        panic!("missing packet")
+    };
+    let message = Message::parse(Header::Standard, &packet.wire, 65535).unwrap();
+    let data = remote.receive(message, NOW).unwrap().data;
+    let keys = &f.pump.crypto.as_ref().unwrap().keys;
+    let us = weaver_i2p_proto::streaming::Verifier::destination(&keys.destination).unwrap();
+    weaver_i2p_proto::streaming::decode(&data[0])
+        .unwrap()
+        .verify(keys.hash, remote.keys.hash, Some(&us), u64::from(NOW))
+        .unwrap()
+        .packet
+}
+
+#[tokio::test]
+async fn a_dial_whose_caller_left_before_the_answer_resets_the_peer_and_frees_the_stream() {
+    let mut f = Fixture::new().await;
+    let mut remote = remote_peer(&mut f, 321);
+    let caller = f.dial(remote.keys.hash).await;
+    let id = *f.pump.connecting.keys().next().unwrap();
+    // The SYN has left; its answer has not arrived.
+    let (syn, _) = f.pump.next_stream().await.unwrap().unwrap();
+    assert!(!syn.data.is_empty());
+    // The caller gives up (the torrent connect bound) and drops its side.
+    drop(caller);
+    let out = tokio::select! {
+        _ = f.pump.drive() => panic!("unexpected closure"),
+        out = f.port.out.recv() => out.unwrap(),
+    };
+    let reset = received_stream_packet(&f, &mut remote, out);
+    assert!(reset.reset);
+    assert_eq!((reset.send_id, reset.receive_id), (0, id));
+    assert!(f.pump.connecting.is_empty());
+    assert_eq!(f.pump.streams.stream_count(), 0);
+    assert!(f.port.out.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_stream_answered_after_its_caller_left_is_reset_not_kept_open() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let mut remote = remote_peer(&mut f, 322);
+    let mut env = f.sim.env(323);
+    let caller = f.dial(remote.keys.hash).await;
+    let id = *f.pump.connecting.keys().next().unwrap();
+    let (syn, _) = f.pump.next_stream().await.unwrap().unwrap();
+    // The peer accepts the SYN and answers it.
+    let budget = Budget::configured(64).unwrap();
+    let mut peer = Streams::new(
+        remote.keys.destination.clone(),
+        remote.keys.signing.clone(),
+        budget.clone(),
+        Arc::new(Workers::new(budget).unwrap()),
+        Generation(3),
+        4,
+    )
+    .unwrap();
+    peer.listen(0).unwrap();
+    let us = f.pump.crypto.as_ref().unwrap().keys.hash;
+    peer.input(&mut env, us, syn.data).await.unwrap();
+    let _accepted = peer.accept().unwrap();
+    let answer = peer.output(&env).await.unwrap().unwrap();
+    let sent = remote.send(&mut env, us, Some(&answer.data), NOW).unwrap();
+    let wire = crate::tunnels::Standard::encode(sent.wire.message()).unwrap();
+    let charge = f.budget.charge(Class::Reassembly, wire.len()).unwrap();
+    // The caller left before the pump saw it go.
+    drop(caller);
+    // The answer completes the dial; the pump finds the caller gone and
+    // answers the peer's new session with the reset at once.
+    f.pump.event(Input::Packet(wire, charge)).await.unwrap();
+    assert!(f.pump.connecting.is_empty());
+    assert_eq!(f.pump.streams.stream_count(), 0);
+    let out = f.port.out.try_recv().unwrap();
+    let reset = received_stream_packet(&f, &mut remote, out);
+    assert!(reset.reset);
+    assert_eq!(reset.receive_id, id);
+    assert_ne!(reset.send_id, 0);
+}

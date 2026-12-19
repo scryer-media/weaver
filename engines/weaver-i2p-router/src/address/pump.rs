@@ -321,21 +321,58 @@ impl<E: Env + Sync> Pump<E> {
             !dials.is_empty()
         });
         for (id, (_, dial)) in self.connecting.extract_if(|_, (_, dial)| expired(dial)) {
-            self.streams.cancel_open(id);
+            self.streams.abandon(id);
             let _ = dial.reply.send(Err(Error::Unreachable));
         }
         self.wake = next;
     }
 
+    // Ready once a caller has dropped its side of a dial. At most PENDING
+    // dials are queued or connecting, so each poll costs a bounded scan.
+    fn poll_gone(
+        waiting: &mut HashMap<DestHash, Vec<Dial>>,
+        connecting: &mut HashMap<u32, (Opened, Dial)>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        let mut dials = waiting
+            .values_mut()
+            .flatten()
+            .chain(connecting.values_mut().map(|(_, dial)| dial));
+        if dials.any(|dial| dial.reply.poll_closed(cx).is_ready()) {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }
+
+    // A caller that gave up bounds its dial: free the dial now, and reset
+    // a stream whose SYN went out, rather than wait for DIAL_TIMEOUT.
+    fn drop_gone(&mut self) {
+        self.waiting.retain(|_, dials| {
+            let before = dials.len();
+            dials.retain(|dial| !dial.reply.is_closed());
+            self.queued -= before - dials.len();
+            !dials.is_empty()
+        });
+        for (id, _) in self
+            .connecting
+            .extract_if(|_, (_, dial)| dial.reply.is_closed())
+        {
+            self.streams.abandon(id);
+        }
+    }
+
     fn finish(&mut self) {
         while let Some(id) = self.streams.completed() {
             if let Some((stream, dial)) = self.connecting.remove(&id) {
-                let established = self.streams.is_established(id).unwrap_or(false);
-                let _ = dial.reply.send(if established {
-                    Ok(stream)
-                } else {
-                    Err(Error::Unreachable)
-                });
+                if !self.streams.is_established(id).unwrap_or(false) {
+                    let _ = dial.reply.send(Err(Error::Unreachable));
+                } else if let Err(Ok(stream)) = dial.reply.send(Ok(stream)) {
+                    // The caller left before the answer: never keep the
+                    // peer's stream open with no reader.
+                    drop(stream);
+                    self.streams.abandon(id);
+                }
             }
         }
         if let Some(incoming) = &self.incoming {
@@ -888,6 +925,7 @@ impl<E: Env + Sync> Pump<E> {
                         let _=tx.reserve().await;
                     }
                 }, if self.streams.awaiting_accept() && self.incoming.is_some()=>{},
+                _=std::future::poll_fn(|cx| Self::poll_gone(&mut self.waiting, &mut self.connecting, cx)), if self.queued + self.connecting.len() > 0=>self.drop_gone(),
                 _=timer(deadline,instant)=>{},
                 _=async{if let Some(tx)=&self.incoming{tx.closed().await}else{std::future::pending().await}}=>self.close_listener(),
             }

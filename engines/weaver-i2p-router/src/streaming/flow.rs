@@ -39,7 +39,12 @@ impl Flow {
         } else if now >= self.idle {
             Some(Expiry::Remove(Some(ErrorKind::TimedOut)))
         } else if self.remote == 0 && self.mail.lock().dropped {
-            Some(Expiry::Remove(Some(ErrorKind::ConnectionAborted)))
+            // A dropped opening stream resets a peer that has our SYN.
+            Some(if self.tx.next > 0 {
+                Expiry::Reject
+            } else {
+                Expiry::Remove(Some(ErrorKind::ConnectionAborted))
+            })
         } else {
             None
         }

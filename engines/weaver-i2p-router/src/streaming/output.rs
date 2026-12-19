@@ -142,6 +142,7 @@ impl Streams {
                 .map(|data| Outbound {
                     peer,
                     data,
+                    turn: 0,
                     _charge: charge,
                 })
                 .map_err(Error::Packet)
@@ -161,6 +162,7 @@ impl Streams {
         while let Some(reply) = self.rejects.front() {
             let packet = Packet {
                 send_id: reply.remote,
+                receive_id: reply.local,
                 reset: true,
                 ack: Some(0),
                 ..Packet::default()
@@ -198,6 +200,7 @@ impl Streams {
         Ok(Outbound {
             peer,
             data,
+            turn: 0,
             _charge: charge,
         })
     }

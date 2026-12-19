@@ -148,6 +148,9 @@ struct Reply {
     from: u16,
     to: u16,
     remote: u32,
+    // Our stream ID, 0 for a refused SYN. A peer that never heard from
+    // us finds its stream by this when `remote` is 0, as Java and i2pd do.
+    local: u32,
 }
 
 pub struct Streams {
@@ -259,9 +262,13 @@ impl Streams {
         !self.backlog.is_empty()
     }
 
-    pub(crate) fn cancel_open(&mut self, id: u32) {
-        if self.unreported.contains(&id) {
-            self.remove(id, Some(ErrorKind::TimedOut));
+    /// The dialler is gone. Free the stream, and reset the peer once it
+    /// may have heard of it: after our SYN went out, or once it answered.
+    pub(crate) fn abandon(&mut self, id: u32) {
+        match self.flows.get(&id) {
+            Some(flow) if flow.tx.next > 0 => self.reject(id),
+            Some(_) => self.remove(id, Some(ErrorKind::ConnectionAborted)),
+            None => {}
         }
     }
 
@@ -324,6 +331,11 @@ impl Streams {
     pub fn is_established(&self, id: u32) -> Result<bool> {
         self.active()?;
         Ok(self.flows.get(&id).ok_or(Error::Unknown)?.remote != 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stream_count(&self) -> usize {
+        self.flows.len()
     }
 
     fn allocate(&self, env: &mut impl Env, verifier: Verifier, from: u16, to: u16) -> Result<Flow> {
@@ -516,6 +528,7 @@ impl Streams {
                     from: to,
                     to: from,
                     remote,
+                    local: 0,
                 });
                 return Ok(());
             }
@@ -550,6 +563,7 @@ impl Streams {
                 from: flow.from,
                 to: flow.to,
                 remote: flow.remote,
+                local: id,
             });
         }
         self.remove(id, Some(ErrorKind::ConnectionAborted));
