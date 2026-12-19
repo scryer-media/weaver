@@ -108,8 +108,12 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             .is_some_and(|outstanding| outstanding.load(Ordering::Relaxed))
     }
 
-    fn read_watch(&self) -> Option<&crate::read_buf::ReadWatch> {
+    fn read_watch(&self) -> Option<&crate::read_buf::IoWatch> {
         Some(&self.reads)
+    }
+
+    fn write_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        Some(&self.writes)
     }
 
     async fn disk_room(&self) {

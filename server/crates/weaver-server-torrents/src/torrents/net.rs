@@ -295,6 +295,10 @@ impl AsyncReadVectored for Counted {
         }
         polled
     }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.read.set_read_mark(bytes);
+    }
 }
 
 fn halves(stream: DialedStream) -> (BoxAsyncReadVectored, BoxAsyncWrite) {

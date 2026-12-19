@@ -261,8 +261,9 @@ impl PeerHandler {
 
     /// The connection's second tick (libtorrent
     /// `peer_connection::second_tick`), from its start:
-    /// - a read that waits past the connection's read timeout ends it with
-    ///   [`Error::Timeout`] `"reading"`;
+    /// - a read or a write that waits past the connection's read and write
+    ///   timeout ends it with [`Error::Timeout`] and the name its timeout
+    ///   had (`"reading"`, `"writing"`, ...);
     ///
     /// and from the peer's first message on:
     /// - the connection ends, with no fault of the peer's, once it is idle
@@ -273,7 +274,7 @@ impl PeerHandler {
     ///   again every [`SNUB_INTERVAL`] while its requests stay overdue.
     ///
     /// Each deadline is looked at on the tick after it, so it is met up to a
-    /// second late, and no timer is set for a read or a request.
+    /// second late, and no timer is set for a read, a write or a request.
     pub(super) async fn time_out_idle(&self) -> crate::Result<()> {
         crate::peer_connection::timer_set();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -283,8 +284,8 @@ impl PeerHandler {
         loop {
             tick.tick().await;
             let now = tokio::time::Instant::now();
-            if self.reads.overdue(now) {
-                return Err(Error::Timeout("reading"));
+            if let Some(what) = self.reads.overdue(now).or_else(|| self.writes.overdue(now)) {
+                return Err(Error::Timeout(what.name()));
             }
             if !known {
                 known = self

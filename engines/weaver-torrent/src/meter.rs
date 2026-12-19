@@ -93,6 +93,10 @@ impl AsyncReadVectored for Metered<BoxAsyncReadVectored> {
         this.add(n);
         Poll::Ready(Ok(n))
     }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.inner.set_read_mark(bytes);
+    }
 }
 
 impl AsyncWrite for Metered<BoxAsyncWrite> {

@@ -170,7 +170,12 @@ pub trait PeerConnectionHandler {
     /// Where the connection's reads stand, for a handler whose second tick
     /// times them out: a read then takes no timer. A handler with none
     /// gives each read a timer of its own.
-    fn read_watch(&self) -> Option<&crate::read_buf::ReadWatch> {
+    fn read_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        None
+    }
+    /// Where the connection's writes stand, as [`Self::read_watch`] has
+    /// its reads: a write that waits then takes no timer either.
+    fn write_watch(&self) -> Option<&crate::read_buf::IoWatch> {
         None
     }
     fn on_uploaded_bytes(&self, bytes: u32);
@@ -603,11 +608,22 @@ fn counted<F: std::future::Future>(fut: F) -> F {
     fut
 }
 
+// The timeouts connections make, set or not.
+#[cfg(test)]
+static TIMEOUTS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn timeouts_made() -> usize {
+    TIMEOUTS_MADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) async fn with_timeout<T>(
     name: &'static str,
     timeout_value: Duration,
     fut: impl std::future::Future<Output = Result<T>>,
 ) -> crate::Result<T> {
+    #[cfg(test)]
+    TIMEOUTS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     match timeout(timeout_value, counted(fut)).await {
         Ok(v) => v,
         Err(_) => Err(Error::Timeout(name)),
@@ -1021,11 +1037,13 @@ async fn send<H: PeerConnectionHandler>(
     quota: &mut Quota<'_, H>,
     write: &mut crate::mse::Outbound,
     buf: &mut [u8],
-    what: &'static str,
-    timeout: Duration,
+    what: crate::read_buf::IoWait,
+    timeout: crate::read_buf::IoTimeout<'_>,
 ) -> Result<()> {
     quota.reserve(buf.len() as u64).await;
-    with_timeout(what, timeout, write.write_all(buf).map_err(Error::Write)).await
+    timeout
+        .bound(what, write.write_all(buf).map_err(Error::Write))
+        .await
 }
 
 /// The bytes received and not yet read as a message. However the connection
@@ -1414,8 +1432,12 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let link_kind = opened.kind;
         let rwtimeout = self.options.read_write_timeout_over(link_kind);
         let read_timeout = match self.handler.read_watch() {
-            Some(watch) => crate::read_buf::ReadTimeout::Watched(watch, rwtimeout),
-            None => crate::read_buf::ReadTimeout::Timer(rwtimeout),
+            Some(watch) => crate::read_buf::IoTimeout::Watched(watch, rwtimeout),
+            None => crate::read_buf::IoTimeout::Timer(rwtimeout),
+        };
+        let write_timeout = match self.handler.write_watch() {
+            Some(watch) => crate::read_buf::IoTimeout::Watched(watch, rwtimeout),
+            None => crate::read_buf::IoTimeout::Timer(rwtimeout),
         };
 
         // The handshakes, and the encryption handshake before them, crossed
@@ -1498,8 +1520,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 &mut up,
                 &mut write,
                 &mut write_buf[..esz],
-                "writing extended handshake",
-                rwtimeout,
+                crate::read_buf::IoWait::WritingExtendedHandshake,
+                write_timeout,
             )
             .await?;
             self.handler.on_protocol_bytes(Channel::Upload, esz as u64);
@@ -1579,8 +1601,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     &mut up,
                     &mut write,
                     &mut write_buf[..len],
-                    "writing bitfield",
-                    rwtimeout,
+                    crate::read_buf::IoWait::WritingBitfield,
+                    write_timeout,
                 )
                 .await?;
                 stats.sent(transport);
@@ -1701,8 +1723,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                                 &mut up,
                                 &mut write,
                                 &mut own[..framed.len],
-                                "writing i2p pex",
-                                rwtimeout,
+                                crate::read_buf::IoWait::WritingI2pPex,
+                                write_timeout,
                             )
                             .await?;
                             stats.sent(transport);
@@ -1931,8 +1953,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         &mut up,
                         &mut write,
                         &mut buf[..filled],
-                        "writing",
-                        rwtimeout,
+                        crate::read_buf::IoWait::Writing,
+                        write_timeout,
                     )
                     .await?;
                     stats.sent(transport);

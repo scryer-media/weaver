@@ -252,6 +252,10 @@ impl AsyncReadVectored for Generational {
         }
         Pin::new(&mut self.inner).poll_read_vectored(cx, vec)
     }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.inner.set_read_mark(bytes);
+    }
 }
 
 #[cfg(test)]

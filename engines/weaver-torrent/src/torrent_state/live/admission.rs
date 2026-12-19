@@ -217,6 +217,7 @@ impl TorrentStateLive {
             upload: Default::default(),
             requests: Default::default(),
             reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.cancellation_token.child_token(),
             client_name_and_version: self.shared.client_name_and_version().to_owned(),
         }));
@@ -329,6 +330,7 @@ impl TorrentStateLive {
             upload: Default::default(),
             requests: Default::default(),
             reads: Default::default(),
+            writes: Default::default(),
             cancel_token: state.cancellation_token.child_token(),
             client_name_and_version: state.shared.client_name_and_version().to_owned(),
         };
