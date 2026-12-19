@@ -73,12 +73,8 @@ pub(super) fn own_tracker_tiers(opts: &AddTorrentOptions) -> Option<Vec<Vec<Trac
 /// peer of a kind its row does not hold, whoever named it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Networks {
-    /// It may hold peers at IP addresses.
-    ip: bool,
-    /// It may hold peers at I2P destinations.
-    i2p: bool,
-    /// It may hold peers over WebRTC data channels.
-    rtc: bool,
+    /// The networks it may hold peers on.
+    held: NetworkSet,
     /// Which of its trackers it announces to.
     trackers: Hosts,
     /// Which of its web seeds it asks for data.
@@ -94,6 +90,30 @@ pub(crate) struct Networks {
     /// src/i2p_pex.cpp:427-434 adds the extension to a torrent on I2P that
     /// is not private).
     i2p_pex: bool,
+}
+
+/// A set of the networks a peer is reached over, one bit for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NetworkSet(u8);
+
+impl NetworkSet {
+    const fn bit(network: Network) -> u8 {
+        match network {
+            Network::Ip => 1,
+            Network::I2p => 1 << 1,
+            Network::Rtc => 1 << 2,
+        }
+    }
+
+    /// The set of `network` alone.
+    pub(crate) const fn of(network: Network) -> Self {
+        Self(Self::bit(network))
+    }
+
+    /// Whether `network` is in the set.
+    pub(crate) const fn holds(self, network: Network) -> bool {
+        self.0 & Self::bit(network) != 0
+    }
 }
 
 /// The hosts a torrent reaches by URL, its trackers' and its web seeds'.
@@ -137,9 +157,7 @@ impl Hosts {
 impl Networks {
     /// A public torrent: peers at IP addresses, from every source.
     pub(crate) const PUBLIC: Self = Self {
-        ip: true,
-        i2p: false,
-        rtc: false,
+        held: NetworkSet::of(Network::Ip),
         trackers: Hosts::Ip,
         web_seeds: Hosts::Ip,
         session_trackers: true,
@@ -169,8 +187,7 @@ impl Networks {
     /// either (v2.1.2 src/i2p_pex.cpp:427-434); [`Self::of`] gives the
     /// public one its I2P peer exchange.
     pub(crate) const I2P: Self = Self {
-        ip: false,
-        i2p: true,
+        held: NetworkSet::of(Network::I2p),
         trackers: Hosts::I2p,
         web_seeds: Hosts::I2p,
         ..Self::PRIVATE
@@ -193,11 +210,7 @@ impl Networks {
 
     /// Whether it may hold a peer reached over `network`.
     pub(crate) const fn holds(&self, network: Network) -> bool {
-        match network {
-            Network::Ip => self.ip,
-            Network::I2p => self.i2p,
-            Network::Rtc => self.rtc,
-        }
+        self.held.holds(network)
     }
 
     /// Which of its trackers it announces to.
