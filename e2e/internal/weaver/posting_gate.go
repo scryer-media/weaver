@@ -509,7 +509,24 @@ func cmdPostingGroup(args []string) {
 	os.Exit(runPostingGroup(context.Background(), group))
 }
 
+// postingGroupStack is how a group brings its stack up and waits for it.
+type postingGroupStack struct {
+	up           func(services ...string) error
+	serviceReady func(service string, timeout time.Duration) error
+	weaverReady  func(url string, timeout time.Duration) error
+	teardown     func() error
+}
+
 func runPostingGroup(ctx context.Context, group string) int {
+	return runPostingGroupOn(ctx, group, postingGroupStack{
+		up:           dockerComposeUp,
+		serviceReady: waitForDockerServiceReady,
+		weaverReady:  waitForWeaverHTTP,
+		teardown:     cleanupExactWeaverReleaseProject,
+	})
+}
+
+func runPostingGroupOn(ctx context.Context, group string, stack postingGroupStack) int {
 	var only []string
 	if raw := strings.TrimSpace(os.Getenv(postingGateOnlyEnv)); raw != "" {
 		only = strings.Split(raw, ",")
@@ -530,7 +547,7 @@ func runPostingGroup(ctx context.Context, group string) int {
 			log.Printf("keeping stack %s (E2E_KEEP_STACKS)", composeProject())
 			return
 		}
-		if err := cleanupExactWeaverReleaseProject(); err != nil {
+		if err := stack.teardown(); err != nil {
 			log.Printf("warning: tear down %s: %v", composeProject(), err)
 		}
 	}()
@@ -542,19 +559,21 @@ func runPostingGroup(ctx context.Context, group string) int {
 		return postingGroupExitFailed
 	}
 	services := postingrig.GroupServices(group)
-	if err := dockerComposeUp(services...); err != nil {
+	if err := stack.up(services...); err != nil {
 		return writeFailure(fmt.Errorf("start the stack: %w", err))
 	}
 	for _, service := range services {
 		if service == "nyuu" || service == "posting-capture" {
 			continue
 		}
-		if err := waitForDockerServiceReady(service, 2*time.Minute); err != nil {
+		if err := stack.serviceReady(service, 2*time.Minute); err != nil {
 			return writeFailure(err)
 		}
 	}
 	weaverURL := defaultWeaverURL()
-	waitForHTTP(weaverURL, 90*time.Second)
+	if err := stack.weaverReady(weaverURL, 90*time.Second); err != nil {
+		return writeFailure(err)
+	}
 
 	cfg := postingrig.Config{
 		Group:         group,

@@ -124,6 +124,33 @@ pub(crate) fn tracker_session_opts() -> anyhow::Result<SessionOptions> {
     })
 }
 
+/// A bound no test reaches.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// [`tracker_session_opts`] with no real-time bound on an announce's
+/// answer: one a test holds unanswered stays out, neither given up by its
+/// receive nor its completion timeout, until the test answers or drops it.
+fn held_answer_session_opts() -> anyhow::Result<SessionOptions> {
+    Ok(SessionOptions {
+        tracker_receive_timeout: Some(DAY),
+        tracker_completion_timeout: Some(DAY),
+        ..tracker_session_opts()?
+    })
+}
+
+/// [`held_answer_session_opts`] with no real-time bound on a `stopped`
+/// announce either: a session's stop, and its `stopped` announces going
+/// idle, then mean its trackers answered every `stopped` it sent, so a
+/// tracker that notes each announce before it answers has noted them all.
+/// A `stopped` a test holds unanswered is not given up while the test
+/// works, so the presence that waits for it is not let go early.
+fn answered_stop_session_opts() -> anyhow::Result<SessionOptions> {
+    Ok(SessionOptions {
+        tracker_stopped_timeout: Some(DAY),
+        ..held_answer_session_opts()?
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_resumed_torrent_announces_only_this_runs_bytes() -> anyhow::Result<()> {
     setup_test_logging();
@@ -1477,7 +1504,7 @@ async fn test_a_magnet_whose_files_are_on_disk_stops_and_starts_again_around_its
     let (_seeder, seeder_addr) = t.seed().await?;
     let (url, mut heard, tracker) = forwarding_tracker().await?;
     let out = TempDir::with_prefix("test_magnet_files_on_disk_out")?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
 
     let (handle, key) = magnet_answered(
         &session,
@@ -1640,7 +1667,7 @@ async fn test_a_resume_right_after_a_pause_waits_for_the_stopped() -> anyhow::Re
     let t = TestTorrent::new("test_resume_waits_for_stopped", 4096, 1024).await?;
     let (url, mut heard, tracker) = forwarding_tracker().await?;
     let out = TempDir::with_prefix("test_resume_waits_for_stopped_out")?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
     let handle = seed_answered(&session, &t, &url, fixed_identity(b'a'), &mut heard).await?;
 
     session.pause(&handle).await?;
@@ -1659,7 +1686,7 @@ async fn test_a_recheck_waits_for_the_stopped_before_it_starts_again() -> anyhow
     let t = TestTorrent::new("test_recheck_waits_for_stopped", 4096, 1024).await?;
     let (url, mut heard, tracker) = forwarding_tracker().await?;
     let out = TempDir::with_prefix("test_recheck_waits_for_stopped_out")?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
     let handle = seed_answered(&session, &t, &url, fixed_identity(b'c'), &mut heard).await?;
 
     session.force_recheck(&handle).await?;
@@ -1679,7 +1706,7 @@ async fn test_a_torrent_added_again_waits_for_the_stopped_of_its_removal() -> an
     let t = TestTorrent::new("test_readd_waits_for_stopped", 4096, 1024).await?;
     let (url, mut heard, tracker) = forwarding_tracker().await?;
     let out = TempDir::with_prefix("test_readd_waits_for_stopped_out")?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
     let handle = seed_answered(&session, &t, &url, fixed_identity(b'e'), &mut heard).await?;
 
     session
@@ -1714,7 +1741,7 @@ async fn test_a_torrent_added_again_as_another_peer_does_not_wait() -> anyhow::R
     let t = TestTorrent::new("test_readd_other_peer", 4096, 1024).await?;
     let (url, mut heard, tracker) = forwarding_tracker().await?;
     let out = TempDir::with_prefix("test_readd_other_peer_out")?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
     let handle = seed_answered(&session, &t, &url, fixed_identity(b'g'), &mut heard).await?;
 
     session
@@ -1985,7 +2012,9 @@ fn noting_tracker(
 }
 
 /// Stops `session`, its `stopped` announces answered, and returns what
-/// `heard` holds.
+/// `heard` holds. `session` has [`answered_stop_session_opts`]: idle, its
+/// `stopped` announces were each answered, not timed out, so a
+/// [`noting_tracker`] handed each on before it answered.
 async fn all_heard_once_stopped(
     session: &Session,
     heard: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -2222,7 +2251,7 @@ async fn hybrid_v2_add_live(
     let url = format!("http://{}/announce", tracker.local_addr()?);
     let heard = serve(tracker, answer_with_peer(peer)?);
     let out = TempDir::with_prefix(format!("{name}_out"))?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
 
     let (v1_hook, _) = noting_hook();
     let (by_v1, v1_table) =
@@ -2421,7 +2450,7 @@ async fn test_a_magnet_naming_one_hash_of_a_hybrid_goes_live_answering_to_both()
     let url = format!("http://{}/announce", tracker.local_addr()?);
     let mut heard = noting_tracker(tracker, answer_with_peer(peer)?);
     let out = TempDir::with_prefix("test_hybrid_one_hash_out")?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
 
     let (hook, learned, answer) = crate::test_support::gated_hook();
     let (add, _table) = spawn_magnet_add(&session, link_of(v2_only), &url, b'b', hook).await?;
@@ -2476,7 +2505,7 @@ async fn cut_add(name: &str, cut: AddCut) -> anyhow::Result<()> {
     let url = format!("http://{}/announce", tracker.local_addr()?);
     let mut heard = noting_tracker(tracker, started);
     let out = TempDir::with_prefix(format!("{name}_out"))?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
 
     let (hook, learned, _answer) = crate::test_support::gated_hook();
     let (add, table) = spawn_magnet_add(&session, magnet_of(&t.torrent)?, &url, b'x', hook).await?;
@@ -4494,7 +4523,7 @@ async fn run_to_completed(name: &str, out: &TempDir) -> anyhow::Result<Completin
     for p in 0..4 {
         have.set(p, true);
     }
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), held_answer_session_opts()?).await?;
     let handle = session
         .add_torrent(
             AddTorrent::from_bytes(t.torrent.clone()),
@@ -4751,7 +4780,9 @@ async fn test_a_resumed_run_announces_from_its_own_start() -> anyhow::Result<()>
     assert_eq!(param(&query, "downloaded"), Some(file.as_str()));
     respond(conn, ANSWER).await?;
 
-    // Run 2 starts from nothing moved.
+    // Run 2 starts from nothing moved. The seeder its answer names is up
+    // first, so the `started` is answered as soon as it is read.
+    let (_second_seeder, second_addr) = t.seed().await?;
     session.unpause(&handle).await?;
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("started"));
@@ -4765,7 +4796,6 @@ async fn test_a_resumed_run_announces_from_its_own_start() -> anyhow::Result<()>
     // `completed` at the interval that answer sets, as libtorrent does
     // (`announce_infohash::can_announce` holds an announce to
     // `next_announce`, seed or not).
-    let (_second_seeder, second_addr) = t.seed().await?;
     respond_bytes(conn, &answer_with_peer(second_addr)?).await?;
     announce_ended(&handle, |l| l.result.is_ok()).await?;
     handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
@@ -4857,12 +4887,14 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
     assert_eq!(param(&query, "downloaded"), Some(file.as_str()));
     respond(conn, ANSWER).await?;
 
-    // Run 2 starts from nothing and fetches the second file.
+    // Run 2 starts from nothing and fetches the second file. The seeder its
+    // answer names is up first, so the `started` is answered as soon as it
+    // is read.
+    let (_second_seeder, second_addr) = t.seed().await?;
     session.unpause(&handle).await?;
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("started"));
     assert_eq!(param(&query, "downloaded"), Some("0"));
-    let (_second_seeder, second_addr) = t.seed().await?;
     respond_bytes(conn, &answer_with_peer(second_addr)?).await?;
     // The second file is wanted once `started` is answered: a run that
     // becomes a seed while its `started` is out owes `completed` at the
@@ -5237,15 +5269,25 @@ async fn interested(conn: &mut TcpStream) -> bool {
     }
 }
 
-/// The next announce to `tracker` that is no `stopped` one, unanswered;
-/// each `stopped` one before it is refused.
-async fn next_running_announce(tracker: &TcpListener) -> anyhow::Result<TcpStream> {
+/// The next announce to `tracker` made under `identity`'s tracker key that
+/// is no `stopped` one, unanswered; each other one before it is refused.
+/// An announce of an earlier fetch or run, under the session's own
+/// identity, may wait unread on the tracker: a retry its refused announce
+/// was owed falls due while the test goes on. Its client may have let it
+/// go, so its refusal may find nobody to read it.
+async fn next_running_announce(
+    tracker: &TcpListener,
+    identity: &crate::Identity,
+) -> anyhow::Result<TcpStream> {
+    let key = identity.tracker_key;
+    let ours = [format!("{key}"), format!("{key:08X}")];
     loop {
-        let (conn, event) = read_announce(tracker).await?;
-        if event.as_deref() != Some("stopped") {
+        let (conn, query) = read_announce_query(tracker).await?;
+        let running = param(&query, "event") != Some("stopped");
+        if running && param(&query, "key").is_some_and(|key| ours.iter().any(|ours| ours == key)) {
             return Ok(conn);
         }
-        respond(conn, REFUSED).await?;
+        let _ = respond(conn, REFUSED).await;
     }
 }
 
@@ -5282,16 +5324,18 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
     assert!(saved.peers.contains(&dht_peer));
     assert_eq!(saved.found, [dht_peer]);
 
-    // Restarted from the save.
+    // Restarted from the save, under the identity a new process draws.
     scene
         .session
         .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
         .await?;
+    let identity = scene.session.identity().same_client();
     let restarted = scene
         .session
         .add_torrent(
             AddTorrent::from_bytes(scene.t.torrent.clone()),
             Some(AddTorrentOptions {
+                identity: Some(identity.clone()),
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 tracker_tiers: Some(named(vec![vec![scene.url.clone()]])),
                 initial_peers: Some(saved.peers.clone()),
@@ -5306,7 +5350,11 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
 
     // Its tracker refuses, and its new connection to the DHT's peer
     // delivers a message: the peer stays, and a save holds it marked.
-    respond(next_running_announce(&scene.tracker).await?, REFUSED).await?;
+    respond(
+        next_running_announce(&scene.tracker, &identity).await?,
+        REFUSED,
+    )
+    .await?;
     table_until(&restarted, |rows| rows.iter().any(|row| row.fails > 0)).await?;
     delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&restarted));
@@ -5320,7 +5368,7 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
     let dropped = untracked_dropped(&live);
     restarted.force_reannounce(Duration::ZERO, None, true);
     respond_bytes(
-        next_running_announce(&scene.tracker).await?,
+        next_running_announce(&scene.tracker, &identity).await?,
         &answer_with_peer(tracker_peer)?,
     )
     .await?;
@@ -5928,11 +5976,14 @@ async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a
     drop(answer);
     assert!(fetch.await?.is_err());
 
+    // Added under the identity a new process draws.
+    let identity = scene.session.identity().same_client();
     let handle = scene
         .session
         .add_torrent(
             AddTorrent::from_bytes(scene.t.torrent.clone()),
             Some(AddTorrentOptions {
+                identity: Some(identity.clone()),
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 tracker_tiers: Some(named(vec![vec![scene.url.clone()]])),
                 initial_peers: Some(saved.peers.clone()),
@@ -5948,7 +5999,11 @@ async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a
 
     // Its tracker refuses, and its connection to the DHT's peer delivers a
     // message: the peer stays.
-    respond(next_running_announce(&scene.tracker).await?, REFUSED).await?;
+    respond(
+        next_running_announce(&scene.tracker, &identity).await?,
+        REFUSED,
+    )
+    .await?;
     table_until(&handle, |rows| rows.iter().any(|row| row.fails > 0)).await?;
     delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&handle));
@@ -5959,7 +6014,7 @@ async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a
     let dropped = untracked_dropped(&live);
     handle.force_reannounce(Duration::ZERO, None, true);
     respond_bytes(
-        next_running_announce(&scene.tracker).await?,
+        next_running_announce(&scene.tracker, &identity).await?,
         &answer_with_peer(tracker_peer)?,
     )
     .await?;
@@ -6806,10 +6861,14 @@ async fn padded_download_announces(name: &str, t: Padded, hashes: usize) -> anyh
     seed.wait_until_completed().await?;
     let seeder_addr = seeder.listen_addr().context("seeder is not listening")?;
 
-    // The leecher has nothing, and asks for every piece.
+    // The leecher has nothing, and asks for every piece. Its tracker names
+    // no peer: the seeder is handed to it once every hash's `started` is
+    // answered and taken in, so the torrent becomes a seed with no answer
+    // to a `started` still to take in, which would put that hash's next
+    // announce off to the tracker's interval.
     let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let url = format!("http://{}/announce", tracker.local_addr()?);
-    let mut heard = answering_tracker(tracker, answer_with_peer(seeder_addr)?);
+    let mut heard = answering_tracker(tracker, ANSWER.as_bytes().to_vec());
     let out = TempDir::with_prefix(format!("{name}_out"))?;
     let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
     let handle = session
@@ -6829,16 +6888,31 @@ async fn padded_download_announces(name: &str, t: Padded, hashes: usize) -> anyh
     // torrent is a seed each is due again, and `completed` goes out with
     // the first (libtorrent `tracker_list::completed`, `m_complete_sent`).
     let mut started = std::collections::HashSet::new();
-    let queries = heard_until(&mut heard, hashes, |query| {
-        let hash = param(query, "info_hash").map(str::to_owned);
-        if event(query).as_deref() == Some("started") {
-            started.insert(hash);
-            false
-        } else {
-            started.contains(&hash)
+    let mut queries = Vec::new();
+    while started.len() < hashes {
+        let query = heard.recv().await.context("the tracker stopped")?;
+        if event(&query).as_deref() == Some("started") {
+            started.insert(param(&query, "info_hash").map(str::to_owned));
         }
-    })
-    .await?;
+        queries.push(query);
+    }
+    // Each answer was written before its announce was handed on here, and
+    // the announce is in flight until its answer is taken in.
+    let status = handle.tracker_status().context("a live run has a table")?;
+    let mut changes = status.subscribe();
+    while !status.none_in_flight() {
+        changes.changed().await?;
+    }
+    live_run(&handle)
+        .await
+        .add_peer(seeder_addr, crate::type_aliases::PeerSourceFlag::Tracker);
+    queries.extend(
+        heard_until(&mut heard, hashes, |query| {
+            let hash = param(query, "info_hash").map(str::to_owned);
+            event(query).as_deref() != Some("started") && started.contains(&hash)
+        })
+        .await?,
+    );
     let mut completed = 0;
     for query in &queries {
         match event(query).as_deref() {

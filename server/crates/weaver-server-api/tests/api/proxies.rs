@@ -1704,6 +1704,18 @@ async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
     );
     let i2p = saved["id"].as_u64().unwrap();
 
+    // Turning it on gave trackers on I2P a rule that routes them itself.
+    let result = h
+        .execute("{ trackerRules { id name hostPatterns torrentRoute } }")
+        .await;
+    assert_no_errors(&result);
+    let rules = &response_data(&result)["trackerRules"];
+    let rule = rules[0]["id"].as_u64().unwrap();
+    assert_eq!(
+        *rules,
+        serde_json::json!([{"id": rule, "name": "I2P", "hostPatterns": ["*.i2p"], "torrentRoute": true}])
+    );
+
     // Tunnels given are kept, and an update that leaves them out keeps them.
     let result = h
         .execute(&format!(

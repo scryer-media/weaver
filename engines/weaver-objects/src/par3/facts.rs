@@ -6,7 +6,8 @@
 // name, and the member each is bound to; the members that may be a free
 // described file and the path a readback identified each as; the blocks
 // the last repair found damaged while it waited; what that repair came to; and
-// each set a repair settled, with the members it was bound to then.
+// each set a repair settled, with the members it was bound to then; and
+// what each member's articles ruled of its extents as they were decoded.
 //
 // The kept fronts are not recorded: they are a cache of the volumes' first
 // bytes, which the restored object asks for again, and the sets are read
@@ -36,6 +37,11 @@ pub(super) struct Par3Facts {
     last: Option<Ruling>,
     settled: BTreeMap<String, Settled>,
     refusals: BTreeMap<MemberId, Vec<ByteRange>>,
+    // What the members' articles ruled of their extents as they were
+    // decoded. Facts written before it was kept hold none, and those
+    // extents are read back.
+    #[serde(default)]
+    hashed: Vec<super::hashing::RuledFacts>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +97,7 @@ pub(super) fn of(par3: &Par3) -> Facts {
         last: par3.last,
         settled: par3.settled.clone(),
         refusals: par3.shown.refusals.clone(),
+        hashed: par3.hashers.facts(),
     };
     Facts::of(Kind::Par3, &facts)
 }
@@ -124,6 +131,8 @@ pub(super) fn par3(facts: &Facts) -> Result<Par3, RestoreError> {
     // The blocks they touch are counted again at the next bind, once the
     // fronts asked for again describe the sets.
     par3.shown.refusals = kept.refusals;
+    // Given to the members' verifiers when a bind makes them again.
+    par3.hashers.restore(kept.hashed);
     Ok(par3)
 }
 

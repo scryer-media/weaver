@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::test_schema::{create_postgres_test_schema, execute_schema_ddl};
+use super::test_schema::{connect_admin, create_postgres_test_schema, execute_schema_ddl};
 use super::*;
 use crate::bandwidth::persistence::BandwidthPersistenceQueries;
 use crate::bandwidth::queries::BandwidthQueries;
@@ -201,11 +201,8 @@ async fn extract_sqlite_schema(datastore: &StoreDatastore) -> Result<CanonicalSc
         let mut table = CanonicalTable::default();
         let column_rows = SqlRuntime::fetch_all(
             datastore.read_exec(),
-            &format!(
-                "PRAGMA table_info({})",
-                quote_sqlite_identifier(&table_name)
-            ),
-            &[],
+            "SELECT name, type, pk, \"notnull\", dflt_value FROM pragma_table_info({})",
+            &[SqlArg::Text(table_name.clone())],
         )
         .await?;
         let mut pk_columns = Vec::new();
@@ -213,7 +210,7 @@ async fn extract_sqlite_schema(datastore: &StoreDatastore) -> Result<CanonicalSc
             let column_name = column_row.text("name")?;
             let raw_type = column_row.text("type")?;
             let pk_position = column_row.i64("pk")?;
-            let data_type = normalize_column_type(&table_name, &column_name, &raw_type);
+            let data_type = normalize_column_type(&raw_type);
             let default_value = normalize_default(
                 &table_name,
                 &column_name,
@@ -254,11 +251,9 @@ async fn extract_sqlite_foreign_keys(
 ) -> Result<BTreeSet<CanonicalForeignKey>, StateError> {
     let rows = SqlRuntime::fetch_all(
         datastore.read_exec(),
-        &format!(
-            "PRAGMA foreign_key_list({})",
-            quote_sqlite_identifier(table_name)
-        ),
-        &[],
+        "SELECT id, seq, \"table\", \"from\", \"to\", on_delete
+           FROM pragma_foreign_key_list({})",
+        &[SqlArg::Text(table_name.to_string())],
     )
     .await?;
     let mut grouped: BTreeMap<i64, ForeignKeyGroup> = BTreeMap::new();
@@ -304,8 +299,8 @@ async fn extract_sqlite_indexes(
 ) -> Result<(BTreeSet<CanonicalIndex>, BTreeSet<CanonicalIndex>), StateError> {
     let rows = SqlRuntime::fetch_all(
         datastore.read_exec(),
-        &format!("PRAGMA index_list({})", quote_sqlite_identifier(table_name)),
-        &[],
+        "SELECT name, \"unique\", origin FROM pragma_index_list({})",
+        &[SqlArg::Text(table_name.to_string())],
     )
     .await?;
     let mut unique_indexes = BTreeSet::new();
@@ -339,13 +334,13 @@ async fn extract_sqlite_index_expressions(
 ) -> Result<Vec<String>, StateError> {
     let rows = SqlRuntime::fetch_all(
         datastore.read_exec(),
-        &format!(
-            "PRAGMA index_xinfo({})",
-            quote_sqlite_identifier(index_name)
-        ),
-        &[],
+        "SELECT seqno, name, \"desc\", coll, key FROM pragma_index_xinfo({})",
+        &[SqlArg::Text(index_name.to_string())],
     )
     .await?;
+    // The index's own column list, read for its expression columns: SQLite
+    // names no column for one.
+    let mut listed: Option<Vec<String>> = None;
     let mut parts = Vec::new();
     for row in rows {
         if row.i64("key")? == 0 {
@@ -359,9 +354,17 @@ async fn extract_sqlite_index_expressions(
         // normalize_index_direction).
         let descending = row.i64("desc")? != 0;
         let Some(column_name) = row.opt_text("name")? else {
+            if listed.is_none() {
+                listed = Some(sqlite_index_columns(datastore, index_name).await?);
+            }
+            let listed = listed.as_ref().unwrap();
+            let expression = listed
+                .get(usize::try_from(seqno).unwrap())
+                .unwrap_or_else(|| panic!("{index_name} lists no column {seqno}: {listed:?}"));
+            let (expression, _) = split_postgres_index_direction(expression);
             parts.push((
                 seqno,
-                normalize_index_direction(&format!("sqlite-expression-{seqno}"), descending),
+                normalize_index_direction(&canonical_index_expression(&expression), descending),
             ));
             continue;
         };
@@ -379,6 +382,29 @@ async fn extract_sqlite_index_expressions(
         .into_iter()
         .map(|(_, expression)| expression)
         .collect())
+}
+
+// The column list of SQLite index `index_name` as its CREATE INDEX writes
+// it, one entry a column, in order.
+async fn sqlite_index_columns(
+    datastore: &StoreDatastore,
+    index_name: &str,
+) -> Result<Vec<String>, StateError> {
+    let row = SqlRuntime::fetch_optional(
+        datastore.read_exec(),
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = {}",
+        &[SqlArg::Text(index_name.to_string())],
+    )
+    .await?
+    .unwrap_or_else(|| panic!("{index_name} is not in sqlite_master"));
+    let sql = row.text("sql")?;
+    let on = sql
+        .to_ascii_lowercase()
+        .find(" on ")
+        .unwrap_or_else(|| panic!("{index_name} names no table: {sql}"));
+    let open = on + sql[on..].find('(').unwrap();
+    let close = matching_closing_paren(&sql, open).unwrap();
+    Ok(split_top_level_csv(&sql[open + 1..close]))
 }
 
 async fn extract_postgres_schema(
@@ -404,7 +430,7 @@ async fn extract_postgres_schema(
         let table_name = row.text("table_name")?.to_ascii_lowercase();
         let column_name = row.text("column_name")?.to_ascii_lowercase();
         let raw_type = row.text("data_type")?;
-        let data_type = normalize_column_type(&table_name, &column_name, &raw_type);
+        let data_type = normalize_column_type(&raw_type);
         let table = schema.tables.entry(table_name.clone()).or_default();
         table.columns.insert(
             column_name.clone(),
@@ -572,6 +598,13 @@ async fn apply_postgres_indexes(
         if index_name.ends_with("_pkey") {
             continue;
         }
+        // The History search's trigram index: pg_trgm is Postgres's, and
+        // SQLite's search is LIKE over the same column alone (migration 88).
+        if (table_name.as_str(), index_name.as_str())
+            == ("job_history", "idx_job_history_search_key_trgm")
+        {
+            continue;
+        }
         let expressions = postgres_index_expressions(&indexdef);
         if expressions.is_empty() {
             continue;
@@ -592,15 +625,7 @@ async fn apply_postgres_indexes(
     Ok(())
 }
 
-fn quote_sqlite_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
-fn normalize_column_type(table: &str, column: &str, raw_type: &str) -> String {
-    if is_boolean_column(table, column) {
-        return "bool".to_string();
-    }
-
+fn normalize_column_type(raw_type: &str) -> String {
     let raw = raw_type.trim().to_ascii_lowercase();
     if raw.contains("int") {
         "integer".to_string()
@@ -654,28 +679,33 @@ fn normalize_default(
     }
 }
 
-fn is_boolean_column(table: &str, column: &str) -> bool {
-    matches!(
-        (table, column),
-        ("servers", "tls")
-            | ("browser_sessions", "remembered")
-            | ("server_tls_diagnostics", "honors_client_cipher_order")
-            | ("servers", "active")
-            | ("servers", "supports_pipelining")
-            | ("servers", "backfill")
-            | ("servers", "download_quota_enabled")
-            | ("active_jobs", "normalization_retried")
-            | ("rss_feeds", "enabled")
-            | ("rss_rules", "enabled")
-            | ("categories", "torrent_route")
-            | ("tracker_rules", "webrtc")
-            | ("torrents", "private")
-            | ("torrents", "forced")
-            | ("torrents", "sequential")
-            | ("torrents", "first_last_piece_first")
-            | ("torrents", "seed_mode")
-            | ("torrents", "i2p")
-    )
+// SQLite has no boolean type: a column Postgres declares BOOLEAN is an
+// INTEGER of 0 or 1 there. Each SQLite INTEGER column that Postgres holds as
+// a boolean is read as one, its 0 or 1 default as false or true.
+fn align_sqlite_booleans(sqlite: &mut CanonicalSchema, postgres: &CanonicalSchema) {
+    for (table_name, table) in &mut sqlite.tables {
+        let Some(postgres_table) = postgres.tables.get(table_name) else {
+            continue;
+        };
+        for (column_name, column) in &mut table.columns {
+            let postgres_bool = postgres_table
+                .columns
+                .get(column_name)
+                .is_some_and(|column| column.data_type == "bool");
+            if !postgres_bool || column.data_type != "integer" {
+                continue;
+            }
+            column.data_type = "bool".to_string();
+            column.default_value = column
+                .default_value
+                .take()
+                .map(|value| match value.as_str() {
+                    "0" => "false".to_string(),
+                    "1" => "true".to_string(),
+                    _ => value,
+                });
+        }
+    }
 }
 
 fn normalize_referential_action(action: &str) -> String {
@@ -749,6 +779,8 @@ fn strip_trailing_keyword<'a>(value: &'a str, keyword: &str) -> Option<&'a str> 
     }
 }
 
+// An index's key columns from its `indexdef`, then any INCLUDE columns: a
+// covering index SQLite writes with the covered column as its last key.
 fn postgres_index_expressions(indexdef: &str) -> Vec<String> {
     let Some(using_pos) = indexdef.to_ascii_lowercase().find(" using ") else {
         return Vec::new();
@@ -761,10 +793,25 @@ fn postgres_index_expressions(indexdef: &str) -> Vec<String> {
     let Some(close) = matching_closing_paren(indexdef, open) else {
         return Vec::new();
     };
-    split_top_level_csv(&indexdef[open + 1..close])
+    let mut expressions: Vec<String> = split_top_level_csv(&indexdef[open + 1..close])
         .into_iter()
         .map(|expression| normalize_postgres_index_expression(&expression))
-        .collect()
+        .collect();
+    let rest = &indexdef[close + 1..];
+    if rest
+        .to_ascii_lowercase()
+        .trim_start()
+        .starts_with("include (")
+    {
+        let open = close + 1 + rest.find('(').unwrap();
+        let close = matching_closing_paren(indexdef, open).unwrap();
+        expressions.extend(
+            split_top_level_csv(&indexdef[open + 1..close])
+                .iter()
+                .map(|column| canonical_index_expression(column)),
+        );
+    }
+    expressions
 }
 
 fn normalize_postgres_index_expression(expression: &str) -> String {
@@ -772,28 +819,98 @@ fn normalize_postgres_index_expression(expression: &str) -> String {
     // bare column/expression, then re-encode the direction with the shared
     // marker so it matches the SQLite side.
     let (expression, descending) = split_postgres_index_direction(expression);
-    let expression = expression
-        .trim()
-        .trim_matches('"')
-        .replace('"', "")
-        .to_ascii_lowercase();
-    let expression = strip_outer_parentheses(&expression);
-    let base = if expression.starts_with("lower(") && expression.ends_with(')') {
-        let inner = &expression[6..expression.len() - 1];
-        format!("lower({})", normalize_postgres_expression_inner(inner))
-    } else {
-        normalize_postgres_expression_inner(&expression)
-    };
-    normalize_index_direction(&base, descending)
+    normalize_index_direction(&canonical_index_expression(&expression), descending)
 }
 
-fn normalize_postgres_expression_inner(expression: &str) -> String {
-    let expression = strip_outer_parentheses(expression.trim());
-    let expression = strip_unquoted_pg_cast(&expression);
-    strip_outer_parentheses(&expression)
-        .trim()
-        .trim_matches('"')
-        .to_ascii_lowercase()
+// An index column's expression in one spelling for both engines: casts,
+// quotes and spacing dropped, lower case, `COLLATE "C"` dropped (byte order,
+// SQLite's default), and Postgres's ASCII fold `translate(x, 'A..Z',
+// 'a..z')` read as SQLite's `lower(x)`, which folds the same letters.
+fn canonical_index_expression(expression: &str) -> String {
+    let text = strip_pg_casts(expression)
+        .replace('"', "")
+        .to_ascii_lowercase();
+    let mut spaced = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !spaced.is_empty() {
+            spaced.push(' ');
+        }
+        spaced.push_str(word);
+    }
+    let text = spaced
+        .replace("( ", "(")
+        .replace(" )", ")")
+        .replace(" ,", ",");
+    let text = remove_collation(&text, " collate c");
+    let text = remove_collation(&text, " collate binary");
+    let text = fold_translate_to_lower(&text);
+    strip_outer_parentheses(&text)
+}
+
+// `text` without each `collation` clause that ends at a word boundary.
+fn remove_collation(text: &str, collation: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(collation) {
+        let after = &rest[at + collation.len()..];
+        let bounded = after
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        out.push_str(&rest[..at]);
+        if !bounded {
+            out.push_str(collation);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+// Every `translate(x, 'abc..z', 'abc..z')` in lower-cased `text` as
+// `lower(x)`.
+fn fold_translate_to_lower(text: &str) -> String {
+    const ALPHABET: &str = "'abcdefghijklmnopqrstuvwxyz'";
+    let mut text = text.to_string();
+    let mut from = 0;
+    while let Some(found) = text[from..].find("translate(") {
+        let at = from + found;
+        let open = at + "translate".len();
+        let Some(close) = matching_closing_paren(&text, open) else {
+            break;
+        };
+        let args = split_top_level_csv(&text[open + 1..close]);
+        if args.len() == 3 && args[1] == ALPHABET && args[2] == ALPHABET {
+            text = format!("{}lower({}){}", &text[..at], args[0], &text[close + 1..]);
+        }
+        from = at + 1;
+    }
+    text
+}
+
+// `value` without its Postgres casts (`::text`, `::bigint[]`), outside
+// string literals.
+fn strip_pg_casts(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut in_quote = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '\'' {
+            in_quote = !in_quote;
+        } else if !in_quote && chars[i] == ':' && chars.get(i + 1) == Some(&':') {
+            i += 2;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '[' | ']'))
+            {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 fn advance_sql_quote(bytes: &[u8], i: usize, in_quote: &mut bool) -> usize {
@@ -2502,8 +2619,9 @@ async fn schema_parity_when_postgres_configured() {
 
     let sqlite_db = Database::open_in_memory().unwrap();
     let postgres_db = Database::open_target(DatabaseTarget::PostgresUrl(target_url)).unwrap();
-    let sqlite_schema = extract_canonical_schema(&sqlite_db);
+    let mut sqlite_schema = extract_canonical_schema(&sqlite_db);
     let postgres_schema = extract_canonical_schema(&postgres_db);
+    align_sqlite_booleans(&mut sqlite_schema, &postgres_schema);
 
     assert_eq!(
         sqlite_schema, postgres_schema,
@@ -2871,9 +2989,15 @@ async fn postgres_runtime_smoke_when_configured() {
     };
     db.insert_rss_seen_item(&rss_seen_item).unwrap();
     assert!(db.rss_seen_item_exists(1, "guid-1").unwrap());
+    // The item's id is stored, and listed, as its seen key: a digest, since
+    // a feed's id is often a link that carries a passkey.
+    use crate::rss::persistence::{SeenId, seen_item_key};
     assert_eq!(
         db.list_rss_seen_items(Some(1), Some(10)).unwrap(),
-        vec![rss_seen_item]
+        vec![RssSeenItemRow {
+            item_id: seen_item_key(SeenId::Id("guid-1")),
+            ..rss_seen_item
+        }]
     );
 
     db.add_bandwidth_usage_minute(100, 10).unwrap();
@@ -2971,6 +3095,182 @@ async fn postgres_runtime_smoke_when_configured() {
     drop(db);
     execute_schema_ddl(&admin_pool, format!("DROP SCHEMA {schema} CASCADE")).await;
     admin_pool.close().await;
+}
+
+// A database of its own on the server WEAVER_TEST_POSTGRES_URL names, with
+// pg_trgm installed in schema `trgm_home` and an empty schema `app`, as
+// (admin pool on the server, database name, admin pool on the database, URL
+// of the database); none when the variable names no server. pg_trgm exists
+// once per database, so a test that places it needs a database of its own.
+async fn create_postgres_trgm_database(
+    test_name: &str,
+) -> Option<(sqlx::PgPool, String, sqlx::PgPool, String)> {
+    let Ok(base_url) = std::env::var("WEAVER_TEST_POSTGRES_URL") else {
+        eprintln!("skipping {test_name}; WEAVER_TEST_POSTGRES_URL is not set");
+        return None;
+    };
+    if base_url.trim().is_empty() {
+        eprintln!("skipping {test_name}; WEAVER_TEST_POSTGRES_URL is empty");
+        return None;
+    }
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let database = format!("weaver_test_{test_name}_{}_{suffix}", std::process::id());
+    let server = connect_admin(&base_url).await;
+    execute_schema_ddl(&server, format!("CREATE DATABASE {database}")).await;
+
+    let (head, query) = match base_url.split_once('?') {
+        Some((head, query)) => (head, Some(query)),
+        None => (base_url.as_str(), None),
+    };
+    let authority = head.find("://").map_or(0, |at| at + 3);
+    let path = head[authority..]
+        .find('/')
+        .map_or(head.len(), |at| authority + at);
+    let mut url = format!("{}/{database}", &head[..path]);
+    if let Some(query) = query {
+        url.push('?');
+        url.push_str(query);
+    }
+    let admin = connect_admin(&url).await;
+    for ddl in [
+        "CREATE SCHEMA trgm_home",
+        "CREATE EXTENSION pg_trgm SCHEMA trgm_home",
+        "CREATE SCHEMA app",
+    ] {
+        execute_schema_ddl(&admin, ddl.to_string()).await;
+    }
+    Some((server, database, admin, url))
+}
+
+// Drops the database `create_postgres_trgm_database` made, then `role`.
+async fn drop_postgres_trgm_database(
+    server: sqlx::PgPool,
+    database: String,
+    admin: sqlx::PgPool,
+    role: Option<&str>,
+) {
+    admin.close().await;
+    execute_schema_ddl(&server, format!("DROP DATABASE {database} WITH (FORCE)")).await;
+    if let Some(role) = role {
+        execute_schema_ddl(&server, format!("DROP ROLE {role}")).await;
+    }
+    server.close().await;
+}
+
+// `url` with the session options `options`, each `-c name=value`.
+fn postgres_url_with_options(url: &str, options: &[(&str, &str)]) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let options = options
+        .iter()
+        .map(|(name, value)| format!("-c{name}%3D{value}"))
+        .collect::<Vec<_>>()
+        .join("%20");
+    format!("{url}{separator}options={options}")
+}
+
+// History rows searched for `search`, by name.
+fn history_search_names(db: &Database, search: &str) -> Vec<String> {
+    db.list_job_history(&crate::history::model::HistoryFilter {
+        name_contains: Some(search.to_string()),
+        ..Default::default()
+    })
+    .unwrap()
+    .into_iter()
+    .map(|row| row.name)
+    .collect()
+}
+
+fn insert_searchable_history(db: &Database) {
+    let mut row = postgres_sample_history(weaver_server_base::jobs::ids::JobId(1));
+    row.name = "The.Expanse.S01E01.1080p".to_string();
+    db.insert_job_history(&row).unwrap();
+}
+
+// pg_trgm installed in a schema off the connection's search path: the
+// database opens, the trigram match and index are made through that schema,
+// and the History search finds a close spelling.
+#[tokio::test]
+async fn postgres_history_search_uses_pg_trgm_off_the_search_path_when_configured() {
+    let Some((server, database, admin, url)) = create_postgres_trgm_database("trgm_off_path").await
+    else {
+        return;
+    };
+    let url = postgres_url_with_options(&url, &[("search_path", "app")]);
+    let db = Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap();
+    insert_searchable_history(&db);
+
+    assert_eq!(
+        history_search_names(&db, "expanse"),
+        vec!["The.Expanse.S01E01.1080p".to_string()]
+    );
+    assert_eq!(
+        history_search_names(&db, "the expanze"),
+        vec!["The.Expanse.S01E01.1080p".to_string()],
+        "a close spelling is found through pg_trgm"
+    );
+    assert!(history_search_names(&db, "firefly").is_empty());
+    assert_eq!(
+        fetch_text(
+            &db,
+            "SELECT indexdef AS value FROM pg_indexes
+              WHERE schemaname = 'app' AND indexname = 'idx_job_history_search_key_trgm'",
+            vec![],
+        ),
+        "CREATE INDEX idx_job_history_search_key_trgm ON app.job_history \
+         USING gin (search_key trgm_home.gin_trgm_ops)"
+    );
+
+    drop(db);
+    drop_postgres_trgm_database(server, database, admin, None).await;
+}
+
+// pg_trgm installed in a schema the database role cannot use: the database
+// opens and the History search matches exact text only.
+#[tokio::test]
+async fn postgres_history_search_without_pg_trgm_access_matches_exact_text_when_configured() {
+    let Some((server, database, admin, url)) = create_postgres_trgm_database("trgm_no_usage").await
+    else {
+        return;
+    };
+    let role = format!("{database}_role");
+    for ddl in [
+        format!("CREATE ROLE {role} NOLOGIN"),
+        format!("ALTER SCHEMA app OWNER TO {role}"),
+        "REVOKE ALL ON SCHEMA trgm_home FROM PUBLIC".to_string(),
+    ] {
+        execute_schema_ddl(&admin, ddl).await;
+    }
+    let url = postgres_url_with_options(&url, &[("role", &role), ("search_path", "app")]);
+    let db = Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap();
+    assert_eq!(
+        fetch_text(&db, "SELECT current_user AS value", vec![]),
+        role
+    );
+    insert_searchable_history(&db);
+
+    assert_eq!(
+        history_search_names(&db, "expanse"),
+        vec!["The.Expanse.S01E01.1080p".to_string()]
+    );
+    assert!(
+        history_search_names(&db, "the expanze").is_empty(),
+        "without pg_trgm the search matches exact text only"
+    );
+    assert_eq!(
+        fetch_i64(
+            &db,
+            "SELECT COUNT(*) AS value FROM pg_indexes
+              WHERE indexname = 'idx_job_history_search_key_trgm'",
+            vec![],
+        ),
+        0
+    );
+
+    drop(db);
+    drop_postgres_trgm_database(server, database, admin, Some(&role)).await;
 }
 
 #[tokio::test]

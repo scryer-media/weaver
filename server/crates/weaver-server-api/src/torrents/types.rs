@@ -1524,7 +1524,8 @@ pub struct TorrentPeerFlagsGql {
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "TorrentPeer")]
 pub struct TorrentPeerGql {
-    /// The peer's address and port.
+    /// The peer's address and port; for a peer on I2P, the `.b32.i2p`
+    /// name of its destination.
     pub address: String,
     /// The client the peer says it is.
     pub client: String,

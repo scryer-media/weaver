@@ -231,6 +231,7 @@ pub fn park_for_backlog(pipeline: &mut Pipeline, file_id: NzbFileId) {
         data: DecodedChunk::from(Vec::<u8>::new()),
         yenc_name: "stalled.bin".to_string(),
         checkpoint_plan: weaver_yenc::CheckpointPlan::None,
+        hashed: Default::default(),
     };
     let parked_len = data.len();
     pipeline.unanchored_parked.insert(
@@ -277,6 +278,7 @@ pub async fn write_blocked_file(pipeline: &mut Pipeline, file_id: NzbFileId) {
                 data: DecodedChunk::from(b"fail".to_vec()),
                 yenc_name: "blocked.bin".to_string(),
                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: PoolServers::stamped(
@@ -319,6 +321,7 @@ pub async fn submit_queued_layout_mismatch(
                 yenc_name: filename.to_string(),
                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                 segments: Vec::new(),
+                hashed: Default::default(),
             },
             source: SegmentSource {
                 servers: PoolServers::stamped(
@@ -365,6 +368,7 @@ pub async fn submit_fused_layout_mismatch(
                 yenc_name: filename.to_string(),
                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                 segments: Vec::new(),
+                hashed: Default::default(),
             })),
             attempts: Vec::new(),
             lane_observation: None,

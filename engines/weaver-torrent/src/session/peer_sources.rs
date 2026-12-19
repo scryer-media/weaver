@@ -545,10 +545,7 @@ impl Session {
         if self.ipv4_only && ip.is_ipv6() {
             return Err(Unreachable::Family);
         }
-        if filtered
-            && (self.ip_filter.read().blocked.has(ip)
-                || self.allowlist.as_ref().is_some_and(|l| !l.has(ip)))
-        {
+        if filtered && self.filter.blocks(ip) {
             return Err(Unreachable::Filtered);
         }
         Ok(())
@@ -566,7 +563,7 @@ impl Session {
         let session = Arc::downgrade(self);
         Arc::new(move |ip| {
             session.upgrade().map_or(Ok(()), |s| {
-                let filtered = s.ip_filter.read().trackers;
+                let filtered = s.filter.held.read().trackers;
                 s.may_reach_under(ip, filtered)
             })
         })
@@ -608,6 +605,7 @@ impl Session {
                 .with_resolver(naming.resolver.clone()),
             http_announces: self.http_announces.clone(),
             allow_idna: self.allow_idna,
+            timeouts: self.tracker_timeouts,
             contributions: AnnounceContributions::new(
                 self.connector
                     .i2p()

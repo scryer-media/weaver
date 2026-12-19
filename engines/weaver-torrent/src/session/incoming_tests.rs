@@ -4688,7 +4688,7 @@ async fn what_a_kept_peer_sends_during_the_check_reaches_the_run_once_in_order()
         let info = handle.live().and_then(|live| {
             live.peer_infos()
                 .into_iter()
-                .find(|info| info.addr == source && info.client == "Kept 1.0")
+                .find(|info| info.addr.socket() == Some(source) && info.client == "Kept 1.0")
         });
         if let Some(info) = info {
             break info;

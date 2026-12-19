@@ -403,6 +403,10 @@ async fn a_made_torrent_is_kept_sealed_and_downloads_as_made() {
         Some(tracker)
     );
     assert!(bytes.windows(seed.len()).any(|at| at == seed.as_bytes()));
+    // The length the job records is the .torrent's, as a download serves
+    // it, not the sealed file's.
+    assert_eq!(made.len, bytes.len() as u64);
+    assert_ne!(made.len, kept.len() as u64);
 }
 
 #[tokio::test]

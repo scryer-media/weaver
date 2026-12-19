@@ -41,6 +41,7 @@ fn ws() -> Url {
 
 async fn task(access: crate::rtc::Access, token: &CancellationToken) -> TrackerTask {
     let protocols = TrackerProtocols::new(TrackerNet {
+        timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
         udp_client: UdpTrackerClient::new_with_socket(

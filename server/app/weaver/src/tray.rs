@@ -31,6 +31,12 @@ mod windows_startup;
 #[path = "tray/shared.rs"]
 mod shared;
 
+// `.nzb` and `.torrent` files and `magnet:` links the desktop opens Weaver
+// with, read and held for the page.
+#[cfg(any(windows, target_os = "macos", test))]
+#[path = "tray/open_files.rs"]
+mod open_files;
+
 #[cfg(windows)]
 #[path = "tray/windows.rs"]
 mod windows;

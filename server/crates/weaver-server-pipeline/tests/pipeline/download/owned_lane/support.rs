@@ -107,6 +107,7 @@ pub(super) fn test_lease(
         pressure_clear: true,
         repeated: None,
         works,
+        hashing: None,
     }
 }
 

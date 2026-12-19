@@ -253,6 +253,7 @@ fn decode_result_for(posts: &[Post], segment_id: SegmentId) -> DecodeResult {
         yenc_name: post.name.clone(),
         checkpoint_plan: weaver_yenc::CheckpointPlan::None,
         segments: vec![segment],
+        hashed: Default::default(),
     }
 }
 

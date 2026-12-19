@@ -24,6 +24,7 @@ import {
   I2P_BOUNDS,
   I2P_DEFAULT_TUNNELS,
   I2P_SAM_PORT,
+  proxyLabel,
   proxyLabels,
   type I2pMode,
   type I2pTunnels,
@@ -425,7 +426,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
       },
       rows: profiles.map((profile) => ({
         id: String(profile.id),
-        searchText: `${profile.name} ${proxyLabels[profile.kind]} ${profile.host}`,
+        searchText: `${profile.name} ${proxyLabel(t, profile)} ${profile.host}`,
         touch: {
           name: profile.name,
           status: (
@@ -437,7 +438,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
             </RecordStatus>
           ),
           lines: [
-            `${proxyLabels[profile.kind]} · ${profile.host}:${profile.port}`,
+            `${proxyLabel(t, profile)} · ${profile.host}:${profile.port}`,
             ...(profile.dnsProfileId === SYSTEM_DNS_PROFILE_ID
               ? []
               : [
@@ -480,7 +481,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
             <span className="min-w-0 truncate">{profile.name}</span>
           </span>,
           <Cell key="kind" className="text-wv-secondary">
-            {proxyLabels[profile.kind]}
+            {proxyLabel(t, profile)}
           </Cell>,
           <Cell key="host" mono className="text-wv-muted">
             {profile.host}:{profile.port}

@@ -1355,23 +1355,6 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
     assert_eq!(after, ["stopped"], "only the shutdown's");
 }
 
-// Once no announce of the torrent's session waits for its answer and a
-// tracker has answered one. Asked after an announce was heard, it says that
-// announce's answer is taken: a tracker is sent no `stopped` while its last
-// announce waits (see `TrackerList::stop`).
-async fn announces_answered(service: &TorrentService, job_id: JobId) {
-    trackers_once(service, job_id, |announces| {
-        announces.iter().all(|announce| !announce.in_flight)
-            && announces.iter().any(|announce| {
-                announce
-                    .last
-                    .as_ref()
-                    .is_some_and(|last| last.result.is_ok())
-            })
-    })
-    .await;
-}
-
 // The next announce heard that carries an event.
 async fn next_event(announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>) -> Heard {
     loop {

@@ -76,8 +76,10 @@ var profiles = map[string]profileSpec{
 		buildServices:      swarmServices,
 		trackerLogServices: []string{"unit3d-proxy", "unit3d-announce", "unit3d-web", "unit3d-db"},
 		imageBuilds: []imageBuild{
-			{tag: "ptr-unit3d-announce:local", dockerfile: "services/ptr-unit3d/Dockerfile.announce", vendor: "UNIT3D-Announce", rev: "v0.3.1"},
-			{tag: "ptr-unit3d-web:local", dockerfile: "services/ptr-unit3d/Dockerfile.web", vendor: "UNIT3D", rev: "v9.2.0"},
+			{tag: "ptr-unit3d-announce:local", dockerfile: "services/ptr-unit3d/Dockerfile.announce", vendor: "UNIT3D-Announce", rev: "v0.3.1",
+				source: "https://github.com/HDInnovations/UNIT3D-Announce.git", commit: "fcd189e9aebf07a12a1f8cc39500819c3870925b"},
+			{tag: "ptr-unit3d-web:local", dockerfile: "services/ptr-unit3d/Dockerfile.web", vendor: "UNIT3D", rev: "v9.2.0",
+				source: "https://github.com/HDInnovations/UNIT3D.git", commit: "8b88f4c8182eb3d3912ffef425c3224dcfd596f4"},
 		},
 		newTracker: func(r *rig) tracker { return &unit3dTracker{rig: r} },
 	},
@@ -329,7 +331,8 @@ func (r *rig) composeEnv() []string {
 	return append(env, r.extraEnv...)
 }
 
-// vendorDir holds the vendored clones (PTR_VENDOR_DIR, default tmp/ptr-vendor).
+// vendorDir holds the vendored clones (PTR_VENDOR_DIR, default
+// tmp/ptr-vendor, which fetchClone fills).
 func (r *rig) vendorDir() string {
 	if dir := os.Getenv("PTR_VENDOR_DIR"); dir != "" {
 		abs, err := filepath.Abs(dir)
@@ -352,6 +355,12 @@ type imageBuild struct {
 	// rev is the pin: a tag, or a full commit hash for a project whose
 	// pinned commit carries no tag.
 	rev string
+	// source is the repository fetchClone clones rev from when the default
+	// vendorDir() holds no clone ("": the clone must be put there by hand).
+	source string
+	// commit is the commit rev names at source; a fetched clone at any
+	// other commit is refused.
+	commit string
 }
 
 // commitPin matches an imageBuild rev that is a full commit hash.
@@ -362,6 +371,78 @@ var commitPin = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // files, and the build context is `git archive` of that rev (no .git, nothing
 // the rev does not hold).
 func (r *rig) buildImage(ctx context.Context, b imageBuild) error {
+	if r.fetchesClone(b) {
+		if err := r.fetchClone(ctx, b); err != nil {
+			return err
+		}
+	}
+	if err := r.checkClone(ctx, b); err != nil {
+		return err
+	}
+	dir := filepath.Join(r.vendorDir(), b.vendor)
+	contextDir := filepath.Join(r.vendorDir(), ".ptr-build", b.vendor)
+	if err := os.RemoveAll(contextDir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(contextDir, 0o755); err != nil {
+		return err
+	}
+	defer os.RemoveAll(contextDir)
+	if err := extractRev(ctx, dir, b.rev, contextDir); err != nil {
+		return fmt.Errorf("git archive %s of %s: %w", b.rev, dir, err)
+	}
+	// --load: a docker-container buildx builder otherwise leaves the result
+	// only in its build cache, and compose (pull_policy never) finds no image.
+	args := []string{"buildx", "build", "--load", "-f", filepath.Join(r.repo, b.dockerfile), "-t", b.tag, contextDir}
+	cmd := containerengine.CommandContext(ctx, args...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	logf("%s (git archive %s of %s)", containerengine.Current().CommandLine(args...), b.rev, dir)
+	return cmd.Run()
+}
+
+// fetchesClone reports whether buildImage fetches b's clone itself: the rig
+// knows its source, the vendored clones are in their default directory, and
+// there is none yet. A directory named by PTR_VENDOR_DIR is never written to.
+func (r *rig) fetchesClone(b imageBuild) bool {
+	if b.source == "" || os.Getenv("PTR_VENDOR_DIR") != "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(r.vendorDir(), b.vendor))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// fetchClone clones b's pinned rev from its source into vendorDir(). The
+// clone takes its place only once it is complete and at the pinned commit,
+// so an interrupted or wrong fetch leaves nothing a later run would use.
+func (r *rig) fetchClone(ctx context.Context, b imageBuild) error {
+	if err := os.MkdirAll(r.vendorDir(), 0o755); err != nil {
+		return err
+	}
+	partial, err := os.MkdirTemp(r.vendorDir(), ".fetch-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(partial)
+	clone := filepath.Join(partial, b.vendor)
+	logf("fetch %s %s from %s", b.vendor, b.rev, b.source)
+	cmd := exec.CommandContext(ctx, "git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", b.rev, b.source, clone)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("clone %s at %s: %w", b.source, b.rev, err)
+	}
+	head, err := exec.CommandContext(ctx, "git", "-C", clone, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return fmt.Errorf("read the commit of %s: %w", b.source, err)
+	}
+	if got := strings.TrimSpace(string(head)); got != b.commit {
+		return fmt.Errorf("%s %s is commit %s, want %s", b.source, b.rev, got, b.commit)
+	}
+	return os.Rename(clone, filepath.Join(r.vendorDir(), b.vendor))
+}
+
+// checkClone checks that a vendored image's clone can be built: it is
+// exactly at its pinned rev with no modified, untracked or ignored files.
+func (r *rig) checkClone(ctx context.Context, b imageBuild) error {
 	dir := filepath.Join(r.vendorDir(), b.vendor)
 	git := func(args ...string) ([]byte, error) {
 		return exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
@@ -391,24 +472,7 @@ func (r *rig) buildImage(ctx context.Context, b imageBuild) error {
 		lines := strings.Split(dirty, "\n")
 		return fmt.Errorf("%s is not clean at %s (%d modified, untracked or ignored paths, first %q)", dir, b.rev, len(lines), lines[0])
 	}
-	contextDir := filepath.Join(r.vendorDir(), ".ptr-build", b.vendor)
-	if err := os.RemoveAll(contextDir); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(contextDir, 0o755); err != nil {
-		return err
-	}
-	defer os.RemoveAll(contextDir)
-	if err := extractRev(ctx, dir, b.rev, contextDir); err != nil {
-		return fmt.Errorf("git archive %s of %s: %w", b.rev, dir, err)
-	}
-	// --load: a docker-container buildx builder otherwise leaves the result
-	// only in its build cache, and compose (pull_policy never) finds no image.
-	args := []string{"buildx", "build", "--load", "-f", filepath.Join(r.repo, b.dockerfile), "-t", b.tag, contextDir}
-	cmd := containerengine.CommandContext(ctx, args...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	logf("%s (git archive %s of %s)", containerengine.Current().CommandLine(args...), b.rev, dir)
-	return cmd.Run()
+	return nil
 }
 
 // extractRev writes `git archive` of rev in repo into dst.

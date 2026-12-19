@@ -47,6 +47,11 @@ pub(super) struct Par2Facts {
     refusals: BTreeMap<MemberId, Vec<ByteRange>>,
     output_limit: u64,
     memory_limit: usize,
+    // What the members' articles ruled of their slices as they were
+    // decoded. Facts written before it was kept hold none, and those
+    // slices are read back.
+    #[serde(default)]
+    hashed: Vec<super::hashing::RuledFacts>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -350,6 +355,7 @@ pub(super) fn of(par2: &Par2) -> Facts {
         refusals: par2.shown.refusals.clone(),
         output_limit: par2.output_limit,
         memory_limit: par2.memory_limit,
+        hashed: par2.hashers.facts(),
     };
     Facts::of(Kind::Par2, &facts)
 }
@@ -398,6 +404,9 @@ pub(super) fn par2(facts: &Facts) -> Result<Par2, RestoreError> {
     for at in 0..par2.order.len() {
         par2.fold_set(par2.order[at]);
     }
+    par2.hashers.restore(kept.hashed);
+    par2.hashing_sets = par2.sets.keys().copied().collect();
+    par2.bind_hashers();
     Ok(par2)
 }
 

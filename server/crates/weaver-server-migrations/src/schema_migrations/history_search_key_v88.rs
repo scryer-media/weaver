@@ -31,12 +31,12 @@ pub const SCHEMA_VERSION: i64 = 88;
 // Five binds a row in the update, well under either engine's bind limit.
 pub const PAGE_ROWS: i64 = 1_000;
 
-const TRIGRAM_FUZZY: &str =
-    "CREATE OR REPLACE FUNCTION weaver_history_fuzzy(needle text, search_key text)
-    RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    AS $$ SELECT needle <% search_key $$";
-const TRIGRAM_INDEX: &str = "CREATE INDEX IF NOT EXISTS idx_job_history_search_key_trgm
-    ON job_history USING gin (search_key gin_trgm_ops)";
+// pg_trgm lives in one schema of the database, which may be off the
+// connection's search path, so its operator and operator class are named
+// through that schema.
+const TRIGRAM_SCHEMA: &str = "SELECT n.nspname FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pg_trgm'";
 const NO_FUZZY: &str =
     "CREATE OR REPLACE FUNCTION weaver_history_fuzzy(needle text, search_key text)
     RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE
@@ -64,15 +64,18 @@ pub async fn fill_history_search_keys_and_fuzzy(conn: &mut SqlConn<'_>) -> Resul
 
 async fn install_postgres_fuzzy(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
     conn.execute("SAVEPOINT weaver_pg_trgm", &[]).await?;
-    match conn
-        .execute("CREATE EXTENSION IF NOT EXISTS pg_trgm", &[])
-        .await
-    {
-        Ok(_) => {
+    match install_trigram_fuzzy(conn).await {
+        Ok(schema) => {
             conn.execute("RELEASE SAVEPOINT weaver_pg_trgm", &[])
                 .await?;
-            conn.execute(TRIGRAM_FUZZY, &[]).await?;
-            conn.execute(TRIGRAM_INDEX, &[]).await?;
+            conn.execute(
+                &format!(
+                    "CREATE INDEX IF NOT EXISTS idx_job_history_search_key_trgm
+                        ON job_history USING gin (search_key {schema}.gin_trgm_ops)"
+                ),
+                &[],
+            )
+            .await?;
         }
         Err(error) => {
             tracing::warn!(
@@ -87,6 +90,48 @@ async fn install_postgres_fuzzy(conn: &mut SqlConn<'_>) -> Result<(), StateError
         }
     }
     Ok(())
+}
+
+// Installs pg_trgm if it is missing and makes the trigram match through the
+// schema it lives in. Returns that schema, quoted.
+async fn install_trigram_fuzzy(conn: &mut SqlConn<'_>) -> Result<String, StateError> {
+    conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm", &[])
+        .await?;
+    let rows = conn.fetch_all(TRIGRAM_SCHEMA, &[]).await?;
+    let Some(row) = rows.first() else {
+        return Err(StateError::Database(
+            "pg_trgm is not in pg_extension after CREATE EXTENSION".to_string(),
+        ));
+    };
+    let schema = quote_postgres_ident(&row.text("nspname")?);
+    conn.execute(
+        &format!(
+            "CREATE OR REPLACE FUNCTION weaver_history_fuzzy(needle text, search_key text)
+            RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE
+            AS $$ SELECT needle OPERATOR({schema}.<%) search_key $$"
+        ),
+        &[],
+    )
+    .await?;
+    Ok(schema)
+}
+
+// A Postgres identifier in Unicode-escape form, with every character but
+// ASCII letters, digits and `_` written as `\+XXXXXX`. No quote, `$` or brace
+// reaches the statement text, so the name cannot end the function body's
+// dollar quote or read as a bind placeholder.
+fn quote_postgres_ident(name: &str) -> String {
+    let mut quoted = String::with_capacity(name.len() + 4);
+    quoted.push_str("U&\"");
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            quoted.push(ch);
+        } else {
+            quoted.push_str(&format!("\\+{:06X}", u32::from(ch)));
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 // Sets `release_name` and `search_key` on every history row from its name
@@ -204,4 +249,22 @@ async fn attribute_rows(
         }
     }
     Ok(lists)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quote_postgres_ident;
+
+    // A schema name reaches the statements as a Unicode-escape identifier:
+    // plain names keep their letters, and no quote, `$` or brace is left to
+    // end the function body's dollar quote or read as a bind placeholder.
+    #[test]
+    fn a_schema_name_is_quoted_as_a_unicode_escape_identifier() {
+        assert_eq!(quote_postgres_ident("public"), "U&\"public\"");
+        assert_eq!(quote_postgres_ident("Trgm_2"), "U&\"Trgm_2\"");
+        assert_eq!(
+            quote_postgres_ident("t{}$$\"x\\é"),
+            "U&\"t\\+00007B\\+00007D\\+000024\\+000024\\+000022x\\+00005C\\+0000E9\""
+        );
+    }
 }

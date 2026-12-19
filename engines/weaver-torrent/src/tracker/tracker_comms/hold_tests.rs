@@ -13,12 +13,12 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::tests::{
-    ManualStats, STARTED, due, http, http_listener, identity, list, live, no_vote, op, protocols,
-    query_param, reach_all, read_announce, respond, v1_hash,
+    ManualStats, STARTED, due, http, http_listener, identity, list, live, no_vote, op, query_param,
+    reach_all, read_announce, respond, timed_protocols, v1_hash,
 };
 use super::{
     StoppedAnnounces, ToldPorts, TrackerAnnounce, TrackerComms, TrackerCommsStats, TrackerSetup,
-    TrackerStatus, TrackerTask,
+    TrackerStatus, TrackerTask, TrackerTimeouts,
 };
 use crate::core::hash_id::Id20;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
@@ -64,7 +64,9 @@ async fn releasing_one_hold_does_not_recheck_every_other_tracker() {
 }
 
 /// A run announcing to `tiers` under the peer id of `byte`s, reading
-/// `stats`.
+/// `stats`. Its announces have no real-time bound: one a test holds
+/// unanswered stays out until the test answers it or `stopped`'s bound
+/// ends it.
 async fn run(
     tiers: Vec<Vec<Url>>,
     stopped: &StoppedAnnounces,
@@ -84,12 +86,16 @@ async fn run(
         force_interval: None,
         listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
         vote: no_vote(),
-        protocols: protocols(
+        protocols: timed_protocols(
             crate::test_support::loopback(),
             reach_all(),
             udp_client,
             Default::default(),
             false,
+            TrackerTimeouts {
+                receive: DAY,
+                completion: DAY,
+            },
         ),
         stopped: stopped.clone(),
         counts: Default::default(),
@@ -230,14 +236,14 @@ async fn a_started_waits_for_the_stopped_before_it_and_goes_once_it_is_answered(
 /// A tracker on loopback whose accept loop runs on the blocking pool,
 /// which holds the paused clock still: time moves only when the test
 /// moves it. It hands each request on, unanswered, as it is read.
-struct StillTracker {
+pub(super) struct StillTracker {
     addr: std::net::SocketAddr,
     stop: Arc<std::sync::atomic::AtomicBool>,
     heard: tokio::sync::mpsc::UnboundedReceiver<(std::net::TcpStream, String)>,
 }
 
 impl StillTracker {
-    fn start() -> (Self, Url) {
+    pub(super) fn start() -> (Self, Url) {
         use std::io::Read;
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -274,7 +280,7 @@ impl StillTracker {
     }
 
     /// The next request heard, unanswered, while `task` runs.
-    async fn next(&mut self, task: &mut TrackerTask) -> (std::net::TcpStream, String) {
+    pub(super) async fn next(&mut self, task: &mut TrackerTask) -> (std::net::TcpStream, String) {
         driving(task, self.heard.recv())
             .await
             .expect("the tracker stopped")

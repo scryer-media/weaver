@@ -22,6 +22,7 @@ fn posted_file(name: &str, size: u64, article_size: u64, parts: Vec<PostedPart>)
         article_size,
         crc32: u32::from_be_bytes([seed, 1, 2, 3]),
         blake3: [seed; 32],
+        par2_blake3_pin: None,
         parts,
     }
 }
@@ -80,7 +81,14 @@ fn hash_tags(manifest: &PostedManifest) -> Vec<(String, String)> {
         .iter()
         .map(|file| (file.name.as_str(), file.crc32, file.blake3))
         .collect();
-    file_hash_tags(&files)
+    let pins: Vec<(&str, [u8; 32])> = manifest
+        .files
+        .iter()
+        .filter_map(|file| Some((file.name.as_str(), file.par2_blake3_pin?)))
+        .collect();
+    let mut tags = file_hash_tags(&files);
+    tags.extend(par2_pin_tags(&pins));
+    tags
 }
 
 // The NZB a poster writes for `manifest`.
@@ -1065,4 +1073,133 @@ fn the_well_formed_check_refuses_a_message_id_listed_twice() {
             problem: ParseProblem::DuplicateMessageIds(1)
         }]
     );
+}
+
+// The BLAKE3 index pins of PAR2 sets in the head.
+
+// `manifest()` with its last file a PAR2 index posted with a pin.
+fn manifest_with_pin() -> PostedManifest {
+    let mut manifest = manifest();
+    manifest.files[2].name = "set.par2".to_owned();
+    manifest.files[2].par2_blake3_pin = Some([0x3c; 32]);
+    manifest
+}
+
+#[test]
+fn a_pin_entry_follows_the_blake3_entries_in_the_checksum_file_form() {
+    let manifest = manifest_with_pin();
+    let nzb = nzb_for(&manifest);
+    let last = nzb.meta.tags.last().unwrap();
+    assert_eq!(
+        *last,
+        (
+            "par2-blake3-pin".to_owned(),
+            format!("{}  set.par2", "3c".repeat(32))
+        )
+    );
+    assert_eq!(
+        nzb.meta
+            .tags
+            .iter()
+            .filter(|(key, _)| key == HashKind::Par2Blake3Pin.key())
+            .count(),
+        1
+    );
+    assert_eq!(check(&text(&nzb), &manifest), []);
+}
+
+#[test]
+fn a_missing_pin_entry_is_a_hash_missing_fault() {
+    let manifest = manifest_with_pin();
+    let mut nzb = nzb_for(&manifest);
+    let index = tag_index(&nzb, "par2-blake3-pin", "set.par2");
+    nzb.meta.tags.remove(index);
+    assert_eq!(
+        check(&text(&nzb), &manifest),
+        [NzbCheckFault::HashMissing {
+            file: 2,
+            name: "set.par2".to_owned(),
+            kind: HashKind::Par2Blake3Pin,
+        }]
+    );
+}
+
+#[test]
+fn a_pin_entry_twice_or_for_a_file_without_a_pin_is_a_hash_extra_fault() {
+    let manifest = manifest_with_pin();
+    let mut nzb = nzb_for(&manifest);
+    let pin = nzb.meta.tags.last().unwrap().clone();
+    nzb.meta.tags.push(pin);
+    assert_eq!(
+        check(&text(&nzb), &manifest),
+        [NzbCheckFault::HashExtra {
+            kind: HashKind::Par2Blake3Pin,
+            name: "set.par2".to_owned(),
+        }]
+    );
+
+    // The same head for a set posted without a pin.
+    let mut without = manifest_with_pin();
+    without.files[2].par2_blake3_pin = None;
+    let nzb = nzb_for(&manifest);
+    assert_eq!(
+        check(&text(&nzb), &without),
+        [NzbCheckFault::HashExtra {
+            kind: HashKind::Par2Blake3Pin,
+            name: "set.par2".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_pin_entry_not_64_lowercase_hex_digits_is_a_hash_malformed_fault() {
+    let manifest = manifest_with_pin();
+    for bad in [
+        format!("{}  set.par2", "3C".repeat(32)),
+        format!("{}  set.par2", "3c".repeat(31)),
+        format!("{} set.par2", "3c".repeat(32)),
+    ] {
+        let mut nzb = nzb_for(&manifest);
+        let index = tag_index(&nzb, "par2-blake3-pin", "set.par2");
+        nzb.meta.tags[index].1 = bad.clone();
+        let faults = check(&text(&nzb), &manifest);
+        assert!(
+            faults.contains(&NzbCheckFault::HashMalformed {
+                kind: HashKind::Par2Blake3Pin,
+                entry: index,
+                name: Some("set.par2".to_owned()),
+            }) || faults.contains(&NzbCheckFault::HashMalformed {
+                kind: HashKind::Par2Blake3Pin,
+                entry: index,
+                name: None,
+            }),
+            "{bad:?}: {faults:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pin_other_than_posted_is_a_hash_wrong_fault() {
+    let manifest = manifest_with_pin();
+    let mut nzb = nzb_for(&manifest);
+    let index = tag_index(&nzb, "par2-blake3-pin", "set.par2");
+    nzb.meta.tags[index].1 = format!("{}  set.par2", "3d".repeat(32));
+    assert_eq!(
+        check(&text(&nzb), &manifest),
+        [NzbCheckFault::HashWrong {
+            file: 2,
+            name: "set.par2".to_owned(),
+            kind: HashKind::Par2Blake3Pin,
+        }]
+    );
+}
+
+#[test]
+fn a_pin_entry_before_a_blake3_entry_is_a_hash_order_fault() {
+    let manifest = manifest_with_pin();
+    let mut nzb = nzb_for(&manifest);
+    let pin = nzb.meta.tags.pop().unwrap();
+    let at = tag_index(&nzb, "blake3", &manifest.files[2].name);
+    nzb.meta.tags.insert(at, pin);
+    assert_eq!(check(&text(&nzb), &manifest), [NzbCheckFault::HashOrder]);
 }

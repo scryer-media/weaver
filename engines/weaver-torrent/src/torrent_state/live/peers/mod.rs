@@ -1832,7 +1832,7 @@ impl PeerStates {
     }
 
     // The hash of the I2P destination at `handle`, from the book.
-    fn i2p_hash_of(&self, handle: PeerHandle) -> Option<I2pHash> {
+    pub(crate) fn i2p_hash_of(&self, handle: PeerHandle) -> Option<I2pHash> {
         let Endpoint::I2p(hash) = self.book.as_ref()?.endpoint(handle)?;
         Some(hash)
     }

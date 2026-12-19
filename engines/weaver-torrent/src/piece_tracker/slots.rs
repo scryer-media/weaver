@@ -39,6 +39,17 @@ pub(crate) struct PieceSlot {
     // The blocks of the piece asked of another peer as well, in the end
     // game, one such peer a block: the block index and the peer.
     pub(super) duplicates: Vec<(u32, PeerHandle)>,
+    // The blocks asked of the owner since it took the piece, by index in
+    // the piece. A missing block neither here nor in `duplicates` is asked
+    // of no one (libtorrent `block_info::state_none`).
+    pub(super) asked: Vec<u32>,
+    // The blocks a peer took in the end game and no longer holds, its
+    // requests timed out, while its request for each stands: the block
+    // index and the peer. Such a block is anyone's to ask for again, and
+    // the peer is still sent a cancel once a copy arrives (libtorrent
+    // `torrent::cancel_block` cancels on every connection the block is
+    // queued on).
+    pub(super) lapsed: Vec<(u32, PeerHandle)>,
     // The storage holds room for the piece: a block of it was admitted.
     pub(super) room: bool,
     // The blocks a copy of which arrived and is being written, by index in
@@ -219,6 +230,13 @@ pub(super) fn arrive_in(
         cancel.push(slot.duplicates.swap_remove(at).1);
     }
     cancel.push(slot.owner);
+    slot.lapsed.retain(|(block, holder)| {
+        let this = *block == chunk.chunk_index;
+        if this && !cancel.contains(holder) {
+            cancel.push(*holder);
+        }
+        !this
+    });
     cancel.retain(|other| *other != peer);
     Arrival::Write { cancel }
 }

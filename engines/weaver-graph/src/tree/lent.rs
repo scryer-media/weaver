@@ -113,6 +113,9 @@ pub(super) enum Told {
     },
     // A password the job offered while the object was out.
     Password(String),
+    // The object was moved to be bound in another namespace while it was
+    // out (`Recovery::rehomed`).
+    Rehomed,
 }
 
 impl Lent {
@@ -466,6 +469,36 @@ impl Tree {
         }
     }
 
+    // What the hasher of the recovery object at `set` made of fresh bytes
+    // of a member it covers, right after they were fed. An object on loan
+    // hears its feeds again at take-back, not as fresh bytes, so what it
+    // hashed is dropped.
+    pub fn hashed(
+        &mut self,
+        set: NodeId,
+        member: MemberId,
+        range: ByteRange,
+        hashed: crate::recovery::Hashed,
+    ) {
+        self.with_recovery(set, |recovery, _| recovery.hashed(member, range, hashed));
+    }
+
+    // The hasher the recovery object at `set` wants for fresh bytes of the
+    // member, and the version its answers hold for (`Recovery::hashing`).
+    // None, 0 for an object on loan or one that recovers nothing.
+    pub fn hashing(
+        &self,
+        set: NodeId,
+        member: MemberId,
+    ) -> Option<std::sync::Arc<dyn crate::recovery::Hashing>> {
+        self.recovery(set)?.hashing(member)
+    }
+
+    pub fn hashing_version(&self, set: NodeId) -> Option<u64> {
+        self.recovery(set)
+            .map(|recovery| recovery.hashing_version())
+    }
+
     // A range of a member the recovery object at `set` covers will never
     // come. The object hears it through its recovery face, never as bytes.
     pub fn refuse(&mut self, set: NodeId, member: MemberId, range: ByteRange) {
@@ -618,6 +651,11 @@ impl Tree {
                 Told::Refused { member, range } => {
                     if let Some(recovery) = object.recovery_mut() {
                         recovery.refused(member, range);
+                    }
+                }
+                Told::Rehomed => {
+                    if let Some(recovery) = object.recovery_mut() {
+                        recovery.rehomed();
                     }
                 }
                 // Heard as an offer, above.

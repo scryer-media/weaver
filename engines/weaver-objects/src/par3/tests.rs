@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+mod binding;
 mod bounded;
 mod cohorts;
 mod columns;
 mod elimination;
 mod facts;
 mod grant;
+mod hashing;
 mod indexes;
 #[cfg(unix)]
 mod measure;

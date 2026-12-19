@@ -25,10 +25,11 @@ pub use model::{
     TrackerStatus, UnpackCause, UnpackEnd, UnpackResult, UnpackedFile,
 };
 pub use weaver_torrent::analysis;
+pub use weaver_torrent::network::I2pHash;
 pub use weaver_torrent::tracker::redacted_tracker_url;
 pub use weaver_torrent::{
-    ConnectionKind, Encryption, FetchPhase, NamedBy, PeerFlags, PeerInfo, PeerSourceFlag,
-    PeerSources, TorrentVersion,
+    ConnectionKind, Encryption, FetchPhase, NamedBy, PeerAddress, PeerFlags, PeerInfo,
+    PeerSourceFlag, PeerSources, TorrentVersion,
 };
 
 /// The torrents as a class an operator holds apart: their own pause.

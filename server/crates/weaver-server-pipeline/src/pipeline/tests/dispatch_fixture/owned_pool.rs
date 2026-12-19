@@ -106,6 +106,7 @@ impl DispatchFixture {
             pressure_clear: true,
             repeated: None,
             works: vec![work],
+            hashing: None,
         })
     }
 

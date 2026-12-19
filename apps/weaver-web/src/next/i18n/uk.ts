@@ -934,6 +934,10 @@ export const nextUk: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver шукає новий реліз кожні шість годин.",
   "next.general.checkNow": "Перевірити зараз",
+  "next.general.defaultApp": "Типова програма для файлів .nzb",
+  "next.general.defaultAppTorrents":
+    "Типова програма для .nzb, .torrent і magnet-посилань",
+  "next.general.makeDefault": "Зробити типовою",
   "next.general.checking": "Перевірка…",
   "next.general.updateFound": "Доступна v{{version}}",
   "next.general.upToDate": "Актуальна версія · востаннє перевірено {{time}}",

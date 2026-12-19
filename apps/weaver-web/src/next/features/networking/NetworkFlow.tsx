@@ -36,7 +36,7 @@ import {
   type LookupDestination,
 } from "@/lib/dns";
 import { proxyFaultSentence } from "@/lib/proxy-fault";
-import { proxyLabels, type ProxyProfile } from "@/lib/proxies";
+import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
 import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
@@ -2075,7 +2075,7 @@ export const NetworkFlow = memo(function NetworkFlow({
             y={y}
             width={PROXY.width}
             height={block.height}
-            title={`${name(rung.proxyId ?? 0)} · ${hop ? proxyLabels[hop.kind] : t("next.networking.flow.proxy")}`}
+            title={`${name(rung.proxyId ?? 0)} · ${hop ? proxyLabel(t, hop) : t("next.networking.flow.proxy")}`}
             state={state}
             label={stateLabel(t, state)}
             note={block.note}

@@ -24,7 +24,7 @@ use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
 use super::{
     Announced, Events, HttpAnnounces, HttpTracker, Leg, ListenPort, Reachable, SupportedTracker,
-    TrackerCommsStats, TrackerPeer, UdpTracker,
+    TrackerCommsStats, TrackerPeer, TrackerTimeouts, UdpTracker,
 };
 
 /// A turn an announce holds while it is out, handed on once dropped.
@@ -120,6 +120,8 @@ pub struct TrackerNet {
     pub allow_idna: bool,
     /// What the session's peer transports add to its announces.
     pub(crate) contributions: AnnounceContributions,
+    /// How long its announces may take.
+    pub(crate) timeouts: TrackerTimeouts,
 }
 
 /// What a peer transport adds to an announce: an I2P transport its
@@ -275,6 +277,8 @@ pub struct TrackerProtocols {
     /// What the session's peer transports add to its announces, and how
     /// they take the peers of their kinds that trackers name.
     contributions: AnnounceContributions,
+    /// How long its announces may take.
+    timeouts: TrackerTimeouts,
 }
 
 /// Whether `tracker`'s host is on I2P (libtorrent 2.0.15 `is_i2p_url`).
@@ -309,6 +313,7 @@ impl TrackerProtocols {
         Self {
             http_clients: Some(clients),
             contributions: net.contributions,
+            timeouts: net.timeouts,
             ..Self::from_rows(rows)
         }
     }
@@ -318,7 +323,13 @@ impl TrackerProtocols {
             rows: rows.into(),
             http_clients: None,
             contributions: Default::default(),
+            timeouts: TrackerTimeouts::default(),
         }
+    }
+
+    /// How long its announces may take.
+    pub(super) fn timeouts(&self) -> TrackerTimeouts {
+        self.timeouts
     }
 
     /// Its table with `contributions` in place of none.

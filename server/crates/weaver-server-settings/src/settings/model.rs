@@ -587,7 +587,8 @@ impl TrackerRule {
     // international name in punycode). An error when it names no host, when
     // it is an IPv6 address, or when it puts `*.` before an address, a
     // single label or a public suffix, which would cover hosts of many
-    // owners.
+    // owners. `*.i2p` is a pattern: it names the network, whose torrents one
+    // route carries.
     pub fn pattern(pattern: &str) -> Result<String, String> {
         let typed = pattern.trim();
         let refused = || format!("{typed} is not a host, nor *. and a domain");
@@ -632,7 +633,7 @@ impl TrackerRule {
         if !named || host.len() > Self::MAX_PATTERN_BYTES {
             return Err(refused());
         }
-        if wildcard && shared_suffix(&host) {
+        if wildcard && host != "i2p" && shared_suffix(&host) {
             return Err(format!(
                 "{typed} covers every site under {host}; name the tracker's own domain"
             ));

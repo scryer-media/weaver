@@ -121,6 +121,7 @@ var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
 	trackerReleaseFlow("tracker-unit3d", "private-tracker-unit3d", false, 150*time.Minute),
 	trackerReleaseFlow("tracker-ocelot", "private-tracker-ocelot", true, 180*time.Minute),
 	swarmPublicReleaseFlow(),
+	swarmI2PReleaseFlow(),
 	webTorrentReleaseFlow(),
 	torrentUploadReleaseFlow(),
 	encryptionKeyReleaseFlow(),
@@ -616,7 +617,7 @@ func assignWeaverReleaseNetworkSubnets(
 			}
 		}
 		if isSwarmFlow(phase.Flow) {
-			if err := swarmFlowImagesHeld(); err != nil {
+			if err := swarmFlowImagesHeld(phase.Flow); err != nil {
 				return err
 			}
 			if err := writeSwarmFlowOverride(phase); err != nil {
@@ -1306,7 +1307,7 @@ func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datas
 		case "adaptive-dispatch":
 			cmdAdaptiveDispatchTest()
 			return nil
-		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, webTorrentFlow, torrentUploadFlow:
+		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, swarmI2PFlowName, webTorrentFlow, torrentUploadFlow:
 			return runWeaverBrowserReleaseFlow(ctx, spec, datastore)
 		default:
 			return fmt.Errorf("release flow %s has no command runner", spec.Name)
@@ -1330,7 +1331,7 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 		if !envBool("E2E_KEEP_STACKS", false) {
 			teardown := dockerComposeDown
 			if isSwarmFlow(spec.Name) {
-				teardown = swarmFlowTeardown
+				teardown = func() error { return swarmFlowTeardown(spec.Services) }
 			}
 			if downErr := timeWeaverReleaseStage("teardown", weaverReleaseStageLifecycle, teardown); downErr != nil {
 				err = errors.Join(err, downErr)
@@ -1453,7 +1454,9 @@ func runWeaverUIPersistenceReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_UI_STAGE", "after-restart")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "after-restart")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1484,7 +1487,9 @@ func runWeaverRateLimitsReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_RATE_LIMIT_STAGE", "restart-verify")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "restart-verify")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1515,7 +1520,9 @@ func runWeaverBandwidthAndServerQuotasReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_QUOTA_STAGE", "restart-verify")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "restart-verify")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1587,7 +1594,9 @@ func runWeaverRuntimeObservabilityReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(strings.TrimRight(defaultWeaverURL(), "/")+"/weaver/", 90*time.Second)
+	if err := waitForWeaverHTTP(strings.TrimRight(defaultWeaverURL(), "/")+"/weaver/", 90*time.Second); err != nil {
+		return err
+	}
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
 		return fmt.Errorf("verify non-root runtime behavior: %w", err)
 	}
@@ -1630,7 +1639,7 @@ func startWeaverReleaseStack(spec weaverReleaseFlowSpec, datastore weaverDatasto
 	}
 	// An error, not an exit: the flow's deferred evidence capture and
 	// teardown must still run.
-	return waitForHTTPErr(defaultWeaverURL(), 90*time.Second)
+	return waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second)
 }
 
 // releaseServiceHostPorts names the variables that publish each service's

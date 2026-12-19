@@ -22,6 +22,7 @@ const (
 	opSubmit   = `mutation($input: SubmitTorrentInput!) { submitTorrent(input: $input) { accepted status torrent { ` + torrentSel + ` } } }`
 	opTorrent  = `query($id: Int!) { torrent(id: $id) { ` + torrentSel + ` } }`
 	opPeers    = `query($id: Int!) { torrent(id: $id) { id peerConnections { address client outgoing encryption sources downloadedBytes uploadedBytes } } }`
+	opTrackers = `query($id: Int!) { torrent(id: $id) { id trackers { url updating } } }`
 	opRemove   = `mutation($id: Int!, $deleteFiles: Boolean!) { removeTorrent(id: $id, deleteFiles: $deleteFiles) }`
 	opRecheck  = `mutation($id: Int!) { recheckTorrent(id: $id) { ` + torrentSel + ` } }`
 	opSuper    = `mutation($id: Int!, $on: Boolean!) { setTorrentSuperSeeding(id: $id, superSeeding: $on) { id superSeeding } }`
@@ -33,6 +34,8 @@ const (
 	opResume   = `mutation($id: Int!) { resumeQueueItem(id: $id) { success message } }`
 	opRates    = `mutation($id: Int!, $uploadBps: Int, $downloadBps: Int) { setTorrentRateLimits(id: $id, uploadBps: $uploadBps, downloadBps: $downloadBps) { id } }`
 	opUpload   = `query($id: Int!) { uploadJob(id: $id) { id status errorCode errorText torrent { format infoHashV1 infoHashV2 seedJobId } } }`
+	opI2PProxy = `mutation($input: ProxyProfileInput!) { saveProxyProfile(input: $input) { id } }`
+	opI2PRoute = `mutation($input: RouteInput!) { saveNetworkRoute(kind: TORRENT_DEFAULT, id: 0, input: $input) { __typename } }`
 )
 
 const torrentSel = `id name infohashV1 infohashV2 state stateReason stateDetail progress totalBytes haveBytes uploadedBytes downloadedBytes superSeeding storageDir`
@@ -40,10 +43,11 @@ const torrentSel = `id name infohashV1 infohashV2 state stateReason stateDetail 
 // Operations is every operation above, for the schema test.
 func Operations() map[string]string {
 	return map[string]string{
-		"settings": opSettings, "submit": opSubmit, "torrent": opTorrent, "peers": opPeers,
+		"settings": opSettings, "submit": opSubmit, "torrent": opTorrent, "peers": opPeers, "trackers": opTrackers,
 		"remove": opRemove, "recheck": opRecheck, "superSeed": opSuper, "dhtAnnounce": opDHTAnn,
 		"bandwidth": opBand, "rule": opRule, "createTorrentJob": opCreate, "uploadJob": opUpload,
 		"filePriorities": opPrio, "resume": opResume, "rates": opRates,
+		"i2pProxy": opI2PProxy, "i2pRoute": opI2PRoute,
 	}
 }
 
@@ -185,6 +189,25 @@ func (w *weaver) peers(id int) ([]wPeer, error) {
 		return nil, err
 	}
 	return out.T.Peers, nil
+}
+
+// wTracker is one of a torrent's trackers: its URL, and whether an
+// announce to it is in flight.
+type wTracker struct {
+	URL      string `json:"url"`
+	Updating bool   `json:"updating"`
+}
+
+func (w *weaver) trackers(id int) ([]wTracker, error) {
+	var out struct {
+		T *struct {
+			Trackers []wTracker `json:"trackers"`
+		} `json:"torrent"`
+	}
+	if err := w.gql(opTrackers, map[string]any{"id": id}, &out); err != nil || out.T == nil {
+		return nil, err
+	}
+	return out.T.Trackers, nil
 }
 
 func (w *weaver) remove(id int) error {

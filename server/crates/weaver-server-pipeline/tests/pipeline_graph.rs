@@ -109,6 +109,7 @@ pub(crate) mod pipeline {
                 mod tests;
             }
             mod coming_tests;
+            mod hashing_tests;
             mod hybrid_loan_tests;
             mod late_made_tests;
             mod loan_tests;

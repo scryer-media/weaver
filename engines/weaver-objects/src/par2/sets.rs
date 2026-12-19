@@ -55,6 +55,10 @@ pub(super) struct SetState {
     // The set as far as its metadata has arrived; `None` until its main
     // packet has.
     pub(super) index: Option<Par2FileSet>,
+    // The index's BLAKE3 index while it authenticates and still describes
+    // the set, kept from when the index last changed: asking the set
+    // compares all of it.
+    blake3: Option<Blake3Kept>,
     described: bool,
     pub(super) checksummed: bool,
     // Each described file's whole CRC32, folded from its slice checksums
@@ -269,6 +273,16 @@ fn files_of(member: MemberId) -> std::ops::RangeInclusive<(MemberId, FileId)> {
     (member, FileId::from_bytes([0; 16]))..=(member, FileId::from_bytes([u8::MAX; 16]))
 }
 
+// A set's BLAKE3 index, shown by its pin.
+#[derive(Clone)]
+struct Blake3Kept(std::sync::Arc<par2_rs::Blake3Index>);
+
+impl std::fmt::Debug for Blake3Kept {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Blake3Index({})", self.0.pin().to_hex())
+    }
+}
+
 impl SetState {
     pub(super) fn new(first_seen: (VolumeIndex, u64)) -> Self {
         Self {
@@ -276,6 +290,7 @@ impl SetState {
             packets: Sealed::default(),
             hashes: BTreeSet::new(),
             index: None,
+            blake3: None,
             described: false,
             checksummed: false,
             whole: BTreeMap::new(),
@@ -581,6 +596,10 @@ impl SetState {
         if !described.is_empty() || !held.is_empty() {
             self.last = None;
         }
+        self.blake3 = self
+            .index
+            .as_ref()
+            .and_then(|index| index.blake3_index().cloned().map(Blake3Kept));
         let binds_alike = usable && described.is_empty();
         Rebuilt {
             before: if usable && !described.is_empty() {
@@ -655,6 +674,10 @@ impl SetState {
 
     // Readiness is a property of metadata, never work for a dispatch query.
     pub(super) fn index_changed(&mut self) {
+        self.blake3 = self
+            .index
+            .as_ref()
+            .and_then(|index| index.blake3_index().cloned().map(Blake3Kept));
         self.described = self.index.as_ref().is_some_and(|index| {
             index
                 .recovery_file_ids
@@ -705,6 +728,15 @@ impl SetState {
     // file without them is checked whole and rebuilt whole.
     pub(super) fn usable(&self) -> Option<&Par2FileSet> {
         self.described.then_some(self.index.as_ref()).flatten()
+    }
+
+    // The set's BLAKE3 index, while it authenticates and the index is
+    // usable.
+    pub(super) fn blake3(&self) -> Option<&std::sync::Arc<par2_rs::Blake3Index>> {
+        self.blake3
+            .as_ref()
+            .filter(|_| self.described)
+            .map(|kept| &kept.0)
     }
 
     // The CRC32 the described file's slices fold to.
@@ -775,6 +807,18 @@ impl SetState {
             }
             None => UnboundReason::Undescribed,
         })
+    }
+
+    // The object is bound in another namespace: the set binds none of the
+    // old one's members, holds none unnamed, and its last repair, over the
+    // members bound then, goes.
+    pub(super) fn rehomed(&mut self) {
+        self.members.clear();
+        self.unnamed.clear();
+        self.last = None;
+        self.by_member.clear();
+        self.free = free_of(&self.protected, &self.members);
+        self.unfolded.clear();
     }
 
     // The members a checkpoint recorded, as a binding with no unnamed member

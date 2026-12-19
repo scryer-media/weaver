@@ -188,10 +188,12 @@ async function proveProviderCapRecovery(request: Parameters<typeof metrics>[0]) 
 
 // Weaver answers a server change before its sockets to that server close,
 // and the provider still holds its cap from the stage before. The test's
-// own connections are made once the provider counts none of Weaver's.
+// own connections are made once the provider counts none of Weaver's. The
+// provider counts every session, the one that reads the count included, so
+// that one is taken off.
 async function expectNoProviderConnections() {
   await expect
-    .poll(async () => (await nntpConnectionMetrics()).active, {
+    .poll(async () => (await nntpConnectionMetrics()).active - 1, {
       message: "the deactivated server nntp:119 should hold no provider connection",
     })
     .toBe(0);

@@ -168,6 +168,7 @@ impl DispatchFixture {
                         yenc_name: "owned.bin".to_string(),
                         checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                         segments: Vec::new(),
+                        hashed: Default::default(),
                     })),
                     attempts: vec![],
                     lane_observation: None,

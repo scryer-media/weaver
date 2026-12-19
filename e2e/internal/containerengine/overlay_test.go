@@ -185,7 +185,9 @@ func TestComposeArgsUnchangedWithoutOverlay(t *testing.T) {
 	} {
 		engine.SetComposeFiles("/e2e/docker-compose.yml", "")
 		args := []string{"compose", "-p", "e2e", "up", "-d", "nntp"}
-		if got := engine.Args(args...); !reflect.DeepEqual(got, args) {
+		// On Podman, Args also names the networks' bridges
+		// (TestPodmanComposeCommandsNameEveryNetworksBridge).
+		if got := engine.composeArgs(args, func(string) string { return "" }); !reflect.DeepEqual(got, args) {
 			t.Fatalf("%s args = %v", engine.Kind, got)
 		}
 	}

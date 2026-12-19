@@ -27,7 +27,7 @@ import {
   type Rung,
 } from "@/lib/networking";
 import { proxyFaultSentence } from "@/lib/proxy-fault";
-import { proxyLabels, type ProxyProfile } from "@/lib/proxies";
+import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
 import { formatRate, stateColor, stateLabel } from "./presentation";
 import { networkIds } from "@/next/testids";
@@ -551,13 +551,13 @@ export function rungSteps(
         : enabled
           ? way.status
           : "DISABLED";
-    const kind = profile(id)?.kind;
+    const proxy = profile(id);
     return {
       key: `proxy:${way.index}:${id}`,
       icon: "proxies",
       title: name(id),
       detail: [
-        ...(kind ? [proxyLabels[kind]] : []),
+        ...(proxy ? [proxyLabel(t, proxy)] : []),
         ...(failing && (position === failingAt || failingAt < 0)
           ? [failing.reason]
           : []),

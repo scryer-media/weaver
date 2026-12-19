@@ -5,9 +5,10 @@
 // member, it claims the others as further volumes, and the namespace keeps
 // every volume's bytes in the member's own file.
 //
-// It declines the segment feed. A PAR3 block is checked by a BLAKE3
-// fingerprint, not a CRC32, so the segment checksums fold into nothing it
-// can compare; it reads members back to verify them instead. It keeps the
+// A PAR3 block is checked by a BLAKE3 fingerprint, not a CRC32, so the
+// segment checksums fold into nothing it can compare. Its bound members'
+// articles are hashed as they are decoded instead (`hashing`), and it reads
+// back only the extents they left unknown. It keeps the
 // front of each volume to learn early which members it describes, and reads
 // every arrived run of each volume back when it repairs, a piece at a time,
 // leaving its data and recovery blocks where they lie until the rebuild
@@ -19,10 +20,13 @@
 // identifies it, and the next bind gives it the described name. A described
 // file no member is is announced absent, and the repair writes it whole.
 
+mod binding;
 mod columns;
 pub(crate) mod facts;
+mod hashing;
 mod identity;
 mod rebuild;
+mod refused;
 mod volumes;
 
 #[cfg(test)]
@@ -35,8 +39,8 @@ use bytes::Bytes;
 use par3_rs::layout::{BlockLayout, FileLayout};
 use par3_rs::runtime::ExecutionOptions;
 use par3_rs::{
-    ChunkDescription, Fingerprint, HEADER_SIZE, MAGIC, Packet, PacketBody, PacketHeader,
-    PacketType, Par3File, Par3Set, ScanLimits,
+    ChunkDescription, HEADER_SIZE, MAGIC, Packet, PacketBody, PacketHeader, PacketType, Par3File,
+    Par3Set, ScanLimits,
 };
 use serde::{Deserialize, Serialize};
 use weaver_graph::recovery::{MemberAccess, RepairOutcome, SetRuling, Unbound, UnboundReason};
@@ -232,20 +236,6 @@ impl Fitting {
     }
 }
 
-// The lengths of a group of described files. A member fits one of them
-// exactly when it fits the group.
-#[derive(Debug, Default)]
-struct Lengths(BTreeSet<u64>);
-
-impl Lengths {
-    fn fitted_by(&self, unnamed: Unnamed) -> bool {
-        match unnamed.bound() {
-            Length::Exact(length) => self.0.contains(&length),
-            Length::AtMost(bound) => self.0.range(..=bound).next().is_some(),
-        }
-    }
-}
-
 // Of `files`, each described path and size in order, those `missing` says
 // no member carries or is bound to and no unnamed member may yet turn out
 // to be, onto `out` once each. An unnamed member a readback identified may
@@ -279,169 +269,6 @@ fn absent<'f>(
                 out.push(named);
             }
         }
-    }
-}
-
-// A described file as binding by name sees it.
-#[derive(Clone, Copy, Debug)]
-struct Described<'f> {
-    path: &'f str,
-    name: &'f str,
-    size: u64,
-}
-
-impl<'f> Described<'f> {
-    fn of(file: &'f par3_rs::Par3File) -> Self {
-        Self {
-            path: file.path(),
-            name: file.name(),
-            size: file.size(),
-        }
-    }
-}
-
-// The members' names, each with the first member that carries it and how
-// many do. A described file is answered to by the members carrying its
-// path or its bare name.
-struct Names<'n>(BTreeMap<&'n str, (MemberId, usize)>);
-
-impl<'n> Names<'n> {
-    fn of(members: impl Iterator<Item = (&'n str, MemberId)>, work: &mut u64) -> Self {
-        let mut names: BTreeMap<&'n str, (MemberId, usize)> = BTreeMap::new();
-        for (name, member) in members {
-            *work += 1;
-            names.entry(name).or_insert((member, 0)).1 += 1;
-        }
-        Self(names)
-    }
-
-    // The names the file answers to that members carry, each once. Its bare
-    // name counts only when `by_bare`, that is when no other described path
-    // answers to that name too.
-    fn answering(
-        &self,
-        file: Described<'_>,
-        by_bare: bool,
-    ) -> impl Iterator<Item = (MemberId, usize)> {
-        let path = self.0.get(file.path);
-        let name = (by_bare && file.name != file.path)
-            .then(|| self.0.get(file.name))
-            .flatten();
-        path.into_iter().chain(name).copied()
-    }
-
-    // The one member that answers to the file, when only one does.
-    fn only(&self, file: Described<'_>, by_bare: bool) -> Option<MemberId> {
-        let mut answering = self.answering(file, by_bare);
-        match (answering.next(), answering.next()) {
-            (Some((member, 1)), None) => Some(member),
-            _ => None,
-        }
-    }
-
-    // Whether any member answers to the file.
-    fn carried(&self, file: Described<'_>, by_bare: bool) -> bool {
-        self.answering(file, by_bare).next().is_some()
-    }
-}
-
-// Each path and bare name of the described files, with the first path it
-// answers to and whether it answers to more than one. A bare name shared by
-// files in several folders, or equal to another file's path, answers to
-// more than one.
-struct Answers<'f>(BTreeMap<&'f str, (&'f str, bool)>);
-
-impl<'f> Answers<'f> {
-    fn of(files: &[Described<'f>], work: &mut u64) -> Self {
-        let mut answers: BTreeMap<&'f str, (&'f str, bool)> = BTreeMap::new();
-        for &file in files {
-            *work += 1;
-            let bare = (file.name != file.path).then_some(file.name);
-            for key in std::iter::once(file.path).chain(bare) {
-                let (first, many) = answers.entry(key).or_insert((file.path, false));
-                *many |= *first != file.path;
-            }
-        }
-        Self(answers)
-    }
-
-    // Whether the name answers to exactly one described path.
-    fn one(&self, name: &str) -> bool {
-        self.0.get(name).is_some_and(|(_, many)| !many)
-    }
-}
-
-// What the members' names say of the described files.
-struct ByName<'f> {
-    // Each path exactly one member answers to, and that member.
-    bound: BTreeMap<String, MemberId>,
-    // Every described path, and whether a member answers to it.
-    described: BTreeMap<String, bool>,
-    // The members no described file answers to whose length fits a file
-    // none does.
-    unnamed: BTreeMap<MemberId, Unnamed>,
-    // The length of each described path, as the first file of it says.
-    lengths: BTreeMap<&'f str, u64>,
-}
-
-// Binding by name over `files`, every file the sets describe in order, and
-// `others`, the namespace's members the object does not own. Each file and
-// each member is looked at a bounded number of times, each look counted in
-// `work`.
-fn by_name<'f, 'm, I>(files: &[Described<'f>], others: impl Fn() -> I, work: &mut u64) -> ByName<'f>
-where
-    I: Iterator<Item = &'m Member>,
-{
-    let names = Names::of(
-        others().map(|member| (member.name.as_str(), member.id)),
-        work,
-    );
-    let answers = Answers::of(files, work);
-    let mut bound = BTreeMap::new();
-    let mut described = BTreeMap::new();
-    // Every path, and every bare name that answers to one path only, and the
-    // length of each path. A member under a bare name that answers to
-    // several paths is bound by neither; its content says which it is.
-    let mut answered: BTreeSet<&str> = BTreeSet::new();
-    let mut lengths: BTreeMap<&'f str, u64> = BTreeMap::new();
-    for &file in files {
-        *work += 1;
-        let by_bare = answers.one(file.name);
-        if let Some(member) = names.only(file, by_bare) {
-            bound.insert(file.path.to_owned(), member);
-        }
-        described.insert(file.path.to_owned(), names.carried(file, by_bare));
-        answered.insert(file.path);
-        if by_bare {
-            answered.insert(file.name);
-        }
-        lengths.entry(file.path).or_insert(file.size);
-    }
-    // The lengths of the files no member answers to.
-    let free = Lengths(
-        files
-            .iter()
-            .filter(|file| described.get(file.path) == Some(&false))
-            .map(|file| file.size)
-            .collect(),
-    );
-    let unnamed = others()
-        .filter(|member| {
-            *work += 1;
-            !answered.contains(member.name.as_str())
-        })
-        .filter_map(|member| {
-            Some((
-                member.id,
-                Unnamed::of(member).filter(|u| free.fitted_by(*u))?,
-            ))
-        })
-        .collect();
-    ByName {
-        bound,
-        described,
-        unnamed,
-        lengths,
     }
 }
 
@@ -528,6 +355,20 @@ pub struct Par3 {
     // then, and each set it described. While they hold the same, a repair
     // rules from `settled` without reading them. Not kept across a restart.
     quiet: Option<Quiet>,
+    // The bound members' extents checked as their articles are decoded.
+    // Not kept across a restart.
+    hashers: hashing::Hashers,
+    // Bound paths whose member changed since the hashers last took them.
+    hashing_paths: BTreeSet<String>,
+    // The paths each covered member is bound to.
+    bound_by: BTreeMap<MemberId, BTreeSet<String>>,
+    // What binding found, for the next bind to weigh only what changed.
+    // Not kept across a restart.
+    binding: binding::Binding,
+    // Moved whenever a readback identifies a member or a refusal is new.
+    stamp: u64,
+    // The sets' whole blocks, for counting what refusals lose.
+    refusing: refused::Refusing,
 }
 
 // A read that found every set settled: each readable volume as `repaired`
@@ -582,6 +423,12 @@ impl Par3 {
             searches: Searches::default(),
             scans: volumes::Scans::default(),
             quiet: None,
+            hashers: hashing::Hashers::default(),
+            hashing_paths: BTreeSet::new(),
+            bound_by: BTreeMap::new(),
+            binding: binding::Binding::default(),
+            stamp: 0,
+            refusing: refused::Refusing::default(),
         }
     }
 
@@ -590,7 +437,28 @@ impl Par3 {
     // What it covered before, when that changed.
     fn set_bound(&mut self, bound: BTreeMap<String, MemberId>) -> Option<BTreeSet<MemberId>> {
         let covered: BTreeSet<MemberId> = bound.values().copied().collect();
+        // The paths whose member changed, for the hashers.
+        for (path, member) in &bound {
+            if self.bound.get(path) != Some(member) {
+                self.hashing_paths.insert(path.clone());
+            }
+        }
+        for path in self.bound.keys() {
+            if !bound.contains_key(path) {
+                self.hashing_paths.insert(path.clone());
+            }
+        }
+        if bound != self.bound {
+            self.binding.recount = true;
+        }
         self.bound = bound;
+        self.bound_by.clear();
+        for (path, member) in &self.bound {
+            self.bound_by
+                .entry(*member)
+                .or_default()
+                .insert(path.clone());
+        }
         if covered != self.covered {
             self.covered_changes += 1;
             return Some(std::mem::replace(&mut self.covered, covered));
@@ -636,58 +504,6 @@ impl Par3 {
 
     fn coming(&self) -> bool {
         self.volumes.iter().any(|volume| !volume.closed)
-    }
-
-    // The input blocks whose whole-block extents in the bound files a
-    // refused range touches, each once. A file's last, partial block may be
-    // packed with another file's, so it is left out: the count never runs
-    // ahead of the blocks really lost. Nor is a block whose fingerprint a
-    // whole block of a bound file nothing refused carries: equal
-    // fingerprints are equal bytes, and the rebuild copies them.
-    // Counted by cohort as well: a block of index `i` is in cohort `i` round
-    // the set's cohorts, and only recovery of its own cohort rebuilds it.
-    fn count_refused(&mut self, sets: &[Par3Set]) {
-        let mut blocks = 0u64;
-        let mut rows = 0u64;
-        self.cohorts = sets.iter().map(cohorts).max().unwrap_or(1);
-        for set in sets {
-            let size = set.block_size();
-            if size == 0 {
-                continue;
-            }
-            let refused = |member: &MemberId, range: ByteRange| {
-                self.shown.refusals.get(member).is_some_and(|ranges| {
-                    ranges
-                        .iter()
-                        .any(|refused| refused.intersect(range).is_some_and(|at| !at.is_empty()))
-                })
-            };
-            let fingerprint = |index: u64| set.block_checksum(index).map(|sum| sum.fingerprint);
-            let (lost, kept): (Vec<_>, Vec<_>) = set
-                .files()
-                .iter()
-                .filter_map(|file| Some((self.bound.get(file.path())?, file)))
-                .flat_map(|(member, file)| {
-                    whole_blocks(file, size).map(move |(range, index)| (member, range, index))
-                })
-                .partition(|(member, range, _)| refused(member, *range));
-            if lost.is_empty() {
-                continue;
-            }
-            let held: BTreeSet<Fingerprint> = kept
-                .iter()
-                .filter_map(|(_, _, index)| fingerprint(*index))
-                .collect();
-            let lost: BTreeSet<u64> = lost
-                .iter()
-                .map(|(_, _, index)| *index)
-                .filter(|index| fingerprint(*index).is_none_or(|sum| !held.contains(&sum)))
-                .collect();
-            blocks += lost.len() as u64;
-            rows += most_in_a_cohort(lost.iter().copied(), cohorts(set));
-        }
-        self.refused_blocks = blocks;
-        self.refused_rows = rows;
     }
 
     // The rows the volumes can still bring, by what their names say: so
@@ -901,6 +717,7 @@ impl Par3 {
         }
         for (member, path) in paired {
             self.identified.insert(member, (*path).to_owned());
+            self.binding.identified(member, path);
         }
         // A member with no intact byte has nothing to say what it is, so it
         // is what is left, as a PAR2 member no slice named is. The repair
@@ -928,8 +745,10 @@ impl Par3 {
             .collect();
         let mut work = 0;
         for (path, member) in by_elimination(&free, &blank, &mut work) {
+            self.binding.identified(member, &path);
             self.identified.insert(member, path);
         }
+        self.stamp += 1;
         let mut bound = std::mem::take(&mut self.bound);
         bound.extend(self.by_content());
         self.set_bound(bound);
@@ -1291,106 +1110,36 @@ impl Recovery for Par3 {
     // that runs through folders, or found by content, takes the described
     // path.
     fn bind(&mut self, namespace: &mut Namespace, renamed: &mut Vec<MemberId>) {
-        self.newly.clear();
-        if self.shown.bind(namespace, self.id) {
-            self.damage_shown();
+        self.bind_changed(namespace, renamed);
+    }
+
+    // Everything kept of the old namespace, its members and its
+    // generations, goes: what is bound and covered, the unnamed and
+    // identified members, the rulings over the members bound then, the
+    // evidence fed, the refusals and what they counted, and the hashers.
+    // The next bind is whole, as a new object's is.
+    fn rehomed(&mut self) {
+        if !self.covered.is_empty() {
+            self.covered_changes += 1;
         }
-        let sets = self.front_sets();
-        let files: Vec<Described<'_>> = sets
-            .iter()
-            .flat_map(Par3Set::files)
-            .map(Described::of)
-            .collect();
-        let id = self.id;
-        let ByName {
-            mut bound,
-            described,
-            unnamed,
-            lengths,
-        } = by_name(
-            &files,
-            || {
-                namespace
-                    .members()
-                    .filter(move |member| member.bound_to != Some(id))
-            },
-            &mut 0,
-        );
-        // A verdict stands on what the object could bind when it ruled: the
-        // files described, the members bound, and the members it may yet
-        // identify once it is complete. A rename only moves a member from
-        // the last to the second, so a member completing is what makes it
-        // stale.
-        let learned = !described.keys().eq(self.described.keys())
-            || unnamed.iter().any(|(member, now)| {
-                now.complete && self.unnamed.get(member).is_none_or(|was| !was.complete)
-            });
-        self.unnamed = unnamed;
-        self.described = described;
-        let unnamed = &self.unnamed;
-        self.identified
-            .retain(|member, _| unnamed.contains_key(member));
-        // The name each member recognised had before it.
-        let mut before: BTreeMap<MemberId, String> = BTreeMap::new();
-        for (path, member) in self.by_content() {
-            let Some(&length) = lengths.get(path.as_str()) else {
-                continue;
-            };
-            if let Some(record) = namespace.get(member) {
-                before.entry(member).or_insert_with(|| record.name.clone());
-            }
-            if namespace.recognise(member, &path, length).is_some() {
-                renamed.push(member);
-            }
-            bound.insert(path, member);
-        }
-        // A member bound by its bare name to a path that runs through
-        // folders takes the whole path, as one identified by content does;
-        // its length stays as `Namespace::take_described` settles it.
-        let bare: Vec<(MemberId, &str)> = bound
-            .iter()
-            .filter_map(|(path, &member)| {
-                let name = &namespace.get(member)?.name;
-                (name != path).then_some((member, path.as_str()))
-            })
-            .collect();
-        for (member, path) in bare {
-            if let Some(record) = namespace.get(member) {
-                before.entry(member).or_insert_with(|| record.name.clone());
-            }
-            if namespace.rename(member, path).is_some() {
-                renamed.push(member);
-            }
-        }
-        // A member bound under the described path itself keeps the name it
-        // arrived under, and takes the described length as
-        // `Namespace::take_described` says, once the set's blocks verify.
-        let verified = matches!(
-            self.last,
-            Some(Ruling::Reached(
-                RepairOutcome::Clean | RepairOutcome::Repaired { .. }
-            ))
-        );
-        for (path, member) in &bound {
-            let Some(&size) = lengths.get(path.as_str()) else {
-                continue;
-            };
-            if namespace.take_described(*member, size, verified) {
-                renamed.push(*member);
-            }
-        }
-        if learned || bound != self.bound {
+        if !self.bound.is_empty() {
             self.last = None;
+            self.ruled.clear();
         }
-        if let Some(was) = self.set_bound(bound) {
-            for member in self.covered.difference(&was) {
-                let name = before
-                    .remove(member)
-                    .or_else(|| Some(namespace.get(*member)?.name.clone()));
-                self.newly.extend(name.map(|name| (*member, name)));
-            }
-        }
-        self.count_refused(&sets);
+        self.bound.clear();
+        self.covered.clear();
+        self.bound_by.clear();
+        self.newly.clear();
+        self.unnamed.clear();
+        self.identified.clear();
+        self.settled.clear();
+        self.input = crate::grid::Grid::default();
+        self.shown.rehomed();
+        self.refused_blocks = 0;
+        self.refused_rows = 0;
+        self.cohorts = 1;
+        self.hashers.rehomed();
+        self.binding = binding::Binding::default();
     }
 
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {
@@ -1452,11 +1201,14 @@ impl Recovery for Par3 {
         self.feed_proven(member, segments);
     }
 
-    // TODO: record what arrives on the set's blocks, as PAR2 does on its
-    // slices (`block_sizes`, and the grid at each block size), so a damaged
-    // member names its bad blocks without a read-back. Only the whole
-    // member's CRC32 is kept here.
+    // Only the whole member's CRC32 is kept here. The set's blocks are
+    // ruled by the articles hashed as they are decoded (`hashed`): an extent
+    // they ruled is known, and a ruling reads back only the extents they
+    // left unknown, each by its own range, and of those only what arrived.
+    // A damaged or lost article so names its own blocks without a read of
+    // the rest of the member.
     fn feed_proven(&mut self, member: MemberId, segments: &[Segment]) {
+        self.hashers.fed(member, segments);
         self.input.offer_all(member, crate::grid::WHOLE, segments);
     }
 
@@ -1468,8 +1220,21 @@ impl Recovery for Par3 {
             Refusal::Own => {}
             Refusal::Damage => self.damage_shown(),
         }
+        self.stamp += 1;
         let sets = self.front_sets();
         self.count_refused(&sets);
+    }
+
+    fn hashing(&self, member: MemberId) -> Option<Arc<dyn weaver_graph::Hashing>> {
+        self.hashers.hashing(member)
+    }
+
+    fn hashing_version(&self) -> u64 {
+        self.hashers.version()
+    }
+
+    fn hashed(&mut self, member: MemberId, range: ByteRange, hashed: weaver_graph::Hashed) {
+        self.hashers.hashed(member, range, hashed);
     }
 
     // Nothing is known before a readback.
@@ -1712,13 +1477,14 @@ impl Par3 {
                     vouched: false,
                 }
             } else {
+                let memory_bytes = Some(self.workspace(&budget));
                 rebuild::repair_set(
                     (&set, &mut payloads, &volumes),
                     &self.bound,
-                    &self.input,
+                    (&self.input, &mut self.hashers),
                     coming,
                     weaver_graph::Budget {
-                        memory_bytes: Some(self.workspace(&budget)),
+                        memory_bytes,
                         window_bytes: budget.window_bytes,
                         window_reserved: budget.window_reserved,
                         threads: budget.threads,

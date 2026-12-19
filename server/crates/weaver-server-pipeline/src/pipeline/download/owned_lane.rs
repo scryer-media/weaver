@@ -1428,6 +1428,8 @@ pub struct LaneLeaseContext {
     pressure_clear: bool,
     mode: DownloadLaneMode,
     pub checkpoint_plans: CheckpointPlans,
+    // The job's recovery sets' hashers, as the lease carried them.
+    pub hashing: Option<crate::pipeline::HashingSnapshot>,
     // The job's repeated-article cache, when its files share articles.
     repeated: Option<Arc<super::repeated::RepeatedArticles>>,
 }
@@ -1455,6 +1457,7 @@ impl LaneLeaseContext {
                 supports_pipelining,
             ),
             checkpoint_plans: std::mem::take(&mut lease.checkpoint_plans),
+            hashing: lease.hashing.take(),
             repeated: lease.repeated.take(),
         }
     }
@@ -2368,6 +2371,13 @@ pub fn run_owned_lane(
             work_context.retention_excludes,
             group_selected,
         );
+        // The sets that want the article's bytes hashed get them here, on the
+        // lane's own thread, as the article is decoded.
+        if let Some(hashing) = &work_context.hashing
+            && let Ok(DownloadPayload::Decoded(decoded)) = &mut result.data
+        {
+            crate::pipeline::hash_decoded(hashing, decoded);
+        }
         let keeps_connection = download_outcome_keeps_connection(&result.data);
         let policy_blocked = matches!(
             &result.data,

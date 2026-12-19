@@ -45,12 +45,8 @@ func TestWebTorrentOverrideKeepsItsBridgeAndLocalNames(t *testing.T) {
 	if !ok {
 		t.Fatalf("override has no services map:\n%s", override)
 	}
-	bridge := "com.docker.network.bridge.name: \"" + swarmBridgeName(phase.Project+"/wt") + "\""
-	if !strings.HasPrefix(networks, "networks:\n") || !strings.Contains(networks, "\n  wt:\n    driver_opts:\n      "+bridge) {
-		t.Fatalf("the wt bridge is not named in the networks map:\n%s", override)
-	}
-	if swarmBridgeName(phase.Project+"/wt") == swarmBridgeName(phase.Project) {
-		t.Fatal("the wt bridge shares swarm-public's name")
+	if !strings.HasPrefix(networks, "networks:\n") {
+		t.Fatalf("override has no networks map:\n%s", override)
 	}
 	for _, name := range torrentDHTBootstrapNames {
 		if !strings.Contains(services, "  weaver:\n    extra_hosts:\n") || !strings.Contains(services, `"`+name+`:127.0.0.1"`) {

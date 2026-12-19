@@ -1233,6 +1233,9 @@ async fn a_file_wanted_again_while_the_load_runs_reopens_the_torrent_last() {
     rig.service.stop().await;
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     again

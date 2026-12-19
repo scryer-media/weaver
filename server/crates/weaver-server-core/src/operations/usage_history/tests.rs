@@ -705,6 +705,7 @@ async fn open_postgres_usage_test_db(
         .connect(&base_url)
         .await
         .unwrap();
+    weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&admin).await;
     let admin = StoreDatastore::Postgres { pool: admin };
     SqlRuntime::execute(admin.write_exec(), &format!("CREATE SCHEMA {schema}"), &[])
         .await

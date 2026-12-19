@@ -266,6 +266,16 @@ fn list_error(error: ListError) -> async_graphql::Error {
     }
 }
 
+pub(crate) async fn reload_tracker_rules(ctx: &Context<'_>) -> Result<()> {
+    if let Some(torrents) = ctx.data_opt::<TorrentService>() {
+        torrents
+            .reload_tracker_rules()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+    }
+    Ok(())
+}
+
 // After a settings or category change: the torrent client takes the
 // settings as they are now.
 pub(crate) async fn reconcile(ctx: &Context<'_>) -> Result<()> {

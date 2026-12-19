@@ -559,6 +559,76 @@ async fn an_incoming_connection_from_a_filtered_address_is_refused_unread() {
     session.stop().await;
 }
 
+// The session's DHT is held to the blocklist as it changes and to the
+// allowlist, the one filter its peers are (libtorrent v2.1.2
+// `session_impl::get_dht_ip_filter`, with `apply_filter_to_dht` on).
+#[tokio::test]
+async fn the_dht_is_held_to_the_ip_filter_as_it_changes() {
+    use crate::core::net::DatagramSocket;
+    use crate::session_stats::dht::DhtIgnored;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    const PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
+    let loopback = IpAddr::from(Ipv4Addr::LOCALHOST);
+    let blocking = IpFilter {
+        blocked: Arc::new(crate::IpRanges::of_inclusive([(loopback, loopback)])),
+        ..IpFilter::default()
+    };
+    // What the DHT has ignored of a datagram from `node`, once it has read it.
+    async fn ignored_one_more(session: &Session, node: &Arc<dyn DatagramSocket>, before: u64) {
+        let dht = session.dht.as_ref().unwrap();
+        let to = (Ipv4Addr::LOCALHOST, dht.listen_addr().port()).into();
+        node.send_to(PING, to).await.unwrap();
+        while dht.counted().ignored[DhtIgnored::Filtered as usize] == before {
+            tokio::task::yield_now().await;
+        }
+    }
+    async fn answered(session: &Session, node: &Arc<dyn DatagramSocket>) {
+        let dht = session.dht.as_ref().unwrap();
+        let to = (Ipv4Addr::LOCALHOST, dht.listen_addr().port()).into();
+        node.send_to(PING, to).await.unwrap();
+        let mut buf = [0u8; 1024];
+        let (len, _) = node.recv_from(&mut buf).await.unwrap();
+        assert!(len > 0);
+    }
+    let options = |allowlist_url| SessionOptions {
+        dht: Some(crate::DhtSessionConfig {
+            bootstrap_addrs: Some(Vec::new()),
+            port: None,
+            persistence: None,
+        }),
+        persistence: None,
+        disable_trackers: true,
+        disable_local_service_discovery: true,
+        ipv4_only: true,
+        ip_filter: blocking.clone(),
+        allowlist_url,
+        ..crate::test_support::session_options()
+    };
+
+    let dir = TempDir::with_prefix("dht_filtered").unwrap();
+    let session = Session::new_with_opts(dir.path().into(), options(None))
+        .await
+        .unwrap();
+    let node = crate::test_support::loopback_udp().await;
+    ignored_one_more(&session, &node, 0).await;
+    session.set_ip_filter(IpFilter::default());
+    answered(&session, &node).await;
+    session.set_ip_filter(blocking.clone());
+    ignored_one_more(&session, &node, 1).await;
+    session.stop().await;
+
+    // Off the allowlist, with nothing blocked.
+    let allowed = ip_list(&dir, "allow.txt", "10.0.0.0-10.0.0.255");
+    let allowed = url::Url::from_file_path(allowed).unwrap().to_string();
+    let session = Session::new_with_opts(dir.path().into(), options(Some(allowed)))
+        .await
+        .unwrap();
+    session.set_ip_filter(IpFilter::default());
+    ignored_one_more(&session, &node, 0).await;
+    session.stop().await;
+}
+
 // An IPv4-only session refuses an IPv6 peer whichever way the connection
 // goes. libtorrent's session has no listen socket of a family it does not
 // connect over, so `incoming_connection` never sees such a peer and posts

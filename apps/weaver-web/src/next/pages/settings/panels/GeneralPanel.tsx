@@ -19,6 +19,7 @@ import {
   useLanguageSettings,
   useTranslate,
 } from "@/lib/context/translate-context";
+import { desktopApp, makeDesktopDefault } from "@/lib/desktop-bridge";
 import { AVAILABLE_LANGUAGES } from "@/lib/i18n";
 import {
   DEFAULT_DUPLICATE_POLICY,
@@ -28,6 +29,7 @@ import {
   type DuplicatePolicy,
 } from "@/next/features/duplicates/duplicate-policy";
 import { useUpdateCheck } from "@/next/features/updates/use-update-check";
+import { useTorrentAddsOffered } from "@/next/data/use-torrents-shown";
 import { Leaf, Rocket, Scale } from "lucide-react";
 import {
   initialProfile,
@@ -220,6 +222,7 @@ const DUPLICATE_FIELDS: {
 
 export function GeneralPanel() {
   const t = useTranslate();
+  const torrentsOn = useTorrentAddsOffered();
   const { uiLanguage, setLanguagePreference } = useLanguageSettings();
   const [{ data, fetching }] = useQuery<{ settings: GeneralSettings }>({
     query: SETTINGS_QUERY,
@@ -501,6 +504,30 @@ export function GeneralPanel() {
         onChange: setLanguagePreference,
       },
     },
+    ...(desktopApp() === null
+      ? []
+      : [
+          {
+            id: "defaultApp",
+            label: t(
+              torrentsOn
+                ? "next.general.defaultAppTorrents"
+                : "next.general.defaultApp",
+            ),
+            keywords: "default app open nzb torrent magnet file association",
+            control: {
+              kind: "custom" as const,
+              control: (
+                <SecondaryButton
+                  testId={settingsIds.makeDefaultApp}
+                  onClick={() => makeDesktopDefault(torrentsOn)}
+                >
+                  {t("next.general.makeDefault")}
+                </SecondaryButton>
+              ),
+            },
+          },
+        ]),
   ];
 
   const blocks: (SettingsBlock | null)[] = [

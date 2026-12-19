@@ -46,21 +46,20 @@ func prepareWebTorrentFlow(phase *weaverReleasePhase) error {
 }
 
 // writeWebTorrentFlowOverride adds to the phase's network override, as
-// swarm-public does: a project-specific name for the internal bridge, and
-// Weaver's built-in DHT bootstrap names on its own loopback, so nothing it
-// resolves before the flow's settings apply leaves the host.
+// swarm-public does: Weaver's built-in DHT bootstrap names on its own
+// loopback, so nothing it resolves before the flow's settings apply leaves
+// the host. The engine names the wt network's bridge, as every network's
+// (containerengine.BridgeName).
 func writeWebTorrentFlowOverride(phase *weaverReleasePhase) error {
 	var hosts strings.Builder
 	for _, name := range torrentDHTBootstrapNames {
 		fmt.Fprintf(&hosts, "      - %q\n", name+":127.0.0.1")
 	}
-	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`  wt:
-    driver_opts:
-      com.docker.network.bridge.name: %q
+	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`
 services:
   weaver:
     extra_hosts:
-%s`, swarmBridgeName(phase.Project+"/wt"), hosts.String()))
+%s`, hosts.String()))
 }
 
 func runWebTorrentFlow(ctx context.Context, spec weaverReleaseFlowSpec, datastore weaverDatastore, out string) error {

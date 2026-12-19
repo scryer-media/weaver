@@ -873,6 +873,10 @@ export const nextIt: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver cerca una nuova versione ogni sei ore.",
   "next.general.checkNow": "Controlla ora",
+  "next.general.defaultApp": "App predefinita per i file .nzb",
+  "next.general.defaultAppTorrents":
+    "App predefinita per .nzb, .torrent e link magnet",
+  "next.general.makeDefault": "Imposta come predefinita",
   "next.general.checking": "Controllo in corso…",
   "next.general.updateFound": "v{{version}} è disponibile",
   "next.general.upToDate": "Aggiornato · ultimo controllo {{time}}",

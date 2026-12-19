@@ -166,6 +166,7 @@ pub async fn refused_probe_for_first_article(
         pressure_clear: true,
         repeated: None,
         works: vec![work],
+        hashing: None,
     };
     pipeline.active_download_connections = 1;
     pipeline.active_download_passes.insert(job);
@@ -415,6 +416,7 @@ pub async fn try_refused_first_lane(pipeline: &mut Pipeline, job: JobId) -> Pend
         pressure_clear: true,
         repeated: None,
         works: vec![work],
+        hashing: None,
     };
     pipeline.active_download_connections = 1;
     pipeline.active_download_passes.insert(job);

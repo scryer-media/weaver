@@ -1236,6 +1236,7 @@ impl NamespaceWriter {
         let mut effects = Vec::new();
         if let Some(rebuilt) = rebuilt {
             tree.take_back(set, rebuilt, &mut self.placing(builder), &mut effects);
+            self.touch_hashing(set);
             self.apply_all(tree, builder, segments, effects, out)?;
             // Facts keep no bytes of the volumes: the object hears them
             // again from their files, as a restored one hears them again
@@ -1269,6 +1270,7 @@ impl NamespaceWriter {
             return Ok(Tailed::Done(None));
         }
         tree.take_back(set, object, &mut self.placing(builder), &mut effects);
+        self.touch_hashing(set);
         self.apply_all(tree, builder, segments, effects, out)?;
         // A stopped repair whose object keeps no facts is taken back as it
         // came, and nothing it came to is applied.
@@ -2094,6 +2096,10 @@ impl NamespaceWriter {
                 tree.feed_proven(set, member, &self.segments);
             } else {
                 tree.feed(set, member, &self.segments);
+                self.hand_hashed(tree, set, arrival);
+                if arrival.node == NodeId::ROOT {
+                    self.touch_hashing(set);
+                }
             }
         }
         for set in covering {
@@ -2232,6 +2238,9 @@ impl NamespaceWriter {
         let mut renamed = std::mem::take(&mut self.renamed);
         renamed.clear();
         for &set in sets {
+            if node == NodeId::ROOT {
+                self.touch_hashing(set);
+            }
             self.answer_evidence(tree, segments, node, sets, set);
             let newly = tree
                 .with_recovery(set, |recovery, namespace| {

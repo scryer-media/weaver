@@ -165,6 +165,7 @@ fn held_article(segment_id: SegmentId, row: &HeldArticleRow) -> Option<DecodeRes
         // The decoder's geometry is not read when a held article is placed.
         checkpoint_plan: weaver_yenc::CheckpointPlan::None,
         segments,
+        hashed: Default::default(),
     })
 }
 

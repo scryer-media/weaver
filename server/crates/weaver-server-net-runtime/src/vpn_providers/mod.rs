@@ -339,6 +339,49 @@ pub async fn routed_post(
     limit: u64,
     client: impl Fn() -> reqwest::ClientBuilder,
 ) -> Result<ProviderResponse, VpnProviderRefusal> {
+    routed_post_with(runtime, label, url, method, headers, limit, client, || {}).await
+}
+
+// [`routed_post`], calling `head_taken` once the answer's head is in and
+// before its body is read.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::too_many_arguments)]
+pub async fn routed_post_seen(
+    runtime: &ProxyRuntime,
+    label: &'static str,
+    url: &reqwest::Url,
+    method: &ProviderMethod,
+    headers: &[(&'static str, String)],
+    limit: u64,
+    client: impl Fn() -> reqwest::ClientBuilder,
+    head_taken: impl FnOnce() + Send,
+) -> Result<ProviderResponse, VpnProviderRefusal> {
+    let once = std::sync::Mutex::new(Some(head_taken));
+    let head_taken = || {
+        if let Some(head_taken) = once.lock().ok().and_then(|mut once| once.take()) {
+            head_taken();
+        }
+    };
+    routed_post_with(
+        runtime, label, url, method, headers, limit, client, head_taken,
+    )
+    .await
+}
+
+// [`routed_post`], calling `head_taken` between the answer's head coming
+// in and its body being read.
+#[allow(clippy::too_many_arguments)]
+async fn routed_post_with(
+    runtime: &ProxyRuntime,
+    label: &'static str,
+    url: &reqwest::Url,
+    method: &ProviderMethod,
+    headers: &[(&'static str, String)],
+    limit: u64,
+    client: impl Fn() -> reqwest::ClientBuilder,
+    head_taken: impl Fn() + Sync,
+) -> Result<ProviderResponse, VpnProviderRefusal> {
+    let head_taken = &head_taken;
     let outcome =
         crate::proxies::with_routed_client(runtime, Consumer::Outbound, label, client, |client| {
             let mut builder = client.post(url.clone());
@@ -359,6 +402,7 @@ pub async fn routed_post(
             };
             async move {
                 let response = builder.send().await?;
+                head_taken();
                 let status = response.status().as_u16();
                 // A body that breaks off is a bad answer, not a failed
                 // send: the request is not made again on another path.

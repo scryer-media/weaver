@@ -35,3 +35,14 @@ pub(crate) const RESTART_MESSAGE: u32 = WM_APP + 4;
 // it; it lives here so every `WM_APP` offset the tray answers on is assigned
 // in one place and cannot be reused by accident.
 pub(crate) const WEBVIEW_FAILED_MESSAGE: u32 = WM_APP + 5;
+// Posted by the tray to itself when files or links are waiting to be read and
+// handed to the page.
+pub(crate) const OPEN_FILES_MESSAGE: u32 = WM_APP + 6;
+// Posted by the tray to itself for what its page said, or for a navigation
+// that leaves the page not yet listening. `wparam` is the tray's page signal.
+pub(crate) const PAGE_SIGNAL_MESSAGE: u32 = WM_APP + 7;
+
+// The `WM_COPYDATA` data id of a `.nzb` or `.torrent` path or `magnet:` link
+// a second `weaver-tray.exe --open` sends to the running tray. Any other id is
+// refused.
+pub(crate) const OPEN_FILE_COPYDATA_ID: usize = 0x5765_4F70;

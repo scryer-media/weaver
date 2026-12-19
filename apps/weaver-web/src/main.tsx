@@ -10,6 +10,7 @@ import { AppErrorBoundary } from "./lib/error-page";
 import { watchForSignOut } from "./lib/login-required";
 import "./next/fonts.css";
 import { androidApp, startAndroidBridge } from "./lib/android-bridge";
+import { startDesktopBridge } from "./lib/desktop-bridge";
 import {
   holdKeyboardUntilEnter,
   keepFocusOnRemoval,
@@ -23,6 +24,7 @@ import {
 
 applyAppearance(readEntryAppearance());
 startAndroidBridge();
+startDesktopBridge();
 if (androidApp() === "tv") {
   keepFocusOnRemoval();
   steerRemoteArrows();

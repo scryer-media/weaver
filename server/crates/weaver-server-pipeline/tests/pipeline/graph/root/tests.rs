@@ -1294,6 +1294,7 @@ async fn a_damaged_yenc_article_is_delivered_as_damaged() {
                 yenc_name: "lantern.bin".to_string(),
                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                 segments: Vec::new(),
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: crate::pipeline::PoolServers::stamped(

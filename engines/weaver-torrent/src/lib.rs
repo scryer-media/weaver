@@ -136,7 +136,7 @@ pub use torrent_state::{
     initializing::Checkpoint,
     live::RunGauges,
     live::UploadWatch,
-    live::peer::info::{PeerFlags, PeerInfo},
+    live::peer::info::{PeerAddress, PeerFlags, PeerInfo},
     live::peers::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, ResumePeers, TooManyBans, operator_room},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};

@@ -5,7 +5,8 @@
 # hand through `go run ./cmd/ptr-rig` and the `ptr:*` task targets, which put
 # it in a project of its own (default `ptr`). The driver exports PTR_RUN_DIR
 # (per-run state, logs, torrents) and PTR_VENDOR_DIR (the vendored UNIT3D,
-# UNIT3D-Announce, Gazelle and Ocelot clones).
+# UNIT3D-Announce, Gazelle and Ocelot clones). Without PTR_VENDOR_DIR the rig
+# fetches the UNIT3D clones it builds into tmp/ptr-vendor, at their pins.
 #
 # Profiles, one tracker each, sharing the same two-client swarm:
 #   private-tracker-unit3d   UNIT3D v9.2.0 site + UNIT3D-Announce v0.3.1 (images built beforehand)

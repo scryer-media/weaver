@@ -880,6 +880,10 @@ export const nextNl: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver zoekt elke zes uur naar een nieuwe release.",
   "next.general.checkNow": "Nu controleren",
+  "next.general.defaultApp": "Standaard-app voor .nzb-bestanden",
+  "next.general.defaultAppTorrents":
+    "Standaard-app voor .nzb, .torrent en magnetlinks",
+  "next.general.makeDefault": "Als standaard instellen",
   "next.general.checking": "Controleren…",
   "next.general.updateFound": "v{{version}} is beschikbaar",
   "next.general.upToDate": "Actueel · laatst gecontroleerd {{time}}",

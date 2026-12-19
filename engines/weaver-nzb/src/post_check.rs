@@ -17,6 +17,9 @@ pub struct PostedFile {
     // The whole file's CRC32 and blake3.
     pub crc32: u32,
     pub blake3: [u8; 32],
+    // For a PAR2 set's index file written with the BLAKE3 index packet: the
+    // packet's pin. The head carries it under `par2-blake3-pin`.
+    pub par2_blake3_pin: Option<[u8; 32]>,
     // `parts[i]` is part `i + 1`.
     pub parts: Vec<PostedPart>,
 }
@@ -116,14 +119,15 @@ pub enum NzbCheckFault {
     DuplicateName {
         name: String,
     },
-    // The head has no hash entry of this kind for a posted file.
+    // The head has no hash entry of this kind for a posted file: a CRC32 and
+    // a blake3 for every file, a pin for a PAR2 index file that has one.
     HashMissing {
         file: usize,
         name: String,
         kind: HashKind,
     },
-    // A hash entry for a name that was not posted, or a second one for a
-    // posted file.
+    // A hash entry for a name that was not posted, a second one for a
+    // posted file, or a pin for a file that has none.
     HashExtra {
         kind: HashKind,
         name: String,
@@ -142,38 +146,57 @@ pub enum NzbCheckFault {
         kind: HashKind,
     },
     // The hash entries are not after every other tag, all CRC32 entries
-    // first, each kind in posted file order.
+    // first, then the blake3 entries, then the pins, each kind in posted file
+    // order.
     HashOrder,
 }
 
-// The two whole-file hashes the head carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// The hash entries the head carries, in the order they are written: the two
+// whole-file hashes of every posted file, then the BLAKE3 index pin of each
+// PAR2 set written with one, under its index file's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HashKind {
     Crc32,
     Blake3,
+    Par2Blake3Pin,
 }
 
 impl HashKind {
+    const ALL: [Self; 3] = [Self::Crc32, Self::Blake3, Self::Par2Blake3Pin];
+
     pub const fn key(self) -> &'static str {
         match self {
             Self::Crc32 => "crc32",
             Self::Blake3 => "blake3",
+            Self::Par2Blake3Pin => "par2-blake3-pin",
         }
     }
 
     const fn hash_len(self) -> usize {
         match self {
             Self::Crc32 => 4,
-            Self::Blake3 => 32,
+            Self::Blake3 | Self::Par2Blake3Pin => 32,
         }
     }
 
     fn of_key(key: &str) -> Option<Self> {
-        match key {
-            "crc32" => Some(Self::Crc32),
-            "blake3" => Some(Self::Blake3),
-            _ => None,
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+
+    // The value `file` was posted with, when it has an entry of this kind.
+    fn expected(self, file: &PostedFile) -> Option<Vec<u8>> {
+        match self {
+            Self::Crc32 => Some(file.crc32.to_be_bytes().to_vec()),
+            Self::Blake3 => Some(file.blake3.to_vec()),
+            Self::Par2Blake3Pin => file.par2_blake3_pin.map(|pin| pin.to_vec()),
         }
+    }
+
+    fn entry(self, name: &str, hash: &[u8]) -> (String, String) {
+        (
+            self.key().to_owned(),
+            format!("{}  {}", hex(hash), hash_name(name)),
+        )
     }
 }
 
@@ -184,19 +207,23 @@ impl HashKind {
 // name is written without surrounding whitespace, which the parser would trim
 // from the value anyway.
 pub fn file_hash_tags(files: &[(&str, u32, [u8; 32])]) -> Vec<(String, String)> {
-    let crc32 = files.iter().map(|(name, crc32, _)| {
-        (
-            HashKind::Crc32.key().to_owned(),
-            format!("{}  {}", hex(&crc32.to_be_bytes()), hash_name(name)),
-        )
-    });
-    let blake3 = files.iter().map(|(name, _, blake3)| {
-        (
-            HashKind::Blake3.key().to_owned(),
-            format!("{}  {}", hex(blake3), hash_name(name)),
-        )
-    });
+    let crc32 = files
+        .iter()
+        .map(|(name, crc32, _)| HashKind::Crc32.entry(name, &crc32.to_be_bytes()));
+    let blake3 = files
+        .iter()
+        .map(|(name, _, blake3)| HashKind::Blake3.entry(name, blake3));
     crc32.chain(blake3).collect()
+}
+
+// The head entries carrying each PAR2 set's BLAKE3 index pin, for
+// `NzbMeta::tags` after `file_hash_tags`'s: one `par2-blake3-pin` entry per
+// set written with the index, in set order, the pin as lowercase hex, two
+// spaces and the set's index file's name.
+pub fn par2_pin_tags(pins: &[(&str, [u8; 32])]) -> Vec<(String, String)> {
+    pins.iter()
+        .map(|(name, pin)| HashKind::Par2Blake3Pin.entry(name, pin))
+        .collect()
 }
 
 // A file's name as a hash entry carries it: trimmed as the parser trims a
@@ -513,7 +540,9 @@ pub fn check_posted_nzb(bytes: &[u8], manifest: &PostedManifest) -> Vec<NzbCheck
 }
 
 // Exactly one well-formed, matching `crc32` and `blake3` entry per posted
-// file, after every other tag, CRC32 entries first, each kind in file order.
+// file, and one `par2-blake3-pin` entry per file posted with a pin and none
+// for any other, after every other tag, CRC32 entries first, then blake3,
+// then pins, each kind in file order.
 fn check_hashes(
     tags: &[(String, String)],
     manifest: &PostedManifest,
@@ -534,7 +563,7 @@ fn check_hashes(
     }
 
     // Entries seen per file, by kind.
-    let mut seen = vec![[false; 2]; manifest.files.len()];
+    let mut seen = vec![[false; HashKind::ALL.len()]; manifest.files.len()];
     let mut in_order = true;
     let mut last: Option<(HashKind, usize)> = None;
     let mut hashes_began = false;
@@ -568,6 +597,13 @@ fn check_hashes(
             continue;
         };
         let file = &manifest.files[index];
+        let Some(expected) = kind.expected(file) else {
+            faults.push(NzbCheckFault::HashExtra {
+                kind,
+                name: file.name.clone(),
+            });
+            continue;
+        };
         let slot = &mut seen[index][kind as usize];
         if *slot {
             faults.push(NzbCheckFault::HashExtra {
@@ -578,20 +614,11 @@ fn check_hashes(
         }
         *slot = true;
 
-        in_order &= match last {
-            None => true,
-            Some((HashKind::Crc32, before)) => kind == HashKind::Blake3 || before < index,
-            Some((HashKind::Blake3, before)) => kind == HashKind::Blake3 && before < index,
-        };
+        in_order &= last.is_none_or(|before| (kind, index) > before);
         last = Some((kind, index));
 
         match parsed {
             Some((bytes, _)) if bytes.len() == kind.hash_len() => {
-                let crc32 = file.crc32.to_be_bytes();
-                let expected: &[u8] = match kind {
-                    HashKind::Crc32 => &crc32,
-                    HashKind::Blake3 => &file.blake3,
-                };
                 if bytes != expected {
                     faults.push(NzbCheckFault::HashWrong {
                         file: index,
@@ -612,8 +639,9 @@ fn check_hashes(
         if duplicated.contains(hash_name(&manifest.files[index].name)) {
             continue;
         }
-        for kind in [HashKind::Crc32, HashKind::Blake3] {
-            if !kinds[kind as usize] {
+        let file = &manifest.files[index];
+        for kind in HashKind::ALL {
+            if !kinds[kind as usize] && kind.expected(file).is_some() {
                 faults.push(NzbCheckFault::HashMissing {
                     file: index,
                     name: manifest.files[index].name.clone(),

@@ -45,7 +45,7 @@ pub struct Names {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     /// A new connection to the peer can be opened from its address alone.
-    /// Read from phase 3 of plan 185, by the peer index.
+    /// The peer index is the intended reader; nothing reads it yet.
     pub dialable: bool,
     /// A peer connected to us from the port it listens on: uTP runs over the
     /// peer's listening UDP socket, while TCP connects from an ephemeral
@@ -53,7 +53,7 @@ pub struct Capabilities {
     pub source_port_is_listen_port: bool,
     /// The transport already encrypts and authenticates the bytes, so an
     /// outgoing connection puts no MSE guard over them; the incoming guard
-    /// reads it from phase 3 of plan 185.
+    /// does not read it yet.
     pub encrypted: bool,
     /// The PEX flag (BEP 11) our messages give a peer connected over it; 0
     /// when it has none.

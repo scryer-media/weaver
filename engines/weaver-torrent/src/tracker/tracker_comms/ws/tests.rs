@@ -78,6 +78,7 @@ async fn websocket_uses_weaver_even_when_the_http_profile_is_qbittorrent() {
     url.set_scheme("ws").unwrap();
     let token = CancellationToken::new();
     let protocols = TrackerProtocols::new(TrackerNet {
+        timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
         udp_client: UdpTrackerClient::new_with_socket(
@@ -359,6 +360,7 @@ async fn move_tracker(case: Move) {
     let refuse_offer = Arc::new(Mutex::new(None));
     let route = || {
         TrackerProtocols::new(TrackerNet {
+            timeouts: Default::default(),
             http_clients: crate::test_support::loopback(),
             reachable: reach_all(),
             udp_client: udp.clone(),
@@ -746,6 +748,7 @@ async fn events(disconnect: bool, stop_early: bool) {
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
         udp_client,
@@ -895,6 +898,7 @@ async fn an_answer_to_no_waiting_offer_is_dropped_before_its_description_is_read
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
         udp_client: UdpTrackerClient::new_with_socket(
@@ -999,6 +1003,7 @@ async fn repeated_socket_losses_back_off_until_a_socket_lasts() {
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
         udp_client: UdpTrackerClient::new_with_socket(
@@ -1552,6 +1557,7 @@ async fn local_reference_tracker_lifecycle() {
     let clients = crate::test_support::loopback();
     let route = || {
         TrackerProtocols::new(TrackerNet {
+            timeouts: Default::default(),
             http_clients: clients.clone(),
             reachable: reach_all(),
             udp_client: udp.clone(),

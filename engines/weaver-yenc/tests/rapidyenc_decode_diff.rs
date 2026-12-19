@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use weaver_yenc::{
     RapidyencDecodeEnd, RapidyencDecodeState, decode_rapidyenc_ex, decode_rapidyenc_incremental,
@@ -216,44 +216,26 @@ fn build_oracle_binary(root: &Path) -> Result<OracleBinary, Box<dyn Error>> {
     Ok(OracleBinary { binary, temp_dir })
 }
 
-// Start an oracle process, waiting out any writer still holding the image.
+// Start an oracle process.
 //
 // `execve` reports `ETXTBSY` ("Text file busy") while any process holds the
-// binary open for writing. A shared output path would produce that here (see
-// [`OracleBinary`]), and building once removes it: no linker is alive
-// by the time any test reaches this function.
-//
-// The retry stays as a backstop, because `execve` can also see a writer this
-// process does not control -- `fork` copies every descriptor and `O_CLOEXEC`
-// only clears them at `exec`, so an unrelated child can briefly hold a
-// writable duplicate. That window is transient by construction, which is what
-// makes waiting the right response rather than failing the run.
+// binary open for writing. None can here: the linker, a child that
+// `build_oracle_binary` waits out, writes the image under a scratch name
+// that is renamed into place only once it has exited, and this process never
+// opens the image at all, so no `fork` of it can carry a writable duplicate.
+// Builds and execs never overlap either (see [`shared_oracle_binary`]).
 fn spawn_oracle(binary: &Path) -> Result<Child, Box<dyn Error>> {
-    const ATTEMPTS: usize = 100;
-    const BACKOFF: Duration = Duration::from_millis(10);
-
-    for attempt in 1..=ATTEMPTS {
-        match Command::new(binary)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-        {
-            Ok(child) => return Ok(child),
-            Err(err)
-                if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < ATTEMPTS =>
-            {
-                std::thread::sleep(BACKOFF);
-            }
-            Err(err) => {
-                return Err(format!(
-                    "failed to spawn rapidyenc oracle {} after {attempt} attempt(s): {err}",
-                    binary.display()
-                )
-                .into());
-            }
-        }
-    }
-    unreachable!("the final attempt returns rather than retrying")
+    Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            format!(
+                "failed to spawn rapidyenc oracle {}: {err}",
+                binary.display()
+            )
+            .into()
+        })
 }
 
 struct Oracle {

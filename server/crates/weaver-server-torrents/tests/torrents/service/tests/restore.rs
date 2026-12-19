@@ -2116,6 +2116,9 @@ async fn the_service_answers_while_its_stored_torrents_load() {
     rig.service.stop().await;
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     assert!(again.loading());
@@ -2228,6 +2231,9 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
     let before = answered.borrow().len();
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     // The asker: its read begun, and the torrent's rows read.
@@ -2252,6 +2258,9 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
         .wait_for(|events| events.len() > before)
         .await
         .unwrap();
+    // The client has taken that answer: `stopped` is owed only to a tracker
+    // whose `started` it read answered.
+    announces_answered(&again, kept).await;
     again.pause(kept).await.unwrap();
     let heard = answered
         .wait_for(|events| events.len() > before + 1)
@@ -2373,6 +2382,9 @@ async fn a_queue_move_asked_for_under_the_load_holds_after_it() {
     rig.service.stop().await;
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     again.reorder(&[c], QueueMoveTarget::Top).await.unwrap();
@@ -2434,6 +2446,9 @@ async fn a_torrent_being_read_is_waited_for_not_read_twice() {
     rig.service.stop().await;
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     // The load's page, as far as its read: the torrent is its to read.
@@ -2620,6 +2635,9 @@ async fn a_restored_torrent_joins_one_session_though_its_route_changed() {
         .wait_for(|events| events.len() > before)
         .await
         .unwrap();
+    // The client has taken that answer: `stopped` is owed only to a tracker
+    // whose `started` it read answered.
+    announces_answered(&again, job_id).await;
     again.pause(job_id).await.unwrap();
     let heard = answered
         .wait_for(|events| events.len() > before + 1)
@@ -2953,6 +2971,9 @@ async fn a_crash_after_completing_restores_every_piece() {
         .wait_for(|events| events.len() > before)
         .await
         .unwrap();
+    // The client has taken that answer: `stopped` is owed only to a tracker
+    // whose `started` it read answered.
+    announces_answered(&again, job_id).await;
     again.pause(job_id).await.unwrap();
     let heard = answered
         .wait_for(|events| events.len() > before + 1)

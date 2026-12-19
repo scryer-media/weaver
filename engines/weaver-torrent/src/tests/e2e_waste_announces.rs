@@ -12,7 +12,7 @@
 //! that changes.
 
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -24,14 +24,15 @@ use anyhow::Context;
 use bytes::Bytes;
 use tempfile::TempDir;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream},
+    net::TcpListener,
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
 };
 
 use crate::{
-    AddTorrent, AddTorrentOptions, Session,
+    AddTorrent, AddTorrentOptions, ConnectionOptions, Session, SessionOptions,
     core::hash_id::Id20,
+    peer_info_reader::tests::Dialed,
     peer_protocol::Handshake,
     storage::StorageFactory,
     tests::{
@@ -90,10 +91,12 @@ fn torrent() -> (Bytes, Arc<Vec<u8>>) {
     (torrent.into(), Arc::new(laid))
 }
 
-/// A peer that has `have` of the pieces and answers each request with the
-/// block asked for, the bytes of `bad` changed. It holds its answers for
-/// piece `hold` until it is handed an empty frame on `send`, and writes any
-/// other frame it is handed as it is, part of a block or a whole one.
+/// A peer at `addr` that has `have` of the pieces and answers each request
+/// with the block asked for, the bytes of `bad` changed. It holds its
+/// answers for piece `hold` until it is handed an empty frame on `send`, and
+/// writes any other frame it is handed as it is, part of a block or a whole
+/// one. It answers the first connection the session dials to `addr`
+/// ([`route_dials`]); any later one is held open and never answered.
 struct Double {
     addr: SocketAddr,
     // Every byte written to the torrent.
@@ -111,15 +114,15 @@ struct Serves {
 }
 
 impl Double {
-    async fn start(
-        ip: IpAddr,
+    // The double, and where the connections dialled to it go.
+    fn start(
+        addr: SocketAddr,
         laid: Arc<Vec<u8>>,
         have: &[u32],
         bad: Option<u32>,
         hold: Option<u32>,
-    ) -> anyhow::Result<Self> {
-        let listener = TcpListener::bind((ip, 0)).await?;
-        let addr = listener.local_addr()?;
+    ) -> (Self, UnboundedSender<DuplexStream>) {
+        let (dialed, conns) = unbounded_channel();
         let mut bitfield = 0u8;
         for piece in have {
             bitfield |= 0x80 >> piece;
@@ -133,20 +136,41 @@ impl Double {
             hold,
         };
         tokio::spawn(serve(
-            listener,
+            addr,
+            conns,
             laid,
             serves,
             wrote.clone(),
             payload.clone(),
             sent,
         ));
-        Ok(Self {
-            addr,
-            wrote,
-            payload,
-            send,
-        })
+        (
+            Self {
+                addr,
+                wrote,
+                payload,
+                send,
+            },
+            dialed,
+        )
     }
+}
+
+/// Hands each connection the session dials, through [`Dialed`], to the
+/// double at the address dialled. A peer's address is the one dialled, so
+/// the doubles stand at addresses of their own whatever the host has bound.
+/// A dial to no double's address is refused: its connection closes.
+fn route_dials(
+    mut dials: UnboundedReceiver<(SocketAddr, DuplexStream)>,
+    doubles: Vec<(SocketAddr, UnboundedSender<DuplexStream>)>,
+) {
+    tokio::spawn(async move {
+        while let Some((addr, conn)) = dials.recv().await {
+            if let Some((_, to)) = doubles.iter().find(|(at, _)| *at == addr) {
+                let _ = to.send(conn);
+            }
+        }
+    });
 }
 
 fn piece_frame(index: u32, begin: u32, data: &[u8]) -> Vec<u8> {
@@ -160,7 +184,9 @@ fn piece_frame(index: u32, begin: u32, data: &[u8]) -> Vec<u8> {
 }
 
 async fn serve(
-    listener: TcpListener,
+    addr: SocketAddr,
+    // Unread past the first, the later connections are held open.
+    mut conns: UnboundedReceiver<DuplexStream>,
     laid: Arc<Vec<u8>>,
     serves: Serves,
     wrote: Arc<AtomicU64>,
@@ -173,12 +199,12 @@ async fn serve(
         mut hold,
     } = serves;
     let mut held: Vec<Vec<u8>> = Vec::new();
-    let (mut conn, _) = listener.accept().await?;
+    let mut conn = conns.recv().await.context("the session is gone")?;
     let mut theirs = [0u8; 68];
     conn.read_exact(&mut theirs).await?;
     let info_hash = Id20::new(theirs[28..48].try_into()?);
     let mut peer_id = [0x44; 20];
-    peer_id[18..].copy_from_slice(&listener.local_addr()?.port().to_be_bytes());
+    peer_id[18..].copy_from_slice(&addr.port().to_be_bytes());
     let mut ours = Handshake::new(info_hash, Id20::new(peer_id));
     ours.reserved = 0;
     let mut hello = [0u8; 68];
@@ -187,7 +213,7 @@ async fn serve(
     // The bitfield, and an unchoke.
     out.extend([0, 0, 0, 2, 5, bitfield, 0, 0, 0, 1, 1]);
     write(&mut conn, &wrote, &out).await?;
-    let (mut read, mut conn) = conn.into_split();
+    let (mut read, mut conn) = tokio::io::split(conn);
     loop {
         tokio::select! {
             frame = sent.recv() => {
@@ -230,7 +256,11 @@ async fn serve(
     }
 }
 
-async fn write(conn: &mut TcpStream, wrote: &AtomicU64, bytes: &[u8]) -> anyhow::Result<()> {
+async fn write(
+    conn: &mut (impl AsyncWrite + Unpin),
+    wrote: &AtomicU64,
+    bytes: &[u8],
+) -> anyhow::Result<()> {
     conn.write_all(bytes).await?;
     wrote.fetch_add(bytes.len() as u64, Ordering::SeqCst);
     Ok(())
@@ -303,27 +333,40 @@ impl Run {
         // The peer with piece 1 alone sends it wrong; the sole sender of a
         // failed piece is banned, by its address, so the peer that sends
         // it right is at another.
-        let bad = Double::start(
-            Ipv4Addr::LOCALHOST.into(),
+        let (bad, to_bad) = Double::start(
+            (Ipv4Addr::new(127, 0, 0, 1), 6881).into(),
             laid.clone(),
             &[1],
             Some(1),
             None,
-        )
-        .await?;
-        let good = Double::start(
-            Ipv6Addr::LOCALHOST.into(),
+        );
+        let (good, to_good) = Double::start(
+            (Ipv4Addr::new(127, 0, 0, 2), 6882).into(),
             laid.clone(),
             &[0, 1, 2],
             None,
             hold,
-        )
-        .await?;
+        );
+        let (dials, dialed) = unbounded_channel();
+        route_dials(dialed, vec![(bad.addr, to_bad), (good.addr, to_good)]);
         let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let url = format!("http://{}/announce", tracker.local_addr()?);
         let mut heard = answering_tracker(tracker, answer_with_peer(bad.addr)?);
         let out = TempDir::with_prefix(name)?;
-        let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+        let session = Session::new_with_opts(
+            out.path().into(),
+            SessionOptions {
+                socket_factory: Arc::new(Dialed(dials)),
+                connect: Some(ConnectionOptions {
+                    enable_tcp: true,
+                    enable_utp: None,
+                    utp_on_demand: false,
+                    peer_opts: None,
+                }),
+                ..tracker_session_opts()?
+            },
+        )
+        .await?;
         let handle = session
             .add_torrent(
                 AddTorrent::from_bytes(torrent),
@@ -485,6 +528,13 @@ async fn test_the_download_cap_is_charged_the_bytes_that_crossed_and_not_the_pad
         .watch_download_granted();
     let session = run.session.ratelimits.watch_download_granted();
     run.session.pause(&run.handle).await?;
+    // A connection gives back the quota it holds as its task ends, which
+    // the pause does not wait for: the run's tasks are waited for here, or
+    // have ended already and are named no longer.
+    let ending = run.handle.shared.ending_run.lock().clone();
+    if let Some(tasks) = ending {
+        tasks.wait().await;
+    }
     let crossed = run.bad.wrote.load(Ordering::SeqCst) + run.good.wrote.load(Ordering::SeqCst);
     assert_eq!(*torrent.borrow(), crossed);
     assert_eq!(*session.borrow(), crossed);

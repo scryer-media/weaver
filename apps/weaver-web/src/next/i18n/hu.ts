@@ -871,6 +871,10 @@ export const nextHu: LocaleDictionary = {
   "next.general.checkForUpdates": "Frissítések keresése",
   "next.general.checkForUpdatesHelp": "A Weaver hatóránként keres új kiadást.",
   "next.general.checkNow": "Ellenőrzés most",
+  "next.general.defaultApp": "Alapértelmezett alkalmazás .nzb fájlokhoz",
+  "next.general.defaultAppTorrents":
+    "Alapértelmezett alkalmazás .nzb, .torrent és magnet hivatkozásokhoz",
+  "next.general.makeDefault": "Beállítás alapértelmezettként",
   "next.general.checking": "Ellenőrzés…",
   "next.general.updateFound": "Elérhető a v{{version}}",
   "next.general.upToDate": "Naprakész · utolsó ellenőrzés: {{time}}",
