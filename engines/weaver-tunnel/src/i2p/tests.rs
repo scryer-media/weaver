@@ -727,6 +727,31 @@ async fn datagrams_are_refused() {
     leg.shutdown().await;
 }
 
+// On the leg's seam, a SAM leg refuses a datagram port with the seam's
+// typed cause and asks the bridge nothing for it: a UDP tracker on I2P is
+// never carried by an external router.
+#[tokio::test]
+async fn the_seam_refuses_a_datagram_port_typed() {
+    use weaver_i2p_proto::session::{DatagramKind, Unsupported};
+
+    let bridge = SamBridgeDouble::new();
+    let leg = leg(&bridge);
+    leg.prepare().await.unwrap();
+    let asked = bridge.state(|state| (state.connects().len(), state.commands().len()));
+    let refused = I2pLeg::bind_datagrams(&leg, 6880).await.err();
+    assert!(matches!(
+        refused,
+        Some(DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(
+            DatagramKind::Raw
+        ))))
+    ));
+    assert_eq!(
+        bridge.state(|state| (state.connects().len(), state.commands().len())),
+        asked
+    );
+    leg.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_refused_stream_is_the_destinations_failure() {
     let bridge = SamBridgeDouble::new();

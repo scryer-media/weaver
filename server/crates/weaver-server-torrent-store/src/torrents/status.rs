@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use weaver_server_net::proxies::ResolvedBy;
 use weaver_server_settings::settings::model::{Seeding, SeedingGoalMode};
 use weaver_torrent::{AnnounceErrorKind, NamedBy, TrackerAnnounce};
+use weaver_tunnel::i2p::session::Fault;
 
 /// What a torrent, or anything asked of one, is refused with while torrents
 /// are turned off.
@@ -190,6 +191,9 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             Some(Err(error)) => match error.kind {
                 AnnounceErrorKind::Refused => TrackerStatus::TrackerError,
                 AnnounceErrorKind::Skipped | AnnounceErrorKind::NoI2p => TrackerStatus::Unreachable,
+                // The route's router does not do what the tracker needs,
+                // as a UDP tracker on I2P over an external router.
+                AnnounceErrorKind::I2p(Fault::Unsupported(_)) => TrackerStatus::Unsupported,
                 AnnounceErrorKind::I2p(_) | AnnounceErrorKind::Failed => TrackerStatus::NotWorking,
             },
         },
@@ -793,6 +797,14 @@ mod tests {
                     weaver_tunnel::i2p::session::Unreached::NotFound,
                 )),
                 TrackerStatus::NotWorking,
+            ),
+            (
+                AnnounceErrorKind::I2p(weaver_tunnel::i2p::session::Fault::Unsupported(
+                    weaver_tunnel::i2p::session::Unsupported::Datagrams(
+                        weaver_tunnel::i2p::session::DatagramKind::Raw,
+                    ),
+                )),
+                TrackerStatus::Unsupported,
             ),
             (AnnounceErrorKind::Failed, TrackerStatus::NotWorking),
             (AnnounceErrorKind::NoI2p, TrackerStatus::Unreachable),
