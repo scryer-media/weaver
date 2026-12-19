@@ -325,6 +325,9 @@ impl StateLoop {
             }
             Event::Seed(result) => {
                 self.seeding = false;
+                // A pass's outcome is reported on the next turn, not at the
+                // next report period; passes are minutes apart.
+                self.report = self.report.min(env.now());
                 if a.import_seed(env, result).is_err() {
                     check(&a.caps, a.generation)?;
                     if a.retry.at.is_none() {

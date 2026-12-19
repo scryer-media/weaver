@@ -1580,3 +1580,64 @@ async fn a_router_with_dead_ssu2_is_reached_over_ntcp2_on_fallback_and_then_dire
     assert!(state.links.pending.is_empty());
     assert_eq!(peer.net.queued().tcp, 1);
 }
+
+/// Records the order a reseed pass asks its sources in; every fetch fails,
+/// so each pass asks all of them and the router retries after its back-off.
+struct Order(watch::Sender<Vec<SourceId>>);
+impl Bootstrap for Order {
+    fn sources(&self) -> Vec<SourceId> {
+        (0..8).map(SourceId).collect()
+    }
+    fn fetch(
+        &self,
+        source: SourceId,
+        _: usize,
+    ) -> BoxFuture<'_, std::result::Result<Routed<Bytes>, BootstrapError>> {
+        self.0.send_modify(|asked| asked.push(source));
+        Box::pin(async { Err(BootstrapError::Name) })
+    }
+}
+
+#[tokio::test]
+async fn each_reseed_pass_of_a_running_router_draws_its_own_source_order() {
+    const SOURCES: usize = 8;
+    const PASSES: usize = 4;
+    let mut first_asked = Vec::new();
+    for seed in [7, 8] {
+        let (asked, seen) = watch::channel(Vec::new());
+        let (sim, _, _net, configured) = configured_fixture(Arc::new(Order(asked)), true);
+        let clock = Clock(Arc::new(Mutex::new(sim.env(seed))));
+        let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
+        let control = configured.serve(clock, vec![signer]).await.unwrap();
+        let mut status = control.diagnostics();
+        for pass in 1..=PASSES {
+            // The end of a pass is reported on the router's next turn.
+            status
+                .wait_for(|s| s.bootstrap.failed >= pass as u64)
+                .await
+                .unwrap();
+            if pass < PASSES {
+                // Past the longest back-off; an unchanged apply wakes the
+                // loop to read the moved clock and start the next pass.
+                sim.advance(Duration::from_secs(1801));
+                control.apply(control.initial).await.unwrap();
+            }
+        }
+        let order = seen.borrow().clone();
+        control.shutdown().await.unwrap();
+        assert!(order.len() >= SOURCES * PASSES, "{order:?}");
+        let passes: Vec<_> = order.chunks(SOURCES).take(PASSES).collect();
+        for pass in &passes {
+            let mut sorted = pass.to_vec();
+            sorted.sort_by_key(|id| id.0);
+            assert_eq!(sorted, (0..8).map(SourceId).collect::<Vec<_>>(), "{pass:?}");
+        }
+        let firsts: Vec<_> = passes.iter().map(|pass| pass[0]).collect();
+        assert!(
+            firsts.iter().any(|&f| f != firsts[0]),
+            "seed {seed}: {firsts:?}"
+        );
+        first_asked.push(firsts[0]);
+    }
+    assert_ne!(first_asked[0], first_asked[1]);
+}
