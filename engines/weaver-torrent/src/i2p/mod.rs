@@ -45,6 +45,14 @@ use crate::tracker::{AnnounceArgs, AnnounceContribution, TrackerPeer, on_i2p};
 use crate::type_aliases::BoxAsyncReadVectored;
 use crate::vectored_traits::AsyncReadVectored;
 
+/// The least interval a tracker on I2P is announced to at, over HTTP or
+/// UDP: i2psnark's (TrackerClient.java:88,963,1006;
+/// UDPTrackerClient.java:87,538-539). A longer interval or min interval
+/// the tracker gives is waited out; i2psnark's longest for a UDP tracker,
+/// 8 hours (UDPTrackerClient.java:88), is not taken.
+pub(crate) const TRACKER_MIN_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(15 * 60);
+
 /// The session's I2P transport: its outgoing links, and the acceptor of
 /// its incoming ones.
 pub(crate) struct I2pTransport {

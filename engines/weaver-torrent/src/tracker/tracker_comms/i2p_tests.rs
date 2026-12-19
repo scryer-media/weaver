@@ -1194,6 +1194,104 @@ async fn a_udp_tracker_on_i2p_is_announced_to_no_sooner_than_15_minutes() {
     }
 }
 
+/// A route whose I2P is `endpoint`: a tracker's stream opens on the fake
+/// network, in memory.
+struct OnFakeI2p(Arc<FakeEndpoint>);
+
+impl HttpClients for OnFakeI2p {
+    fn client(
+        &self,
+        _: Option<HttpTarget<'_>>,
+        _: &ClientShape,
+    ) -> anyhow::Result<reqwest::Client> {
+        anyhow::bail!("the route reaches I2P alone, through its leg")
+    }
+
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        Some(Arc::clone(&self.0) as Arc<dyn I2pLeg>)
+    }
+}
+
+/// The next announce a tracker on the fake network hears, unanswered: its
+/// stream and query string.
+async fn heard_on_i2p(
+    listener: &dyn weaver_tunnel::pipe::InboundListener,
+) -> (weaver_tunnel::pipe::DialedStream, String) {
+    use tokio::io::AsyncReadExt;
+    let mut stream = listener.accept().await.unwrap().stream;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !buf.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut chunk).await.unwrap();
+        assert_ne!(n, 0, "the stream closed before the request was read");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let request = String::from_utf8(buf).unwrap();
+    let target = request.split(' ').nth(1).unwrap();
+    (stream, target.split_once('?').unwrap().1.to_owned())
+}
+
+// An HTTP tracker on I2P that gives an interval under 15 minutes hears its
+// next announce 15 minutes after its answer, as a UDP tracker on I2P does
+// (i2psnark, TrackerClient.java:88,963); a longer interval, or a longer
+// min interval, is waited out.
+#[tokio::test(start_paused = true)]
+async fn an_http_tracker_on_i2p_is_announced_to_no_sooner_than_15_minutes() {
+    use tokio::io::AsyncWriteExt;
+    use weaver_tunnel::i2p::B32Host;
+    for (given, min, waited) in [
+        (60u64, None, 15 * 60u64),
+        (10 * 60 * 60, None, 10 * 60 * 60),
+        (60, Some(20 * 60u64), 20 * 60),
+    ] {
+        let net = FakeI2p::default();
+        let endpoint = net.endpoint(7);
+        let i2p = transport(&endpoint);
+        let tracker = net.endpoint(9);
+        let listener = tracker.listen().await.unwrap();
+        let stats = manual();
+        let stopped = StoppedAnnounces::default();
+        let token = CancellationToken::new();
+        let url: Url = format!("http://{}/announce", tracker.hash().unwrap().b32_host())
+            .parse()
+            .unwrap();
+        let (peers, _status) = start(
+            &url,
+            Arc::new(OnFakeI2p(Arc::clone(&endpoint))),
+            Some(&i2p),
+            Arc::new(Counting::default()),
+            &stats,
+            &stopped,
+            &token,
+        )
+        .await;
+
+        let (mut stream, q) = heard_on_i2p(&*listener).await;
+        assert_eq!(query_param(&q, "event"), Some("started"));
+        let body = match min {
+            Some(min) => format!("d8:intervali{given}e12:min intervali{min}e5:peers0:e"),
+            None => format!("d8:intervali{given}e5:peers0:e"),
+        };
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        drop(stream);
+        let answered = Instant::now();
+
+        let (_, q) = heard_on_i2p(&*listener).await;
+        assert_eq!(
+            answered.elapsed(),
+            Duration::from_secs(waited),
+            "{given} s, min {min:?}"
+        );
+        assert_eq!(query_param(&q, "event"), None);
+        drop(peers);
+        token.cancel();
+    }
+}
+
 // A UDP tracker on I2P over a leg whose router sends no datagrams, as a
 // SAM bridge's, fails with the router's typed cause and is shown so; no
 // other route or tracker is tried in its place.

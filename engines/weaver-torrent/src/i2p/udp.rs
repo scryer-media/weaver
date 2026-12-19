@@ -15,7 +15,8 @@
 //! - A tracker's connection id lasts the lifetime its connect reply gives,
 //!   60 s when it gives none and never less (udp-announces.rst:219-227;
 //!   UDPTrackerClient.java:80,514-533).
-//! - A tracker's interval is raised to 15 minutes ([`MIN_INTERVAL`]).
+//! - A tracker's interval is raised to 15 minutes
+//!   ([`super::TRACKER_MIN_INTERVAL`]), as an HTTP tracker's on I2P is.
 //! - One connect to a tracker is in progress at a time; an announce that
 //!   waited on one that failed sends none of its own
 //!   (UDPTrackerClient.java:203-247). A connect has three quarters of the
@@ -57,12 +58,6 @@ pub(crate) const PORT: u16 = 6880;
 
 /// A tracker's port when its URL names none (udp-announces.rst:166-170).
 pub(crate) const DEFAULT_TRACKER_PORT: u16 = 6969;
-
-/// The least interval a UDP tracker on I2P is announced to at: i2psnark's
-/// (UDPTrackerClient.java:87,538-539; TrackerClient.java:88,1006). Its
-/// longest, 8 hours (UDPTrackerClient.java:88), is not taken: a longer
-/// interval the tracker gives is waited out.
-pub(crate) const MIN_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// A connection id's lifetime when the tracker gives none, and the least it
 /// may give.

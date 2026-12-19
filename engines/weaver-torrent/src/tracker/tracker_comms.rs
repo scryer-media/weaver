@@ -3253,7 +3253,17 @@ impl TrackerComms {
             asked.elapsed(),
             result.as_ref().map_or(0, |announced| announced.peers.len()),
         );
-        result.map_err(without_url)
+        // A tracker on I2P, over HTTP or UDP, is announced to no sooner
+        // than i2psnark announces to one.
+        let on_i2p = protocol::on_i2p(tracker.url());
+        result
+            .map(|mut announced| {
+                if on_i2p {
+                    announced.interval = announced.interval.max(crate::i2p::TRACKER_MIN_INTERVAL);
+                }
+                announced
+            })
+            .map_err(without_url)
     }
 }
 
@@ -3690,7 +3700,7 @@ impl UdpTracker {
         trace!(len = answer.peers.len(), "received announce response");
         Ok(Announced {
             peers: answer.peers.into_iter().map(TrackerPeer::I2p).collect(),
-            interval: Duration::from_secs(answer.interval.into()).max(udp::MIN_INTERVAL),
+            interval: Duration::from_secs(answer.interval.into()),
             min_interval: UDP_MIN_INTERVAL,
             seeders: Some(answer.seeders),
             leechers: Some(answer.leechers),
