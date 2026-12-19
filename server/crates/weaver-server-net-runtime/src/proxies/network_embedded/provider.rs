@@ -190,11 +190,6 @@ impl TunnelProvider for Provider {
 }
 #[async_trait::async_trait]
 impl I2pLeg for Provider {
-    fn check_tracker_name(&self, host: &str) -> Result<(), weaver_tunnel::i2p::UnknownTrackerName> {
-        self.0
-            .current()
-            .map_or(Ok(()), |leg| leg.check_tracker_name(host))
-    }
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.0.state.subscribe()
     }

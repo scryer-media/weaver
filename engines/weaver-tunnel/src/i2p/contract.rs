@@ -94,6 +94,21 @@ fn failed<T>(result: &Result<T, DialError>) -> String {
     }
 }
 
+/// What the leg answered a dial by host that it refused: the router's
+/// fault, carried whole.
+pub fn dial_fault<T>(result: &Result<T, TunnelError>) -> Option<Fault> {
+    let Err(error) = result else {
+        return None;
+    };
+    match crate::HopFault::of(error)? {
+        crate::HopFault::Dial(failed) => match **failed {
+            DialError::I2p(fault) => Some(fault),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 async fn up(network: &impl I2pNetwork) -> LegUnderTest {
     let leg = network.leg(network.options());
     leg.route.prepare().await.expect("a session comes up");
@@ -391,10 +406,12 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
         "example.com",
         "bad name.i2p",
     ] {
-        assert!(matches!(
-            idle.route.dial(host, 80).await,
-            Err(TunnelError::Dial { .. })
-        ));
+        let dialed = idle.route.dial(host, 80).await;
+        assert!(
+            matches!(dial_fault(&dialed), Some(Fault::Name(_))),
+            "{host}: {:?}",
+            dialed.err()
+        );
     }
     assert!(network.sessions_asked().is_empty());
     assert_eq!(*idle.leg.session_state().borrow(), SessionState::Down);
@@ -438,7 +455,7 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
     for host in ["missing.i2p", "example.com"] {
         let dialed = leg.route.dial(host, 80).await;
         assert!(
-            matches!(dialed, Err(TunnelError::Dial { .. })),
+            dial_fault(&dialed).is_some_and(|fault| fault.is_destinations()),
             "{host}: {:?}",
             dialed.err()
         );

@@ -190,9 +190,7 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             Some(Err(error)) => match error.kind {
                 AnnounceErrorKind::Refused => TrackerStatus::TrackerError,
                 AnnounceErrorKind::Skipped | AnnounceErrorKind::NoI2p => TrackerStatus::Unreachable,
-                AnnounceErrorKind::UnknownI2pName
-                | AnnounceErrorKind::I2p(_)
-                | AnnounceErrorKind::Failed => TrackerStatus::NotWorking,
+                AnnounceErrorKind::I2p(_) | AnnounceErrorKind::Failed => TrackerStatus::NotWorking,
             },
         },
         updating: announce.in_flight,
@@ -790,7 +788,6 @@ mod tests {
         for (kind, status) in [
             (AnnounceErrorKind::Refused, TrackerStatus::TrackerError),
             (AnnounceErrorKind::Skipped, TrackerStatus::Unreachable),
-            (AnnounceErrorKind::UnknownI2pName, TrackerStatus::NotWorking),
             (
                 AnnounceErrorKind::I2p(weaver_tunnel::i2p::session::Fault::Unreached(
                     weaver_tunnel::i2p::session::Unreached::NotFound,

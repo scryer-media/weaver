@@ -8,18 +8,11 @@ use weaver_tunnel::TunnelError;
 use weaver_tunnel::i2p::{I2pLeg, Peer, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, InboundListener};
 
-// A leg that knows no tracker named `missing.i2p`, and is asked nothing
-// else.
+// A leg's I2P that is asked nothing.
 struct NamedOnly;
 
 #[async_trait::async_trait]
 impl I2pLeg for NamedOnly {
-    fn check_tracker_name(&self, host: &str) -> Result<(), weaver_tunnel::i2p::UnknownTrackerName> {
-        if host == "missing.i2p" {
-            return Err(weaver_tunnel::i2p::UnknownTrackerName);
-        }
-        Ok(())
-    }
     fn session_state(&self) -> watch::Receiver<SessionState> {
         watch::channel(SessionState::Down).1
     }
@@ -34,8 +27,10 @@ impl I2pLeg for NamedOnly {
     }
 }
 
+// A leg that reaches I2P builds no client: a host off I2P, or any host at
+// all, is refused before a client is built, as the route cannot reach it.
 #[test]
-fn missing_tracker_name_survives_the_route_without_building_an_http_client() {
+fn a_leg_on_i2p_builds_no_http_client() {
     use super::{LegClients, LegKind};
     use weaver_torrent::{
         AnnounceError, AnnounceErrorKind, ClientShape, ClientUse, HttpClients, HttpTarget,
@@ -65,16 +60,26 @@ fn missing_tracker_name_survives_the_route_without_building_an_http_client() {
         LegKind::Ladder,
         Arc::new(Revocable::new(Arc::new(Stage(leg)))),
     );
-    let target = HttpTarget {
-        host: "missing.i2p",
-        port: 80,
-        addrs: &[],
-    };
-    let shape = ClientShape::of(ClientUse::Tracker { title_case: false });
-    let error = clients.client(Some(target), &shape).unwrap_err();
-    assert_eq!(
-        AnnounceError::from(&error).kind,
-        AnnounceErrorKind::UnknownI2pName
-    );
+    let tracker = ClientShape::of(ClientUse::Tracker { title_case: false });
+    for (host, shape) in [
+        ("tracker.example", &tracker),
+        ("192.0.2.1", &tracker),
+        ("tracker.i2p", &tracker),
+        ("seed.example", &ClientShape::FETCH),
+        ("gateway.example", &ClientShape::GATEWAY),
+    ] {
+        let target = HttpTarget {
+            host,
+            port: 80,
+            addrs: &[],
+        };
+        let error = clients.client(Some(target), shape).unwrap_err();
+        assert_eq!(
+            AnnounceError::from(&error).kind,
+            AnnounceErrorKind::Skipped,
+            "{host}"
+        );
+    }
+    assert!(clients.client(None, &ClientShape::FETCH).is_err());
     assert_eq!(clients.built(), 0);
 }

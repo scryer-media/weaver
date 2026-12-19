@@ -230,7 +230,7 @@ impl Dialer for Revocable {
     // sending and receiving when the leg is revoked.
     fn bind_local_udp(&self, local: std::net::SocketAddr) -> Option<std::io::Result<LocalUdp>> {
         if self.is_revoked() {
-            return Some(Err(std::io::Error::other("the leg was revoked")));
+            return Some(Err(revoked_io()));
         }
         Some(self.inner.bind_local_udp(local)?.map(|bound| LocalUdp {
             socket: bound.socket,
@@ -240,14 +240,14 @@ impl Dialer for Revocable {
     // Where the leg leaves toward `to`, while it is not revoked.
     fn source_toward(&self, to: std::net::SocketAddr) -> Option<std::io::Result<std::net::IpAddr>> {
         if self.is_revoked() {
-            return Some(Err(std::io::Error::other("the leg was revoked")));
+            return Some(Err(revoked_io()));
         }
         self.inner.source_toward(to)
     }
     // The leg's IPv6 sources, while it is not revoked.
     fn ipv6_sources(&self) -> Option<std::io::Result<crate::egress::Ipv6Sources>> {
         if self.is_revoked() {
-            return Some(Err(std::io::Error::other("the leg was revoked")));
+            return Some(Err(revoked_io()));
         }
         self.inner.ipv6_sources()
     }
@@ -328,9 +328,6 @@ struct RevocableI2p {
 
 #[async_trait::async_trait]
 impl crate::i2p::I2pLeg for RevocableI2p {
-    fn check_tracker_name(&self, host: &str) -> Result<(), crate::i2p::UnknownTrackerName> {
-        self.leg.check_tracker_name(host)
-    }
     fn session_state(&self) -> tokio::sync::watch::Receiver<crate::i2p::SessionState> {
         self.leg.session_state()
     }
@@ -353,6 +350,11 @@ impl crate::i2p::I2pLeg for RevocableI2p {
 
 fn revoked_open() -> TunnelError {
     crate::HopFault::Revoked.engine()
+}
+
+// A socket asked of a revoked leg: the cause is the fault, not its words.
+fn revoked_io() -> std::io::Error {
+    std::io::Error::other(crate::HopFault::Revoked)
 }
 
 // A leg's datagrams: nothing binds or resolves through them once the leg is

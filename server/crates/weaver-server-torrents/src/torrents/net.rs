@@ -1613,8 +1613,13 @@ pub fn tracker_client(
     bridge: Option<PathBridge>,
     seeds: Option<SeedBridge>,
 ) -> Result<Arc<dyn HttpClients>, String> {
+    // A leg that reaches I2P has no bridge and builds no client: its
+    // requests ride its I2P.
+    let on_i2p = Arc::clone(&dialer).i2p().is_some();
     let bridge = match (kind, bridge) {
-        (LegKind::Ladder, None) => return Err("a ladder leg needs its bridge".into()),
+        (LegKind::Ladder, None) if !on_i2p => {
+            return Err("a ladder leg needs its bridge".into());
+        }
         (LegKind::Ladder, bridge) => bridge,
         _ => None,
     };
@@ -1628,9 +1633,11 @@ pub fn tracker_client(
     };
     let clients = LegClients::new(base, bridge, kind.clone(), dialer).with_seeds(seeds);
     // A leg whose clients cannot be built does not open.
-    let _ = clients
-        .client(None, &ClientShape::FETCH)
-        .map_err(|error| format!("{error:#}"))?;
+    if !on_i2p {
+        let _ = clients
+            .client(None, &ClientShape::FETCH)
+            .map_err(|error| format!("{error:#}"))?;
+    }
     Ok(Arc::new(clients))
 }
 
@@ -1913,14 +1920,12 @@ where
         target: Option<HttpTarget<'_>>,
         shape: &ClientShape,
     ) -> anyhow::Result<reqwest::Client> {
-        // The HTTP bridge cannot convey a typed destination error. Check
-        // the current leg's local names before using even a cached client.
-        if matches!(shape.used_for, ClientUse::Tracker { .. })
-            && let Some(target) = &target
-            && target.addrs.is_empty()
-            && let Some(leg) = self.dialer.clone().i2p()
-        {
-            leg.check_tracker_name(target.host)?;
+        // A leg that reaches I2P carries its `.i2p` requests on streams its
+        // I2P opens, never on a client: a client asked of it is for a host
+        // off I2P, which the leg cannot reach, and it is refused before one
+        // is built, kept or handed out.
+        if Arc::clone(&self.dialer).i2p().is_some() {
+            return Err(weaver_torrent::network::OffI2p.into());
         }
         let key = target.map_or_else(
             || (String::new(), 0, Vec::new(), shape.clone()),

@@ -267,8 +267,12 @@ impl Socks5Front {
         port: u16,
         outcome: Arc<crate::bridge::ConnectionOutcome>,
     ) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let wait = dial_wait(self.timeout, host);
-        match tokio::time::timeout(wait, self.provider.dial_observed(host, port, outcome)).await {
+        match tokio::time::timeout(
+            self.timeout,
+            self.provider.dial_observed(host, port, outcome),
+        )
+        .await
+        {
             Ok(result) => result,
             Err(_) => Err(TunnelError::Dial {
                 host: host.to_owned(),
@@ -417,20 +421,6 @@ impl Socks5Front {
     }
 }
 
-// How long the front waits for a dial to `host`. An I2P open answers with
-// its cause within the router's bound, so an `.i2p` name is given that
-// bound and a margin, and the router's cause, not this timer, ends it.
-fn dial_wait(timeout: Duration, host: &str) -> Duration {
-    const MARGIN: Duration = Duration::from_secs(5);
-    let on_i2p = host
-        .get(host.len().saturating_sub(4)..)
-        .is_some_and(|tail| tail.eq_ignore_ascii_case(".i2p"));
-    match on_i2p {
-        true => timeout.max(weaver_i2p_router::address::OPEN_BOUND + MARGIN),
-        false => timeout,
-    }
-}
-
 // Map a dial failure onto the closest SOCKS5 reply code. reqwest reports every
 // one of these as a connect error, which is what makes the proxy-hop
 // classification in `transport_proxy` fire.
@@ -569,58 +559,6 @@ mod tests {
                 .push(proxy_config_id.to_string());
         }
         fn host_key_pinned(&self, _proxy_config_id: &str, _fingerprint: &str) {}
-    }
-
-    // A tunnel that answers every dial with `error` after `after`.
-    struct SlowProvider {
-        after: Duration,
-        error: TunnelError,
-    }
-
-    #[async_trait::async_trait]
-    impl TunnelProvider for SlowProvider {
-        async fn dial(&self, _: &str, _: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-            tokio::time::sleep(self.after).await;
-            Err(self.error.clone())
-        }
-
-        fn describe(&self) -> String {
-            "slow tunnel".to_string()
-        }
-    }
-
-    // An I2P open that takes the router's whole bound ends with the
-    // router's cause, not the front's timer; any other name keeps the
-    // front's own wait.
-    #[tokio::test(start_paused = true)]
-    async fn an_i2p_open_that_takes_the_router_bound_ends_with_its_cause() {
-        let cause = TunnelError::Dial {
-            host: "I2P destination".into(),
-            port: 80,
-            cause: crate::error::DialCause::Unreachable,
-        };
-        let front = Socks5Front::new(
-            Arc::new(SlowProvider {
-                after: weaver_i2p_router::address::OPEN_BOUND,
-                error: cause,
-            }),
-            Arc::new(crate::provider::NoopTunnelObserver),
-            "route".to_string(),
-            Duration::from_secs(60),
-        );
-        let cause = |result: Result<Box<dyn TunnelStream>, TunnelError>| match result {
-            Err(TunnelError::Dial { cause, .. }) => cause,
-            Err(other) => panic!("not a dial error: {other}"),
-            Ok(_) => panic!("the dial was reached"),
-        };
-        for host in ["tracker.i2p", "TRACKER.I2P"] {
-            let answered = front.dial_target(host, 80, Arc::default()).await;
-            assert_eq!(cause(answered), crate::error::DialCause::Unreachable);
-        }
-        let elsewhere = front
-            .dial_target("tracker.example", 80, Arc::default())
-            .await;
-        assert_eq!(cause(elsewhere), crate::error::DialCause::TunnelSilent);
     }
 
     async fn start_front(

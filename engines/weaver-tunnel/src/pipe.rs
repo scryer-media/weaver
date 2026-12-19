@@ -2143,18 +2143,9 @@ impl SessionHop {
         })
     }
 
-    // How long a dial through the hop may take. An I2P open answers with
-    // its cause within the router's bound: the hop waits a little past it,
-    // so that cause, and not this wait, ends the dial.
+    // How long a dial through the hop may take.
     fn window(&self) -> Duration {
-        const I2P_MARGIN: Duration = Duration::from_secs(2);
-        let window = self.inner.budget().saturating_add(self.timeout);
-        match self.provider.kind() {
-            Some(crate::metrics::TunnelKind::I2p) => {
-                window.max(weaver_i2p_router::address::OPEN_BOUND + I2P_MARGIN)
-            }
-            _ => window,
-        }
+        self.inner.budget().saturating_add(self.timeout)
     }
     // A wait on the hop that ran out: on a session still coming up, the
     // provider's word for why; otherwise the wait's own.
@@ -2195,14 +2186,15 @@ type I2pOpen<'a> = Pin<Box<dyn Future<Output = Result<Dialed, DialError>> + Send
 
 enum SessionDial<'a> {
     Named(&'a Target, &'a [String]),
-    I2p(I2pOpen<'a>),
+    // An open on the hop's I2P leg, for `target` when a caller named one.
+    I2p(I2pOpen<'a>, Option<&'a Target>),
 }
 
 impl SessionHop {
     async fn dial_i2p(&self, open: I2pOpen<'_>) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
         self.prepare_carrier().await?;
-        self.dial_to(SessionDial::I2p(open), started, Duration::ZERO)
+        self.dial_to(SessionDial::I2p(open, None), started, Duration::ZERO)
             .await
     }
     // `destination` as an error through this hop names it: an I2P leg's
@@ -2235,7 +2227,7 @@ impl SessionHop {
         };
         let target = match &dial {
             SessionDial::Named(target, _) => Some(*target),
-            SessionDial::I2p(_) => None,
+            SessionDial::I2p(_, target) => *target,
         };
         let purpose = target.map_or(&Purpose::Torrent, |target| &target.purpose);
         let buffers = socket_buffers(purpose);
@@ -2277,8 +2269,9 @@ impl SessionHop {
                 .saturating_sub(started.elapsed().saturating_sub(resolved))
         };
         let mut tried = "";
+        let i2p = matches!(dial, SessionDial::I2p(..));
         let connected = match dial {
-            SessionDial::I2p(open) => tokio::time::timeout(remaining(), async {
+            SessionDial::I2p(open, _) => tokio::time::timeout(remaining(), async {
                 provider
                     .prepare()
                     .await
@@ -2332,13 +2325,10 @@ impl SessionHop {
             Err(error) => {
                 let error = if waited {
                     match target {
-                        Some(target) => unanswered(target, &self.shown(tried), self.id),
-                        None => DialError::Destination(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            format!(
-                                "I2P destination did not answer in time through proxy {}",
-                                self.id
-                            ),
+                        Some(target) if !i2p => unanswered(target, &self.shown(tried), self.id),
+                        // The open was sent and no answer came back in time.
+                        _ => DialError::I2p(weaver_i2p_proto::session::Fault::Unreached(
+                            weaver_i2p_proto::session::Unreached::Unanswered,
                         )),
                     }
                 } else {
@@ -2475,6 +2465,15 @@ impl Dialer for SessionHop {
         let resolving = tokio::time::Instant::now();
         let destinations = hop_destinations(self, target).await?;
         let resolved = resolving.elapsed();
+        // An I2P leg's naming hands the name on, as recorded above; the leg
+        // opens it as its consumers open peers, and the router finds it.
+        if let Some(leg) = self.provider.i2p() {
+            let peer = crate::i2p::Peer::of_host(&target.host).checked()?;
+            let open = Box::pin(async move { leg.open(peer, target.port).await });
+            return self
+                .dial_to(SessionDial::I2p(open, Some(target)), started, resolved)
+                .await;
+        }
         self.dial_to(SessionDial::Named(target, &destinations), started, resolved)
             .await
     }

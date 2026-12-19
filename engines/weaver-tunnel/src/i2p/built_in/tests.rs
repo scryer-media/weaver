@@ -41,20 +41,23 @@ async fn cancelled_prepare_and_shutdown_while_starting_do_not_publish_a_session(
 async fn shutdown_invalidates_listener_and_non_i2p_dials_never_open_the_router() {
     let network = Network::new();
     let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
-    assert_eq!(
-        leg.check_tracker_name("not-known.i2p"),
-        Err(crate::i2p::UnknownTrackerName)
-    );
-    for host in [
-        "127.0.0.1",
-        "localhost",
-        "unrouted.example",
-        "not-known.i2p",
+    for (host, cause) in [
+        ("127.0.0.1", NameFault::Invalid),
+        ("localhost", NameFault::Invalid),
+        ("unrouted.example", NameFault::Invalid),
+        ("not-known.i2p", NameFault::Unknown),
     ] {
-        assert!(matches!(
-            leg.dial(host, 80).await,
-            Err(TunnelError::Dial { .. })
-        ));
+        let Err(error) = leg.dial(host, 80).await else {
+            panic!("{host} was dialled")
+        };
+        assert!(
+            matches!(
+                crate::HopFault::of(&error),
+                Some(crate::HopFault::Dial(failed))
+                    if matches!(**failed, DialError::I2p(Fault::Name(said)) if said == cause)
+            ),
+            "{host}: {error}"
+        );
     }
     assert!(network.sessions_asked().is_empty());
     assert!(leg.bind_datagrams(80).await.is_err());
@@ -164,12 +167,5 @@ fn an_open_failure_names_its_cause_in_the_dial_error() {
     assert!(matches!(
         failed(Error::Name(names::Error::UnknownName)),
         DialError::I2p(Fault::Name(NameFault::Unknown))
-    ));
-    assert!(matches!(
-        refused(Error::Open(Unreached::NotFound), 6881),
-        TunnelError::Dial {
-            cause: crate::error::DialCause::Unreachable,
-            ..
-        }
     ));
 }

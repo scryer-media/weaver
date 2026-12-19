@@ -571,8 +571,10 @@ impl Routes for NetworkRoutes {
                 .network()
                 .torrent_leg(plan.scope, plan.exit, peers, self.timeout)?,
         };
+        // A leg that reaches I2P carries its HTTP on its I2P, so it starts
+        // no bridge.
         let bridge = match plan.kind {
-            LegKind::Ladder => Some(leg.bridge()?),
+            LegKind::Ladder if leg.i2p().is_none() => Some(leg.bridge()?),
             _ => None,
         };
         OpenLeg::on(plan.kind.clone(), leg.dialer(), bridge, Some(leg))

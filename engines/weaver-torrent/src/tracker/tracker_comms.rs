@@ -1437,10 +1437,9 @@ pub enum AnnounceErrorKind {
     /// `errors::tracker_failure`).
     Refused,
     /// No address of the tracker is of a family the session connects over
-    /// (libtorrent `errors::announce_skipped`).
+    /// (libtorrent `errors::announce_skipped`), or one off I2P on a route
+    /// that reaches I2P alone.
     Skipped,
-    /// This I2P leg has no local entry for the named tracker.
-    UnknownI2pName,
     /// Anything else: no answer, an answer that does not parse, a filtered
     /// address, a tracker on I2P while the route's I2P has no destination
     /// yet.
@@ -1468,22 +1467,16 @@ impl std::fmt::Display for AnnounceError {
 
 impl From<&anyhow::Error> for AnnounceError {
     fn from(e: &anyhow::Error) -> Self {
-        if let Some(missing) = e.downcast_ref::<weaver_tunnel::i2p::UnknownTrackerName>() {
-            return Self {
-                kind: AnnounceErrorKind::UnknownI2pName,
-                message: missing.to_string(),
-            };
-        }
         let refused = e.chain().find_map(|c| c.downcast_ref::<Refused>());
-        let skipped = e
+        let http = e
             .chain()
-            .any(|c| c.downcast_ref::<Unreachable>() == Some(&Unreachable::Family));
+            .find_map(|c| c.downcast_ref::<crate::i2p::http::HttpFault>());
+        let skipped = e.chain().any(|c| {
+            c.downcast_ref::<Unreachable>() == Some(&Unreachable::Family)
+                || c.is::<crate::core::net::OffI2p>()
+        }) || matches!(http, Some(crate::i2p::http::HttpFault::OffI2p));
         let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
-        if let Some(fault) = e
-            .chain()
-            .find_map(|c| c.downcast_ref::<crate::i2p::http::HttpFault>())
-            .and_then(crate::i2p::http::HttpFault::router)
-        {
+        if let Some(fault) = http.and_then(crate::i2p::http::HttpFault::router) {
             return Self {
                 kind: AnnounceErrorKind::I2p(fault),
                 message: format!("{e:#}"),

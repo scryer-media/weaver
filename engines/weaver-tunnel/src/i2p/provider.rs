@@ -36,7 +36,6 @@ use crate::{
     HopFault, ReadMark, TunnelError, TunnelProvider, TunnelStream,
     bridge::ConnectionOutcome,
     endpoint::{DatagramSocket, EndpointTransport},
-    error::{DialCause, NameFault},
     pipe::{
         DialError, DialPath, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity,
         PortForwarding,
@@ -210,30 +209,6 @@ fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// `host` as a name the router resolves: lowercase, ending in `.i2p`,
-// letters, digits, `-` and `.` only. Anything else is refused before a byte
-// is sent, so nothing but an I2P name ever leaves through this leg.
-fn checked_name(host: &str, port: u16) -> Result<String, TunnelError> {
-    let refused = || TunnelError::Dial {
-        host: host.into(),
-        port,
-        cause: DialCause::Name(NameFault::Invalid),
-    };
-    let Some(label) = strip_suffix_ignore_case(host, ".i2p") else {
-        return Err(refused());
-    };
-    if label.is_empty() || host.len() > MAX_NAME {
-        return Err(refused());
-    }
-    if !host
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
-    {
-        return Err(refused());
-    }
-    Ok(host.to_ascii_lowercase())
-}
-
 // What an I2P leg answers a caller asking it for datagrams: SAM streams
 // are all it carries.
 pub(crate) fn no_datagrams() -> TunnelError {
@@ -249,27 +224,6 @@ pub(crate) fn shown(host: &str) -> String {
     } else {
         "an I2P destination".into()
     }
-}
-
-// What STREAM CONNECT names for `host`: a whole destination, bare or with
-// `.i2p` after it, as its base64; anything shorter as a checked name. Nothing
-// else is dialled.
-fn connect_target(host: &str, port: u16) -> Result<String, TunnelError> {
-    let bare = strip_suffix_ignore_case(host, ".i2p").unwrap_or(host);
-    if bare.len() < FULL_DESTINATION {
-        return checked_name(host, port);
-    }
-    let refused = || TunnelError::Dial {
-        host: shown(host),
-        port,
-        cause: DialCause::Name(NameFault::Invalid),
-    };
-    if bare.len() > sam::MAX_COMMAND {
-        return Err(refused());
-    }
-    Destination::from_base64(bare)
-        .map(|destination| destination.as_base64().to_owned())
-        .map_err(|_| refused())
 }
 
 impl I2pTunnelProvider {
@@ -323,8 +277,10 @@ impl I2pTunnelProvider {
     /// Looks `host`, a `.i2p` or `.b32.i2p` name, up at the router, on the
     /// control connection, one lookup at a time. Nothing is cached. Dials do
     /// not use this: they name the host to the router in STREAM CONNECT.
-    pub async fn lookup(&self, host: &str) -> Result<Destination, TunnelError> {
-        self.shared.lookup(&checked_name(host, 0)?, 0).await
+    pub async fn lookup(&self, host: &str) -> Result<Destination, DialError> {
+        weaver_i2p_proto::session::check_name(host)
+            .map_err(|fault| DialError::I2p(Fault::Name(fault)))?;
+        self.shared.lookup(&host.to_ascii_lowercase()).await
     }
 
     /// Opens a stream to `peer`. SAM 3.1 streams carry no port, so `port`
@@ -364,20 +320,6 @@ impl Shared {
             source: Some(Box::new(error)),
         }
         .engine()
-    }
-
-    // A failure to reach `host` through a working bridge: the destination's,
-    // when the bridge says the peer or name could not be reached.
-    fn stream_error(&self, host: &str, port: u16, error: SamError) -> TunnelError {
-        if error.is_unreachable() {
-            TunnelError::Dial {
-                host: shown(host),
-                port,
-                cause: DialCause::Unreachable,
-            }
-        } else {
-            self.bridge_error(error)
-        }
     }
 
     fn not_up(&self) -> TunnelError {
@@ -629,28 +571,27 @@ impl Shared {
         self.state.send_replace(SessionState::Down);
     }
 
-    async fn lookup(&self, name: &str, port: u16) -> Result<Destination, TunnelError> {
-        let session = self.live()?;
+    // A name the router could not find is the name's failure; anything
+    // else is the session's.
+    async fn lookup(&self, name: &str) -> Result<Destination, DialError> {
+        let gone = || DialError::I2p(Fault::NoSession);
+        let session = self.live().map_err(|_| gone())?;
         let (reply, answer) = oneshot::channel();
         let request = Lookup {
             name: name.to_owned(),
             reply,
         };
-        session
-            .lookups
-            .send(request)
-            .await
-            .map_err(|_| self.not_up())?;
+        session.lookups.send(request).await.map_err(|_| gone())?;
         let destination = answer
             .await
-            .map_err(|_| self.not_up())?
-            .map_err(|error| self.stream_error(name, port, error))?;
+            .map_err(|_| gone())?
+            .map_err(|error| DialError::I2p(error.open_fault()))?;
         // A `.b32.i2p` name is the hash of its destination: an answer that
         // does not hash to it is not that destination.
         if let Some(expected) = crate::i2p::hash_of_b32_host(name)
             && destination.hash() != expected
         {
-            return Err(self.bridge_error(SamError::Malformed));
+            return Err(DialError::I2p(SamError::Malformed.fault()));
         }
         Ok(destination)
     }
@@ -681,36 +622,6 @@ impl Shared {
             () = session.closed() => return Err(DialError::I2p(Fault::Lost(Lost::Closed))),
         };
         Ok(I2pStream::new(conn, mark, self.users.clone()))
-    }
-
-    // What a dial through the old named path answers: the destination's
-    // failure as a refused dial, the bridge's in the words its state reads.
-    fn dial_failed(&self, host: &str, port: u16, error: DialError) -> TunnelError {
-        match error {
-            DialError::I2p(Fault::Name(_)) => TunnelError::Dial {
-                host: shown(host),
-                port,
-                cause: DialCause::Name(NameFault::Unknown),
-            },
-            DialError::I2p(fault) if fault.is_destinations() => TunnelError::Dial {
-                host: shown(host),
-                port,
-                cause: DialCause::Unreachable,
-            },
-            DialError::I2p(Fault::Router(RouterFault::Unreachable)) => {
-                HopFault::I2pBridgeUnreachable {
-                    leg: self.describe(),
-                    source: None,
-                }
-                .engine()
-            }
-            DialError::Fatal(error) => error,
-            error => HopFault::I2pSessionFailed {
-                leg: self.describe(),
-                source: Some(Box::new(error)),
-            }
-            .engine(),
-        }
     }
 
     // STREAM ACCEPT on a bridge connection of its own, then the wait for a
@@ -938,22 +849,24 @@ impl TunnelProvider for I2pTunnelProvider {
     async fn shutdown(&self) {
         self.shared.shutdown();
     }
-    // `host` is a whole destination in base64 (with or without `.i2p`
-    // after it) or a `.i2p` or `.b32.i2p` name, sent as it is in STREAM
-    // CONNECT for the router to resolve; it never reaches a resolver. SAM
-    // 3.1 streams carry no port, so `port` is not sent, as libtorrent's
-    // `i2p_stream::async_connect` ignores its endpoint.
+    // `host` is a `.i2p` or `.b32.i2p` name, opened through the leg as its
+    // consumers open peers: a `.b32.i2p` name by its hash, any other name
+    // sent in STREAM CONNECT for the router to find. It never reaches a
+    // resolver, and a host that is not an I2P name is refused before the
+    // session is asked for. SAM 3.1 streams carry no port, so `port` is not
+    // sent, as libtorrent's `i2p_stream::async_connect` ignores its endpoint.
     //
     // A dial on a leg with no session brings one up first, as any tunnel's
     // first dial does.
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let target = connect_target(host, port)?;
+        let peer = super::Peer::of_host(host)
+            .checked()
+            .map_err(super::leg::opened_by_host)?;
         self.shared.prepare().await?;
         let stream = self
-            .shared
-            .connect(&target, port)
+            .open_stream(peer, port)
             .await
-            .map_err(|error| self.shared.dial_failed(&target, port, error))?;
+            .map_err(super::leg::opened_by_host)?;
         Ok(Box::new(stream))
     }
     async fn dial_marked(
@@ -964,13 +877,14 @@ impl TunnelProvider for I2pTunnelProvider {
         _buffers: Option<crate::wireguard::TcpBuffers>,
         _socket: &mut crate::pipe::StreamSocket,
     ) -> Result<(Box<dyn TunnelStream>, Option<ReadMark>), TunnelError> {
-        let target = connect_target(host, port)?;
+        let peer = super::Peer::of_host(host)
+            .checked()
+            .map_err(super::leg::opened_by_host)?;
         self.shared.prepare().await?;
         let stream = self
-            .shared
-            .connect(&target, port)
+            .open_stream(peer, port)
             .await
-            .map_err(|error| self.shared.dial_failed(&target, port, error))?;
+            .map_err(super::leg::opened_by_host)?;
         let mark = stream.read_mark();
         Ok((Box::new(stream), mark))
     }

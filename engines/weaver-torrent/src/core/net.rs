@@ -511,6 +511,19 @@ impl std::fmt::Display for NoI2p {
 
 impl std::error::Error for NoI2p {}
 
+/// A request to a host off I2P on a route that reaches I2P alone. It is
+/// refused before any client, name lookup or dial is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OffI2p;
+
+impl std::fmt::Display for OffI2p {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the route reaches I2P alone")
+    }
+}
+
+impl std::error::Error for OffI2p {}
+
 /// `host` looked up with `resolver`, every address found carrying `port`;
 /// a name only I2P resolves ([`is_i2p_name`]) is refused and never reaches
 /// a resolver, which would hand it to the host's DNS or a proxy's (libtorrent

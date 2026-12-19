@@ -93,21 +93,6 @@ impl SamError {
             Self::Refused(_) | Self::Destination(_) | Self::CommandTooLong
         )
     }
-    // Whether the bridge could not reach the peer or name asked for, which
-    // is the destination's fault and not the bridge's.
-    pub(crate) fn is_unreachable(&self) -> bool {
-        matches!(
-            self,
-            Self::Refused(
-                SamResult::CantReachPeer
-                    | SamResult::Timeout
-                    | SamResult::InvalidKey
-                    | SamResult::KeyNotFound
-                    | SamResult::PeerNotFound
-                    | SamResult::LeasesetNotFound
-            )
-        )
-    }
 }
 
 // Reads one line, without its `\n`. A line past `MAX_LINE`, one that is

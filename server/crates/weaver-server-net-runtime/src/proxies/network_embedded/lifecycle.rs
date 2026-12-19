@@ -258,6 +258,33 @@ impl NetworkRuntime {
         applied
     }
 
+    /// Whether every running router's names hold `name`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn i2p_knows(&self, name: &str) -> bool {
+        let routes: Vec<_> = self
+            .embedded
+            .routes
+            .lock()
+            .expect("router routes")
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        routes.iter().all(|instance| {
+            instance
+                .running
+                .lock()
+                .expect("router run")
+                .as_ref()
+                .is_some_and(|run| {
+                    run.names
+                        .lock()
+                        .expect("router names")
+                        .resolve(name)
+                        .is_ok()
+                })
+        })
+    }
+
     pub async fn restart_i2p(&self) {
         let _guard = self.embedded.edits.lock().await;
         drop(self.stop_i2p().await);

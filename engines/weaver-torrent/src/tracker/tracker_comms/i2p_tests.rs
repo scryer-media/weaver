@@ -33,13 +33,17 @@ use crate::peer_handle::PeerHandle;
 use crate::tracker::tracker_comms_http::I2pPeers;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
+// A tracker off I2P on a route that reaches I2P alone is not asked: the
+// route cannot carry it.
 #[test]
-fn missing_name_is_distinct_and_reports_no_request_context() {
-    let error = anyhow::Error::new(weaver_tunnel::i2p::UnknownTrackerName)
-        .context("http://tracker.i2p/announce?secret=redacted");
-    let failure = super::AnnounceError::from(&error);
-    assert_eq!(failure.kind, AnnounceErrorKind::UnknownI2pName);
-    assert_eq!(failure.message, "unknown I2P tracker name");
+fn a_tracker_off_i2p_on_an_i2p_route_is_skipped() {
+    for error in [
+        anyhow::Error::new(crate::core::net::OffI2p),
+        anyhow::Error::new(crate::i2p::http::HttpFault::OffI2p),
+    ] {
+        let failure = super::AnnounceError::from(&error.context("http://tracker.example/a"));
+        assert_eq!(failure.kind, AnnounceErrorKind::Skipped);
+    }
 }
 
 /// A route that exits on I2P: its leg opens every stream at the test's

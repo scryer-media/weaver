@@ -445,7 +445,7 @@ impl Routes for FakeRoutes {
             && let Some(leg) = leg
         {
             let bridge = match plan.kind {
-                LegKind::Ladder => Some(leg.bridge()?),
+                LegKind::Ladder if leg.i2p().is_none() => Some(leg.bridge()?),
                 _ => None,
             };
             return OpenLeg::on(plan.kind.clone(), leg.dialer(), bridge, Some(leg));

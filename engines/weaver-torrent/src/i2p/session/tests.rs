@@ -117,12 +117,6 @@ fn fake(controls: &Arc<Controls>, prepares: bool) -> (Arc<FakeLeg>, oneshot::Rec
 
 #[async_trait::async_trait]
 impl I2pLeg for FakeLeg {
-    fn check_tracker_name(&self, host: &str) -> Result<(), weaver_tunnel::i2p::UnknownTrackerName> {
-        if host == "missing.i2p" {
-            return Err(weaver_tunnel::i2p::UnknownTrackerName);
-        }
-        Ok(())
-    }
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.controls.state.subscribe()
     }

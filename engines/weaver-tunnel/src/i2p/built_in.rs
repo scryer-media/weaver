@@ -8,8 +8,8 @@ use crate::{
     TunnelError, TunnelProvider, TunnelStream,
     endpoint::DatagramSocket,
     i2p::{
-        Destination, I2pLeg, I2pSessionOptions, LocalSession, Peer, SessionState, TunnelShape,
-        base64_decode,
+        DestHash, Destination, I2pLeg, I2pSessionOptions, LocalSession, Peer, SessionState,
+        TunnelShape, base64_decode,
     },
     pipe::{
         DialError, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity, PortForwarding,
@@ -99,27 +99,6 @@ fn failed(error: Error) -> DialError {
     DialError::I2p(fault(error))
 }
 
-fn refused(error: Error, port: u16) -> TunnelError {
-    match error {
-        Error::Name(_) => TunnelError::Dial {
-            host: "I2P destination".into(),
-            port,
-            cause: crate::error::DialCause::Name(crate::error::NameFault::Unknown),
-        },
-        Error::Open(_) | Error::Unreachable => TunnelError::Dial {
-            host: "I2P destination".into(),
-            port,
-            cause: crate::error::DialCause::Unreachable,
-        },
-        Error::Down
-        | Error::Closed
-        | Error::Settings
-        | Error::Busy
-        | Error::Listener
-        | Error::Random => engine(error),
-    }
-}
-
 // Dropping a pending prepare must leave an observable terminal state.
 struct Preparing<'a>(&'a watch::Sender<SessionState>);
 
@@ -136,7 +115,30 @@ impl Drop for Preparing<'_> {
     }
 }
 
+// A peer as the router is asked for it: a name is the hash the leg's
+// names give it.
+enum Named<'a> {
+    Hash(DestHash),
+    Destination(&'a Destination),
+}
+
 impl BuiltInLeg {
+    // `peer`, its name checked and looked up in the leg's names. Nothing of
+    // the session is asked for, so an unknown name never starts one.
+    fn named<'a>(&self, peer: Peer<'a>) -> Result<Named<'a>, DialError> {
+        Ok(match peer.checked()? {
+            Peer::Hash(hash) => Named::Hash(hash),
+            Peer::Destination(destination) => Named::Destination(destination),
+            Peer::Name(name) => Named::Hash(
+                self.names
+                    .lock()
+                    .map_err(|_| DialError::I2p(Fault::Lost(Lost::RouterDown)))?
+                    .resolve(name)
+                    .map_err(|error| failed(error.into()))?,
+            ),
+        })
+    }
+
     pub fn new(router: RouterHandle, options: I2pSessionOptions) -> Result<Self, TunnelError> {
         let names = Arc::new(SyncMutex::new(router.names().map_err(engine)?));
         Ok(Self::with_names(router, options, names))
@@ -275,24 +277,23 @@ impl TunnelProvider for BuiltInLeg {
         self.stop(true).await
     }
 
+    // `host` is opened as a peer of the leg: a `.b32.i2p` name by its hash,
+    // any other `.i2p` name by the hash the leg's names give it. A host
+    // that names no known destination is refused before the router is
+    // asked for a session.
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let peer = self
-            .names
-            .lock()
-            .map_err(|_| engine(Error::Down))?
-            .resolve(host)
-            .map_err(|error| refused(error.into(), port))?;
+        let peer = match self
+            .named(Peer::of_host(host))
+            .map_err(super::leg::opened_by_host)?
+        {
+            Named::Hash(hash) => Peer::Hash(hash),
+            Named::Destination(destination) => Peer::Destination(destination),
+        };
         self.prepare().await?;
-        let (address, users) = self.current().await.map_err(engine)?;
-        let stream = address
-            .connect_hash(peer, 0)
+        let opened = I2pLeg::open(self, peer, port)
             .await
-            .map_err(|error| refused(error, port))?
-            .stream;
-        Ok(Box::new(Held {
-            stream,
-            _users: users,
-        }))
+            .map_err(super::leg::opened_by_host)?;
+        Ok(opened.stream.into_tunnel())
     }
 
     fn describe(&self) -> String {
@@ -302,15 +303,6 @@ impl TunnelProvider for BuiltInLeg {
 
 #[async_trait]
 impl I2pLeg for BuiltInLeg {
-    fn check_tracker_name(&self, host: &str) -> Result<(), super::UnknownTrackerName> {
-        if let Ok(names) = self.names.lock()
-            && matches!(names.resolve(host), Err(names::Error::UnknownName))
-        {
-            return Err(super::UnknownTrackerName);
-        }
-        Ok(())
-    }
-
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.state.subscribe()
     }
@@ -321,6 +313,7 @@ impl I2pLeg for BuiltInLeg {
     }
 
     async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+        let peer = self.named(peer)?;
         // Without a live address there is no session to open on, whether
         // none was made, the leg ended it or the router did.
         let (address, users) = self
@@ -328,22 +321,11 @@ impl I2pLeg for BuiltInLeg {
             .await
             .map_err(|_| DialError::I2p(Fault::NoSession))?;
         let opened = match peer {
-            Peer::Hash(hash) => address.connect_hash(hash, port).await,
-            Peer::Destination(destination) => {
+            Named::Hash(hash) => address.connect_hash(hash, port).await,
+            Named::Destination(destination) => {
                 let bytes = base64_decode(destination.as_base64())
                     .map_err(|_| DialError::I2p(Fault::Name(NameFault::Invalid)))?;
                 address.connect(&bytes, port).await
-            }
-            Peer::Name(name) => {
-                weaver_i2p_proto::session::check_name(name)
-                    .map_err(|fault| DialError::I2p(Fault::Name(fault)))?;
-                let hash = self
-                    .names
-                    .lock()
-                    .map_err(|_| DialError::I2p(Fault::Lost(Lost::RouterDown)))?
-                    .resolve(name)
-                    .map_err(|error| failed(error.into()))?;
-                address.connect_hash(hash, port).await
             }
         };
         Ok(dialed(opened.map_err(failed)?, users))

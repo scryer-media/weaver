@@ -100,8 +100,9 @@ impl LegNaming {
             leg: self.dialer.clone(),
             names,
         });
+        // A leg that reaches I2P carries its HTTP on its I2P: no bridge.
         let (bridge, seeds) = match (&self.kind, &self.leg) {
-            (LegKind::Ladder, Some(leg)) => (
+            (LegKind::Ladder, Some(leg)) if leg.i2p().is_none() => (
                 Some(leg.bridge_on(dialer.clone(), Purpose::TorrentHttp)?),
                 Some(scoped_seeds(leg, &dialer)),
             ),

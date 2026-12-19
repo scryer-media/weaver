@@ -1219,9 +1219,6 @@ impl PinnedI2p {
 }
 #[async_trait::async_trait]
 impl I2pLeg for PinnedI2p {
-    fn check_tracker_name(&self, host: &str) -> Result<(), weaver_tunnel::i2p::UnknownTrackerName> {
-        self.leg.check_tracker_name(host)
-    }
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }

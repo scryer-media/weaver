@@ -1061,6 +1061,8 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
         ..Default::default()
     };
     store.replace_bootstrap(&bootstrap).await.unwrap();
+    // Whether the running router's names hold `host`.
+    let known = |host: &str| runtime.i2p_knows(host);
     let opening = || async {
         let mut state = handle.session_state();
         tokio::select! {
@@ -1079,7 +1081,7 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
         name: "Tracker.i2p".into(),
         address,
     };
-    assert!(handle.check_tracker_name(&entry.name).is_err());
+    assert!(!known("Tracker.i2p"));
     for adding in [true, false] {
         let change = if adding {
             store.set_name(&entry).await.unwrap()
@@ -1090,15 +1092,13 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
             panic!("expected a live name edit");
         };
         assert!(runtime.apply_i2p_names(&edits).await);
-        assert_eq!(handle.check_tracker_name("tracker.i2p").is_ok(), adding);
+        assert_eq!(known("tracker.i2p"), adding);
         assert!(caps.borrow().route.is_some());
         assert_eq!(runtime.i2p_capabilities().borrow().generation, generation);
     }
     // The built-in list's names, accepted as the list's confirmation saves
     // them, name a torrent's tracker on the same leg.
-    let announce = reqwest::Url::parse("http://tracker2.postman.i2p/announce.php").unwrap();
-    let tracker = announce.host_str().unwrap();
-    assert!(handle.check_tracker_name(tracker).is_err());
+    assert!(!known("tracker2.postman.i2p"));
     let list: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../api/i2p/starter-list.json")).unwrap();
     let names = list["names"]
@@ -1125,8 +1125,8 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
         panic!("expected a live name edit");
     };
     assert!(runtime.apply_i2p_names(&edits).await);
-    assert!(handle.check_tracker_name(tracker).is_ok());
-    assert!(handle.check_tracker_name("tracker.thebland.i2p").is_err());
+    assert!(known("tracker2.postman.i2p"));
+    assert!(!known("tracker.thebland.i2p"));
     assert_eq!(runtime.i2p_capabilities().borrow().generation, generation);
     let before = store.load_identity().await.unwrap().unwrap();
     assert!(before.last_shutdown_at.is_none());

@@ -10,11 +10,6 @@ use crate::{
     pipe::{DialError, Dialed, DialedStream, Inbound, InboundListener},
 };
 
-/// A local name-table miss, safe to report without the tracker URL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("unknown I2P tracker name")]
-pub struct UnknownTrackerName;
-
 /// The far end of a stream an I2P leg opens.
 #[derive(Clone, Copy)]
 pub enum Peer<'a> {
@@ -26,6 +21,32 @@ pub enum Peer<'a> {
     /// `.b32.i2p` name, checked by
     /// [`weaver_i2p_proto::session::check_name`] before it is looked up.
     Name(&'a str),
+}
+
+impl<'a> Peer<'a> {
+    /// The peer `host` names: the destination whose hash a `.b32.i2p`
+    /// name is, else the name, for the router to find.
+    pub fn of_host(host: &'a str) -> Self {
+        match super::hash_of_b32_host(host) {
+            Some(hash) => Self::Hash(hash),
+            None => Self::Name(host),
+        }
+    }
+    // The peer, with a name refused here as the router would refuse it,
+    // before anything is asked of the session.
+    pub(crate) fn checked(self) -> Result<Self, DialError> {
+        if let Self::Name(name) = self {
+            weaver_i2p_proto::session::check_name(name)
+                .map_err(|fault| DialError::I2p(weaver_i2p_proto::session::Fault::Name(fault)))?;
+        }
+        Ok(self)
+    }
+}
+
+// A stream a tunnel is asked for by host and opens through its leg: the
+// leg's failure is carried whole, never as a dial the tunnel refused.
+pub(crate) fn opened_by_host(error: DialError) -> TunnelError {
+    crate::HopFault::Dial(Box::new(error)).engine()
 }
 
 // A peer is never written: a log names its kind.
@@ -56,11 +77,6 @@ pub trait I2pLeg: Send + Sync {
     fn session_state(&self) -> watch::Receiver<SessionState>;
     /// What the session can do beyond streams.
     fn capabilities(&self) -> Capabilities;
-    /// A known miss can be reported before the HTTP bridge turns it into
-    /// a generic connect error. External routers own their own naming.
-    fn check_tracker_name(&self, _host: &str) -> Result<(), UnknownTrackerName> {
-        Ok(())
-    }
     /// Opens a stream to `peer` at `port`.
     async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError>;
     /// Listens at the session's destination. Each accepted stream comes with
