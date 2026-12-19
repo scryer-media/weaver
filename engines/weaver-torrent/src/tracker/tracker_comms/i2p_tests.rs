@@ -619,6 +619,103 @@ fn an_i2p_trackers_peers_are_whole_hashes_alone() {
     assert_eq!(read(&body).hashes, [hash(1)]);
 }
 
+/// tracker.thebland.i2p, a P-256 destination, from I2P's own hosts.txt.
+const THEBLAND: &str = concat!(
+    "gzBtMSRcMD6b36PmPCQWZhh30fYm2Ww2r4tRSref4N2T4~cnXK3DjJOuJwao2jRK4bZwX2Rkyjw849xrFMqaR3SdPe3-K61B",
+    "~Kr9Uo1KLdm3~oahOWFmCaIlipPs-i3jdTT~721YUcYB09n4PGrDq5KZSOOBlLZKulJficO58QRUlDpva4OCCRrX9EUCoAav",
+    "OciKpvKtnGwl6AiPFu8WnmEeGQ861vjdirjfkHWNp3gj9IjGuxJNcgyHi51BWYZM6il~LJTcbA4zuZn~qudHIx9uzUtO-t08",
+    "yzSRrmfVwVVVru6-~BBX0ipADi9UGZjyB-PJEKKjizUPxSp2OCmiOlQ2iXpKs2j8yfjHJbn-eWKpIh4jfpNigy6AbDfzFivk",
+    "vm8lt8CleYf-p3~SHdqIL0iEaacxi5BAU4Baj5yS818kPQP4hEEMMtq4WnKjl4IW64swXSg1wlVBTiKDJzzQGK20jySBuPxh",
+    "Ebd6sfAeirzn585g5EqeV8DLqsMfe5pZBQAEAAEAAA==",
+);
+
+/// Its hash, as i2psnark's list of known trackers names it.
+const THEBLAND_B32: &str = "s5ikrdyjwbcgxmqetxb3nyheizftms7euacuub2hic7defkh3xhq";
+
+fn thebland() -> I2pHash {
+    let hash =
+        weaver_tunnel::i2p::DestinationHash::from_b32_host(&format!("{THEBLAND_B32}.b32.i2p"));
+    I2pHash(hash.unwrap().0)
+}
+
+fn listed(entries: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = b"d8:intervali1800e5:peersl".to_vec();
+    for entry in entries {
+        body.extend_from_slice(entry);
+    }
+    body.extend_from_slice(b"ee");
+    body
+}
+
+fn string(bytes: &[u8]) -> Vec<u8> {
+    [format!("{}:", bytes.len()).as_bytes(), bytes].concat()
+}
+
+/// A dictionary entry as a tracker writes it: `ip`, `peer id`, `port`.
+fn peer_dict(ip: &str) -> Vec<u8> {
+    let mut entry = b"d2:ip".to_vec();
+    entry.extend(string(ip.as_bytes()));
+    entry.extend_from_slice(b"7:peer id20:");
+    entry.extend_from_slice(&[7; 20]);
+    entry.extend_from_slice(b"4:porti6881ee");
+    entry
+}
+
+// A listed answer: dictionaries whose `ip` is a whole destination, with
+// `.i2p` (as i2psnark's `PeerID(Map)` and libtorrent's SAM lookup take it)
+// or without (i2psnark), or a `.b32.i2p` name, and bare 32-byte hashes
+// (i2psnark `TrackerInfo.getPeers`, case 2). Each is the destination's
+// hash, here, for either router to dial.
+#[test]
+fn an_i2p_trackers_listed_peers_are_taken_by_hash() {
+    let read = |body: &[u8]| {
+        crate::bencode::from_bytes::<
+            crate::tracker::tracker_comms_http::TrackerResponse<'_, I2pPeers>,
+        >(body)
+        .unwrap()
+        .peers
+    };
+    let b32 = format!("{THEBLAND_B32}.b32.i2p");
+    let dicts = listed(&[
+        peer_dict(&format!("{THEBLAND}.i2p")),
+        peer_dict(THEBLAND),
+        peer_dict(&b32.to_ascii_uppercase()),
+        peer_dict("peer.b.i2p"),
+        peer_dict("192.0.2.1"),
+        // Not a destination: a certificate longer than its bytes.
+        peer_dict(&format!("{}AAAA", &THEBLAND[..THEBLAND.len() - 4])),
+    ]);
+    assert_eq!(
+        read(&dicts),
+        I2pPeers {
+            hashes: vec![thebland(); 3],
+            named: 1,
+        }
+    );
+    let hashes = listed(&[
+        string(&hash(1).0),
+        string(&[2; 31]),
+        b"i5e".to_vec(),
+        string(&hash(3).0),
+        peer_dict(THEBLAND),
+    ]);
+    assert_eq!(read(&hashes).hashes, [hash(1), hash(3), thebland()]);
+}
+
+// A list gives at most as many peers as the longest compact answer read.
+#[test]
+fn an_i2p_trackers_list_is_bounded_as_its_compact_answer_is() {
+    use crate::tracker::tracker_comms_http::{MAX_I2P_PEERS, MAX_RESPONSE_LENGTH};
+    assert_eq!(MAX_I2P_PEERS, MAX_RESPONSE_LENGTH / 32);
+    let entries: Vec<_> = (0..=MAX_I2P_PEERS).map(|_| string(&hash(9).0)).collect();
+    let peers = crate::bencode::from_bytes::<
+        crate::tracker::tracker_comms_http::TrackerResponse<'_, I2pPeers>,
+    >(&listed(&entries))
+    .unwrap()
+    .peers;
+    assert_eq!(peers.hashes.len(), MAX_I2P_PEERS);
+}
+
 // A tracker on I2P is spoken to over plain HTTP alone: not over TLS, and
 // never over UDP, whose name would be looked up off I2P (libtorrent 2.0.15
 // src/udp_tracker_connection.cpp:98-108).

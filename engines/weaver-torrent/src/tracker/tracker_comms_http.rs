@@ -276,9 +276,16 @@ impl<P> TrackerResponse<'_, P> {
 /// The `peers` of a tracker on I2P's answer. A string is the hash of each
 /// peer's destination, 32 bytes apiece, a short one at its end left out
 /// (libtorrent 2.0.15 `parse_tracker_response`,
-/// src/http_tracker_connection.cpp:602-611). A list names its peers by
-/// destination name; those are counted in `named` and not taken, and its
-/// entries of any other kind are left out. `peers6` names no I2P peer.
+/// src/http_tracker_connection.cpp:602-611). A list holds dictionaries
+/// whose `ip` is a whole destination in I2P base64, with or without
+/// `.i2p`, or a `.b32.i2p` name, or holds 32-byte hashes (i2psnark
+/// `TrackerInfo.getPeers`, `PeerID(Map)`; libtorrent `torrent::tracker_response`
+/// hands the destination to SAM). Either is taken as the destination's
+/// hash, computed here, so either router dials it as it dials a compact
+/// entry. A dictionary naming its peer by any other `.i2p` name is counted
+/// in `named` and not taken, and an entry of any other kind is left out.
+/// At most [`MAX_I2P_PEERS`] are taken, as many as a compact answer of the
+/// longest length read holds. `peers6` names no I2P peer.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct I2pPeers {
     pub hashes: Vec<crate::peer_book::I2pHash>,
@@ -288,6 +295,9 @@ pub struct I2pPeers {
 /// The length of an I2P destination's hash.
 const I2P_HASH_LEN: usize = 32;
 
+/// The most I2P peers one answer gives.
+pub(crate) const MAX_I2P_PEERS: usize = MAX_RESPONSE_LENGTH / I2P_HASH_LEN;
+
 impl I2pPeers {
     fn of_compact(bytes: &[u8]) -> Self {
         Self {
@@ -295,6 +305,7 @@ impl I2pPeers {
                 .as_chunks::<I2P_HASH_LEN>()
                 .0
                 .iter()
+                .take(MAX_I2P_PEERS)
                 .map(|hash| crate::peer_book::I2pHash(*hash))
                 .collect(),
             named: 0,
@@ -302,15 +313,102 @@ impl I2pPeers {
     }
 }
 
+/// One entry of a listed answer's `peers`.
+enum I2pEntry {
+    Hash(crate::peer_book::I2pHash),
+    /// Named by a `.i2p` name, which no lookup here resolves.
+    Named,
+    Other,
+}
+
+impl I2pEntry {
+    /// An entry's `ip`: a destination, a `.b32.i2p` name, or another name.
+    fn of_ip(ip: &[u8]) -> Self {
+        let Ok(ip) = std::str::from_utf8(ip) else {
+            return Self::Other;
+        };
+        if let Some(hash) = weaver_tunnel::i2p::DestinationHash::from_b32_host(ip) {
+            return Self::Hash(crate::peer_book::I2pHash(hash.0));
+        }
+        let bare = ip
+            .len()
+            .checked_sub(4)
+            .filter(|&at| ip.is_char_boundary(at) && ip[at..].eq_ignore_ascii_case(".i2p"))
+            .map_or(ip, |at| &ip[..at]);
+        if bare.len() >= weaver_tunnel::i2p::FULL_DESTINATION
+            && let Ok(destination) = weaver_tunnel::i2p::Destination::from_base64(bare)
+        {
+            return Self::Hash(crate::peer_book::I2pHash(destination.hash().0));
+        }
+        if is_i2p_name(ip) {
+            Self::Named
+        } else {
+            Self::Other
+        }
+    }
+}
+
+impl<'de> serde::de::Deserialize<'de> for I2pEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = I2pEntry;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an I2P peer")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<I2pEntry, E> {
+                Ok(match <[u8; I2P_HASH_LEN]>::try_from(v) {
+                    Ok(hash) => I2pEntry::Hash(crate::peer_book::I2pHash(hash)),
+                    Err(_) => I2pEntry::Other,
+                })
+            }
+
+            fn visit_borrowed_bytes<E: serde::de::Error>(
+                self,
+                v: &'de [u8],
+            ) -> Result<I2pEntry, E> {
+                self.visit_bytes(v)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<I2pEntry, A::Error> {
+                let mut entry = I2pEntry::Other;
+                while let Some(key) = map.next_key::<ByteBuf<'de>>()? {
+                    if key.as_ref() == b"ip" {
+                        entry = I2pEntry::of_ip(map.next_value::<ByteBuf<'de>>()?.as_ref());
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(entry)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<I2pEntry, E> {
+                Ok(I2pEntry::Other)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<I2pEntry, E> {
+                Ok(I2pEntry::Other)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<I2pEntry, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(I2pEntry::Other)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 impl<'de> serde::de::Deserialize<'de> for I2pPeers {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // A dictionary entry's `ip`, whatever else it holds.
-        #[derive(Deserialize)]
-        struct Named<'a> {
-            #[serde(borrow)]
-            ip: Option<ByteBuf<'a>>,
-        }
-
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
             type Value = I2pPeers;
@@ -334,17 +432,17 @@ impl<'de> serde::de::Deserialize<'de> for I2pPeers {
                 self,
                 mut seq: A,
             ) -> Result<I2pPeers, A::Error> {
-                let mut named = 0;
-                while let Some(peer) = seq.next_element::<Named<'de>>()? {
-                    let on_i2p = peer.ip.is_some_and(|ip| {
-                        std::str::from_utf8(ip.as_ref()).is_ok_and(crate::core::net::is_i2p_name)
-                    });
-                    named += usize::from(on_i2p);
+                let mut peers = I2pPeers::default();
+                while let Some(entry) = seq.next_element::<I2pEntry>()? {
+                    match entry {
+                        I2pEntry::Hash(hash) if peers.hashes.len() < MAX_I2P_PEERS => {
+                            peers.hashes.push(hash);
+                        }
+                        I2pEntry::Hash(_) | I2pEntry::Other => {}
+                        I2pEntry::Named => peers.named += 1,
+                    }
                 }
-                Ok(I2pPeers {
-                    hashes: Vec::new(),
-                    named,
-                })
+                Ok(peers)
             }
         }
         deserializer.deserialize_any(Visitor)
