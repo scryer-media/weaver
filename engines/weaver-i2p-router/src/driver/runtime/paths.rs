@@ -9,6 +9,12 @@ mod deferred;
 mod probes;
 
 const RENEW: Duration = Duration::from_secs(90);
+/// With `WEAVER_I2P_TRACE_BUILDS=1` each finished tunnel build prints one
+/// line: direction, pool, hop count, the transport of the hop next to us,
+/// how long it took, and whether it was built, refused (each refusing
+/// hop's position and class) or went unanswered. No router is named.
+static TRACE_BUILDS: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("WEAVER_I2P_TRACE_BUILDS").as_deref() == Ok("1"));
 
 /// Sample only this address's traffic, separately by direction. Builds
 /// in one renewal burst share a sample but get independent wire options.
@@ -91,6 +97,44 @@ impl Build {
 
     /// Each hop that refused an unbuilt tunnel, and its refusal's class.
     /// A tunnel that timed out names no hop.
+    fn trace(
+        &self,
+        built: bool,
+        ms: u32,
+        exploratory: bool,
+        directory: &crate::directory::Directory,
+    ) {
+        use std::fmt::Write;
+        let near = if self.inbound {
+            self.hops.last()
+        } else {
+            self.hops.first()
+        };
+        let mut outcome = String::new();
+        if built {
+            outcome.push_str("built");
+        } else if let Some(replies) = self.refused {
+            outcome.push_str("refused");
+            for (hop, class) in replies.refusals() {
+                let at = self
+                    .hops
+                    .iter()
+                    .position(|h| *h == hop)
+                    .map_or(0, |i| i + 1);
+                let _ = write!(outcome, " hop{at}={class:?}");
+            }
+        } else {
+            outcome.push_str("unanswered");
+        }
+        eprintln!(
+            "i2p build {} {} hops={} near={:?} ms={ms} {outcome}",
+            if self.inbound { "inbound" } else { "outbound" },
+            if exploratory { "exploratory" } else { "client" },
+            self.hops.len(),
+            near.and_then(|h| directory.worked(h)),
+        );
+    }
+
     fn declined(&self, built: bool) -> impl Iterator<Item = (RouterHash, recovery::Decline)> {
         self.refused
             .filter(|_| !built)
@@ -269,6 +313,9 @@ impl Paths {
                 .saturating_duration_since(b.started)
                 .as_millis()
                 .min(u32::MAX as u128) as u32;
+            if *TRACE_BUILDS {
+                b.trace(success, elapsed, self.owner == Owner::Router, &a.directory);
+            }
             for (hop, outcome) in b.outcomes(success, elapsed) {
                 a.run.observe(&a.directory, hop, seconds, outcome)?;
             }
