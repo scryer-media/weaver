@@ -100,6 +100,54 @@ async fn a_signed_close_numbered_zero_answers_an_opening_stream_and_is_acknowled
 }
 
 #[tokio::test]
+async fn a_second_close_after_ours_is_acknowledged_at_its_own_number() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    let a = *pair.a.flows.keys().next().unwrap();
+    let b = *pair.b.flows.keys().next().unwrap();
+    assert!(once(right.shutdown()).is_pending());
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    let mut buf = [0; 1];
+    assert!(matches!(once(left.read(&mut buf)), Poll::Ready(Ok(0))));
+    assert!(once(left.shutdown()).is_pending());
+    let mut ours = None;
+    while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
+        let packet = acks_of(&pair, &out);
+        if packet.close {
+            assert_eq!(packet.ack, Some(1));
+            ours = Some(packet.seq);
+        }
+    }
+    let second = Packet {
+        send_id: a,
+        receive_id: b,
+        seq: 2,
+        ack: ours,
+        close: true,
+        ..Packet::default()
+    };
+    let data = pair
+        .b
+        .local
+        .encode(&second, pair.a.local.hash(), 8080, 3211, 2)
+        .unwrap();
+    let peer = pair.b.local.hash();
+    let mut state = None;
+    for _ in 0..2 {
+        pair.a
+            .input(&mut pair.env, peer, data.clone())
+            .await
+            .unwrap();
+        let ack = pair.a.output(&pair.env).await.unwrap().unwrap();
+        let ack = acks_of(&pair, &ack);
+        assert_eq!((ack.seq, ack.ack, ack.close), (0, Some(2), false));
+        assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+        let now = pair.a.flows[&a].rx.ack(true);
+        assert_eq!(*state.get_or_insert(now.clone()), now);
+    }
+}
+
+#[tokio::test]
 async fn silent_peer_after_final_write_fails_the_stream_without_fabricating_eof() {
     let mut pair = Pair::new();
     let (mut left, _right) = pair.connect().await;

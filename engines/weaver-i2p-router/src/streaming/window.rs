@@ -114,6 +114,20 @@ impl Receive {
     /// or end of stream. Never ACK a packet we couldn't afford to retain.
     pub fn insert(&mut self, packet: &Packet, budget: &Budget) -> Result<bool> {
         let seq = packet.seq;
+        // After the peer's CLOSE, an empty packet next in order (its second
+        // CLOSE) is still counted and acknowledged at its own number, as
+        // Java's `MessageInputStream.messageReceived` does; it delivers
+        // nothing. A repeat is a duplicate and is acknowledged again.
+        if self.closed
+            && seq == self.next
+            && seq != u32::MAX
+            && packet.payload.is_empty()
+            && !self.held(seq)
+        {
+            self.next += 1;
+            self.highest = self.highest.max(seq);
+            return Ok(true);
+        }
         if self.closed || seq < self.next || seq - self.next >= WINDOW as u32 || self.held(seq) {
             return Ok(true);
         }
