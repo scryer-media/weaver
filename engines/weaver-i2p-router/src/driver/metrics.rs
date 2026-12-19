@@ -630,6 +630,8 @@ pub struct LeaseSets {
     pub timed_out: u64,
     /// Lookups given up after their last round.
     pub lookups_failed: u64,
+    /// Lookups answered at once from recent misses, without a query.
+    pub cached_misses: u64,
     pub publishes_sent: u64,
     pub publishes_confirmed: u64,
     /// Publication rounds that ended without an acknowledgement.
@@ -867,6 +869,7 @@ pub(crate) enum LeaseEvent {
     PublishUnconfirmed,
     Verified,
     VerifyFailed,
+    CachedMiss,
 }
 
 /// One step in the life of a stream, counted without its peer.
@@ -936,7 +939,7 @@ pub(crate) struct AddressBytes {
     stream_resend_bytes: AtomicU64,
     drained_bytes: AtomicU64,
     // Indexed by `LeaseEvent`.
-    lease_sets: [AtomicU64; 12],
+    lease_sets: [AtomicU64; 13],
     // Indexed by `StreamEvent`.
     stream_events: [AtomicU64; 14],
     first_answer: [AtomicU64; FIRST_ANSWER_BOUNDS.len() + 1],
@@ -990,6 +993,7 @@ impl AddressBytes {
             unsupported: at(LeaseEvent::Unsupported),
             timed_out: at(LeaseEvent::TimedOut),
             lookups_failed: at(LeaseEvent::LookupFailed),
+            cached_misses: at(LeaseEvent::CachedMiss),
             publishes_sent: at(LeaseEvent::PublishSent),
             publishes_confirmed: at(LeaseEvent::PublishConfirmed),
             publishes_unconfirmed: at(LeaseEvent::PublishUnconfirmed),

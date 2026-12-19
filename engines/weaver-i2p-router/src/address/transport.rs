@@ -27,12 +27,14 @@ use std::{
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType, expired},
     lease::{self, Lease},
+    session::Missed,
     tunnel::Delivery,
 };
 use zeroize::Zeroizing;
 
 mod resolve;
 use resolve::{Completion, Resolver};
+mod misses;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -134,6 +136,7 @@ impl Requests {
             fill: VecDeque::new(),
             rtt: Rtt::default(),
             heard: Vec::new(),
+            misses: misses::Misses::default(),
             paths_until: None,
             published: None,
             acknowledged: false,
@@ -392,6 +395,7 @@ pub struct Transport {
     /// Floodfills that let a query lapse (true) or answered one (false),
     /// for the directory at the next turn.
     heard: Vec<(RouterHash, bool)>,
+    misses: misses::Misses,
     workers: Arc<Workers>,
     resolver: Resolver,
     serial: u64,
@@ -733,6 +737,7 @@ impl Transport {
             .map(|p| p.0)
             .into_iter()
             .chain(self.query_deadlines.first().map(|p| p.0))
+            .chain(self.misses.deadline())
             .chain(self.paths_until)
             .chain(self.published.as_ref().map(|p| p.until))
             .chain(self.resolver.deadline())
@@ -757,6 +762,7 @@ impl Transport {
             self.ready.push_back(self.retries.pop_front().unwrap().1);
         }
         self.resolver.expire(now);
+        self.misses.expire(now);
         if self.published.as_ref().is_some_and(|p| p.until <= now) {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::PublishUnconfirmed, 1);
@@ -990,6 +996,11 @@ impl Transport {
         if let Out::Lookup(target) = attempt.item {
             if let Some(cause) = attempt.ended {
                 return self.give_up(attempt, cause, now);
+            }
+            if let Some(missed) = self.misses.cached(&target, now) {
+                self.counts
+                    .lease(crate::driver::metrics::LeaseEvent::CachedMiss, 1);
+                return self.give_up(attempt, Unreached::Recently(missed), now);
             }
             return self.start(pool, dir, env, attempt, target);
         }

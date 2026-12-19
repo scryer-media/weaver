@@ -1024,6 +1024,40 @@ async fn a_silent_floodfill_is_asked_last_until_it_answers_or_its_silence_ages()
 }
 
 #[tokio::test]
+async fn three_misses_answer_the_fourth_lookup_at_once_until_the_window_ends() {
+    let mut f = Fixture::new().await;
+    let (mut results, _pump) = f.results();
+    let target = DestHash::new([67; 32]);
+    let began = f.env.now();
+    for _ in 0..misses::MAX_MISSES {
+        f.launch(target);
+        while f.addr.batches.contains_key(&target) {
+            f.refuse_all(target);
+            while f.next().is_some() {}
+        }
+        assert!(matches!(
+            results.try_recv(),
+            Ok(Input::Lookup(t, Err(Error::Open(Unreached::NotFound)))) if t == target
+        ));
+    }
+    let sent = f.addr.counts.lease_sets().queries_sent;
+    f.addr.queued = Some(Out::Lookup(target));
+    assert!(f.next().is_none());
+    assert!(matches!(
+        results.try_recv(),
+        Ok(Input::Lookup(t, Err(Error::Open(Unreached::Recently(Missed::NotFound))))) if t == target
+    ));
+    assert_eq!(f.addr.counts.lease_sets().queries_sent, sent);
+    assert_eq!(f.addr.counts.lease_sets().cached_misses, 1);
+    assert!(f.addr.misses.held().1 > 0);
+    // The window ends: it is forgotten and asked again.
+    f.sim.advance(misses::WINDOW - (f.env.now() - began));
+    f.addr.expire(f.env.now()).unwrap();
+    assert_eq!(f.addr.misses.held(), (0, 0));
+    f.launch(target);
+}
+
+#[tokio::test]
 async fn an_unsupported_lease_set_type_ends_the_lookup_at_once() {
     let mut f = Fixture::new().await;
     for n in 40..44 {

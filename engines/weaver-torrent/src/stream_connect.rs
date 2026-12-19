@@ -324,7 +324,10 @@ impl Failed for weaver_tunnel::pipe::DialError {
             Self::I2p(fault) => match fault {
                 Fault::Unreached(Unreached::NoReply | Unreached::Unanswered) => Failure::TimedOut,
                 Fault::Unreached(
-                    Unreached::NotFound | Unreached::Refused(_) | Unreached::Session,
+                    Unreached::NotFound
+                    | Unreached::Refused(_)
+                    | Unreached::Session
+                    | Unreached::Recently(_),
                 )
                 | Fault::Name(_) => Failure::Unreachable,
                 Fault::Unreached(Unreached::NoTunnels)

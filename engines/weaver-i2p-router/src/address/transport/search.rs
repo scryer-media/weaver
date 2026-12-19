@@ -117,6 +117,7 @@ impl Transport {
                         self.counts
                             .lease(crate::driver::metrics::LeaseEvent::Found, 1);
                         self.take_batch(target);
+                        self.misses.found(&target);
                         permit.send(Input::Lookup(target, Ok(record)));
                     }
                     Err(refusal) => self.refused(tag, refusal, now),
@@ -302,6 +303,9 @@ impl Transport {
         self.batches.insert(target, batch);
         let attempt = self.take_batch(target).attempt;
         let cause = attempt.answers.cause();
+        if let Some(missed) = Missed::of(cause) {
+            self.misses.missed(&self.budget, target, missed, now);
+        }
         self.give_up(attempt, cause, now)
     }
 

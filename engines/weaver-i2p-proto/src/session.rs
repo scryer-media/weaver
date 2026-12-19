@@ -29,6 +29,40 @@ pub enum Unreached {
     /// The lease set was found, and the end-to-end session to the
     /// destination could not carry the open.
     Session,
+    /// Not looked up: lookups for it missed three times within the last
+    /// two minutes, the last for this cause.
+    Recently(Missed),
+}
+
+/// How a lease-set lookup missed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missed {
+    NotFound,
+    NoReply,
+    Refused(Refusal),
+}
+
+impl Missed {
+    /// The miss a lookup's cause counts as, if it is one.
+    pub fn of(cause: Unreached) -> Option<Self> {
+        match cause {
+            Unreached::NotFound => Some(Self::NotFound),
+            Unreached::NoReply => Some(Self::NoReply),
+            Unreached::Refused(refusal) => Some(Self::Refused(refusal)),
+            Unreached::NoTunnels
+            | Unreached::Unanswered
+            | Unreached::Session
+            | Unreached::Recently(_) => None,
+        }
+    }
+
+    pub fn cause(self) -> Unreached {
+        match self {
+            Self::NotFound => Unreached::NotFound,
+            Self::NoReply => Unreached::NoReply,
+            Self::Refused(refusal) => Unreached::Refused(refusal),
+        }
+    }
 }
 
 impl fmt::Display for Unreached {
@@ -40,6 +74,11 @@ impl fmt::Display for Unreached {
             Self::NoTunnels => f.write_str("no tunnels to send the lease set lookup"),
             Self::Unanswered => f.write_str("the stream open was not answered"),
             Self::Session => f.write_str("no end-to-end session carried the open"),
+            Self::Recently(missed) => write!(
+                f,
+                "its lookups missed three times in two minutes, last: {}",
+                missed.cause()
+            ),
         }
     }
 }
