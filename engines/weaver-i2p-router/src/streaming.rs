@@ -523,6 +523,9 @@ impl Streams {
             let before = flow.tx.delivered;
             let migrated = flow.tx.migrated_acks;
             let undone = flow.tx.undone;
+            if let Some(limits) = &mut flow.limits {
+                limits.heard();
+            }
             let received = flow.input(packet, now, &self.budget);
             if flow.tx.undone != undone {
                 self.counts.stream(StreamEvent::TimeoutUndone);
@@ -534,6 +537,9 @@ impl Streams {
                     && matches!(received, Err(Error::Budget(_) | Error::Held | Error::Ended)))
             {
                 if flow.tx.delivered != before {
+                    if let Some(limits) = &mut flow.limits {
+                        limits.advanced();
+                    }
                     #[cfg(test)]
                     trace::record(id, now, |bin| {
                         bin.acks += 1;

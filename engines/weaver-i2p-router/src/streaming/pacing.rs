@@ -805,9 +805,9 @@ impl Pacing {
     pub fn limits_view(&self, lane: &Lane) -> super::limits::MeterView {
         let hops = lane.hops()?;
         Some(hops.map(|hop| {
-            self.meters
-                .get(&hop)
-                .map_or((0, false), |m| (m.rate, m.loss.is_some()))
+            self.meters.get(&hop).map_or((0, false, 0, false), |m| {
+                (m.rate, m.loss.is_some(), m.ceiling, m.granted)
+            })
         }))
     }
 

@@ -238,6 +238,7 @@ impl Scheduler {
     ) -> Result<Decision> {
         let decision = self.choose(flow, pacing, routes, now, ready);
         if let Some(limits) = &mut flow.limits {
+            limits.track(flow.lane.path.map(|p| [p.via.get().get(), p.lease.tunnel]));
             match &decision {
                 Ok(Decision::Repeat(_, Some(_), repair)) => limits.sent(now, *repair),
                 Ok(Decision::Fresh(packet, Some(_))) if matches!(packet.kind, Kind::Data) => {

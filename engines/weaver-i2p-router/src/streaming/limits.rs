@@ -17,6 +17,8 @@ use std::{
 static ON: LazyLock<bool> =
     LazyLock::new(|| std::env::var("WEAVER_I2P_TRACE_LIMITS").as_deref() == Ok("1"));
 static OPENED: AtomicU32 = AtomicU32::new(0);
+// The first stream's open, so lines of different streams line up.
+static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 const REPORT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,8 +59,9 @@ const NAMES: [&str; STATES] = [
 /// slow-start threshold, and smoothed round trip, shortest round trip,
 /// retransmission timer and the peer's ACK wait in milliseconds.
 pub(super) type WindowView = [u64; 7];
-/// Each meter's rate in bytes per second and whether it is in loss.
-pub(super) type MeterView = Option<[(u64, bool); 2]>;
+/// Each meter's rate and ceiling in bytes per second, whether it is in
+/// loss and whether its ceiling is a hop's bandwidth grant.
+pub(super) type MeterView = Option<[(u64, bool, u64, bool); 2]>;
 
 pub(super) struct Limits {
     stream: u32,
@@ -69,11 +72,16 @@ pub(super) struct Limits {
     spent: [Duration; STATES],
     sent: u32,
     resent: u32,
+    heard: u32,
+    advanced: u32,
+    path: [u32; 2],
+    moves: [u32; 2],
 }
 
 impl Limits {
     pub fn new(now: Instant) -> Option<Box<Self>> {
         ON.then(|| {
+            EPOCH.get_or_init(|| now);
             Box::new(Self {
                 stream: OPENED.fetch_add(1, Ordering::Relaxed),
                 state: Limit::App,
@@ -83,6 +91,10 @@ impl Limits {
                 spent: [Duration::ZERO; STATES],
                 sent: 0,
                 resent: 0,
+                heard: 0,
+                advanced: 0,
+                path: [0; 2],
+                moves: [0; 2],
             })
         })
     }
@@ -112,6 +124,27 @@ impl Limits {
         self.report(self.since, window, None, true);
     }
 
+    /// Count each change of outbound tunnel or lease since the last.
+    pub fn track(&mut self, path: Option<[u32; 2]>) {
+        let Some(path) = path else { return };
+        for side in 0..2 {
+            if path[side] != self.path[side] {
+                self.moves[side] += u32::from(self.path[side] != 0);
+                self.path[side] = path[side];
+            }
+        }
+    }
+
+    /// A packet arrived from the peer.
+    pub fn heard(&mut self) {
+        self.heard += 1;
+    }
+
+    /// An arrival acknowledged new data.
+    pub fn advanced(&mut self) {
+        self.advanced += 1;
+    }
+
     pub fn due(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.reported) >= REPORT
     }
@@ -119,7 +152,11 @@ impl Limits {
     pub fn report(&mut self, now: Instant, window: WindowView, meters: MeterView, end: bool) {
         self.set(self.state, now);
         let [cwnd, flight, threshold, srtt, min_rtt, rto, ack_wait] = window;
-        let [(local, local_loss), (lease, lease_loss)] = meters.unwrap_or_default();
+        let [
+            (local, local_loss, local_cap, granted),
+            (lease, lease_loss, ..),
+        ] = meters.unwrap_or_default();
+        let [via_moves, lease_moves] = self.moves;
         let spent = NAMES
             .iter()
             .zip(self.spent)
@@ -127,15 +164,23 @@ impl Limits {
             .map(|(name, spent)| format!(" {name}_ms={}", spent.as_millis()))
             .collect::<String>();
         eprintln!(
-            "limits stream={} t_ms={} end={end} sent={} resent={} cwnd={cwnd} flight={flight} threshold={threshold} srtt_ms={srtt} min_rtt_ms={min_rtt} rto_ms={rto} ack_wait_ms={ack_wait} local_Bps={local} local_loss={local_loss} lease_Bps={lease} lease_loss={lease_loss}{spent}",
+            "limits stream={} at_ms={} t_ms={} end={end} sent={} resent={} heard={} advanced={} cwnd={cwnd} flight={flight} threshold={threshold} srtt_ms={srtt} min_rtt_ms={min_rtt} rto_ms={rto} ack_wait_ms={ack_wait} local_Bps={local} local_cap_Bps={local_cap} granted={granted} local_loss={local_loss} via_moves={via_moves} lease_moves={lease_moves} lease_Bps={lease} lease_loss={lease_loss}{spent}",
             self.stream,
+            EPOCH
+                .get()
+                .map_or(0, |epoch| now.saturating_duration_since(*epoch).as_millis()),
             now.saturating_duration_since(self.start).as_millis(),
             self.sent,
             self.resent,
+            self.heard,
+            self.advanced,
         );
         self.spent = [Duration::ZERO; STATES];
         self.sent = 0;
         self.resent = 0;
+        self.heard = 0;
+        self.advanced = 0;
+        self.moves = [0; 2];
         self.reported = now;
     }
 }
@@ -152,6 +197,10 @@ fn time_is_charged_to_the_state_that_held_it() {
         spent: [Duration::ZERO; STATES],
         sent: 0,
         resent: 0,
+        heard: 0,
+        advanced: 0,
+        path: [0; 2],
+        moves: [0; 2],
     };
     limits.set(Limit::Window, now + Duration::from_millis(5));
     limits.sent(now + Duration::from_millis(25), false);
