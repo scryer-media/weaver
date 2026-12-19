@@ -411,6 +411,127 @@ fn fixture(max: u16) -> (Arc<Sockets>, Arc<Wire>) {
     (sockets, wire)
 }
 
+// A dial the route could not open reaches the router with its cause,
+// typed, under an I/O kind of its own; so does a full socket ledger and a
+// failure of the inner listener.
+#[tokio::test]
+async fn a_failed_dial_keeps_its_cause_to_the_router() {
+    struct Failing(Mutex<VecDeque<DialError>>);
+    #[async_trait::async_trait]
+    impl Dialer for Failing {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
+        async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
+            Err(self.0.lock().unwrap().pop_front().unwrap())
+        }
+        fn budget(&self) -> Duration {
+            Duration::from_secs(2)
+        }
+        fn describe(&self) -> String {
+            "test".into()
+        }
+    }
+    fn cause(error: &io::Error) -> Option<RouteFault> {
+        error.get_ref()?.downcast_ref::<RouteFault>().copied()
+    }
+    let cases = [
+        (
+            DialError::Refused(ErrorKind::ConnectionRefused.into()),
+            RouteFault::PeerRefused,
+        ),
+        (
+            DialError::Destination(ErrorKind::HostUnreachable.into()),
+            RouteFault::PeerUnreachable,
+        ),
+        (DialError::SessionBudget, RouteFault::Capacity),
+        (
+            DialError::Skipped(weaver_tunnel::Skip::LegStreamLimit),
+            RouteFault::Capacity,
+        ),
+        (
+            DialError::Skipped(weaver_tunnel::Skip::LegRevoked),
+            RouteFault::Down,
+        ),
+        (
+            DialError::Skipped(weaver_tunnel::Skip::RungsUnavailable),
+            RouteFault::NoPath,
+        ),
+        (
+            DialError::Egress(ErrorKind::AddrNotAvailable.into()),
+            RouteFault::Egress,
+        ),
+        (
+            DialError::Fatal(TunnelError::Http3ProxyStatus { status: 407 }),
+            RouteFault::ProxyRefused,
+        ),
+        (
+            DialError::Timeout {
+                stage: "connect".into(),
+            },
+            RouteFault::TimedOut,
+        ),
+    ];
+    let faults: Vec<RouteFault> = cases.iter().map(|(_, fault)| *fault).collect();
+    let dialer = Arc::new(Failing(Mutex::new(
+        cases.into_iter().map(|(error, _)| error).collect(),
+    )));
+    let sockets = Sockets::new(
+        dialer,
+        RouteKey([1; 32]),
+        Generation(1),
+        Some(FamilyCaps::default()),
+        None,
+    );
+    for fault in faults {
+        let Err(error) = sockets.connect(REMOTE.into()).await else {
+            panic!("the dial fails");
+        };
+        assert_eq!((error.kind(), cause(&error)), (fault.kind(), Some(fault)));
+        assert_eq!(sockets.account.held(), 0);
+    }
+    let Err(error) = sockets.connect(LAN.into()).await else {
+        panic!("a private address is refused");
+    };
+    assert_eq!(cause(&error), Some(RouteFault::Refused));
+
+    let key = RouteKey([2; 32]);
+    let full = Sockets::on_route(
+        Arc::new(Failing(Mutex::default())),
+        key,
+        Generation(1),
+        Some(FamilyCaps::default()),
+        None,
+        RouterSocketLedger::default().account(key, 0),
+        0,
+    );
+    let Err(error) = full.connect(REMOTE.into()).await else {
+        panic!("a full ledger refuses");
+    };
+    assert_eq!(
+        (error.kind(), cause(&error)),
+        (ErrorKind::WouldBlock, Some(RouteFault::Ledger))
+    );
+    full.revoke();
+    let Err(error) = full.connect(REMOTE.into()).await else {
+        panic!("a revoked route refuses");
+    };
+    assert_eq!(cause(&error), Some(RouteFault::Down));
+
+    let full_tunnel = TunnelError::AtCapacity {
+        open: 1,
+        freed: Default::default(),
+    };
+    assert!(matches!(
+        inner_accept(full_tunnel),
+        AcceptError::Transient(error) if cause(&error) == Some(RouteFault::Capacity)
+    ));
+    assert!(matches!(
+        inner_accept(TunnelError::Http3ProxyStatus { status: 403 }),
+        AcceptError::Final(error) if cause(&error) == Some(RouteFault::ProxyRefused)
+    ));
+}
+
 #[tokio::test]
 async fn revocation_beats_a_successful_dial_waiting_to_be_collected() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

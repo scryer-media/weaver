@@ -183,7 +183,156 @@ pub fn public_endpoint(addr: SocketAddr) -> bool {
 }
 
 fn down() -> io::Error {
-    ErrorKind::NetworkDown.into()
+    RouteFault::Down.into()
+}
+
+/// Why the route below the router opened no socket, by cause. The router's
+/// port takes an I/O error: it is handed this inside one, with the kind
+/// [`RouteFault::kind`] names, so no cause travels as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteFault {
+    /// The route is down, disabled or changed, or the random source failed.
+    Down,
+    /// The address is not one the route dials: its family is off, or it is
+    /// not public.
+    Refused,
+    /// The route's socket limit for the router is reached.
+    Ledger,
+    /// The route's legs or tunnel are full.
+    Capacity,
+    /// The route has no path that carries the socket now.
+    NoPath,
+    /// The host's own egress could not bind or connect.
+    Egress,
+    /// A proxy or tunnel on the route could not be reached or kept.
+    Proxy,
+    /// A proxy or tunnel on the route refused: its configuration,
+    /// credentials or host key.
+    ProxyRefused,
+    /// The far end refused the connection.
+    PeerRefused,
+    /// The far end could not be reached.
+    PeerUnreachable,
+    /// The dial ran out of time.
+    TimedOut,
+}
+
+impl std::fmt::Display for RouteFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Down => "the route is down",
+            Self::Refused => "the address is not one the route dials",
+            Self::Ledger => "the router's socket limit is reached",
+            Self::Capacity => "the route is at capacity",
+            Self::NoPath => "the route has no path now",
+            Self::Egress => "the route's egress failed",
+            Self::Proxy => "a proxy on the route failed",
+            Self::ProxyRefused => "a proxy on the route refused",
+            Self::PeerRefused => "the peer refused the connection",
+            Self::PeerUnreachable => "the peer could not be reached",
+            Self::TimedOut => "the dial timed out",
+        })
+    }
+}
+
+impl std::error::Error for RouteFault {}
+
+impl RouteFault {
+    /// The I/O kind the router's port is handed for this cause.
+    pub fn kind(self) -> ErrorKind {
+        match self {
+            Self::Down => ErrorKind::NetworkDown,
+            Self::Refused => ErrorKind::PermissionDenied,
+            Self::Ledger => ErrorKind::WouldBlock,
+            Self::Capacity => ErrorKind::ResourceBusy,
+            Self::NoPath => ErrorKind::NetworkUnreachable,
+            Self::Egress => ErrorKind::AddrNotAvailable,
+            Self::Proxy => ErrorKind::ConnectionAborted,
+            Self::ProxyRefused => ErrorKind::ConnectionReset,
+            Self::PeerRefused => ErrorKind::ConnectionRefused,
+            Self::PeerUnreachable => ErrorKind::HostUnreachable,
+            Self::TimedOut => ErrorKind::TimedOut,
+        }
+    }
+
+    /// The cause of a failed dial on the route.
+    pub fn of_dial(error: &weaver_tunnel::pipe::DialError) -> Self {
+        use weaver_tunnel::pipe::DialError;
+        match error {
+            DialError::Skipped(skip) => Self::of_skip(skip),
+            DialError::AtCapacity(_) | DialError::SessionBudget => Self::Capacity,
+            DialError::Bind(_) | DialError::Egress(_) => Self::Egress,
+            DialError::Hop { source, .. } | DialError::Fatal(source) => Self::of_tunnel(source),
+            DialError::Destination(_) => Self::PeerUnreachable,
+            DialError::Refused(_) => Self::PeerRefused,
+            // The route below a built-in router carries no I2P leg; an
+            // answer from one is a hop's.
+            DialError::I2p(_) => Self::Proxy,
+            DialError::Timeout { .. } => Self::TimedOut,
+        }
+    }
+
+    fn of_skip(skip: &weaver_tunnel::Skip) -> Self {
+        use weaver_tunnel::Skip;
+        match skip {
+            Skip::LegRevoked
+            | Skip::LegChanged
+            | Skip::LegChangedInSetup
+            | Skip::RouteChanged
+            | Skip::PoolMemberChanged
+            | Skip::PoolMemberRemoved
+            | Skip::PoolMembersChanged
+            | Skip::PoolStopped
+            | Skip::PoolGone { .. }
+            | Skip::NotAMember { .. }
+            | Skip::MemberReplaced { .. } => Self::Down,
+            Skip::LegStreamLimit => Self::Capacity,
+            Skip::NoneOfCheckedAddresses { .. }
+            | Skip::NoCompatibleAddress
+            | Skip::NoDestination
+            | Skip::SourceRefused => Self::Refused,
+            Skip::RungsUnavailable
+            | Skip::DatagramsOnly
+            | Skip::ConnectionsOnly
+            | Skip::NamesOnly
+            | Skip::NotI2pLeg
+            | Skip::NoPoolMember
+            | Skip::NoCandidate(_)
+            | Skip::ProxyDisabled(_)
+            | Skip::PoolDisabled(_)
+            | Skip::CannotCarry { .. }
+            | Skip::EgressMissing(_) => Self::NoPath,
+        }
+    }
+
+    /// The cause of a proxy or tunnel failure on the route.
+    pub fn of_tunnel(error: &TunnelError) -> Self {
+        match error {
+            TunnelError::AtCapacity { .. } => Self::Capacity,
+            TunnelError::Configuration(_)
+            | TunnelError::HostKeyMismatch { .. }
+            | TunnelError::Auth { .. }
+            | TunnelError::Http3Tls { .. }
+            | TunnelError::Http3ProxyStatus { .. }
+            | TunnelError::ExecRefused { .. }
+            | TunnelError::ForwardRefused { .. } => Self::ProxyRefused,
+            TunnelError::Connect { .. }
+            | TunnelError::WireGuardConnect { .. }
+            | TunnelError::Http3Connect { .. }
+            | TunnelError::ChannelClosed { .. }
+            | TunnelError::ConnectionLost { .. }
+            | TunnelError::RemoteExitStatus { .. }
+            | TunnelError::RemoteExitSignal { .. }
+            | TunnelError::Engine(_) => Self::Proxy,
+            TunnelError::Dial { .. } => Self::PeerUnreachable,
+        }
+    }
+}
+
+impl From<RouteFault> for io::Error {
+    fn from(fault: RouteFault) -> Self {
+        io::Error::new(fault.kind(), fault)
+    }
 }
 
 trait Bound: Send + Sync {
@@ -307,9 +456,9 @@ impl Sockets {
         }
     }
 
-    fn check(&self) -> io::Result<()> {
+    fn check(&self) -> Result<(), RouteFault> {
         if random_failed() || self.leg.is_revoked() || self.caps.borrow().route.is_none() {
-            return Err(down());
+            return Err(RouteFault::Down);
         }
         Ok(())
     }
@@ -317,14 +466,14 @@ impl Sockets {
     // Both link dials and HTTPS source dials use this leg. A failed or
     // cancelled open drops the charge here. Once open, the leg reports
     // closure even if the caller retains a revoked stream.
-    async fn dial(&self, target: &Target) -> io::Result<Dialed> {
+    async fn dial(&self, target: &Target) -> Result<Dialed, RouteFault> {
         self.check()?;
         let charge = self.account.take()?;
         let dialed = self
             .leg
             .dial(target)
             .await
-            .map_err(|_| io::Error::from(ErrorKind::ConnectionRefused))?;
+            .map_err(|error| RouteFault::of_dial(&error))?;
         Ok(charged_stream(dialed, charge))
     }
 
@@ -396,7 +545,7 @@ impl RouterNet for Sockets {
             self.check()?;
             let family = Family::of(&to);
             if self.caps.borrow().family(family).is_none() || !admitted(to, family) {
-                return Err(ErrorKind::PermissionDenied.into());
+                return Err(RouteFault::Refused.into());
             }
             let target = Target {
                 host: to.ip().to_string(),
@@ -429,7 +578,8 @@ impl RouterNet for Sockets {
             let socket = tokio::select! {
                 biased;
                 _ = self.leg.cancelled() => return Err(down()),
-                socket = provider.listen(address.port(), forwarded) => socket.map_err(|_|down())?,
+                socket = provider.listen(address.port(), forwarded)
+                    => socket.map_err(|error| RouteFault::of_tunnel(&error))?,
             };
             if socket.local_addr().port() != address.port()
                 || Family::of(&socket.local_addr()) != Family::of(&address)
@@ -484,7 +634,11 @@ impl Listener for Incoming {
                 // A full socket ledger, or a full tunnel, leaves the
                 // listener open. Revocation, closing and any other failure
                 // of the inner listener end it, and the router binds again.
-                let charge = self.0.account.take().map_err(AcceptError::Transient)?;
+                let charge = self
+                    .0
+                    .account
+                    .take()
+                    .map_err(|fault| AcceptError::Transient(fault.into()))?;
                 let dialed = tokio::select! {
                     biased;
                     _ = self.0.leg.cancelled() => return Err(AcceptError::Final(down())),
@@ -504,9 +658,17 @@ impl Listener for Incoming {
 /// A tunnel that is full keeps its listener; every other failure of the
 /// inner listener is final.
 fn inner_accept(error: TunnelError) -> AcceptError {
-    match error {
-        TunnelError::AtCapacity { .. } => AcceptError::Transient(io::Error::other(error)),
-        error => AcceptError::Final(io::Error::other(error)),
+    match RouteFault::of_tunnel(&error) {
+        fault @ (RouteFault::Capacity | RouteFault::Ledger) => AcceptError::Transient(fault.into()),
+        fault @ (RouteFault::Down
+        | RouteFault::Refused
+        | RouteFault::NoPath
+        | RouteFault::Egress
+        | RouteFault::Proxy
+        | RouteFault::ProxyRefused
+        | RouteFault::PeerRefused
+        | RouteFault::PeerUnreachable
+        | RouteFault::TimedOut) => AcceptError::Final(fault.into()),
     }
 }
 

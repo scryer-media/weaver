@@ -136,20 +136,93 @@ impl Sockets {
     }
 }
 
-fn read_error() -> Error {
-    Error::Read(io::Error::other("could not read starter file"))
+/// Why a starter file was not read. The router's port takes an I/O error
+/// for it: this rides inside one, so no cause travels as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadFault {
+    /// The path names no regular file.
+    NotAFile,
+    /// The file could not be opened or read.
+    File,
+    /// The blocking reader stopped before it answered.
+    Worker,
+    /// No store holds uploaded files.
+    NoStore,
+    /// The store could not read the uploaded file.
+    Store,
+    /// The source's answer failed while its body was read.
+    Body,
+}
+
+impl std::fmt::Display for ReadFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotAFile => "the starter file is not a regular file",
+            Self::File => "the starter file could not be read",
+            Self::Worker => "the starter file reader stopped",
+            Self::NoStore => "no store holds uploaded starter files",
+            Self::Store => "the uploaded starter file could not be read from the store",
+            Self::Body => "the source's answer failed before its end",
+        })
+    }
+}
+
+impl std::error::Error for ReadFault {}
+
+/// Why a starter source was not reached. The router's port takes an I/O
+/// error for it: this rides inside one, so no cause travels as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectFault {
+    /// The route below the router opened no connection to the source.
+    Route(RouteFault),
+    /// The client asked for another host or port than the source's.
+    Unaccepted,
+    /// The source's name had no address this path approved.
+    Unpinned,
+    /// The request failed once it was handed to the client.
+    Sent,
+    /// The time ran out with the request out.
+    TimedOut,
+    /// The source refused the connection.
+    Refused,
+    /// The source failed the request on a connection.
+    Connection,
+}
+
+impl std::fmt::Display for ConnectFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Route(fault) => write!(f, "the route to the source: {fault}"),
+            Self::Unaccepted => f.write_str("the connection named another host than the source"),
+            Self::Unpinned => f.write_str("the source's name had no approved address"),
+            Self::Sent => f.write_str("the request to the source failed"),
+            Self::TimedOut => f.write_str("the source did not answer in time"),
+            Self::Refused => f.write_str("the source refused the connection"),
+            Self::Connection => f.write_str("the source failed the request"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectFault {}
+
+fn read_error(fault: ReadFault) -> Error {
+    Error::Read(io::Error::other(fault))
+}
+
+fn connect_error(fault: ConnectFault) -> Error {
+    Error::Connect(io::Error::other(fault))
 }
 
 fn read_file(path: PathBuf, limit: usize) -> Result<Bytes, Error> {
     // Only trusted operator configuration reaches this branch. Refuse
     // non-files before opening a device or waiting for the writer of a FIFO.
     if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
-        return Err(read_error());
+        return Err(read_error(ReadFault::NotAFile));
     }
-    let file = std::fs::File::open(path).map_err(|_| read_error())?;
-    let meta = file.metadata().map_err(|_| read_error())?;
+    let file = std::fs::File::open(path).map_err(|_| read_error(ReadFault::File))?;
+    let meta = file.metadata().map_err(|_| read_error(ReadFault::File))?;
     if !meta.is_file() {
-        return Err(read_error());
+        return Err(read_error(ReadFault::NotAFile));
     }
     if meta.len() > limit as u64 {
         return Err(Error::TooLarge);
@@ -157,7 +230,7 @@ fn read_file(path: PathBuf, limit: usize) -> Result<Bytes, Error> {
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| read_error())?;
+        .map_err(|_| read_error(ReadFault::File))?;
     if bytes.len() > limit {
         return Err(Error::TooLarge);
     }
@@ -182,16 +255,16 @@ impl Bootstrap for Sources {
                         let path = path.clone();
                         tokio::task::spawn_blocking(move || read_file(path, limit))
                             .await
-                            .map_err(|_| read_error())?
+                            .map_err(|_| read_error(ReadFault::Worker))?
                     }
                     Location::Upload(digest) => {
                         let bytes = self
                             .store
                             .as_ref()
-                            .ok_or_else(read_error)?
+                            .ok_or_else(|| read_error(ReadFault::NoStore))?
                             .uploaded_su3(digest)
                             .await
-                            .map_err(|_| read_error())?;
+                            .map_err(|_| read_error(ReadFault::Store))?;
                         if bytes.len() > limit {
                             return Err(Error::TooLarge);
                         }
@@ -225,6 +298,7 @@ impl Sources {
             addresses: Mutex::new(None),
             explained: Explained::default(),
             refused: Mutex::new(None),
+            dial: Mutex::new(None),
         });
         let route: Arc<dyn FetchPath> = path.clone();
         let options = FetchOptions {
@@ -239,22 +313,7 @@ impl Sources {
             request.header(reqwest::header::ACCEPT_ENCODING, "identity")
         })
         .await
-        .map_err(|error| match error {
-            AttemptError::Answered(_) => Error::Redirected,
-            AttemptError::Unresolved(error) => path.lookup_error(&error),
-            // The time ran out with the lookup still out.
-            AttemptError::TimedOut { .. }
-                if path.explained.failure(&path.host) == Some(LookupFailure::TimedOut) =>
-            {
-                Error::LookupTimedOut
-            }
-            AttemptError::Destination(f) if f.kind == FetchFailureKind::AddressRefused => {
-                Error::AddressRefused
-            }
-            AttemptError::Destination(f) if f.kind == FetchFailureKind::Tls => Error::Certificate,
-            AttemptError::Route => Error::RouteDown,
-            _ => Error::Connect(io::Error::other("starter source unavailable")),
-        })?;
+        .map_err(|error| path.attempt_error(error))?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(Error::Status(response.status().as_u16()));
         }
@@ -262,7 +321,11 @@ impl Sources {
             return Err(Error::TooLarge);
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| read_error())? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| read_error(ReadFault::Body))?
+        {
             if chunk.len() > limit - bytes.len() {
                 return Err(Error::TooLarge);
             }
@@ -284,6 +347,8 @@ struct Path {
     explained: Explained,
     // What this path refused of the last lookup.
     refused: Mutex<Option<Refusal>>,
+    // Why the last connection to the source was not opened.
+    dial: Mutex<Option<ConnectFault>>,
 }
 
 // Why this path refused a lookup's outcome.
@@ -335,6 +400,45 @@ fn unresolved(failure: Option<LookupFailure>) -> Error {
 }
 
 impl Path {
+    // Why a fetch on this path failed with `error`.
+    fn attempt_error(&self, error: AttemptError) -> Error {
+        match error {
+            AttemptError::Answered(_) => Error::Redirected,
+            AttemptError::Unresolved(error) => self.lookup_error(&error),
+            // The time ran out with the lookup still out.
+            AttemptError::TimedOut { .. }
+                if self.explained.failure(&self.host) == Some(LookupFailure::TimedOut) =>
+            {
+                Error::LookupTimedOut
+            }
+            AttemptError::TimedOut { .. } => connect_error(ConnectFault::TimedOut),
+            AttemptError::Destination(failure) => match failure.kind {
+                FetchFailureKind::NoRoute | FetchFailureKind::RoutesChanging => Error::RouteDown,
+                FetchFailureKind::Resolve => Error::Name,
+                FetchFailureKind::AddressRefused => Error::AddressRefused,
+                FetchFailureKind::Tls => Error::Certificate,
+                FetchFailureKind::TimedOut => connect_error(ConnectFault::TimedOut),
+                FetchFailureKind::Refused => connect_error(ConnectFault::Refused),
+                FetchFailureKind::Connection => connect_error(ConnectFault::Connection),
+                FetchFailureKind::Url => Error::UnknownSource,
+                FetchFailureKind::Redirect => Error::Redirected,
+            },
+            AttemptError::Route => Error::RouteDown,
+            AttemptError::Routed(error) => {
+                connect_error(ConnectFault::Route(RouteFault::of_dial(&error)))
+            }
+            // A connection this path did not open fails the request once it
+            // is sent; the path kept why.
+            AttemptError::Sent { .. } => connect_error(
+                self.dial
+                    .lock()
+                    .expect("starter dial")
+                    .take()
+                    .unwrap_or(ConnectFault::Sent),
+            ),
+        }
+    }
+
     fn refuse(&self, refusal: Refusal) {
         *self.refused.lock().expect("starter refusal") = Some(refusal);
     }
@@ -432,25 +536,26 @@ impl FetchPath for Path {
 #[async_trait::async_trait]
 impl TunnelProvider for Path {
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let refused = || weaver_tunnel::HopFault::StarterSourceUnavailable.engine();
+        // The client is told the source is unavailable; the path keeps why.
+        let refused = |fault| {
+            *self.dial.lock().expect("starter dial") = Some(fault);
+            weaver_tunnel::HopFault::StarterSourceUnavailable.engine()
+        };
+        *self.dial.lock().expect("starter dial") = None;
         let host = host.trim_matches(['[', ']']);
         if host != self.host || port != self.port {
-            return Err(refused());
+            return Err(refused(ConnectFault::Unaccepted));
         }
+        let addresses = self.addresses.lock().expect("starter pin").clone();
         let target = Target {
             host: host.to_owned(),
             port,
             purpose: Purpose::Outbound,
-            addresses: self
-                .addresses
-                .lock()
-                .expect("starter pin")
-                .clone()
-                .ok_or_else(refused)?,
+            addresses: addresses.ok_or_else(|| refused(ConnectFault::Unpinned))?,
         };
         let mut dialed = Names::scope(Some(self.names.clone()), self.sockets.dial(&target))
             .await
-            .map_err(|_| refused())?;
+            .map_err(|fault| refused(ConnectFault::Route(fault)))?;
         if let Some(setup) = dialed.setup.take() {
             setup.complete(true)
         }
@@ -511,6 +616,7 @@ mod tests {
             addresses: Mutex::new(None),
             explained: Explained::default(),
             refused: Mutex::new(None),
+            dial: Mutex::new(None),
         };
         (path, mock)
     }
@@ -693,6 +799,42 @@ mod tests {
         ));
         assert!(path.dial(&path.host, 443).await.is_err());
         assert_eq!(*mock.dials.lock().unwrap(), [Vec::<IpAddr>::new()]);
+    }
+
+    // A connection the path did not open keeps why, and the fetch that
+    // failed on it names that cause, typed; a request that fails with no
+    // refused connection is the request's own failure.
+    #[tokio::test]
+    async fn a_connection_the_path_refused_keeps_its_cause() {
+        let public = IpAddr::from([8, 8, 4, 4]);
+        let (path, _) = fixture(true, false, Some(vec![public]));
+        let failed = |path: &Path| {
+            let error = path.attempt_error(AttemptError::Sent {
+                destination: String::new(),
+                cause: String::new(),
+            });
+            let Error::Connect(error) = error else {
+                panic!("a failed request is a connect fault");
+            };
+            error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<ConnectFault>())
+                .copied()
+        };
+        assert!(path.dial("elsewhere.example", 443).await.is_err());
+        assert_eq!(failed(&path), Some(ConnectFault::Unaccepted));
+        assert!(path.dial(&path.host, 443).await.is_err());
+        assert_eq!(failed(&path), Some(ConnectFault::Unpinned));
+        path.pin(&path.host, vec![public]);
+        assert!(path.dial(&path.host, 443).await.is_err());
+        assert_eq!(
+            failed(&path),
+            Some(ConnectFault::Route(RouteFault::Refused))
+        );
+        assert_eq!(failed(&path), Some(ConnectFault::Sent));
+        path.sockets.revoke();
+        assert!(path.dial(&path.host, 443).await.is_err());
+        assert_eq!(failed(&path), Some(ConnectFault::Route(RouteFault::Down)));
     }
 
     // The reason the operator sees is what the resolvers said, read as a

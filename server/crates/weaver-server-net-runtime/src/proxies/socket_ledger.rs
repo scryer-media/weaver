@@ -21,11 +21,12 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    io,
     sync::{Arc, Mutex},
 };
 
 use weaver_i2p_router::RouteKey;
+
+use super::network_runtime::router::RouteFault;
 use weaver_tunnel::pipe::{
     Purpose, SIDES, SocketBudget, SocketDivider, datagram_bytes, listener_bytes, overhead_bytes,
     socket_buffers, stream_bytes,
@@ -61,18 +62,15 @@ impl RouterSocketLedger {
 }
 
 impl RouterAccount {
-    pub(crate) fn take(&self) -> io::Result<RouterSocket> {
+    pub(crate) fn take(&self) -> Result<RouterSocket, RouteFault> {
         self.take_many(1)
     }
 
-    pub(crate) fn take_many(&self, count: u32) -> io::Result<RouterSocket> {
+    pub(crate) fn take_many(&self, count: u32) -> Result<RouterSocket, RouteFault> {
         let mut routes = self.ledger.0.lock().expect("router socket ledger");
         let held = routes.get(&self.key).copied().unwrap_or(0);
         if count > self.ceiling.saturating_sub(held) {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "router socket limit reached",
-            ));
+            return Err(RouteFault::Ledger);
         }
         routes.insert(self.key, held + count);
         Ok(RouterSocket(self.clone(), count))
