@@ -1020,6 +1020,17 @@ const HARDWARE_PROFILE_FIELDS: &str = "{ selected recommended available \
 #[tokio::test]
 async fn the_machine_is_offered_only_the_profiles_it_can_honour() {
     let h = TestHarness::new().await;
+    // The cards count the WebRTC memory the pipeline has in force, so wait
+    // for its report: WebRTC is on by default.
+    let mut revisions = h.handle.subscribe_job_changes();
+    loop {
+        revisions.mark_unchanged();
+        if let Some(in_force) = h.handle.hardware_profile_in_force() {
+            assert!(in_force.webrtc);
+            break;
+        }
+        revisions.changed().await.unwrap();
+    }
     let resp = h
         .execute(&format!("{{ hardwareProfile {HARDWARE_PROFILE_FIELDS} }}"))
         .await;
@@ -1055,8 +1066,9 @@ async fn the_machine_is_offered_only_the_profiles_it_can_honour() {
             {
                 "profile": "BALANCED",
                 // The table asks a gibibyte; the memory plan fits it under
-                // this machine's 8 GiB beside everything else it counts.
-                "sevenzDecodeMemoryBytes": 876_609_536_u64,
+                // this machine's 8 GiB beside everything else it counts,
+                // WebRTC included.
+                "sevenzDecodeMemoryBytes": 803_908_266_u64,
                 "decodeThreads": 4,
                 "extractThreads": 2,
                 "maxConcurrentDownloads": null,
