@@ -1664,6 +1664,41 @@ pub struct SubmitTorrentResultGql {
 mod tests {
     use super::*;
 
+    // A connected peer on I2P is listed by its destination's `.b32.i2p`
+    // name, as qBittorrent lists one (`PeerInfo::I2PAddress`), with its
+    // client and flags as for any peer.
+    #[test]
+    fn a_peer_on_i2p_is_listed_by_its_b32_name() {
+        let peer = PeerInfo {
+            addr: weaver_server_core::torrents::PeerAddress::I2p(
+                weaver_server_core::torrents::I2pHash([0; 32]),
+            ),
+            client: "i2psnark".to_owned(),
+            peer_id: "00".repeat(20).parse().unwrap(),
+            connection: ConnectionKind::I2p,
+            outgoing: false,
+            encryption: Encryption::None,
+            flags: weaver_server_core::torrents::PeerFlags {
+                seed: true,
+                remote_choked: true,
+                ..Default::default()
+            },
+            sources: PeerSourceFlag::Tracker.into(),
+            pieces: 4,
+            progress: 1.0,
+            download_rate: 0,
+            upload_rate: 0,
+            downloaded: 0,
+            uploaded: 0,
+        };
+        let listed = TorrentPeerGql::from(peer);
+        assert_eq!(listed.address, format!("{}.b32.i2p", "a".repeat(52)));
+        assert_eq!(listed.connection, PeerConnectionGql::I2p);
+        assert_eq!(listed.client, "i2psnark");
+        assert!(listed.flags.seed && listed.flags.remote_choked);
+        assert_eq!(listed.sources, [PeerSourceGql::Tracker]);
+    }
+
     // A torrent held for its files missing reads as FILES_MISSING.
     #[test]
     fn a_torrent_missing_its_files_reads_as_files_missing() {
