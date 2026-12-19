@@ -82,6 +82,7 @@ mod piece_priority;
 mod piece_tracker;
 mod port_mapper;
 mod read_buf;
+mod reply;
 pub mod route_interface;
 mod session;
 mod session_persistence;

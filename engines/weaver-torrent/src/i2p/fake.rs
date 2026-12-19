@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
 
 use weaver_tunnel::TunnelError;
-use weaver_tunnel::i2p::session::{Capabilities, Fault, Unreached};
+use weaver_tunnel::i2p::session::{Capabilities, Fault, NameFault, Unreached};
 use weaver_tunnel::i2p::{Destination, LocalSession, Peer, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity};
 
@@ -191,6 +191,8 @@ impl I2pLeg for FakeEndpoint {
         let to = match peer {
             Peer::Hash(hash) => hash,
             Peer::Destination(destination) => destination.hash(),
+            Peer::Name(name) => weaver_tunnel::i2p::hash_of_b32_host(name)
+                .ok_or(DialError::I2p(Fault::Name(NameFault::Unknown)))?,
         };
         self.stream_to(to).await.map(dialed)
     }

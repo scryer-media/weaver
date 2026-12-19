@@ -1448,6 +1448,9 @@ pub enum AnnounceErrorKind {
     /// The tracker is on I2P and the session's route has no I2P, so it is
     /// never asked (libtorrent `errors::no_i2p_router`).
     NoI2p,
+    /// The tracker is on I2P, and the route's router opened no stream to
+    /// it, for this cause.
+    I2p(weaver_tunnel::i2p::session::Fault),
 }
 
 /// An announce that was not accepted.
@@ -1476,6 +1479,16 @@ impl From<&anyhow::Error> for AnnounceError {
             .chain()
             .any(|c| c.downcast_ref::<Unreachable>() == Some(&Unreachable::Family));
         let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
+        if let Some(fault) = e
+            .chain()
+            .find_map(|c| c.downcast_ref::<crate::i2p::http::HttpFault>())
+            .and_then(crate::i2p::http::HttpFault::router)
+        {
+            return Self {
+                kind: AnnounceErrorKind::I2p(fault),
+                message: format!("{e:#}"),
+            };
+        }
         Self {
             kind: match (refused, skipped) {
                 _ if no_i2p => AnnounceErrorKind::NoI2p,

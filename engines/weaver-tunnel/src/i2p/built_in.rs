@@ -325,6 +325,17 @@ impl I2pLeg for BuiltInLeg {
                     .map_err(|_| DialError::I2p(Fault::Name(NameFault::Invalid)))?;
                 address.connect(&bytes, port).await
             }
+            Peer::Name(name) => {
+                weaver_i2p_proto::session::check_name(name)
+                    .map_err(|fault| DialError::I2p(Fault::Name(fault)))?;
+                let hash = self
+                    .names
+                    .lock()
+                    .map_err(|_| DialError::I2p(Fault::Lost(Lost::RouterDown)))?
+                    .resolve(name)
+                    .map_err(|error| failed(error.into()))?;
+                address.connect_hash(hash, port).await
+            }
         };
         Ok(dialed(opened.map_err(failed)?, users))
     }

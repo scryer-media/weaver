@@ -410,6 +410,10 @@ mod tests {
     struct LeavesFrom(IpAddr);
 
     impl HttpClients for LeavesFrom {
+        fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
+
         fn client(
             &self,
             _: Option<HttpTarget<'_>>,
@@ -475,6 +479,10 @@ mod tests {
 
         struct Says(Egress);
         impl HttpClients for Says {
+            fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+                None
+            }
+
             fn client(
                 &self,
                 _: Option<HttpTarget<'_>>,
@@ -503,6 +511,10 @@ mod tests {
         use crate::{Ipv6Source, Ipv6Sources};
         struct Lists(Ipv6Sources);
         impl HttpClients for Lists {
+            fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+                None
+            }
+
             fn client(
                 &self,
                 _: Option<HttpTarget<'_>>,

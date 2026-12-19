@@ -190,6 +190,10 @@ impl Resolver for TorrentNames {
 }
 
 impl HttpClients for TorrentNames {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.now().0.http.i2p()
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,
@@ -279,6 +283,10 @@ impl Resolver for Refused {
 }
 
 impl HttpClients for Refused {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         _target: Option<HttpTarget<'_>>,

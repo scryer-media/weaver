@@ -619,6 +619,10 @@ pub(crate) struct SslHttpClients {
 }
 
 impl crate::HttpClients for SslHttpClients {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.inner.i2p()
+    }
+
     fn client(
         &self,
         target: Option<crate::HttpTarget<'_>>,

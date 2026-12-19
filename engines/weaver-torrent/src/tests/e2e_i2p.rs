@@ -9,7 +9,6 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -67,36 +66,44 @@ impl SocketFactory for I2pRoute {
     }
 }
 
-/// HTTP clients that reach `.i2p` names alone, each at the test's tracker,
-/// and record every host they were asked for.
+/// HTTP clients on a route that exits on I2P, whose leg opens each stream
+/// at the test's tracker and records every host it was asked for.
 struct ToTracker {
-    tracker: SocketAddr,
-    asked: Mutex<Vec<String>>,
+    leg: Option<Arc<crate::i2p::http::tests::Hosted>>,
+}
+
+impl ToTracker {
+    fn at(tracker: SocketAddr) -> Self {
+        Self {
+            leg: Some(Arc::new(crate::i2p::http::tests::Hosted::at(tracker))),
+        }
+    }
+
+    /// The clients of a route with no I2P.
+    fn off_i2p() -> Self {
+        Self { leg: None }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.leg
+            .iter()
+            .flat_map(|leg| leg.asked.lock().clone())
+            .map(|(host, ..)| host)
+            .collect()
+    }
 }
 
 impl HttpClients for ToTracker {
     fn client(
         &self,
-        target: Option<HttpTarget<'_>>,
-        shape: &ClientShape,
+        _: Option<HttpTarget<'_>>,
+        _: &ClientShape,
     ) -> anyhow::Result<reqwest::Client> {
-        let target = target.expect("a tracker's client is held to its target");
-        self.asked.lock().push(target.host.to_owned());
-        anyhow::ensure!(
-            crate::core::net::is_i2p_name(target.host),
-            "the route reaches I2P names alone"
-        );
-        let builder = shape.apply(
-            reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none()),
-        )?;
-        Ok(weaver_tunnel::test_support::http_client::pinned_client_at(
-            builder,
-            target.host,
-            target.port,
-            self.tracker,
-        )?)
+        anyhow::bail!("the route reaches I2P alone, through its leg")
+    }
+
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        self.leg.clone().map(|leg| leg as Arc<dyn I2pLeg>)
     }
 }
 
@@ -197,12 +204,7 @@ async fn a_torrent_on_i2p_downloads_over_i2p_alone() {
             connect_tcp: AtomicUsize::new(0),
         })
     };
-    let clients = || {
-        Arc::new(ToTracker {
-            tracker: tracker_addr,
-            asked: Mutex::default(),
-        })
-    };
+    let clients = || Arc::new(ToTracker::at(tracker_addr));
     let (seeder_route, leecher_route) = (route(&seeder_end), route(&leecher_end));
     let (seeder_clients, leecher_clients) = (clients(), clients());
     let (seeder_dir, leecher_dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
@@ -229,7 +231,7 @@ async fn a_torrent_on_i2p_downloads_over_i2p_alone() {
     assert_eq!(leecher_route.connect_tcp.load(Ordering::SeqCst), 0);
     assert_eq!(seeder_route.connect_tcp.load(Ordering::SeqCst), 0);
     for clients in [&seeder_clients, &leecher_clients] {
-        let asked = clients.asked.lock().clone();
+        let asked = clients.asked();
         assert!(!asked.is_empty());
         assert!(asked.iter().all(|host| host == "tracker.i2p"), "{asked:?}");
     }
@@ -317,10 +319,7 @@ async fn a_torrent_on_i2p_moved_to_a_route_without_i2p_reaches_nothing() {
     let route = Arc::new(NoI2p {
         connect_tcp: AtomicUsize::new(0),
     });
-    let clients = Arc::new(ToTracker {
-        tracker: (Ipv4Addr::LOCALHOST, 9).into(),
-        asked: Mutex::default(),
-    });
+    let clients = Arc::new(ToTracker::off_i2p());
     let dir = TempDir::new().unwrap();
     let session = Session::new_with_opts(
         dir.path().into(),
@@ -378,7 +377,7 @@ async fn a_torrent_on_i2p_moved_to_a_route_without_i2p_reaches_nothing() {
         (error.kind, error.message.as_str()),
         (crate::AnnounceErrorKind::NoI2p, "the route has no I2P")
     );
-    assert!(clients.asked.lock().is_empty());
+    assert!(clients.asked().is_empty());
     let live = handle.live().unwrap();
     assert!(live.peer_states().with_peer(peer.into(), |_| ()).is_none());
     assert_eq!(route.connect_tcp.load(Ordering::SeqCst), 0);
@@ -424,12 +423,7 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
         // Each side's tracker names the other side.
         let (tracker_a, task_a) = tracker(hash_b).await;
         let (tracker_b, task_b) = tracker(hash_a).await;
-        let clients = |tracker| {
-            Arc::new(ToTracker {
-                tracker,
-                asked: Mutex::default(),
-            })
-        };
+        let clients = |tracker| Arc::new(ToTracker::at(tracker));
         let (dir_a, dir_b) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let a = session(&dir_a, &route(&end_a), &clients(tracker_a)).await;
         let b = session(&dir_b, &route(&end_b), &clients(tracker_b)).await;
@@ -529,10 +523,7 @@ async fn a_connection_we_make_over_i2p_opens_with_the_plain_handshake_under_ever
             endpoint: Arc::clone(&leecher_end),
             connect_tcp: AtomicUsize::new(0),
         });
-        let clients = Arc::new(ToTracker {
-            tracker: tracker_addr,
-            asked: Mutex::default(),
-        });
+        let clients = Arc::new(ToTracker::at(tracker_addr));
         let dir = TempDir::new().unwrap();
         let leecher = session(&dir, &route, &clients).await;
         leecher.set_encryption(policy);

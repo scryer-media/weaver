@@ -18,7 +18,7 @@ e2e-local-trackers = []
 anyhow = { workspace = true }
 arc-swap = { workspace = true }
 arrayvec = { workspace = true }
-async-compression = { workspace = true, features = ["tokio", "gzip"] }
+async-compression = { workspace = true, features = ["tokio", "gzip", "zlib", "brotli", "zstd"] }
 async-stream = { workspace = true }
 async-trait = { workspace = true }
 atoi = { workspace = true }
@@ -39,6 +39,7 @@ governor = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
 httparse = { workspace = true }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 indexmap = { workspace = true }
 memchr = { workspace = true }
 percent-encoding = { workspace = true }

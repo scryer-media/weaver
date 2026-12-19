@@ -687,6 +687,11 @@ impl Opened {
         *self.0.lock()
     }
 
+    /// Stamps the connection open now.
+    pub(crate) fn stamp(&self) {
+        *self.0.lock() = Some(tokio::time::Instant::now());
+    }
+
     /// `send`, with the connection it opens stamped here.
     pub(crate) async fn during<F: Future>(&self, send: F) -> F::Output {
         OPENING.scope(self.clone(), send).await
@@ -753,6 +758,13 @@ pub trait HttpClients: Send + Sync + 'static {
         shape: &ClientShape,
     ) -> anyhow::Result<reqwest::Client>;
 
+    /// The I2P leg these clients' route exits on, when it exits on one. A
+    /// request to an `.i2p` host goes to it, on a stream it opens, and is
+    /// never handed to a client; a route that exits on I2P reaches no
+    /// other host.
+    /// Every set of clients says, so none that wraps another drops it.
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>>;
+
     /// Where a request from these clients to `to` leaves. Clients that do
     /// not say are a proxy's: the proxy picks how it reaches `to`.
     fn egress(&self, _to: SocketAddr) -> Egress {
@@ -818,6 +830,10 @@ impl std::fmt::Debug for NoClients {
 }
 
 impl HttpClients for NoClients {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         _target: Option<HttpTarget<'_>>,

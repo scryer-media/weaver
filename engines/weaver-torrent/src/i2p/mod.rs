@@ -18,6 +18,7 @@
 
 #[cfg(test)]
 pub(crate) mod fake;
+pub(crate) mod http;
 mod session;
 
 use session::I2pSession;

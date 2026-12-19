@@ -130,6 +130,30 @@ impl fmt::Display for NameFault {
 /// The longest name looked up, in bytes: a DNS name's limit.
 pub const MAX_NAME: usize = 253;
 
+/// Whether `host` is a name the router is asked to look up: an I2P host
+/// (`example.i2p`) or a `.b32.i2p` name, of letters, digits, `-` and `.`,
+/// at most [`MAX_NAME`] bytes. The length is checked first, so no part of
+/// a longer name is read.
+pub fn check_name(host: &str) -> Result<(), NameFault> {
+    if host.len() > MAX_NAME {
+        return Err(NameFault::TooLong);
+    }
+    let label = host
+        .len()
+        .checked_sub(4)
+        .filter(|&at| host.is_char_boundary(at) && host[at..].eq_ignore_ascii_case(".i2p"))
+        .map(|at| &host[..at])
+        .ok_or(NameFault::Invalid)?;
+    if label.is_empty()
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
+    {
+        return Err(NameFault::Invalid);
+    }
+    Ok(())
+}
+
 /// The kinds of datagram a session sends and receives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DatagramKind {

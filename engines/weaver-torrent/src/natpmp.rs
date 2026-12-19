@@ -1691,6 +1691,10 @@ mod tests {
     struct LeavingFrom(IpAddr, Arc<dyn HttpClients>);
 
     impl HttpClients for LeavingFrom {
+        fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
+
         fn client(
             &self,
             target: Option<crate::HttpTarget<'_>>,

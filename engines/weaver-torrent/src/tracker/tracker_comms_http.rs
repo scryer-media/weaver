@@ -8,9 +8,10 @@
 use crate::EncryptionPolicy;
 use crate::buffers::ByteBuf;
 use crate::core::net::{
-    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, Opened, Resolved, Resolver,
+    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, NoI2p, Opened, Resolved, Resolver,
     is_i2p_name, is_idna, is_public,
 };
+use crate::reply::Reply;
 use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms::{NotPublic, Reachable, Unanswered, only_reachable};
 use anyhow::Context;
@@ -681,6 +682,10 @@ pub(crate) async fn get(
     }
     shape.place_query(&mut url, tracker.query(), query);
     let mut redirects = 0;
+    // A tracker on I2P stays on I2P, and one off it stays off it: a hop
+    // across would ask the route's I2P for a name off it, or leave an
+    // I2P torrent's announce off I2P.
+    let on_i2p = |url: &url::Url| url.host_str().is_some_and(is_i2p_name);
     // The client is kept until the body is read: what it rides may end with
     // it, and a response does not hold its client.
     let (_client, response, connecting, opened) = loop {
@@ -691,21 +696,47 @@ pub(crate) async fn get(
         if !allow_idna && url.host_str().is_some_and(is_idna) {
             anyhow::bail!("blocked by IDNA: the tracker's host has an internationalized name");
         }
-        let (client, addrs) = by(
-            || phases.found(began),
-            reach(clients, &url, named_by, family, resolver, reachable, shape),
-        )
-        .await?;
-        let request =
-            client
-                .get(url.clone())
-                .headers(shape.headers(&url, host.as_deref(), user_agent)?);
-        let connecting = phases.connecting(began, Instant::now());
-        let opened = Opened::default();
-        let response = headers(phases, connecting, &opened, async {
-            Ok(request.send().await?)
-        })
-        .await?;
+        let headers_set = shape.headers(&url, host.as_deref(), user_agent)?;
+        let (client, addrs, response, connecting, opened) = if on_i2p(&url) {
+            // On I2P the router finds the tracker: nothing is looked up,
+            // and the stream it opens is the connection.
+            let leg = clients.i2p().ok_or(NoI2p)?;
+            let connecting = phases.connecting(began, Instant::now());
+            let opened = Opened::default();
+            let reply =
+                headers(phases, connecting, &opened, async {
+                    Ok(crate::i2p::http::get(
+                        &*leg,
+                        &url,
+                        headers_set,
+                        shape.title_case,
+                        Some(&opened),
+                    )
+                    .await?)
+                })
+                .await?;
+            (None, Vec::new(), Reply::I2p(reply), connecting, opened)
+        } else {
+            let (client, addrs) = by(
+                || phases.found(began),
+                reach(clients, &url, named_by, family, resolver, reachable, shape),
+            )
+            .await?;
+            let request = client.get(url.clone()).headers(headers_set);
+            let connecting = phases.connecting(began, Instant::now());
+            let opened = Opened::default();
+            let response = headers(phases, connecting, &opened, async {
+                Ok(request.send().await?)
+            })
+            .await?;
+            (
+                Some(client),
+                addrs,
+                Reply::Routed(response),
+                connecting,
+                opened,
+            )
+        };
         if !response.status().is_redirection() || redirects == MAX_REDIRECTS {
             break (client, response, connecting, opened.at());
         }
@@ -716,10 +747,6 @@ pub(crate) async fn get(
             .context("the tracker redirected without a location")?;
         (url, host) = crate::core::net::redirect_url(&url, host.as_deref(), location)
             .context("the tracker redirected to no URL")?;
-        // A tracker on I2P stays on I2P, and one off it stays off it: a hop
-        // across would ask the route's I2P for a name off it, or leave an
-        // I2P torrent's announce off I2P.
-        let on_i2p = |url: &url::Url| url.host_str().is_some_and(is_i2p_name);
         if on_i2p(&url) != on_i2p(tracker) {
             anyhow::bail!("the tracker redirected on or off I2P");
         }
@@ -957,6 +984,10 @@ mod tests {
     );
 
     impl HttpClients for Targets {
+        fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
+
         fn client(
             &self,
             target: Option<HttpTarget<'_>>,
@@ -2139,6 +2170,10 @@ mod tests {
     struct Held;
 
     impl HttpClients for Held {
+        fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
+
         fn client(
             &self,
             target: Option<HttpTarget<'_>>,

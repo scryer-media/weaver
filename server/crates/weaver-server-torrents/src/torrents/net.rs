@@ -1898,6 +1898,12 @@ impl<F> HttpClients for LegClients<F>
 where
     F: Fn() -> Result<reqwest::ClientBuilder, String> + Send + Sync + 'static,
 {
+    // The leg's I2P exit, when it has one: its `.i2p` requests open their
+    // streams on it.
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.dialer).i2p()
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "a torrent session's client, built once for its leg, target and shape"

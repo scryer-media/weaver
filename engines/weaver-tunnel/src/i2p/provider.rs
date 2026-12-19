@@ -345,6 +345,12 @@ impl I2pTunnelProvider {
             super::Peer::Destination(destination) => {
                 self.shared.connect(destination.as_base64(), port).await
             }
+            // The router looks the name up in STREAM CONNECT.
+            super::Peer::Name(name) => {
+                weaver_i2p_proto::session::check_name(name)
+                    .map_err(|fault| DialError::I2p(Fault::Name(fault)))?;
+                self.shared.connect(&name.to_ascii_lowercase(), port).await
+            }
         }
     }
 }

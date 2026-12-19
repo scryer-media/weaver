@@ -42,38 +42,41 @@ fn missing_name_is_distinct_and_reports_no_request_context() {
     assert_eq!(failure.message, "unknown I2P tracker name");
 }
 
-/// A route whose HTTP clients reach `.i2p` names alone, each at the
-/// test's tracker, and record every target they were asked for.
+/// A route that exits on I2P: its leg opens every stream at the test's
+/// tracker, and records each host it was asked for, by name or by the
+/// `.b32.i2p` name of its hash, with the port. Its clients are never
+/// asked for a client.
 struct I2pRoute {
     tracker: SocketAddr,
-    asked: Mutex<Vec<(String, u16, Vec<IpAddr>)>>,
+    asked: Arc<Mutex<Vec<(String, u16, Vec<IpAddr>)>>>,
+    leg: Arc<crate::i2p::http::tests::Hosted>,
+}
+
+impl I2pRoute {
+    fn at(tracker: SocketAddr) -> Self {
+        let leg = Arc::new(crate::i2p::http::tests::Hosted::at(tracker));
+        Self {
+            tracker,
+            asked: Arc::clone(&leg.asked),
+            leg,
+        }
+    }
 }
 
 impl HttpClients for I2pRoute {
     fn client(
         &self,
-        target: Option<HttpTarget<'_>>,
-        shape: &ClientShape,
+        _: Option<HttpTarget<'_>>,
+        _: &ClientShape,
     ) -> anyhow::Result<reqwest::Client> {
-        let target = target.expect("a tracker's client is held to its target");
-        self.asked
-            .lock()
-            .push((target.host.to_owned(), target.port, target.addrs.to_vec()));
-        anyhow::ensure!(
-            crate::core::net::is_i2p_name(target.host),
-            "the route reaches I2P names alone"
-        );
-        let builder = shape.apply(
-            reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none()),
-        )?;
-        Ok(weaver_tunnel::test_support::http_client::pinned_client_at(
-            builder,
-            target.host,
-            target.port,
-            self.tracker,
-        )?)
+        anyhow::bail!(
+            "the route reaches I2P alone, through its leg; {} has no client",
+            self.tracker
+        )
+    }
+
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        Some(Arc::clone(&self.leg) as Arc<dyn I2pLeg>)
     }
 }
 
@@ -224,10 +227,7 @@ fn compact(hashes: &[DestHash], extra: usize) -> Vec<u8> {
 #[tokio::test]
 async fn an_i2p_tracker_hears_our_destination_and_port_6881_at_every_event() {
     let listener = listener().await;
-    let route = Arc::new(I2pRoute {
-        tracker: listener.local_addr().unwrap(),
-        asked: Mutex::default(),
-    });
+    let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
     let net = FakeI2p::default();
     let endpoint = net.endpoint(7);
     let i2p = transport(&endpoint);
@@ -322,7 +322,7 @@ async fn an_i2p_tracker_hears_our_destination_and_port_6881_at_every_event() {
     assert!(
         asked
             .iter()
-            .all(|(host, port, addrs)| host == "tracker.i2p" && *port == 80 && addrs.is_empty()),
+            .all(|(host, port, addrs)| host == "tracker.i2p" && *port == 0 && addrs.is_empty()),
         "{asked:?}"
     );
     token.cancel();
@@ -380,10 +380,7 @@ async fn an_i2p_tracker_hears_no_crypto_flag_under_any_policy() {
             let (tracker, route): (Url, Arc<dyn HttpClients>) = match on_i2p {
                 true => (
                     "http://tracker.i2p/announce".parse().unwrap(),
-                    Arc::new(I2pRoute {
-                        tracker: listener.local_addr().unwrap(),
-                        asked: Mutex::default(),
-                    }),
+                    Arc::new(I2pRoute::at(listener.local_addr().unwrap())),
                 ),
                 false => (
                     format!("http://{}/announce", listener.local_addr().unwrap())
@@ -431,10 +428,7 @@ async fn an_i2p_tracker_hears_no_crypto_flag_under_any_policy() {
 #[tokio::test]
 async fn an_i2p_tracker_on_a_route_with_no_i2p_says_so_and_sends_nothing() {
     let listener = listener().await;
-    let route = Arc::new(I2pRoute {
-        tracker: listener.local_addr().unwrap(),
-        asked: Mutex::default(),
-    });
+    let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
     let resolver = Arc::new(Counting::default());
     let stats = manual();
     let stopped = StoppedAnnounces::default();
@@ -479,10 +473,7 @@ async fn an_i2p_tracker_on_a_route_with_no_i2p_says_so_and_sends_nothing() {
 #[tokio::test]
 async fn an_i2p_tracker_without_our_destination_fails_and_is_tried_again() {
     let listener = listener().await;
-    let route = Arc::new(I2pRoute {
-        tracker: listener.local_addr().unwrap(),
-        asked: Mutex::default(),
-    });
+    let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
     let net = FakeI2p::default();
     let endpoint = net.endpoint(7);
     endpoint.close();
@@ -895,10 +886,7 @@ async fn a_tracker_named_by_its_destination_reads_that_name_as_its_host() {
     let reachable: super::Reachable = Arc::new(|_| Ok(()));
     for shape in [&qbittorrent::SHAPE, &AnnounceShape::WEAVER] {
         let listener = listener().await;
-        let route = I2pRoute {
-            tracker: listener.local_addr().unwrap(),
-            asked: Mutex::default(),
-        };
+        let route = I2pRoute::at(listener.local_addr().unwrap());
         let port = 6969;
         let read = heads(listener, vec![ok.clone(), ok.clone()]);
         for host in ["short.i2p", named.as_str()] {
@@ -950,10 +938,7 @@ async fn a_tracker_named_by_its_destination_reads_that_name_as_its_host() {
     // A redirect to the destination's URL is followed to its hash, and named
     // as written.
     let listener = listener().await;
-    let route = I2pRoute {
-        tracker: listener.local_addr().unwrap(),
-        asked: Mutex::default(),
-    };
+    let route = I2pRoute::at(listener.local_addr().unwrap());
     let moved = format!(
         "HTTP/1.1 302 Found\r\nLocation: http://{named}/moved\r\nContent-Length: 0\r\n\r\n"
     );
@@ -1015,10 +1000,7 @@ async fn a_udp_tracker_on_i2p_is_listed_as_unsupported_and_never_asked() {
     use crate::session_stats::tracker::AnnounceEvent;
 
     let listener = listener().await;
-    let route = Arc::new(I2pRoute {
-        tracker: listener.local_addr().unwrap(),
-        asked: Mutex::default(),
-    });
+    let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
     let net = FakeI2p::default();
     let endpoint = net.endpoint(7);
     let i2p = transport(&endpoint);
@@ -1092,7 +1074,7 @@ async fn a_udp_tracker_on_i2p_is_listed_as_unsupported_and_never_asked() {
         .collect();
     assert!(!asked.is_empty());
     assert!(
-        asked.iter().all(|a| *a == ("tracker.i2p".to_owned(), 80)),
+        asked.iter().all(|a| *a == ("tracker.i2p".to_owned(), 0)),
         "{asked:?}"
     );
     assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
@@ -1127,10 +1109,7 @@ async fn a_udp_tracker_on_i2p_is_listed_as_unsupported_and_never_asked() {
 #[tokio::test]
 async fn a_redirect_on_or_off_i2p_is_refused() {
     let listener = listener().await;
-    let route = I2pRoute {
-        tracker: listener.local_addr().unwrap(),
-        asked: Mutex::default(),
-    };
+    let route = I2pRoute::at(listener.local_addr().unwrap());
     let tracker: Url = "http://tracker.i2p/announce".parse().unwrap();
     let (resolver, reach) = (Counting::default(), reach_all());
     let get = crate::tracker::tracker_comms_http::get(
@@ -1178,10 +1157,7 @@ async fn a_redirect_on_or_off_i2p_is_refused() {
 #[tokio::test(start_paused = true)]
 async fn an_i2p_tracker_that_answers_after_40_s_is_taken() {
     let (mut tracker, _) = super::hold_tests::StillTracker::start();
-    let route = Arc::new(I2pRoute {
-        tracker: tracker.addr(),
-        asked: Mutex::default(),
-    });
+    let route = Arc::new(I2pRoute::at(tracker.addr()));
     let net = FakeI2p::default();
     let endpoint = net.endpoint(7);
     let i2p = transport(&endpoint);
@@ -1261,10 +1237,7 @@ async fn an_i2p_tracker_that_answers_after_40_s_is_taken() {
 #[tokio::test(start_paused = true)]
 async fn a_silent_i2p_tracker_is_given_up_at_the_header_timeout() {
     let (mut tracker, _) = super::hold_tests::StillTracker::start();
-    let route = Arc::new(I2pRoute {
-        tracker: tracker.addr(),
-        asked: Mutex::default(),
-    });
+    let route = Arc::new(I2pRoute::at(tracker.addr()));
     let net = FakeI2p::default();
     let endpoint = net.endpoint(7);
     let i2p = transport(&endpoint);
@@ -1302,4 +1275,171 @@ async fn a_silent_i2p_tracker_is_given_up_at_the_header_timeout() {
     peers.stop().await;
     stopped.wait_idle().await;
     token.cancel();
+}
+
+// An announce on I2P is the bytes the route's client sends off it, under
+// either shape: the request line and every header, in order and case, with
+// only the host as written in the URL.
+#[tokio::test]
+async fn an_announce_on_i2p_is_byte_for_byte_the_routed_one() {
+    use crate::tracker::AnnounceShape;
+    use crate::tracker::qbittorrent;
+    use crate::tracker::tracker_comms_http::get;
+
+    let empty = "d8:intervali1800e5:peers0:e";
+    let ok = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{empty}",
+        empty.len()
+    );
+    let reachable: super::Reachable = Arc::new(|_| Ok(()));
+    for shape in [&qbittorrent::SHAPE, &AnnounceShape::WEAVER] {
+        let mut sent = Vec::new();
+        for on_i2p in [true, false] {
+            let listener = listener().await;
+            let at = listener.local_addr().unwrap();
+            let read = heads(listener, vec![ok.clone()]);
+            let (raw, route): (String, Arc<dyn HttpClients>) = match on_i2p {
+                true => (
+                    "http://tracker.i2p:6969/announce?passkey=Ab".to_owned(),
+                    Arc::new(I2pRoute::at(at)),
+                ),
+                false => (
+                    format!("http://{at}/announce?passkey=Ab"),
+                    crate::test_support::loopback(),
+                ),
+            };
+            get(
+                &*route,
+                &Counting::default(),
+                &reachable,
+                &crate::tracker_url(&raw).unwrap(),
+                None,
+                crate::NamedBy::Operator,
+                None,
+                "info_hash=x&port=6881",
+                "Weaver/0.18.0",
+                shape,
+                false,
+                super::COMPLETION_TIMEOUT,
+            )
+            .await
+            .unwrap();
+            let [head] = &read.await.unwrap()[..] else {
+                unreachable!()
+            };
+            sent.push(head.replace(&at.to_string(), "tracker.i2p:6969"));
+        }
+        assert_eq!(sent[0], sent[1], "{shape:?}");
+    }
+}
+
+// A tracker on I2P the router does not reach is failed with the router's
+// cause: no lease set, a refused lease set, an unanswered open.
+#[tokio::test]
+async fn an_i2p_tracker_the_router_does_not_reach_carries_its_cause() {
+    use weaver_tunnel::i2p::session::{Fault, Refusal, Unreached};
+    for fault in [
+        Fault::Unreached(Unreached::NotFound),
+        Fault::Unreached(Unreached::Refused(Refusal::Expired)),
+        Fault::Unreached(Unreached::Unanswered),
+    ] {
+        let listener = listener().await;
+        let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
+        *route.leg.refuse.lock() = Some(fault);
+        let net = FakeI2p::default();
+        let endpoint = net.endpoint(7);
+        let i2p = transport(&endpoint);
+        let stats = manual();
+        let stopped = StoppedAnnounces::default();
+        let token = CancellationToken::new();
+        let url: Url = "http://tracker.i2p/announce".parse().unwrap();
+        let (peers, status) = start(
+            &url,
+            route.clone(),
+            Some(&i2p),
+            Arc::new(Counting::default()),
+            &stats,
+            &stopped,
+            &token,
+        )
+        .await;
+        let mut rx = status.subscribe();
+        rx.wait_for(|rows| rows[0].last.is_some()).await.unwrap();
+        let error = status.announces()[0]
+            .last
+            .clone()
+            .unwrap()
+            .result
+            .unwrap_err();
+        assert_eq!(error.kind, AnnounceErrorKind::I2p(fault), "{error}");
+        peers.stop().await;
+        stopped.wait_idle().await;
+        token.cancel();
+    }
+}
+
+// The stream's open is the connect: its time counts in the 45 s from the
+// start, and the headers have 45 s from the open. An open held 30 s, then
+// headers 44 s later, are taken; an open never made is given up at 45 s.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_trackers_open_is_timed_as_its_connect() {
+    let bound = crate::tracker::tracker_comms_http::I2P_HEADER_TIMEOUT;
+    for opens in [true, false] {
+        let (mut tracker, _) = super::hold_tests::StillTracker::start();
+        let route = Arc::new(I2pRoute::at(tracker.addr()));
+        route.leg.hold.send_replace(true);
+        let net = FakeI2p::default();
+        let endpoint = net.endpoint(7);
+        let i2p = transport(&endpoint);
+        let stats = manual();
+        let stopped = StoppedAnnounces::default();
+        let token = CancellationToken::new();
+        let url: Url = "http://held.i2p/announce".parse().unwrap();
+        let (peers, status) = start(
+            &url,
+            route.clone(),
+            Some(&i2p),
+            Arc::new(Counting::default()),
+            &stats,
+            &stopped,
+            &token,
+        )
+        .await;
+        let mut asked = route.leg.opens.subscribe();
+        asked.wait_for(|asked| *asked > 0).await.unwrap();
+        let mut rx = status.subscribe();
+        if opens {
+            tokio::time::advance(Duration::from_secs(30)).await;
+            route.leg.hold.send_replace(false);
+            let (conn, _) = tracker.heard().await;
+            tokio::time::advance(bound - Duration::from_secs(1)).await;
+            assert!(status.announces()[0].in_flight);
+            super::hold_tests::StillTracker::reply(conn);
+            rx.wait_for(|rows| !rows[0].in_flight && rows[0].last.is_some())
+                .await
+                .unwrap();
+            let row = status.announces()[0].clone();
+            assert!(row.last.unwrap().result.is_ok());
+        } else {
+            tokio::time::advance(bound - Duration::from_millis(1)).await;
+            assert!(status.announces()[0].in_flight);
+            tokio::time::advance(Duration::from_millis(1)).await;
+            rx.wait_for(|rows| !rows[0].in_flight && rows[0].last.is_some())
+                .await
+                .unwrap();
+            let error = status.announces()[0]
+                .last
+                .clone()
+                .unwrap()
+                .result
+                .unwrap_err();
+            assert!(error.message.contains("did not answer"), "{error}");
+            assert_eq!(error.kind, AnnounceErrorKind::Failed);
+        }
+        drop(tracker);
+        route.leg.hold.send_replace(false);
+        peers.stop().await;
+        stopped.wait_idle().await;
+        token.cancel();
+    }
 }

@@ -206,6 +206,10 @@ struct Pinned {
 }
 
 impl HttpClients for Pinned {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,
@@ -313,6 +317,10 @@ impl Wired {
 }
 
 impl HttpClients for Wired {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,

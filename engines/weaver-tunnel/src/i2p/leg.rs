@@ -22,6 +22,10 @@ pub enum Peer<'a> {
     Hash(DestHash),
     /// This whole destination.
     Destination(&'a Destination),
+    /// The destination the router finds for this name, an I2P host or a
+    /// `.b32.i2p` name, checked by
+    /// [`weaver_i2p_proto::session::check_name`] before it is looked up.
+    Name(&'a str),
 }
 
 // A peer is never written: a log names its kind.
@@ -30,6 +34,7 @@ impl std::fmt::Debug for Peer<'_> {
         f.write_str(match self {
             Self::Hash(_) => "Peer::Hash(..)",
             Self::Destination(_) => "Peer::Destination(..)",
+            Self::Name(_) => "Peer::Name(..)",
         })
     }
 }

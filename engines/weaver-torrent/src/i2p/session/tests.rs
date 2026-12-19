@@ -133,6 +133,7 @@ impl I2pLeg for FakeLeg {
         let hash = match peer {
             Peer::Hash(hash) => hash,
             Peer::Destination(destination) => destination.hash(),
+            Peer::Name(_) => panic!("a peer is opened by its hash or destination"),
         };
         self.controls.dialled.lock().unwrap().push(hash);
         if hash == DestHash::new([9; 32]) {
