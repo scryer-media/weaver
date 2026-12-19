@@ -2824,6 +2824,7 @@ export const nextDa: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Deaktiveret",
   "next.torrent.tracker.TRACKER_ERROR": "Trackerfejl",
   "next.torrent.tracker.UNREACHABLE": "Kan ikke nås",
+  "next.torrent.tracker.UNSUPPORTED": "Understøttes ikke",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Tilføjet",
   "next.torrent.addTrackers": "Tilføj trackere",

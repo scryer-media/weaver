@@ -2934,6 +2934,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Απενεργοποιημένος",
   "next.torrent.tracker.TRACKER_ERROR": "Σφάλμα tracker",
   "next.torrent.tracker.UNREACHABLE": "Μη προσβάσιμος",
+  "next.torrent.tracker.UNSUPPORTED": "Δεν υποστηρίζεται",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Προστέθηκε",
   "next.torrent.addTrackers": "Προσθήκη tracker",

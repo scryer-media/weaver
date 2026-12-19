@@ -106,7 +106,7 @@ pub use error::{DialErrors, Error, Result};
 pub use crate::core::spawn_utils::spawn as librqbit_spawn;
 pub use crate::tracker::{
     AnnounceError, AnnounceErrorKind, AnnounceOk, AnnouncedPeer, LastAnnounce, TrackerAnnounce,
-    TrackerStatus,
+    TrackerStatus, Unannounced,
 };
 // Tracker edits name trackers by URL.
 pub use api::Api;

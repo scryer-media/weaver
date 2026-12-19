@@ -1476,6 +1476,20 @@ pub struct TrackerAnnounce {
     /// forced (libtorrent `announce_infohash::next_announce`); None again
     /// once the run has stopped announcing.
     pub next_announce: Option<SystemTime>,
+    /// Why the session never announces to it; None for a tracker it does.
+    pub unannounced: Option<Unannounced>,
+}
+
+/// Why a tracker the table lists is never announced to, resolved or
+/// dialled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unannounced {
+    /// The session speaks no protocol for its URL: a scheme it has none
+    /// for, or a tracker on I2P over anything but HTTP. libtorrent 2.1
+    /// keeps such a tracker in the list and fails it with
+    /// `errors::unsupported_url_protocol` before any lookup
+    /// (udp_tracker_connection.cpp:76-87).
+    UnsupportedProtocol,
 }
 
 struct StatusShared {
@@ -1546,7 +1560,11 @@ fn unique<'a>(trackers: impl IntoIterator<Item = &'a SupportedTracker>) -> Vec<S
 /// The table's rows for `trackers`, in their order: a tracker that has a
 /// row in `rows` keeps the first of them, and one that has none gets a new
 /// row. The rows are looked up in an index built once.
-fn replaced_rows(rows: &[TrackerAnnounce], trackers: &[SupportedTracker]) -> Vec<TrackerAnnounce> {
+fn replaced_rows(
+    rows: &[TrackerAnnounce],
+    trackers: &[SupportedTracker],
+    unsupported: &[String],
+) -> Vec<TrackerAnnounce> {
     let index = RowIndex::of(rows);
     trackers
         .iter()
@@ -1560,6 +1578,30 @@ fn replaced_rows(rows: &[TrackerAnnounce], trackers: &[SupportedTracker]) -> Vec
                 },
             }
         })
+        .chain(unsupported.iter().map(unsupported_row))
+        .collect()
+}
+
+/// The row of a tracker the session never announces to.
+fn unsupported_row(url: &String) -> TrackerAnnounce {
+    TrackerAnnounce {
+        url: url.clone(),
+        unannounced: Some(Unannounced::UnsupportedProtocol),
+        ..Default::default()
+    }
+}
+
+/// The URLs of `tiers` the session speaks no protocol for, each once, in
+/// the order first named. They are listed after the trackers it announces
+/// to, and never reach an announce list.
+fn unsupported(tiers: &[Vec<Tracker>], protocols: &TrackerProtocols) -> Vec<String> {
+    let mut seen = HashSet::new();
+    tiers
+        .iter()
+        .flatten()
+        .filter(|t| protocols.of(&t.url).is_none())
+        .map(|t| t.url.to_string())
+        .filter(|url| seen.insert(url.clone()))
         .collect()
 }
 
@@ -1588,6 +1630,7 @@ impl std::fmt::Debug for TrackerStatus {
 impl TrackerStatus {
     fn new<'a>(
         trackers: impl IntoIterator<Item = &'a SupportedTracker>,
+        unsupported: &[String],
         protocols: TrackerProtocols,
         counts: Arc<TrackerStats>,
     ) -> Self {
@@ -1597,6 +1640,7 @@ impl TrackerStatus {
                 url: t.url().to_string(),
                 ..Default::default()
             })
+            .chain(unsupported.iter().map(unsupported_row))
             .collect();
         #[cfg(not(test))]
         let _ = counts;
@@ -1667,7 +1711,8 @@ impl TrackerStatus {
     /// running task announces to them from now on. An announce waiting on a
     /// tracker that is gone is abandoned.
     pub fn replace(&self, tiers: Vec<Vec<Tracker>>) {
-        self.replace_tiers(&supported_tiers(tiers, &self.0.protocols));
+        let unsupported = unsupported(&tiers, &self.0.protocols);
+        self.replace_tiers(&supported_tiers(tiers, &self.0.protocols), &unsupported);
     }
 
     /// [`Self::replace`], made only when `tiers` name other trackers than
@@ -1676,6 +1721,7 @@ impl TrackerStatus {
     /// with the trackers as they stood when its task was made, which an edit
     /// since may have changed.
     pub(crate) fn catch_up(&self, tiers: Vec<Vec<Tracker>>) {
+        let unsupported = unsupported(&tiers, &self.0.protocols);
         let tiers = supported_tiers(tiers, &self.0.protocols);
         let mut wanted = HashMap::new();
         for (tier, trackers) in tiers.iter().enumerate() {
@@ -1693,8 +1739,16 @@ impl TrackerStatus {
                     .iter()
                     .all(|e| wanted.get(e.tracker.url()) == Some(&(e.tier, e.tracker.named_by)))
         });
-        if !held {
-            self.replace_tiers(&tiers);
+        let listed = self
+            .0
+            .announces
+            .borrow()
+            .iter()
+            .filter(|row| row.unannounced.is_some())
+            .map(|row| &row.url)
+            .eq(&unsupported);
+        if !held || !listed {
+            self.replace_tiers(&tiers, &unsupported);
         }
     }
 
@@ -1703,10 +1757,11 @@ impl TrackerStatus {
     fn replace_tiers(
         &self,
         tiers: &[Vec<SupportedTracker>],
+        unsupported: &[String],
     ) -> Vec<(Arc<TrackerComms>, StartedTrackers)> {
         let trackers = unique(tiers.iter().flatten());
         self.0.announces.send_modify(|announces| {
-            *announces = replaced_rows(announces, &trackers);
+            *announces = replaced_rows(announces, &trackers, unsupported);
             *self.0.rows.lock() = RowIndex::of(announces);
         });
         self.runs()
@@ -1917,8 +1972,9 @@ impl TrackerTask {
         {
             return None;
         }
+        let unsupported = unsupported(&tiers, &self.status.0.protocols);
         let tiers = supported_tiers(tiers, &self.status.0.protocols);
-        for (comms, gone) in self.status.replace_tiers(&tiers) {
+        for (comms, gone) in self.status.replace_tiers(&tiers, &unsupported) {
             comms.send_stopped(
                 Stopping {
                     owed: gone,
@@ -2511,13 +2567,19 @@ impl TrackerComms {
             stopped,
             counts,
         } = setup;
+        let unsupported = unsupported(&tiers, &protocols);
         let mut tiers = supported_tiers(tiers, &protocols);
         for trackers in &mut tiers {
             trackers.shuffle(&mut rand::rng());
         }
         tracing::trace!(?tiers);
 
-        let status = TrackerStatus::new(tiers.iter().flatten(), protocols, counts.clone());
+        let status = TrackerStatus::new(
+            tiers.iter().flatten(),
+            &unsupported,
+            protocols,
+            counts.clone(),
+        );
 
         let (tx, mut rx) = tokio::sync::mpsc::channel::<PeerHandle>(16);
         let (grow, mut grown) = tokio::sync::mpsc::unbounded_channel::<Arc<TrackerComms>>();

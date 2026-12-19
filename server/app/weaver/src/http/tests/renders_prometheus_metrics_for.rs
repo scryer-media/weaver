@@ -1673,8 +1673,8 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         ("weaver_torrent_state", SEEDING, 12),
         ("weaver_torrent_state", MAGNET, 12),
         ("weaver_torrent_metadata_fetch_phase", MAGNET, 3),
-        ("weaver_torrent_tracker_status", TRACKER, 6),
-        ("weaver_torrent_tracker_status", BACKUP, 6),
+        ("weaver_torrent_tracker_status", TRACKER, 7),
+        ("weaver_torrent_tracker_status", BACKUP, 7),
     ] {
         let prefix = format!("{family}{{{labels},");
         let samples: Vec<&str> = rendered

@@ -2889,6 +2889,7 @@ export const nextEs: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Desactivado",
   "next.torrent.tracker.TRACKER_ERROR": "Error del tracker",
   "next.torrent.tracker.UNREACHABLE": "Inalcanzable",
+  "next.torrent.tracker.UNSUPPORTED": "No compatible",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Añadido",
   "next.torrent.addTrackers": "Añadir trackers",

@@ -277,6 +277,7 @@ fn tracker_status(status: TrackerStatus) -> &'static str {
         TrackerStatus::TrackerError => "tracker_error",
         TrackerStatus::Unreachable => "unreachable",
         TrackerStatus::Disabled => "disabled",
+        TrackerStatus::Unsupported => "unsupported",
     }
 }
 

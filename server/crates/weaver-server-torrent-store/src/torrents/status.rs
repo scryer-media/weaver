@@ -184,6 +184,7 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
         // The state is read off the last outcome; an announce in flight is
         // told apart by `updating`.
         status: match last.map(|last| last.result.as_ref()) {
+            _ if announce.unannounced.is_some() => TrackerStatus::Unsupported,
             None => TrackerStatus::NotContacted,
             Some(Ok(_)) => TrackerStatus::Working,
             Some(Err(error)) => match error.kind {
@@ -709,6 +710,7 @@ mod tests {
             last: last.map(|result| LastAnnounce { at, result }),
             fails,
             next_announce: next,
+            unannounced: None,
         }
     }
 
@@ -803,6 +805,42 @@ mod tests {
                 (None, None, Some(1_017_000), 1)
             );
         }
+    }
+
+    // A tracker the run lists and never announces to, such as UDP to a
+    // tracker on I2P, keeps its tier and reads as unsupported.
+    #[test]
+    fn a_tracker_never_announced_to_is_listed_as_unsupported() {
+        let entry = |tier, url: &str| TrackerEntry {
+            tier,
+            url: url.into(),
+            named_by: NamedBy::Torrent,
+        };
+        let http = "http://tracker.i2p/announce";
+        let udp = "udp://tracker.i2p:6969/announce";
+        let listed = vec![entry(0, udp), entry(1, http)];
+        let announces = [
+            TrackerAnnounce {
+                url: http.into(),
+                ..announce(false, Some(Ok(accepted(1800, 60))))
+            },
+            TrackerAnnounce {
+                url: udp.into(),
+                unannounced: Some(weaver_torrent::Unannounced::UnsupportedProtocol),
+                ..Default::default()
+            },
+        ];
+        let shown: Vec<_> = trackers(listed, &announces, None)
+            .into_iter()
+            .map(|t| (t.tier, t.url, t.status, t.updating, t.fails))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (0, udp.to_owned(), TrackerStatus::Unsupported, false, 0),
+                (1, http.to_owned(), TrackerStatus::Working, false, 0),
+            ]
+        );
     }
 
     #[test]

@@ -1190,6 +1190,11 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
         ..Default::default()
     };
     let unasked = TrackerAnnounce::default;
+    // Listed, and never announced to.
+    let unsupported = || TrackerAnnounce {
+        unannounced: Some(crate::Unannounced::UnsupportedProtocol),
+        ..Default::default()
+    };
 
     let none = std::collections::HashSet::new;
     let unable = |ports: &[u16]| {
@@ -1206,6 +1211,10 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
         (vec![failed(), unasked()], none(), true, Trackers),
         (vec![failed(), failed()], none(), true, Discovery),
         (vec![failed(), failed()], none(), false, Waiting),
+        // A tracker never announced to is not waited on.
+        (vec![unsupported()], none(), true, Discovery),
+        (vec![failed(), unsupported()], none(), true, Discovery),
+        (vec![unasked(), unsupported()], none(), true, Trackers),
         (vec![answered(&[])], none(), true, Discovery),
         (vec![answered(&[]), unasked()], none(), false, Waiting),
         (vec![answered(&[1])], none(), true, Trackers),

@@ -83,13 +83,14 @@ pub const fn fetch_phase_str(phase: FetchPhase) -> &'static str {
 }
 
 /// Every status announcing to a tracker can stand at.
-pub const TRACKER_STATUSES: [TrackerStatus; 6] = [
+pub const TRACKER_STATUSES: [TrackerStatus; 7] = [
     TrackerStatus::NotContacted,
     TrackerStatus::Working,
     TrackerStatus::NotWorking,
     TrackerStatus::TrackerError,
     TrackerStatus::Unreachable,
     TrackerStatus::Disabled,
+    TrackerStatus::Unsupported,
 ];
 
 pub const fn tracker_status_str(status: TrackerStatus) -> &'static str {
@@ -100,6 +101,7 @@ pub const fn tracker_status_str(status: TrackerStatus) -> &'static str {
         TrackerStatus::TrackerError => "tracker_error",
         TrackerStatus::Unreachable => "unreachable",
         TrackerStatus::Disabled => "disabled",
+        TrackerStatus::Unsupported => "unsupported",
     }
 }
 

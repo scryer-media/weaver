@@ -317,7 +317,13 @@ impl FetchPhase {
         unable: &HashSet<SocketAddr>,
         discovery: bool,
     ) -> Self {
-        let results = || table.iter().map(|t| t.last.as_ref().map(|l| &l.result));
+        // A tracker never announced to is neither waited on nor failed.
+        let results = || {
+            table
+                .iter()
+                .filter(|t| t.unannounced.is_none())
+                .map(|t| t.last.as_ref().map(|l| &l.result))
+        };
         let may_serve = results()
             .filter_map(|r| r?.as_ref().ok())
             .flat_map(|ok| &ok.peers)

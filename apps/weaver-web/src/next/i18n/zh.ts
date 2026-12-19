@@ -2632,6 +2632,7 @@ export const nextZh: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "已禁用",
   "next.torrent.tracker.TRACKER_ERROR": "Tracker 错误",
   "next.torrent.tracker.UNREACHABLE": "无法访问",
+  "next.torrent.tracker.UNSUPPORTED": "不支持",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "已添加",
   "next.torrent.addTrackers": "添加 Tracker",

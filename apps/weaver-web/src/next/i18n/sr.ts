@@ -2872,6 +2872,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Искључен",
   "next.torrent.tracker.TRACKER_ERROR": "Грешка трекера",
   "next.torrent.tracker.UNREACHABLE": "Недоступан",
+  "next.torrent.tracker.UNSUPPORTED": "Није подржано",
   "next.torrent.trackerSource.TORRENT": "Торент",
   "next.torrent.trackerSource.OPERATOR": "Додат",
   "next.torrent.addTrackers": "Додај трекере",

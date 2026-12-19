@@ -2869,6 +2869,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Letiltva",
   "next.torrent.tracker.TRACKER_ERROR": "Trackerhiba",
   "next.torrent.tracker.UNREACHABLE": "Nem elérhető",
+  "next.torrent.tracker.UNSUPPORTED": "Nem támogatott",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Hozzáadott",
   "next.torrent.addTrackers": "Trackerek hozzáadása",

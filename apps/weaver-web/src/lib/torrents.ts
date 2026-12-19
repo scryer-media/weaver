@@ -86,7 +86,8 @@ export type TrackerStatus =
   | "NOT_WORKING"
   | "TRACKER_ERROR"
   | "UNREACHABLE"
-  | "DISABLED";
+  | "DISABLED"
+  | "UNSUPPORTED";
 
 /** How eagerly a torrent file is fetched; an ignored file is not fetched. */
 export type TorrentFilePriority = "IGNORED" | "NORMAL" | "HIGH" | "MAXIMUM";

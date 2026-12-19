@@ -619,6 +619,10 @@ pub enum TrackerStatus {
     /// I2P and the torrent's route has no I2P.
     Unreachable,
     Disabled,
+    /// The session speaks no protocol for its URL, such as UDP to a tracker
+    /// on I2P: listed, never announced to (libtorrent
+    /// `errors::unsupported_url_protocol`).
+    Unsupported,
 }
 
 /// A tracker the torrent names, its place in the announce list, and who

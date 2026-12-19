@@ -2950,6 +2950,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Dezactivat",
   "next.torrent.tracker.TRACKER_ERROR": "Eroare de tracker",
   "next.torrent.tracker.UNREACHABLE": "Inaccesibil",
+  "next.torrent.tracker.UNSUPPORTED": "Neacceptat",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Adăugat",
   "next.torrent.addTrackers": "Adaugă trackere",

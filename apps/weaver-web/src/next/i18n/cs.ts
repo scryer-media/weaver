@@ -2866,6 +2866,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Vypnuto",
   "next.torrent.tracker.TRACKER_ERROR": "Chyba trackeru",
   "next.torrent.tracker.UNREACHABLE": "Nedosažitelné",
+  "next.torrent.tracker.UNSUPPORTED": "Nepodporováno",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Přidán",
   "next.torrent.addTrackers": "Přidat trackery",

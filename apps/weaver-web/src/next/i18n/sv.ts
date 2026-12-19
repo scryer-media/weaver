@@ -2832,6 +2832,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Inaktiverad",
   "next.torrent.tracker.TRACKER_ERROR": "Spårarfel",
   "next.torrent.tracker.UNREACHABLE": "Kan inte nås",
+  "next.torrent.tracker.UNSUPPORTED": "Stöds inte",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Tillagd",
   "next.torrent.addTrackers": "Lägg till spårare",

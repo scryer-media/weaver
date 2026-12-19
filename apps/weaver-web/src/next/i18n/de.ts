@@ -2917,6 +2917,7 @@ export const nextDe: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Deaktiviert",
   "next.torrent.tracker.TRACKER_ERROR": "Tracker-Fehler",
   "next.torrent.tracker.UNREACHABLE": "Unerreichbar",
+  "next.torrent.tracker.UNSUPPORTED": "Nicht unterstützt",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Hinzugefügt",
   "next.torrent.addTrackers": "Tracker hinzufügen",

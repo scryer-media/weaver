@@ -611,11 +611,13 @@ fn a_trackers_status_reads_as_the_clients_number() {
         TrackerStatus::NotWorking,
         TrackerStatus::TrackerError,
         TrackerStatus::Unreachable,
+        // libtorrent fails it with `unsupported_url_protocol`.
+        TrackerStatus::Unsupported,
     ]
     .into_iter()
     .map(|status| tracker_json(&tracker(status), CallerScope::Admin, Api::LATEST)["status"].clone())
     .collect();
-    assert_eq!(numbers, [0, 1, 2, 4, 5, 6]);
+    assert_eq!(numbers, [0, 1, 2, 4, 5, 6, 4]);
     // Before 5.2 a failed tracker is only not working.
     let numbers: Vec<Value> = [TrackerStatus::TrackerError, TrackerStatus::Unreachable]
         .into_iter()

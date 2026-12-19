@@ -2784,6 +2784,7 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "비활성화됨",
   "next.torrent.tracker.TRACKER_ERROR": "트래커 오류",
   "next.torrent.tracker.UNREACHABLE": "연결할 수 없음",
+  "next.torrent.tracker.UNSUPPORTED": "지원되지 않음",
   "next.torrent.trackerSource.TORRENT": "토렌트",
   "next.torrent.trackerSource.OPERATOR": "추가됨",
   "next.torrent.addTrackers": "트래커 추가",

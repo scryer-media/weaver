@@ -2971,6 +2971,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Вимкнено",
   "next.torrent.tracker.TRACKER_ERROR": "Помилка трекера",
   "next.torrent.tracker.UNREACHABLE": "Недосяжний",
+  "next.torrent.tracker.UNSUPPORTED": "Не підтримується",
   "next.torrent.trackerSource.TORRENT": "Торрент",
   "next.torrent.trackerSource.OPERATOR": "Додано",
   "next.torrent.addTrackers": "Додати трекери",

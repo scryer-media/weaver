@@ -2831,6 +2831,7 @@ export const nextTr: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Devre dışı",
   "next.torrent.tracker.TRACKER_ERROR": "İzleyici hatası",
   "next.torrent.tracker.UNREACHABLE": "Ulaşılamıyor",
+  "next.torrent.tracker.UNSUPPORTED": "Desteklenmiyor",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Eklendi",
   "next.torrent.addTrackers": "İzleyici ekle",

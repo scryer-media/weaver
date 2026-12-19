@@ -120,6 +120,9 @@ pub enum TrackerStatusGql {
     Unreachable,
     /// It is not announced to.
     Disabled,
+    /// It is listed and never announced to: the torrent's route speaks no
+    /// protocol for its URL, such as UDP to a tracker on I2P.
+    Unsupported,
 }
 
 impl From<TrackerStatus> for TrackerStatusGql {
@@ -131,6 +134,7 @@ impl From<TrackerStatus> for TrackerStatusGql {
             TrackerStatus::TrackerError => Self::TrackerError,
             TrackerStatus::Unreachable => Self::Unreachable,
             TrackerStatus::Disabled => Self::Disabled,
+            TrackerStatus::Unsupported => Self::Unsupported,
         }
     }
 }

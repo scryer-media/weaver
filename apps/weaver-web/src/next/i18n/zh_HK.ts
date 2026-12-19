@@ -2645,6 +2645,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "已停用",
   "next.torrent.tracker.TRACKER_ERROR": "追蹤器錯誤",
   "next.torrent.tracker.UNREACHABLE": "無法連線",
+  "next.torrent.tracker.UNSUPPORTED": "不支援",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "手動加入",
   "next.torrent.addTrackers": "加入追蹤器",

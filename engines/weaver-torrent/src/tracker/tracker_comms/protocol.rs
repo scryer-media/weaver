@@ -328,9 +328,9 @@ impl TrackerProtocols {
 
     /// The protocol `tracker` is spoken to over, None when the session
     /// speaks none for its scheme. A tracker on I2P is spoken to over HTTP
-    /// alone, never TLS, and never UDP (libtorrent 2.0.15 fails a UDP
-    /// tracker on I2P rather than look its name up,
-    /// src/udp_tracker_connection.cpp:98-108).
+    /// alone, never TLS, and never UDP (libtorrent 2.1 fails a UDP tracker
+    /// on I2P with `unsupported_url_protocol` rather than look its name up,
+    /// src/udp_tracker_connection.cpp:76-87).
     pub(super) fn of(&self, tracker: &Url) -> Option<&Arc<dyn TrackerProtocol>> {
         let scheme = tracker.scheme();
         if on_i2p(tracker) && scheme != "http" {

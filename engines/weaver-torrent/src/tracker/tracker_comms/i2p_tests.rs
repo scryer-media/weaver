@@ -98,6 +98,20 @@ async fn start(
     stopped: &StoppedAnnounces,
     token: &CancellationToken,
 ) -> (Driven, TrackerStatus) {
+    let tiers = vec![vec![tracker.clone()]];
+    start_tiers(tiers, clients, i2p, resolver, stats, stopped, token).await
+}
+
+/// [`start`], announcing to `tiers`.
+async fn start_tiers(
+    tiers: Vec<Vec<Url>>,
+    clients: Arc<dyn HttpClients>,
+    i2p: Option<&Arc<I2pTransport>>,
+    resolver: Arc<dyn Resolver>,
+    stats: &Arc<ManualStats>,
+    stopped: &StoppedAnnounces,
+    token: &CancellationToken,
+) -> (Driven, TrackerStatus) {
     let udp_sock = crate::test_support::loopback_udp().await;
     let udp_client = UdpTrackerClient::new_with_socket(token.clone(), udp_sock, None);
     let contributions = AnnounceContributions::new(
@@ -108,7 +122,7 @@ async fn start(
     let task = TrackerComms::start_with_tiers(TrackerSetup {
         info_hashes: v1_hash(),
         identity: identity(),
-        tiers: op(vec![vec![tracker.clone()]]),
+        tiers: op(tiers),
         stats: Box::new(stats.clone()),
         force_interval: None,
         listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
@@ -775,6 +789,126 @@ fn an_i2p_tracker_is_spoken_to_over_plain_http_alone() {
     assert!(!of("udp://tracker.i2p:6969"));
     assert!(of("https://tracker.example.org/announce"));
     assert!(of("udp://tracker.example.org:6969"));
+}
+
+// A torrent that names its I2P trackers over both HTTP and UDP, as the
+// Arch Linux torrent does, lists every one. A UDP tracker on I2P is listed
+// as unsupported and never announced to, looked up or dialled, as
+// libtorrent 2.1 keeps it with `unsupported_url_protocol`
+// (src/udp_tracker_connection.cpp:76-87); a tier that holds only such
+// trackers does not hold back the next.
+#[tokio::test]
+async fn a_udp_tracker_on_i2p_is_listed_as_unsupported_and_never_asked() {
+    use super::Unannounced;
+    use crate::session_stats::tracker::AnnounceEvent;
+
+    let listener = listener().await;
+    let route = Arc::new(I2pRoute {
+        tracker: listener.local_addr().unwrap(),
+        asked: Mutex::default(),
+    });
+    let net = FakeI2p::default();
+    let endpoint = net.endpoint(7);
+    let i2p = transport(&endpoint);
+    let resolver = Arc::new(Counting::default());
+    let stats = manual();
+    let stopped = StoppedAnnounces::default();
+    let token = CancellationToken::new();
+    let url = |s: &str| -> Url { s.parse().unwrap() };
+    let http = url("http://tracker.i2p/announce");
+    let udp = [
+        url("udp://tracker.i2p:6969/announce"),
+        url("udp://opentracker.i2p:6969/announce"),
+        url("udp://other.i2p:6969/announce"),
+    ];
+    let tiers = vec![
+        vec![udp[0].clone()],
+        vec![http.clone(), udp[1].clone()],
+        vec![udp[2].clone(), udp[0].clone()],
+    ];
+    let (peers, status) = start_tiers(
+        tiers,
+        route.clone(),
+        Some(&i2p),
+        resolver.clone(),
+        &stats,
+        &stopped,
+        &token,
+    )
+    .await;
+
+    let (conn, q) = read_announce(&listener).await;
+    assert_eq!(query_param(&q, "event"), Some("started"));
+    respond(conn, compact(&[], 0)).await;
+    let mut table = status.subscribe();
+    let rows: Vec<TrackerAnnounce> = table
+        .wait_for(|rows| {
+            rows.iter()
+                .any(|r| r.url == http.as_str() && r.last.is_some() && !r.in_flight)
+        })
+        .await
+        .unwrap()
+        .clone();
+    let listed: Vec<(&str, Option<Unannounced>)> = rows
+        .iter()
+        .map(|r| (r.url.as_str(), r.unannounced))
+        .collect();
+    let unsupported = Some(Unannounced::UnsupportedProtocol);
+    assert_eq!(
+        listed,
+        [
+            (http.as_str(), None),
+            (udp[0].as_str(), unsupported),
+            (udp[1].as_str(), unsupported),
+            (udp[2].as_str(), unsupported),
+        ]
+    );
+    assert!(rows[0].last.as_ref().unwrap().result.is_ok());
+    for row in &rows[1..] {
+        assert_eq!(
+            (row.in_flight, &row.last, row.fails, row.next_announce),
+            (false, &None, 0, None),
+            "{row:?}"
+        );
+    }
+    // Only the HTTP tracker reached the route, and no name was looked up.
+    let asked: Vec<(String, u16)> = route
+        .asked
+        .lock()
+        .iter()
+        .map(|(host, port, _)| (host.clone(), *port))
+        .collect();
+    assert!(!asked.is_empty());
+    assert!(
+        asked.iter().all(|a| *a == ("tracker.i2p".to_owned(), 80)),
+        "{asked:?}"
+    );
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
+    let counted = status.counted();
+    let udp_counted: u64 = counted.announces[TrackerKind::Udp as usize]
+        .iter()
+        .flatten()
+        .sum();
+    assert_eq!(udp_counted, 0);
+    let http_started: u64 = counted.announces[TrackerKind::Http as usize]
+        [AnnounceEvent::Started as usize]
+        .iter()
+        .sum();
+    assert_eq!(http_started, 1);
+
+    // An edit that names another lists it the same way.
+    let added = url("udp://added.i2p:6969/announce");
+    status.replace(op(vec![vec![http.clone()], vec![added.clone()]]));
+    let rows = status.announces();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[1].url.as_str(), rows[1].unannounced),
+        (added.as_str(), unsupported)
+    );
+    assert!(rows[0].last.is_some(), "the kept tracker keeps its row");
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
+    peers.stop().await;
+    token.cancel();
 }
 
 // A redirect does not take an announce on or off I2P.

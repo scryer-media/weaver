@@ -2851,6 +2851,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "無効",
   "next.torrent.tracker.TRACKER_ERROR": "トラッカーエラー",
   "next.torrent.tracker.UNREACHABLE": "到達不能",
+  "next.torrent.tracker.UNSUPPORTED": "非対応",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "追加",
   "next.torrent.addTrackers": "トラッカーを追加",

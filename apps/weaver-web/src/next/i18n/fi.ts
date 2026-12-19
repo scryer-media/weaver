@@ -2877,6 +2877,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Pois käytöstä",
   "next.torrent.tracker.TRACKER_ERROR": "Seurantapalvelimen virhe",
   "next.torrent.tracker.UNREACHABLE": "Ei tavoitettavissa",
+  "next.torrent.tracker.UNSUPPORTED": "Ei tuettu",
   "next.torrent.trackerSource.TORRENT": "Torrentti",
   "next.torrent.trackerSource.OPERATOR": "Lisätty",
   "next.torrent.addTrackers": "Lisää seurantapalvelimia",
