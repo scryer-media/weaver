@@ -139,6 +139,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "i2p_ssu2_assemble"
+path = "fuzz_targets/i2p_ssu2_assemble.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "i2p_ssu2_blocks"
 path = "fuzz_targets/i2p_ssu2_blocks.rs"
 test = false
