@@ -1282,11 +1282,25 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.shared": "Gedeelde I2P-router",
   "next.i2p.list": "I2P-startlijst",
   "next.i2p.outboundOnly": "Alleen uitgaand",
-  "next.i2p.nameRisk":
-    "Controleer de trackernamen. Een verkeerd adres kan aankondigingen naar een neptracker sturen.",
-  "next.i2p.hopRisk": "Kortere tunnels bieden minder privacy.",
+  "next.i2p.issue.unknownSource": "Bron niet meer geaccepteerd",
+  "next.i2p.issue.routeDown": "Route niet beschikbaar",
+  "next.i2p.issue.name": "Naamopzoeking mislukt",
+  "next.i2p.issue.addressFamily": "Geen adres in een ingeschakelde IP-familie",
+  "next.i2p.issue.connect": "Kan geen verbinding maken",
+  "next.i2p.issue.certificate": "TLS-certificaat geweigerd",
+  "next.i2p.issue.status": "Onverwachte HTTP-status",
+  "next.i2p.issue.redirected": "Omleiding geweigerd",
+  "next.i2p.issue.tooLarge": "Bestand groter dan 512 KiB",
+  "next.i2p.issue.read": "Kan bestand niet lezen",
+  "next.i2p.issue.expired": "SU3-bestand verlopen",
+  "next.i2p.issue.wrongSigner": "SU3-ondertekenaar niet vertrouwd",
+  "next.i2p.issue.invalidEnvelope":
+    "Ongeldig SU3-bestand of ongeldige handtekening",
+  "next.i2p.issue.invalidArchive": "Ongeldig reseed-archief",
+  "next.i2p.issue.limit": "Archief overschrijdt de grootte- of recordlimiet",
+  "next.i2p.issue.empty": "Geen bruikbare routerrecords",
+  "next.i2p.issue.duplicate": "Geen nieuwe routerrecords",
   "next.i2p.fetchList": "Ondertekende lijst ophalen van GitHub",
-  "next.i2p.singleSource": "Eén host kiest al je eerste routers.",
   "next.i2p.editSources":
     "HTTPS-bronnen bewerken of een lokaal SU3-bestand gebruiken",
   "next.i2p.httpsLines": "HTTPS-bronnen, één URL per regel",
@@ -1307,8 +1321,6 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.endpoint": "Openbaar IP-adres en poort",
   "next.i2p.rebind": "Opnieuw aan huidige route koppelen",
   "next.i2p.relay": "Doorsturen",
-  "next.i2p.risk":
-    "Doorsturen publiceert je eindpunt en vervoert verkeer van anderen. Hiervoor is een inkomende route nodig.",
   "next.i2p.drain": "Wachttijd bij afsluiten",
   "next.i2p.clearRouters": "Bekende routers wissen",
   "next.i2p.clearHistory": "Routergeschiedenis wissen",
@@ -2328,6 +2340,11 @@ export const nextNl: LocaleDictionary = {
     "Alleen een torrentroute kan een I2P-proxy gebruiken.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Een route die I2P gebruikt, kan alleen I2P-proxy's gebruiken, zonder direct pad.",
+  "next.i2p.fetch.unreachable":
+    "De uitgaande route heeft de I2P-startlijst niet bereikt.",
+  "next.i2p.fetch.notPublished": "De I2P-startlijst is niet gepubliceerd.",
+  "next.i2p.fetch.status":
+    "De host van de I2P-startlijst antwoordde met een onverwachte HTTP-status.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "De ingebouwde I2P-router is niet beschikbaar op deze route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

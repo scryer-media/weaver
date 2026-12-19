@@ -1276,11 +1276,25 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.shared": "Router I2P condiviso",
   "next.i2p.list": "Elenco iniziale I2P",
   "next.i2p.outboundOnly": "Solo in uscita",
-  "next.i2p.nameRisk":
-    "Verifica i nomi dei tracker. Un indirizzo errato può inviare gli annunci a un impostore.",
-  "next.i2p.hopRisk": "I tunnel più brevi offrono meno privacy.",
+  "next.i2p.issue.unknownSource": "Fonte non più accettata",
+  "next.i2p.issue.routeDown": "Percorso non disponibile",
+  "next.i2p.issue.name": "Risoluzione del nome non riuscita",
+  "next.i2p.issue.addressFamily":
+    "Nessun indirizzo in una famiglia IP abilitata",
+  "next.i2p.issue.connect": "Impossibile connettersi",
+  "next.i2p.issue.certificate": "Certificato TLS rifiutato",
+  "next.i2p.issue.status": "Stato HTTP imprevisto",
+  "next.i2p.issue.redirected": "Reindirizzamento rifiutato",
+  "next.i2p.issue.tooLarge": "Il file supera 512 KiB",
+  "next.i2p.issue.read": "Impossibile leggere il file",
+  "next.i2p.issue.expired": "File SU3 scaduto",
+  "next.i2p.issue.wrongSigner": "Firmatario SU3 non attendibile",
+  "next.i2p.issue.invalidEnvelope": "File o firma SU3 non validi",
+  "next.i2p.issue.invalidArchive": "Archivio di reseed non valido",
+  "next.i2p.issue.limit": "L'archivio supera il limite di dimensione o di voci",
+  "next.i2p.issue.empty": "Nessuna voce router utilizzabile",
+  "next.i2p.issue.duplicate": "Nessuna nuova voce router",
   "next.i2p.fetchList": "Ottieni elenco firmato da GitHub",
-  "next.i2p.singleSource": "Un solo server sceglierà tutti i router iniziali.",
   "next.i2p.editSources": "Modifica le fonti HTTPS o usa un file SU3 locale",
   "next.i2p.httpsLines": "Fonti HTTPS, un URL per riga",
   "next.i2p.dnsHelp":
@@ -1300,8 +1314,6 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.endpoint": "IP pubblico e porta",
   "next.i2p.rebind": "Associa di nuovo al percorso attuale",
   "next.i2p.relay": "Inoltro",
-  "next.i2p.risk":
-    "L’inoltro pubblica il tuo indirizzo e trasporta traffico di altri utenti. Richiede un percorso in ingresso.",
   "next.i2p.drain": "Attesa all’arresto",
   "next.i2p.clearRouters": "Cancella router noti",
   "next.i2p.clearHistory": "Cancella cronologia router",
@@ -2327,6 +2339,11 @@ export const nextIt: LocaleDictionary = {
     "Solo un percorso torrent può usare un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Un percorso che usa I2P può usare solo proxy I2P, senza percorso diretto.",
+  "next.i2p.fetch.unreachable":
+    "Il percorso in uscita non ha raggiunto l'elenco iniziale I2P.",
+  "next.i2p.fetch.notPublished": "L'elenco iniziale I2P non è pubblicato.",
+  "next.i2p.fetch.status":
+    "L'host dell'elenco iniziale I2P ha risposto con uno stato HTTP imprevisto.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Il router I2P integrato non è disponibile su questo percorso.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

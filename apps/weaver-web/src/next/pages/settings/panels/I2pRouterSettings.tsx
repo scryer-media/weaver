@@ -16,6 +16,7 @@ import { SYSTEM_DNS_PROFILE_ID } from "@/lib/dns";
 import {
   compatibleDns,
   draftAfterSave,
+  i2pIssueKey,
   i2pResourceMode,
   settingsPatch,
   type I2pResource,
@@ -65,7 +66,8 @@ function RouterStatus({ status }: { status: I2pStatus }) {
       )}
       {status.sourceIssues?.map((issue) => (
         <p key={issue.position} className="mt-1 text-wv-error-text">
-          {t("next.i2p.list")} #{issue.position} · {issue.reason}
+          {t("next.i2p.list")} #{issue.position} ·{" "}
+          {t(i2pIssueKey[issue.reason])}
         </p>
       ))}
     </div>
@@ -421,21 +423,18 @@ function RouterForm({
           }),
         ]
       : []),
-    {
-      ...toggle("relay", t("next.i2p.relay"), !!r, (enabled) =>
-        edit({
-          relay: enabled
-            ? (saved.relay ?? {
-                family: draft.ipv4 ? "IPV4" : "IPV6",
-                sharePercent: 80,
-                maxTunnels: 1000,
-                stopAfterMs: 600000,
-              })
-            : null,
-        }),
-      ),
-      help: t("next.i2p.risk"),
-    },
+    toggle("relay", t("next.i2p.relay"), !!r, (enabled) =>
+      edit({
+        relay: enabled
+          ? (saved.relay ?? {
+              family: draft.ipv4 ? "IPV4" : "IPV6",
+              sharePercent: 80,
+              maxTunnels: 1000,
+              stopAfterMs: 600000,
+            })
+          : null,
+      }),
+    ),
   ];
   if (r)
     fields.push(
@@ -491,7 +490,6 @@ function RouterForm({
             {
               id: "routerDns",
               label: "DNS · HTTPS",
-              help: t("next.i2p.dnsHelp"),
               control: {
                 kind: "select",
                 value: String(draft.dnsProfileId ?? ""),

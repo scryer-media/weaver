@@ -4,10 +4,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { I2P_DEFAULT_TUNNELS, I2P_SAM_PORT } from "../src/lib/proxies.ts";
+import { nextEn } from "../src/next/i18n/en.ts";
+import { englishTranslate } from "./english-translate.ts";
 import {
   compatibleDns,
   draftAfterSave,
   editI2pSources,
+  i2pFetchFailure,
+  i2pIssueKey,
   i2pModeChoices,
   i2pProxyInput,
   tunnelRanges,
@@ -351,4 +355,26 @@ test("editing a reviewed list replaces only the sources and bounds SU3 before re
   await assert.rejects(editI2pSources(review, "", huge), RangeError);
   await assert.rejects(editI2pSources(review, "a\n".repeat(33)), RangeError);
   assert.equal(review.json, JSON.stringify(original));
+});
+
+test("a missing starter list reads apart from a route that could not reach it", () => {
+  const fail = (code: string) =>
+    i2pFetchFailure(englishTranslate, {
+      message: "daemon words",
+      extensions: { code },
+    });
+  assert.equal(
+    fail("I2P_LIST_NOT_PUBLISHED"),
+    nextEn["next.i2p.fetch.notPublished"],
+  );
+  assert.equal(fail("I2P_LIST_FETCH"), nextEn["next.i2p.fetch.unreachable"]);
+  assert.equal(fail("I2P_LIST_STATUS"), nextEn["next.i2p.fetch.status"]);
+  assert.notEqual(fail("I2P_LIST_NOT_PUBLISHED"), fail("I2P_LIST_FETCH"));
+  assert.equal(fail("I2P_LIST_SIGNATURE"), "daemon words");
+});
+
+test("every source issue reason has its own words", () => {
+  const keys = Object.values(i2pIssueKey);
+  assert.equal(new Set(keys).size, keys.length);
+  for (const key of keys) assert.ok(nextEn[key], key);
 });

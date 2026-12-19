@@ -20,7 +20,6 @@ use sqlx::AssertSqlSafe;
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqlitePoolOptions;
 use std::path::{Path, PathBuf};
-use weaver_server_db::persistence::i2p::name_storage;
 use weaver_server_migrations::schema_migrations as runner;
 
 pub(crate) use weaver_server_migrations::schema_migrations::candidate_attributes_v160;
@@ -264,7 +263,6 @@ async fn run_rust_hook(
         // The committed prework moved every row before this transaction
         // began, and the transaction begins only once it has finished.
         history_attributes_v159::HOOK_ID | candidate_attributes_v160::HOOK_ID => Ok(()),
-        name_storage::HOOK_ID => name_storage::migrate(&mut SqlConn::Sqlite(tx)).await,
         other => Err(StateError::Database(format!(
             "unknown migration hook id '{other}'"
         ))),
@@ -1608,7 +1606,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 168);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 165);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

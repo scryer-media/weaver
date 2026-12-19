@@ -2,8 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Admin-only controls for the shared built-in router. Route edits and
-//! router changes serialize validation and refresh. A relay can drain
-//! independently of unrelated proxy edits.
+//! router changes serialize validation and refresh. A change answers once
+//! saved; stopping or updating the router follows in the background, and
+//! a relay can drain independently of unrelated proxy edits.
 
 mod accepted;
 mod settings;
@@ -22,9 +23,11 @@ use settings::{I2pRouterSettings, I2pRouterSettingsInput};
 use status::I2pRouterStatus;
 use std::{
     io,
+    pin::Pin,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::TryAcquireError;
 use weaver_i2p_router::{UnixSeconds, recovery::Clear};
 use weaver_server_core::proxies::{ProxyRuntime, network_runtime::router::public_endpoint};
 use weaver_server_db::persistence::i2p as store;
@@ -46,67 +49,110 @@ fn now() -> Result<UnixSeconds> {
         .map_err(|_| graphql_error("INTERNAL", "Cannot read the current time."))
 }
 
-// Admit one task before detaching its lifetime from the request. A client
-// disconnect can cancel a queued edit but cannot strand a committed one.
+/// Router work a change leaves to run after it has answered.
+type Followup = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// The answer for the caller, and the router work left after it.
+struct Saved(Result<()>, Option<Followup>);
+
+impl Saved {
+    fn done() -> Self {
+        Self(Ok(()), None)
+    }
+    fn then(work: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(Ok(()), Some(Box::pin(work)))
+    }
+}
+
+fn restart(runtime: &Arc<ProxyRuntime>) -> Followup {
+    let runtime = runtime.clone();
+    Box::pin(async move { runtime.network.restart_i2p().await })
+}
+
+// Answer once the change is validated and saved. Stopping or updating the
+// router, and the route refresh after it, run in the background under the
+// mutation permit, so a second change meanwhile is refused with CONFLICT.
+// The save itself is detached from the request: a client disconnect
+// cannot strand a committed edit without its follow-up.
 async fn mutate<F>(
     runtime: Arc<ProxyRuntime>,
-    apply: impl FnOnce(Arc<ProxyRuntime>) -> F + Send + 'static,
+    persist: impl FnOnce(Arc<ProxyRuntime>) -> F + Send + 'static,
 ) -> Result<bool>
 where
-    F: Future<Output = Result<()>> + Send + 'static,
+    F: Future<Output = Result<Saved>> + Send + 'static,
 {
     let guard = runtime
         .network
-        .lock_i2p_mutations()
-        .await
-        .ok_or_else(|| graphql_error("CONFLICT", "I2P router runtime is stopping."))?;
+        .try_lock_i2p_mutations()
+        .map_err(|busy| match busy {
+            TryAcquireError::NoPermits => {
+                graphql_error("CONFLICT", "An I2P router change is still in progress.")
+            }
+            TryAcquireError::Closed => graphql_error("CONFLICT", "I2P router runtime is stopping."),
+        })?;
     tokio::spawn(async move {
-        let _guard = guard;
-        apply(runtime.clone()).await?;
+        let Saved(answer, next) = persist(runtime.clone())
+            .await
+            .unwrap_or_else(|error| Saved(Err(error), None));
         // A previous refresh may have failed after a successful commit.
         // Check even unchanged edits, using the latest saved proxy graph.
-        if runtime.network.i2p_reload_pending() {
-            let _routes = runtime.mutations.lock().await;
-            if runtime.network.i2p_reload_pending() {
-                runtime
-                    .reload()
-                    .await
-                    .map_err(|error| graphql_error("INTERNAL", error))?;
-            }
+        if next.is_some() || runtime.network.i2p_reload_pending() {
+            tokio::spawn(async move {
+                let _guard = guard;
+                if let Some(next) = next {
+                    next.await;
+                }
+                refresh(&runtime).await;
+            });
         }
-        Ok(true)
+        answer.map(|()| true)
     })
     .await
     .map_err(|_| graphql_error("INTERNAL", "I2P router update interrupted."))?
 }
 
+async fn refresh(runtime: &ProxyRuntime) {
+    if runtime.network.i2p_reload_pending() {
+        let _routes = runtime.mutations.lock().await;
+        if runtime.network.i2p_reload_pending() && runtime.reload().await.is_err() {
+            // The refresh stays pending; the next change or reload retries it.
+            tracing::warn!("route refresh after an I2P router change failed");
+        }
+    }
+}
+
 // A connection failure at COMMIT can leave the write durable despite the
 // error. Retire the old state and leave a refresh pending even if a retry
 // will see an unchanged value. Validation failures did not commit.
-async fn write_result<T>(runtime: &ProxyRuntime, result: io::Result<T>) -> io::Result<T> {
-    if result
+fn write_result<T>(
+    runtime: &Arc<ProxyRuntime>,
+    result: io::Result<T>,
+) -> (io::Result<T>, Option<Followup>) {
+    let retire = result
         .as_ref()
         .is_err_and(|e| e.kind() != io::ErrorKind::InvalidData)
-    {
-        runtime.network.restart_i2p().await;
-    }
-    result
+        .then(|| restart(runtime));
+    (result, retire)
 }
 
-async fn apply_list_change(
-    runtime: &ProxyRuntime,
-    change: io::Result<store::ListChange>,
-) -> Result<()> {
-    let change = write_result(runtime, change).await.map_err(unavailable)?;
+fn apply_list_change(runtime: &Arc<ProxyRuntime>, change: io::Result<store::ListChange>) -> Saved {
+    let change = match write_result(runtime, change) {
+        (Ok(change), _) => change,
+        (Err(error), retire) => return Saved(Err(unavailable(error)), retire),
+    };
     match change {
-        store::ListChange::Unchanged => {}
-        store::ListChange::Names(edits) if runtime.network.apply_i2p_names(&edits).await => {}
-        // A table inconsistent with durable storage must be rebuilt.
-        store::ListChange::Names(_) | store::ListChange::Bootstrap => {
-            runtime.network.restart_i2p().await;
+        store::ListChange::Unchanged => Saved::done(),
+        store::ListChange::Names(edits) => {
+            let runtime = runtime.clone();
+            Saved::then(async move {
+                // A table inconsistent with durable storage must be rebuilt.
+                if !runtime.network.apply_i2p_names(&edits).await {
+                    runtime.network.restart_i2p().await;
+                }
+            })
         }
+        store::ListChange::Bootstrap => Saved(Ok(()), Some(restart(runtime))),
     }
-    Ok(())
 }
 
 async fn save_list(
@@ -142,7 +188,7 @@ async fn save_list(
         {
             return Err(invalid_input("The list would exceed the 1,000-name limit."));
         }
-        apply_list_change(&runtime, change).await
+        Ok(apply_list_change(&runtime, change))
     })
     .await
 }
@@ -245,9 +291,16 @@ impl I2pMutation {
         i2p_starter::fetch(&runtime)
             .await
             .map_err(|reason| match reason {
-                Failure::Download => graphql_error(
+                Failure::Unreachable => graphql_error(
                     "I2P_LIST_FETCH",
                     "Cannot download the I2P list and signature on the outbound route.",
+                ),
+                Failure::NotPublished => {
+                    graphql_error("I2P_LIST_NOT_PUBLISHED", "The I2P list is not published.")
+                }
+                Failure::Status => graphql_error(
+                    "I2P_LIST_STATUS",
+                    "The I2P list host answered with an unexpected HTTP status.",
                 ),
                 Failure::Signature => graphql_error(
                     "I2P_LIST_SIGNATURE",
@@ -268,7 +321,7 @@ impl I2pMutation {
             let db = runtime.network.i2p_store().map_err(unavailable)?;
             let current = db.settings().await.map_err(unavailable)?;
             let Some(value) = input.apply(current, || runtime.network.i2p_route_key())? else {
-                return Ok(());
+                return Ok(Saved::done());
             };
             if value
                 .public_endpoint
@@ -291,11 +344,15 @@ impl I2pMutation {
             }
             let saved = db.save_settings(&value).await;
             drop(guard);
-            write_result(&runtime, saved).await.map_err(unavailable)?;
-            if !runtime.network.apply_i2p_limits(current, value).await {
-                runtime.network.restart_i2p().await;
+            if let (Err(error), retire) = write_result(&runtime, saved) {
+                return Ok(Saved(Err(unavailable(error)), retire));
             }
-            Ok(())
+            let next = runtime.clone();
+            Ok(Saved::then(async move {
+                if !next.network.apply_i2p_limits(current, value).await {
+                    next.network.restart_i2p().await;
+                }
+            }))
         })
         .await
     }
@@ -327,7 +384,7 @@ impl I2pMutation {
         mutate(runtime(ctx)?, move |runtime| async move {
             let db = runtime.network.i2p_store().map_err(unavailable)?;
             let change = db.set_name(&entry).await;
-            apply_list_change(&runtime, change).await
+            Ok(apply_list_change(&runtime, change))
         })
         .await
     }
@@ -338,7 +395,7 @@ impl I2pMutation {
         mutate(runtime(ctx)?, move |runtime| async move {
             let db = runtime.network.i2p_store().map_err(unavailable)?;
             let change = db.remove_name(&name).await;
-            apply_list_change(&runtime, change).await
+            Ok(apply_list_change(&runtime, change))
         })
         .await
     }
@@ -355,20 +412,29 @@ impl I2pMutation {
 
     #[graphql(name = "resetI2pIdentity", guard = "AdminGuard")]
     async fn reset_identity(&self, ctx: &Context<'_>) -> Result<bool> {
-        mutate(runtime(ctx)?, |runtime| async move {
-            runtime
-                .network
-                .reset_i2p_identity()
-                .await
-                .map_err(unavailable)
-        })
-        .await
+        reset(ctx, None).await
     }
 }
 
+// The router stops before its storage is cleared, so the whole operation
+// runs in the background. A failure leaves the router blocked on storage,
+// which the status query reports, until the same operation succeeds.
 async fn clear(ctx: &Context<'_>, what: Clear) -> Result<bool> {
+    reset(ctx, Some(what)).await
+}
+
+async fn reset(ctx: &Context<'_>, what: Option<Clear>) -> Result<bool> {
     mutate(runtime(ctx)?, move |runtime| async move {
-        runtime.network.reset_i2p(what).await.map_err(unavailable)
+        Ok(Saved::then(async move {
+            let network = &runtime.network;
+            let done = match what {
+                Some(what) => network.reset_i2p(what).await,
+                None => network.reset_i2p_identity().await,
+            };
+            if done.is_err() {
+                tracing::warn!("built-in I2P router reset failed");
+            }
+        }))
     })
     .await
 }

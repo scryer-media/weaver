@@ -126,7 +126,7 @@ fn published(sim: &Simulation, net: &SimNet, seed: u64) -> Verified {
 }
 
 #[tokio::test]
-async fn signed_addresses_and_probes_pass_through_provider_admission() {
+async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagram() {
     let sim = world();
     let net = route(&sim, addr(1));
     let allowed = route(&sim, addr(2));
@@ -140,20 +140,10 @@ async fn signed_addresses_and_probes_pass_through_provider_admission() {
         .unwrap();
     let mut hub = client.udp(Family::V4, 8).await.unwrap().unwrap();
 
-    // Each refused address has a live receiver. An accidental dial or
-    // send would succeed and leave evidence even if the handshake failed.
-    for (i, ip) in [
-        [127, 0, 0, 1],
-        [10, 1, 1, 1],
-        [169, 254, 1, 1],
-        [239, 1, 2, 3],
-        [0, 0, 0, 0],
-        [192, 0, 2, 3],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let to = SocketAddr::from((ip, 12345));
+    // The route admits only `addr(2)`. Each other address has a live
+    // receiver, so a dial or send that got past the route would succeed
+    // and leave evidence even if the handshake failed.
+    for (i, to) in [addr(3), addr(4), addr(5)].into_iter().enumerate() {
         let sink = route(&sim, to);
         let _listener = sink.listen().await.unwrap().unwrap();
         let _packets = sink.udp(Family::V4).await.unwrap().unwrap();
@@ -185,7 +175,7 @@ async fn signed_addresses_and_probes_pass_through_provider_admission() {
     }
     // A hidden record has no host. The address supplied with its
     // introduction must go through the same admission check.
-    let to = SocketAddr::from(([10, 77, 0, 3], 12345));
+    let to = addr(6);
     let sink = route(&sim, to);
     let _packets = sink.udp(Family::V4).await.unwrap().unwrap();
     let (wire, _, _) = recovery::test_identity(&mut env, &sink.capabilities().borrow());

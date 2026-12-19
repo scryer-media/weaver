@@ -94,7 +94,6 @@ async fn identity_durability_rollback_and_invalidation() {
         )
         .await
         .unwrap();
-        check_upgrade(&s).await;
         let mut old = identity();
         old.published = None;
         old.last_shutdown_at = None;
@@ -158,5 +157,5 @@ async fn settings_sources_and_atomic_list_replacement() {
 #[tokio::test]
 async fn canonical_names_and_capacity() {
     with_store(async |s| check_names(&s).await).await;
-    with_store(names::check_migration).await;
+    with_store(names::check_paging).await;
 }

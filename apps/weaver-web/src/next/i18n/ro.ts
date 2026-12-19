@@ -1322,12 +1322,25 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.shared": "Router I2P partajat",
   "next.i2p.list": "Listă inițială I2P",
   "next.i2p.outboundOnly": "Doar conexiuni de ieșire",
-  "next.i2p.nameRisk":
-    "Verificați numele trackerelor. O adresă greșită poate trimite anunțuri unui impostor.",
-  "next.i2p.hopRisk":
-    "Tunelurile mai scurte oferă mai puțină confidențialitate.",
+  "next.i2p.issue.unknownSource": "Sursa nu mai este acceptată",
+  "next.i2p.issue.routeDown": "Ruta nu este disponibilă",
+  "next.i2p.issue.name": "Rezolvarea numelui a eșuat",
+  "next.i2p.issue.addressFamily": "Nicio adresă într-o familie IP activată",
+  "next.i2p.issue.connect": "Nu s-a putut conecta",
+  "next.i2p.issue.certificate": "Certificat TLS refuzat",
+  "next.i2p.issue.status": "Stare HTTP neașteptată",
+  "next.i2p.issue.redirected": "Redirecționare refuzată",
+  "next.i2p.issue.tooLarge": "Fișierul depășește 512 KiB",
+  "next.i2p.issue.read": "Fișierul nu a putut fi citit",
+  "next.i2p.issue.expired": "Fișierul SU3 a expirat",
+  "next.i2p.issue.wrongSigner": "Semnatarul SU3 nu este de încredere",
+  "next.i2p.issue.invalidEnvelope": "Fișier sau semnătură SU3 nevalide",
+  "next.i2p.issue.invalidArchive": "Arhivă reseed nevalidă",
+  "next.i2p.issue.limit":
+    "Arhiva depășește limita de dimensiune sau de înregistrări",
+  "next.i2p.issue.empty": "Nicio înregistrare de router utilizabilă",
+  "next.i2p.issue.duplicate": "Nicio înregistrare de router nouă",
   "next.i2p.fetchList": "Descarcă lista semnată de pe GitHub",
-  "next.i2p.singleSource": "O singură gazdă va alege toate ruterele inițiale.",
   "next.i2p.editSources":
     "Editează sursele HTTPS sau folosește un fișier SU3 local",
   "next.i2p.httpsLines": "Surse HTTPS, câte un URL pe rând",
@@ -1348,8 +1361,6 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.endpoint": "IP public și port",
   "next.i2p.rebind": "Leagă din nou de ruta curentă",
   "next.i2p.relay": "Retransmisie",
-  "next.i2p.risk":
-    "Retransmisia publică adresa ta și transportă traficul altor persoane. Necesită o rută de intrare.",
   "next.i2p.drain": "Timp de oprire",
   "next.i2p.clearRouters": "Șterge routerele cunoscute",
   "next.i2p.clearHistory": "Șterge istoricul routerului",
@@ -2381,6 +2392,11 @@ export const nextRo: LocaleDictionary = {
     "Doar o rută de torrente poate folosi un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
+  "next.i2p.fetch.unreachable":
+    "Ruta de ieșire nu a ajuns la lista inițială I2P.",
+  "next.i2p.fetch.notPublished": "Lista inițială I2P nu este publicată.",
+  "next.i2p.fetch.status":
+    "Gazda listei inițiale I2P a răspuns cu o stare HTTP neașteptată.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Routerul I2P integrat nu este disponibil pe această rută.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

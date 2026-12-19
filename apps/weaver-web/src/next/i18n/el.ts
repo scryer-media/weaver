@@ -1295,12 +1295,24 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.shared": "Κοινόχρηστος δρομολογητής I2P",
   "next.i2p.list": "Αρχική λίστα I2P",
   "next.i2p.outboundOnly": "Μόνο εξερχόμενες",
-  "next.i2p.nameRisk":
-    "Ελέγξτε τα ονόματα των tracker. Μια λάθος διεύθυνση μπορεί να στείλει αναγγελίες σε πλαστό tracker.",
-  "next.i2p.hopRisk": "Οι μικρότερες σήραγγες παρέχουν λιγότερη ιδιωτικότητα.",
+  "next.i2p.issue.unknownSource": "Η πηγή δεν γίνεται πλέον αποδεκτή",
+  "next.i2p.issue.routeDown": "Η διαδρομή δεν είναι διαθέσιμη",
+  "next.i2p.issue.name": "Η επίλυση ονόματος απέτυχε",
+  "next.i2p.issue.addressFamily": "Καμία διεύθυνση σε ενεργή οικογένεια IP",
+  "next.i2p.issue.connect": "Αδυναμία σύνδεσης",
+  "next.i2p.issue.certificate": "Το πιστοποιητικό TLS απορρίφθηκε",
+  "next.i2p.issue.status": "Μη αναμενόμενη κατάσταση HTTP",
+  "next.i2p.issue.redirected": "Η ανακατεύθυνση απορρίφθηκε",
+  "next.i2p.issue.tooLarge": "Το αρχείο υπερβαίνει τα 512 KiB",
+  "next.i2p.issue.read": "Αδυναμία ανάγνωσης αρχείου",
+  "next.i2p.issue.expired": "Το αρχείο SU3 έληξε",
+  "next.i2p.issue.wrongSigner": "Ο υπογράφων του SU3 δεν είναι έμπιστος",
+  "next.i2p.issue.invalidEnvelope": "Μη έγκυρο αρχείο ή υπογραφή SU3",
+  "next.i2p.issue.invalidArchive": "Μη έγκυρο αρχείο reseed",
+  "next.i2p.issue.limit": "Το αρχείο υπερβαίνει το όριο μεγέθους ή εγγραφών",
+  "next.i2p.issue.empty": "Καμία χρήσιμη εγγραφή δρομολογητή",
+  "next.i2p.issue.duplicate": "Καμία νέα εγγραφή δρομολογητή",
   "next.i2p.fetchList": "Λήψη υπογεγραμμένης λίστας από το GitHub",
-  "next.i2p.singleSource":
-    "Ένας μόνο διακομιστής θα επιλέξει όλους τους αρχικούς δρομολογητές.",
   "next.i2p.editSources": "Επεξεργασία πηγών HTTPS ή χρήση τοπικού αρχείου SU3",
   "next.i2p.httpsLines": "Πηγές HTTPS, ένα URL ανά γραμμή",
   "next.i2p.dnsHelp":
@@ -1320,8 +1332,6 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.endpoint": "Δημόσια IP και θύρα",
   "next.i2p.rebind": "Νέα σύνδεση με την τρέχουσα διαδρομή",
   "next.i2p.relay": "Αναμετάδοση",
-  "next.i2p.risk":
-    "Η αναμετάδοση δημοσιεύει τη διεύθυνσή σας και μεταφέρει κίνηση άλλων. Απαιτεί εισερχόμενη διαδρομή.",
   "next.i2p.drain": "Αναμονή τερματισμού",
   "next.i2p.clearRouters": "Εκκαθάριση γνωστών δρομολογητών",
   "next.i2p.clearHistory": "Εκκαθάριση ιστορικού δρομολογητή",
@@ -2362,6 +2372,11 @@ export const nextEl: LocaleDictionary = {
     "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
+  "next.i2p.fetch.unreachable":
+    "Η εξερχόμενη διαδρομή δεν έφτασε στην αρχική λίστα I2P.",
+  "next.i2p.fetch.notPublished": "Η αρχική λίστα I2P δεν έχει δημοσιευτεί.",
+  "next.i2p.fetch.status":
+    "Ο διακομιστής της αρχικής λίστας I2P απάντησε με μη αναμενόμενη κατάσταση HTTP.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Ο ενσωματωμένος δρομολογητής I2P δεν είναι διαθέσιμος σε αυτή τη διαδρομή.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

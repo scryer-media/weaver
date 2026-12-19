@@ -15,6 +15,7 @@ import {
 } from "@/graphql/i2p";
 import {
   editI2pSources,
+  i2pFetchFailure,
   listConfirmation,
   readI2pList,
   reviewedList,
@@ -44,9 +45,7 @@ function Sources({
   destinations?: readonly string[];
 }) {
   const t = useTranslate();
-  const hosts = new Set(
-    list.sources.map((url) => new URL(url).hostname.replace(/\.$/, "")),
-  );
+  const block = "sha256" in list ? "i2p-proposal" : "i2p-saved";
   return (
     <div className="max-h-56 overflow-auto border border-wv-hairline p-3">
       {list.su3Sha256 ? (
@@ -56,20 +55,12 @@ function Sources({
       ) : (
         <p className="font-medium">HTTPS · {list.sources.length}</p>
       )}
-      {hosts.size === 1 && (
-        <p
-          data-testid={testIds.sectionNote(
-            "sha256" in list ? "i2p-proposal" : "i2p-saved",
-          )}
-          className="my-1 text-wv-error-text"
-          role="status"
-        >
-          {t("next.i2p.singleSource")}
-        </p>
-      )}
       <ul className="font-mono text-[12px] break-all">
         {list.sources.map((url, index) => (
-          <li key={url}>
+          <li
+            key={url}
+            data-testid={testIds.row(`${block}-sources`, String(index + 1))}
+          >
             #{index + 1} · <bdi dir="ltr">{url}</bdi>
           </li>
         ))}
@@ -94,9 +85,6 @@ function Sources({
           <p className="mt-3 font-medium">
             {t("next.i2p.names")} · {list.names.length}
           </p>
-          {list.names.length > 0 && (
-            <p className="my-1 text-wv-secondary">{t("next.i2p.nameRisk")}</p>
-          )}
           <ul className="font-mono text-[12px] break-all">
             {list.names.map((name, index) => (
               <li key={name}>
@@ -165,8 +153,9 @@ export function I2pStarterList({
           .toPromise();
         if (fetched.error || !fetched.data) {
           setError(
-            fetched.error?.graphQLErrors[0]?.message ??
-              t("next.networking.loadFailed"),
+            fetched.error
+              ? i2pFetchFailure(t, fetched.error.graphQLErrors[0])
+              : t("next.networking.loadFailed"),
           );
           return;
         }
@@ -438,7 +427,6 @@ export function I2pNames({ onChanged }: { onChanged: () => void }) {
   };
   return (
     <div className="flex flex-col gap-2 px-4 py-3 text-[13px] sm:px-6">
-      <p className="text-wv-secondary">{t("next.i2p.nameRisk")}</p>
       <TextField
         label={t("next.files.name")}
         value={draft.name}

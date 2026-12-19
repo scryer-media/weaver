@@ -1272,12 +1272,25 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.shared": "Jaettu I2P-reititin",
   "next.i2p.list": "I2P-aloitusluettelo",
   "next.i2p.outboundOnly": "Vain lähtevät",
-  "next.i2p.nameRisk":
-    "Varmista seurantapalvelinten nimet. Väärä osoite voi ohjata ilmoitukset huijarille.",
-  "next.i2p.hopRisk": "Lyhyemmät tunnelit suojaavat yksityisyyttä heikommin.",
+  "next.i2p.issue.unknownSource": "Lähdettä ei enää hyväksytä",
+  "next.i2p.issue.routeDown": "Reitti ei ole käytettävissä",
+  "next.i2p.issue.name": "Nimen selvitys epäonnistui",
+  "next.i2p.issue.addressFamily": "Ei osoitetta käytössä olevassa IP-perheessä",
+  "next.i2p.issue.connect": "Yhteyttä ei saatu",
+  "next.i2p.issue.certificate": "TLS-varmenne hylätty",
+  "next.i2p.issue.status": "Odottamaton HTTP-tila",
+  "next.i2p.issue.redirected": "Uudelleenohjaus hylätty",
+  "next.i2p.issue.tooLarge": "Tiedosto ylittää 512 KiB",
+  "next.i2p.issue.read": "Tiedostoa ei voitu lukea",
+  "next.i2p.issue.expired": "SU3-tiedosto vanhentunut",
+  "next.i2p.issue.wrongSigner": "SU3-allekirjoittaja ei ole luotettu",
+  "next.i2p.issue.invalidEnvelope":
+    "Virheellinen SU3-tiedosto tai allekirjoitus",
+  "next.i2p.issue.invalidArchive": "Virheellinen reseed-arkisto",
+  "next.i2p.issue.limit": "Arkisto ylittää koko- tai tietueraja",
+  "next.i2p.issue.empty": "Ei käyttökelpoisia reititintietueita",
+  "next.i2p.issue.duplicate": "Ei uusia reititintietueita",
   "next.i2p.fetchList": "Hae allekirjoitettu luettelo GitHubista",
-  "next.i2p.singleSource":
-    "Yksi palvelin valitsee kaikki ensimmäiset reitittimet.",
   "next.i2p.editSources":
     "Muokkaa HTTPS-lähteitä tai käytä paikallista SU3-tiedostoa",
   "next.i2p.httpsLines": "HTTPS-lähteet, yksi URL-osoite riville",
@@ -1299,8 +1312,6 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.endpoint": "Julkinen IP ja portti",
   "next.i2p.rebind": "Sido uudelleen nykyiseen reittiin",
   "next.i2p.relay": "Välitys",
-  "next.i2p.risk":
-    "Välitys julkaisee osoitteesi ja välittää muiden liikennettä. Se vaatii saapuvan reitin.",
   "next.i2p.drain": "Sammutuksen viive",
   "next.i2p.clearRouters": "Tyhjennä tunnetut reitittimet",
   "next.i2p.clearHistory": "Tyhjennä reititinhistoria",
@@ -2313,6 +2324,11 @@ export const nextFi: LocaleDictionary = {
     "Vain torrent-reitti voi käyttää I2P-välityspalvelinta.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P:tä käyttävä reitti voi käyttää vain I2P-välityspalvelimia ilman suoraa yhteyttä.",
+  "next.i2p.fetch.unreachable":
+    "Lähtevä reitti ei tavoittanut I2P-aloituslistaa.",
+  "next.i2p.fetch.notPublished": "I2P-aloituslistaa ei ole julkaistu.",
+  "next.i2p.fetch.status":
+    "I2P-aloituslistan palvelin vastasi odottamattomalla HTTP-tilalla.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

@@ -1121,9 +1121,7 @@ export function ProxyEditor({
     ...(isWireguard
       ? []
       : builtIn
-        ? endpointFields
-            .filter((field) => field.id === "proxyDnsProfile")
-            .map((field) => ({ ...field, help: t("next.i2p.dnsHelp") }))
+        ? endpointFields.filter((field) => field.id === "proxyDnsProfile")
         : endpointFields),
     {
       id: "timeoutSeconds",
@@ -1346,7 +1344,6 @@ export function ProxyEditor({
   const i2pField = (key: keyof I2pTunnels, label: string): FieldSpec => ({
     id: key,
     label,
-    help: key.endsWith("Length") ? t("next.i2p.hopRisk") : undefined,
     control: {
       kind: "number",
       value: form.i2p[key],

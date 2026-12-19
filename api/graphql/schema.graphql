@@ -1943,7 +1943,7 @@ type HttpUploadResult {
 	failure: SpeedTestFailure
 }
 
-enum I2PblockedReason {
+enum I2pBlockedReason {
 	NEEDS_SOURCES
 	INVALID_SOURCES
 	BOOTSTRAP_FAILED
@@ -1952,13 +1952,21 @@ enum I2PblockedReason {
 	STORAGE
 }
 
-type I2Pbootstrap {
+type I2pBootstrap {
 	sources: [String!]!
 	su3Sha256: String
-	signers: [I2Psigner!]!
+	signers: [I2pSigner!]!
 }
 
-type I2PlistPreview {
+"""
+Replace both lists together. Empty lists revoke all sources and signers.
+"""
+input I2pBootstrapInput {
+	sources: [String!]!
+	signers: [I2pSignerInput!]!
+}
+
+type I2pListPreview {
 	version: Int!
 	"""
 	Lowercase SHA-256 over the submitted UTF-8 text.
@@ -1966,47 +1974,85 @@ type I2PlistPreview {
 	sha256: String!
 	sources: [String!]!
 	su3Sha256: String
-	signers: [I2PsignerPreview!]!
+	signers: [I2pSignerPreview!]!
 	names: [String!]!
 }
 
-type I2PmemoryUsage {
-	class: String!
+enum I2pMemoryClass {
+	CONTROL
+	LINKS
+	STREAMS
+	SESSIONS
+	REASSEMBLY
+	DIRECTORY
+	RELAY
+}
+
+type I2pMemoryUsage {
+	class: I2pMemoryClass!
 	usedBytes: Int!
 	limitBytes: Int!
 	highWaterBytes: Int!
 	refusals: Int!
 }
 
-type I2Pname {
+type I2pName {
 	name: String!
 	addressBase64: String!
 }
 
-type I2PnamesPage {
-	items: [I2Pname!]!
+input I2pNameInput {
+	name: String!
+	"""
+	Complete destination in I2P Base64.
+	"""
+	addressBase64: String!
+}
+
+type I2pNamesPage {
+	items: [I2pName!]!
 	more: Boolean!
 }
 
-enum I2Preachability {
+type I2pProfileLimits {
+	memoryMib: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxAddresses: Int!
+	workers: Int!
+}
+
+enum I2pReachability {
 	AUTO
 	PUBLISHED
 	FIREWALLED
 }
 
-type I2Prelay {
-	family: I2PrelayFamily!
+type I2pRelay {
+	family: I2pRelayFamily!
 	sharePercent: Int!
 	maxTunnels: Int!
 	stopAfterMs: Int!
 }
 
-enum I2PrelayFamily {
+enum I2pRelayFamily {
 	IPV4
 	IPV6
 }
 
-type I2ProuterCounters {
+input I2pRelayInput {
+	family: I2pRelayFamily!
+	sharePercent: Int! = 80
+	maxTunnels: Int! = 1000
+	stopAfterMs: Int! = 600000
+}
+
+type I2pRouterCounters {
+	memoryMib: Int!
+	workers: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxDestinations: Int!
 	knownRouters: Int!
 	tcpLinks: Int!
 	udpLinks: Int!
@@ -2028,6 +2074,7 @@ type I2ProuterCounters {
 	directoryReceivedBytes: Int!
 	buildQueuedBytes: Int!
 	buildReceivedBytes: Int!
+	pathSelectionMisses: Int!
 	buildsAttempted: Int!
 	buildsSuccessful: Int!
 	buildsTimedOut: Int!
@@ -2042,10 +2089,16 @@ type I2ProuterCounters {
 	sourceFailures: Int!
 	routersImported: Int!
 	singleSourceImports: Int!
-	memory: [I2PmemoryUsage!]!
+	memory: [I2pMemoryUsage!]!
 }
 
-type I2ProuterSettings {
+type I2pRouterSettings {
+	profile: I2pProfileLimits!
+	maxMemoryMib: Int!
+	autoMemory: Boolean!
+	autoTcp: Boolean!
+	autoUdp: Boolean!
+	autoAddresses: Boolean!
 	inheritInbound: Boolean!
 	inheritOutbound: Boolean!
 	inboundKib: Int
@@ -2062,96 +2115,9 @@ type I2ProuterSettings {
 	Only the endpoint explicitly configured by the operator.
 	"""
 	publicEndpoint: String
-	reachability: I2Preachability!
-	relay: I2Prelay
+	reachability: I2pReachability!
+	relay: I2pRelay
 	dnsProfileId: Int
-}
-
-type I2ProuterStatus {
-	state: I2Pstate!
-	reason: I2PblockedReason
-	supported: Boolean!
-	outboundOnly: Boolean
-	sourceIssues: [I2PsourceIssue!]!
-	"""
-	Absent when no router generation is running.
-	"""
-	counters: I2ProuterCounters
-}
-
-type I2Psigner {
-	name: String!
-	"""
-	RSA-4096 modulus in standard padded Base64.
-	"""
-	modulusBase64: String!
-	addedAt: Int!
-}
-
-type I2PsignerPreview {
-	name: String!
-	"""
-	SHA-256 of the 512-byte public RSA modulus.
-	"""
-	fingerprintSha256: String!
-}
-
-type I2PsourceIssue {
-	"""
-	One-based position in the accepted list.
-	"""
-	position: Int!
-	reason: String!
-}
-
-enum I2Pstate {
-	OFF
-	IDLE
-	BOOTSTRAPPING
-	CONNECTING
-	BUILDING
-	READY
-	DEGRADED
-	ROUTE_DOWN
-	BLOCKED
-	STOPPING
-}
-
-"""
-Replace both lists together. Empty lists revoke all sources and signers.
-"""
-input I2pBootstrapInput {
-	sources: [String!]!
-	signers: [I2pSignerInput!]!
-}
-
-"""
-I2P: which router a proxy uses.
-"""
-enum I2pMode {
-	"""
-	A router the operator runs, at the proxy's host and port.
-	"""
-	EXTERNAL
-	"""
-	Weaver's own router. Leave the host empty and set port to zero.
-	"""
-	BUILT_IN
-}
-
-input I2pNameInput {
-	name: String!
-	"""
-	Complete destination in I2P Base64.
-	"""
-	addressBase64: String!
-}
-
-input I2pRelayInput {
-	family: I2PrelayFamily!
-	sharePercent: Int! = 80
-	maxTunnels: Int! = 1000
-	stopAfterMs: Int! = 600000
 }
 
 """
@@ -2163,6 +2129,9 @@ input I2pRouterSettingsInput {
 	inheritOutbound: Boolean
 	inboundKib: Int
 	outboundKib: Int
+	"""
+	Null restores this limit to the current hardware profile.
+	"""
 	memoryMib: Int
 	tcpMaxLinks: Int
 	udpMaxLinks: Int
@@ -2177,7 +2146,7 @@ input I2pRouterSettingsInput {
 	An IP and port, bound to the saved path only on explicit input.
 	"""
 	publicEndpoint: String
-	reachability: I2Preachability
+	reachability: I2pReachability
 	"""
 	Enabling relay permits third-party traffic and publishes the
 	configured endpoint. Null disables relay.
@@ -2186,12 +2155,96 @@ input I2pRouterSettingsInput {
 	dnsProfileId: Int
 }
 
+type I2pRouterStatus {
+	state: I2pState!
+	reason: I2pBlockedReason
+	supported: Boolean!
+	outboundOnly: Boolean
+	sourceIssues: [I2pSourceIssue!]!
+	"""
+	Absent when no router generation is running.
+	"""
+	counters: I2pRouterCounters
+}
+
+type I2pSigner {
+	name: String!
+	"""
+	RSA-4096 modulus in standard padded Base64.
+	"""
+	modulusBase64: String!
+	addedAt: Int!
+}
+
 input I2pSignerInput {
 	name: String!
 	"""
 	RSA-4096 public modulus in standard padded Base64.
 	"""
 	modulusBase64: String!
+}
+
+type I2pSignerPreview {
+	name: String!
+	"""
+	SHA-256 of the 512-byte public RSA modulus.
+	"""
+	fingerprintSha256: String!
+}
+
+type I2pSourceIssue {
+	"""
+	One-based position in the accepted list.
+	"""
+	position: Int!
+	reason: I2pSourceIssueReason!
+}
+
+enum I2pSourceIssueReason {
+	UNKNOWN_SOURCE
+	ROUTE_DOWN
+	NAME
+	ADDRESS_FAMILY
+	CONNECT
+	CERTIFICATE
+	STATUS
+	REDIRECTED
+	TOO_LARGE
+	READ
+	EXPIRED
+	WRONG_SIGNER
+	INVALID_ENVELOPE
+	INVALID_ARCHIVE
+	LIMIT
+	EMPTY
+	DUPLICATE
+}
+
+enum I2pState {
+	OFF
+	IDLE
+	BOOTSTRAPPING
+	CONNECTING
+	BUILDING
+	READY
+	DEGRADED
+	ROUTE_DOWN
+	BLOCKED
+	STOPPING
+}
+
+"""
+I2P: which router a proxy uses.
+"""
+enum I2pMode {
+	"""
+	A router the operator runs, at the proxy's host and port.
+	"""
+	EXTERNAL
+	"""
+	Weaver's own router. Leave the host empty and set port to zero.
+	"""
+	BUILT_IN
 }
 
 """
@@ -4806,15 +4859,15 @@ type QueryRoot {
 	networkRoutes: [NetworkRoute!]!
 	networkFlow: NetworkFlow!
 	proxyProfiles: [ProxyProfile!]!
-	i2pRouterSettings: I2ProuterSettings!
-	i2pRouterStatus: I2ProuterStatus!
-	i2pBootstrap: I2Pbootstrap!
-	i2pNames(after: String, limit: Int! = 32): I2PnamesPage!
+	i2pRouterSettings: I2pRouterSettings!
+	i2pRouterStatus: I2pRouterStatus!
+	i2pBootstrap: I2pBootstrap!
+	i2pNames(after: String, limit: Int! = 32): I2pNamesPage!
 	"""
 	Inspect a locally supplied JSON list. No host is contacted and no
 	changes are saved. The operator must verify the source of the list.
 	"""
-	previewI2pList(json: String!): I2PlistPreview!
+	previewI2pList(json: String!): I2pListPreview!
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!

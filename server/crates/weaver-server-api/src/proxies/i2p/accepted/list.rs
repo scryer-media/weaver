@@ -81,6 +81,7 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Bounded<T, N
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pListPreview")]
 pub(in crate::proxies::i2p) struct I2pListPreview {
     version: u8,
     /// Lowercase SHA-256 over the submitted UTF-8 text.
@@ -92,6 +93,7 @@ pub(in crate::proxies::i2p) struct I2pListPreview {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "I2pSignerPreview")]
 struct I2pSignerPreview {
     name: String,
     /// SHA-256 of the 512-byte public RSA modulus.

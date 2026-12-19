@@ -1401,12 +1401,6 @@ impl NetworkRuntime {
                             embedded::Route {
                                 db: self.db.clone(),
                                 key: path,
-                                legacy: embedded::legacy_key(
-                                    config,
-                                    bottom.id(),
-                                    prefix,
-                                    profile.dns_profile_id,
-                                ),
                                 session: key.clone(),
                                 inner: inner.clone(),
                                 names: names.clone(),

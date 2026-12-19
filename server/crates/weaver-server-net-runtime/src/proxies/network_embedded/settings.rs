@@ -48,23 +48,6 @@ pub(in super::super) fn path_key(config: &Configuration, egress: u32, prefix: &[
     RouteKey(hash.finish().as_ref().try_into().expect("SHA-256 length"))
 }
 
-// Match an existing v1 binding only on its exact saved path and DNS id.
-pub(in super::super) fn legacy_key(
-    config: &Configuration,
-    egress: u32,
-    prefix: &[u32],
-    dns: u32,
-) -> RouteKey {
-    let binding = config.egresses.get(&egress).map(|e| &e.binding);
-    let revisions: Vec<_> = prefix
-        .iter()
-        .map(|id| (*id, config.profiles.get(id).map(|p| p.revision)))
-        .collect();
-    let path = format!("i2p-v1:{egress}:{binding:?}:{revisions:?}:{dns}");
-    let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, path.as_bytes());
-    RouteKey(hash.as_ref().try_into().expect("SHA-256 length"))
-}
-
 fn invalid_route() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
@@ -72,14 +55,32 @@ fn invalid_route() -> std::io::Error {
     )
 }
 impl NetworkRuntime {
+    /// Whether `scope`'s torrent route has a path that ends in an enabled
+    /// I2P profile, resolved as the route itself resolves its paths.
+    pub fn torrent_route_reaches_i2p(&self, scope: super::super::TorrentScope) -> bool {
+        let config = self.configuration.read().expect("network configuration");
+        let Some(policy) = config
+            .policies
+            .get(&super::super::Consumer::Torrent(scope).key())
+        else {
+            return false;
+        };
+        test_via::paths(&policy.route(), &config.pools)
+            .into_iter()
+            .any(|(_, _, ids)| {
+                ids.last()
+                    .and_then(|last| config.profiles.get(last))
+                    .is_some_and(|p| p.enabled && p.kind == super::super::ProxyKind::I2p)
+            })
+    }
     pub fn i2p_route_key(&self) -> std::io::Result<RouteKey> {
-        self.i2p_path(None, false).map(|(key, _)| key)
+        self.i2p_path(None, false)
     }
     fn i2p_path(
         &self,
         endpoint: Option<(std::net::SocketAddr, Option<u16>)>,
         discover: bool,
-    ) -> std::io::Result<(RouteKey, RouteKey)> {
+    ) -> std::io::Result<RouteKey> {
         let config = self.configuration.read().expect("network configuration");
         let mut path = None;
         for policy in config.policies.values() {
@@ -125,10 +126,7 @@ impl NetworkRuntime {
                         }
                     }
                 }
-                let key = (
-                    path_key(&config, egress, prefix),
-                    legacy_key(&config, egress, prefix, p.dns_profile_id),
-                );
+                let key = path_key(&config, egress, prefix);
                 if path.replace(key).is_some_and(|k| k != key) {
                     return Err(invalid_route());
                 }
@@ -162,8 +160,8 @@ impl NetworkRuntime {
                 return Ok(());
             }
             let (key, endpoint) = value.public_endpoint.ok_or_else(invalid_route)?;
-            let (current, legacy) = self.i2p_path(Some((endpoint, value.listen_port)), false)?;
-            if (key != current && key != legacy)
+            let current = self.i2p_path(Some((endpoint, value.listen_port)), false)?;
+            if key != current
                 || Family::of(&endpoint) != relay.family
                 || value.reachability == Reachability::Firewalled
             {

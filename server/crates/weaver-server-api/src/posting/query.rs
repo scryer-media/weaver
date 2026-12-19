@@ -31,7 +31,7 @@ impl PostingQuery {
     /// Whether the creator can offer I2P without exposing proxy settings.
     #[graphql(name = "i2pTorrentAvailable", guard = "ControlGuard")]
     async fn i2p_torrent_available(&self, ctx: &Context<'_>) -> Result<bool> {
-        super::i2p_available(ctx)
+        super::i2p_available(ctx, None).await
     }
 
     /// Upload jobs, newest first, or those of one status, one kind, or

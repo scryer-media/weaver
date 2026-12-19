@@ -1259,12 +1259,24 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.shared": "Paylaşılan I2P yönlendiricisi",
   "next.i2p.list": "I2P başlangıç listesi",
   "next.i2p.outboundOnly": "Yalnızca giden",
-  "next.i2p.nameRisk":
-    "İzleyici adlarını doğrulayın. Yanlış adres, duyuruları sahte bir izleyiciye gönderebilir.",
-  "next.i2p.hopRisk": "Kısa tüneller daha az gizlilik sağlar.",
+  "next.i2p.issue.unknownSource": "Kaynak artık kabul edilmiyor",
+  "next.i2p.issue.routeDown": "Rota kullanılamıyor",
+  "next.i2p.issue.name": "Ad çözümlemesi başarısız",
+  "next.i2p.issue.addressFamily": "Etkin bir IP ailesinde adres yok",
+  "next.i2p.issue.connect": "Bağlanılamadı",
+  "next.i2p.issue.certificate": "TLS sertifikası reddedildi",
+  "next.i2p.issue.status": "Beklenmeyen HTTP durumu",
+  "next.i2p.issue.redirected": "Yönlendirme reddedildi",
+  "next.i2p.issue.tooLarge": "Dosya 512 KiB sınırını aşıyor",
+  "next.i2p.issue.read": "Dosya okunamadı",
+  "next.i2p.issue.expired": "SU3 dosyasının süresi doldu",
+  "next.i2p.issue.wrongSigner": "SU3 imzacısı güvenilir değil",
+  "next.i2p.issue.invalidEnvelope": "Geçersiz SU3 dosyası veya imza",
+  "next.i2p.issue.invalidArchive": "Geçersiz reseed arşivi",
+  "next.i2p.issue.limit": "Arşiv boyut veya kayıt sınırını aşıyor",
+  "next.i2p.issue.empty": "Kullanılabilir yönlendirici kaydı yok",
+  "next.i2p.issue.duplicate": "Yeni yönlendirici kaydı yok",
   "next.i2p.fetchList": "İmzalı listeyi GitHub’dan al",
-  "next.i2p.singleSource":
-    "İlk yönlendiricilerin tümünü tek bir sunucu seçecek.",
   "next.i2p.editSources":
     "HTTPS kaynaklarını düzenle veya yerel SU3 dosyası kullan",
   "next.i2p.httpsLines": "HTTPS kaynakları, satır başına bir URL",
@@ -1286,8 +1298,6 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.endpoint": "Genel IP ve bağlantı noktası",
   "next.i2p.rebind": "Geçerli rotaya yeniden bağla",
   "next.i2p.relay": "Aktarma",
-  "next.i2p.risk":
-    "Aktarma uç noktanızı yayımlar ve başkalarının trafiğini taşır. Gelen bağlantı rotası gerektirir.",
   "next.i2p.drain": "Kapanış bekleme süresi",
   "next.i2p.clearRouters": "Bilinen yönlendiricileri temizle",
   "next.i2p.clearHistory": "Yönlendirici geçmişini temizle",
@@ -2289,6 +2299,10 @@ export const nextTr: LocaleDictionary = {
     "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
+  "next.i2p.fetch.unreachable": "Giden rota I2P başlangıç listesine ulaşamadı.",
+  "next.i2p.fetch.notPublished": "I2P başlangıç listesi yayımlanmamış.",
+  "next.i2p.fetch.status":
+    "I2P başlangıç listesi sunucusu beklenmeyen bir HTTP durumu döndürdü.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

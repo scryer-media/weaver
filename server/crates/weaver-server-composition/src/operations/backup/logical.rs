@@ -1277,26 +1277,6 @@ fn upgrade_older_row(
     }
 }
 
-fn prepare_import_row(
-    table: &str,
-    source_schema_version: i64,
-    row: &mut JsonMap<String, JsonValue>,
-) -> Result<(), StateError> {
-    // Only a pre-168 bundle may rely on the migration's manual defaults.
-    // The manifest can list all four columns even if the row omits one.
-    if source_schema_version >= 168 && table == "i2p_router_settings" {
-        for flag in ["auto_memory", "auto_tcp", "auto_udp", "auto_addresses"] {
-            if !matches!(row.get(flag).and_then(JsonValue::as_i64), Some(0 | 1)) {
-                return Err(StateError::Database(format!(
-                    "invalid or missing I2P limit flag {flag} in backup"
-                )));
-            }
-        }
-    }
-    upgrade_older_row(table, source_schema_version, row);
-    Ok(())
-}
-
 fn upgrade_older_columns(
     table: &str,
     source_schema_version: i64,
@@ -1392,13 +1372,7 @@ async fn import_sqlite_table(
     source_schema_version: i64,
 ) -> Result<(), StateError> {
     if table == "i2p_name" {
-        return i2p_names::restore(
-            &mut SqlConn::Sqlite(conn),
-            path,
-            source,
-            source_schema_version,
-        )
-        .await;
+        return i2p_names::restore(&mut SqlConn::Sqlite(conn), path, source).await;
     }
     let source_columns = upgrade_older_columns(table, source_schema_version, &source.columns);
     let target_columns = sqlite_import_column_info(conn, table).await?;
@@ -1436,7 +1410,7 @@ async fn import_sqlite_table(
     }
     for row in read_ndjson_rows(path)? {
         let (line_number, mut object) = row?;
-        prepare_import_row(table, source_schema_version, &mut object)?;
+        upgrade_older_row(table, source_schema_version, &mut object);
         let columns = object
             .keys()
             .filter(|column| target.contains(*column))
@@ -1688,13 +1662,7 @@ async fn import_postgres_table(
     source_schema_version: i64,
 ) -> Result<(), StateError> {
     if table == "i2p_name" {
-        return i2p_names::restore(
-            &mut SqlConn::Postgres(tx),
-            path,
-            source,
-            source_schema_version,
-        )
-        .await;
+        return i2p_names::restore(&mut SqlConn::Postgres(tx), path, source).await;
     }
     let source_columns = upgrade_older_columns(table, source_schema_version, &source.columns);
     let target = postgres_column_info(tx, table).await?;
@@ -1735,7 +1703,7 @@ async fn import_postgres_table(
     }
     for row in read_ndjson_rows(path)? {
         let (line_number, mut object) = row?;
-        prepare_import_row(table, source_schema_version, &mut object)?;
+        upgrade_older_row(table, source_schema_version, &mut object);
         let columns = target
             .iter()
             .filter(|column| object.contains_key(&column.name))
@@ -2517,80 +2485,6 @@ mod logical_reader_tests {
             .unwrap_err();
         assert!(error.to_string().contains("invalid I2P router settings"));
         assert!(store.settings().await.unwrap() == saved);
-    }
-
-    #[tokio::test]
-    async fn v167_i2p_limits_restore_as_manual_and_roll_back_on_failure() {
-        use weaver_server_db::persistence::i2p::{Automatic, SqlRouterStore};
-
-        const TABLE: &str = "i2p_router_settings";
-        let db = Database::open_in_memory().unwrap();
-        let store = SqlRouterStore::new(db.datastore(), &EncryptionKey::generate()).unwrap();
-        let mut saved = I2pSettings::default();
-        saved.router.memory_mib = 192;
-        saved.router.limits.links = 91;
-        saved.router.udp_links = 201;
-        // Leave max_addresses equal to its old default. It too was explicit.
-        store.save_settings(&saved).await.unwrap();
-        let mut archive = db.export_logical_backup().unwrap();
-        let tables = archive.staging.path().join("tables");
-        let mut incomplete = rewrite_table_objects(archive.staging.path(), TABLE, |row| {
-            assert!(row.remove("auto_addresses").is_some());
-            Ok(())
-        })
-        .unwrap();
-        incomplete.columns = archive.tables[TABLE].columns.clone();
-        archive.tables.insert(TABLE.into(), incomplete);
-        let error = db
-            .import_logical_backup(&tables, &archive.tables, 168)
-            .unwrap_err();
-        assert!(error.to_string().contains("I2P limit flag auto_addresses"));
-        assert!(store.settings().await.unwrap() == saved);
-
-        let legacy = rewrite_table_objects(archive.staging.path(), TABLE, |row| {
-            for flag in ["auto_memory", "auto_tcp", "auto_udp"] {
-                assert!(row.remove(flag).is_some());
-            }
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(legacy.rows, 1);
-        archive.tables.insert(TABLE.into(), legacy);
-
-        db.import_logical_backup(&tables, &archive.tables, 167)
-            .unwrap();
-        let restored = store.settings().await.unwrap();
-        assert_eq!(restored.router, saved.router);
-        assert_eq!(
-            restored.automatic,
-            Automatic {
-                memory: false,
-                tcp: false,
-                udp: false,
-                addresses: false,
-            }
-        );
-
-        // Both cases pass the SQL constraints. A failed settings check
-        // after insertion must leave the target's previous choices intact.
-        let mut current = I2pSettings::default();
-        current.automatic.udp = false;
-        store.save_settings(&current).await.unwrap();
-        let invalid = rewrite_table_objects(archive.staging.path(), TABLE, |row| {
-            if cfg!(target_pointer_width = "32") {
-                row.insert("memory_mib".into(), 4096.into());
-            } else {
-                row.insert("ipv4".into(), 0.into());
-            }
-            Ok(())
-        })
-        .unwrap();
-        archive.tables.insert(TABLE.into(), invalid);
-        let error = db
-            .import_logical_backup(&tables, &archive.tables, 167)
-            .unwrap_err();
-        assert!(error.to_string().contains("invalid I2P router settings"));
-        assert!(store.settings().await.unwrap() == current);
     }
 
     #[test]

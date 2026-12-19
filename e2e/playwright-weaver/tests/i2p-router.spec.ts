@@ -113,7 +113,8 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await resumed;
     await expect(action("i2p-save"), "automatic mode was saved").toBeDisabled();
     await action("i2p-sources").click();
-    await expect(router.getByTestId(testIds.sectionNote("i2p-saved")), "a single bootstrap host triggers a warning").toBeVisible();
+    await expect(router.getByTestId(testIds.row("i2p-saved-sources", "1")), "the saved list holds source #1").toBeVisible();
+    await expect(router.getByTestId(testIds.row("i2p-saved-sources", "2")), "the saved list holds exactly one source").toHaveCount(0);
     await expect(router, "only the confirmed source was saved").toContainText("https://second.invalid/"); // copy-is-claim: stored source URL
     await expect(router).not.toContainText("https://first.invalid/"); // copy-is-claim: superseded source URL
     await action("i2p-revoke").click();
@@ -175,7 +176,8 @@ test("a local SU3 replaces proposed HTTPS sources without a DNS profile", async 
         version: 1, sources: ["https://unused.invalid/"], names: [], signers: [{ name: signer, modulusBase64 }],
       })),
     });
-    await expect(router.getByTestId(testIds.sectionNote("i2p-proposal")), "one HTTPS host controls discovery").toBeVisible();
+    await expect(router.getByTestId(testIds.row("i2p-proposal-sources", "1")), "the proposal lists source #1").toBeVisible();
+    await expect(router.getByTestId(testIds.row("i2p-proposal-sources", "2")), "the proposal lists exactly one source").toHaveCount(0);
     await action("i2p-edit-sources").click();
     await router.getByTestId(testIds.field("i2p-su3")).setInputFiles({
       name: "local.su3", mimeType: "application/octet-stream", buffer,

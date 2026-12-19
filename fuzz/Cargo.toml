@@ -207,3 +207,31 @@ path = "fuzz_targets/yenc_roundtrip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "i2p_tunnel_build"
+path = "fuzz_targets/i2p_tunnel_build.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ratchet_handshake"
+path = "fuzz_targets/i2p_ratchet_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_control"
+path = "fuzz_targets/i2p_ssu2_control.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_lease_reply"
+path = "fuzz_targets/i2p_lease_reply.rs"
+test = false
+doc = false
+bench = false

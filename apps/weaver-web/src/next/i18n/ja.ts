@@ -1256,11 +1256,25 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.shared": "共有 I2P ルーター",
   "next.i2p.list": "I2P 初期リスト",
   "next.i2p.outboundOnly": "送信のみ",
-  "next.i2p.nameRisk":
-    "トラッカー名を確認してください。アドレスが誤っていると、偽のトラッカーに通知を送るおそれがあります。",
-  "next.i2p.hopRisk": "トンネルが短いほどプライバシー保護が弱くなります。",
+  "next.i2p.issue.unknownSource": "このソースは受け入れられなくなりました",
+  "next.i2p.issue.routeDown": "ルートを利用できません",
+  "next.i2p.issue.name": "名前解決に失敗しました",
+  "next.i2p.issue.addressFamily": "有効な IP ファミリーのアドレスがありません",
+  "next.i2p.issue.connect": "接続できませんでした",
+  "next.i2p.issue.certificate": "TLS 証明書が拒否されました",
+  "next.i2p.issue.status": "予期しない HTTP ステータス",
+  "next.i2p.issue.redirected": "リダイレクトが拒否されました",
+  "next.i2p.issue.tooLarge": "ファイルが 512 KiB を超えています",
+  "next.i2p.issue.read": "ファイルを読み取れませんでした",
+  "next.i2p.issue.expired": "SU3 ファイルの有効期限が切れています",
+  "next.i2p.issue.wrongSigner": "SU3 の署名者は信頼されていません",
+  "next.i2p.issue.invalidEnvelope": "SU3 ファイルまたは署名が無効です",
+  "next.i2p.issue.invalidArchive": "reseed アーカイブが無効です",
+  "next.i2p.issue.limit":
+    "アーカイブがサイズまたはレコード数の上限を超えています",
+  "next.i2p.issue.empty": "使用できるルーターレコードがありません",
+  "next.i2p.issue.duplicate": "新しいルーターレコードがありません",
   "next.i2p.fetchList": "GitHub から署名済みリストを取得",
-  "next.i2p.singleSource": "最初のルーターはすべて 1 つのホストが選びます。",
   "next.i2p.editSources": "HTTPS ソースを編集するかローカル SU3 ファイルを使用",
   "next.i2p.httpsLines": "HTTPS ソース（1 行に 1 URL）",
   "next.i2p.dnsHelp":
@@ -1281,8 +1295,6 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.endpoint": "公開 IP とポート",
   "next.i2p.rebind": "現在の経路に再度関連付ける",
   "next.i2p.relay": "中継",
-  "next.i2p.risk":
-    "中継では接続先を公開し、他の利用者の通信を転送します。受信経路が必要です。",
   "next.i2p.drain": "停止時の猶予時間",
   "next.i2p.clearRouters": "既知のルーターを消去",
   "next.i2p.clearHistory": "ルーター履歴を消去",
@@ -2294,6 +2306,11 @@ export const nextJa: LocaleDictionary = {
     "I2P プロキシを使えるのは Torrent 経路だけです。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
+  "next.i2p.fetch.unreachable":
+    "送信ルートから I2P 初期リストに到達できませんでした。",
+  "next.i2p.fetch.notPublished": "I2P 初期リストは公開されていません。",
+  "next.i2p.fetch.status":
+    "I2P 初期リストのホストが予期しない HTTP ステータスを返しました。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "この経路では内蔵 I2P ルーターを利用できません。",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

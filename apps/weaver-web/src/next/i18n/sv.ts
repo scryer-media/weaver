@@ -1249,11 +1249,24 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.shared": "Delad I2P-router",
   "next.i2p.list": "I2P-startlista",
   "next.i2p.outboundOnly": "Endast utgående",
-  "next.i2p.nameRisk":
-    "Kontrollera trackernamnen. Fel adress kan skicka meddelanden till en falsk tracker.",
-  "next.i2p.hopRisk": "Kortare tunnlar ger sämre integritetsskydd.",
+  "next.i2p.issue.unknownSource": "Källan godtas inte längre",
+  "next.i2p.issue.routeDown": "Rutten är otillgänglig",
+  "next.i2p.issue.name": "Namnuppslag misslyckades",
+  "next.i2p.issue.addressFamily": "Ingen adress i en aktiverad IP-familj",
+  "next.i2p.issue.connect": "Kunde inte ansluta",
+  "next.i2p.issue.certificate": "TLS-certifikat avvisat",
+  "next.i2p.issue.status": "Oväntad HTTP-status",
+  "next.i2p.issue.redirected": "Omdirigering avvisad",
+  "next.i2p.issue.tooLarge": "Filen överstiger 512 KiB",
+  "next.i2p.issue.read": "Kunde inte läsa filen",
+  "next.i2p.issue.expired": "SU3-filen har gått ut",
+  "next.i2p.issue.wrongSigner": "SU3-signeraren är inte betrodd",
+  "next.i2p.issue.invalidEnvelope": "Ogiltig SU3-fil eller signatur",
+  "next.i2p.issue.invalidArchive": "Ogiltigt reseed-arkiv",
+  "next.i2p.issue.limit": "Arkivet överskrider storleks- eller postgränsen",
+  "next.i2p.issue.empty": "Inga användbara routerposter",
+  "next.i2p.issue.duplicate": "Inga nya routerposter",
   "next.i2p.fetchList": "Hämta signerad lista från GitHub",
-  "next.i2p.singleSource": "En enda värd väljer alla dina första routrar.",
   "next.i2p.editSources": "Redigera HTTPS-källor eller använd en lokal SU3-fil",
   "next.i2p.httpsLines": "HTTPS-källor, en URL per rad",
   "next.i2p.dnsHelp":
@@ -1273,8 +1286,6 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.endpoint": "Offentlig IP och port",
   "next.i2p.rebind": "Bind till aktuell rutt igen",
   "next.i2p.relay": "Vidarebefordran",
-  "next.i2p.risk":
-    "Vidarebefordran publicerar din ändpunkt och överför andras trafik. Det kräver en inkommande rutt.",
   "next.i2p.drain": "Väntetid vid avstängning",
   "next.i2p.clearRouters": "Rensa kända routrar",
   "next.i2p.clearHistory": "Rensa routerhistorik",
@@ -2280,6 +2291,11 @@ export const nextSv: LocaleDictionary = {
     "Bara en torrentrutt kan använda en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
+  "next.i2p.fetch.unreachable":
+    "Den utgående rutten nådde inte I2P-startlistan.",
+  "next.i2p.fetch.notPublished": "I2P-startlistan är inte publicerad.",
+  "next.i2p.fetch.status":
+    "Värden för I2P-startlistan svarade med en oväntad HTTP-status.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
