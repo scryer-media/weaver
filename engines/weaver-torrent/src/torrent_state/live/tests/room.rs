@@ -638,7 +638,7 @@ async fn a_peer_stopped_for_room_is_not_timed_out_across_a_long_wait() {
     tokio::time::advance(Duration::from_secs(3600)).await;
     assert_eq!(h.deadline(&waiter), None);
     let snubbed =
-        h.per_peer_stats_snapshot(Default::default()).peers[&waiter.addr.to_string()].snubbed;
+        h.per_peer_stats_snapshot(Default::default()).peers[&waiter.addr.snapshot_key()].snubbed;
     assert!(!snubbed);
     // The block it holds was answered; the one it still owes stands.
     assert_eq!(h.inflight_count(&waiter), 1);
