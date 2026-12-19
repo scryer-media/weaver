@@ -573,6 +573,10 @@ impl Directory {
     pub fn current(&self) -> usize {
         self.0.current.len()
     }
+    /// The floodfills among `current`.
+    pub(crate) fn current_floodfills(&self) -> usize {
+        self.0.current_floodfills.len()
+    }
     /// Demotes the records that aged past NETWORK_AGE_SECS. Nothing is
     /// removed or written.
     pub(crate) fn age(&mut self, now_ms: u64) {

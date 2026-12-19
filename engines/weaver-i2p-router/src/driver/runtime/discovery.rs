@@ -5,6 +5,30 @@
 use super::*;
 use crate::directory::Transport as Kind;
 
+// i2pd's floor for a usable directory: NETDB_MIN_ROUTERS and
+// NETDB_MIN_FLOODFILLS. Below either, exploration runs every URGENT.
+pub(super) const MIN_ROUTERS: usize = 90;
+const MIN_FLOODFILLS: usize = 5;
+const URGENT: Duration = Duration::from_secs(3);
+const MAX_ROUND: usize = 9;
+const LOOKUPS: usize = 16;
+
+/// Exploratory lookups per round: 800 / known routers, 1 to 9, as i2pd.
+pub(super) fn rounds(known: usize) -> usize {
+    (800 / known.max(1)).clamp(1, MAX_ROUND)
+}
+
+/// The time to the next round, as i2pd: 27 to 54 s below 2,500 known
+/// routers, else 55 to 224 s.
+pub(super) fn interval(known: usize, draw: u32) -> Duration {
+    let draw = u64::from(draw);
+    Duration::from_secs(if known < 2500 {
+        (55 + draw % 55) / 2
+    } else {
+        55 + draw % 170
+    })
+}
+
 impl StateLoop {
     pub(super) fn connected(&mut self, peer: RouterHash, env: &impl Env) {
         let now = env.now();
@@ -33,6 +57,8 @@ impl StateLoop {
         now.saturating_duration_since(since) >= Duration::from_secs(3 * 45)
     }
 
+    /// A round of exploratory lookups on i2pd's schedule, and one fetch
+    /// of a wanted router.
     pub(super) fn explore(
         &mut self,
         a: &mut Active<'_>,
@@ -51,21 +77,47 @@ impl StateLoop {
             let _ = a.directory.cancel_lookup(request);
             false
         });
+        let known = a.known();
         // A sparse directory is urgent only while serving demand. Keep
         // idle exploration on the normal cadence even below the target.
-        let urgent = self.idle.is_none() && (a.current() < MIN_KNOWN || !self.wanted.is_empty());
-        self.explore = now + Duration::from_secs(if urgent { 3 } else { 45 });
-        if self.lookups.len() >= 16 || a.known() == 0 {
-            return Ok(());
-        }
-        // A wanted router is looked up by its hash; otherwise a random key
-        // is explored.
-        let wanted = self.wanted.pop_front();
-        let target = wanted.unwrap_or_else(|| {
+        let urgent = self.idle.is_none()
+            && (a.current() < MIN_ROUTERS || a.directory.current_floodfills() < MIN_FLOODFILLS);
+        self.explore = now
+            + if urgent {
+                URGENT
+            } else {
+                interval(known, random(env))
+            };
+        for _ in 0..rounds(known) {
+            if self.lookups.len() >= LOOKUPS || known == 0 {
+                break;
+            }
             let mut hash = [0; 32];
             env.fill(&mut hash);
-            RouterHash::new(hash)
-        });
+            self.ask(a, env, dial, RouterHash::new(hash), true, ms);
+        }
+        if self.lookups.len() < LOOKUPS
+            && known != 0
+            && let Some(target) = self.wanted.pop_front()
+            && !self.ask(a, env, dial, target, false, ms)
+        {
+            self.want(target);
+        }
+        Ok(())
+    }
+
+    // One lookup of `target` from the nearest linked floodfill. The
+    // unlinked ones are dialled for a later lookup.
+    fn ask(
+        &mut self,
+        a: &mut Active<'_>,
+        env: &mut impl Env,
+        dial: &mut Vec<RouterHash>,
+        target: RouterHash,
+        explore: bool,
+        ms: u64,
+    ) -> bool {
+        let now = env.now();
         let local = a.hash();
         let peers = a
             .directory
@@ -96,22 +148,20 @@ impl StateLoop {
                 count.queued(n);
                 Ok(())
             };
-            let queued = if wanted.is_some() {
-                a.directory.queue_on(peer, local, target, id, ms, enqueue)
-            } else {
+            let queued = if explore {
                 a.directory.explore_on(peer, local, target, id, ms, enqueue)
+            } else {
+                a.directory.queue_on(peer, local, target, id, ms, enqueue)
             };
             if let Ok(request) = queued {
                 self.lookups
                     .insert(target, (request, now + Duration::from_secs(20)));
-                return Ok(());
+                return true;
             }
         }
-        if wanted.is_some() {
-            self.want(target);
-        }
-        Ok(())
+        false
     }
+
     pub(super) fn seed(
         &mut self,
         a: &mut Active<'_>,

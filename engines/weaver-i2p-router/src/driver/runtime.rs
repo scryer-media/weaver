@@ -196,7 +196,7 @@ impl StateLoop {
     }
     fn resume_demand(&mut self, now: Instant, current: usize) {
         if self.idle.take().is_some() {
-            if current < MIN_KNOWN || !self.wanted.is_empty() {
+            if current < discovery::MIN_ROUTERS || !self.wanted.is_empty() {
                 self.explore = self.explore.min(now + Duration::from_secs(3));
             }
             if let Some(router) = self.owners.get_mut(&Owner::Router) {

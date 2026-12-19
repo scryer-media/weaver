@@ -888,7 +888,8 @@ async fn idle_paths_park_until_a_record_or_demand_arrives() {
         .await
         .unwrap();
     assert!(dial.is_empty());
-    assert_eq!(state.explore, now + Duration::from_secs(45));
+    let wait = state.explore - now;
+    assert!((Duration::from_secs(27)..=Duration::from_secs(54)).contains(&wait));
     assert_eq!(
         state.path_deadline(1, now),
         Some(now + Duration::from_secs(15))
@@ -912,6 +913,19 @@ async fn idle_paths_park_until_a_record_or_demand_arrives() {
     assert_eq!(
         state.path_deadline(1, now),
         Some(now + Duration::from_secs(2))
+    );
+}
+
+#[test]
+fn exploration_rounds_and_intervals_follow_i2pd() {
+    use discovery::{interval, rounds};
+    let counts = [0, 1, 88, 89, 100, 300, 400, 401, 5000].map(rounds);
+    assert_eq!(counts, [9, 9, 9, 8, 8, 2, 2, 1, 1]);
+    let secs = |known, draw| interval(known, draw).as_secs();
+    assert_eq!([secs(300, 0), secs(300, 54), secs(300, 55)], [27, 54, 27]);
+    assert_eq!(
+        [secs(2499, 54), secs(2500, 0), secs(2500, 169)],
+        [54, 55, 224]
     );
 }
 
