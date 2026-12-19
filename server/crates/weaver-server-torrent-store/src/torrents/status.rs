@@ -191,10 +191,27 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             Some(Err(error)) => match error.kind {
                 AnnounceErrorKind::Refused => TrackerStatus::TrackerError,
                 AnnounceErrorKind::Skipped | AnnounceErrorKind::NoI2p => TrackerStatus::Unreachable,
-                // The route's router does not do what the tracker needs,
-                // as a UDP tracker on I2P over an external router.
-                AnnounceErrorKind::I2p(Fault::Unsupported(_)) => TrackerStatus::Unsupported,
-                AnnounceErrorKind::I2p(_) | AnnounceErrorKind::Failed => TrackerStatus::NotWorking,
+                AnnounceErrorKind::I2p(fault) => match fault {
+                    // The route's router does not do what the tracker
+                    // needs, as a UDP tracker on I2P over an external
+                    // router.
+                    Fault::Unsupported(_) => TrackerStatus::Unsupported,
+                    // The tracker or its name did not answer, or the
+                    // route's router or session did not carry the
+                    // announce. Each is retried, as a tracker that does
+                    // not answer is.
+                    Fault::Unreached(_)
+                    | Fault::Name(_)
+                    | Fault::NotReady
+                    | Fault::NoSession
+                    | Fault::Lost(_)
+                    | Fault::Busy
+                    | Fault::Settings
+                    | Fault::Random
+                    | Fault::DatagramTooLarge { .. }
+                    | Fault::Router(_) => TrackerStatus::NotWorking,
+                },
+                AnnounceErrorKind::Failed => TrackerStatus::NotWorking,
             },
         },
         updating: announce.in_flight,
@@ -788,22 +805,33 @@ mod tests {
         );
 
         // qBittorrent TorrentImpl: tracker_failure is a tracker error,
-        // announce_skipped unreachable, anything else not working.
+        // announce_skipped unreachable, anything else not working. Every
+        // cause an I2P router answers is listed.
+        use weaver_tunnel::i2p::session::{
+            DatagramKind, Lost, NameFault, RouterFault, SamResult, Unreached, Unsupported,
+        };
+        let i2p = |fault| (AnnounceErrorKind::I2p(fault), TrackerStatus::NotWorking);
         for (kind, status) in [
             (AnnounceErrorKind::Refused, TrackerStatus::TrackerError),
             (AnnounceErrorKind::Skipped, TrackerStatus::Unreachable),
+            i2p(Fault::Unreached(Unreached::NotFound)),
+            i2p(Fault::Name(NameFault::Unknown)),
+            i2p(Fault::NotReady),
+            i2p(Fault::NoSession),
+            i2p(Fault::Lost(Lost::RouterDown)),
+            i2p(Fault::Busy),
+            i2p(Fault::Settings),
+            i2p(Fault::Random),
+            i2p(Fault::DatagramTooLarge { max: 1024 }),
+            i2p(Fault::Router(RouterFault::Sam(SamResult::I2pError))),
             (
-                AnnounceErrorKind::I2p(weaver_tunnel::i2p::session::Fault::Unreached(
-                    weaver_tunnel::i2p::session::Unreached::NotFound,
-                )),
-                TrackerStatus::NotWorking,
+                AnnounceErrorKind::I2p(Fault::Unsupported(Unsupported::Datagrams(
+                    DatagramKind::Raw,
+                ))),
+                TrackerStatus::Unsupported,
             ),
             (
-                AnnounceErrorKind::I2p(weaver_tunnel::i2p::session::Fault::Unsupported(
-                    weaver_tunnel::i2p::session::Unsupported::Datagrams(
-                        weaver_tunnel::i2p::session::DatagramKind::Raw,
-                    ),
-                )),
+                AnnounceErrorKind::I2p(Fault::Unsupported(Unsupported::Https)),
                 TrackerStatus::Unsupported,
             ),
             (AnnounceErrorKind::Failed, TrackerStatus::NotWorking),
