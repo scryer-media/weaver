@@ -1863,8 +1863,12 @@ fn named_hop_on(
         inner,
         Duration::from_secs(30),
         naming,
-        std::sync::Arc::new(crate::pipe::NamesSlot::new(crate::pipe::Names::new(
-            endpoint, None,
+        // Its own roots, so a lookup on listed servers never awaits the
+        // process-wide build of the built-in ones.
+        std::sync::Arc::new(crate::pipe::NamesSlot::new(crate::pipe::Names::with_roots(
+            endpoint,
+            None,
+            crate::dns::TrustRoots::own(),
         ))),
         Default::default(),
     ))
