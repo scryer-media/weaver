@@ -6,7 +6,7 @@
 
 use super::{
     ChaChaPoly, Error, MAX_TAGS, MAX_WIRE, Materials, Plain, Result, Tag, X25519,
-    chain::{Chain, Window},
+    chain::{AHEAD, Chain, Growth, MIN_AHEAD, WINDOW_FULL, WINDOW_MIN, Window},
     hkdf_sha256,
     payload::{self, Block, NextKey, Stage},
 };
@@ -21,6 +21,21 @@ pub const MAX_HELD: usize = size_of::<Session>()
     + 2 * super::chain::WINDOW_MAX
     + (MAX_TAGS * 2 + 1).next_power_of_two() * size_of::<TagChange>()
     + (MAX_ACKS * 4).next_power_of_two();
+
+/// What a session carrying steady traffic holds, with room for the next
+/// tagset's window at its opening span: one window at its full look-ahead,
+/// one at its opening look-ahead, and a journal drained after each message.
+pub const WORKING_HELD: usize =
+    size_of::<Session>() + WINDOW_FULL + WINDOW_MIN + WORKING_JOURNAL * size_of::<TagChange>();
+/// The tags those two windows hold.
+pub const WORKING_TAGS: usize = AHEAD + MIN_AHEAD;
+/// The most one message adds to a session while growth is allowed: a new
+/// tagset's window at its full look-ahead, and the journal entries of the
+/// step that retires the oldest window's tags and adds the new one's.
+pub const GROWTH_HELD: usize =
+    WINDOW_FULL + (MAX_TAGS / 2 + AHEAD).next_power_of_two() * size_of::<TagChange>();
+/// The tags that window holds.
+pub const GROWTH_TAGS: usize = AHEAD;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TagChange {
@@ -45,7 +60,20 @@ impl Journal {
             self.entries.push(change);
         }
     }
+
+    // A key step fills the journal with a window's worth of changes. Once
+    // the caller has drained them, give that memory back down to what one
+    // message's changes take.
+    fn trim(&mut self) {
+        if self.entries.is_empty() && self.entries.capacity() > WORKING_JOURNAL {
+            self.entries.shrink_to(WORKING_JOURNAL);
+        }
+    }
 }
+
+/// Journal entries one message's changes take: a vector's first
+/// allocation holds four.
+const WORKING_JOURNAL: usize = 4;
 
 #[derive(Default)]
 struct Dh {
@@ -100,7 +128,7 @@ impl Session {
         let (send, receive) = if initiator { (ab, ba) } else { (ba, ab) };
         Ok(Self {
             send,
-            recv: Window::new(receive)?,
+            recv: Window::new(receive, Growth::Allowed)?,
             previous: None,
             outbound: Dh::default(),
             inbound: Dh::default(),
@@ -123,6 +151,15 @@ impl Session {
             + self.previous.as_ref().map_or(0, Window::held_bytes)
             + self.journal.entries.capacity() * size_of::<TagChange>()
             + self.acks.capacity()
+    }
+
+    /// Whether the receive windows may take more memory. A new tagset's
+    /// window always opens, at its opening span while growth is held.
+    pub fn set_growth(&mut self, growth: Growth) {
+        self.recv.set_growth(growth);
+        if let Some(old) = &mut self.previous {
+            old.set_growth(growth);
+        }
     }
 
     /// The tags the session's receive windows hold.
@@ -178,6 +215,7 @@ impl Session {
     /// Before sending, prepare any outstanding reverse key and initiate a
     /// new outbound DH step if needed. Only key generation draws entropy.
     pub fn prepare(&mut self, mut fill: impl FnMut(&mut [u8])) -> Result<()> {
+        self.journal.trim();
         if let Some(offer) = self.offer {
             let public = if offer.request {
                 Some(self.inbound.generate(&mut fill)?)
@@ -187,7 +225,7 @@ impl Session {
             let next = self.inbound.advance(&self.recv.chain, offer)?;
             let id = (next.id - 1) / 2;
             self.retire_previous();
-            let window = Window::new(next)?;
+            let window = Window::new(next, self.recv.growth())?;
             for tag in window.tags() {
                 self.journal.push(TagChange::Add(tag));
             }
@@ -314,6 +352,7 @@ impl Session {
     }
 
     pub fn open(&mut self, wire: &[u8]) -> Result<Plain> {
+        self.journal.trim();
         if !(24..=MAX_WIRE).contains(&wire.len()) {
             return Err(Error::Length);
         }

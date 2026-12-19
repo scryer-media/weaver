@@ -321,6 +321,12 @@ impl Budget {
         self.pools[class as usize].limit
     }
 
+    /// Bytes of the class's general capacity no charge holds; the private
+    /// reservations are not among them.
+    pub(crate) fn free(&self, class: Class) -> usize {
+        self.pools[class as usize].permits.available_permits()
+    }
+
     /// Class capacity outside its private reservations.
     pub(crate) fn general_limit(&self, class: Class) -> usize {
         self.pools[class as usize].general

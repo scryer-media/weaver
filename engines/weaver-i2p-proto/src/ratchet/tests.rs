@@ -517,3 +517,80 @@ fn a_one_time_message_opens_only_with_its_key_and_tag() {
         Some(Error::Payload)
     );
 }
+
+// Carry `count` messages from `a` to `b` in order, each one read, with
+// both sides stepping their keys when due. Every reply goes back at once.
+fn carry(a: &mut Session, b: &mut Session, count: usize) {
+    for n in 0..count {
+        if a.needs_prepare() {
+            a.prepare(|bytes| bytes.fill(n as u8 | 1)).unwrap();
+        }
+        b.open(&a.seal(&[]).unwrap()).unwrap();
+        b.changes().for_each(drop);
+        if b.needs_prepare() || b.needs_reply() {
+            b.prepare(|bytes| bytes.fill(n as u8 | 2)).unwrap();
+            a.open(&b.seal(&[]).unwrap()).unwrap();
+            a.changes().for_each(drop);
+        }
+    }
+}
+
+#[test]
+fn held_growth_reads_every_in_order_message_across_key_steps_and_resumes() {
+    let (mut a, mut b) = pair();
+    b.set_growth(Growth::Held);
+    let held = size_of::<Session>() + 2 * chain::WINDOW_MIN + 64;
+    for _ in 0..9 {
+        carry(&mut a, &mut b, 1000);
+        assert!(b.held_bytes() <= held, "{} of {held}", b.held_bytes());
+    }
+    assert!(b.receive_generation() >= 2);
+    assert!(b.tag_count() <= 2 * chain::MIN_AHEAD.next_power_of_two());
+    // With memory free again the window looks its full span ahead.
+    b.set_growth(Growth::Allowed);
+    carry(&mut a, &mut b, 10);
+    b.retire_previous();
+    assert_eq!(b.tag_count(), chain::AHEAD);
+}
+
+#[test]
+fn a_loss_run_past_the_held_span_ends_that_tagset() {
+    let (mut a, mut held) = pair();
+    let (mut c, mut grown) = pair();
+    held.set_growth(Growth::Held);
+    carry(&mut a, &mut held, 200);
+    carry(&mut c, &mut grown, 200);
+    let span = chain::MIN_AHEAD.next_power_of_two();
+    for _ in 0..=span {
+        a.seal(&[]).unwrap();
+        c.seal(&[]).unwrap();
+    }
+    // The grown window reaches past the run; the held one does not, and
+    // never will for this tagset: each later tag lies further out.
+    grown.open(&c.seal(&[]).unwrap()).unwrap();
+    for _ in 0..8 {
+        assert!(matches!(held.open(&a.seal(&[]).unwrap()), Err(Error::Tag)));
+    }
+    // A new handshake gives a fresh tagset that reads again.
+    let (mut a, mut b) = pair();
+    b.set_growth(Growth::Held);
+    carry(&mut a, &mut b, 10);
+}
+
+// A session moving data that steps its keys while growth is held holds
+// its working figure exactly: the old window at its full look-ahead, the
+// new one at its opening span, and one message's journal.
+#[test]
+fn a_held_key_step_holds_the_working_figure() {
+    let (mut a, mut b) = pair();
+    carry(&mut a, &mut b, 1000);
+    b.set_growth(Growth::Held);
+    while b.receive_generation() == 0 {
+        carry(&mut a, &mut b, 1);
+    }
+    // The step's journal entries are drained after it; the next message
+    // gives their memory back.
+    carry(&mut a, &mut b, 2);
+    assert_eq!(b.held_bytes(), WORKING_HELD);
+    assert_eq!(b.tag_count(), WORKING_TAGS);
+}

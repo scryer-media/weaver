@@ -8,12 +8,42 @@ use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
 const LIMIT: usize = u16::MAX as usize + 1;
-const AHEAD: usize = 160;
+/// The look-ahead a window keeps once it has grown.
+pub(super) const AHEAD: usize = 160;
+/// The look-ahead a window opens with, and the span of a new tagset's
+/// window while growth is held.
+pub(super) const MIN_AHEAD: usize = 24;
 const SLOTS: usize = MAX_TAGS / 2;
 
 /// The most heap bytes one window holds: its full span, at the capacity
 /// the queue rounds it up to.
 pub(super) const WINDOW_MAX: usize = SLOTS.next_power_of_two() * size_of::<Option<Entry>>();
+/// What a window holds at its full look-ahead with nothing lost.
+pub(super) const WINDOW_FULL: usize = AHEAD.next_power_of_two() * size_of::<Option<Entry>>();
+/// What a window holds at its opening look-ahead.
+pub(super) const WINDOW_MIN: usize = MIN_AHEAD.next_power_of_two() * size_of::<Option<Entry>>();
+
+/// Whether a receive window may take more memory to look further ahead.
+/// The caller decides from its own budget; held growth is never a failure.
+///
+/// A held window still slides: each message it opens retires its tag and
+/// exposes the next one, so a peer sending in order, with no loss, is
+/// always read. Only a loss run longer than the held span leaves the
+/// peer's later tags outside the window. Peers tolerate a small
+/// look-ahead: Java I2P opens each tagset with 24 tags and grows it with
+/// use up to 320 (RatchetSKM `MIN_RCV_WINDOW_ES`, `MAX_RCV_WINDOW_ES`;
+/// RatchetTagSet `addTags`), and i2pd opens with 24 and grows by twice the
+/// index used (ECIESX25519AEADRatchetSession `HandleNextMessage`,
+/// `ECIESX25519_MIN_NUM_GENERATED_TAGS`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Growth {
+    /// The window keeps its full look-ahead.
+    #[default]
+    Allowed,
+    /// The window keeps the memory it holds: it slides at its current span,
+    /// and a new tagset's window opens at the opening look-ahead.
+    Held,
+}
 
 pub(super) struct Chain {
     pub id: u16,
@@ -84,10 +114,13 @@ pub(super) struct Window {
     live: usize,
     buckets: [Option<u16>; 256],
     floor: usize,
+    growth: Growth,
+    // The most message numbers the window spans while growth is held.
+    held_span: usize,
 }
 
 impl Window {
-    pub fn new(chain: Chain) -> Result<Self> {
+    pub fn new(chain: Chain, growth: Growth) -> Result<Self> {
         let base = chain.next;
         let mut window = Self {
             chain,
@@ -96,18 +129,45 @@ impl Window {
             live: 0,
             buckets: [None; 256],
             floor: 0,
+            growth,
+            held_span: 0,
         };
-        for _ in 0..window.ahead(0) {
+        let span = match growth {
+            Growth::Allowed => window.ahead(0),
+            Growth::Held => window.ahead(0).min(MIN_AHEAD),
+        };
+        window.held_span = span;
+        for _ in 0..span {
             window.add()?;
         }
         Ok(window)
     }
 
+    pub fn growth(&self) -> Growth {
+        self.growth
+    }
+
+    /// Hold the window at the span it covers now, or let it grow again.
+    pub fn set_growth(&mut self, growth: Growth) {
+        if growth == Growth::Held && self.growth == Growth::Allowed {
+            self.held_span = self.slots.len();
+        }
+        self.growth = growth;
+    }
+
     fn ahead(&self, n: usize) -> usize {
         if self.chain.id == 0 {
-            (24 + n / 4).min(AHEAD)
+            (MIN_AHEAD + n / 4).min(AHEAD)
         } else {
             AHEAD
+        }
+    }
+
+    // Growth is allowed, or another tag keeps the span the window held.
+    fn may_add(&self) -> bool {
+        match self.growth {
+            Growth::Allowed => true,
+            Growth::Held => self.slots.len() < self.held_span,
         }
     }
 
@@ -196,6 +256,9 @@ impl Window {
         }
         self.floor = self.floor.max(floor);
         for _ in self.chain.next..(n + 1 + ahead).min(LIMIT) {
+            if !self.may_add() {
+                break;
+            }
             notify(Add(self.add()?));
         }
         Ok(())
@@ -210,7 +273,8 @@ mod tests {
     // the full span only as the peer's messages move it on.
     #[test]
     fn a_window_holds_the_span_the_peer_has_opened() {
-        let mut window = Window::new(Chain::new(&[7; 32], b"s", 0).unwrap()).unwrap();
+        let mut window =
+            Window::new(Chain::new(&[7; 32], b"s", 0).unwrap(), Growth::Allowed).unwrap();
         let entry = size_of::<Option<Entry>>();
         assert_eq!(window.tags().count(), 24);
         assert_eq!(window.len(), 24);

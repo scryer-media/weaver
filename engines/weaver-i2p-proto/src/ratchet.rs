@@ -13,8 +13,11 @@ use crate::{
     elligator,
     noise::{ChaChaPoly, CryptoError, MlKem, MlKemKey, SymmetricState, X25519, hkdf_sha256},
 };
+pub use chain::Growth;
 use payload::Stage;
-pub use session::{MAX_HELD, Session, TagChange};
+pub use session::{
+    GROWTH_HELD, GROWTH_TAGS, MAX_HELD, Session, TagChange, WORKING_HELD, WORKING_TAGS,
+};
 use zeroize::Zeroizing;
 
 #[cfg(test)]
