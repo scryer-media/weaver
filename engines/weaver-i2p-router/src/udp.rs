@@ -252,8 +252,9 @@ pub struct Socket {
     buffers: Box<[[u8; MAX]]>,
     info: Box<[Received; BATCH]>,
     discarded: u64,
-    /// Where the last send's datagram the OS found too large was going.
-    oversized: Option<SocketAddr>,
+    /// The place in the last send's batch of the datagram the OS found
+    /// too large for its path.
+    oversized: Option<usize>,
     _charge: Charge,
 }
 
@@ -302,8 +303,9 @@ impl Socket {
     pub fn generation(&self) -> Generation {
         self.shared.route.generation
     }
-    /// Where the last send's datagram the OS refused as too large went.
-    pub(crate) fn take_oversized(&mut self) -> Option<SocketAddr> {
+    /// The place in the last send's batch of the datagram the OS refused
+    /// as too large.
+    pub(crate) fn take_oversized(&mut self) -> Option<usize> {
         self.oversized.take()
     }
     pub fn limit(&self) -> Limit {
@@ -416,7 +418,7 @@ impl Socket {
                         Err(error) => match Oversize::of(&error) {
                             Some(n) if n < len => {
                                 meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
-                                oversized = Some(batch[n].to);
+                                oversized = Some(n);
                                 Ok(Ok(n + 1))
                             }
                             _ => Err(tcp::Error::Address),

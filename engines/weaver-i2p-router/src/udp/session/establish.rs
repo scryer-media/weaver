@@ -320,7 +320,8 @@ impl Core {
                     .metrics
                     .resend(f.wire.len(), f.wire.iter().map(Bytes::len).sum());
             }
-            self.out.extend(f.wire.iter().cloned().map(|w| (addr, w)));
+            self.out
+                .extend(f.wire.iter().cloned().map(|w| Datagram::handshake(addr, w)));
             f.due = (now + f.backoff).min(f.deadline);
             f.backoff *= 2;
             self.schedule(addr, f);

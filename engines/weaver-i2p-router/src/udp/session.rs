@@ -275,6 +275,39 @@ struct Local {
 
 type Wire = (SocketAddr, Bytes);
 
+/// One datagram waiting for the socket. `link` names the link whose
+/// current address it goes to, so a refusal as too large for its path
+/// lowers that link alone. Handshake, probe and other-path datagrams name
+/// none.
+pub(super) struct Datagram {
+    pub to: SocketAddr,
+    pub link: Option<u64>,
+    pub bytes: Bytes,
+}
+
+impl Datagram {
+    fn of(link: &Link, id: u64, to: SocketAddr, bytes: Bytes) -> Self {
+        Self {
+            to,
+            link: (to == link.remote()).then_some(id),
+            bytes,
+        }
+    }
+    pub(super) fn handshake(to: SocketAddr, bytes: Bytes) -> Self {
+        Self {
+            to,
+            link: None,
+            bytes,
+        }
+    }
+    fn outgoing(&self) -> Outgoing<'_> {
+        Outgoing {
+            to: self.to,
+            payload: &self.bytes,
+        }
+    }
+}
+
 /// All sessions of one family share one socket. Only ready sessions and
 /// the earliest deadline are touched on a driver turn.
 pub struct Hub {
@@ -301,7 +334,7 @@ struct Core {
     flights: HashMap<SocketAddr, Flight>,
     pending: HashMap<u64, SocketAddr>,
     retry: BTreeSet<(Instant, SocketAddr)>,
-    out: VecDeque<Wire>,
+    out: VecDeque<Datagram>,
     events: VecDeque<Event>,
     admission: establish::Admission,
     held: tokens::Held,
@@ -420,6 +453,13 @@ impl Hub {
     pub(super) fn grants(&self) -> usize {
         self.core.admission.grants()
     }
+    /// Moves due output into the queue and lists, per queued datagram,
+    /// its address and the link it names.
+    #[cfg(test)]
+    pub(super) fn queued(&mut self, env: &mut impl Env) -> Vec<(SocketAddr, Option<u64>)> {
+        self.core.drain(env).unwrap();
+        self.core.out.iter().map(|d| (d.to, d.link)).collect()
+    }
     /// New Tokens this router holds for its next sessions.
     #[cfg(test)]
     pub(super) fn held(&self) -> usize {
@@ -446,10 +486,7 @@ impl Hub {
                 .out
                 .iter()
                 .take(BATCH)
-                .map(|(to, bytes)| Outgoing {
-                    to: *to,
-                    payload: bytes,
-                })
+                .map(Datagram::outgoing)
                 .collect();
             let n = self.socket.send(env, &batch).await?;
             self.core.out.drain(..n);
@@ -489,7 +526,7 @@ impl Hub {
         }
         let link = self.writable(id)?;
         let item = link.data.control(blocks, env.now())?;
-        let wire = (link.remote(), link.seal(item)?);
+        let wire = Datagram::of(link, id, link.remote(), link.seal(item)?);
         self.core.out.push_back(wire);
         Ok(())
     }
@@ -504,7 +541,7 @@ impl Hub {
         {
             return Err(Error::Address);
         }
-        self.core.out.push_back((to, wire));
+        self.core.out.push_back(Datagram::handshake(to, wire));
         Ok(())
     }
 
@@ -539,24 +576,23 @@ impl Hub {
                 .out
                 .iter()
                 .take(BATCH)
-                .map(|(to, bytes)| Outgoing {
-                    to: *to,
-                    payload: bytes,
-                })
+                .map(Datagram::outgoing)
                 .collect();
             let n = self.socket.send(env, &batch).await?;
-            self.core.out.drain(..n);
             self.lower_oversized();
+            self.core.out.drain(..n);
         }
     }
 
     /// A link whose datagram the OS refused as too large for its path
     /// runs at the minimum from then on.
     fn lower_oversized(&mut self) {
-        let Some(to) = self.socket.take_oversized() else {
+        let Some(at) = self.socket.take_oversized() else {
             return;
         };
-        if let Some(link) = self.core.links.values_mut().find(|l| l.remote() == to) {
+        if let Some(id) = self.core.out.get(at).and_then(|d| d.link)
+            && let Some(link) = self.core.links.get_mut(&id)
+        {
             link.lower_to_minimum();
         }
     }
@@ -599,10 +635,7 @@ impl Hub {
                 .out
                 .iter()
                 .take(BATCH)
-                .map(|(to, bytes)| Outgoing {
-                    to: *to,
-                    payload: bytes,
-                })
+                .map(Datagram::outgoing)
                 .collect();
             let read = self.core.events.is_empty() && self.inbox.is_empty();
             let action = tokio::select! {
@@ -613,8 +646,8 @@ impl Hub {
                 }
                 io = self.socket.drive(env, &batch, read), if read || !batch.is_empty() => match io {
                     Err(error @ (Error::Send | Error::Socket)) => {
-                        while let Some((_, packet)) = self.core.out.pop_front() {
-                            self.discard(packet.len());
+                        while let Some(datagram) = self.core.out.pop_front() {
+                            self.discard(datagram.bytes.len());
                         }
                         return Err(error);
                     }
@@ -628,8 +661,8 @@ impl Hub {
             };
             let count = match action {
                 Ready::Sent(sent) => {
-                    self.core.out.drain(..sent);
                     self.lower_oversized();
+                    self.core.out.drain(..sent);
                     if let Some(event) = self.core.event() {
                         return Ok(event);
                     }
@@ -788,7 +821,8 @@ impl Core {
                 && let Ok(item) = link.data.terminate(code, now)
                 && let Ok(wire) = link.seal(item)
             {
-                self.out.push_back((link.remote(), wire));
+                self.out
+                    .push_back(Datagram::of(&link, id, link.remote(), wire));
             }
             self.peers.remove(&link.peer());
             self.ready.rounds.release(link.ready);
@@ -871,7 +905,7 @@ impl Core {
                     if let Ok(response) = link.data.control(&[Block::PathResponse(bytes)], now)
                         && let Ok(wire) = link.seal(response)
                     {
-                        self.out.push_back((from, wire));
+                        self.out.push_back(Datagram::of(link, id, from, wire));
                     }
                 }
                 Block::NewToken { expires, token } if from == link.remote() => {
@@ -939,7 +973,8 @@ impl Core {
                     .and_then(|item| link.seal(item));
                 match sent {
                     Ok(wire) => {
-                        self.out.push_back((link.remote(), wire));
+                        self.out
+                            .push_back(Datagram::of(link, id, link.remote(), wire));
                         self.ready.insert(&mut link.ready, id);
                     }
                     Err(error) => self.remove(id, error, now),
@@ -947,8 +982,8 @@ impl Core {
                 continue;
             }
             match link.challenge(now) {
-                Ok(Some(wire)) => {
-                    self.out.push_back(wire);
+                Ok(Some((to, wire))) => {
+                    self.out.push_back(Datagram::of(link, id, to, wire));
                     self.ready.insert(&mut link.ready, id);
                     continue;
                 }
@@ -967,7 +1002,8 @@ impl Core {
             }) {
                 Ok(Some(item)) => match link.seal(item) {
                     Ok(wire) => {
-                        self.out.push_back((link.remote(), wire));
+                        self.out
+                            .push_back(Datagram::of(link, id, link.remote(), wire));
                         self.ready.insert(&mut link.ready, id);
                     }
                     Err(reason) => self.remove(id, reason, now),

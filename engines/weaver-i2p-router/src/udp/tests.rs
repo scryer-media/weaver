@@ -866,6 +866,51 @@ async fn a_datagram_too_large_for_its_path_lowers_that_link_and_keeps_the_socket
 }
 
 #[tokio::test]
+async fn each_queued_datagram_names_the_link_it_was_sealed_for() {
+    // The entry grows by the link id alone.
+    assert_eq!(
+        size_of::<session::Datagram>(),
+        size_of::<(SocketAddr, Bytes)>() + size_of::<Option<u64>>()
+    );
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
+    let mut c = Node::new(&sim, 3, 1472, true).await.open().await;
+    let d = Node::new(&sim, 4, 1472, true).await.open().await;
+    b.hub.allow_incoming(true);
+    c.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.flush(&mut a.env).await.unwrap();
+    let ((to_b, _), _) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    a.hub.connect(&mut a.env, &c.info, None).await.unwrap();
+    a.hub.flush(&mut a.env).await.unwrap();
+    let ((to_c, _), _) = tokio::try_join!(a.connected(), c.connected()).unwrap();
+    for (id, n) in [(to_b, 1), (to_c, 2)] {
+        a.hub
+            .writable(id)
+            .unwrap()
+            .queue(&a.env, message(&a.env, n))
+            .unwrap();
+    }
+    a.hub.connect(&mut a.env, &d.info, None).await.unwrap();
+    let queued = a.hub.queued(&mut a.env);
+    let named = |to: SocketAddr| -> Vec<_> {
+        queued
+            .iter()
+            .filter(|(at, _)| *at == to)
+            .map(|(_, link)| *link)
+            .collect()
+    };
+    assert!(!named(address(2)).is_empty());
+    assert!(named(address(2)).iter().all(|&link| link == Some(to_b)));
+    assert!(!named(address(3)).is_empty());
+    assert!(named(address(3)).iter().all(|&link| link == Some(to_c)));
+    // A handshake belongs to no link yet.
+    assert!(!named(address(4)).is_empty());
+    assert!(named(address(4)).iter().all(Option::is_none));
+}
+
+#[tokio::test]
 async fn terminal_datagram_errors_release_the_binding_and_require_a_new_socket() {
     let sim = world();
     let a = Node::new(&sim, 1, 1280, false).await;
@@ -1450,8 +1495,7 @@ async fn session_requests_with_tokens_never_issued_are_metered_before_the_token_
     let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
     b.hub.allow_incoming(true);
     let target = record::endpoint(&b.info, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
-    let body =
-        packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 8])]).unwrap();
+    let body = packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 8])]).unwrap();
     // Spoofed Session Requests, each with a token this router never
     // issued, more than the token lane admits in one burst.
     let mut flood = 0;
