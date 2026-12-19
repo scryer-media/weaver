@@ -126,6 +126,8 @@ struct Running {
     control: Option<Control>,
     // Fixed at start, even while endpoint verification revokes the sockets.
     discovering: bool,
+    /// What this generation did, counted by its environment.
+    events: Arc<router::events::Events>,
     lifetime: watch::Sender<()>,
     names: Arc<Mutex<names::Names>>,
     sockets: Arc<router::Sockets>,

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! The host's record of what the built-in router did. Every event adds to
-//! a fixed counter or histogram with a relaxed atomic add and joins a
-//! bounded ring for the diagnostics bundle; nothing allocates, waits or
-//! writes to the database. The exporter reads the counters at scrape time.
-//! The process runs one built-in router, so the record is the process's.
+//! The host's record of what one built-in router generation did. Every
+//! event adds to a fixed counter or histogram with a relaxed atomic add and
+//! joins a bounded ring for the diagnostics bundle; nothing allocates,
+//! waits or writes to the database. Each generation is given its own
+//! record through its environment, so two routers never add to one count.
+//! The exporter reads the counters at scrape time.
 
 use std::sync::{
     Mutex,
@@ -134,8 +135,19 @@ impl Default for Events {
     }
 }
 
-/// The process's one record.
-pub static EVENTS: Events = Events::new();
+/// What a router generation is for: the label its record is exported
+/// under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// Carries the route's traffic.
+    Serving,
+    /// A hidden generation that tests a saved relay's endpoint.
+    Discovering,
+}
+
+impl Role {
+    pub const ALL: [Self; 2] = [Self::Serving, Self::Discovering];
+}
 
 fn dial_result(result: Dial) -> usize {
     match result {
@@ -199,7 +211,7 @@ pub fn build_results() -> impl Iterator<Item = Built> {
 }
 
 impl Events {
-    /// An empty record. The process uses [`EVENTS`]; tests make their own.
+    /// An empty record.
     pub const fn new() -> Self {
         Self {
             dials_started: Counts::new(),

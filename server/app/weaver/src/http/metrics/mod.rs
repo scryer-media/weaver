@@ -40,8 +40,6 @@ use weaver_server_core::{Database, SchedulerHandle};
 
 #[cfg(test)]
 pub(super) use encode::{Encoder, escape_prometheus_label_value};
-#[cfg(test)]
-pub(super) use i2p_events::FAMILIES as I2P_EVENT_FAMILIES;
 pub(super) use render::PrometheusRenderInput;
 #[cfg(test)]
 pub(super) use render::{
@@ -276,6 +274,11 @@ impl PrometheusMetricsExporter {
                 )
             })
             .unzip();
+        let i2p_events = self
+            .handle
+            .proxy_runtime()
+            .map(|runtime| runtime.network.i2p_events())
+            .unwrap_or_default();
         let tunnel = weaver_server_core::proxies::network_metrics::tunnel::snapshot();
         let dns = weaver_server_core::proxies::network_metrics::tunnel::dns_snapshot();
         let speed_tests = weaver_server_core::speed_test::speed_test_metrics_snapshot();
@@ -324,6 +327,7 @@ impl PrometheusMetricsExporter {
         input.schedules = Some(&schedules);
         input.network = network.as_ref();
         input.i2p = i2p.as_ref();
+        input.i2p_events = &i2p_events;
         input.tunnel = Some(&tunnel);
         input.dns = Some(&dns);
         input.speed_tests = Some(&speed_tests);

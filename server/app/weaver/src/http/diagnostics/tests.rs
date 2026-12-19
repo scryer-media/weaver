@@ -88,17 +88,17 @@ async fn file_tail_reads_only_the_last_whole_lines() {
 #[test]
 fn router_events_join_the_package_oldest_first() {
     use weaver_server_core::proxies::network_metrics::i2p::events::{
-        Event, Events, LookupKind, NetDb,
+        Event, Events, LookupKind, NetDb, Role,
     };
-    let events = Events::new();
+    let events = Arc::new(Events::new());
     for (at, kind) in [(5, LookupKind::Router), (9, LookupKind::Exploratory)] {
         events.record(&Event::NetDb(NetDb::LookupSent { kind }), at);
     }
-    let component = router_events(&events);
+    let component = router_events(&[(Role::Serving, events)]);
     assert_eq!(component.name, "i2p-router-events.txt");
     assert_eq!(
         String::from_utf8(component.outcome.clone().unwrap()).unwrap(),
-        "5 NetDb(LookupSent { kind: Router })\n9 NetDb(LookupSent { kind: Exploratory })\n"
+        "# Serving\n5 NetDb(LookupSent { kind: Router })\n9 NetDb(LookupSent { kind: Exploratory })\n"
     );
 }
 

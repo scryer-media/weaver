@@ -39,7 +39,7 @@ pub mod i2p {
     /// The router's events as the host counted them.
     pub mod events {
         pub use crate::proxies::network_runtime::router::events::{
-            DURATION_BOUNDS_MS, EVENTS, Events, Histogram, RING, admissions, build_results,
+            DURATION_BOUNDS_MS, Events, Histogram, RING, Role, admissions, build_results,
             dial_results, lookup_results,
         };
         pub use weaver_i2p_router::events::{

@@ -7,10 +7,11 @@
 // or not, so the set of series never depends on what happened.
 
 use super::{catalog as f, encode::Encoder};
+use std::sync::Arc;
 use weaver_server_core::proxies::network_metrics::i2p::events::{
     Admission, Attempt, Built, DURATION_BOUNDS_MS, Decline, Dial, Direction, Events, Histogram,
     IssueReason, Label, LinkError, Lookup, LookupKind, Near, Pass, Pool, RecordSource, Refusal,
-    Termination, Transport, admissions, build_results, dial_results, lookup_results,
+    Role, Termination, Transport, admissions, build_results, dial_results, lookup_results,
 };
 
 pub(super) fn transport(value: Transport) -> &'static str {
@@ -238,7 +239,7 @@ fn histogram(
 
 /// Every family [`render_events`] writes.
 #[cfg(test)]
-pub(crate) static FAMILIES: [&super::encode::MetricFamily; 14] = [
+static FAMILIES: [&super::encode::MetricFamily; 14] = [
     &f::I2P_DIALS_STARTED,
     &f::I2P_DIALS,
     &f::I2P_DIAL_DURATION,
@@ -255,15 +256,29 @@ pub(crate) static FAMILIES: [&super::encode::MetricFamily; 14] = [
     &f::I2P_EVENT_RING_SKIPPED,
 ];
 
-pub(super) fn render_events(out: &mut Encoder, events: &Events) {
+pub(super) fn role(value: Role) -> &'static str {
+    match value {
+        Role::Serving => "serving",
+        Role::Discovering => "discovering",
+    }
+}
+
+/// Writes each running generation's record under its role.
+pub(super) fn render_events(out: &mut Encoder, routers: &[(Role, Arc<Events>)]) {
+    for (held, events) in routers {
+        render_one(out, ("router", role(*held)), events);
+    }
+}
+
+fn render_one(out: &mut Encoder, r: (&'static str, &'static str), events: &Events) {
     for &t in Transport::VALUES {
         for &a in Attempt::VALUES {
-            let labels = [("transport", transport(t)), ("attempt", attempt(a))];
+            let labels = [r, ("transport", transport(t)), ("attempt", attempt(a))];
             out.sample(&f::I2P_DIALS_STARTED, &labels, events.dials_started(t, a));
             for result in dial_results() {
                 out.sample(
                     &f::I2P_DIALS,
-                    &[labels[0], labels[1], ("result", dial(result))],
+                    &[labels[0], labels[1], labels[2], ("result", dial(result))],
                     events.dials(t, a, result),
                 );
             }
@@ -272,20 +287,24 @@ pub(super) fn render_events(out: &mut Encoder, events: &Events) {
             histogram(
                 out,
                 &f::I2P_DIAL_DURATION,
-                &[("transport", transport(t)), ("result", result)],
+                &[r, ("transport", transport(t)), ("result", result)],
                 events.dial_ms(t, linked),
             );
         }
         for &reason in LinkError::VALUES {
             out.sample(
                 &f::I2P_LINKS_ENDED,
-                &[("transport", transport(t)), ("reason", link_error(reason))],
+                &[
+                    r,
+                    ("transport", transport(t)),
+                    ("reason", link_error(reason)),
+                ],
                 events.links_ended(t, reason),
             );
         }
     }
     for &kind in LookupKind::VALUES {
-        let labels = [("kind", lookup_kind(kind))];
+        let labels = [r, ("kind", lookup_kind(kind))];
         out.sample(
             &f::I2P_NETDB_LOOKUPS_SENT,
             &labels,
@@ -294,7 +313,7 @@ pub(super) fn render_events(out: &mut Encoder, events: &Events) {
         for result in lookup_results() {
             out.sample(
                 &f::I2P_NETDB_LOOKUPS,
-                &[labels[0], ("result", lookup(result))],
+                &[labels[0], labels[1], ("result", lookup(result))],
                 events.lookups(kind, result),
             );
         }
@@ -310,6 +329,7 @@ pub(super) fn render_events(out: &mut Encoder, events: &Events) {
             out.sample(
                 &f::I2P_NETDB_RECORDS,
                 &[
+                    r,
                     ("source", record_source(source)),
                     ("result", admission(result)),
                 ],
@@ -319,7 +339,7 @@ pub(super) fn render_events(out: &mut Encoder, events: &Events) {
     }
     for &d in Direction::VALUES {
         for &p in Pool::VALUES {
-            let labels = [("direction", direction(d)), ("pool", pool(p))];
+            let labels = [r, ("direction", direction(d)), ("pool", pool(p))];
             for &n in Near::VALUES {
                 for result in build_results() {
                     out.sample(
@@ -327,6 +347,7 @@ pub(super) fn render_events(out: &mut Encoder, events: &Events) {
                         &[
                             labels[0],
                             labels[1],
+                            labels[2],
                             ("near", near(n)),
                             ("result", built(result)),
                         ],
@@ -340,19 +361,19 @@ pub(super) fn render_events(out: &mut Encoder, events: &Events) {
     for &reason in IssueReason::VALUES {
         out.sample(
             &f::I2P_RESEED_SOURCE_FAILURES,
-            &[("reason", issue(reason))],
+            &[r, ("reason", issue(reason))],
             events.reseed_failures(reason),
         );
     }
     for &outcome in Pass::VALUES {
         out.sample(
             &f::I2P_RESEED_PASSES,
-            &[("outcome", pass(outcome))],
+            &[r, ("outcome", pass(outcome))],
             events.reseed_passes(outcome),
         );
     }
-    out.sample(&f::I2P_RESEED_IMPORTED, &[], events.reseed_imported());
-    out.sample(&f::I2P_EVENT_RING_SKIPPED, &[], events.ring_skipped());
+    out.sample(&f::I2P_RESEED_IMPORTED, &[r], events.reseed_imported());
+    out.sample(&f::I2P_EVENT_RING_SKIPPED, &[r], events.ring_skipped());
 }
 
 #[cfg(test)]
@@ -390,12 +411,16 @@ mod tests {
         distinct(build_results(), built);
         distinct(Pass::VALUES.iter().copied(), pass);
         distinct(IssueReason::VALUES.iter().copied(), issue);
+        distinct(Role::ALL, role);
     }
 
     #[test]
     fn every_event_family_is_in_the_catalog_with_the_labels_it_writes() {
         let mut out = Encoder::new();
-        render_events(&mut out, &Events::new());
+        render_events(
+            &mut out,
+            &Role::ALL.map(|held| (held, Arc::new(Events::new()))),
+        );
         let text = out.finish();
         let catalog = super::super::catalog::metric_catalog();
         for family in FAMILIES {
@@ -406,12 +431,12 @@ mod tests {
                 .count();
             assert!(series > 0, "{} wrote nothing", family.name);
         }
-        // One series per label combination: 2 transports, 2 attempts and
-        // every dial result.
+        // One series per label combination: 2 roles, 2 transports, 2
+        // attempts and every dial result.
         let dials = text
             .lines()
             .filter(|line| line.starts_with("weaver_i2p_router_dials_total{"))
             .count();
-        assert_eq!(dials, 2 * 2 * dial_results().count());
+        assert_eq!(dials, 2 * 2 * 2 * dial_results().count());
     }
 }

@@ -183,15 +183,8 @@ fn samples(router: Option<&Snapshot>) -> Vec<String> {
     input.i2p = router;
     let rendered = metrics::render_prometheus_metrics_input(&input);
     assert_valid_prometheus_exposition(&rendered);
-    // The event families count the process's router and have their own
-    // tests; these compare the snapshot's series.
     rendered
         .lines()
-        .filter(|line| {
-            !metrics::I2P_EVENT_FAMILIES
-                .iter()
-                .any(|family| line.starts_with(family.name))
-        })
         .filter_map(|line| line.strip_prefix("weaver_i2p_router_"))
         .map(str::to_owned)
         .collect()

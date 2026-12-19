@@ -988,7 +988,7 @@ fn a_failed_random_source_is_recorded_and_returned_without_a_panic() {
     draw(getrandom::fill, &fresh, &mut bytes).unwrap();
     assert!(!fresh.load(Ordering::Acquire));
     // The production source draws, and has not failed in this process.
-    let mut env = SystemEnv;
+    let mut env = SystemEnv::new(Default::default());
     env.check_random().unwrap();
     assert!(!env.random_failed());
 }

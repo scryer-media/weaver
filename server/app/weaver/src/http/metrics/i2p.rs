@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{catalog as f, encode::Encoder, i2p_events::render_events};
-use weaver_server_core::proxies::network_metrics::i2p::events;
+use super::{catalog as f, encode::Encoder};
 use weaver_server_core::proxies::network_metrics::i2p::{
     Class, Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, Reason, Snapshot,
     Ssu2Discard, State,
@@ -56,8 +55,6 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         Reason::Storage => "storage",
         Reason::RandomUnavailable => "random_unavailable",
     });
-
-    render_events(out, &events::EVENTS);
 
     let Some(d) = diagnostics else { return };
     out.sample(&f::I2P_KNOWN_ROUTERS, &[], d.known_routers);

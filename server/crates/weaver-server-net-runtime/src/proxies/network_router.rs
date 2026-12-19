@@ -52,8 +52,18 @@ fn random_failed() -> bool {
     RANDOM_FAILED.load(Ordering::Acquire)
 }
 
-#[derive(Clone, Copy)]
-pub struct SystemEnv;
+/// The production environment. Its clones share one event record, the
+/// generation's own.
+#[derive(Clone)]
+pub struct SystemEnv {
+    events: Arc<events::Events>,
+}
+
+impl SystemEnv {
+    pub fn new(events: Arc<events::Events>) -> Self {
+        Self { events }
+    }
+}
 
 impl Env for SystemEnv {
     fn now(&self) -> Instant {
@@ -80,7 +90,7 @@ impl Env for SystemEnv {
         let wall_ms = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64);
-        events::EVENTS.record(event, wall_ms);
+        self.events.record(event, wall_ms);
         tracing::debug!(target: "weaver::i2p::router", ?event, "i2p router event");
     }
 }

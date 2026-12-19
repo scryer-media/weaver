@@ -977,33 +977,33 @@ metric_families! {
         "Partial I2P messages that expired, by inbound tunnel index.");
     I2P_SSU2_FRAGMENT_DISCARDS = ("weaver_i2p_router_ssu2_fragment_discards_total", Counter, ["reason"],
         "SSU2 messages dropped before all their fragments arrived, by reason.");
-    I2P_DIALS_STARTED = ("weaver_i2p_router_dials_started_total", Counter, ["transport", "attempt"],
+    I2P_DIALS_STARTED = ("weaver_i2p_router_dials_started_total", Counter, ["router", "transport", "attempt"],
         "I2P router dials started, by transport and first or fallback attempt.");
-    I2P_DIALS = ("weaver_i2p_router_dials_total", Counter, ["transport", "attempt", "result"],
+    I2P_DIALS = ("weaver_i2p_router_dials_total", Counter, ["router", "transport", "attempt", "result"],
         "Finished I2P router dials by transport, first or fallback attempt, and result: linked, or the reason the dial failed.");
-    I2P_DIAL_DURATION = ("weaver_i2p_router_dial_duration_seconds", Histogram, ["transport", "result"],
+    I2P_DIAL_DURATION = ("weaver_i2p_router_dial_duration_seconds", Histogram, ["router", "transport", "result"],
         "Time from starting an I2P router dial to a link or a failure, by transport and whether it linked.");
-    I2P_LINKS_ENDED = ("weaver_i2p_router_links_ended_total", Counter, ["transport", "reason"],
+    I2P_LINKS_ENDED = ("weaver_i2p_router_links_ended_total", Counter, ["router", "transport", "reason"],
         "Established I2P router links that ended, by transport and reason.");
-    I2P_NETDB_LOOKUPS_SENT = ("weaver_i2p_router_netdb_lookups_sent_total", Counter, ["kind"],
+    I2P_NETDB_LOOKUPS_SENT = ("weaver_i2p_router_netdb_lookups_sent_total", Counter, ["router", "kind"],
         "I2P router record lookups sent to floodfills, by kind.");
-    I2P_NETDB_LOOKUPS = ("weaver_i2p_router_netdb_lookups_total", Counter, ["kind", "result"],
+    I2P_NETDB_LOOKUPS = ("weaver_i2p_router_netdb_lookups_total", Counter, ["router", "kind", "result"],
         "I2P router record lookups that ended, by kind and result.");
-    I2P_NETDB_LOOKUP_DURATION = ("weaver_i2p_router_netdb_lookup_duration_seconds", Histogram, ["kind"],
+    I2P_NETDB_LOOKUP_DURATION = ("weaver_i2p_router_netdb_lookup_duration_seconds", Histogram, ["router", "kind"],
         "Time from sending an I2P router record lookup to its answer or timeout, by kind.");
-    I2P_NETDB_RECORDS = ("weaver_i2p_router_netdb_records_total", Counter, ["source", "result"],
+    I2P_NETDB_RECORDS = ("weaver_i2p_router_netdb_records_total", Counter, ["router", "source", "result"],
         "I2P router records offered to the directory, by where they came from and whether they were added, unchanged or refused.");
-    I2P_BUILDS = ("weaver_i2p_router_builds_total", Counter, ["direction", "pool", "near", "result"],
+    I2P_BUILDS = ("weaver_i2p_router_builds_total", Counter, ["router", "direction", "pool", "near", "result"],
         "I2P tunnel builds that ended, by direction, pool, how the nearest hop was reached, and result: built, unanswered, or the refusal class of the first hop that refused.");
-    I2P_BUILD_DURATION = ("weaver_i2p_router_build_duration_seconds", Histogram, ["direction", "pool"],
+    I2P_BUILD_DURATION = ("weaver_i2p_router_build_duration_seconds", Histogram, ["router", "direction", "pool"],
         "Time from sending an I2P tunnel build to its reply or to giving up, by direction and pool.");
-    I2P_RESEED_SOURCE_FAILURES = ("weaver_i2p_router_reseed_source_failures_total", Counter, ["reason"],
+    I2P_RESEED_SOURCE_FAILURES = ("weaver_i2p_router_reseed_source_failures_total", Counter, ["router", "reason"],
         "I2P reseed sources that failed in a pass, by reason.");
-    I2P_RESEED_PASSES = ("weaver_i2p_router_reseed_passes_total", Counter, ["outcome"],
+    I2P_RESEED_PASSES = ("weaver_i2p_router_reseed_passes_total", Counter, ["router", "outcome"],
         "I2P reseed passes that ended, by outcome.");
-    I2P_RESEED_IMPORTED = ("weaver_i2p_router_reseed_imported_total", Counter, [],
+    I2P_RESEED_IMPORTED = ("weaver_i2p_router_reseed_imported_total", Counter, ["router"],
         "I2P router records added or changed by reseed passes.");
-    I2P_EVENT_RING_SKIPPED = ("weaver_i2p_router_event_ring_skipped_total", Counter, [],
+    I2P_EVENT_RING_SKIPPED = ("weaver_i2p_router_event_ring_skipped_total", Counter, ["router"],
         "I2P router events left out of the diagnostics ring while a bundle was reading it.");
     I2P_FLOODFILLS = ("weaver_i2p_router_floodfills", Gauge, ["window"],
         "Known I2P floodfills: all of them, or those published within the age the network treats as current.");
