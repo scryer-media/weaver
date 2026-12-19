@@ -85,6 +85,7 @@ impl Fixture {
                 Command::Connect {
                     peer,
                     port: 9,
+                    caller: weaver_i2p_proto::session::Caller::SHARED,
                     reply,
                     gone,
                 },
@@ -1082,4 +1083,33 @@ async fn a_peer_with_a_live_stream_has_its_sessions_pinned() {
     f.pump.streams.abandon(id);
     f.pump.finish();
     assert!(!f.pump.crypto.as_ref().unwrap().cache.pinned(&keys.hash));
+}
+
+// Waiting lookups take turns across callers, each caller's in the order
+// it asked, and the tables give their memory back when they drain.
+#[test]
+fn waiting_lookups_take_turns_across_callers() {
+    use weaver_i2p_proto::session::Caller;
+    let peer = |n: u64| {
+        let mut hash = [7; 32];
+        hash[..8].copy_from_slice(&n.to_be_bytes());
+        DestHash::new(hash)
+    };
+    let (a, b) = (Caller::of_index(1), Caller::of_index(2));
+    let mut turns = Turns::default();
+    for n in 1..=3 {
+        turns.push(a, peer(n));
+    }
+    turns.push(b, peer(11));
+    turns.push(b, peer(12));
+    let order: Vec<_> = std::iter::from_fn(|| turns.pop()).collect();
+    assert_eq!(order, [1, 11, 2, 12, 3].map(peer));
+    assert!(turns.queues.is_empty() && turns.order.is_empty());
+    for n in 0..4096 {
+        turns.push(Caller::of_index(n), peer(1));
+    }
+    assert_eq!(turns.queues.len(), 4096);
+    while turns.pop().is_some() {}
+    assert!(turns.queues.capacity() <= 16, "{}", turns.queues.capacity());
+    assert!(turns.order.capacity() <= 16, "{}", turns.order.capacity());
 }

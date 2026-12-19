@@ -27,7 +27,7 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-use weaver_i2p_proto::{lease::Lease, streaming::Local};
+use weaver_i2p_proto::{lease::Lease, session::Caller, streaming::Local};
 
 #[cfg(test)]
 mod tests;
@@ -145,21 +145,52 @@ struct Looking {
     sent: bool,
 }
 
-/// Destinations waiting for a free lookup, served in turn. The dial
-/// carries no caller, so this is one queue in arrival order; a caller key
-/// makes it a round robin across callers behind the same two calls.
+/// Destinations waiting for a free lookup, served round robin across the
+/// callers that asked for them, each caller's in arrival order. Push and
+/// pop are O(1).
 #[derive(Default)]
 struct Turns {
-    queue: VecDeque<DestHash>,
+    // Each caller's peers in the order its lookups were asked for. A
+    // queue exists only while it holds a peer.
+    queues: HashMap<Caller, VecDeque<DestHash>>,
+    // Callers with a queue, in the order they take their next turn.
+    order: VecDeque<Caller>,
 }
 
 impl Turns {
-    fn push(&mut self, peer: DestHash) {
-        self.queue.push_back(peer);
+    fn push(&mut self, caller: Caller, peer: DestHash) {
+        let queue = self.queues.entry(caller).or_default();
+        if queue.is_empty() {
+            self.order.push_back(caller);
+        }
+        queue.push_back(peer);
     }
 
+    /// The next caller's oldest peer, so each caller with lookups waiting
+    /// takes one turn in the window before any takes a second.
     fn pop(&mut self) -> Option<DestHash> {
-        self.queue.pop_front()
+        let caller = self.order.pop_front()?;
+        let queue = self.queues.get_mut(&caller)?;
+        let peer = queue.pop_front();
+        if queue.is_empty() {
+            self.queues.remove(&caller);
+            self.shrink();
+        } else {
+            queue.shrink_to(queue.len().max(1) * 2);
+            self.order.push_back(caller);
+        }
+        peer
+    }
+
+    // Tables give memory back once at most a quarter of them is in use.
+    fn shrink(&mut self) {
+        let used = self.queues.len();
+        if self.queues.capacity() > 4 * used.max(4) {
+            self.queues.shrink_to(used * 2);
+        }
+        if self.order.capacity() > 4 * self.order.len().max(4) {
+            self.order.shrink_to(self.order.len() * 2);
+        }
     }
 }
 
@@ -538,6 +569,7 @@ impl<E: Env + Sync> Pump<E> {
             Command::Connect {
                 peer,
                 port,
+                caller,
                 reply,
                 gone,
             } => {
@@ -581,7 +613,7 @@ impl<E: Env + Sync> Pump<E> {
                 } else {
                     let looking = self.looking.entry(peer).or_default();
                     if looking.dials.is_empty() && looking.refresh.is_none() {
-                        self.turns.push(peer);
+                        self.turns.push(caller, peer);
                     }
                     looking.dials.push(id);
                     self.send_lookups().await?;

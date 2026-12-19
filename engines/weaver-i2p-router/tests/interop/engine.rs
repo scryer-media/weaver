@@ -445,7 +445,11 @@ async fn private_stream_bulk() {
             origin.command("SINK").await;
             expect(&mut origin, "ACCEPTING").await;
             let mut warm = address
-                .connect_hash(DestHash::new(remote.hash().0), 0)
+                .connect_hash(
+                    DestHash::new(remote.hash().0),
+                    0,
+                    weaver_i2p_proto::session::Caller::SHARED,
+                )
                 .await
                 .unwrap()
                 .stream;
@@ -552,7 +556,11 @@ async fn private_stream_bulk() {
                     sink.command("SINK").await;
                     expect(&mut sink, "ACCEPTING").await;
                     let before = counters();
-                    let mut stream = address.connect_hash(target, 0).await.unwrap().stream;
+                    let mut stream = address
+                        .connect_hash(target, 0, weaver_i2p_proto::session::Caller::SHARED)
+                        .await
+                        .unwrap()
+                        .stream;
                     let started = Instant::now();
                     let cell = format!("weaver-{sink_router}-{}", op as char);
                     mark(&cell, "start");

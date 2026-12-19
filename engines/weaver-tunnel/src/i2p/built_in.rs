@@ -318,7 +318,7 @@ impl I2pLeg for BuiltInLeg {
         Self::CAPABILITIES
     }
 
-    async fn open(&self, peer: Peer<'_>, port: u16, _caller: Caller) -> Result<Dialed, DialError> {
+    async fn open(&self, peer: Peer<'_>, port: u16, caller: Caller) -> Result<Dialed, DialError> {
         let peer = self.named(peer)?;
         // Without a live address there is no session to open on, whether
         // none was made, the leg ended it or the router did.
@@ -327,11 +327,11 @@ impl I2pLeg for BuiltInLeg {
             .await
             .map_err(|_| DialError::I2p(Fault::NoSession))?;
         let opened = match peer {
-            Named::Hash(hash) => address.connect_hash(hash, port).await,
+            Named::Hash(hash) => address.connect_hash(hash, port, caller).await,
             Named::Destination(destination) => {
                 let bytes = base64_decode(destination.as_base64())
                     .map_err(|_| DialError::I2p(Fault::Name(NameFault::Invalid)))?;
-                address.connect(&bytes, port).await
+                address.connect(&bytes, port, caller).await
             }
         };
         Ok(dialed(opened.map_err(failed)?, users))

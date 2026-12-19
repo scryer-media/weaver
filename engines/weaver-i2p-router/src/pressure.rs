@@ -521,7 +521,14 @@ async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool(
         let b = handle.open_address(Default::default()).await.unwrap();
         let mut listener = b.listen().await.unwrap();
         for port in 80..84 {
-            let tx = a.connect_hash(b.local().unwrap().1, port).await.unwrap();
+            let tx = a
+                .connect_hash(
+                    b.local().unwrap().1,
+                    port,
+                    weaver_i2p_proto::session::Caller::SHARED,
+                )
+                .await
+                .unwrap();
             let (remote, rx) = listener.accept().await.unwrap();
             assert_eq!(remote, a.local().unwrap().1);
             channels.push((tx.stream, rx.stream));

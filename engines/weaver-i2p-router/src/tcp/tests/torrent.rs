@@ -463,7 +463,7 @@ async fn application(handle: RouterHandle, client: &str, length: u8) {
     assert!(peer.line().await == "ACCEPTING");
     // The external leg's SAM STREAM CONNECT does not specify a remote port.
     let mut tracker = tokio::select! {
-        result=address.connect_hash(names.resolve("tracker.i2p").unwrap(),0)=>result.unwrap().stream,
+        result=address.connect_hash(names.resolve("tracker.i2p").unwrap(),0, weaver_i2p_proto::session::Caller::SHARED)=>result.unwrap().stream,
         status=peer.child.wait()=>panic!("reference tracker ended: {status:?}"),
     };
     eprintln!("{client} tracker stream up");
@@ -492,7 +492,14 @@ async fn application(handle: RouterHandle, client: &str, length: u8) {
     eprintln!("{client} compact announce returned expected peer");
     peer.command("PEER").await;
     assert!(peer.line().await == "ACCEPTING");
-    transfer(address.connect(&remote, 0).await.unwrap().stream).await;
+    transfer(
+        address
+            .connect(&remote, 0, weaver_i2p_proto::session::Caller::SHARED)
+            .await
+            .unwrap()
+            .stream,
+    )
+    .await;
     assert!(peer.line().await == "OK");
     eprintln!("{client} outbound exchanged both verified pieces");
     if client == "java" {

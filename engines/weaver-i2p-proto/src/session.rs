@@ -258,6 +258,11 @@ impl Caller {
         let bytes = index.to_le_bytes();
         Self(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
+
+    /// The key as a number, for a router's own tables.
+    pub const fn index(self) -> u32 {
+        self.0
+    }
 }
 
 impl fmt::Debug for Caller {

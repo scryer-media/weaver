@@ -279,7 +279,11 @@ async fn address_streams_carry_bytes_over_encrypted_packets() {
     let b = handle.open_address(Options::default()).await.unwrap();
     let mut listener = b.listen().await.unwrap();
     let mut outgoing = a
-        .connect_hash(b.local().unwrap().1, 80)
+        .connect_hash(
+            b.local().unwrap().1,
+            80,
+            weaver_i2p_proto::session::Caller::SHARED,
+        )
         .await
         .unwrap()
         .stream;
@@ -326,7 +330,11 @@ async fn a_read_mark_holds_the_reader_and_does_not_keep_the_stream() {
     let b = handle.open_address(Options::default()).await.unwrap();
     let mut listener = b.listen().await.unwrap();
     let mut outgoing = a
-        .connect_hash(b.local().unwrap().1, 80)
+        .connect_hash(
+            b.local().unwrap().1,
+            80,
+            weaver_i2p_proto::session::Caller::SHARED,
+        )
         .await
         .unwrap()
         .stream;

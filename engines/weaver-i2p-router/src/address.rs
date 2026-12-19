@@ -14,6 +14,7 @@ use crate::{
 use bytes::Bytes;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use weaver_i2p_proto::session::Caller;
 
 pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
@@ -214,6 +215,9 @@ pub(crate) enum Command {
     Connect {
         peer: DestHash,
         port: u16,
+        /// Whose open this is: pending lookups are shared fairly between
+        /// callers.
+        caller: Caller,
         reply: oneshot::Sender<Result<Opened>>,
         /// Closes when the caller stops waiting.
         gone: oneshot::Receiver<()>,
@@ -384,7 +388,7 @@ impl AddressHandle {
             value=rx=>{self.check()?;value.map_err(|_|Error::Down)?},
         }
     }
-    pub async fn connect_hash(&self, peer: DestHash, port: u16) -> Result<Opened> {
+    pub async fn connect_hash(&self, peer: DestHash, port: u16, caller: Caller) -> Result<Opened> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
         // Held until this call returns or is dropped.
@@ -393,6 +397,7 @@ impl AddressHandle {
             .try_send(Command::Connect {
                 peer,
                 port,
+                caller,
                 reply,
                 gone,
             })
@@ -402,8 +407,8 @@ impl AddressHandle {
             _=tokio::time::sleep(OPEN_BOUND)=>Err(Error::Unreachable),
         }
     }
-    pub async fn connect(&self, destination: &[u8], port: u16) -> Result<Opened> {
-        self.connect_hash(names::destination(destination)?, port)
+    pub async fn connect(&self, destination: &[u8], port: u16, caller: Caller) -> Result<Opened> {
+        self.connect_hash(names::destination(destination)?, port, caller)
             .await
     }
     pub async fn listen(&self) -> Result<Listener> {

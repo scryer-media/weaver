@@ -130,6 +130,13 @@ async fn a_dial_answered_at_the_pump_deadline_keeps_its_cause() {
         tokio::time::sleep(DIAL_TIMEOUT + Duration::from_millis(1)).await;
         let _ = reply.send(Err(Error::Open(Unreached::Unanswered)));
     };
-    let (result, ()) = tokio::join!(address.connect_hash(DestHash::new([2; 32]), 0), pump);
+    let (result, ()) = tokio::join!(
+        address.connect_hash(
+            DestHash::new([2; 32]),
+            0,
+            weaver_i2p_proto::session::Caller::SHARED
+        ),
+        pump
+    );
     assert!(matches!(result, Err(Error::Open(Unreached::Unanswered))));
 }
