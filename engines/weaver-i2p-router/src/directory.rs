@@ -33,6 +33,43 @@ pub(crate) fn fresh(published_ms: u64, now_ms: u64) -> bool {
         && now_ms.saturating_sub(published_ms) <= MAX_AGE_SECS * 1000
 }
 
+/// i2pd's `IsEligibleFloodfill`: a floodfill publishes an IPv4 address,
+/// or is reachable on IPv4 through introducers and publishes an IPv6 one,
+/// so that routers on either family can store to it and ask it. An
+/// address counts as i2pd reads it: NTCP2 with its static key, SSU2
+/// version 2 with its static and intro keys.
+fn reachable_floodfill(ri: &weaver_i2p_proto::record::VerifiedRouterInfo<'_>) -> bool {
+    use crate::tcp::record::number;
+    use std::net::IpAddr;
+    let (mut v4, mut v6, mut introduced) = (false, false, false);
+    for address in ri.addresses() {
+        let opts = address.options;
+        let ssu2 = address.transport == b"SSU2"
+            && opts
+                .get(b"v")
+                .is_some_and(|v| v.split(|&c| c == b',').any(|x| x == b"2"))
+            && opts.get(b"i").is_some();
+        if !(ssu2 || address.transport == b"NTCP2") || opts.get(b"s").is_none() {
+            continue;
+        }
+        let port = opts
+            .get(b"port")
+            .and_then(|p| number::<u16>(p).ok())
+            .is_some_and(|p| p != 0);
+        match opts.get(b"host").and_then(|h| number::<IpAddr>(h).ok()) {
+            Some(IpAddr::V4(_)) if port => v4 = true,
+            Some(IpAddr::V6(_)) if port => v6 = true,
+            Some(_) => {}
+            None => {
+                introduced |= ssu2
+                    && opts.get(b"ih0").is_some()
+                    && opts.get(b"caps").is_some_and(|c| c.contains(&b'4'))
+            }
+        }
+    }
+    v4 || (introduced && v6)
+}
+
 /// The first three numbers of a dotted version.
 pub(crate) fn version(text: &[u8]) -> Option<[u16; 3]> {
     let mut parts = std::str::from_utf8(text).ok()?.split('.');
@@ -125,10 +162,15 @@ impl Verified {
             .get(b"router.version")
             .and_then(version)
             .is_some_and(|v| v >= MIN_FLOODFILL_VERSION);
+        let floodfill = caps.contains(&b'f')
+            && !caps.contains(&b'H')
+            && !caps.contains(&b'U')
+            && current
+            && reachable_floodfill(&ri);
         Ok(Self {
             hash: ri.hash(),
             published_ms,
-            floodfill: caps.contains(&b'f') && !caps.contains(&b'H') && current,
+            floodfill,
             low_bandwidth: caps.contains(&b'K'),
             severe_congestion: caps.contains(&b'E'),
             recent: now_ms.saturating_sub(published_ms) <= NETWORK_AGE_SECS * 1000,

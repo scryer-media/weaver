@@ -47,6 +47,26 @@ fn signed_version(
     Verified::parse(wire, now_ms).unwrap()
 }
 
+/// A floodfill published on IPv4 over SSU2 only, so not dialable on a
+/// TCP-only route.
+fn ssu_floodfill(seed: u8, ms: u64) -> Verified {
+    signed(seed, ms, b"Xf", &[ssu2(b"192.0.2.3", &[])])
+}
+
+fn ssu2<'a>(host: &'a [u8], extra: &[(&'a [u8], &'a [u8])]) -> LocalAddress<'a> {
+    let mut options: Vec<(&[u8], &[u8])> = vec![(b"i", b"AAAA"), (b"s", b"AAAA"), (b"v", b"2")];
+    if !host.is_empty() {
+        options.extend([(b"host".as_slice(), host), (b"port", b"17321")]);
+    }
+    options.extend_from_slice(extra);
+    options.sort();
+    LocalAddress {
+        cost: 5,
+        transport: b"SSU2",
+        options: options.leak(),
+    }
+}
+
 pub(super) fn floodfill(seed: u8, ms: u64) -> Verified {
     floodfill_at(seed, ms, ms)
 }
@@ -104,7 +124,7 @@ fn admission_order_marks_what_was_present_when_a_test_began() {
 
 #[test]
 fn signed_record_accepts_two_minutes_of_clock_skew_without_extending_maximum_age() {
-    let record = peer(7, 300_000, b"Xf");
+    let record = ssu_floodfill(7, 300_000);
     let parse = |now| Verified::parse(record.wire().clone(), now);
     assert!(parse(180_000).is_ok());
     assert!(matches!(parse(179_999), Err(Error::Date)));
@@ -117,7 +137,16 @@ fn signed_record_accepts_two_minutes_of_clock_skew_without_extending_maximum_age
 
 #[test]
 fn a_floodfill_older_than_0_9_62_or_without_a_version_is_not_a_floodfill() {
-    let at = |version: &[u8]| signed_version(1, 300_000, 300_000, b"Xf", version, &[]);
+    let at = |version: &[u8]| {
+        signed_version(
+            1,
+            300_000,
+            300_000,
+            b"Xf",
+            version,
+            &[ssu2(b"192.0.2.3", &[])],
+        )
+    };
     for (version, floodfill) in [
         (b"0.9.71".as_slice(), true),
         (b"0.9.62", true),
@@ -160,8 +189,8 @@ fn a_peer_record_must_be_current_while_a_reseed_and_our_store_bring_back_old_one
 fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
     let budget = Budget::new(64).unwrap();
     let mut dir = Directory(Records::new(budget.clone(), 2, None).unwrap());
-    let a = peer(1, 1000, b"Xf");
-    let b = peer(2, 2000, b"Xf");
+    let a = ssu_floodfill(1, 1000);
+    let b = ssu_floodfill(2, 2000);
     let (ah, bh) = (a.hash(), b.hash());
     dir.restore(a).unwrap();
     dir.restore(b).unwrap();
@@ -170,7 +199,7 @@ fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
     assert_eq!(dir.closest(&[1; 32], UnixSeconds(3), 2).unwrap().len(), 2);
     dir.direct(peer(1, 3000, b"R")).unwrap();
     assert_eq!(dir.closest(&[1; 32], UnixSeconds(3), 2).unwrap(), [bh]);
-    let c = peer(3, 4000, b"Xf");
+    let c = ssu_floodfill(3, 4000);
     let ch = c.hash();
     dir.bootstrap(c).unwrap();
     assert_eq!(dir.closest(&[1; 32], UnixSeconds(4), 2).unwrap(), [ch]);
@@ -190,11 +219,11 @@ fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
 fn first_reachable_seed_survives_newer_incompatible_rows_and_persists_at_capacity() {
     let budget = Budget::configured(64).unwrap();
     let mut dir = Directory(Records::new(budget, 3, Some(ipv4(Generation(1)))).unwrap());
-    let old = peer(1, 2000, b"Xf");
+    let old = ssu_floodfill(1, 2000);
     let removed = old.hash();
     dir.restore(old).unwrap();
-    dir.restore(peer(2, 3000, b"Xf")).unwrap();
-    dir.restore(peer(3, 4000, b"Xf")).unwrap();
+    dir.restore(ssu_floodfill(2, 3000)).unwrap();
+    dir.restore(ssu_floodfill(3, 4000)).unwrap();
     assert!(!dir.has_direct_floodfill());
     let seed = floodfill(4, 1000);
     let key = seed.hash();
@@ -206,7 +235,7 @@ fn first_reachable_seed_survives_newer_incompatible_rows_and_persists_at_capacit
     assert_eq!(delta.routers[0].hash, key);
     dir.saved();
     assert!(dir.changes().is_empty());
-    assert!(dir.bootstrap(peer(5, 5000, b"Xf")).unwrap());
+    assert!(dir.bootstrap(ssu_floodfill(5, 5000)).unwrap());
     assert!(dir.contains(&key));
     assert_eq!(dir.len(), 3);
     assert!(!dir.changes().routers_removed.contains(&key));
@@ -253,7 +282,7 @@ fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
     let now = UnixSeconds(10);
     let mut seeds = HashMap::new();
     for seed in 1..=10 {
-        let record = peer(seed, 1000, b"Xf");
+        let record = ssu_floodfill(seed, 1000);
         seeds.insert(record.hash(), seed);
         dir.direct(record).unwrap();
     }
@@ -364,4 +393,36 @@ fn old_records_stay_usable_while_lookups_lead_with_current_ones_and_only_those_c
     assert!(dir.0.remove(fresh));
     assert_eq!(dir.current(), 0);
     assert_current_index(&dir);
+}
+
+#[test]
+fn a_floodfill_publishes_ipv4_or_is_introduced_on_ipv4_and_publishes_ipv6() {
+    let at = |addresses: &[LocalAddress<'_>], caps: &[u8]| {
+        signed(1, 300_000, caps, addresses).is_floodfill()
+    };
+    let introduced = [(b"caps".as_slice(), b"4".as_slice()), (b"ih0", b"AAAA")];
+    let v4 = || ssu2(b"192.0.2.3", &[]);
+    let v6 = || ssu2(b"2001:db8::3", &[]);
+    let via = || ssu2(b"", &introduced);
+    assert!(at(&[v4()], b"Xf"));
+    assert!(floodfill(2, 300_000).is_floodfill());
+    assert!(at(&[via(), v6()], b"Xf"));
+    assert!(!at(&[v6()], b"Xf"));
+    assert!(!at(&[via()], b"Xf"));
+    assert!(!at(&[], b"Xf"));
+    // Unreachable or hidden: no address counts as published.
+    assert!(!at(&[v4()], b"XfU"));
+    assert!(!at(&[v4()], b"XfH"));
+    // An SSU2 address without its intro key is not one i2pd reads.
+    let keyless = LocalAddress {
+        cost: 5,
+        transport: b"SSU2",
+        options: &[
+            (b"host", b"192.0.2.3"),
+            (b"port", b"17321"),
+            (b"s", b"AAAA"),
+            (b"v", b"2"),
+        ],
+    };
+    assert!(!at(&[keyless], b"Xf"));
 }

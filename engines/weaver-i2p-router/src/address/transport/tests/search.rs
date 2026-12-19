@@ -47,7 +47,12 @@ impl Hop {
             addresses: &[LocalAddress {
                 cost: 3,
                 transport: b"NTCP2",
-                options: &[(b"host", b"192.0.2.8"), (b"port", b"19777"), (b"v", b"2")],
+                options: &[
+                    (b"host", b"192.0.2.8"),
+                    (b"port", b"19777"),
+                    (b"s", b"AAAA"),
+                    (b"v", b"2"),
+                ],
             }],
             options: &[
                 (b"caps", b"XfR"),
