@@ -173,6 +173,11 @@ pub struct Charge {
 }
 
 impl Charge {
+    /// The bytes this charge holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.permit.num_permits()
+    }
+
     /// Combine reservations for a sealed frame without releasing capacity
     /// to waiters. Reserved and general permits may share a pool.
     pub(crate) fn merge(&mut self, mut other: Self) -> Result<(), Error> {
@@ -308,7 +313,7 @@ impl Budget {
         self.pools[class as usize].limit
     }
 
-    #[cfg(test)]
+    /// Class capacity outside its private reservations.
     pub(crate) fn general_limit(&self, class: Class) -> usize {
         self.pools[class as usize].general
     }

@@ -161,7 +161,7 @@ impl Router {
         let threads = settings.unwrap_or_default().workers;
         let workers =
             Arc::new(Workers::with_threads(budget.clone(), threads).map_err(tcp::Error::from)?);
-        let routers = settings.unwrap_or_default().routers as usize;
+        let routers = settings.unwrap_or_default().routers(&budget)?;
         let recovery = Recovery::new(store, budget.clone(), workers.clone(), routers);
         Ok(Self {
             settings,
@@ -207,7 +207,7 @@ impl Router {
             settings.check_route(&initial)?;
         }
         let udp_links = self.settings.map_or(128, |s| s.udp_links);
-        let routers = self.settings.unwrap_or_default().routers as usize;
+        let routers = self.settings.unwrap_or_default().routers(&self.budget)?;
         let mut directory = Directory::for_route(self.budget.clone(), initial.clone(), routers)?;
         let endpoint = policy.map(|p| p.endpoint(&initial)).transpose()?;
         let mut run = self

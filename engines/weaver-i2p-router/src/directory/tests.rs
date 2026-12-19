@@ -721,3 +721,64 @@ fn hop_capable_routers_are_sorted_into_tiers_by_their_profiles() {
     assert!(dir.0.remove(hashes[0]));
     assert_eq!(dir.tier(Tier::Unknown).len(), 63);
 }
+
+#[test]
+fn the_default_routers_and_a_full_record_cache_fit_the_directory_class() {
+    for (mib, routers) in [(64, 9_000), (128, 16_000)] {
+        let budget = Budget::configured(mib).unwrap();
+        let general = budget.general_limit(Class::Directory);
+        assert_eq!(routers_for(&budget, None), Some(routers), "{mib} MiB");
+        let dir = Directory::for_route(budget.clone(), ipv4(Generation(1)), routers).unwrap();
+        let (_, cache) = dir.cached_bytes();
+        // Rows, the reseed's rows at their largest, and the cache at its
+        // bound fit the class's general bytes; the cache has at least half.
+        assert!(routers * ROW_BYTES + RESEED_BYTES + cache <= general);
+        assert!(cache + RESEED_BYTES >= general / 2);
+        // An explicit count is refused once its rows leave the reseed no
+        // room, and the largest that fits gives the cache what remains.
+        let most = (general - RESEED_BYTES) / ROW_BYTES;
+        assert_eq!(routers_for(&budget, Some(most as u32)), Some(most));
+        assert_eq!(routers_for(&budget, Some(most as u32 + 1)), None);
+        drop(dir);
+        let dir = Directory::for_route(budget, ipv4(Generation(1)), most).unwrap();
+        assert!(dir.cached_bytes().1 < ROUTER_INFO_MAX + 32);
+    }
+}
+
+#[test]
+fn a_cache_of_maximum_size_records_stays_within_its_bytes() {
+    let value = [b'v'; 250];
+    let names: Vec<[u8; 2]> = (0..10u8).map(|i| [b'o', b'a' + i]).collect();
+    // Keys in order: the padding options sort between netId and the
+    // version.
+    let mut options: Vec<(&[u8], &[u8])> = vec![(b"caps", b"XR"), (b"netId", b"77")];
+    options.extend(names.iter().map(|n| (n.as_slice(), value.as_slice())));
+    options.push((b"router.version", b"0.9.71"));
+    let wire = LocalRouterInfo {
+        padding: &[20; 32],
+        encryption_key: &[21; 32],
+        addresses: &[],
+        published_ms: 3_000,
+        options: &options,
+    }
+    .sign(&[9; 32], &mut [0; ROUTER_INFO_MAX])
+    .map(Bytes::copy_from_slice)
+    .unwrap();
+    let template = Verified::parse(wire, 3_000).unwrap();
+    assert!(template.wire().len() > ROUTER_INFO_MAX - 400);
+    let budget = Budget::new(64).unwrap();
+    let mut dir = Directory::with_limit(budget, 4_000).unwrap();
+    let (_, bound) = dir.cached_bytes();
+    let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(3);
+    for i in 0..4_000u64 {
+        let mut hash = [0; 32];
+        crate::Env::fill(&mut env, &mut hash);
+        let mut record = template.for_dial();
+        record.hash = RouterHash::new(hash);
+        record.published_ms = 3_000 - i % 1_000;
+        dir.restore(record).unwrap();
+        assert!(dir.cached_bytes().0 <= bound);
+    }
+    assert_eq!(dir.len(), 4_000);
+    assert!(dir.cached() < 4_000 && dir.cached() * (template.wire().len() + 32) <= bound);
+}

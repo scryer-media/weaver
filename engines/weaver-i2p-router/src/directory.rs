@@ -503,6 +503,8 @@ struct Columns {
     // The slot's place in `cache`, or NOT_HELD.
     held: Vec<u32>,
     cache: Vec<Held>,
+    // The bytes charged for the records in `cache`.
+    cached_bytes: usize,
     generation: Vec<u32>,
     published_ms: Vec<u64>,
     // Admission order, in memory only. A newer record of the same router
@@ -579,6 +581,7 @@ impl Columns {
 
     fn hold(&mut self, index: u32, record: Verified, bytes: Option<Arc<Charge>>) {
         self.release(index);
+        self.cached_bytes += bytes.as_ref().map_or(0, |c| c.bytes());
         self.held[index as usize] = self.cache.len() as u32;
         self.cache.push(Held {
             slot: index,
@@ -594,7 +597,8 @@ impl Columns {
         if at == NOT_HELD {
             return;
         }
-        self.cache.swap_remove(at as usize);
+        let held = self.cache.swap_remove(at as usize);
+        self.cached_bytes -= held.bytes.as_ref().map_or(0, |c| c.bytes());
         if let Some(moved) = self.cache.get(at as usize) {
             self.held[moved.slot as usize] = at;
         }
@@ -651,9 +655,10 @@ struct Records {
     live: Vec<u32>,
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
-    // The most full records held before evicting, and where the clock hand
-    // stands in the cache.
+    // The most full records, and the most bytes charged for them, held
+    // before evicting, and where the clock hand stands in the cache.
     cache_limit: usize,
+    cache_bytes: usize,
     hand: usize,
     // Present routers whose records are wanted back from the store.
     wanted: Mutex<Vec<Slot>>,
@@ -700,10 +705,16 @@ impl Records {
         } else {
             0
         };
-        let indices = budget.charge(
-            Class::Directory,
-            limit * ROW_BYTES + reserved * (ROUTER_INFO_MAX + 32),
-        )?;
+        let fixed = limit * ROW_BYTES + reserved * (ROUTER_INFO_MAX + 32);
+        // The record cache takes what the rows leave of the class, less
+        // room for the record being admitted, which is charged before the
+        // cache evicts for it.
+        let cache_bytes = if owner.is_some() {
+            usize::MAX
+        } else {
+            (budget.general_limit(Class::Directory)).saturating_sub(fixed + ROUTER_INFO_MAX + 32)
+        };
+        let indices = budget.charge(Class::Directory, fixed)?;
         Ok(Self {
             _indices: indices,
             budget,
@@ -731,6 +742,7 @@ impl Records {
             } else {
                 limit.min(CACHE_ROUTERS)
             },
+            cache_bytes,
             hand: 0,
             wanted: Mutex::new(Vec::new()),
             admissions: 0,
@@ -783,30 +795,41 @@ impl Records {
                 .is_some_and(|c| Arc::strong_count(c) == 1)
     }
 
-    // Drops cached records past the cache limit, least recently used first
-    // by the clock. Each eviction looks at most SWEEP slots, so the work is
-    // constant; a cache of only pinned records stays over the limit, and
-    // the budget still bounds it.
+    // Drops cached records past the cache limit or its bytes, least
+    // recently used first by the clock. Each eviction looks at most SWEEP
+    // slots, so the work is constant; a cache of only pinned records stays
+    // over the limit, and the budget still bounds it.
     fn evict(&mut self) {
-        while self.columns.cache.len() > self.cache_limit {
-            let mut evicted = false;
+        while self.columns.cache.len() > self.cache_limit
+            || self.columns.cached_bytes > self.cache_bytes
+        {
+            // The first evictable record the hand passed, taken when every
+            // one in the sweep was used since the last pass: admissions
+            // arrive used, and the cache must not fall behind them.
+            let mut passed = None;
+            let mut victim = None;
             for _ in 0..SWEEP {
                 let len = self.columns.cache.len();
                 self.hand %= len;
                 let held = &self.columns.cache[self.hand];
                 let slot = held.slot;
-                if !self.evictable(held) || held.referenced.swap(false, Ordering::Relaxed) {
+                if !self.evictable(held) {
                     self.hand += 1;
                     continue;
                 }
-                // The last record takes this place, and the hand looks at
-                // it next.
-                self.columns.release(slot);
-                evicted = true;
+                if held.referenced.swap(false, Ordering::Relaxed) {
+                    passed.get_or_insert(slot);
+                    self.hand += 1;
+                    continue;
+                }
+                victim = Some(slot);
                 break;
             }
-            if !evicted {
-                return;
+            // The last record takes the freed place, and the hand looks at
+            // it next.
+            match victim.or(passed) {
+                Some(slot) => self.columns.release(slot),
+                None => return,
             }
         }
     }
@@ -1307,11 +1330,33 @@ fn nearest(
 /// checkpoint's memory does not grow with the directory's limit.
 pub(crate) use crate::CHECKPOINT_ROUTERS;
 
-/// The routers a directory holds by default, and the most it may be
-/// configured to hold.
+/// The routers a directory built outside a router holds, and the fewest
+/// and most a router's directory may hold.
 pub const DEFAULT_ROUTERS: u32 = 5_000;
 pub const MAX_ROUTERS: u32 = crate::MAX_ROUTERS as u32;
 pub const MIN_ROUTERS: u32 = 500;
+
+/// The reseed's slot-backed rows at their largest. The record cache always
+/// leaves them room.
+pub(crate) const RESEED_BYTES: usize = crate::driver::MIN_KNOWN * (ROUTER_INFO_MAX + 32);
+
+/// The routers a router's directory holds on `budget`. By default half the
+/// class's general bytes go to rows, in whole thousands, and the rest to
+/// the record cache. An explicit count wins, giving the cache what its rows
+/// leave, and is refused (None) when that is less than the reseed's rows.
+pub(crate) fn routers_for(budget: &Budget, explicit: Option<u32>) -> Option<usize> {
+    let general = budget.general_limit(Class::Directory);
+    match explicit {
+        Some(n) => {
+            let n = n as usize;
+            (n * ROW_BYTES <= general.saturating_sub(RESEED_BYTES)).then_some(n)
+        }
+        None => Some(
+            (general / 2 / ROW_BYTES / 1000 * 1000)
+                .clamp(MIN_ROUTERS as usize, MAX_ROUTERS as usize),
+        ),
+    }
+}
 
 /// Persistable router records. There is deliberately no generic public
 /// insert operation taking an arbitrary source.
@@ -1403,6 +1448,12 @@ impl Directory {
     #[cfg(test)]
     pub(crate) fn cached(&self) -> usize {
         self.0.columns.cache.len()
+    }
+    /// The bytes charged for the full records held in memory, and the
+    /// most held before evicting.
+    #[cfg(test)]
+    pub(crate) fn cached_bytes(&self) -> (usize, usize) {
+        (self.0.columns.cached_bytes, self.0.cache_bytes)
     }
     #[cfg(test)]
     pub(crate) fn set_cache_limit(&mut self, limit: usize) {

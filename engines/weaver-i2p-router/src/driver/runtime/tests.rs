@@ -522,7 +522,7 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
         },
         // The directory is sized at start.
         Settings {
-            routers: settings.routers + 1,
+            routers: Some(crate::directory::MIN_ROUTERS),
             ..settings
         },
         Settings {
@@ -1754,17 +1754,23 @@ async fn each_reseed_pass_of_a_running_router_draws_its_own_source_order() {
 
 #[test]
 fn the_directory_limit_is_checked_against_its_range() {
-    let ok = |routers| {
+    let ok = |memory_mib, routers| {
         Settings {
+            memory_mib,
             routers,
             ..Settings::default()
         }
         .validate()
         .is_ok()
     };
-    assert!(ok(crate::directory::DEFAULT_ROUTERS));
-    assert!(ok(crate::directory::MIN_ROUTERS));
-    assert!(ok(crate::directory::MAX_ROUTERS));
-    assert!(!ok(crate::directory::MIN_ROUTERS - 1));
-    assert!(!ok(crate::directory::MAX_ROUTERS + 1));
+    use crate::directory::{MAX_ROUTERS, MIN_ROUTERS};
+    assert!(ok(128, None));
+    assert!(ok(128, Some(MIN_ROUTERS)));
+    assert!(!ok(128, Some(MIN_ROUTERS - 1)));
+    // Within the row half at 128 MiB, past the class at 128 MiB, and
+    // within the class of a larger budget.
+    assert!(ok(128, Some(16_000)));
+    assert!(!ok(128, Some(MAX_ROUTERS)));
+    assert!(ok(1024, Some(MAX_ROUTERS)));
+    assert!(!ok(1024, Some(MAX_ROUTERS + 1)));
 }
