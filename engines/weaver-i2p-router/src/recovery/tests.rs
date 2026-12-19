@@ -483,7 +483,11 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     assert_eq!(lab.dir.change_counts(), (slots, slots + 1));
     assert_eq!(lab.dir.profile_counts(), (slots, slots + 1));
     drop(held);
-    assert_eq!(budget.used(Class::Directory), baseline);
+    // Rows stay charged at the most the directory held.
+    assert_eq!(
+        budget.used(Class::Directory),
+        baseline + lab.dir.row_bytes()
+    );
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     assert!(futures::poll!(&mut waiting).is_pending());
     assert_eq!(budget.snapshot().get(Class::Control).refusals, 0);

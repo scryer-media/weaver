@@ -89,8 +89,13 @@ const _: () = assert!(
 /// `routers`: history entries, expiry index, dirty and removed sets,
 /// rejected router hashes, identity material and the local signed record.
 pub(crate) const fn control_bytes(routers: usize) -> usize {
-    history::LIMIT * 512 + routers * 96 + 16384
+    history::LIMIT * 512 + routers * ROUTER_BYTES + 16384
 }
+
+/// What recovery's sets hold for each router. The router's directory
+/// charges it with each row past the reseed's, as rows are first opened;
+/// a running recovery holds the rest of `control_bytes` from its start.
+pub(crate) const ROUTER_BYTES: usize = 96;
 
 const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize, sql: bool) -> usize {
     // Two row vectors, retry keys, pinned directory wires and encoded history.
@@ -248,10 +253,10 @@ impl Recovery {
             (false, true) => b"6",
             _ => return Err(Error::Route),
         };
-        let control = self
-            .0
-            .budget
-            .charge(Class::Control, control_bytes(self.0.routers))?;
+        let control = self.0.budget.charge(
+            Class::Control,
+            control_bytes(self.0.routers.min(crate::driver::MIN_KNOWN)),
+        )?;
         let _writer = self.0.writer.lock().await;
         check(&caps, generation)?;
         let saved = if reset {

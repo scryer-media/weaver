@@ -804,3 +804,29 @@ fn a_cache_of_maximum_size_records_stays_within_its_bytes() {
     assert_eq!(dir.len(), 4_000);
     assert!(dir.cached() < 4_000 && dir.cached() * (template.wire().len() + 32) <= bound);
 }
+
+// An idle directory holds the reseed's rows whatever the ceiling; rows past
+// them are charged in steps as routers arrive, and stay at the most held.
+#[test]
+fn rows_are_charged_as_routers_arrive_not_for_the_ceiling() {
+    const GEN: Generation = Generation(7);
+    let idle = |mib| {
+        let budget = Budget::configured(mib).unwrap();
+        let dir = Directory::routed(budget.clone(), ipv4(GEN)).unwrap();
+        (budget.used(Class::Directory), dir)
+    };
+    let (small, _) = idle(64);
+    let (large, _) = idle(512);
+    let reserved = crate::driver::MIN_KNOWN * (ROUTER_INFO_MAX + 32 + ROW_BYTES);
+    assert_eq!(small, reserved);
+    assert_eq!(large, reserved);
+    let budget = Budget::configured(512).unwrap();
+    let mut dir = Directory::routed(budget.clone(), ipv4(GEN)).unwrap();
+    for seed in 0..=crate::driver::MIN_KNOWN as u8 {
+        assert!(dir.bootstrap(floodfill(seed, 1000)).unwrap());
+    }
+    assert_eq!(
+        dir.row_bytes(),
+        (ROW_STEP - crate::driver::MIN_KNOWN) * ROW_BYTES
+    );
+}

@@ -526,6 +526,9 @@ struct Columns {
 /// the columns, the hash map entry with its control byte and load factor,
 /// its place in `live`, and an entry in each age index and floodfill set
 /// it can be in.
+// Rows are charged this many at a time as the directory grows.
+const ROW_STEP: usize = 512;
+
 pub(crate) const ROW_BYTES: usize = size_of::<RouterHash>()
     + 3 * size_of::<u64>()
     + 4 * size_of::<u32>()
@@ -629,9 +632,16 @@ impl Columns {
 }
 
 struct Records {
-    // Reserve metadata separately from variable-length payloads. This also
-    // accounts for capacity retained by the indices after eviction.
+    // The reseed's records and rows, reserved apart from variable-length
+    // payloads.
     _indices: Charge,
+    // The rows' columns and indices, charged as slots are first opened, in
+    // steps of ROW_STEP. Slots are reused and never given back: tiers,
+    // wheels and history refer to them by number, so the charge follows
+    // the most slots ever held, which the indices' capacity also keeps.
+    rows: Option<Charge>,
+    // Recovery's share of the same rows, for the router's own directory.
+    recovery_rows: Option<Charge>,
     budget: Budget,
     limit: usize,
     reserved: usize,
@@ -714,9 +724,16 @@ impl Records {
         } else {
             (budget.general_limit(Class::Directory)).saturating_sub(fixed + ROUTER_INFO_MAX + 32)
         };
-        let indices = budget.charge(Class::Directory, fixed)?;
+        // The reseed's rows are held from the start, so a reseed into a
+        // full class still finds them.
+        let indices = budget.charge(
+            Class::Directory,
+            reserved * (ROUTER_INFO_MAX + 32 + ROW_BYTES),
+        )?;
         Ok(Self {
             _indices: indices,
+            rows: None,
+            recovery_rows: None,
             budget,
             limit,
             reserved,
@@ -754,6 +771,53 @@ impl Records {
 
     fn get(&self, hash: &RouterHash) -> Option<&Verified> {
         self.cached(*self.slots.get(hash)?)
+    }
+
+    /// Charge the row a new router takes, unless a freed slot holds it.
+    /// The reseed's rows are charged from the start, and recovery holds
+    /// its share of the first MIN_KNOWN rows itself.
+    fn room_for_row(&mut self) -> std::result::Result<(), crate::budget::Error> {
+        let need = self.columns.hash.len() + 1;
+        let have = self.reserved + self.rows.as_ref().map_or(0, Charge::bytes) / ROW_BYTES;
+        if !self.columns.free.is_empty() || need <= have {
+            return Ok(());
+        }
+        let per_router = if self.owner.is_none() {
+            crate::recovery::ROUTER_BYTES
+        } else {
+            0
+        };
+        let covered = crate::driver::MIN_KNOWN
+            + self
+                .recovery_rows
+                .as_ref()
+                .map_or(0, |c| c.bytes() / per_router.max(1));
+        let take = |rows: usize| -> std::result::Result<(Charge, Charge), crate::budget::Error> {
+            // Recovery's share is charged only once the rows pass what it
+            // covers itself.
+            let beyond = if need > covered {
+                (have + rows).saturating_sub(covered)
+            } else {
+                0
+            };
+            let control = self.budget.charge(Class::Control, beyond * per_router)?;
+            Ok((
+                self.budget.charge(Class::Directory, rows * ROW_BYTES)?,
+                control,
+            ))
+        };
+        let step = need.next_multiple_of(ROW_STEP).min(self.limit.max(need));
+        let (more, control) = match take(step - have) {
+            Ok(both) => both,
+            Err(_) => take(need - have)?,
+        };
+        for (held, more) in [(&mut self.rows, more), (&mut self.recovery_rows, control)] {
+            match held {
+                Some(held) => held.merge(more)?,
+                None => *held = Some(more),
+            }
+        }
+        Ok(())
     }
 
     // The record of an occupied slot. An evicted one is asked back from
@@ -1122,7 +1186,17 @@ impl Records {
         // cannot evict another destination's peers.
         let charge = loop {
             let mut pressured = false;
-            if self.slots.len() < self.limit || replacing {
+            let row = if replacing || self.slots.len() >= self.limit {
+                Ok(())
+            } else {
+                self.room_for_row()
+            };
+            if let Err(error) = row {
+                if self.slots.is_empty() {
+                    return Err(error.into());
+                }
+                pressured = true;
+            } else if self.slots.len() < self.limit || replacing {
                 if reuse_slot || self.occupied.len() < self.reserved {
                     break None;
                 }
@@ -1452,6 +1526,12 @@ impl Directory {
     pub(crate) fn put_in_tier(&mut self, hash: &RouterHash, tier: Tier) {
         let slot = self.0.slots[hash];
         self.0.set_tier(slot, Some(tier));
+    }
+    /// The bytes charged for rows past the reseed's, which the directory
+    /// keeps at the most it has held.
+    #[cfg(test)]
+    pub(crate) fn row_bytes(&self) -> usize {
+        self.0.rows.as_ref().map_or(0, Charge::bytes)
     }
     /// The full records held in memory.
     #[cfg(test)]
