@@ -14,7 +14,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
-weaver-i2p-proto = { path = "../engines/weaver-i2p-proto" }
+weaver-i2p-proto = { path = "../engines/weaver-i2p-proto", features = ["test-support"] }
 weaver-i2p-router = { path = "../engines/weaver-i2p-router" }
 weaver-nzb = { path = "../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../engines/weaver-yenc", default-features = false }

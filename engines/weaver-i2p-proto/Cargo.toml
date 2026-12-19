@@ -7,6 +7,10 @@ edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
 
+[features]
+# Sealing entries the fuzz targets use. Never enabled outside them.
+test-support = []
+
 [dependencies]
 aws-lc-rs = { workspace = true }
 # Keep the raw ChaCha20 call on the same native library as aws-lc-rs.

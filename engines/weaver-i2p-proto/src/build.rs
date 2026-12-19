@@ -353,6 +353,23 @@ fn encrypt(
     Ok((public, state))
 }
 
+/// Seal `plain` to `recipient` as a build record's Noise N body: the
+/// ephemeral public key, then the ciphertext and its tag. The 16-byte
+/// router prefix in front of it is the caller's.
+#[cfg(feature = "test-support")]
+pub fn seal_record(
+    recipient: &[u8; 32],
+    ephemeral: &[u8; 32],
+    plain: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let mut clear = plain.to_vec();
+    let (public, _) = encrypt(recipient, ephemeral, &mut clear)?;
+    let mut body = Vec::with_capacity(public.len() + clear.len());
+    body.extend_from_slice(&public);
+    body.extend_from_slice(&clear);
+    Ok(body)
+}
+
 fn derive(
     state: &SymmetricState,
     slot: u8,
