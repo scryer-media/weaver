@@ -79,35 +79,90 @@ fn zip_options(method: zip::CompressionMethod) -> zip::write::SimpleFileOptions 
         .unix_permissions(0o600)
 }
 
+/// A signed record whose identity is set by `id`.
+fn signed(id: u32) -> Verified {
+    use weaver_i2p_proto::record::LocalRouterInfo;
+    let mut buf = [0; crate::ROUTER_INFO_MAX];
+    let mut seed = [0; 32];
+    seed[..4].copy_from_slice(&id.to_be_bytes());
+    let wire = LocalRouterInfo {
+        padding: &[20; 32],
+        encryption_key: &[21; 32],
+        addresses: &[],
+        published_ms: NOW,
+        options: &[(b"caps", b"Xf"), (b"netId", b"77")],
+    }
+    .sign(&seed, &mut buf)
+    .unwrap();
+    Verified::parse(Bytes::copy_from_slice(wire), NOW).unwrap()
+}
+
+fn signed_range(ids: std::ops::Range<u32>) -> Vec<Verified> {
+    ids.map(signed).collect()
+}
+
+#[test]
+fn a_pass_keeps_up_to_four_hundred_per_source_and_stops_at_one_hundred_from_two() {
+    let (one, two, three) = (SourceId(1), SourceId(2), SourceId(3));
+    // 150 and 30: every record is kept, and two sources gave them.
+    let mut kept = Gather::new(2);
+    assert_eq!(kept.add(one, signed_range(0..150)), 150);
+    assert!(!kept.done());
+    assert_eq!(kept.add(two, signed_range(1000..1030)), 30);
+    assert_eq!(kept.records.len(), 180);
+    assert_eq!(kept.productive.len(), 2);
+    assert!(kept.done());
+
+    // One source with 400 does not end the pass, and gives no more
+    // through another of its URLs.
+    let mut kept = Gather::new(2);
+    assert_eq!(
+        kept.add(one, signed_range(0..PER_FILE as u32 + 20)),
+        PER_FILE
+    );
+    assert!(!kept.done());
+    assert_eq!(kept.room(one), 0);
+    assert_eq!(kept.add(one, signed_range(2000..2010)), 0);
+    assert!(!kept.done() && !kept.enough_sources());
+    // A second source that repeats only what is held is not productive.
+    assert_eq!(kept.add(two, signed_range(0..10)), 0);
+    assert!(!kept.done());
+    assert_eq!(kept.add(three, signed_range(3000..3001)), 1);
+    assert!(kept.done());
+    assert_eq!(kept.records.len(), PER_FILE + 1);
+
+    // Two sources but fewer than 100 records: keep going.
+    let mut kept = Gather::new(2);
+    kept.add(one, signed_range(0..60));
+    kept.add(two, signed_range(1000..1030));
+    assert!(kept.enough_sources() && !kept.done());
+    kept.add(three, signed_range(3000..3010));
+    assert!(kept.done());
+
+    // All sources from one operator: 100 of its records are enough.
+    let mut kept = Gather::new(1);
+    kept.add(one, signed_range(0..99));
+    assert!(!kept.done());
+    kept.add(one, signed_range(99..100));
+    assert!(kept.done());
+}
+
 // Rebuild the signed fixture from stable record bytes and ZIP32 metadata
 // instead of embedding hundreds of kilobytes of archived records.
 fn full_archive() -> (FullArchive, [Signer; 1], Vec<Verified>) {
-    use crate::{ROUTER_INFO_MAX, tcp::record::I2P};
+    use crate::tcp::record::I2P;
     use std::io::{Cursor, Write};
-    use weaver_i2p_proto::record::LocalRouterInfo;
     use zip::{CompressionMethod, ZipWriter};
 
     let options = zip_options(CompressionMethod::Stored);
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let mut expected = Vec::with_capacity(PER_FILE);
-    let mut buf = [0; ROUTER_INFO_MAX];
-    for id in 1..=PER_FILE {
-        let mut seed = [0; 32];
-        seed[..4].copy_from_slice(&(id as u32).to_be_bytes());
-        let wire = LocalRouterInfo {
-            padding: &[20; 32],
-            encryption_key: &[21; 32],
-            addresses: &[],
-            published_ms: NOW,
-            options: &[(b"caps", b"Xf"), (b"netId", b"77")],
-        }
-        .sign(&seed, &mut buf)
-        .unwrap();
-        let record = Verified::parse(Bytes::copy_from_slice(wire), NOW).unwrap();
+    for id in 1..=PER_FILE as u32 {
+        let record = signed(id);
         let hash = I2P.encode(record.hash().as_bytes());
         zip.start_file(format!("routerInfo-{hash}.dat"), options)
             .unwrap();
-        zip.write_all(wire).unwrap();
+        zip.write_all(record.wire()).unwrap();
         expected.push(record);
     }
     let payload = zip.finish().unwrap().into_inner();
@@ -441,8 +496,13 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
     }
     for class in [Class::Control, Class::Directory] {
         let usage = budget.snapshot().get(class);
-        assert_eq!(usage.high_water, usage.limit);
         assert_eq!(usage.refusals, 0);
+        // The directory holds only the records kept, inside its reserve.
+        if class == Class::Control {
+            assert_eq!(usage.high_water, usage.limit);
+        } else {
+            assert!(usage.high_water <= usage.limit);
+        }
     }
     drop((
         waiting, control, worker, directory, floors, lookups, checkpoint,

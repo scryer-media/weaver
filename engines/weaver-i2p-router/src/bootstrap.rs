@@ -20,14 +20,19 @@ use std::collections::{HashMap, HashSet};
 use weaver_i2p_proto::su3::{self, MAX_RESEED_BYTES};
 
 const SOURCES: usize = 32;
+/// The most records one source, or one operator's sources together, may
+/// give a pass.
 const PER_FILE: usize = 400;
+/// A pass stops once it holds this many records from enough sources.
 const TARGET: usize = 100;
 // One archive at a time. The read buffer, bounded ZIP metadata/decoder
 // and output survive cancellation for as long as the worker owns them.
 const WORK_BYTES: usize = 2 * 1024 * 1024;
 const RECORD_BYTES: usize = crate::ROUTER_INFO_MAX + size_of::<Verified>() + 256;
 pub(crate) const CONTROL_BYTES: usize = MAX_RESEED_BYTES + WORK_BYTES;
-// A single source retains up to PER_FILE records while verifying that many.
+// A source is loaded only while the pass holds at most PER_FILE records
+// (fewer than TARGET, or all from one operator), and it verifies at most
+// PER_FILE more: the kept records and the one being verified fit in two.
 pub(crate) const DIRECTORY_BYTES: usize = 2 * PER_FILE * RECORD_BYTES;
 
 #[derive(Clone)]
@@ -93,7 +98,9 @@ pub struct Batch {
     records: Vec<Verified>,
     pub failures: Vec<(SourceId, Failure)>,
     pub single_source: bool,
-    _charge: Charge,
+    /// What the kept records hold: each source's verification charge
+    /// passes on only the bytes of the records it added.
+    _charge: Option<Charge>,
 }
 
 impl Batch {
@@ -154,15 +161,9 @@ pub(crate) async fn fetch(
 
     let first = port.group(sources[0]);
     let single = sources.iter().all(|&id| port.group(id) == first);
-    let goal = if single { PER_FILE } else { TARGET };
-    let charge = budget.reseed(Class::Directory, goal * RECORD_BYTES)?;
-    let mut batch = Batch {
-        records: Vec::with_capacity(goal),
-        failures: Vec::new(),
-        single_source: single,
-        _charge: charge,
-    };
-    let mut positions = HashMap::with_capacity(goal);
+    let mut kept = Gather::new(if single { 1 } else { 2 });
+    let mut failures = Vec::new();
+    let mut charge: Option<Charge> = None;
     let pass = Pass {
         port,
         generation,
@@ -171,12 +172,9 @@ pub(crate) async fn fetch(
         workers,
         budget,
     };
-    let mut productive = HashMap::new();
-    let per_group = if single { goal } else { goal / 2 };
     for source in sources {
         let group = port.group(source);
-        let remaining = per_group - productive.get(&group).copied().unwrap_or(0);
-        if remaining == 0 {
+        if kept.room(group) == 0 {
             continue;
         }
         let result = tokio::select! {
@@ -187,37 +185,89 @@ pub(crate) async fn fetch(
         if changed(&caps.borrow()) || caps.has_changed().is_err() {
             return Err(Error::Route);
         }
-        let staged = match result {
+        let mut staged = match result {
             Ok(ok) => ok,
             Err(error) => {
-                batch.failures.push((source, error));
+                failures.push((source, error));
                 continue;
             }
         };
-        let before = batch.len();
-        // Several accepted URLs may be served by the same operator.
-        let limit = (before + remaining).min(goal);
-        merge(&mut batch.records, &mut positions, staged.rows, limit);
-        if batch.len() == before {
-            batch.failures.push((source, Failure::Duplicate));
-        } else {
-            *productive.entry(group).or_insert(0) += batch.len() - before;
+        let added = kept.add(group, staged.rows);
+        if added == 0 {
+            failures.push((source, Failure::Duplicate));
+            continue;
         }
-        if batch.len() == goal {
+        let held = staged.charge.take(added * RECORD_BYTES)?;
+        match &mut charge {
+            Some(charge) => charge.merge(held)?,
+            None => charge = Some(held),
+        }
+        if kept.done() {
             break;
         }
     }
     if changed(&caps.borrow()) || caps.has_changed().is_err() {
         return Err(Error::Route);
     }
-    let required = if single { 1 } else { 2 };
-    if productive.len() < required {
-        return Err(Error::Failed(batch.failures));
+    if !kept.enough_sources() {
+        return Err(Error::Failed(failures));
     }
     Ok(Routed {
         generation,
-        value: batch,
+        value: Batch {
+            records: kept.records,
+            failures,
+            single_source: single,
+            _charge: charge,
+        },
     })
+}
+
+/// The records a pass keeps and the sources that gave them. Each source
+/// gives at most [`PER_FILE`], counted per operator since several
+/// accepted URLs may be served by one; the pass stops once it holds
+/// [`TARGET`] records from `required` operators.
+struct Gather {
+    records: Vec<Verified>,
+    positions: HashMap<RouterHash, usize>,
+    productive: HashMap<SourceId, usize>,
+    required: usize,
+}
+
+impl Gather {
+    fn new(required: usize) -> Self {
+        Self {
+            records: Vec::with_capacity(TARGET),
+            positions: HashMap::with_capacity(TARGET),
+            productive: HashMap::new(),
+            required,
+        }
+    }
+
+    fn room(&self, group: SourceId) -> usize {
+        PER_FILE - self.productive.get(&group).copied().unwrap_or(0)
+    }
+
+    fn enough_sources(&self) -> bool {
+        self.productive.len() >= self.required
+    }
+
+    fn done(&self) -> bool {
+        self.records.len() >= TARGET && self.enough_sources()
+    }
+
+    /// Keeps what `group` adds within its room and returns how many
+    /// records were added. A newer copy of a kept record replaces it.
+    fn add(&mut self, group: SourceId, rows: Vec<Verified>) -> usize {
+        let before = self.records.len();
+        let limit = before + self.room(group);
+        merge(&mut self.records, &mut self.positions, rows, limit);
+        let added = self.records.len() - before;
+        if added != 0 {
+            *self.productive.entry(group).or_insert(0) += added;
+        }
+        added
+    }
 }
 
 struct Pass<'a> {
@@ -231,7 +281,7 @@ struct Pass<'a> {
 
 struct Staged {
     rows: Vec<Verified>,
-    _charge: Charge,
+    charge: Charge,
 }
 
 impl Pass<'_> {
@@ -281,7 +331,7 @@ impl Pass<'_> {
         }
         Ok(import.finish().map(|rows| Staged {
             rows,
-            _charge: staging,
+            charge: staging,
         }))
     }
 }

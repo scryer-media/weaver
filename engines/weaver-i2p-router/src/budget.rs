@@ -186,6 +186,18 @@ impl Charge {
     }
 }
 
+impl Charge {
+    /// Move `bytes` of this reservation into a new one without releasing
+    /// them to waiters.
+    pub(crate) fn take(&mut self, bytes: usize) -> Result<Self, Error> {
+        let permit = self.permit.split(bytes).ok_or(Error::InvalidLimit)?;
+        Ok(Self {
+            pool: self.pool.clone(),
+            permit,
+        })
+    }
+}
+
 impl Drop for Charge {
     fn drop(&mut self) {
         // Subtract before the semaphore hands the capacity to a waiter.

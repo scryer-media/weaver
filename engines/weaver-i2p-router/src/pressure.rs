@@ -674,10 +674,9 @@ async fn exercise(rounds: u32) {
         seeded.get(Class::Control).high_water,
         before.get(Class::Control).used + crate::bootstrap::CONTROL_BYTES
     );
-    assert_eq!(
-        seeded.get(Class::Directory).high_water,
-        before.get(Class::Directory).used + crate::bootstrap::DIRECTORY_BYTES
-    );
+    // One source verified at a time, and only the kept records stay charged.
+    let directory = seeded.get(Class::Directory).high_water - before.get(Class::Directory).used;
+    assert!(directory > 0 && directory <= crate::bootstrap::DIRECTORY_BYTES / 2);
     assert!(seeded.classes.iter().all(|usage| usage.refusals == 0));
     eprintln!("cold_start={seeded:?}");
     let remote: Vec<_> = (4..12)
