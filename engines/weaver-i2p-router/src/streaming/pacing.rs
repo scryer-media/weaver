@@ -374,8 +374,6 @@ impl Meter {
             Mode::Cruise(phase) => self.mode = Mode::Cruise((phase + 1) % CYCLE.len() as u8),
         }
         self.drained();
-        #[cfg(test)]
-        self.trace(now, sample);
         self.round_start = now;
         self.round_bytes = 0;
         self.round_lost = 0;
@@ -403,26 +401,6 @@ impl Meter {
 
     fn lost(&mut self, cost: u64) {
         self.round_lost += cost;
-    }
-
-    #[cfg(test)]
-    fn trace(&self, now: Instant, sample: u64) {
-        static TRACE: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var_os("WEAVER_I2P_TRACE_PACING").is_some());
-        if *TRACE {
-            eprintln!(
-                "pacing round={} users={} sample={sample} rate={} mode={:?} min_rtt_us={} cap={} flight={} lost={} round_ms={}",
-                self.round,
-                self.users,
-                self.bandwidth(),
-                self.mode,
-                self.min_rtt().as_micros(),
-                self.cap(),
-                self.flight,
-                self.round_lost,
-                now.duration_since(self.round_start).as_millis(),
-            );
-        }
     }
 
     // An unused path wins first. For occupied paths, balance stream
@@ -521,8 +499,6 @@ pub(super) enum Flight {
 
 #[derive(Default)]
 pub(super) struct Lane {
-    #[cfg(test)]
-    pub trace_id: u32,
     pub id: u32,
     peer: Option<DestHash>,
     pub path: Option<Path>,
@@ -1043,20 +1019,6 @@ impl Pacing {
                 std::cmp::Ordering::Equal => Limit::Tied,
             });
         }
-        #[cfg(test)]
-        trace::record(lane.trace_id, now, |bin| {
-            // Clocks run concurrently. Report only the limiting wait and
-            // count ties separately, once per booking, never per wakeup.
-            if at > now {
-                let limiting = match due[0].cmp(&due[1]) {
-                    std::cmp::Ordering::Greater => 0,
-                    std::cmp::Ordering::Less => 1,
-                    std::cmp::Ordering::Equal => 2,
-                };
-                bin.wait_us[limiting] += at.duration_since(now).as_micros();
-            }
-            bin.rate = hops.map(|hop| self.meters[&hop].bandwidth());
-        });
         if at == now && repair.is_some() {
             lane.repairing_since.get_or_insert(now);
         }

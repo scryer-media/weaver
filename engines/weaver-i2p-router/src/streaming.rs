@@ -34,8 +34,6 @@ mod scheduler;
 mod tally;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(crate) mod trace;
 mod window;
 
 use crate::events::{OpenFailure, StreamEnd};
@@ -461,8 +459,6 @@ impl Streams {
         self.join(&mut flow)?;
         let id = flow.id;
         let handle = flow.mail.open();
-        #[cfg(test)]
-        trace::opened(id);
         self.unreported.insert(id);
         self.flows.insert(id, Box::new(flow));
         self.ready.push(id);
@@ -736,11 +732,6 @@ impl Streams {
                     if let Some(limits) = &mut flow.limits {
                         limits.advanced();
                     }
-                    #[cfg(test)]
-                    trace::record(id, now, |bin| {
-                        bin.acks += 1;
-                        bin.acked_cost += flow.tx.delivered - before;
-                    });
                     self.pacing.feedback(
                         &mut flow.lane,
                         now,

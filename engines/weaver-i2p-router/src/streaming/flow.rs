@@ -180,11 +180,6 @@ impl Flow {
         if !had_gap || advanced {
             self.gap_repeats = 0;
         }
-        #[cfg(test)]
-        trace::record(self.id, now, |bin| {
-            bin.incoming += 1;
-            bin.gaps += usize::from(self.rx.has_gaps());
-        });
         if !immediate || self.rx.closed || self.rx.blocked {
             // New in-order data shows progress. An old duplicate or
             // standalone ACK does not establish that a resume arrived.
@@ -332,11 +327,6 @@ impl Flow {
         }
         self.choked = self.rx.blocked;
         if matches!(kind, Kind::Ack) {
-            #[cfg(test)]
-            trace::record(self.id, now, |bin| {
-                bin.replies += 1;
-                bin.selective += usize::from(self.rx.has_gaps());
-            });
             return;
         }
         self.idle = now + IDLE;

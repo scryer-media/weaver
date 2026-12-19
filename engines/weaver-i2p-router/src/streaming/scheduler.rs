@@ -232,10 +232,6 @@ impl Scheduler {
             window::Cause::Timeout | window::Cause::Lost => Some(r.losses(&flow.tx)),
             window::Cause::TailProbe => None,
         });
-        #[cfg(test)]
-        {
-            flow.lane.trace_id = flow.id;
-        }
         if !pacing.reserve(&mut flow.lane, now, bytes, loss) {
             let held = flow.lane.held.unwrap_or(limits::Limit::Tied);
             flow.limit(held, now);

@@ -354,12 +354,6 @@ impl AsyncRead for Handle {
             }
         }
         if before == 0 || into.remaining() != before || io.eof {
-            #[cfg(test)]
-            if before != into.remaining() {
-                super::trace::record(self.mail.id, std::time::Instant::now(), |bin| {
-                    bin.read += before - into.remaining();
-                });
-            }
             return Poll::Ready(Ok(()));
         }
         io.room = before;
@@ -394,8 +388,6 @@ impl AsyncWrite for Handle {
             }
         };
         let n = bytes.len().min(io.mtu);
-        #[cfg(test)]
-        super::trace::write(self.mail.id, n);
         io.outgoing.push_back(Chunk {
             bytes: Bytes::copy_from_slice(&bytes[..n]),
             charge: Arc::new(charge),

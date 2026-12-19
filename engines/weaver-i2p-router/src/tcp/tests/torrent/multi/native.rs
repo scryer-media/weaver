@@ -146,11 +146,6 @@ fn private_native_origin() {
                 .await
                 .unwrap();
             let mut streams = Vec::new();
-            if (case == "mixed" || (case.is_empty() && count == 3))
-                && std::env::var("WEAVER_I2P_TRACE_PACING").as_deref() == Ok("1")
-            {
-                crate::streaming::trace::enable();
-            }
             for hash in hashes {
                 let dialed = egress()
                     .connect_address(SocketAddr::from(([10, 77, 190, 4], 17656)))
@@ -188,7 +183,6 @@ fn private_native_origin() {
                     crate::streaming::measure_paths();
                 }
                 crate::streaming::measure_resends();
-                crate::streaming::trace::arm();
                 let bytes = (waves - 4) * wave;
                 try_join_all(
                     streams
@@ -198,7 +192,6 @@ fn private_native_origin() {
                 .await
                 .unwrap();
                 let resends = crate::streaming::observed_resends();
-                let trace = crate::streaming::trace::take();
                 let observed = parallel.then(crate::streaming::observed_paths);
                 try_join_all(
                     streams
@@ -207,9 +200,6 @@ fn private_native_origin() {
                 )
                 .await
                 .unwrap();
-                if let Some(trace) = trace {
-                    trace.report();
-                }
                 eprintln!(
                     "measured_stream_resend_bytes={} measured_stream_resend_attempt_bytes={} measured_fresh_probe_segments={}",
                     resends.committed_bytes, resends.attempted_bytes, resends.fresh_probes
