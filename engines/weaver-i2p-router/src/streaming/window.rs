@@ -67,8 +67,10 @@ const RECEIVE_CEILING: usize = RECEIVE_BOUND * 2;
 /// One stream's full hold fits whatever the pool size.
 const HOLD_FLOOR: usize = RECEIVE_BOUND;
 
-/// Bytes all streams to one remote destination may hold ahead of their
-/// holes: one eighth of the Streams pool, never below one stream's hold.
+/// Charged bytes all streams to one remote destination may hold for their
+/// readers, in order or past a hole: one eighth of the Streams pool, never
+/// below one stream's bound. Reaching it chokes that destination's streams
+/// that hold data; other destinations keep the other seven eighths.
 pub(super) fn destination_hold(budget: &Budget) -> usize {
     (budget.limit(Class::Streams) / 8).max(HOLD_FLOOR)
 }
@@ -83,6 +85,8 @@ pub(super) struct Receive {
     // as of the last delivery (reads only lower it).
     ahead: usize,
     queued: usize,
+    // What this stream has added to `peer_held`.
+    counted: usize,
     peer_held: Arc<AtomicUsize>,
     peer_hold: usize,
     pub closed: bool,
@@ -91,14 +95,7 @@ pub(super) struct Receive {
 
 impl Drop for Receive {
     fn drop(&mut self) {
-        let bytes = self
-            .slots
-            .iter()
-            .flatten()
-            .filter(|segment| segment.ahead)
-            .map(|segment| Self::cost(&segment.chunk.bytes))
-            .sum();
-        self.peer_held.fetch_sub(bytes, Ordering::Relaxed);
+        self.peer_held.fetch_sub(self.counted, Ordering::Relaxed);
     }
 }
 
@@ -114,6 +111,7 @@ impl Receive {
             highest: 0,
             ahead: 0,
             queued: 0,
+            counted: 0,
             peer_hold: destination_hold(budget),
             peer_held,
             closed: false,
@@ -167,44 +165,33 @@ impl Receive {
         }
         let ahead = seq != self.next;
         let cost = Self::cost(&packet.payload);
-        if self.queued + self.ahead + cost > RECEIVE_CEILING {
+        // The stream's reserved packet is always taken next in order, so
+        // each stream progresses whatever the others hold.
+        let reserved = !ahead && Arc::strong_count(&self.progress) == 1;
+        let held = self.queued + self.ahead + cost;
+        let peer = self.peer_held.load(Ordering::Relaxed) + cost;
+        // A peer that sends on through a choke is refused past twice
+        // either bound. A packet past either bound and a hole is dropped
+        // unacknowledged, so the sender repairs it once the hole closes.
+        if !reserved && (held > RECEIVE_CEILING || peer > self.peer_hold * 2)
+            || ahead && (held > RECEIVE_BOUND || peer > self.peer_hold)
+        {
             return Err(Error::Held);
-        }
-        if ahead {
-            // A packet past either hold is dropped unacknowledged, so the
-            // sender repairs it once the hole ahead of it closes.
-            if self.queued + self.ahead + cost > RECEIVE_BOUND
-                || self
-                    .peer_held
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
-                        held.checked_add(cost).filter(|&n| n <= self.peer_hold)
-                    })
-                    .is_err()
-            {
-                return Err(Error::Held);
-            }
         }
         let i = slot(seq);
         // Out-of-order packets or two full send windows can otherwise
         // consume the last byte needed to make either side readable.
         // Only the receiver creates references. A partially read chunk
         // keeps its slot until the application releases its final byte.
-        let charge = if seq == self.next && Arc::strong_count(&self.progress) == 1 {
+        let charge = if reserved {
             self.progress.clone()
         } else {
-            match budget.charge(Class::Streams, Self::cost(&packet.payload)) {
-                Ok(charge) => Arc::new(charge),
-                Err(error) => {
-                    if ahead {
-                        self.peer_held
-                            .fetch_sub(Self::cost(&packet.payload), Ordering::Relaxed);
-                    }
-                    return Err(error.into());
-                }
-            }
+            Arc::new(budget.charge(Class::Streams, cost)?)
         };
         if ahead {
             self.ahead += cost;
+            self.counted += cost;
+            self.peer_held.fetch_add(cost, Ordering::Relaxed);
         }
         self.slots[i] = Some(Box::new(Segment {
             chunk: Chunk {
@@ -235,9 +222,7 @@ impl Receive {
             self.bitmap[i / 64] &= !(1 << (i % 64));
             self.next += 1;
             if segment.ahead {
-                let cost = Self::cost(&segment.chunk.bytes);
-                self.ahead -= cost;
-                self.peer_held.fetch_sub(cost, Ordering::Relaxed);
+                self.ahead -= Self::cost(&segment.chunk.bytes);
             }
             if !segment.chunk.bytes.is_empty() && !app.dropped {
                 app.push(segment.chunk);
@@ -251,8 +236,22 @@ impl Receive {
         // is not unchoked for one packet at a time.
         self.queued = app.queued() + app.incoming.len() * RECEIVE_OVERHEAD;
         let held = self.queued + self.ahead;
-        let full =
-            held >= RECEIVE_BOUND || self.blocked && !self.closed && held > RECEIVE_BOUND / 2;
+        if held >= self.counted {
+            self.peer_held
+                .fetch_add(held - self.counted, Ordering::Relaxed);
+        } else {
+            self.peer_held
+                .fetch_sub(self.counted - held, Ordering::Relaxed);
+        }
+        self.counted = held;
+        // The destination's share chokes only a stream that holds data, so
+        // its own reads reopen it.
+        let peer = self.peer_held.load(Ordering::Relaxed);
+        let full = held >= RECEIVE_BOUND
+            || held > 0 && peer >= self.peer_hold
+            || self.blocked
+                && !self.closed
+                && (held > RECEIVE_BOUND / 2 || held > 0 && peer > self.peer_hold / 2);
         let changed = full != self.blocked;
         self.blocked = full;
         // The reader wakes once its read mark is met, the queue is full
@@ -1133,6 +1132,50 @@ mod tests {
         assert_eq!(seq as usize, 2 * WINDOW);
         assert!(matches!(arrive(&mut rx, seq), Err(Error::Held)));
         assert_eq!(rx.ack(true), (Some(seq - 1), vec![]));
+    }
+
+    #[test]
+    fn one_destination_with_slow_readers_takes_only_its_share() {
+        let budget = Budget::new(64).unwrap();
+        let size = weaver_i2p_proto::streaming::MTU;
+        let cost = Receive::cost(&vec![0; size]);
+        let hold = destination_hold(&budget);
+        let held = Arc::new(AtomicUsize::new(0));
+        let mut streams = Vec::new();
+        for id in 0..16 {
+            let mut rx = Receive::new(&budget, held.clone()).unwrap();
+            let mail = Mail::new(id, budget.clone(), Arc::default()).unwrap();
+            // The peer sends until choked, then a window more.
+            let mut seq = 0;
+            while !rx.blocked {
+                rx.insert(&data(seq, size), &budget).unwrap();
+                rx.deliver(&mail);
+                seq += 1;
+            }
+            for _ in 0..WINDOW {
+                if rx.insert(&data(seq, size), &budget).is_ok() {
+                    rx.deliver(&mail);
+                }
+                seq += 1;
+            }
+            streams.push((rx, mail));
+        }
+        // Past twice the share each stream took at most its reserved packet.
+        let buffered: usize = streams.iter().map(|(rx, _)| rx.queued + rx.ahead).sum();
+        assert!(buffered <= hold * 2 + 16 * cost, "{buffered} {hold}");
+        assert_eq!(held.load(Ordering::Relaxed), buffered);
+        assert!(streams.iter().all(|(rx, _)| rx.blocked));
+        // Another destination's stream still receives and is acknowledged.
+        let mut other = Receive::new(&budget, Arc::default()).unwrap();
+        let mail = Mail::new(99, budget.clone(), Arc::default()).unwrap();
+        for seq in 0..100 {
+            other.insert(&data(seq, size), &budget).unwrap();
+            other.deliver(&mail);
+        }
+        assert!(!other.blocked);
+        assert_eq!(other.ack(true), (Some(99), vec![]));
+        drop(streams);
+        assert_eq!(held.load(Ordering::Relaxed), 0);
     }
 
     #[test]
