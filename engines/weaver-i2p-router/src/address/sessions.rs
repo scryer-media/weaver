@@ -31,6 +31,14 @@ use weaver_i2p_proto::{
 // A tag stores the stable timer slot, one byte for up to 256 owners.
 const MAX_SESSIONS: usize = u8::MAX as usize + 1;
 const PER_PEER: usize = 4;
+/// As i2pd's `ECIESX25519_INACTIVITY_TIMEOUT` and `_RESTART_TIMEOUT`: a
+/// send on a session that has received nothing for 90 s, and was set up
+/// more than 120 s ago, opens a new session instead. The far end may have
+/// dropped the old one (a restart, its own expiry), and our messages on it
+/// would go unread until it expired here. The old session still receives
+/// until its own timer ends.
+const INACTIVE: u32 = 90;
+const RESTART: u32 = 120;
 // An address may always hold this many ratchets beyond its first from the
 // shared remainder, however many addresses share it.
 const SHARE_FLOOR: usize = 4;
@@ -83,6 +91,10 @@ enum Displace {
     /// it may replace. An opening the replay filter could not record could
     /// be a replay, so it never ends a session that is in use.
     Unused,
+    /// A restart of this idle session: a free slot when one is to be had,
+    /// so the old session still receives, otherwise this session itself.
+    /// A restart never ends another session.
+    Restart(Slot),
 }
 
 struct State {
@@ -96,6 +108,21 @@ struct State {
     used: u64,
     pending: VecDeque<((u16, u16), u64)>,
     update_due: Option<u32>,
+    /// When a message last opened on this session.
+    received: u32,
+    /// When the session was set up: the reply sent or received.
+    created: u32,
+    /// A newer session replaced this idle one for sending. It only
+    /// receives until its timer ends.
+    retired: bool,
+}
+
+impl State {
+    fn idle(&self, now: u32) -> bool {
+        matches!(self.phase, Phase::Active(_))
+            && now > self.received.saturating_add(INACTIVE)
+            && now > self.created.saturating_add(RESTART)
+    }
 }
 
 enum Phase {
@@ -237,7 +264,19 @@ impl Crypto {
         self.by_peer.get(&peer)?.front().copied()
     }
 
+    /// A new session for `peer` would take a free slot, ending none.
+    fn room(&self, peer: DestHash) -> bool {
+        self.by_peer.get(&peer).is_none_or(|s| s.len() < PER_PEER)
+            && self.peers.len() < MAX_SESSIONS
+            && self.extra.len() < self.budget.session_share(SESSION_RESERVE).max(SHARE_FLOOR)
+            && self.budget.used(Class::Sessions) + SESSION_RESERVE
+                <= self.budget.limit(Class::Sessions)
+    }
+
     fn prefer(&mut self, slot: Slot) {
+        if self.peers.get(&slot).is_some_and(|s| s.retired) {
+            return;
+        }
         let slots = self.by_peer.entry(slot.0).or_default();
         slots.retain(|&id| id != slot);
         slots.push_front(slot);
@@ -363,6 +402,7 @@ impl Crypto {
             let victim = match displace {
                 Displace::Any => unused.or_else(|| slots.iter().rev().copied().find(eligible)),
                 Displace::Unused => unused,
+                Displace::Restart(old) => Some(old),
             };
             Some(victim.ok_or(Error::Busy)?)
         } else if self.peers.is_empty() {
@@ -373,6 +413,8 @@ impl Crypto {
         {
             self.extra.push(charge);
             None
+        } else if let Displace::Restart(old) = displace {
+            Some(old)
         } else if displace == Displace::Unused {
             let idle = || {
                 self.lru
@@ -417,6 +459,9 @@ impl Crypto {
                 used: self.tick,
                 pending: VecDeque::new(),
                 update_due: None,
+                received: now,
+                created: now,
+                retired: false,
             },
         );
         self.peak = self.peak.max(self.peers.len());
@@ -451,6 +496,7 @@ impl Crypto {
             self.tags.insert(tag, owner);
         }
         state.phase = Phase::Active(Box::new(session));
+        state.created = now;
         self.update(slot, Some(now))?;
         self.prefer(slot);
         Ok(())
@@ -520,6 +566,7 @@ impl Crypto {
         };
         let state = &self.peers[&slot];
         state.sent == self.revision
+            && !state.idle(now)
             && matches!(&state.phase, Phase::Active(session) if !session.needs_prepare())
             && self
                 .cache
@@ -554,12 +601,16 @@ impl Crypto {
         let gateway = target.gateway(now, seed, turn)?;
         let remote = target.preferred;
         let local = target.local;
-        let slot = self.by_peer.get(&peer).and_then(|slots| {
+        let found = self.by_peer.get(&peer).and_then(|slots| {
             slots
                 .iter()
                 .copied()
-                .find(|id| target.keys.contains(&self.peers[id].remote))
+                .find(|id| !self.peers[id].retired && target.keys.contains(&self.peers[id].remote))
         });
+        // Under a full pool a restart would end another session to open
+        // this one; the idle session goes on carrying until a slot frees.
+        let stale = found.filter(|id| self.peers[id].idle(now) && self.room(peer));
+        let slot = found.filter(|_| stale.is_none());
         if local
             && let Some(id) = slot
             && !self.peers[&id].local
@@ -686,8 +737,16 @@ impl Crypto {
                     remote,
                     now,
                     local,
-                    Displace::Any,
+                    stale.map_or(Displace::Any, Displace::Restart),
                 )?;
+                if let Some(old) = stale
+                    && let Some(state) = self.peers.get_mut(&old)
+                {
+                    state.retired = true;
+                    let slots = self.by_peer.entry(peer).or_default();
+                    slots.retain(|&id| id != old);
+                    slots.push_back(old);
+                }
                 if data.is_some() {
                     self.carried(slot);
                 }
@@ -729,12 +788,16 @@ impl Crypto {
         match &mut state.phase {
             Phase::Opening(init) => {
                 let (active, plain) = init.finish(self.keys.secret(state.remote), wire)?;
+                state.received = now;
                 self.tags.remove(&tag);
                 self.activate(slot, active, now)?;
                 Ok(plain)
             }
             Phase::Active(session) => {
                 let plain = session.open(wire);
+                if plain.is_ok() {
+                    state.received = now;
+                }
                 self.update(slot, plain.is_ok().then_some(now))?;
                 let plain = plain?;
                 self.prefer(slot);
@@ -1511,6 +1574,58 @@ mod tests {
         a.receive(parse(&back), NOW).unwrap();
         a.expire(NOW + 601);
         assert!(a.tags.is_empty() && a.lru.first().is_none() && a.by_peer.is_empty());
+    }
+
+    #[test]
+    fn a_session_silent_for_90_s_and_older_than_120_s_restarts_on_the_next_send() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(41);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        establish(&mut env, &mut a, &mut b);
+        let early = NOW + INACTIVE;
+        // Sent on the old session, delivered only after the restart.
+        let late = b
+            .send(&mut env, left, Some(b"\0\0\0\x04late"), early)
+            .unwrap();
+        // The far end restarts and keeps no session state.
+        let slots: Vec<Slot> = b.by_peer.values().flatten().copied().collect();
+        for slot in slots {
+            b.remove(slot);
+        }
+        // Inside the bound the old session is used, and goes unread.
+        assert!(a.can_seal_inline(right, early));
+        let lost = a
+            .send(&mut env, right, Some(b"\0\0\0\x04lost"), early)
+            .unwrap();
+        assert!(b.receive(parse(&lost), early).is_err());
+        assert!(a.can_seal_inline(right, NOW + RESTART));
+        // Past both bounds the next send opens a new session the far end reads.
+        let now = NOW + RESTART + 1;
+        let old = a.primary(right).unwrap();
+        assert!(!a.can_seal_inline(right, now));
+        let open = a
+            .send(&mut env, right, Some(b"\0\0\0\x04open"), now)
+            .unwrap();
+        assert_ne!(a.primary(right), Some(old));
+        let got = b.receive(parse(&open), now).unwrap();
+        assert!(got.reply);
+        assert_eq!(got.peer, left);
+        assert_eq!(got.data[0].as_ref(), b"\0\0\0\x04open");
+        let reply = b.send(&mut env, left, None, now).unwrap();
+        a.receive(parse(&reply), now).unwrap();
+        assert!(a.can_seal_inline(right, now));
+        // The old session still receives until its own expiry.
+        let got = a.receive(parse(&late), now).unwrap();
+        assert_eq!(got.data[0].as_ref(), b"\0\0\0\x04late");
+        assert!(a.peers.contains_key(&old));
+        let next = a
+            .send(&mut env, right, Some(b"\0\0\0\x04next"), now)
+            .unwrap();
+        assert_eq!(
+            b.receive(parse(&next), now).unwrap().data[0].as_ref(),
+            b"\0\0\0\x04next"
+        );
     }
 
     #[test]
