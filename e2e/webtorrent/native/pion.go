@@ -4,6 +4,9 @@
 //
 //	GOPROXY=off GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
 //	  go -C "$PION" build -trimpath -mod=readonly -o "$PWD/target/pion-echo" "$PWD/e2e/webtorrent/native/pion.go"
+
+//go:build ignore
+
 package main
 
 import (

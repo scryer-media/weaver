@@ -4,6 +4,9 @@
 //
 //	GOPROXY=off GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 \
 //	  go -C "$PION" build -trimpath -mod=readonly -o "$PWD/target/safari-turn" "$PWD/e2e/webtorrent/safari_turn.go"
+
+//go:build ignore
+
 package main
 
 import (

@@ -4,6 +4,9 @@
 // with go get github.com/anacrolix/torrent@v1.66.2, then build offline.
 //
 //	GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o anacrolix anacrolix.go
+
+//go:build ignore
+
 package main
 
 import (

@@ -2,6 +2,9 @@
 // Fixed BitTorrent counterpart for head_to_head.py. Build in an external
 // Go module with Pion WebRTC v4.0.0 and ICE v4.0.2, as used by the Go fixture.
 // No torrent library, disk scheduling, peer discovery or remote services.
+
+//go:build ignore
+
 package main
 
 import (
