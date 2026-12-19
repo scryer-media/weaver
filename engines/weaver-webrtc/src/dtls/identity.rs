@@ -167,8 +167,10 @@ fn certificate(
     ];
     let cn = der(0x30, &[&[6, 3, 85, 4, 3], &der(0x0c, &[b"WebRTC"])]);
     let name = der(0x30, &[&der(0x31, &[&cn])]);
+    // Valid from a day before, for a peer whose clock runs behind ours.
+    let start = now.checked_sub(DAY).ok_or(Error::Date)?;
     let expiry = now.checked_add(30 * DAY).ok_or(Error::Date)?;
-    let validity = der(0x30, &[&date(now)?, &date(expiry)?]);
+    let validity = der(0x30, &[&date(start)?, &date(expiry)?]);
     let public = der(0x30, &[P256, &der(3, &[&[0], key.public_key().as_ref()])]);
     let tbs = der(
         0x30,

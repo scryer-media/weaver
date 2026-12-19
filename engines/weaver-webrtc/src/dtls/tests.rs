@@ -67,7 +67,7 @@ fn certificate_validity_rotation_and_self_signature() {
     let (remaining, cert) = parse_x509_certificate(identity.certificate()).unwrap();
     assert!(remaining.is_empty());
     assert_eq!(cert.raw_serial().len(), 16);
-    assert_eq!(cert.validity().not_before.timestamp(), CREATED);
+    assert_eq!(cert.validity().not_before.timestamp(), CREATED - 86400);
     assert_eq!(cert.validity().not_after.timestamp(), CREATED + 30 * 86400);
     assert!(!identity.needs_rotation(CREATED + 15 * 86400 - 1));
     assert!(identity.needs_rotation(CREATED + 15 * 86400));
