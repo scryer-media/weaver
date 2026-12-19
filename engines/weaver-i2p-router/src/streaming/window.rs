@@ -559,13 +559,13 @@ impl SendWindow {
 
     pub fn acknowledge(&mut self, packet: &Packet, now: Instant) -> Result<()> {
         self.clean_since = None;
-        if let Some(ms) = packet.delay {
-            match ms {
-                0 => self.pause = None,
-                60_000.. => self.pause = Some(now + Duration::from_millis(u64::from(ms))),
-                _ => {}
-            }
-        }
+        // Every packet states whether its sender is choking: Java repeats
+        // the choke on each packet until it lifts, and i2pd sets it on the
+        // one ACK that reports a full receive queue.
+        self.pause = packet
+            .delay
+            .filter(|&ms| ms >= 60_000)
+            .map(|ms| now + Duration::from_millis(u64::from(ms)));
         let Some(through) = packet.ack else {
             return Ok(());
         };
@@ -743,8 +743,8 @@ impl SendWindow {
 
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
         let pause = self.pause.filter(|&until| until > now);
-        if self.order[LOCAL].head.is_some() || self.order[FAST].head.is_some() {
-            return Some(pause.unwrap_or(now));
+        if pause.is_none() && (self.order[LOCAL].head.is_some() || self.order[FAST].head.is_some()) {
+            return Some(now);
         }
         let Some(seq) = self.order[SENT].head else {
             return pause;
@@ -760,7 +760,9 @@ impl SendWindow {
             .probe
             .filter(|&(tail, _)| tail == seq && packet.nacks == 0)
             .map_or(due, |(_, until)| due.max(until));
-        Some(pause.map_or(due, |until| until.max(due)))
+        // A choked peer still reports its state in the ACK of the oldest
+        // packet, so its timer keeps running as the probe that asks.
+        Some(pause.map_or(due, |until| until.min(due)))
     }
 
     /// An unconfirmed group can be a lost ACK on a shared return
@@ -784,10 +786,15 @@ impl SendWindow {
     }
 
     fn due_repair(&self, now: Instant) -> Option<u32> {
-        let seq = self.order[LOCAL]
-            .head
-            .or(self.order[FAST].head)
-            .or(self.order[SENT].head)?;
+        let held = self.pause.is_some_and(|until| until > now);
+        let seq = if held {
+            self.order[SENT].head?
+        } else {
+            self.order[LOCAL]
+                .head
+                .or(self.order[FAST].head)
+                .or(self.order[SENT].head)?
+        };
         let sent = self.slots[slot(seq)].as_ref().unwrap();
         (sent.sent.is_some() && self.deadline(now)? <= now).then_some(seq)
     }
@@ -1093,6 +1100,37 @@ mod tests {
         assert_eq!(tx.deadline(at), None);
         assert!(tx.complete(seq, Some(at)));
         assert_eq!(tx.slots[slot(seq)].as_ref().unwrap().retries, 0);
+    }
+
+    #[test]
+    fn a_choke_that_drops_data_is_probed_on_the_timer_and_lifted_by_the_next_ack() {
+        let mut tx = SendWindow::new();
+        let start = Instant::now();
+        for _ in 0..4 {
+            tx.remember(message(), start, false);
+        }
+        let now = start + Duration::from_millis(100);
+        tx.acknowledge(&ack(0), now).unwrap();
+        // i2pd's ACK when its receive queue is full: packet 2 was dropped.
+        tx.acknowledge(
+            &Packet {
+                ack: Some(3),
+                nacks: vec![1, 2],
+                delay: Some(65_534),
+                ..Packet::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert!(!tx.room(now));
+        let due = start + tx.rto;
+        assert_eq!(tx.deadline(now), Some(due));
+        let (seq, _) = tx.retransmit_pending(due).unwrap().unwrap();
+        assert_eq!(seq, 1);
+        assert!(tx.complete(seq, Some(due)));
+        assert!(!tx.room(due));
+        tx.acknowledge(&ack(1), due + Duration::from_millis(100)).unwrap();
+        assert!(tx.room(due + Duration::from_millis(100)));
     }
 
     #[test]
