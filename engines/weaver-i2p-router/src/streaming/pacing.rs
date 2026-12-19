@@ -802,13 +802,18 @@ impl Pacing {
         )
     }
 
-    pub fn limits_view(&self, lane: &Lane) -> super::limits::MeterView {
-        let hops = lane.hops()?;
-        Some(hops.map(|hop| {
-            self.meters.get(&hop).map_or((0, false, 0, false), |m| {
-                (m.rate, m.loss.is_some(), m.ceiling, m.granted)
-            })
-        }))
+    pub fn limits_view(&self, lane: &Lane) -> Option<super::limits::MeterPair> {
+        let [local, lease] = lane.hops()?.map(|hop| {
+            self.meters
+                .get(&hop)
+                .map_or_else(Default::default, |m| super::limits::MeterSample {
+                    rate: m.rate,
+                    loss: m.loss.is_some(),
+                    ceiling: m.ceiling,
+                    granted: m.granted,
+                })
+        });
+        Some(super::limits::MeterPair { local, lease })
     }
 
     pub fn reserve(

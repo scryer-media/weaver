@@ -327,6 +327,10 @@ const BULK: usize = 16 << 20;
 async fn private_stream_bulk() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     assert_eq!(NETWORK, 77);
+    if std::env::var_os("WEAVER_I2P_TRACE_LIMITS").is_some_and(|on| on == "1") {
+        weaver_i2p_router::set_limit_sink(Box::new(|sample| eprintln!("{sample}")))
+            .unwrap_or_else(|_| panic!("one limit sink"));
+    }
     let fixture = Arc::new(store::Fixture::open().await);
     let control = driver::Configured::new(
         lab_net().await,

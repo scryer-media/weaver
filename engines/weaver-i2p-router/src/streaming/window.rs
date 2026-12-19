@@ -484,17 +484,16 @@ impl SendWindow {
         }
     }
 
-    pub fn limits_view(&self, now: Instant) -> super::limits::WindowView {
-        let ms = |d: Option<Duration>| d.map_or(0, |d| d.as_millis() as u64);
-        [
-            self.window as u64,
-            self.count as u64,
-            self.threshold as u64,
-            ms(self.smoothed),
-            ms(self.min_rtt(now)),
-            ms(Some(self.rto)),
-            ms(self.ack_wait()),
-        ]
+    pub fn limits_view(&self, now: Instant) -> super::limits::WindowSample {
+        super::limits::WindowSample {
+            window: self.window as u32,
+            flight: self.count as u32,
+            threshold: self.threshold as u32,
+            smoothed_rtt: self.smoothed,
+            min_rtt: self.min_rtt(now),
+            rto: self.rto,
+            ack_wait: self.ack_wait(),
+        }
     }
 
     pub fn change_path(&mut self, local: bool, remote: bool) {
