@@ -819,10 +819,12 @@ impl Hub {
         };
         // A Retry token is spent once it matches, whatever happens to the
         // request after: one refused by the challenge or capacity needs a
-        // new Retry, so one token never buys more than one key agreement
-        // attempt. The token is bound to the request's connection IDs, so
-        // the host's next attempt, under new IDs, is minted a new one in
-        // the same bucket.
+        // new Retry, so one recorded token never buys more than one key
+        // agreement attempt. One accepted past a full spent set is not
+        // recorded; its attempts are still each charged to the challenge
+        // shares and the address's handshake rate. The token is bound to
+        // the request's connection IDs, so the host's next attempt, under
+        // new IDs, is minted a new one in the same bucket.
         if let (Some(_), Some(Used::Retry(bucket))) = (initial.ephemeral(), used) {
             self.core.admission.minter.spend(bucket, offered);
         }

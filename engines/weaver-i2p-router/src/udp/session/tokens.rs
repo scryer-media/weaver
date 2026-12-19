@@ -29,12 +29,15 @@ const HOLD_MAX: u32 = 2 * EPOCH;
 /// A Retry token is accepted in the bucket it was minted in and the
 /// next: for 8 to 16 seconds.
 pub(super) const RETRY_BUCKET: u32 = 8;
-/// Retry tokens spent per bucket. Only a token that verifies is
-/// recorded, and one verifies only for the address, port, connection IDs
-/// and bucket it was minted for: the sender must have received the Retry at that
-/// address, so a spoofed source cannot add one. A full set refuses
-/// further tokens until its bucket passes, and the peer is sent a new
-/// Retry in the next one.
+/// Retry tokens recorded as spent per bucket. Only a token that verifies
+/// is recorded, and one verifies only for the address, port, connection
+/// IDs and bucket it was minted for: the sender must have received the
+/// Retry at that address, so a spoofed source cannot add one. A full set
+/// never refuses a token: one that verifies past it is accepted without
+/// being recorded, so hosts that fill a bucket keep no newcomer out. A
+/// replay of such a token names the same connection IDs and so the same
+/// pending handshake, and each attempt it makes is still charged to the
+/// challenge shares and the per-address handshake rate.
 pub(super) const SPENT: usize = 1024;
 
 // A Retry token's bucket outlives neither of the secrets it is checked
@@ -163,7 +166,7 @@ impl Minter {
         }
         let bucket = found?;
         let unspent = match self.spent.iter().flatten().find(|(b, _)| *b == bucket) {
-            Some((_, set)) => set.len() < SPENT && !set.contains(&token),
+            Some((_, set)) => !set.contains(&token),
             // After the prune every slot holds an accepted bucket, so one
             // missing from them has a free slot to be recorded in.
             None => self.spent.iter().any(Option::is_none),
@@ -171,11 +174,14 @@ impl Minter {
         unspent.then_some(bucket)
     }
 
-    /// Records a token `check` accepted, so it is never accepted again.
-    /// A bucket with no slot takes the one furthest from it.
+    /// Records a token `check` accepted, so it is never accepted again,
+    /// while its bucket's set has room. A bucket with no slot takes the
+    /// one furthest from it.
     pub fn spend(&mut self, bucket: u32, token: u64) {
         if let Some((_, set)) = self.spent.iter_mut().flatten().find(|(b, _)| *b == bucket) {
-            set.insert(token);
+            if set.len() < SPENT {
+                set.insert(token);
+            }
             return;
         }
         // A free slot ranks above every held one.
@@ -605,24 +611,46 @@ mod tests {
         assert!(minter.check(addr(1), other, fresh, start).is_some());
     }
 
+    // Hosts that spend a bucket's whole set keep no newcomer out: its
+    // token is accepted without being recorded, the set stays at its
+    // bound, and a token that was recorded is still refused.
     #[test]
-    fn a_full_spent_set_refuses_tokens_until_its_bucket_passes() {
+    fn a_full_spent_set_accepts_a_newcomers_token_and_still_refuses_a_recorded_one() {
         let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(5);
         let start = env.now();
         let mut minter = Minter::default();
         minter.rotate(&mut env, start);
-        let peer = |n: usize| SocketAddr::from(([198, 51, 100, n as u8], 9000 + n as u16));
+        let peer = |n: usize| {
+            let [high, low] = u16::try_from(n).unwrap().to_be_bytes();
+            SocketAddr::from(([198, 51, high, low], 9000))
+        };
+        let ids = |n: usize| Ids {
+            local: n as u64,
+            remote: 1 << 32 | n as u64,
+        };
+        let mut recorded = Vec::new();
         for n in 0..SPENT {
-            let (token, _) = minter.mint(peer(n), IDS, start).unwrap();
-            let bucket = minter.check(peer(n), IDS, token, start).unwrap();
+            let (token, _) = minter.mint(peer(n), ids(n), start).unwrap();
+            let bucket = minter.check(peer(n), ids(n), token, start).unwrap();
             minter.spend(bucket, token);
+            recorded.push(token);
         }
-        let (token, _) = minter.mint(peer(SPENT), IDS, start).unwrap();
-        assert_eq!(minter.check(peer(SPENT), IDS, token, start), None);
-        // The next bucket mints a new token with room to spend it.
-        let next = start + secs(RETRY_BUCKET);
-        let (token, _) = minter.mint(peer(SPENT), IDS, next).unwrap();
-        assert!(minter.check(peer(SPENT), IDS, token, next).is_some());
+        let newcomer = SPENT;
+        let (token, _) = minter.mint(peer(newcomer), ids(newcomer), start).unwrap();
+        let bucket = minter
+            .check(peer(newcomer), ids(newcomer), token, start)
+            .expect("the newcomer's token");
+        minter.spend(bucket, token);
+        let held: usize = minter
+            .spent
+            .iter()
+            .flatten()
+            .map(|(_, set)| set.len())
+            .sum();
+        assert_eq!(held, SPENT);
+        for (n, token) in recorded.into_iter().enumerate() {
+            assert_eq!(minter.check(peer(n), ids(n), token, start), None, "{n}");
+        }
     }
 
     #[test]
