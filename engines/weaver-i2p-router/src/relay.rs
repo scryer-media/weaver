@@ -11,6 +11,7 @@ mod tests;
 use crate::{
     Capabilities, Env, Family, RouterHash,
     budget::{Budget, Charge, Class},
+    driver::metrics::Discard,
     tcp::{self, Limits, Shared, Tcp},
     tunnels::{Pool, Transport},
     udp::Limit,
@@ -456,23 +457,30 @@ impl Relay {
             .payload
             .first_chunk::<4>()
             .is_some_and(|id| self.table.contains_key(&u32::from_be_bytes(*id)));
-        let totals = if known {
-            &*self.shared.metrics.transit
-        } else {
-            &self.shared.metrics.unclassified
-        };
+        let metrics = &self.shared.metrics;
         if !self.input.admit(now, n + 64) {
-            totals.discarded(n);
+            if known {
+                metrics.transit.discarded(n);
+            } else {
+                metrics.unclassified.discarded(Discard::Busy, n);
+            }
             self.stats.dropped += 1;
             return Ok(Vec::new());
         }
-        totals.received(n);
+        if known {
+            metrics.transit.received(n);
+        } else {
+            metrics.unclassified.received(n);
+        }
         self.stats.received += n as u64;
         self.process(env, link.peer(), message).inspect_err(|_| {
             if known {
                 self.shared.metrics.transit.discarded(n);
             } else {
-                self.shared.metrics.unclassified.discarded(n);
+                self.shared
+                    .metrics
+                    .unclassified
+                    .discarded(Discard::UnknownTunnel, n);
             }
         })
     }

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::driver::metrics::Discard;
 use crate::{
     RouteKey, RouterHash,
     sim::{SimEnv, Simulation},
@@ -131,6 +132,10 @@ async fn unreadable_packets_never_count_as_stream_traffic() {
     let next = f.pump.input.try_recv().unwrap();
     f.pump.event(next).await.unwrap();
     assert_eq!(f.pump.counts.unclassified.read().discarded, 10 * len as u64);
+    // A tag no session holds, too short to open one.
+    let discards = f.pump.counts.unclassified.discards();
+    assert_eq!(discards.messages(Discard::NoSession), 10);
+    assert_eq!(discards.bytes(Discard::NoSession), 10 * len as u64);
     assert!(matches!(
         f.pump.buffered.pop_front(),
         Some(Input::Lookup(..))
@@ -596,6 +601,9 @@ async fn an_existing_session_message_delivered_twice_reaches_the_streams_once() 
     f.pump.event(packet()).await.unwrap();
     assert_eq!(f.pump.counts.streams.read().received, len as u64);
     assert_eq!(f.pump.counts.unclassified.read().discarded, len as u64);
+    let discards = f.pump.counts.unclassified.discards();
+    assert_eq!(discards.bytes(Discard::NoSession), len as u64);
+    assert_eq!(discards.bytes(Discard::SessionFailed), 0);
     assert_eq!(f.budget.used(Class::Reassembly), baseline);
     // The session still carries the next message.
     let next = remote

@@ -240,7 +240,7 @@ impl Pool {
             };
             let msg = incoming.msg;
             if weaver_i2p_proto::i2np::expired(msg.expiration_ms, ms) {
-                return Err(Error::Message);
+                return Err(Error::Stale);
             }
             deliver(self, owner, id, msg, incoming);
         }

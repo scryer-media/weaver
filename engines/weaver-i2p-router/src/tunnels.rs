@@ -66,6 +66,8 @@ pub enum Error {
     TooLong,
     #[error("invalid tunnel message")]
     Message,
+    #[error("tunnel message past its expiry")]
+    Stale,
     #[error("repeated tunnel message")]
     Replay,
     #[error("random identifier unavailable")]

@@ -3,7 +3,7 @@
 
 use super::{catalog as f, encode::Encoder};
 use weaver_server_core::proxies::network_metrics::i2p::{
-    Class, DialOutcomes, DropReason, FIRST_ANSWER_BOUNDS, Reason, Snapshot, State,
+    Class, DialOutcomes, Discard, DropReason, FIRST_ANSWER_BOUNDS, Reason, Snapshot, State,
 };
 
 // Derive the full label set and the exhaustive match together. A new router
@@ -168,6 +168,36 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         out.sample(&f::I2P_MESSAGE_QUEUED_BYTES, &labels, bytes.queued);
         out.sample(&f::I2P_MESSAGE_RECEIVED_BYTES, &labels, bytes.received);
         out.sample(&f::I2P_MESSAGE_DISCARDED_BYTES, &labels, bytes.discarded);
+    }
+    for reason in Discard::ALL {
+        let label = match reason {
+            Discard::Malformed => "malformed",
+            Discard::Expired => "expired",
+            Discard::UnknownTunnel => "unknown_tunnel",
+            Discard::EndedTunnel => "ended_tunnel",
+            Discard::NotForUs => "not_for_us",
+            Discard::NoSession => "no_session",
+            Discard::SessionFailed => "session_failed",
+            Discard::Replayed => "replayed",
+            Discard::UnknownSender => "unknown_sender",
+            Discard::LeaseSet => "lease_set",
+            Discard::Unexpected => "unexpected",
+            Discard::Reply => "reply",
+            Discard::Build => "build",
+            Discard::Busy => "busy",
+            Discard::Stopped => "stopped",
+        };
+        let labels = [("reason", label)];
+        out.sample(
+            &f::I2P_UNCLASSIFIED_DISCARDS,
+            &labels,
+            d.discards.messages(reason),
+        );
+        out.sample(
+            &f::I2P_UNCLASSIFIED_DISCARD_BYTES,
+            &labels,
+            d.discards.bytes(reason),
+        );
     }
 
     let builds = &d.builds;

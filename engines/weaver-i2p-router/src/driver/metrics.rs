@@ -41,7 +41,7 @@ pub(crate) struct Links {
     tcp_framing: AtomicU64,
     udp_framing: AtomicU64,
     pub(crate) direct_directory: Totals,
-    pub(crate) unclassified: Totals,
+    pub(crate) unclassified: Unclassified,
     pub(crate) transit: Arc<Totals>,
 }
 impl Links {
@@ -365,6 +365,125 @@ impl Drops {
             *n = n.saturating_add(m);
         }
         self
+    }
+}
+
+/// Why an inbound message that no other purpose claimed was discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discard {
+    /// It could not be parsed at the layer that received it.
+    Malformed,
+    /// The message, or a clove inside it, was past its expiry.
+    Expired,
+    /// Tunnel data for a tunnel this router neither ends nor relays.
+    UnknownTunnel,
+    /// It came through one of this router's inbound tunnels after the
+    /// tunnel, or its address's use of it, had ended.
+    EndedTunnel,
+    /// It belonged to another address, carried a clove for another
+    /// destination, or named this destination as its sender.
+    NotForUs,
+    /// Garlic whose tag no session holds, and that no new-session key opens.
+    NoSession,
+    /// Garlic whose tag a session holds, that the session could not open.
+    SessionFailed,
+    /// A repeated tunnel packet or new-session message.
+    Replayed,
+    /// No session or lease set named the sender.
+    UnknownSender,
+    /// A lease set it carried failed verification or did not match its
+    /// session.
+    LeaseSet,
+    /// A message or clove type this router does not take there.
+    Unexpected,
+    /// A lookup, verification or publication reply that fits no request.
+    Reply,
+    /// Garlic sent over a link that was not a build request this router
+    /// could take.
+    Build,
+    /// A capacity or rate limit.
+    Busy,
+    /// The router or the address was stopping.
+    Stopped,
+}
+
+impl Discard {
+    pub const ALL: [Self; 15] = [
+        Self::Malformed,
+        Self::Expired,
+        Self::UnknownTunnel,
+        Self::EndedTunnel,
+        Self::NotForUs,
+        Self::NoSession,
+        Self::SessionFailed,
+        Self::Replayed,
+        Self::UnknownSender,
+        Self::LeaseSet,
+        Self::Unexpected,
+        Self::Reply,
+        Self::Build,
+        Self::Busy,
+        Self::Stopped,
+    ];
+}
+
+/// Discarded messages and their bytes, by reason.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Discards {
+    messages: [u64; Discard::ALL.len()],
+    bytes: [u64; Discard::ALL.len()],
+}
+
+impl From<[[u64; Discard::ALL.len()]; 2]> for Discards {
+    /// Message counts, then byte counts, in the order of [`Discard::ALL`].
+    fn from([messages, bytes]: [[u64; Discard::ALL.len()]; 2]) -> Self {
+        Self { messages, bytes }
+    }
+}
+
+impl Discards {
+    pub fn messages(&self, reason: Discard) -> u64 {
+        self.messages[reason as usize]
+    }
+    pub fn bytes(&self, reason: Discard) -> u64 {
+        self.bytes[reason as usize]
+    }
+    pub(crate) fn merged(mut self, other: &Self) -> Self {
+        for (n, m) in self.messages.iter_mut().zip(other.messages) {
+            *n = n.saturating_add(m);
+        }
+        for (n, m) in self.bytes.iter_mut().zip(other.bytes) {
+            *n = n.saturating_add(m);
+        }
+        self
+    }
+}
+
+/// Totals for messages no other purpose claimed. Each discard names why.
+#[derive(Default)]
+pub(crate) struct Unclassified {
+    totals: Totals,
+    messages: [AtomicU64; Discard::ALL.len()],
+    bytes: [AtomicU64; Discard::ALL.len()],
+}
+
+impl Unclassified {
+    pub(crate) fn received(&self, n: usize) {
+        self.totals.received(n);
+    }
+    pub(crate) fn discarded(&self, reason: Discard, n: usize) {
+        self.totals.discarded(n);
+        self.messages[reason as usize].fetch_add(1, Relaxed);
+        self.bytes[reason as usize].fetch_add(n as u64, Relaxed);
+    }
+    pub(crate) fn read(&self) -> MessageBytes {
+        self.totals.read()
+    }
+    pub(crate) fn discards(&self) -> Discards {
+        Discards {
+            messages: std::array::from_fn(|i| self.messages[i].load(Relaxed)),
+            bytes: std::array::from_fn(|i| self.bytes[i].load(Relaxed)),
+        }
     }
 }
 
@@ -734,7 +853,7 @@ pub struct StreamEvents {
 pub(crate) struct AddressBytes {
     pub(crate) streams: Totals,
     pub(crate) directory: Totals,
-    pub(crate) unclassified: Totals,
+    pub(crate) unclassified: Unclassified,
     stream_resend_bytes: AtomicU64,
     // Indexed by `LeaseEvent`.
     lease_sets: [AtomicU64; 12],

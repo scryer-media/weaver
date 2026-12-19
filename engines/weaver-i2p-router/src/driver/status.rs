@@ -113,6 +113,8 @@ pub struct Diagnostics {
     pub transit: MessageBytes,
     pub upkeep: MessageBytes,
     pub unclassified: MessageBytes,
+    /// The unclassified discards, by reason.
+    pub discards: metrics::Discards,
     pub memory: budget::Snapshot,
     pub builds: tunnels::Snapshot,
     /// Hops that refused a build, by the class of their refusal.
@@ -212,6 +214,10 @@ impl Active<'_> {
                 bytes.discarded += self.counts.unclassified.read().discarded;
                 bytes
             },
+            discards: links
+                .unclassified
+                .discards()
+                .merged(&self.counts.unclassified.discards()),
             memory: self.owner.budget.snapshot(),
             builds,
             build_refusals: self.progress.refusals,

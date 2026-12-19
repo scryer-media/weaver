@@ -822,9 +822,9 @@ impl<E: Env + Sync> Pump<E> {
                             };
                             let mut received = match crypto.receive(wire.message(), now) {
                                 Ok(received) => received,
-                                Err(error) => {
-                                    frames.push((bytes, Err(error)));
-                                    if error == Error::Down {
+                                Err(dropped) => {
+                                    frames.push((bytes, Err(dropped)));
+                                    if dropped.error == Error::Down {
                                         break;
                                     }
                                     continue;
@@ -858,10 +858,10 @@ impl<E: Env + Sync> Pump<E> {
                 for (bytes, result) in frames {
                     let (received, decoded, charge) = match result {
                         Ok(item) => item,
-                        Err(error) => {
-                            self.counts.unclassified.discarded(bytes);
-                            if error == Error::Down {
-                                return Err(error);
+                        Err(dropped) => {
+                            self.counts.unclassified.discarded(dropped.reason, bytes);
+                            if dropped.error == Error::Down {
+                                return Err(dropped.error);
                             }
                             continue;
                         }

@@ -3,9 +3,9 @@
 
 use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
-    BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, DialOutcomes, Dials, Drops,
-    Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot, State,
-    StreamEvents, Usage,
+    BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, DialOutcomes, Dials, Discards,
+    Drops, Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot,
+    State, StreamEvents, Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -131,6 +131,10 @@ pub(super) fn sample_i2p() -> Snapshot {
             received: 97,
             discarded: 98,
         },
+        discards: Discards::from([
+            std::array::from_fn(|i| 301 + i as u64),
+            std::array::from_fn(|i| 321 + i as u64),
+        ]),
         builds: Builds {
             attempted: 150,
             success: 23,
@@ -343,6 +347,36 @@ message_discarded_bytes_total{purpose="relayed"} 95
 message_queued_bytes_total{purpose="unclassified"} 96
 message_received_bytes_total{purpose="unclassified"} 97
 message_discarded_bytes_total{purpose="unclassified"} 98
+unclassified_discards_total{reason="malformed"} 301
+unclassified_discard_bytes_total{reason="malformed"} 321
+unclassified_discards_total{reason="expired"} 302
+unclassified_discard_bytes_total{reason="expired"} 322
+unclassified_discards_total{reason="unknown_tunnel"} 303
+unclassified_discard_bytes_total{reason="unknown_tunnel"} 323
+unclassified_discards_total{reason="ended_tunnel"} 304
+unclassified_discard_bytes_total{reason="ended_tunnel"} 324
+unclassified_discards_total{reason="not_for_us"} 305
+unclassified_discard_bytes_total{reason="not_for_us"} 325
+unclassified_discards_total{reason="no_session"} 306
+unclassified_discard_bytes_total{reason="no_session"} 326
+unclassified_discards_total{reason="session_failed"} 307
+unclassified_discard_bytes_total{reason="session_failed"} 327
+unclassified_discards_total{reason="replayed"} 308
+unclassified_discard_bytes_total{reason="replayed"} 328
+unclassified_discards_total{reason="unknown_sender"} 309
+unclassified_discard_bytes_total{reason="unknown_sender"} 329
+unclassified_discards_total{reason="lease_set"} 310
+unclassified_discard_bytes_total{reason="lease_set"} 330
+unclassified_discards_total{reason="unexpected"} 311
+unclassified_discard_bytes_total{reason="unexpected"} 331
+unclassified_discards_total{reason="reply"} 312
+unclassified_discard_bytes_total{reason="reply"} 332
+unclassified_discards_total{reason="build"} 313
+unclassified_discard_bytes_total{reason="build"} 333
+unclassified_discards_total{reason="busy"} 314
+unclassified_discard_bytes_total{reason="busy"} 334
+unclassified_discards_total{reason="stopped"} 315
+unclassified_discard_bytes_total{reason="stopped"} 335
 path_selection_misses_total 17
 tunnel_build_attempts_total 150
 tunnel_builds_total{result="success"} 23

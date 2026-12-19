@@ -1307,6 +1307,15 @@ async fn independent_session_lifetimes_and_no_directory_oracle() {
         .unwrap();
     assert_eq!(a.tcp.shared.metrics.unclassified.read().discarded, 3);
     assert_eq!(
+        a.tcp
+            .shared
+            .metrics
+            .unclassified
+            .discards()
+            .bytes(crate::driver::metrics::Discard::Malformed),
+        3
+    );
+    assert_eq!(
         a.tcp.shared.metrics.direct_directory.read().discarded,
         rejected
     );

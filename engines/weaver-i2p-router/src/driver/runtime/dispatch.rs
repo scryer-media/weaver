@@ -3,6 +3,29 @@
 
 //! Authenticated link input, nested tunnel messages and worker completions.
 use super::*;
+use crate::driver::metrics::Discard;
+
+/// Why tunnel data at one of this router's inbound endpoints was refused.
+fn endpoint_discard(error: &tunnels::Error) -> Discard {
+    match error {
+        tunnels::Error::Expired => Discard::EndedTunnel,
+        tunnels::Error::Stale => Discard::Expired,
+        tunnels::Error::Replay => Discard::Replayed,
+        tunnels::Error::Scope => Discard::NotForUs,
+        tunnels::Error::Full | tunnels::Error::Budget(_) => Discard::Busy,
+        tunnels::Error::Random | tunnels::Error::Clock => Discard::Stopped,
+        tunnels::Error::Unknown => Discard::UnknownTunnel,
+        tunnels::Error::Path
+        | tunnels::Error::Delivery
+        | tunnels::Error::Fragment
+        | tunnels::Error::TooLong
+        | tunnels::Error::Message
+        | tunnels::Error::Build(_)
+        | tunnels::Error::Codec(_)
+        | tunnels::Error::Link(_)
+        | tunnels::Error::Datagram(_) => Discard::Malformed,
+    }
+}
 
 impl StateLoop {
     fn build(
@@ -29,7 +52,7 @@ impl StateLoop {
                         metrics.transit.received(bytes);
                     }
                 } else if encrypted {
-                    metrics.unclassified.discarded(bytes);
+                    metrics.unclassified.discarded(Discard::Build, bytes);
                 } else {
                     metrics.transit.discarded(bytes);
                 }
@@ -38,7 +61,7 @@ impl StateLoop {
         } else {
             let metrics = &a.tcp.shared.metrics;
             if encrypted {
-                metrics.unclassified.discarded(bytes);
+                metrics.unclassified.discarded(Discard::Build, bytes);
             } else {
                 metrics.transit.discarded(bytes);
             }
@@ -67,7 +90,7 @@ impl StateLoop {
         let metrics = &a.tcp.shared.metrics;
         let bytes = wire.len();
         let Ok(msg) = Message::parse(Header::Short, wire, 65535) else {
-            metrics.unclassified.discarded(bytes);
+            metrics.unclassified.discarded(Discard::Malformed, bytes);
             return Ok(());
         };
         let ms = tcp::wall(env)?;
@@ -79,7 +102,7 @@ impl StateLoop {
                 MessageType::VariableTunnelBuild
                 | MessageType::TunnelBuild
                 | MessageType::ShortTunnelBuild => a.tunnels.upkeep.discarded(bytes),
-                _ => metrics.unclassified.discarded(bytes),
+                _ => metrics.unclassified.discarded(Discard::Expired, bytes),
             }
             return Ok(());
         }
@@ -131,7 +154,7 @@ impl StateLoop {
             }
             MessageType::TunnelData => {
                 let Ok(mut body) = <[u8; 1028]>::try_from(msg.payload) else {
-                    metrics.unclassified.discarded(bytes);
+                    metrics.unclassified.discarded(Discard::Malformed, bytes);
                     return Ok(());
                 };
                 // An unkeyed filter means the source failed: stop.
@@ -177,7 +200,7 @@ impl StateLoop {
                                     | MessageType::DatabaseStore
                                     | MessageType::DeliveryStatus
                             );
-                            if let Err(error) = addr.receive_packet(
+                            if let Err(dropped) = addr.receive_packet(
                                 env,
                                 owner,
                                 id,
@@ -188,9 +211,9 @@ impl StateLoop {
                                 if directory {
                                     a.counts.directory.discarded(size);
                                 } else {
-                                    metrics.unclassified.discarded(size);
+                                    metrics.unclassified.discarded(dropped.reason, size);
                                 }
-                                if matches!(error, address::Error::Busy) {
+                                if dropped.error == address::Error::Busy {
                                     metrics.discard(size);
                                 }
                             }
@@ -199,8 +222,10 @@ impl StateLoop {
                 );
                 if matches!(received, Err(tunnels::Error::Unknown)) {
                     self.forward(a, env, port, &msg);
-                } else if received.is_err() {
-                    metrics.unclassified.discarded(bytes);
+                } else if let Err(error) = received {
+                    metrics
+                        .unclassified
+                        .discarded(endpoint_discard(&error), bytes);
                 }
             }
             MessageType::TunnelGateway => {
@@ -208,10 +233,10 @@ impl StateLoop {
             }
             MessageType::DeliveryStatus => {
                 if !matches!(a.relay.acknowledge(env, port, &msg), Ok(true)) {
-                    metrics.unclassified.discarded(bytes);
+                    metrics.unclassified.discarded(Discard::Reply, bytes);
                 }
             }
-            _ => metrics.unclassified.discarded(bytes),
+            _ => metrics.unclassified.discarded(Discard::Unexpected, bytes),
         }
         Ok(())
     }

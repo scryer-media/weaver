@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use crate::{address::records::Keys, directory::Verified, sim::SimEnv, tunnels};
+use crate::{
+    address::records::Keys, directory::Verified, driver::metrics::Discard, sim::SimEnv, tunnels,
+};
 use weaver_i2p_proto::{
     build::participate,
     noise::{ChaChaPoly, X25519},
@@ -617,11 +619,19 @@ async fn replaced_inbound_delivers_only_for_its_owner_until_expiry_or_close() {
             ..message(kind, &[0, 0, 0, 8, 1, 1, 1, 1, 1, 1, 1, 1])
         };
         let garlic = packet(MessageType::Garlic);
-        assert!(f.addr.receive(&f.env, Owner::Router, old, garlic).is_err());
-        assert!(
+        let reason = |f: &mut Fixture, owner, msg| {
             f.addr
-                .receive(&f.env, owner, old, packet(MessageType::DeliveryStatus))
-                .is_err()
+                .receive_packet(&f.env, owner, old, msg, None, None)
+                .err()
+                .map(|d| d.reason)
+        };
+        assert_eq!(
+            reason(&mut f, Owner::Router, garlic),
+            Some(Discard::NotForUs)
+        );
+        assert_eq!(
+            reason(&mut f, owner, packet(MessageType::DeliveryStatus)),
+            Some(Discard::EndedTunnel)
         );
         f.sim.advance(Duration::from_secs(89));
         f.addr.receive(&f.env, owner, old, garlic).unwrap();
@@ -631,7 +641,7 @@ async fn replaced_inbound_delivers_only_for_its_owner_until_expiry_or_close() {
             f.sim.advance(Duration::from_secs(1));
             f.pool.expire(f.env.now());
         }
-        assert!(f.addr.receive(&f.env, owner, old, garlic).is_err());
+        assert_eq!(reason(&mut f, owner, garlic), Some(Discard::EndedTunnel));
         assert!(f.pool.details(old, owner, true, f.env.now()).is_err());
         assert!(f.pool.details(next, owner, true, f.env.now()).is_ok());
     }
