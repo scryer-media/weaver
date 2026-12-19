@@ -85,7 +85,7 @@ impl Hop {
         let request = Message::parse(Header::Short, &self.request, 4096).unwrap();
         let result = participate::Request::open(&request, record.hash(), &self.key, now)
             .unwrap()
-            .respond(0, &[11; 199], now)
+            .respond(weaver_i2p_proto::build::Code::Agree, &[11; 199], now)
             .unwrap();
         let reply = Message {
             kind: result.kind,

@@ -79,7 +79,7 @@ impl Peer {
         let request = Message::parse(Header::Short, &self.wire, 2048).unwrap();
         let output = participate::Request::open(&request, self.peer(), &self.key, NOW)
             .unwrap()
-            .respond_with_bandwidth(code, &[23; 199], NOW, available)
+            .respond_with_bandwidth(build::Code::from_wire(code), &[23; 199], NOW, available)
             .unwrap();
         Message {
             kind: output.kind,

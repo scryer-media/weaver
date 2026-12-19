@@ -33,7 +33,44 @@ pub enum Error {
     InvalidReply,
     Expired,
     Crypto,
-    Rejected { hop: usize, code: u8 },
+    Rejected { hop: usize, code: Code },
+}
+
+/// A hop's tunnel build reply code. 0 agrees; Java and i2pd send 30 for
+/// any refusal, and Java defines 10, 20 and 50 as well. A code with no
+/// name is kept as it came.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Code {
+    Agree,
+    Probabilistic,
+    Transient,
+    Bandwidth,
+    Critical,
+    Unknown(u8),
+}
+
+impl Code {
+    pub fn from_wire(code: u8) -> Self {
+        match code {
+            0 => Self::Agree,
+            10 => Self::Probabilistic,
+            20 => Self::Transient,
+            30 => Self::Bandwidth,
+            50 => Self::Critical,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub fn wire(self) -> u8 {
+        match self {
+            Self::Agree => 0,
+            Self::Probabilistic => 10,
+            Self::Transient => 20,
+            Self::Bandwidth => 30,
+            Self::Critical => 50,
+            Self::Unknown(code) => code,
+        }
+    }
 }
 
 /// The status code each hop wrote into its reply slot, in path order; 0
@@ -46,20 +83,20 @@ pub struct Replies {
 
 impl Replies {
     /// The codes of the first [`MAX`] hops, in path order.
-    pub fn from_codes(codes: &[u8]) -> Self {
+    pub fn from_codes(codes: &[Code]) -> Self {
         let mut replies = Self::default();
         for (slot, &code) in replies.codes.iter_mut().zip(codes) {
-            *slot = code;
+            *slot = code.wire();
             replies.len += 1;
         }
         replies
     }
 
     /// Each hop's index in the path and its code.
-    pub fn iter(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (usize, Code)> + '_ {
         self.codes[..usize::from(self.len)]
             .iter()
-            .copied()
+            .map(|&code| Code::from_wire(code))
             .enumerate()
     }
 }
@@ -354,7 +391,10 @@ impl Request {
                 codes.len += 1;
             }
             if code != 0 {
-                rejection.get_or_insert(Error::Rejected { hop: index, code });
+                rejection.get_or_insert(Error::Rejected {
+                    hop: index,
+                    code: Code::from_wire(code),
+                });
             } else if self.minimums[index] > 0
                 && let Some(grant) =
                     participate::options::grant(&body[2..2 + len], self.minimums[index])?

@@ -84,7 +84,9 @@ fn mixed_roles_recover_the_creators_keys_through_cover_and_both_wrappers() {
                     hops.get(i + 1).map_or(88, |h| h.receive_id)
                 );
                 let reply_id = request.reply_id();
-                let output = request.respond(0, &[88; 199], NOW).unwrap();
+                let output = request
+                    .respond(build::Code::Agree, &[88; 199], NOW)
+                    .unwrap();
                 if role == Role::Endpoint {
                     assert_eq!(output.kind, MessageType::Garlic);
                     assert_eq!(output.tunnel, Some(88));
@@ -124,7 +126,10 @@ fn randomized_demand_uses_only_authenticated_positive_grants_and_honors_refusals
         (
             50_000,
             [Some(60), Some(1), Some(55)],
-            Err(Error::Rejected { hop: 1, code: 30 }),
+            Err(Error::Rejected {
+                hop: 1,
+                code: build::Code::Bandwidth,
+            }),
         ),
     ] {
         let (creator, mut wire) = build::Request::create_with_bandwidth(
@@ -158,7 +163,12 @@ fn randomized_demand_uses_only_authenticated_positive_grants_and_honors_refusals
                 request.bandwidth = Bandwidth::default();
             }
             let reply = request
-                .respond_with_bandwidth(0, &[91; 199], NOW, capacity[i].unwrap_or_default())
+                .respond_with_bandwidth(
+                    build::Code::Agree,
+                    &[91; 199],
+                    NOW,
+                    capacity[i].unwrap_or_default(),
+                )
                 .unwrap();
             wire = reply.payload;
             id = reply.id;
@@ -198,7 +208,11 @@ fn refusal_is_authenticated_through_the_remaining_hops_and_local_gateway() {
         for (i, h) in hops.iter().enumerate() {
             let request =
                 Request::open(&message(kind, id, &wire), h.hash, &key(i as u8 + 1), NOW).unwrap();
-            let status = if rejected == i { 30 } else { 0 };
+            let status = if rejected == i {
+                build::Code::Bandwidth
+            } else {
+                build::Code::Agree
+            };
             let reply = request.respond(status, &[91; 199], NOW).unwrap();
             assert_eq!(reply.layer.is_some(), rejected != i);
             wire = reply.payload;
@@ -208,7 +222,9 @@ fn refusal_is_authenticated_through_the_remaining_hops_and_local_gateway() {
         assert_eq!(kind, MessageType::OutboundTunnelBuildReply);
         assert_eq!(id, REPLY);
         let result = creator.finish(&message(kind, id, &wire), NOW);
-        assert!(matches!(result, Err(Error::Rejected { hop, code: 30 }) if hop == rejected));
+        assert!(
+            matches!(result, Err(Error::Rejected { hop, code: build::Code::Bandwidth }) if hop == rejected)
+        );
     }
 }
 
@@ -298,11 +314,11 @@ fn encrypted_minutes_and_outer_expiration_are_independent() {
     assert!(
         open(&wire)
             .unwrap()
-            .respond(0, &[0; 199], NOW + 75_000)
+            .respond(build::Code::Agree, &[0; 199], NOW + 75_000)
             .is_ok()
     );
     assert!(matches!(
-        request.respond(0, &[0; 199], NOW + 75_001),
+        request.respond(build::Code::Agree, &[0; 199], NOW + 75_001),
         Err(Error::Expired)
     ));
     let msg = message(MessageType::ShortTunnelBuild, 19, &wire);
@@ -320,7 +336,13 @@ fn unsupported_cipher_or_insufficient_bandwidth_never_installs_a_layer() {
     plain[43] = 1;
     let request = open(&encrypted(&plain)).unwrap();
     assert!(!request.supported());
-    assert!(request.respond(0, &[7; 199], NOW).unwrap().layer.is_none());
+    assert!(
+        request
+            .respond(build::Code::Agree, &[7; 199], NOW)
+            .unwrap()
+            .layer
+            .is_none()
+    );
     plain[43] = 0;
     let options = b"\x01l=\x0290;\x01m=\x0220;\x01r=\x0240;";
     plain[57] = options.len() as u8;
@@ -331,7 +353,7 @@ fn unsupported_cipher_or_insufficient_bandwidth_never_installs_a_layer() {
         let key = request.pending.reply_key.clone();
         let ad = request.pending.ad;
         let output = request
-            .respond_with_bandwidth(0, &[7; 199], NOW, available)
+            .respond_with_bandwidth(build::Code::Agree, &[7; 199], NOW, available)
             .unwrap();
         let mut reply = output.payload[1..].to_vec();
         ChaChaPoly::new(&key)

@@ -163,7 +163,10 @@ impl Lab {
         } else {
             assert!(matches!(
                 result,
-                Err(build::Error::Rejected { hop: 0, code: 30 })
+                Err(build::Error::Rejected {
+                    hop: 0,
+                    code: build::Code::Bandwidth
+                })
             ))
         }
     }

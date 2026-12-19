@@ -47,7 +47,7 @@ fn full_and_counted_ecies_reply_uses_zero_nonce_and_independent_cbc_masks() {
                 MessageType::VariableTunnelBuildReply,
             )
         };
-        for code in [0, 30] {
+        for code in [crate::build::Code::Agree, crate::build::Code::Bandwidth] {
             let (wire, state) = packet(count, &explicit_keys(0x40));
             let request = parse(kind, &wire).unwrap();
             assert_eq!(request.role(), Role::Endpoint);
@@ -58,7 +58,7 @@ fn full_and_counted_ecies_reply_uses_zero_nonce_and_independent_cbc_masks() {
             assert_eq!(result.id, REPLY);
             assert_eq!(result.tunnel, Some(2));
             assert_eq!(result.payload.len(), wire.len());
-            if code == 0 {
+            if code == crate::build::Code::Agree {
                 let layer = result.layer.unwrap();
                 assert!(*layer.layer_key == [10; 32]);
                 assert!(*layer.iv_key == [11; 32]);
@@ -92,7 +92,7 @@ fn full_and_counted_ecies_reply_uses_zero_nonce_and_independent_cbc_masks() {
                         .unwrap();
                     assert_eq!(clear.len(), 512);
                     assert_eq!(clear[..2], [0; 2]);
-                    assert_eq!(clear[511], code);
+                    assert_eq!(clear[511], code.wire());
                 } else {
                     aes.decrypt(Some([13; 16]), &mut clear).unwrap();
                     assert_eq!(clear, [164; LONG]);
@@ -115,7 +115,9 @@ fn gateway_accepts_a_large_local_clove_and_forwards_original_framing() {
     let request = parse(MessageType::Garlic, &wrapped).unwrap();
     assert_eq!(request.role(), Role::Gateway);
     assert!(request.duplicate_key() == parse(kind, &wire).unwrap().duplicate_key());
-    let forwarded = request.respond(0, &[26; 199], NOW).unwrap();
+    let forwarded = request
+        .respond(crate::build::Code::Agree, &[26; 199], NOW)
+        .unwrap();
     assert_eq!(forwarded.kind, kind);
     assert_eq!(forwarded.tunnel, None);
     assert_eq!(forwarded.payload[0], 8);

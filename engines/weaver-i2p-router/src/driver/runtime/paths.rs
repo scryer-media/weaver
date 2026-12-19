@@ -799,7 +799,10 @@ fn a_build_credits_every_hop_a_refusal_one_hop_and_silence_a_share_of_each() {
     );
     assert_eq!(build.declined(false).count(), 0);
     // Hops 1 and 3 refuse with different classes; hop 2 agreed.
-    let codes = weaver_i2p_proto::build::Replies::from_codes(&[30, 0, 50]);
+    let codes = {
+        use weaver_i2p_proto::build::{Code, Replies};
+        Replies::from_codes(&[Code::Bandwidth, Code::Agree, Code::Critical])
+    };
     build.refused = Some(recovery::Replies::of(&build.hops, &codes));
     let agreed = Outcome::Agreed { ms: 40 };
     assert_eq!(
