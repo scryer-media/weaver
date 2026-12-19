@@ -68,6 +68,10 @@ pub(crate) const ADDRESS_DIRECTORY: usize = 16 * 1024;
 /// table: what an idle stream holds as its destination's only stream.
 /// What a stream buffers is charged as it is held.
 pub(crate) const STREAM_BYTES: usize = crate::streaming::IDLE_STREAM_BYTES;
+/// Pending dials may hold this fraction of the general Control bytes, so
+/// the other Control users leave them room and the table's limit, not a
+/// failed charge, is what refuses a dial. Nothing is reserved for them.
+const DIAL_SHARE: usize = 16;
 
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.
@@ -413,9 +417,10 @@ impl Budget {
     }
 
     /// The dials one address may hold pending: its even share of the
-    /// general Control bytes at `DIAL_BYTES` each, and always at least one.
+    /// dials' part of the general Control bytes, at `DIAL_BYTES` each, and
+    /// always at least one.
     pub(crate) fn dials_per_address(&self) -> usize {
-        self.share(Class::Control, crate::address::DIAL_BYTES)
+        self.share(Class::Control, DIAL_SHARE * crate::address::DIAL_BYTES)
             .max(1)
     }
 

@@ -230,19 +230,14 @@ async fn publication_burst_retries_only_the_last_set_when_the_clock_catches_up()
     assert_eq!(record.published(), NOW + 17);
 }
 
-// The pending table holds the address's share of Control bytes in dials.
-// One more is refused at once; the pending ones are untouched, and
-// expiry answers every one and frees its charge.
+// The pending table holds the address's share of the Control bytes held
+// for dials. One more is refused at once; the pending ones are untouched,
+// and expiry answers every one and frees its charge.
 #[tokio::test]
 async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
-    // A second address halves the share, so the table's limit, not the
-    // other Control users, is what refuses.
-    let budget = Budget::new(64).unwrap();
-    let _other = budget.address();
-    let mut f = Fixture::with_budget(budget).await;
+    let mut f = Fixture::new().await;
     let peer = DestHash::new([4; 32]);
     let limit = f.budget.dials_per_address();
-    assert_eq!(f.pump.dial_limit, limit);
     let before = f.budget.used(Class::Control);
     let mut replies = Vec::new();
     for _ in 0..limit {

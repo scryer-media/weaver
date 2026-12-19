@@ -267,6 +267,9 @@ pub struct AddressHandle {
     _charge: Arc<Charge>,
 }
 
+/// Accepted streams in the listener's channel, waiting to be taken.
+const HANDOFF: usize = 1;
+
 pub struct Listener {
     owner: AddressHandle,
     incoming: mpsc::Receiver<(DestHash, Opened)>,
@@ -418,11 +421,11 @@ impl AddressHandle {
     pub async fn listen(&self) -> Result<Listener> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
-        // Streams handed over and not yet taken, scaled with the stream
-        // table; past them the pump holds the rest in its backlog.
-        let (incoming, accepted) = mpsc::channel(crate::streaming::per_limit(
-            self.budget.streams_per_address(),
-        ));
+        // One stream handed over at a time. The rest wait in the stream
+        // table's backlog, which grows on use and is bounded by the live
+        // Streams share at each accept, so no capacity here is fixed from
+        // the share at listen time.
+        let (incoming, accepted) = mpsc::channel(HANDOFF);
         self.tx
             .try_send(Command::Listen { incoming, reply })
             .map_err(admission)?;

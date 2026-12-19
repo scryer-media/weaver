@@ -145,6 +145,24 @@ struct Looking {
     sent: bool,
 }
 
+/// Destinations waiting for a free lookup, served in turn. The dial
+/// carries no caller, so this is one queue in arrival order; a caller key
+/// makes it a round robin across callers behind the same two calls.
+#[derive(Default)]
+struct Turns {
+    queue: VecDeque<DestHash>,
+}
+
+impl Turns {
+    fn push(&mut self, peer: DestHash) {
+        self.queue.push_back(peer);
+    }
+
+    fn pop(&mut self) -> Option<DestHash> {
+        self.queue.pop_front()
+    }
+}
+
 // Resolves with the dial's id once its caller has gone.
 struct Gone {
     id: u64,
@@ -179,21 +197,21 @@ pub(super) struct Pump<E> {
     endpoint: Endpoint,
     incoming: Option<mpsc::Sender<(DestHash, Opened)>>,
     listening: watch::Sender<bool>,
+    // Every limit below is read from the address's share when work is
+    // admitted, so a share that shrinks only refuses new work.
+    budget: Budget,
     // Pending dials by id, each in the deadline order until answered.
     dials: HashMap<u64, Dial>,
     next_dial: u64,
-    dial_limit: usize,
     deadlines: BTreeSet<(Instant, u64)>,
     // Dials whose callers may leave; each fires once.
     gone: FuturesUnordered<Gone>,
     by_stream: HashMap<u32, u64>,
     looking: HashMap<DestHash, Looking>,
-    // Destinations waiting for a free lookup, in arrival order.
-    lookup_queue: VecDeque<DestHash>,
+    turns: Turns,
     lookups: usize,
     deferred: usize,
     deferred_datagrams: usize,
-    datagram_limit: usize,
     leases: watch::Receiver<LeaseState>,
     renewal: Option<Instant>,
     reply: Option<oneshot::Sender<Result<Bytes>>>,
@@ -204,6 +222,7 @@ pub(super) struct Pump<E> {
 }
 
 struct Dial {
+    peer: DestHash,
     until: Instant,
     port: u16,
     reply: oneshot::Sender<Result<Opened>>,
@@ -281,8 +300,6 @@ impl<E: Env + Sync> Pump<E> {
         let (listening, _status) = watch::channel(false);
         let owner = crypto.keys.hash;
         let charge = Arc::new(charge);
-        let dial_limit = handle.budget.dials_per_address();
-        let datagram_limit = handle.budget.datagrams_per_address();
         Ok((
             Self {
                 route: handle.route.clone(),
@@ -301,18 +318,17 @@ impl<E: Env + Sync> Pump<E> {
                 endpoint: open.endpoint,
                 incoming: None,
                 listening,
+                budget: handle.budget.clone(),
                 dials: HashMap::new(),
                 next_dial: 0,
-                dial_limit,
                 deadlines: BTreeSet::new(),
                 gone: FuturesUnordered::new(),
                 by_stream: HashMap::new(),
                 looking: HashMap::new(),
-                lookup_queue: VecDeque::new(),
+                turns: Turns::default(),
                 lookups: 0,
                 deferred: 0,
                 deferred_datagrams: 0,
-                datagram_limit,
                 leases: updates,
                 renewal: None,
                 reply: Some(open.reply),
@@ -385,6 +401,9 @@ impl<E: Env + Sync> Pump<E> {
     fn take(&mut self, id: u64) -> Option<Dial> {
         let dial = self.dials.remove(&id)?;
         self.deadlines.remove(&(dial.until, id));
+        if let Some(crypto) = self.crypto.as_mut() {
+            crypto.release(dial.peer);
+        }
         if let Some((stream, _)) = &dial.stream {
             self.by_stream.remove(stream);
         }
@@ -442,7 +461,7 @@ impl<E: Env + Sync> Pump<E> {
     // Send queued lookups while the window has room.
     async fn send_lookups(&mut self) -> Result<()> {
         while self.lookups < LOOKUPS
-            && let Some(peer) = self.lookup_queue.pop_front()
+            && let Some(peer) = self.turns.pop()
         {
             let Some(looking) = self.looking.get_mut(&peer).filter(|l| !l.sent) else {
                 continue;
@@ -526,22 +545,26 @@ impl<E: Env + Sync> Pump<E> {
                     return Ok(());
                 }
                 // A full table refuses new dials; the pending ones go on.
-                let charge = (self.dials.len() < self.dial_limit)
-                    .then(|| {
-                        let budget = &self.crypto.as_ref().unwrap().budget;
-                        budget.charge(Class::Control, DIAL_BYTES).ok()
-                    })
+                let charge = (self.dials.len() < self.budget.dials_per_address())
+                    .then(|| self.budget.charge(Class::Control, DIAL_BYTES).ok())
                     .flatten();
                 let Some(charge) = charge else {
                     let _ = reply.send(Err(Error::Busy));
                     return Ok(());
                 };
+                // The peer's sessions are promised room to grow while the
+                // dial and its stream live; with none left, it is refused.
+                if let Err(error) = self.crypto.as_mut().unwrap().promise(peer) {
+                    let _ = reply.send(Err(error));
+                    return Ok(());
+                }
                 let until = self.env.as_ref().unwrap().now() + DIAL_TIMEOUT;
                 let id = self.next_dial;
                 self.next_dial += 1;
                 self.dials.insert(
                     id,
                     Dial {
+                        peer,
                         port,
                         reply,
                         until,
@@ -558,7 +581,7 @@ impl<E: Env + Sync> Pump<E> {
                 } else {
                     let looking = self.looking.entry(peer).or_default();
                     if looking.dials.is_empty() && looking.refresh.is_none() {
-                        self.lookup_queue.push_back(peer);
+                        self.turns.push(peer);
                     }
                     looking.dials.push(id);
                     self.send_lookups().await?;
@@ -597,7 +620,9 @@ impl<E: Env + Sync> Pump<E> {
         let peer = item.peer;
         let now = seconds(self.env.as_ref().unwrap())?;
         if self.crypto.as_mut().unwrap().cache.get(peer, now).is_none() {
-            if self.deferred_datagrams < self.datagram_limit && self.request_refresh(peer).await? {
+            if self.deferred_datagrams < self.budget.datagrams_per_address()
+                && self.request_refresh(peer).await?
+            {
                 let looking = self.looking.get_mut(&peer).unwrap();
                 looking.refresh.get_or_insert_default().datagrams.push(item);
                 self.deferred_datagrams += 1;
@@ -733,7 +758,7 @@ impl<E: Env + Sync> Pump<E> {
                 .refresh
                 .get_or_insert_default();
             match data {
-                Some(item) if self.deferred < self.dial_limit => {
+                Some(item) if self.deferred < self.budget.dials_per_address() => {
                     refresh.items.push(item);
                     self.deferred += 1;
                 }
@@ -995,11 +1020,9 @@ impl<E: Env + Sync> Pump<E> {
                 }
                 let now = seconds(self.env.as_ref().unwrap())?;
                 let result = wire.and_then(|record| {
-                    self.crypto
-                        .as_mut()
-                        .unwrap()
-                        .cache
-                        .accept(peer, *record, now)
+                    let crypto = self.crypto.as_mut().unwrap();
+                    let limit = crypto.budget.lease_rows_per_address();
+                    crypto.cache.accept(peer, *record, now, limit)
                 });
                 if matches!(result, Err(Error::Down)) {
                     return Err(Error::Down);
