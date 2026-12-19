@@ -103,6 +103,9 @@ impl Active<'_> {
                 if net.is_none(){state.bind_at[i]=Some(env.now()+Duration::from_secs(5));}
                 input.hubs[i]=net;
             }
+            Some(loaded)=state.loads.next(),if !state.loads.is_empty() && !stopping=>{
+                if let Some((slot,record))=loaded{self.directory.loaded(slot,record);}
+            }
             result = async {state.publication.as_mut().unwrap().await}, if state.publication.is_some() && !stopping => {
                 state.publication = None;
                 state.signed = result.ok();

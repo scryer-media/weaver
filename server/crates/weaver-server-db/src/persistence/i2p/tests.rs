@@ -199,6 +199,12 @@ async fn check_generations(s: &SqlRouterStore) {
     active.commit_identity(&replacement).await.unwrap();
     active.save(rows.clone()).await.unwrap();
     assert_eq!(s.load_routers(None, 2).await.unwrap().rows, rows.routers);
+    // One record by key, and nothing for a router not held.
+    assert_eq!(
+        s.load_router(rows.routers[0].hash).await.unwrap().as_ref(),
+        Some(&rows.routers[0])
+    );
+    assert_eq!(s.load_router(hash(200)).await.unwrap(), None);
 
     // An operator clear stops the router and retires its store.
     s.clear_routers().await.unwrap();
@@ -446,7 +452,16 @@ async fn check_directory(s: &SqlRouterStore) {
         routers: vec![router(5000, 2)],
         ..Delta::default()
     };
-    assert!(s.save(change.clone()).await.is_err());
+    // One save writes at most CHECKPOINT_ROUTERS routers, all or none.
+    assert!(
+        s.save(Delta {
+            history: vec![history(1, 1)],
+            routers: (0..=5000).map(|n| router(n, 3)).collect(),
+            ..Delta::default()
+        })
+        .await
+        .is_err()
+    );
     assert!(s.load_history(None, 1).await.unwrap().rows.is_empty());
     assert_eq!(
         s.load_routers(None, 1).await.unwrap().rows,

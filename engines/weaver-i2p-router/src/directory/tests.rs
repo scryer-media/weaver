@@ -560,11 +560,57 @@ fn a_removed_router_frees_its_slot_for_the_next_and_the_draw_stays_dense() {
     assert_eq!(dir.0.columns.hash.len(), 4);
     assert!(dir.0.columns.free.is_empty());
     assert_eq!(dir.len(), 4);
-    let drawn: HashSet<_> = (0..dir.len()).map(|i| dir.at(i).hash()).collect();
+    let drawn: HashSet<_> = (0..dir.len()).map(|i| dir.at(i).unwrap().hash()).collect();
     let listed: HashSet<_> = dir.iter().map(Verified::hash).collect();
     assert_eq!(drawn, listed);
     assert!(!drawn.contains(&hashes[1]));
     for (i, &slot) in dir.0.live.iter().enumerate() {
         assert_eq!(dir.0.columns.position[slot as usize] as usize, i);
     }
+}
+
+#[test]
+fn records_past_the_cache_leave_memory_once_stored_and_come_back_to_the_same_slot() {
+    // No reseed slots: a slot-backed record costs nothing to keep.
+    let budget = Budget::configured(64).unwrap();
+    let mut dir = Directory::new(budget).unwrap();
+    dir.set_cache_limit(2);
+    let ids = [1u8, 2, 3, 4];
+    let hashes = ids.map(|id| {
+        let row = peer(id, 3000, b"R");
+        let hash = row.hash();
+        dir.direct(row).unwrap();
+        hash
+    });
+    // The store does not hold them yet, so all stay.
+    assert_eq!(dir.cached(), 4);
+    dir.changes();
+    dir.saved();
+    assert_eq!(dir.cached(), 2);
+    let evicted: Vec<_> = (0..ids.len())
+        .filter(|&i| dir.get(&hashes[i]).is_none())
+        .collect();
+    assert_eq!(evicted.len(), 2);
+    assert!(evicted.iter().all(|&i| dir.contains(&hashes[i])));
+    assert_eq!(dir.len(), 4);
+    let wanted = dir.take_wanted(16);
+    assert_eq!(
+        wanted.iter().map(|w| w.1).collect::<Vec<_>>(),
+        evicted.iter().map(|&i| hashes[i]).collect::<Vec<_>>()
+    );
+    assert!(dir.take_wanted(16).is_empty());
+    // A slot that changed hands takes nothing back.
+    let (gone, kept) = (evicted[0], evicted[1]);
+    assert!(dir.0.remove(hashes[gone]));
+    dir.direct(peer(9, 3000, b"R")).unwrap();
+    dir.loaded(wanted[0].0, peer(ids[gone], 3000, b"R"));
+    assert!(!dir.contains(&hashes[gone]));
+    // An older version of the same router is not taken either.
+    dir.loaded(wanted[1].0, peer(ids[kept], 2000, b"R"));
+    assert!(dir.get(&hashes[kept]).is_none());
+    dir.take_wanted(16);
+    dir.loaded(wanted[1].0, peer(ids[kept], 3000, b"R"));
+    assert!(dir.get(&hashes[kept]).is_some());
+    assert_eq!(dir.cached(), 2);
+    assert!(dir.take_wanted(16).is_empty());
 }

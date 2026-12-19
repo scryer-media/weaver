@@ -201,6 +201,17 @@ impl RouterStore for Fixture {
         })
     }
 
+    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+        Box::pin(async move {
+            Ok(self.store.load_router(hash).await?.map(|row| StoredRouter {
+                hash: row.hash,
+                published_at: UnixSeconds(row.published_at.0),
+                format_version: row.format_version,
+                info: RouterInfoBytes::new(row.info.as_bytes().clone()).unwrap(),
+            }))
+        })
+    }
+
     fn load_history(
         &self,
         after: Option<RouterHash>,

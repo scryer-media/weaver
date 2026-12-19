@@ -341,7 +341,8 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
             selected.insert(end);
             end
         };
-        let peer = dir.at(i);
+        // An evicted record is asked back and drawn on a later build.
+        let Some(peer) = dir.at(i) else { continue };
         let hash = peer.hash();
         if hash != local
             && !cooling(hash)

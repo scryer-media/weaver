@@ -54,9 +54,9 @@ pub use ports::{
         Generation, Listener, MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
     },
     store::{
-        CHECKPOINT_BATCH, Delta, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE, HistoryBytes, Identity,
-        IdentityError, Page, Prune, ROUTER_PAGE, RouterInfoBytes, RouterStore, StoredHistory,
-        StoredRouter, TooLong, UnixSeconds,
+        CHECKPOINT_BATCH, CHECKPOINT_ROUTERS, Delta, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE,
+        HistoryBytes, Identity, IdentityError, MAX_ROUTERS, Page, Prune, ROUTER_PAGE,
+        RouterInfoBytes, RouterStore, StoredHistory, StoredRouter, TooLong, UnixSeconds,
     },
 };
 pub use streaming::{

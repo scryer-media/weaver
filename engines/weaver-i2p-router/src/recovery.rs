@@ -174,6 +174,15 @@ pub struct Running {
     _control: Charge,
 }
 
+// A stored record, verified again, and only if it is the row it claims to be.
+fn verified(row: crate::StoredRouter, ms: u64) -> Option<Verified> {
+    let hash = row.hash;
+    (row.format_version == 1)
+        .then(|| Verified::parse(row.info.as_bytes().clone(), ms).ok())
+        .flatten()
+        .filter(|v| v.hash() == hash && v.published_ms() / 1000 == row.published_at.0)
+}
+
 fn wall(env: &impl Env) -> Result<u64> {
     env.wall_millis().ok_or(Error::Clock)
 }
@@ -295,6 +304,32 @@ impl Recovery {
 }
 
 impl Running {
+    /// Reads one record the directory let go of back from the store and
+    /// verifies it off the async runtime. Nothing comes back when the store
+    /// no longer holds it, the workers are busy or it fails to verify; the
+    /// next use asks again.
+    pub(crate) fn load_router(
+        &self,
+        slot: crate::directory::Slot,
+        hash: RouterHash,
+        ms: u64,
+    ) -> impl Future<Output = Option<(crate::directory::Slot, Verified)>> + Send + 'static {
+        let shared = self.shared.clone();
+        let generation = self.generation;
+        async move {
+            let row = shared.store.load_router(hash).await.ok()??;
+            if row.hash != hash {
+                return None;
+            }
+            let done = shared
+                .workers
+                .run(generation, 2 * ROUTER_INFO_MAX, move || verified(row, ms))
+                .await
+                .ok()?;
+            done.value.map(|record| (slot, record))
+        }
+    }
+
     fn check(&self) -> Result<()> {
         if self.shared.revision.load(Ordering::Acquire) != self.revision {
             return Err(Error::Stale);
@@ -472,17 +507,7 @@ impl Running {
                 .run(self.generation, PAGE_BYTES * 2, move || {
                     page.rows
                         .into_iter()
-                        .map(|row| {
-                            let hash = row.hash;
-                            let record = (row.format_version == 1)
-                                .then(|| Verified::parse(row.info.as_bytes().clone(), ms).ok())
-                                .flatten()
-                                .filter(|v| {
-                                    v.hash() == hash
-                                        && v.published_ms() / 1000 == row.published_at.0
-                                });
-                            (hash, record)
-                        })
+                        .map(|row| (row.hash, verified(row, ms)))
                         .collect::<Vec<_>>()
                 })
                 .await
