@@ -944,6 +944,34 @@ fn a_query_lapses_after_the_measured_round_trip_within_its_bounds() {
 }
 
 #[tokio::test]
+async fn a_referral_is_asked_when_its_record_arrives() {
+    let mut f = Fixture::new().await;
+    let target = DestHash::new([67; 32]);
+    let tags = f.launch(target);
+    let referred = Hop::new(63);
+    let hash = referred.record.hash();
+    let from = f.addr.lookups[&tags[0]].router;
+    let reply = negative(target, from, &[hash]);
+    f.answer(tags[0], message(MessageType::DatabaseSearchReply, &reply))
+        .unwrap();
+    // Its record is asked of the floodfill that named it; the place it
+    // freed waits for it while the other two are in flight.
+    let probe = f.next().unwrap();
+    assert!(matches!(probe.delivery, Delivery::Router(h) if h == from));
+    assert!(f.next().is_none());
+    f.sim.advance(Duration::from_millis(700));
+    let store = referred.store();
+    f.probe_answer(hash, message(MessageType::DatabaseStore, &store))
+        .unwrap();
+    f.verified().await;
+    let ask = f.next().unwrap();
+    assert!(matches!(ask.delivery, Delivery::Router(h) if h == hash));
+    let batch = &f.addr.batches[&target];
+    assert_eq!(batch.tags.len(), PARALLEL);
+    assert_eq!(f.addr.lookups[batch.tags.last().unwrap()].router, hash);
+}
+
+#[tokio::test]
 async fn an_unsupported_lease_set_type_ends_the_lookup_at_once() {
     let mut f = Fixture::new().await;
     for n in 40..44 {

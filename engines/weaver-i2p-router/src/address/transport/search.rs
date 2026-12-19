@@ -92,6 +92,15 @@ impl Transport {
                     now,
                     u64::from(seconds(env)?) * 1000,
                 );
+                // A lookup that named it asks it as soon as it is held, in
+                // the next free place by distance. At most PENDING lookups.
+                let waiting: Vec<DestHash> = (self.batches.iter())
+                    .filter(|(_, b)| b.attempt.referrals.contains(&hash))
+                    .map(|(target, _)| *target)
+                    .collect();
+                for target in waiting {
+                    self.refill(target);
+                }
             }
             Completion::Lease(tag, serial, result) => {
                 let Some(q) = self.lookups.get(&tag) else {
