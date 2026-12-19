@@ -350,7 +350,7 @@ impl Flow {
         }
         let mut app = self.mail.lock();
         if matches!(kind, Kind::Data) {
-            app.outgoing.pop_front();
+            app.sent();
         }
         if close {
             app.fin_sent = true;

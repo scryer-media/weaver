@@ -164,8 +164,20 @@ impl Buffers {
         self.queued
     }
 
+    /// The front chunk to send went out.
+    pub fn sent(&mut self) {
+        self.outgoing.pop_front();
+        super::shrink::trim(&mut self.outgoing);
+    }
+
+    fn read(&mut self) {
+        self.incoming.pop_front();
+        super::shrink::trim(&mut self.incoming);
+    }
+
     fn clear_incoming(&mut self) {
         self.incoming.clear();
+        super::shrink::trim(&mut self.incoming);
         self.queued = 0;
         self.pressed = false;
     }
@@ -278,6 +290,7 @@ impl Mail {
         io.error = error;
         io.eof = true;
         io.outgoing.clear();
+        super::shrink::trim(&mut io.outgoing);
         if error.is_some() {
             io.clear_incoming();
         }
@@ -360,7 +373,7 @@ impl AsyncRead for Handle {
             io.queued -= n;
             io.pressed &= io.queued > 0;
             if drained {
-                io.incoming.pop_front();
+                io.read();
                 self.mail.schedule(&io);
             }
         }
@@ -481,4 +494,30 @@ fn keyed_ready_queue_matches_sequence_order_through_cancellation_and_reuse() {
         queue.remove(id);
         assert_eq!(queue.pop(), None);
     }
+}
+
+#[tokio::test]
+async fn a_drained_mailbox_gives_back_its_queues() {
+    use tokio::io::AsyncReadExt;
+    let budget = Budget::new(64).unwrap();
+    let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
+    let chunk = || Chunk {
+        bytes: Bytes::from_static(b"x"),
+        charge: Arc::new(budget.charge(Class::Streams, 1).unwrap()),
+        _progress: None,
+    };
+    let mut io = mail.lock();
+    for _ in 0..CHUNKS {
+        io.push(chunk());
+        io.outgoing.push_back(chunk());
+    }
+    assert!(io.incoming.capacity() >= CHUNKS && io.outgoing.capacity() >= CHUNKS);
+    for _ in 0..CHUNKS {
+        io.sent();
+    }
+    assert!(io.outgoing.capacity() <= super::shrink::FLOOR);
+    drop(io);
+    let mut stream = mail.open().stream;
+    stream.read_exact(&mut [0; CHUNKS]).await.unwrap();
+    assert!(mail.lock().incoming.capacity() <= super::shrink::FLOOR);
 }

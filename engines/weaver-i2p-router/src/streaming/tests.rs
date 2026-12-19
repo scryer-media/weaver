@@ -2532,8 +2532,49 @@ async fn an_idle_stream_holds_its_own_state_and_nothing_up_front() {
     let two = used(&pair);
     assert_eq!(two.0 - one.0, 2 * (IDLE_STREAM_BYTES - PEER_BYTES));
     assert_eq!(two.1 - one.1, 2 * FIN_BYTES);
-    assert!(IDLE_STREAM_BYTES <= 10 * 1024);
+    // A destination reserves its entries only: its lookup and kept
+    // leases are charged while they are held.
+    assert!(PEER_BYTES <= 1024);
+    assert!(IDLE_STREAM_BYTES <= 5 * 1024);
     drop((first, second));
+}
+
+#[tokio::test]
+async fn a_lookup_is_charged_while_streams_wait_on_it_and_a_refused_one_closes_no_stream() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let peer = pair.b.local.hash();
+    let held = |pair: &Pair| pair.budget.used(Class::Streams);
+    left.write_all(b"one").await.unwrap();
+    let queued = held(&pair);
+    // No live lease: the stream waits on a lookup, charged while it waits.
+    assert!(pair.routed(true, 1).await.is_none());
+    assert_eq!(pair.a.take_lookup(), Some(peer));
+    assert_eq!(held(&pair), queued + scheduler::LOOKUP_BYTES);
+    pair.a.leases_changed(peer);
+    assert_eq!(held(&pair), queued);
+    // Refused, no lookup is made; the stream stays and asks again.
+    let fill = pair
+        .budget
+        .charge(
+            Class::Streams,
+            pair.budget.general_limit(Class::Streams) - held(&pair),
+        )
+        .unwrap();
+    assert!(pair.routed(true, 1).await.is_none());
+    assert_eq!(pair.a.take_lookup(), None);
+    assert_eq!(pair.a.stream_count(), 1);
+    assert_eq!(pair.a.next_deadline(), Some(pair.env.now() + TABLE_RETRY));
+    drop(fill);
+    pair.sim.advance(TABLE_RETRY);
+    assert!(pair.routed(true, 1).await.is_none());
+    assert_eq!(pair.a.take_lookup(), Some(peer));
+    assert_eq!(held(&pair), queued + scheduler::LOOKUP_BYTES);
+    // The lease arrives and the data leaves; the lookup's charge with it.
+    pair.a.leases_changed(peer);
+    let (_, dispatch) = pair.routed(true, 600).await.unwrap();
+    assert_eq!(dispatch.unwrap().path.lease.expires, 600);
+    assert_eq!(pair.a.scheduler.lookups(), 0);
 }
 
 #[tokio::test]

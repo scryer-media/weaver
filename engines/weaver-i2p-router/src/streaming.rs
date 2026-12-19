@@ -82,8 +82,8 @@ const INDEX_BYTES: usize = 2
         + 1
         + 3 * (size_of::<u32>() + 1));
 // A destination's entries, with bucket slack: its stream list, its held
-// count and the shared counter, a pending change, its lookup, and its
-// pacing entry with kept leases.
+// count and the shared counter, a pending change, and its pacing entry.
+// Its lookup and its kept leases' meters are charged while they are held.
 const PEER_BYTES: usize = 2
     * (size_of::<(DestHash, Peer)>()
         + 1
@@ -94,8 +94,7 @@ const PEER_BYTES: usize = 2
         + size_of::<(DestHash, Option<Liveness>)>()
         + 1
         + size_of::<DestHash>())
-    + scheduler::LOOKUP_BYTES
-    + pacing::PEER_METER_BYTES;
+    + pacing::PEER_ENTRY_BYTES;
 /// Streams bytes an idle stream holds when it is its destination's only
 /// stream: its flow, indexes, mailbox and lease meter, and the
 /// destination's entries. What it buffers, and its slot tables while it
@@ -104,8 +103,8 @@ pub(crate) const IDLE_STREAM_BYTES: usize =
     FLOW_BYTES + INDEX_BYTES + pipe::MAIL_BYTES + pacing::LEASE_METER_BYTES + PEER_BYTES;
 // A queued reset and its charge, with growth slack.
 const REPLY_BYTES: usize = 2 * size_of::<(Reply, Option<Charge>)>();
-/// How long a stream whose slot table the budget refused waits to ask
-/// again.
+/// How long a stream whose slot table or lookup the budget refused waits
+/// to ask again.
 const TABLE_RETRY: Duration = Duration::from_millis(250);
 
 /// Resets that may wait to be sent, and incoming streams handed to a
@@ -350,6 +349,10 @@ impl Streams {
         )?;
         let reserve = Arc::new(Reserve::new(&budget)?);
         let transient = Arc::new(budget.charge(Class::Control, TRANSIENT_SLOTS * ACK_BYTES)?);
+        let (scheduler, pacing) = (
+            scheduler::Scheduler::new(budget.clone()),
+            pacing::Pacing::new(budget.clone()),
+        );
         Ok(Self {
             local: Arc::new(Local::new(local, &signing_seed)?),
             budget,
@@ -369,8 +372,8 @@ impl Streams {
             timers: crate::timers::Timers::lazy(),
             ready: Arc::default(),
             rejects: VecDeque::new(),
-            scheduler: scheduler::Scheduler::new(),
-            pacing: pacing::Pacing::default(),
+            scheduler,
+            pacing,
             reserve,
             transient,
             revoked: false,
@@ -942,7 +945,7 @@ impl Streams {
         self.revoked = true;
         self.listener = None;
         self.rejects.clear();
-        self.pacing = pacing::Pacing::default();
+        self.pacing = pacing::Pacing::new(self.budget.clone());
         self.reserve = Arc::default();
         for (_, flow) in self.flows.drain() {
             self.scheduler.remove(flow.id, flow.peer);

@@ -430,8 +430,8 @@ const KEPT_TUNNELS: usize = 2 * crate::address::MAX_QUANTITY as usize;
 /// leases (`MAX_NUM_LEASES`, LeaseSet.h); a peer publishes 2 by Java's
 /// default (`TunnelPoolSettings.DEFAULT_QUANTITY`) and 5 by i2pd's
 /// (`DEFAULT_INBOUND_TUNNELS_QUANTITY`, Destination.h). 4 keeps a Java
-/// peer's lease set across one rotation and most of an i2pd peer's, at a
-/// fixed charge per destination. Provisional until the lab's loss cells settle
+/// peer's lease set across one rotation and most of an i2pd peer's, each
+/// charged while it is kept. Provisional until the lab's loss cells settle
 /// it.
 const KEPT_LEASES: usize = 4;
 // Tunnel meters, kept or in use, and the attached set, with bucket slack.
@@ -445,11 +445,13 @@ pub(super) const LEASES: usize = 16;
 /// `LEASES` streams each hold one; tunnel meters are the address's own,
 /// within `GRANT_BYTES`.
 pub(super) const LEASE_METER_BYTES: usize = 2 * (size_of::<(Hop, Meter)>() + 1);
-/// A destination's entry and its kept leases' meters, with bucket slack.
-pub(super) const PEER_METER_BYTES: usize = 2
-    * (size_of::<(DestHash, Peer)>()
-        + 1
-        + KEPT_LEASES * (size_of::<(Hop, Meter)>() + 1 + size_of::<Hop>()));
+/// A destination's entry, with bucket slack. Its kept leases charge
+/// their own meters while they are kept.
+pub(super) const PEER_ENTRY_BYTES: usize = 2 * (size_of::<(DestHash, Peer)>() + 1);
+/// One kept lease: its meter and its place in its destination's list,
+/// with bucket slack.
+pub(super) const KEPT_METER_BYTES: usize =
+    2 * (size_of::<(Hop, Meter)>() + 1 + size_of::<(Hop, Charge)>());
 
 /// Seconds before its end at which a lease stops taking new streams, and
 /// a destination is looked up again: i2pd's `LEASE_ENDDATE_THRESHOLD`.
@@ -458,11 +460,11 @@ pub(crate) const LEASE_LEAD: u32 = 51;
 #[derive(Default)]
 struct Peer {
     lanes: usize,
-    kept: Vec<Hop>,
+    kept: Vec<(Hop, Charge)>,
 }
 
-#[derive(Default)]
 pub(super) struct Pacing {
+    budget: Budget,
     meters: HashMap<Hop, Meter>,
     // The streams with a path on each outbound tunnel.
     on_via: HashMap<TunnelId, HashSet<u32>>,
@@ -543,7 +545,25 @@ impl Lane {
     }
 }
 
+#[cfg(test)]
+impl Default for Pacing {
+    fn default() -> Self {
+        Self::new(Budget::new(64).unwrap())
+    }
+}
+
 impl Pacing {
+    pub(super) fn new(budget: Budget) -> Self {
+        Self {
+            budget,
+            meters: HashMap::new(),
+            on_via: HashMap::new(),
+            peers: HashMap::new(),
+            attached: HashSet::new(),
+            kept: Vec::new(),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn room(&self) -> usize {
         self.meters.capacity()
@@ -565,6 +585,7 @@ impl Pacing {
     pub fn retain(&mut self, attached: &[TunnelId]) {
         self.attached.clear();
         self.attached.extend(attached.iter().copied());
+        super::shrink::trim(&mut self.attached);
         let (meters, live) = (&mut self.meters, &self.attached);
         self.kept.retain(|via| {
             let keep = live.contains(via);
@@ -573,6 +594,7 @@ impl Pacing {
             }
             keep
         });
+        super::shrink::trim(&mut self.kept);
     }
 
     /// The streams with a path on a tunnel outside `live`.
@@ -610,10 +632,21 @@ impl Pacing {
             }
             Hop::Remote(..) => {
                 let kept = &mut self.peers.get_mut(&peer).unwrap().kept;
-                kept.push(hop);
-                if kept.len() > KEPT_LEASES {
-                    let old = kept.remove(0);
+                // At the bound the oldest lease's charge carries the newest.
+                let charge = if kept.len() == KEPT_LEASES {
+                    let (old, charge) = kept.remove(0);
                     self.meters.remove(&old);
+                    Some(charge)
+                } else {
+                    self.budget.charge(Class::Streams, KEPT_METER_BYTES).ok()
+                };
+                match charge {
+                    Some(charge) => kept.push((hop, charge)),
+                    // Refused, the estimate is not kept: the lease is
+                    // measured afresh when a stream takes it again.
+                    None => {
+                        self.meters.remove(&hop);
+                    }
                 }
             }
         }
@@ -630,12 +663,15 @@ impl Pacing {
                 Hop::Local(via) => {
                     if let Some(at) = self.kept.iter().position(|&id| id == via) {
                         self.kept.remove(at);
+                        super::shrink::trim(&mut self.kept);
                     }
                 }
                 Hop::Remote(..) => {
                     let kept = &mut self.peers.get_mut(&peer).unwrap().kept;
-                    if let Some(at) = kept.iter().position(|&id| id == hop) {
-                        kept.remove(at);
+                    if let Some(at) = kept.iter().position(|(id, _)| *id == hop) {
+                        // In use again, it is charged as its stream's.
+                        drop(kept.remove(at));
+                        super::shrink::trim(kept);
                     }
                 }
             }
@@ -666,7 +702,7 @@ impl Pacing {
         let entry = self.peers.get_mut(&peer).unwrap();
         entry.lanes -= 1;
         if entry.lanes == 0 {
-            for hop in self.peers.remove(&peer).unwrap().kept {
+            for (hop, _) in self.peers.remove(&peer).unwrap().kept {
                 self.meters.remove(&hop);
             }
             super::shrink::trim(&mut self.peers);
@@ -1882,5 +1918,137 @@ mod tests {
             // A move keeps the old lease's estimate for the destination.
             assert_eq!(pacing.meters.len(), if progress { 2 } else { 3 });
         }
+    }
+
+    #[test]
+    fn a_kept_lease_is_charged_while_kept_and_released_with_its_destination() {
+        let now = Instant::now();
+        let rtt = Duration::from_millis(50);
+        let budget = Budget::new(64).unwrap();
+        let held = || budget.used(Class::Streams);
+        let mut pacing = Pacing::new(budget.clone());
+        let via = TunnelId::fixture(1);
+        pacing.retain(&[via]);
+        let mut lane = routed(&mut pacing, 1, via, lease(1), rtt, now);
+        assert_eq!(held(), 0);
+        // Each lease left is kept, to the bound, and charged while kept.
+        for tunnel in 2..KEPT_LEASES as u32 + 4 {
+            moved(&mut pacing, &mut lane, via, lease(tunnel), now);
+            let kept = (tunnel as usize - 1).min(KEPT_LEASES);
+            assert_eq!(pacing.peers[&PEER].kept.len(), kept);
+            assert_eq!(held(), kept * KEPT_METER_BYTES);
+        }
+        // A kept lease another stream takes is charged as that stream's.
+        let newest = KEPT_LEASES as u32 + 2;
+        let mut other = routed(&mut pacing, 2, via, lease(newest), rtt, now);
+        assert_eq!(held(), (KEPT_LEASES - 1) * KEPT_METER_BYTES);
+        pacing.release(&mut other);
+        assert_eq!(held(), KEPT_LEASES * KEPT_METER_BYTES);
+        // The destination's last stream gone, its kept leases go too.
+        pacing.release(&mut lane);
+        assert_eq!(held(), 0);
+        assert!(pacing.peers.is_empty());
+        assert!(pacing.meters.keys().all(|hop| matches!(hop, Hop::Local(_))));
+    }
+
+    #[test]
+    fn a_lease_the_budget_cannot_keep_is_measured_afresh() {
+        let start = Instant::now();
+        let (min, smoothed) = (Duration::from_millis(15), Duration::from_millis(37));
+        let budget = Budget::new(64).unwrap();
+        let mut pacing = Pacing::new(budget.clone());
+        let via = TunnelId::fixture(1);
+        pacing.retain(&[via]);
+        let mut lane = routed(&mut pacing, 1, via, lease(1), smoothed, start);
+        let mut at = start;
+        for _ in 0..4 {
+            round(&mut pacing, &mut lane, &mut at, min, over(8_400_000, min));
+        }
+        let first = Hop::Remote(PEER, lease(1).gateway, 1);
+        let fast = pacing.meters[&first].bandwidth();
+        assert!(fast > per_second(INITIAL_WINDOW, smoothed), "{fast}");
+        // With room, the lease left keeps its estimate.
+        moved(&mut pacing, &mut lane, via, lease(2), at);
+        moved(&mut pacing, &mut lane, via, lease(1), at);
+        assert_eq!(pacing.meters[&first].bandwidth(), fast);
+        // Refused, it is not kept, and the stream goes on.
+        let fill = budget
+            .charge(
+                Class::Streams,
+                budget.general_limit(Class::Streams) - budget.used(Class::Streams),
+            )
+            .unwrap();
+        moved(&mut pacing, &mut lane, via, lease(3), at);
+        assert!(!pacing.meters.contains_key(&first));
+        assert_eq!(pacing.peers[&PEER].kept.len(), 1);
+        assert_eq!(lane.path.unwrap().lease, lease(3));
+        drop(fill);
+        pacing.window(&mut lane, at, 0, Some(smoothed), WAIT);
+        moved(&mut pacing, &mut lane, via, lease(1), at);
+        assert_eq!(
+            pacing.meters[&first].bandwidth(),
+            per_second(INITIAL_WINDOW, smoothed)
+        );
+    }
+
+    #[test]
+    fn kept_leases_of_many_destinations_give_back_their_charge_and_room() {
+        let now = Instant::now();
+        let budget = Budget::new(64).unwrap();
+        let mut pacing = Pacing::new(budget.clone());
+        let via = TunnelId::fixture(1);
+        pacing.retain(&[via]);
+        let idle = pacing.room();
+        let mut lanes = Vec::new();
+        for index in 0..1000u32 {
+            let mut hash = [0; 32];
+            hash[..4].copy_from_slice(&index.to_le_bytes());
+            let peer = DestHash::new(hash);
+            let mut lane = Lane::new(index);
+            for tunnel in [1, 2] {
+                let routes = scheduler::Routes {
+                    local: &[via],
+                    remote: &[lease(tunnel)],
+                    wall: 0,
+                    grants: &[],
+                };
+                pacing.route(&mut lane, peer, &routes, Flight::Open, index, now);
+            }
+            lanes.push(lane);
+        }
+        assert_eq!(budget.used(Class::Streams), 1000 * KEPT_METER_BYTES);
+        assert!(pacing.room() >= 3 * 1000, "{}", pacing.room());
+        for lane in &mut lanes {
+            pacing.release(lane);
+        }
+        assert_eq!(budget.used(Class::Streams), 0);
+        assert!(
+            pacing.room() <= idle + 3 * super::super::shrink::FLOOR,
+            "{} idle {idle}",
+            pacing.room()
+        );
+    }
+
+    #[test]
+    fn the_kept_and_attached_tunnels_give_back_their_room() {
+        let mut pacing = Pacing::default();
+        let vias: Vec<_> = (1..=256).map(TunnelId::fixture).collect();
+        pacing.retain(&vias);
+        let full = pacing.attached.capacity();
+        assert!(full >= 256);
+        pacing.retain(&vias[..1]);
+        assert!(pacing.attached.capacity() <= super::super::shrink::FLOOR);
+        // Kept tunnels shrink with the attached set.
+        let now = Instant::now();
+        pacing.retain(&vias[..KEPT_TUNNELS]);
+        for via in &vias[..KEPT_TUNNELS] {
+            let mut lane = Lane::default();
+            pacing.select(&mut lane, &[*via], &[lease(1)], 0, 1, now);
+            pacing.release(&mut lane);
+        }
+        assert_eq!(pacing.kept.len(), KEPT_TUNNELS);
+        pacing.retain(&[]);
+        assert!(pacing.kept.is_empty());
+        assert!(pacing.kept.capacity() <= super::super::shrink::FLOOR);
     }
 }

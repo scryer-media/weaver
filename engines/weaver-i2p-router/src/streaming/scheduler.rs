@@ -13,13 +13,16 @@ const LOOKUP_RETRY: Duration = Duration::from_secs(30);
 struct Lookup {
     retry: Instant,
     streams: HashSet<u32>,
+    _charge: Charge,
 }
 
-/// A destination's lookup entry and request, with bucket slack.
+/// A destination's lookup entry and request, with bucket slack, charged
+/// while its streams wait on it.
 pub(super) const LOOKUP_BYTES: usize =
     2 * (size_of::<(DestHash, Lookup)>() + 1 + size_of::<DestHash>());
 
 pub(super) struct Scheduler {
+    budget: Budget,
     pub(super) receipts: dispatch::Receipts,
     // An ID cannot be reused while old completions can still arrive.
     // The number of entries is bounded by the channel's permits.
@@ -114,8 +117,9 @@ pub(super) enum Decision {
 }
 
 impl Scheduler {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(budget: Budget) -> Self {
         Self {
+            budget,
             receipts: dispatch::Receipts::new(),
             outstanding: HashMap::new(),
             full: pipe::Order::default(),
@@ -133,6 +137,12 @@ impl Scheduler {
             + self.full.room()
             + self.local.capacity()
             + self.remote.capacity()
+    }
+
+    /// Destinations with a lookup their streams wait on.
+    #[cfg(test)]
+    pub(super) fn lookups(&self) -> usize {
+        self.remote.len()
     }
 
     pub(super) fn pending(&self, id: u32) -> bool {
@@ -170,24 +180,35 @@ impl Scheduler {
         ready.pop()
     }
 
-    fn park(&mut self, flow: &Flow, local: &[TunnelId], now: Instant) -> Option<Instant> {
+    /// Wait for an outbound tunnel, or for the destination's leases. A
+    /// lookup the budget refuses is not made, and the stream stays open.
+    fn park(
+        &mut self,
+        flow: &Flow,
+        local: &[TunnelId],
+        now: Instant,
+    ) -> std::result::Result<Option<Instant>, crate::budget::Error> {
         if local.is_empty() {
             self.remove(flow.id, flow.peer);
             self.local.insert(flow.id);
-            return None;
+            return Ok(None);
         }
         self.full.remove(flow.id);
         self.local.remove(&flow.id);
-        let lookup = self.remote.entry(flow.peer).or_insert_with(|| Lookup {
-            retry: now,
-            streams: HashSet::new(),
-        });
+        let lookup = match self.remote.entry(flow.peer) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Lookup {
+                retry: now,
+                streams: HashSet::new(),
+                _charge: self.budget.charge(Class::Streams, LOOKUP_BYTES)?,
+            }),
+        };
         lookup.streams.insert(flow.id);
         if now >= lookup.retry {
             self.requests.insert(flow.peer);
             lookup.retry = now + LOOKUP_RETRY;
         }
-        Some(lookup.retry)
+        Ok(Some(lookup.retry))
     }
 
     fn admit(
@@ -220,7 +241,13 @@ impl Scheduler {
         }
         let Some(path) = flow.lane.path else {
             hold(&mut self.held, flow.limit(limits::Limit::Path, now));
-            return Err(self.park(flow, routes.local, now));
+            return Err(match self.park(flow, routes.local, now) {
+                Ok(wake) => wake,
+                // The stream asks again once memory may have returned.
+                Err(crate::budget::Error::Exhausted(_) | crate::budget::Error::InvalidLimit) => {
+                    Some(now + TABLE_RETRY)
+                }
+            });
         };
         self.remove_path_wait(flow.id, flow.peer);
         let local = old.is_none_or(|p| p.via != path.via);
