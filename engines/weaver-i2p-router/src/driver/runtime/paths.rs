@@ -365,16 +365,10 @@ impl Paths {
                 self.due = now + self.failed_build(retry)
             }
         }
-        let mut failed = Vec::new();
-        if self.probes.update(
-            self.owner,
-            &self.live,
-            &mut a.tunnels,
-            links,
-            env,
-            requests,
-            &mut failed,
-        ) {
+        let failed =
+            self.probes
+                .update(self.owner, &self.live, &mut a.tunnels, links, env, requests);
+        if !failed.is_empty() {
             self.due = now;
         }
         self.dirty |= retire(
@@ -515,6 +509,18 @@ impl Paths {
                     .filter(|b| b.inbound == inbound)
                     .filter_map(|b| b.hops.first().copied()),
             );
+            let avoid = tunnels::select::Avoid {
+                opposite,
+                occupied: &occupied,
+                cooling: |h| links.banned(h, now),
+                direction: if inbound {
+                    tunnels::select::Direction::Inbound
+                } else {
+                    tunnels::select::Direction::Outbound
+                },
+                client: self.owner != Owner::Router,
+                fixed: None,
+            };
             let candidates = if inbound && count == 1 && !opposite.is_empty() {
                 tunnels::select::one_hop_inbound(
                     &a.directory,
@@ -526,10 +532,8 @@ impl Paths {
                         .take(128)
                         .copied()
                         .filter(|h| !links.banned(*h, now)),
-                    opposite,
-                    &occupied,
+                    &avoid,
                     |h| a.run.standing(&h, seconds, now).declined,
-                    self.owner != Owner::Router,
                 )
             } else {
                 tunnels::select::choose_near(
@@ -540,18 +544,7 @@ impl Paths {
                     &a.owner.budget,
                     |h| a.run.standing(&h, seconds, now),
                     (
-                        tunnels::select::Avoid {
-                            opposite,
-                            occupied: &occupied,
-                            cooling: |h| links.banned(h, now),
-                            direction: if inbound {
-                                tunnels::select::Direction::Inbound
-                            } else {
-                                tunnels::select::Direction::Outbound
-                            },
-                            client: self.owner != Owner::Router,
-                            fixed: None,
-                        },
+                        avoid,
                         tunnels::select::Linked {
                             held: links.ports.len(),
                             hashes: links.ports.keys().copied(),

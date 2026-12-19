@@ -90,11 +90,15 @@ pub(crate) fn one_hop_inbound<'a>(
     local: RouterHash,
     env: &mut impl Env,
     linked: impl Iterator<Item = RouterHash>,
-    opposite: &[RouterHash],
-    occupied: &HashSet<RouterHash>,
+    avoid: &Avoid<'_, impl Fn(RouterHash) -> bool>,
     declined: impl Fn(RouterHash) -> bool,
-    client: bool,
 ) -> Result<Vec<&'a Verified>> {
+    let Avoid {
+        opposite,
+        occupied,
+        client,
+        ..
+    } = *avoid;
     let now = wall(env)?;
     let cutoff = dir.hop_cutoff();
     let mut choice = None;
@@ -639,10 +643,15 @@ pub(crate) mod tests {
                 LOCAL,
                 &mut env,
                 links.iter().copied(),
-                &opposite,
-                &HashSet::new(),
+                &Avoid {
+                    opposite: &opposite,
+                    occupied: &HashSet::new(),
+                    cooling: |_| false,
+                    direction: Direction::Inbound,
+                    client: false,
+                    fixed: None,
+                },
                 |_| false,
-                false,
             )
             .map(|path| path[0].hash())
         };
@@ -709,10 +718,15 @@ pub(crate) mod tests {
                 LOCAL,
                 &mut env,
                 links.into_iter(),
-                &[],
-                &occupied,
+                &Avoid {
+                    opposite: &[],
+                    occupied: &occupied,
+                    cooling: |_| false,
+                    direction: Direction::Inbound,
+                    client: false,
+                    fixed: None,
+                },
                 |_| false,
-                false,
             )
             .unwrap();
             assert_eq!(path[0].hash(), expected);
@@ -1061,10 +1075,15 @@ pub(crate) mod tests {
                 LOCAL,
                 &mut env,
                 linked.iter().copied(),
-                &[RouterHash::new([9; 32])],
-                &HashSet::new(),
+                &Avoid {
+                    opposite: &[RouterHash::new([9; 32])],
+                    occupied: &HashSet::new(),
+                    cooling: |_| false,
+                    direction: Direction::Inbound,
+                    client: false,
+                    fixed: None,
+                },
                 |_| false,
-                false,
             )
             .unwrap();
             assert!(!hidden(path[0]));
