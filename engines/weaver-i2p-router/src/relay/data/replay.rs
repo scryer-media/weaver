@@ -368,6 +368,33 @@ impl Filter {
         Self::with(permit, 1, LIFETIME, Some(0))
     }
 
+    /// Gives back every array whose keys are a window or more past their
+    /// end, the one taking keys included once its own window has run, so
+    /// a quiet filter holds nothing and the next key starts at the floor.
+    pub(crate) fn release(&mut self, now: Instant) {
+        let window = self.window;
+        self.arrays.retain_mut(|a| {
+            let ended = match a.ended {
+                Some(ended) => ended,
+                None if now < a.started + window => return true,
+                None => *a.ended.insert(a.started + window),
+            };
+            now.saturating_duration_since(ended) < window
+        });
+        if self.arrays.is_empty() {
+            self.arrays.shrink_to_fit();
+        }
+    }
+
+    /// When `release` next gives an array back: a window past its end.
+    pub(crate) fn next_release(&self) -> Option<Instant> {
+        let window = self.window;
+        self.arrays
+            .iter()
+            .map(|a| a.ended.unwrap_or(a.started + window) + window)
+            .min()
+    }
+
     /// New keys recorded per second, when the filter is rate bound.
     #[cfg(test)]
     pub(crate) fn per_second(&self) -> Option<u32> {
@@ -793,5 +820,19 @@ mod tests {
             filter.sizes()
         );
         assert!(budget.used(Class::Relay) - before <= 1024 + 2 * floor * 8);
+        // With no keys at all, release gives every array back by its
+        // deadline, and the next key starts at the floor again.
+        let due = filter.next_release().unwrap();
+        filter.release(due - Duration::from_millis(1));
+        assert!(!filter.sizes().is_empty());
+        while let Some(due) = filter.next_release() {
+            sim.advance(due.saturating_duration_since(env.now()));
+            filter.release(env.now());
+        }
+        assert!(filter.sizes().is_empty());
+        assert_eq!(filter.array_bytes(), 0);
+        assert_eq!(budget.used(Class::Relay) - before, 1024);
+        filter.message(&mut env, 2, &99u32.to_be_bytes()).unwrap();
+        assert_eq!(filter.sizes(), [floor]);
     }
 }

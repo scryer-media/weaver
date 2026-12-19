@@ -137,10 +137,14 @@ impl Data {
     }
 
     pub(super) fn next_deadline(&self) -> Option<Instant> {
-        self.fragments.next_deadline()
+        [self.fragments.next_deadline(), self.replay.next_release()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub(super) fn expire(&mut self, now: Instant) -> usize {
+        self.replay.release(now);
         self.fragments.expire(now)
     }
 

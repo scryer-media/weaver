@@ -229,7 +229,7 @@ fn endpoint_forwards_in_reverse_arrival_order_without_crossing_tunnels() {
     );
     drop(out);
     assert_eq!(data.remove(8), 1);
-    assert_eq!(data.next_deadline(), None);
+    assert_eq!(data.fragments.next_deadline(), None);
     assert_eq!(relay_held(&data), baseline);
     assert_eq!(data.budget.used(Class::Reassembly), 0);
 }
@@ -457,7 +457,7 @@ fn assembly_limit_conflicts_and_stale_duplicates_release_only_relay_memory() {
         Err(Error::Budget(_))
     ));
     drop(reserved);
-    assert_eq!(data.next_deadline(), None);
+    assert_eq!(data.fragments.next_deadline(), None);
     for id in 1..=32 {
         pass(&mut data, &mut env, &endpoint, &[part(id, 2, false)]).unwrap();
     }

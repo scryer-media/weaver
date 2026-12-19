@@ -139,10 +139,16 @@ async fn previous_hop_cap_is_released_on_expiry_and_does_not_block_another_peer(
     assert_eq!(l.relay.previous[&PEER], 4);
     assert_eq!(l.relay.previous[&OTHER], 1);
     assert_eq!(l.relay.active(), 5);
-    assert_eq!(budget.used(Class::Relay), base + 5 * TRANSIT_BYTES);
+    assert_eq!(
+        budget.used(Class::Relay),
+        base + 5 * (TRANSIT_BYTES + TRANSIT_INDEX)
+    );
+    assert!(l.relay.table.capacity() >= 5);
     l.sim.advance(LIFE);
     l.relay.tick(&mut l.pool, l.env.now());
     assert!(l.relay.previous.is_empty());
     assert_eq!(l.relay.active(), 0);
+    // The index's charge and the table's room leave with the tunnels.
     assert_eq!(budget.used(Class::Relay), base);
+    assert_eq!(l.relay.table.capacity(), 0);
 }

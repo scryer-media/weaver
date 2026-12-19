@@ -121,6 +121,15 @@ fn fixture_with_store(
     relay: bool,
     store: Arc<dyn RouterStore>,
 ) -> (Simulation, Clock, SimNet, Configured) {
+    fixture_at(port, relay, store, 64)
+}
+
+fn fixture_at(
+    port: Arc<dyn Bootstrap>,
+    relay: bool,
+    store: Arc<dyn RouterStore>,
+    memory_mib: u32,
+) -> (Simulation, Clock, SimNet, Configured) {
     let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
     let clock = Clock(Arc::new(Mutex::new(sim.env(7))));
     let addr = ([192, 0, 2, 2], 14444).into();
@@ -138,7 +147,7 @@ fn fixture_with_store(
         port,
         store,
         Settings {
-            memory_mib: 64,
+            memory_mib,
             relay: relay.then(crate::relay::Options::default),
             ..Default::default()
         },
@@ -1786,4 +1795,35 @@ fn the_directory_limit_is_checked_against_its_range() {
     assert!(!ok(128, Some(MAX_ROUTERS)));
     assert!(ok(1024, Some(MAX_ROUTERS)));
     assert!(!ok(1024, Some(MAX_ROUTERS + 1)));
+}
+
+/// What an idle router charges does not depend on its ceiling: every
+/// structure grows with use, not with the room it is given. The constant
+/// is zero bytes, class by class.
+#[tokio::test]
+async fn an_idle_router_holds_the_same_bytes_at_every_ceiling() {
+    let mut idle = Vec::new();
+    for mib in [64, 256, 512, crate::budget::MAX_MEMORY_MIB] {
+        let (_, mut clock, _net, mut configured) = fixture_at(
+            Arc::new(Held::default()),
+            true,
+            Arc::new(recovery::tests::Fake::default()),
+            mib,
+        );
+        let budget = configured.budget();
+        let active = configured
+            .activate(&mut clock, Demand::default(), false)
+            .await
+            .unwrap()
+            .unwrap();
+        let used = Class::ALL.map(|class| budget.used(class));
+        // Moving the ceiling of an idle router changes none of it.
+        budget.set_ceiling(64).unwrap();
+        assert_eq!(Class::ALL.map(|class| budget.used(class)), used);
+        budget.set_ceiling(mib).unwrap();
+        assert_eq!(Class::ALL.map(|class| budget.used(class)), used);
+        idle.push(used);
+        drop(active);
+    }
+    assert!(idle.iter().all(|used| *used == idle[0]), "{idle:?}");
 }

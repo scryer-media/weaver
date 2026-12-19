@@ -100,6 +100,10 @@ const MAX_TUNNELS: u16 = 25_000;
 // Tunnel build options use decimal KB/s. Operator limits are in KiB/s.
 const BUILD_KB: u64 = 1000;
 const TRANSIT_BYTES: usize = 1536 + size_of::<data::Hop>();
+/// Each transit's share of the table and its expiry entry, with room for
+/// spare buckets and rehashing. Charged with the transit, so the index
+/// grows with the tunnels held; the table shrinks as they leave.
+const TRANSIT_INDEX: usize = 4 * (size_of::<(u32, Box<Transit>)>() + 1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -238,16 +242,11 @@ impl Relay {
             build::STARTS as u64,
         )?;
         // The start limiter and empty roots of peer and deadline trees
-        // survive a drain. Only the enabled relay keeps a transit index.
+        // survive a drain. Only the enabled relay keeps a transit index,
+        // whose entries are charged with each transit.
         let control = budget.charge(Class::Control, build::STARTS * 160 + 8192)?;
         let index = if policy.is_some() {
-            // Account for spare buckets and rehashing even after a live
-            // limit increase. The much larger cipher state drops on expiry.
-            let slots = (budget.limit(Class::Relay) / TRANSIT_BYTES).min(usize::from(MAX_TUNNELS));
-            Some(budget.charge(
-                Class::Relay,
-                slots * 4 * (size_of::<(u32, Box<Transit>)>() + 1) + 128,
-            )?)
+            Some(budget.charge(Class::Relay, 128)?)
         } else {
             None
         };
@@ -366,6 +365,11 @@ impl Relay {
         }
         if self.table.is_empty() {
             self.stats.dropped += self.queues.clear_transit() as u64;
+        }
+        // Hand back what departed tunnels left of the table, as their
+        // charges were.
+        if self.table.len() * 4 <= self.table.capacity() {
+            self.table.shrink_to(self.table.len() * 2);
         }
     }
     pub fn enqueue(

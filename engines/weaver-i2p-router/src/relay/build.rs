@@ -170,7 +170,10 @@ impl Relay {
             && request.supported()
             && bandwidth.minimum.unwrap_or(0) <= self.available
             && !self.queues.congested()
-            && let Ok(state) = self.shared.budget.charge(Class::Relay, TRANSIT_BYTES)
+            && let Ok(state) = self
+                .shared
+                .budget
+                .charge(Class::Relay, TRANSIT_BYTES + TRANSIT_INDEX)
             && pool.reserve_transit(local, route.generation, id)
         {
             permit = Some(state);
