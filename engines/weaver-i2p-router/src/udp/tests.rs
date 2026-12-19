@@ -58,6 +58,9 @@ struct Fault {
     forge: AtomicBool,
     rebind: AtomicBool,
     size: AtomicUsize,
+    // The OS refuses the next datagram to host 2 at least this long, as
+    // too large for its path; zero refuses none.
+    oversize: AtomicUsize,
 }
 
 struct Network {
@@ -92,6 +95,17 @@ impl Datagrams for FaultSocket {
     fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
         if self.1.fail_send.swap(false, Ordering::Relaxed) {
             return Poll::Ready(Err(io::ErrorKind::NetworkUnreachable.into()));
+        }
+        let least = self.1.oversize.load(Ordering::Relaxed);
+        if let Some(at) = batch
+            .iter()
+            .position(|d| least != 0 && d.to == address(2) && d.payload.len() >= least)
+        {
+            if at == 0 {
+                self.1.oversize.store(0, Ordering::Relaxed);
+                return Poll::Ready(Err(Oversize::error(0)));
+            }
+            return self.0.poll_send(cx, &batch[..at]);
         }
         if self.1.rebind.load(Ordering::Relaxed) {
             let mut mapped = batch.to_vec();
@@ -299,8 +313,12 @@ impl Peer {
 }
 
 fn message(env: &impl Env, id: u32) -> Bytes {
-    let mut payload = 4096u32.to_be_bytes().to_vec();
-    payload.resize(4100, id as u8);
+    sized(env, id, 4096)
+}
+
+fn sized(env: &impl Env, id: u32, len: u32) -> Bytes {
+    let mut payload = len.to_be_bytes().to_vec();
+    payload.resize(len as usize + 4, id as u8);
     Message {
         kind: MessageType::Data,
         id,
@@ -763,6 +781,88 @@ async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traf
     assert!(matches!(a.hub.flush(&mut a.env).await, Err(Error::Route)));
     assert!(matches!(a.hub.link(left), Err(Error::Route)));
     assert!(matches!(a.hub.writable(left), Err(Error::Route)));
+}
+
+/// Runs `from`'s hub, and so its sends and resends, until `to` has
+/// received `count` messages on `link`.
+async fn exchange(from: &mut Peer, to: &mut Peer, link: u64, count: usize) -> Vec<Bytes> {
+    let receive = async {
+        let mut landed = Vec::new();
+        while landed.len() < count {
+            if let Event::Messages { id, batch } = to.hub.next(&mut to.env).await.unwrap() {
+                assert_eq!(id, link);
+                landed.extend(batch.into_iter().map(|m| m.bytes));
+            }
+        }
+        landed
+    };
+    let send = async {
+        loop {
+            from.hub.next(&mut from.env).await.unwrap();
+        }
+    };
+    tokio::select! {
+        landed = receive => landed,
+        () = send => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn a_datagram_too_large_for_its_path_lowers_that_link_and_keeps_the_socket() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
+    let mut c = Node::new(&sim, 3, 1472, true).await.open().await;
+    b.hub.allow_incoming(true);
+    c.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.flush(&mut a.env).await.unwrap();
+    let ((to_b, _), (from_a, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    a.hub.connect(&mut a.env, &c.info, None).await.unwrap();
+    a.hub.flush(&mut a.env).await.unwrap();
+    let ((to_c, _), (at_c, _)) = tokio::try_join!(a.connected(), c.connected()).unwrap();
+    let full = a.hub.link(to_b).unwrap().limit();
+    let minimum = full.peer(1280).unwrap();
+    assert!(full.bytes() > minimum.bytes());
+    assert_eq!(a.hub.link(to_c).unwrap().limit().bytes(), full.bytes());
+    // The OS refuses the first of these as too large for its path.
+    a.net.fault.oversize.store(400, Ordering::Relaxed);
+    let small: Vec<_> = (1..=3).map(|id| sized(&a.env, id, 400)).collect();
+    for item in &small {
+        a.hub
+            .writable(to_b)
+            .unwrap()
+            .queue(&a.env, item.clone())
+            .unwrap();
+    }
+    a.hub.flush(&mut a.env).await.unwrap();
+    assert_eq!(a.hub.link(to_b).unwrap().limit().bytes(), minimum.bytes());
+    assert_eq!(a.hub.link(to_c).unwrap().limit().bytes(), full.bytes());
+    assert_eq!(a.net.net.bindings().udp, 1);
+    // The refused datagram is resent at the minimum and every message
+    // lands.
+    sim.advance(Duration::from_secs(3));
+    let mut landed = exchange(&mut a, &mut b, from_a, small.len()).await;
+    landed.sort();
+    assert_eq!(landed, small);
+    let second = message(&a.env, 4);
+    a.hub
+        .writable(to_b)
+        .unwrap()
+        .queue(&a.env, second.clone())
+        .unwrap();
+    assert_eq!(exchange(&mut a, &mut b, from_a, 1).await, [second]);
+    assert_eq!(a.hub.link(to_b).unwrap().limit().bytes(), minimum.bytes());
+    // The other link still sends at its own limit on the same socket.
+    let third = message(&a.env, 5);
+    a.hub
+        .writable(to_c)
+        .unwrap()
+        .queue(&a.env, third.clone())
+        .unwrap();
+    assert_eq!(exchange(&mut a, &mut c, at_c, 1).await, [third]);
+    assert_eq!(a.net.net.bindings().udp, 1);
+    assert_eq!(a.hub.link(to_c).unwrap().limit().bytes(), full.bytes());
 }
 
 #[tokio::test]

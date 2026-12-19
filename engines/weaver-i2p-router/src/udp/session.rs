@@ -164,6 +164,20 @@ impl Link {
             });
         }
     }
+    /// Runs at the minimum datagram size for good, the size path
+    /// validation uses, even after a validation in progress ends.
+    fn lower_to_minimum(&mut self) {
+        let Ok(limit) = self.limit().peer(1280) else {
+            return;
+        };
+        if self.data.reduce_limit(limit.bytes()).is_err() {
+            return;
+        }
+        self.endpoint.limit = limit;
+        if let Some(path) = &mut self.path {
+            path.restore = limit;
+        }
+    }
     /// Ends a path attempt, validated or not. Either way the link now
     /// runs on a proven path, so the limit it had before returns.
     fn end_path(&mut self) {
@@ -532,6 +546,18 @@ impl Hub {
                 .collect();
             let n = self.socket.send(env, &batch).await?;
             self.core.out.drain(..n);
+            self.lower_oversized();
+        }
+    }
+
+    /// A link whose datagram the OS refused as too large for its path
+    /// runs at the minimum from then on.
+    fn lower_oversized(&mut self) {
+        let Some(to) = self.socket.take_oversized() else {
+            return;
+        };
+        if let Some(link) = self.core.links.values_mut().find(|l| l.remote() == to) {
+            link.lower_to_minimum();
         }
     }
 
@@ -603,6 +629,7 @@ impl Hub {
             let count = match action {
                 Ready::Sent(sent) => {
                     self.core.out.drain(..sent);
+                    self.lower_oversized();
                     if let Some(event) = self.core.event() {
                         return Ok(event);
                     }

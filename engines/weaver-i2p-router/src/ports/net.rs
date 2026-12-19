@@ -260,7 +260,9 @@ fn exhausted(code: i32) -> bool {
 pub trait Datagrams: Send + Sync + 'static {
     /// Sends from the front of `batch` and says how many went, at least one
     /// when ready. A datagram the destination refused counts as sent: UDP
-    /// promises nothing. An error is the socket's own, and final.
+    /// promises nothing. A datagram the OS refused as too large ends the
+    /// call with [`crate::udp::Oversize`], and the socket stays usable.
+    /// Any other error is the socket's own, and final.
     fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>>;
 
     /// Fills `into` from the front, one datagram a buffer, writes what each

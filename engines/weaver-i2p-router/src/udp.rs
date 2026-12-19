@@ -205,6 +205,42 @@ impl Gates<'_> {
     }
 }
 
+/// The error a [`Datagrams`] port ends a send with when the OS refused
+/// `batch[sent]` as larger than its path allows. The `sent` datagrams
+/// before it went; that one is dropped, and the socket stays usable.
+#[derive(Debug, thiserror::Error)]
+#[error("datagram larger than its path allows")]
+pub struct Oversize {
+    pub sent: usize,
+}
+
+impl Oversize {
+    pub fn error(sent: usize) -> std::io::Error {
+        std::io::Error::other(Self { sent })
+    }
+
+    /// Whether the OS refused a datagram as larger than its path allows
+    /// (EMSGSIZE, WSAEMSGSIZE), as the host numbers it.
+    pub fn refused(error: &std::io::Error) -> bool {
+        #[cfg(windows)]
+        const CODE: Option<i32> = Some(10040);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const CODE: Option<i32> = Some(90);
+        #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+        const CODE: Option<i32> = Some(40);
+        #[cfg(not(any(unix, windows)))]
+        const CODE: Option<i32> = None;
+        CODE.is_some() && error.raw_os_error() == CODE
+    }
+
+    pub fn of(error: &std::io::Error) -> Option<usize> {
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Self>())
+            .map(|o| o.sent)
+    }
+}
+
 pub struct Socket {
     socket: Option<(Box<dyn Datagrams>, tokio::sync::OwnedSemaphorePermit)>,
     shared: Arc<Shared>,
@@ -212,6 +248,8 @@ pub struct Socket {
     buffers: Box<[[u8; MAX]]>,
     info: Box<[Received; BATCH]>,
     discarded: u64,
+    /// Where the last send's datagram the OS found too large was going.
+    oversized: Option<SocketAddr>,
     _charge: Charge,
 }
 
@@ -252,12 +290,17 @@ impl Socket {
                 }; BATCH],
             ),
             discarded: 0,
+            oversized: None,
             _charge: charge,
         }))
     }
 
     pub fn generation(&self) -> Generation {
         self.shared.route.generation
+    }
+    /// Where the last send's datagram the OS refused as too large went.
+    pub(crate) fn take_oversized(&mut self) -> Option<SocketAddr> {
+        self.oversized.take()
     }
     pub fn limit(&self) -> Limit {
         self.limit
@@ -341,6 +384,7 @@ impl Socket {
             return Err(Error::Packet);
         }
         let meter = &self.shared.output;
+        let mut oversized = None;
         let send = async {
             loop {
                 let outcome = poll_fn(|cx| {
@@ -363,6 +407,16 @@ impl Socket {
                             meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
                             Ok(Ok(n))
                         }
+                        // One datagram too large for its path is that
+                        // datagram's refusal, not the socket's end.
+                        Err(error) => match Oversize::of(&error) {
+                            Some(n) if n < len => {
+                                meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
+                                oversized = Some(batch[n].to);
+                                Ok(Ok(n + 1))
+                            }
+                            _ => Err(tcp::Error::Address),
+                        },
                         _ => Err(tcp::Error::Address),
                     })
                 })
@@ -393,6 +447,9 @@ impl Socket {
                 }
             })
             .await;
+        if result.is_ok() {
+            self.oversized = oversized;
+        }
         result.map_err(|error| {
             // The provider consumes destination refusals. An I/O error is
             // final for this binding, including its family permit.

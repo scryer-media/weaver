@@ -6,7 +6,7 @@
 use super::*;
 use bytes::Bytes;
 use std::task::Waker;
-use weaver_i2p_router::{Outgoing, Received};
+use weaver_i2p_router::{Outgoing, Received, udp::Oversize};
 use weaver_tunnel::{endpoint::DatagramSocket, pipe::LocalUdp};
 
 const BATCH: usize = 64;
@@ -347,6 +347,10 @@ impl State {
             }) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => continue,
                 Err(error) if refused(&error) => return Poll::Ready(Ok(1)),
+                // The first datagram was too large for its path.
+                Err(error) if Oversize::refused(&error) => {
+                    return Poll::Ready(Err(Oversize::error(0)));
+                }
                 result => return Poll::Ready(result),
             }
         }
@@ -393,7 +397,9 @@ impl Datagrams for Packets {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Carrier::Local(socket, _) = &state.carrier {
             let result = state.local_send(socket, cx, batch);
-            if let Poll::Ready(Err(error)) = result {
+            if let Poll::Ready(Err(error)) = result
+                && Oversize::of(&error).is_none()
+            {
                 return state.failed(0, error);
             }
             if result.is_pending() {
@@ -409,6 +415,11 @@ impl Datagrams for Packets {
                     return Poll::Pending;
                 }
                 Poll::Pending => break,
+                // One datagram too large for its path ends the call; the
+                // socket stays.
+                Poll::Ready(Err(e)) if Oversize::refused(&e) => {
+                    return Poll::Ready(Err(Oversize::error(sent)));
+                }
                 Poll::Ready(Err(e)) if !refused(&e) => return state.failed(sent, e),
                 Poll::Ready(_) => sent += 1,
             }
