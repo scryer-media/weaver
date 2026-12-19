@@ -101,7 +101,8 @@ impl Transport {
                     u64::from(seconds(env)?) * 1000,
                 );
                 // A lookup that named it asks it as soon as it is held, in
-                // the next free place by distance. At most PENDING lookups.
+                // the next free place by distance. At most the address's
+                // lookup limit.
                 let waiting: Vec<DestHash> = (self.batches.iter())
                     .filter(|(_, b)| b.attempt.referrals.contains(&hash))
                     .map(|(target, _)| *target)
@@ -190,10 +191,13 @@ impl Transport {
         target: DestHash,
     ) -> Result<Option<Outgoing>> {
         let now = env.now();
-        let charge = if self.batches.len() >= PENDING || self.batches.contains_key(&target) {
+        let full = self.batches.len() >= self.budget.lookups_per_address();
+        let charge = if full || self.batches.contains_key(&target) {
             None
         } else {
-            self.budget.charge(Class::Directory, 2048).ok()
+            (self.budget)
+                .charge(Class::Directory, crate::budget::LOOKUP_BYTES)
+                .ok()
         };
         let Some(charge) = charge else {
             self.retries.push_back((now + RETRY, attempt));

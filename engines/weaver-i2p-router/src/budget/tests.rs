@@ -277,6 +277,24 @@ fn streams_per_address_is_an_even_share_of_the_streams_class() {
     }
 }
 
+#[test]
+fn lookups_per_address_follow_the_ceiling_and_the_addresses() {
+    let mut last = 0;
+    for mib in [64, 256, 512] {
+        let budget = Budget::configured(mib).unwrap();
+        let alone = budget.lookups_per_address();
+        assert_eq!(
+            alone,
+            budget.pools[Class::Directory as usize].general() / (LOOKUP_SHARE * LOOKUP_BYTES)
+        );
+        assert!(alone > last);
+        last = alone;
+        let _first = budget.address();
+        let _second = budget.address();
+        assert_eq!(budget.lookups_per_address(), alone / 2);
+    }
+}
+
 #[tokio::test]
 async fn a_lowered_ceiling_keeps_live_work_and_refuses_new_work_until_use_falls() {
     let budget = Budget::configured(256).unwrap();

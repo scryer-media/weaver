@@ -276,27 +276,33 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
     assert!(matches!(retry.await, Ok(Err(Error::Unreachable))));
 }
 
-// Lookups go out at most LOOKUPS at a time; the rest wait in arrival
-// order and go out as answers come back.
+// Lookups go out at most the address's lookup limit at a time; the rest
+// wait in arrival order and go out as answers come back.
 #[tokio::test]
 async fn lookups_beyond_the_window_wait_in_order() {
     let mut f = Fixture::new().await;
+    let window = f.budget.lookups_per_address();
     let peer = |n: usize| {
         let mut hash = [7; 32];
         hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
         DestHash::new(hash)
     };
     let mut callers = Vec::new();
-    for n in 0..LOOKUPS + 2 {
+    let mut sent = Vec::new();
+    for n in 0..window + 2 {
         callers.push(f.dial(peer(n)).await);
+        // The transport takes each lookup as it goes out.
+        while let Ok(out) = f.port.out.try_recv() {
+            match out {
+                Out::Lookup(h) => sent.push(h),
+                _ => panic!("only lookups go out"),
+            }
+        }
     }
-    for n in 0..LOOKUPS {
-        assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == peer(n)));
-    }
-    assert!(f.port.out.try_recv().is_err());
-    assert_eq!(f.pump.lookups, LOOKUPS);
+    assert_eq!(sent, (0..window).map(peer).collect::<Vec<_>>());
+    assert_eq!(f.pump.lookups, window);
     // A caller that leaves while queued gives up its turn.
-    drop(callers.remove(LOOKUPS));
+    drop(callers.remove(window));
     let left = loop {
         let id = f.pump.gone.next().await.unwrap();
         if f.pump.dials.contains_key(&id) {
@@ -308,13 +314,13 @@ async fn lookups_beyond_the_window_wait_in_order() {
         .event(Input::Lookup(peer(0), Err(Error::Unreachable)))
         .await
         .unwrap();
-    assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == peer(LOOKUPS + 1)));
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == peer(window + 1)));
     assert!(f.port.out.try_recv().is_err());
     assert!(matches!(
         callers.remove(0).await,
         Ok(Err(Error::Unreachable))
     ));
-    assert_eq!(f.pump.lookups, LOOKUPS);
+    assert_eq!(f.pump.lookups, window);
 }
 
 #[tokio::test]

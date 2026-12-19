@@ -344,10 +344,16 @@ pub(crate) struct Backlog {
 }
 
 impl Backlog {
-    const SLOT_BYTES: usize = PENDING * size_of::<(mpsc::Sender<Input>, Input)>();
+    const SLOT_BYTES: usize = size_of::<(mpsc::Sender<Input>, Input)>();
 
     pub(crate) fn is_empty(&self) -> bool {
         self.packets.is_empty()
+    }
+
+    // The slots the queue holds, and is charged for, once it holds `len`
+    // packets: doubling from four, up to PENDING.
+    fn slots_for(len: usize) -> usize {
+        len.next_power_of_two().clamp(4, PENDING)
     }
 
     fn push(&mut self, budget: &Budget, sender: &mpsc::Sender<Input>, input: Input) -> Result<()> {
@@ -355,14 +361,19 @@ impl Backlog {
             return Err(Error::Busy);
         }
         // An interrupted drain retains every allocated slot even when
-        // only the last payload is still waiting for its address.
-        if self.slots.is_none() {
-            self.slots = Some(
-                budget
-                    .charge(Class::Reassembly, Self::SLOT_BYTES)
-                    .map_err(|_| Error::Busy)?,
-            );
-            self.packets = VecDeque::with_capacity(PENDING);
+        // only the last payload is still waiting for its address, so the
+        // charge follows the slots, which grow as packets arrive.
+        let want = Self::slots_for(self.packets.len() + 1);
+        let held = self.slots.as_ref().map_or(0, Charge::bytes);
+        if want * Self::SLOT_BYTES > held {
+            let more = budget
+                .charge(Class::Reassembly, want * Self::SLOT_BYTES - held)
+                .map_err(|_| Error::Busy)?;
+            match &mut self.slots {
+                Some(slots) => slots.merge(more).map_err(|_| Error::Busy)?,
+                None => self.slots = Some(more),
+            }
+            self.packets.reserve_exact(want - self.packets.len());
         }
         self.packets.push_back((sender.clone(), input));
         Ok(())
@@ -1178,7 +1189,7 @@ impl Transport {
         if self.resolver.claims(&tag) {
             self.resolver
                 .receive(
-                    &self.workers,
+                    (&self.workers, &self.budget),
                     (self.port.owner, self.route.generation, id),
                     tag,
                     msg,

@@ -72,6 +72,12 @@ pub(crate) const STREAM_BYTES: usize = crate::streaming::IDLE_STREAM_BYTES;
 /// the other Control users leave them room and the table's limit, not a
 /// failed charge, is what refuses a dial. Nothing is reserved for them.
 const DIAL_SHARE: usize = 16;
+/// Directory bytes a lease-set lookup holds while it is out.
+pub(crate) const LOOKUP_BYTES: usize = 2048;
+/// Lookups out at once may hold this fraction of the general Directory
+/// bytes, so the address's lease rows keep the rest and the window binds
+/// before the dials' session promises do. Nothing is reserved for them.
+const LOOKUP_SHARE: usize = 32;
 
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.
@@ -493,6 +499,14 @@ impl Budget {
     /// always at least one.
     pub(crate) fn dials_per_address(&self) -> usize {
         self.share(Class::Control, DIAL_SHARE * crate::address::DIAL_BYTES)
+            .max(1)
+    }
+
+    /// The lease-set lookups one address may have out at once: its even
+    /// share of the lookups' part of the general Directory bytes, at
+    /// `LOOKUP_BYTES` each, and always at least one.
+    pub(crate) fn lookups_per_address(&self) -> usize {
+        self.share(Class::Directory, LOOKUP_SHARE * LOOKUP_BYTES)
             .max(1)
     }
 

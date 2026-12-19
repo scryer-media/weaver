@@ -122,10 +122,6 @@ struct Refresh {
     datagrams: Vec<Outgoing>,
 }
 
-/// Lease set lookups one address has out at once. The transport's lookup
-/// mailbox and validation jobs are sized for this many.
-const LOOKUPS: usize = PENDING;
-
 /// What one pending dial holds: its row, deadline and wait entries, the
 /// caller's two answer channels and its watch in the closed set.
 pub(crate) const DIAL_BYTES: usize = (size_of::<u64>() + size_of::<Dial>()) * 8 / 7
@@ -491,7 +487,7 @@ impl<E: Env + Sync> Pump<E> {
 
     // Send queued lookups while the window has room.
     async fn send_lookups(&mut self) -> Result<()> {
-        while self.lookups < LOOKUPS
+        while self.lookups < self.budget.lookups_per_address()
             && let Some(peer) = self.turns.pop()
         {
             let Some(looking) = self.looking.get_mut(&peer).filter(|l| !l.sent) else {
@@ -731,7 +727,7 @@ impl<E: Env + Sync> Pump<E> {
     async fn request_refresh(&mut self, peer: DestHash) -> Result<bool> {
         if let Some(looking) = self.looking.get_mut(&peer) {
             if !looking.sent {
-                if self.lookups >= LOOKUPS {
+                if self.lookups >= self.budget.lookups_per_address() {
                     return Ok(false);
                 }
                 // Its dials wait in the queue; send it now instead. The
@@ -750,7 +746,7 @@ impl<E: Env + Sync> Pump<E> {
                 .get_or_insert_default();
             return Ok(true);
         }
-        if self.lookups >= LOOKUPS {
+        if self.lookups >= self.budget.lookups_per_address() {
             return Ok(false);
         }
         self.output

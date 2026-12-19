@@ -11,9 +11,9 @@ use super::*;
 
 pub(super) const MAX_MISSES: u8 = 3;
 pub(super) const WINDOW: Duration = Duration::from_secs(120);
-// Twice the destinations a transport looks up at once; a miss past it is
-// not remembered.
-const LIMIT: usize = 2 * PENDING;
+// Entries per lookup the address may have out at once; a miss past them
+// is not remembered.
+const PER_LOOKUP: usize = 2;
 const ENTRY_BYTES: usize =
     2 * (size_of::<(DestHash, Miss)>() + 1) + size_of::<(Instant, DestHash)>();
 
@@ -56,7 +56,7 @@ impl Misses {
             miss.last = cause;
             return;
         }
-        if self.order.len() >= LIMIT {
+        if self.order.len() >= PER_LOOKUP * budget.lookups_per_address() {
             return;
         }
         // Without room the miss is not remembered; lookups go out as before.

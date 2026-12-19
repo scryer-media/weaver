@@ -35,7 +35,7 @@ async fn congested_address_retains_joined_frames_across_cancelled_drains() {
     assert!(Incoming::joined(&Bytes::from(bad), charge).is_err());
     assert_eq!(budget.used(Class::Reassembly), 0);
     let expected = Message::parse(Header::Standard, &wire, 2048).unwrap();
-    for _ in 0..PENDING {
+    for n in 1..=PENDING {
         let charge = budget.charge(Class::Reassembly, wire.len()).unwrap();
         let (packet, held) = Incoming::joined(&wire, charge)
             .unwrap()
@@ -46,6 +46,12 @@ async fn congested_address_retains_joined_frames_across_cancelled_drains() {
         backlog
             .push(&budget, &sender, Input::Packet(packet, held))
             .unwrap();
+        // The slots grow with the packets held, never to the bound at once.
+        let slots = n.next_power_of_two().max(4);
+        assert_eq!(
+            budget.used(Class::Reassembly),
+            n * wire.len() + slots * Backlog::SLOT_BYTES
+        );
     }
     assert_eq!(backlog.push(&budget, &sender, lookup()), Err(Error::Busy));
     for i in 0..PENDING {
@@ -56,7 +62,7 @@ async fn congested_address_retains_joined_frames_across_cancelled_drains() {
         }
         assert_eq!(
             budget.used(Class::Reassembly),
-            (PENDING - i) * wire.len() + Backlog::SLOT_BYTES
+            (PENDING - i) * wire.len() + PENDING * Backlog::SLOT_BYTES
         );
     }
     backlog.drain().await;

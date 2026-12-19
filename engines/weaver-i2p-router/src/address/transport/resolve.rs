@@ -16,7 +16,12 @@ use crate::{
 use futures::{StreamExt, stream::FuturesUnordered};
 
 const MAX_PROBES: usize = 8;
-const MAX_JOBS: usize = PENDING;
+
+// Validation jobs: one per lease-set lookup the address may have out, and
+// one per router probe.
+fn max_jobs(budget: &Budget) -> usize {
+    budget.lookups_per_address() + MAX_PROBES
+}
 
 #[derive(Clone, Copy)]
 struct Hint {
@@ -202,7 +207,7 @@ impl Resolver {
 
     pub(super) fn receive(
         &mut self,
-        workers: &Arc<Workers>,
+        (workers, budget): (&Arc<Workers>, &Budget),
         path: (DestHash, Generation, TunnelId),
         tag: [u8; 8],
         msg: Message<'_>,
@@ -214,7 +219,7 @@ impl Resolver {
         if probe.until <= now || probe.inbound != path.2 {
             return Err(Error::Unreachable);
         }
-        if self.jobs.len() >= MAX_JOBS {
+        if self.jobs.len() >= max_jobs(budget) {
             return Err(Error::Busy);
         }
         let reply = probe
@@ -276,10 +281,10 @@ impl Resolver {
         record: &[u8],
         now: u32,
     ) -> Result<()> {
-        if self.jobs.len() >= MAX_JOBS {
+        let (workers, generation, budget, input) = transport;
+        if self.jobs.len() >= max_jobs(budget) {
             return Err(Error::Busy);
         }
-        let (workers, generation, budget, input) = transport;
         let charge = budget
             .address_record(super::super::records::PEER_BYTES)
             .map_err(|_| Error::Records)?;
