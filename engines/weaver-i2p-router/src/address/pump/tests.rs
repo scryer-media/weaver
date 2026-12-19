@@ -999,8 +999,8 @@ async fn a_peer_with_a_live_stream_has_its_sessions_pinned() {
         .open(&mut env, keys.destination, 0, 80)
         .unwrap();
     f.pump.finish();
-    assert!(f.pump.crypto.as_ref().unwrap().pinned.contains(&keys.hash));
+    assert!(f.pump.crypto.as_ref().unwrap().cache.pinned(&keys.hash));
     f.pump.streams.abandon(id);
     f.pump.finish();
-    assert!(!f.pump.crypto.as_ref().unwrap().pinned.contains(&keys.hash));
+    assert!(!f.pump.crypto.as_ref().unwrap().cache.pinned(&keys.hash));
 }

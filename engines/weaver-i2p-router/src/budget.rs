@@ -403,6 +403,14 @@ impl Budget {
         self.share(Class::Sessions, 1)
     }
 
+    /// The peer records one address may hold: its even share, at their
+    /// largest, of the half of the general Directory bytes the router's
+    /// own rows leave by default, and always at least one.
+    pub(crate) fn lease_rows_per_address(&self) -> usize {
+        self.share(Class::Directory, 2 * crate::address::PEER_BYTES)
+            .max(1)
+    }
+
     /// The streams one address may hold: its even share of the general
     /// Streams bytes, at `STREAM_BYTES` each, and always at least one.
     pub(crate) fn streams_per_address(&self) -> usize {

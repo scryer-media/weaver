@@ -15,7 +15,7 @@ use crate::{
     budget::{Budget, Charge, Class},
 };
 use bytes::Bytes;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 mod openings;
 use crate::tunnels::replay::Replay;
@@ -55,8 +55,7 @@ const SESSION_MAX: usize = ratchet::MAX_HELD + ratchet::MAX_TAGS * TAG_BYTES + I
 // The first ratchet is part of destination admission. All further ratchets
 // charge the bytes they hold to the shared session budget, independent of
 // address count.
-pub(crate) const DESTINATION_RESERVE: usize =
-    192 * 1024 + super::records::CACHE_INDICES + SESSION_MAX;
+pub(crate) const DESTINATION_RESERVE: usize = 192 * 1024 + SESSION_MAX;
 
 pub(super) struct Crypto {
     pub keys: Keys,
@@ -83,9 +82,8 @@ pub(super) struct Crypto {
     previous: HashMap<Slot, (u32, u16)>,
     // Evict remote-opened before local, then sessions that never carried
     // stream data, then the least recently used. A session to a peer with
-    // a live stream is pinned and out of this order.
+    // a live stream is pinned (in the cache) and out of this order.
     lru: BTreeSet<(Rank, Slot)>,
-    pub(super) pinned: HashSet<DestHash>,
     tick: u64,
     recent: Replay,
     openings: Openings,
@@ -225,7 +223,7 @@ impl Crypto {
         let address = budget.address();
         Ok(Self {
             keys,
-            cache: Cache::default(),
+            cache: Cache::new(budget.lease_rows_per_address()),
             local: Bytes::new(),
             published: 0,
             leases: Vec::new(),
@@ -244,7 +242,6 @@ impl Crypto {
             openings: Openings::default(),
             tick: 0,
             lru: BTreeSet::new(),
-            pinned: HashSet::new(),
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
             events: Outbox::default(),
@@ -389,17 +386,17 @@ impl Crypto {
         if let Some(old) = state.recency.take() {
             self.lru.remove(&(old, slot));
         }
-        if !self.pinned.contains(&slot.0) {
+        if !self.cache.pinned(&slot.0) {
             let rank = (state.local, state.carried, state.used);
             self.lru.insert((rank, slot));
             state.recency = Some(rank);
         }
     }
 
-    /// The peer has a live stream: its sessions leave the eviction order
-    /// until `unpin`.
+    /// The peer has a live stream: its record and its sessions leave the
+    /// eviction orders until `unpin`.
     pub(super) fn pin(&mut self, peer: DestHash) {
-        if !self.pinned.insert(peer) {
+        if !self.cache.pin(peer) {
             return;
         }
         for slot in self.by_peer.get(&peer).into_iter().flatten() {
@@ -411,7 +408,7 @@ impl Crypto {
 
     /// The peer's last live stream ended.
     pub(super) fn unpin(&mut self, peer: DestHash) {
-        if !self.pinned.remove(&peer) {
+        if !self.cache.unpin(peer) {
             return;
         }
         let slots = self.by_peer.get(&peer).cloned().unwrap_or_default();
@@ -2074,7 +2071,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             a.cache.learn(&a.budget, &incoming, NOW, false),
-            Err(Error::Busy)
+            Err(Error::Records)
         );
         assert!(a.cache.get(b.keys.hash, NOW).is_some());
         assert!(a.cache.get(c.keys.hash, NOW).is_none());

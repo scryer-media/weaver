@@ -92,6 +92,7 @@ fn failed(error: Error) -> DialError {
         | Error::Settings
         | Error::Busy
         | Error::Sessions
+        | Error::Records
         | Error::Listener
         | Error::Random => DialError::Egress(io::Error::other(error)),
     }
@@ -108,6 +109,7 @@ fn refused(error: Error, port: u16) -> TunnelError {
         | Error::Settings
         | Error::Busy
         | Error::Sessions
+        | Error::Records
         | Error::Listener
         | Error::Random => engine(error),
     }
