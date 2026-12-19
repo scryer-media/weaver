@@ -126,10 +126,10 @@ Each file's leading comment gives its purpose and a variables example.
   Posting jobs, defaults and profiles are `weaver-posting`.
 
 For WebTorrent peer connections, direct the operator to **Settings →
-Torrents**. WebRTC starts off. Enabling it allows WebSocket trackers to
-introduce peers. A tracker rule can turn it off for matching torrents.
-Private torrents use only their own trackers. I2P and SSL torrents do
-not use WebRTC.
+Torrents**. WebRTC starts on. It allows WebSocket trackers to introduce
+peers, and the switch there turns it off. A tracker rule can turn it off
+for matching torrents. Private torrents use only their own trackers. I2P
+and SSL torrents do not use WebRTC.
 
 The STUN server learns the route’s public IP address when WebRTC runs.
 The default is `stun.l.google.com:19302`. Enter one host and port, or

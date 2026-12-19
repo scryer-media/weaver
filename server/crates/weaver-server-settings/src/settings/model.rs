@@ -1047,7 +1047,7 @@ impl Default for TorrentConfig {
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
             dht_bootstrap_nodes: weaver_torrent::dht::DHT_BOOTSTRAP.join(","),
-            webrtc: false,
+            webrtc: true,
             stun_server: "stun.l.google.com:19302".to_owned(),
             dht: true,
             lsd: true,
