@@ -201,7 +201,6 @@ impl<E: Env + Sync> Pump<E> {
                 budget.clone(),
                 work,
                 generation,
-                budget.streams_per_address(),
             )
             .map_err(|_| Error::Busy)?;
             let signer =

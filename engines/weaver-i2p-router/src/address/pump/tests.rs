@@ -714,7 +714,6 @@ async fn a_stream_answered_after_its_caller_left_is_reset_not_kept_open() {
         budget.clone(),
         Arc::new(Workers::new(budget).unwrap()),
         Generation(3),
-        4,
     )
     .unwrap();
     peer.listen(0).unwrap();
@@ -789,7 +788,6 @@ async fn an_unanswered_syn_moves_to_the_next_lease_and_is_answered_there() {
         budget.clone(),
         Arc::new(Workers::new(budget).unwrap()),
         Generation(3),
-        4,
     )
     .unwrap();
     peer.listen(0).unwrap();

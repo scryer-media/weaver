@@ -26,15 +26,15 @@ fn endpoint(seed: u8, budget: &Budget, workers: &Arc<Workers>) -> (Streams, Byte
     dest[352..384].copy_from_slice(key.public_key().as_ref());
     dest[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
     let dest: Bytes = dest.into();
-    let streams = Streams::new(
+    let mut streams = Streams::new(
         dest.clone(),
         Zeroizing::new([seed; 32]),
         budget.clone(),
         workers.clone(),
         Generation(1),
-        4,
     )
     .unwrap();
+    streams.cap = Some(4);
     (streams, dest)
 }
 
@@ -128,7 +128,7 @@ async fn streams_to_one_destination_share_its_hold_until_the_last_closes() {
 #[tokio::test]
 async fn each_stream_knows_its_place_among_its_destination_streams() {
     let mut pair = Pair::new();
-    let _held: Vec<_> = (0..pair.a.limit)
+    let _held: Vec<_> = (0..pair.a.limit())
         .map(|_| {
             pair.a
                 .open(&mut pair.env, pair.remote.clone(), 0, 0)
@@ -1429,7 +1429,7 @@ async fn inactive_streams_release_their_peer_slots() {
     assert!(pair.b.output(&pair.env).await.unwrap().is_none());
     assert!(pair.a.per_peer.is_empty());
     assert!(pair.b.incoming.is_empty());
-    pair.a.limit = 256;
+    pair.a.cap = Some(256);
     let holds: Vec<_> = (0..PER_PEER)
         .map(|_| {
             pair.a
@@ -1717,7 +1717,7 @@ async fn lost_syn_retries_on_deadline_and_missing_listener_returns_signed_reset(
 async fn cancelled_dials_reserve_completion_slots_until_drained() {
     let mut pair = Pair::new();
     let mut ids = Vec::new();
-    for _ in 0..pair.a.limit {
+    for _ in 0..pair.a.limit() {
         let (id, stream) = pair
             .a
             .open(&mut pair.env, pair.remote.clone(), 0, 0)
@@ -2534,7 +2534,7 @@ async fn the_open_past_the_limit_is_refused_by_the_budget_and_open_streams_go_on
     let mut pair = Pair::new();
     let mut connected = vec![pair.connect().await, pair.connect().await];
     let mut dialing = Vec::new();
-    while pair.a.stream_count() < pair.a.limit {
+    while pair.a.stream_count() < pair.a.limit() {
         let (_, handle) = pair
             .a
             .open(&mut pair.env, pair.remote.clone(), 0, 0)
@@ -2547,7 +2547,7 @@ async fn the_open_past_the_limit_is_refused_by_the_budget_and_open_streams_go_on
             Class::Streams
         )))
     ));
-    assert_eq!(pair.a.stream_count(), pair.a.limit);
+    assert_eq!(pair.a.stream_count(), pair.a.limit());
     for (left, _) in &mut connected {
         left.write_u8(7).await.unwrap();
     }
@@ -2555,6 +2555,62 @@ async fn the_open_past_the_limit_is_refused_by_the_budget_and_open_streams_go_on
     for (_, right) in &mut connected {
         assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(7))));
     }
-    assert_eq!(pair.a.stream_count(), pair.a.limit);
+    assert_eq!(pair.a.stream_count(), pair.a.limit());
     drop(dialing);
+}
+
+/// A destination of its own for each `index`.
+fn destination(index: u32) -> Bytes {
+    let mut seed = [7; 32];
+    seed[..4].copy_from_slice(&index.to_le_bytes());
+    let key = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let mut dest = vec![9; 391];
+    dest[352..384].copy_from_slice(key.public_key().as_ref());
+    dest[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+    dest.into()
+}
+
+#[tokio::test]
+async fn a_second_address_shrinks_room_for_new_streams_and_closes_none() {
+    let mut pair = Pair::new();
+    pair.a.cap = None;
+    let _first = pair.budget.address();
+    let alone = pair.a.limit();
+    let mut handles = Vec::new();
+    let open = |pair: &mut Pair, index: u32| {
+        pair.a
+            .open(&mut pair.env, destination(index), 0, 0)
+            .map(|(_, handle)| handle)
+    };
+    let held = alone * 3 / 4;
+    for index in 0..held as u32 {
+        handles.push(open(&mut pair, index).unwrap());
+    }
+
+    let _second = pair.budget.address();
+    let shared = pair.a.limit();
+    assert_eq!(shared, alone / 2);
+    assert!(held > shared);
+    // Every stream stays; none is admitted above the new share.
+    assert_eq!(pair.a.stream_count(), held);
+    assert!(matches!(
+        open(&mut pair, u32::MAX),
+        Err(Error::Budget(crate::budget::Error::Exhausted(
+            Class::Streams
+        )))
+    ));
+    assert_eq!(pair.a.stream_count(), held);
+
+    // Below the share again, it admits.
+    handles.truncate(shared - 1);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    while pair.a.completed().is_some() {}
+    assert_eq!(pair.a.stream_count(), shared - 1);
+    handles.push(open(&mut pair, u32::MAX).unwrap());
+    assert!(matches!(
+        open(&mut pair, u32::MAX - 1),
+        Err(Error::Budget(crate::budget::Error::Exhausted(
+            Class::Streams
+        )))
+    ));
 }

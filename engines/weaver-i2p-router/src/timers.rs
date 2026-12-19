@@ -37,15 +37,15 @@ impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
         }
     }
 
-    /// Slots for up to `limit` entries, allocated as they are first used:
-    /// the table doubles when every slot is taken, at a cost linear in the
-    /// slots it has, so constant per entry over its growth.
-    pub(crate) fn lazy(limit: usize) -> Self {
+    /// Slots allocated as they are first used: the table doubles when
+    /// every slot is taken, at a cost linear in the slots it has, so
+    /// constant per entry over its growth. The caller bounds the entries.
+    pub(crate) fn lazy() -> Self {
         Self {
             levels: Vec::new(),
             first: None,
             free: Vec::new(),
-            limit,
+            limit: u32::MAX as usize,
         }
     }
 
@@ -53,7 +53,12 @@ impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
     pub(crate) fn reset(&mut self) {
         debug_assert!(self.first.is_none());
         debug_assert_eq!(self.free.len(), self.levels.first().map_or(0, |l| l.len()));
-        *self = Self::lazy(self.limit);
+        *self = Self {
+            levels: Vec::new(),
+            first: None,
+            free: Vec::new(),
+            limit: self.limit,
+        };
     }
 
     fn grow(&mut self) {
@@ -171,7 +176,7 @@ mod tests {
             .flat_map(|count| [(count, false), (count, true)])
         {
             let mut timers = if lazy {
-                Timers::lazy(count)
+                Timers::lazy()
             } else {
                 Timers::new(count)
             };
@@ -216,9 +221,14 @@ mod tests {
             for handle in handles {
                 timers.release(handle);
             }
-            assert_eq!(timers.free.len(), count);
-            // A lazy table holds no more slots than were used at once.
-            assert!(timers.heap_bytes() <= 48 * count);
+            // A lazy table doubles to the slots used at once.
+            let slots = if lazy {
+                count.next_power_of_two().max(WIDTH)
+            } else {
+                count
+            };
+            assert_eq!(timers.free.len(), slots);
+            assert!(timers.heap_bytes() <= 48 * slots);
             if lazy {
                 timers.reset();
                 assert_eq!(timers.heap_bytes(), 0);

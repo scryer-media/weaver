@@ -295,7 +295,9 @@ pub struct Streams {
     budget: Budget,
     workers: Arc<Workers>,
     generation: Generation,
-    limit: usize,
+    // A ceiling below the share, for tests that fill the table.
+    #[cfg(test)]
+    cap: Option<usize>,
     listener: Option<u16>,
     // Retired flows release their charge even when the map retains its buckets.
     flows: HashMap<u32, Box<Flow>>,
@@ -329,11 +331,7 @@ impl Streams {
         budget: Budget,
         workers: Arc<Workers>,
         generation: Generation,
-        limit: usize,
     ) -> Result<Self> {
-        if limit == 0 {
-            return Err(Error::Full);
-        }
         // The address's own state and frame scratch, its kept tunnel
         // estimates and its first pending resets. Each stream and
         // destination charges its own entries as it joins.
@@ -348,7 +346,8 @@ impl Streams {
             budget,
             workers,
             generation,
-            limit,
+            #[cfg(test)]
+            cap: None,
             listener: None,
             flows: HashMap::new(),
             per_peer: HashMap::new(),
@@ -358,7 +357,7 @@ impl Streams {
             completed: VecDeque::new(),
             incoming: HashMap::new(),
             backlog: BTreeSet::new(),
-            timers: crate::timers::Timers::lazy(limit),
+            timers: crate::timers::Timers::lazy(),
             ready: Arc::default(),
             rejects: VecDeque::new(),
             scheduler: scheduler::Scheduler::new(),
@@ -451,7 +450,7 @@ impl Streams {
         to_port: u16,
     ) -> Result<(u32, Opened)> {
         self.active()?;
-        if self.unreported.len() >= self.limit {
+        if self.unreported.len() >= self.limit() {
             return Err(at_limit());
         }
         let verifier = Verifier::destination(&peer)?;
@@ -463,6 +462,18 @@ impl Streams {
         self.flows.insert(id, Box::new(flow));
         self.ready.push(id);
         Ok((id, handle))
+    }
+
+    /// The streams this address may hold now: its share of the Streams
+    /// class, read at each admission, so another address joining shrinks
+    /// the room for new streams and tears down none.
+    pub(crate) fn limit(&self) -> usize {
+        let share = self.budget.streams_per_address();
+        #[cfg(test)]
+        if let Some(cap) = self.cap {
+            return share.min(cap);
+        }
+        share
     }
 
     /// Enter `flow` in its destination's list, charging the destination's
@@ -521,7 +532,7 @@ impl Streams {
     }
 
     fn allocate(&self, env: &mut impl Env, verifier: Verifier, from: u16, to: u16) -> Result<Flow> {
-        if self.flows.len() >= self.limit {
+        if self.flows.len() >= self.limit() {
             return Err(at_limit());
         }
         if self
@@ -763,9 +774,10 @@ impl Streams {
             if !packet.syn {
                 return Err(Error::Unknown);
             }
+            let limit = self.limit();
             if self.listener.is_none_or(|port| port != 0 && port != to)
-                || self.flows.len() >= self.limit
-                || self.incoming.len() >= self.limit.div_ceil(2)
+                || self.flows.len() >= limit
+                || self.incoming.len() >= limit.div_ceil(2)
                 || self.per_peer.get(&peer).map_or(0, |peer| peer.ids.len()) >= PER_PEER / 2
             {
                 self.counts.stream(StreamEvent::IncomingRefused);
@@ -797,7 +809,7 @@ impl Streams {
     fn queue_reset(&mut self, reply: Reply) {
         let charge = match self.rejects.len() {
             n if n < PER_SIXTEEN => None,
-            n if n < per_limit(self.limit) => {
+            n if n < per_limit(self.limit()) => {
                 match self.budget.charge(Class::Control, REPLY_BYTES) {
                     Ok(charge) => Some(charge),
                     Err(_) => return,
