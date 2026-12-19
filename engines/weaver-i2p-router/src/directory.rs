@@ -379,12 +379,9 @@ impl Transport {
 struct Entry {
     record: Verified,
     source: Source,
-    floodfill_index: Option<usize>,
     direct_floodfill: bool,
     // Published within NETWORK_AGE_SECS, as of the last age sweep.
     current: bool,
-    // The index in the current floodfill list, for a current floodfill.
-    current_index: Option<usize>,
     // Admission order, in memory only. A newer record of the same router
     // keeps the order of the first; an evicted router is admitted afresh.
     admitted: u64,
@@ -407,17 +404,12 @@ struct Records {
     occupied: BTreeSet<(u64, RouterHash)>,
     rows: HashMap<RouterHash, Entry>,
     oldest: BTreeSet<(u64, RouterHash)>,
-    // The first direct_floodfills entries are dialable on this generation.
-    floodfills: Vec<RouterHash>,
+    // Every floodfill, and the current ones, each ordered by hash.
+    floodfills: [Floodfills; 2],
     route: Option<crate::Capabilities>,
-    direct_floodfills: usize,
     // The records published within NETWORK_AGE_SECS. Records leave as
     // they age past it, oldest first, so the sweep never scans.
     current: BTreeSet<(u64, RouterHash)>,
-    // The current floodfills, ordered as floodfills: the first
-    // current_direct entries are dialable on this generation.
-    current_floodfills: Vec<RouterHash>,
-    current_direct: usize,
     peers: Vec<RouterHash>,
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
@@ -464,13 +456,10 @@ impl Records {
             occupied: BTreeSet::new(),
             rows: HashMap::new(),
             oldest: BTreeSet::new(),
-            floodfills: Vec::new(),
+            floodfills: Default::default(),
             lookup: lookup::State::new(route.is_some()),
             route,
-            direct_floodfills: 0,
             current: BTreeSet::new(),
-            current_floodfills: Vec::new(),
-            current_direct: 0,
             peers: Vec::with_capacity(limit),
             removed: HashSet::new(),
             dirty: HashSet::new(),
@@ -480,55 +469,12 @@ impl Records {
         })
     }
 
-    fn reindex(&mut self, list: List, moved: impl IntoIterator<Item = (RouterHash, usize)>) {
-        for (hash, i) in moved {
-            let entry = self.rows.get_mut(&hash).expect("indexed peer");
-            match list {
-                List::All => entry.floodfill_index = Some(i),
-                List::Current => entry.current_index = Some(i),
-            }
-        }
+    fn add_floodfill(&mut self, list: List, hash: RouterHash, direct: bool) {
+        self.floodfills[list as usize].insert(hash, direct);
     }
 
-    fn list(&mut self, list: List) -> (&mut Vec<RouterHash>, &mut usize) {
-        match list {
-            List::All => (&mut self.floodfills, &mut self.direct_floodfills),
-            List::Current => (&mut self.current_floodfills, &mut self.current_direct),
-        }
-    }
-
-    // Adds a floodfill whose own row is not yet present, keeping the
-    // dialable ones first, and returns its index.
-    fn add_floodfill(&mut self, list: List, hash: RouterHash, direct: bool) -> usize {
-        let (hashes, front) = self.list(list);
-        let last = hashes.len();
-        hashes.push(hash);
-        if !direct {
-            return last;
-        }
-        let i = *front;
-        *front += 1;
-        hashes.swap(i, last);
-        let moved = (i != last).then(|| (hashes[last], last));
-        self.reindex(list, moved);
-        i
-    }
-
-    // Removes the floodfill at `i` after its own row has left.
-    fn remove_floodfill(&mut self, list: List, mut i: usize, direct: bool) {
-        let (hashes, front) = self.list(list);
-        let mut moved = [None, None];
-        if direct {
-            *front -= 1;
-            if *front != i {
-                hashes.swap(*front, i);
-                moved[0] = Some((hashes[i], i));
-            }
-            i = *front;
-        }
-        hashes.swap_remove(i);
-        moved[1] = hashes.get(i).map(|&hash| (hash, i));
-        self.reindex(list, moved.into_iter().flatten());
+    fn remove_floodfill(&mut self, list: List, hash: &RouterHash) {
+        self.floodfills[list as usize].remove(hash);
     }
 
     // Works out the selection window, at most once a minute. Bounded: the
@@ -554,7 +500,7 @@ impl Records {
             .nth(WINDOW_ROUTERS - 1)
             .map_or(0, |&(date, _)| date);
         let mut newest = [0u64; WINDOW_FLOODFILLS];
-        for hash in &self.floodfills {
+        for hash in &self.floodfills[List::All as usize].any {
             let date = self.rows[hash].record.published_ms;
             if date > newest[WINDOW_FLOODFILLS - 1] {
                 newest[WINDOW_FLOODFILLS - 1] = date;
@@ -579,15 +525,17 @@ impl Records {
             self.current.pop_first();
             let entry = self.rows.get_mut(&id).expect("current row");
             entry.current = false;
-            let direct = entry.direct_floodfill;
-            if let Some(i) = entry.current_index.take() {
-                self.remove_floodfill(List::Current, i, direct);
+            if entry.record.floodfill {
+                self.remove_floodfill(List::Current, &id);
             }
         }
     }
 
     // The nearest floodfills, current ones before any older one. The
-    // older ones only fill what the current ones cannot.
+    // older ones only fill what the current ones cannot. Inside the
+    // window first, then the rest of the current ones, then the older
+    // ones, each by distance. Each pass walks its index nearest first and
+    // stops once it has what it needs or has seen its whole index.
     fn closest(
         &self,
         target: &[u8; 32],
@@ -595,46 +543,40 @@ impl Records {
         count: usize,
         direct: bool,
     ) -> Result<Vec<RouterHash>> {
+        let [all, current] = &self.floodfills;
+        if count > routing::MAX_RESULTS || all.any.len() > routing::MAX_PEERS {
+            return Err(Error::Selection);
+        }
+        let key = routing::routing_key(target, seconds).map_err(|_| Error::Selection)?;
         let (current, all) = if direct {
-            (
-                &self.current_floodfills[..self.current_direct],
-                &self.floodfills[..self.direct_floodfills],
-            )
+            (&current.direct, &all.direct)
         } else {
-            (&self.current_floodfills[..], &self.floodfills[..])
+            (&current.any, &all.any)
         };
-        // Inside the window first, then the rest of the current ones, then
-        // the older ones, each by distance.
         let cutoff = self.window.floodfills_ms;
-        let windowed: Vec<RouterHash>;
-        let first = if current
-            .iter()
-            .any(|hash| self.rows[hash].record.published_ms < cutoff)
-        {
-            windowed = current
-                .iter()
-                .copied()
-                .filter(|hash| self.rows[hash].record.published_ms >= cutoff)
-                .collect();
-            &windowed[..]
-        } else {
-            current
-        };
-        let mut peers =
-            routing::closest(target, seconds, first, count).map_err(|_| Error::Selection)?;
-        for (more, seen) in [(current, first.len()), (all, current.len())] {
-            if peers.len() >= count || more.len() <= seen {
+        let windowed = |hash: &RouterHash| self.rows[hash].record.published_ms >= cutoff;
+        let mut peers = Vec::with_capacity(count);
+        // The window holds at most the current floodfills; its size is
+        // known once a pass has walked all of them.
+        let mut seen = 0;
+        let passes: [(&BTreeSet<RouterHash>, &dyn Fn(&RouterHash) -> bool); 3] =
+            [(current, &windowed), (current, &|_| true), (all, &|_| true)];
+        for (index, keep) in passes {
+            if peers.len() >= count || index.len() <= seen {
                 continue;
             }
-            let more =
-                routing::closest(target, seconds, more, count).map_err(|_| Error::Selection)?;
-            let room = count - peers.len();
-            let fresh: Vec<_> = more
-                .into_iter()
-                .filter(|hash| !peers.contains(hash))
-                .take(room)
-                .collect();
-            peers.extend(fresh);
+            let mut members = 0;
+            nearest(index, &key, |hash| {
+                if !keep(&hash) {
+                    return true;
+                }
+                members += 1;
+                if !peers.contains(&hash) {
+                    peers.push(hash);
+                }
+                peers.len() < count
+            });
+            seen = members;
         }
         Ok(peers)
     }
@@ -651,14 +593,14 @@ impl Records {
         if let Some(moved) = self.peers.get(entry.position) {
             self.rows.get_mut(moved).expect("peer index").position = entry.position;
         }
-        if let Some(i) = entry.floodfill_index {
-            self.remove_floodfill(List::All, i, entry.direct_floodfill);
+        if entry.record.floodfill {
+            self.remove_floodfill(List::All, &hash);
         }
         if entry.current {
             self.current.remove(&(entry.record.published_ms, hash));
-        }
-        if let Some(i) = entry.current_index {
-            self.remove_floodfill(List::Current, i, entry.direct_floodfill);
+            if entry.record.floodfill {
+                self.remove_floodfill(List::Current, &hash);
+            }
         }
         self.dirty.remove(&hash);
         if entry.persisted {
@@ -714,7 +656,9 @@ impl Records {
             }
             // A newer incompatible record cannot evict the sole way back
             // into the network. A signed update of that identity still wins.
-            let protect = self.route.is_some() && !direct_floodfill && self.direct_floodfills == 1;
+            let protect = self.route.is_some()
+                && !direct_floodfill
+                && self.floodfills[List::All as usize].direct.len() == 1;
             let victim = |index: &BTreeSet<(u64, RouterHash)>| {
                 index
                     .iter()
@@ -738,8 +682,9 @@ impl Records {
                 };
                 (date, id) = next;
             }
-            let first_direct =
-                self.route.is_some() && direct_floodfill && self.direct_floodfills == 0;
+            let first_direct = self.route.is_some()
+                && direct_floodfill
+                && self.floodfills[List::All as usize].direct.is_empty();
             if !first_direct && (date, id) >= age_key {
                 return Ok(false);
             }
@@ -754,14 +699,15 @@ impl Records {
         if dirty {
             self.dirty.insert(hash);
         }
-        let floodfill_index = record
-            .floodfill
-            .then(|| self.add_floodfill(List::All, hash, direct_floodfill));
+        if record.floodfill {
+            self.add_floodfill(List::All, hash, direct_floodfill);
+        }
         // Judged at verification; the next age sweep demotes it if it has
         // aged since.
         let current = record.recent;
-        let current_index = (current && record.floodfill)
-            .then(|| self.add_floodfill(List::Current, hash, direct_floodfill));
+        if current && record.floodfill {
+            self.add_floodfill(List::Current, hash, direct_floodfill);
+        }
         if current {
             self.current.insert(age_key);
         }
@@ -780,10 +726,8 @@ impl Records {
                 record,
                 source,
                 persisted,
-                floodfill_index,
                 direct_floodfill,
                 current,
-                current_index,
                 bytes: charge,
             },
         );
@@ -805,8 +749,69 @@ impl Records {
 
 #[derive(Clone, Copy)]
 enum List {
-    All,
-    Current,
+    All = 0,
+    Current = 1,
+}
+
+/// Floodfills ordered by hash, and the ones dialable on this generation.
+/// About 40 bytes a floodfill in each set it is in: at most 4 x 5,000
+/// entries over the two lists.
+#[derive(Default)]
+struct Floodfills {
+    any: BTreeSet<RouterHash>,
+    direct: BTreeSet<RouterHash>,
+}
+
+impl Floodfills {
+    fn insert(&mut self, hash: RouterHash, direct: bool) {
+        self.any.insert(hash);
+        if direct {
+            self.direct.insert(hash);
+        }
+    }
+    fn remove(&mut self, hash: &RouterHash) {
+        self.any.remove(hash);
+        self.direct.remove(hash);
+    }
+}
+
+/// Visits `index` nearest `key` first by XOR distance, until `visit`
+/// returns false. A hash ordered set holds each subtree of the binary
+/// trie over the hash bits as one contiguous range, so the walk descends
+/// toward the key's bit at each level: about log2 of the set's size range
+/// probes per hash visited, never a pass over the whole set.
+fn nearest(
+    index: &BTreeSet<RouterHash>,
+    key: &[u8; 32],
+    mut visit: impl FnMut(RouterHash) -> bool,
+) {
+    // (the subtree's lowest hash, its depth in bits)
+    let mut stack: Vec<([u8; 32], u16)> = Vec::with_capacity(64);
+    stack.push(([0; 32], 0));
+    while let Some((low, depth)) = stack.pop() {
+        let mut high = low;
+        for bit in usize::from(depth)..256 {
+            high[bit / 8] |= 0x80 >> (bit % 8);
+        }
+        let mut range = index.range(RouterHash::new(low)..=RouterHash::new(high));
+        let Some(&first) = range.next() else {
+            continue;
+        };
+        if range.next().is_none() {
+            if !visit(first) {
+                return;
+            }
+            continue;
+        }
+        // Two distinct hashes differ below this depth, so it is under 256.
+        let bit = usize::from(depth);
+        let mut set = low;
+        set[bit / 8] |= 0x80 >> (bit % 8);
+        let toward = key[bit / 8] & (0x80 >> (bit % 8)) != 0;
+        let (near, far) = if toward { (set, low) } else { (low, set) };
+        stack.push((far, depth + 1));
+        stack.push((near, depth + 1));
+    }
 }
 
 /// Persistable router records. There is deliberately no generic public
@@ -824,12 +829,12 @@ impl Directory {
         Ok(Self(Records::new(budget, ROUTERS, Some(caps))?))
     }
     pub(crate) fn has_direct_floodfill(&self) -> bool {
-        self.0.direct_floodfills != 0
+        !self.0.floodfills[List::All as usize].direct.is_empty()
     }
     /// A floodfill dialable on this route and published within
     /// NETWORK_AGE_SECS, as of the last age sweep.
     pub(crate) fn has_current_direct_floodfill(&self) -> bool {
-        self.0.current_direct != 0
+        !self.0.floodfills[List::Current as usize].direct.is_empty()
     }
     pub fn len(&self) -> usize {
         self.0.rows.len()
@@ -841,7 +846,7 @@ impl Directory {
     }
     /// The floodfills among `current`.
     pub(crate) fn current_floodfills(&self) -> usize {
-        self.0.current_floodfills.len()
+        self.0.floodfills[List::Current as usize].any.len()
     }
     /// The oldest publication date hop selection draws from.
     pub(crate) fn hop_cutoff(&self) -> u64 {
@@ -993,11 +998,8 @@ impl Directory {
         self.0.rows.clear();
         self.0.occupied.clear();
         self.0.oldest.clear();
-        self.0.floodfills.clear();
-        self.0.direct_floodfills = 0;
+        self.0.floodfills = Default::default();
         self.0.current.clear();
-        self.0.current_floodfills.clear();
-        self.0.current_direct = 0;
         self.0.peers.clear();
         self.0.dirty.clear();
         self.0.lookup.clear();

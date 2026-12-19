@@ -300,25 +300,35 @@ fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
             .unwrap(),
         [all[2]]
     );
-    let first = dir.0.floodfills[0];
-    assert!(dir.0.remove(first));
-    for (i, hash) in dir.0.floodfills.iter().enumerate() {
-        let row = &dir.0.rows[hash];
-        assert_eq!(row.floodfill_index, Some(i));
-        assert_eq!(row.direct_floodfill, i < dir.0.direct_floodfills);
+    let direct: Vec<_> = dir.0.floodfills[List::All as usize]
+        .direct
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(direct.len(), 2);
+    for hash in &dir.0.floodfills[List::All as usize].any {
+        assert_eq!(dir.0.rows[hash].direct_floodfill, direct.contains(hash));
     }
-    assert!(dir.0.remove(dir.0.floodfills[0]));
+    assert!(dir.0.remove(direct[0]));
+    assert!(dir.has_direct_floodfill());
+    assert!(dir.0.remove(direct[1]));
     assert!(!dir.has_direct_floodfill());
 }
 
 fn assert_current_index(dir: &Directory) {
     let records = &dir.0;
-    for (i, hash) in records.current_floodfills.iter().enumerate() {
+    let current = &records.floodfills[List::Current as usize];
+    for hash in &current.any {
         let row = &records.rows[hash];
-        assert!(row.current);
-        assert_eq!(row.current_index, Some(i));
-        assert_eq!(row.direct_floodfill, i < records.current_direct);
+        assert!(row.current && row.record.floodfill);
+        assert_eq!(row.direct_floodfill, current.direct.contains(hash));
     }
+    let floodfills = records
+        .rows
+        .values()
+        .filter(|row| row.current && row.record.floodfill)
+        .count();
+    assert_eq!(floodfills, current.any.len());
     let current = records.rows.values().filter(|row| row.current).count();
     assert_eq!(current, records.current.len());
 }
@@ -389,7 +399,10 @@ fn old_records_stay_usable_while_lookups_lead_with_current_ones_and_only_those_c
         .unwrap();
     assert_eq!(dir.current(), 1);
     assert_current_index(&dir);
-    let fresh = dir.0.current_floodfills[0];
+    let fresh = *dir.0.floodfills[List::Current as usize]
+        .any
+        .first()
+        .unwrap();
     assert!(dir.0.remove(fresh));
     assert_eq!(dir.current(), 0);
     assert_current_index(&dir);
