@@ -320,7 +320,7 @@ impl Core {
             if f.backoff > SECOND {
                 self.shared
                     .metrics
-                    .resend(f.wire.len(), f.wire.iter().map(Bytes::len).sum());
+                    .resend_handshake(f.wire.len(), f.wire.iter().map(Bytes::len).sum());
             }
             self.out
                 .extend(f.wire.iter().cloned().map(|w| Datagram::handshake(addr, w)));

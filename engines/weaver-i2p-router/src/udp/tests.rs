@@ -398,6 +398,8 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
     assert_eq!(metrics.udp.count(), 1);
     assert_eq!(metrics.resends(), 1);
     assert!(metrics.resend_bytes() > 0);
+    // The one resend is the lost handshake packet.
+    assert_eq!(metrics.handshake_resends(), (1, metrics.resend_bytes()));
     let framing = metrics.framing().1;
     assert_eq!(b.hub.link(right).unwrap().version(), 4);
     assert_eq!(a.hub.link(left).unwrap().peer(), b.info.hash());

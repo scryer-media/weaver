@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::driver::metrics::{DropReason, Drops};
 use tunnel::Fragment;
 
 mod metrics;
@@ -104,6 +105,7 @@ fn reordered_fragments_stay_with_their_tunnel_and_do_not_extend_deadlines() {
     assert_eq!(pool.next_expiry(), Some(now + Duration::from_secs(30)));
     pool.expire(now + Duration::from_secs(30));
     assert_eq!(pool.dropped_messages(), 1);
+    assert_eq!(pool.drops().get(DropReason::FragmentExpired), 1);
     assert_eq!(pool.budget.used(Class::Reassembly), 0);
     assert_eq!(pool.next_expiry(), None);
 }
@@ -125,6 +127,7 @@ fn oldest_evicted_across_tunnels_and_per_path_limit_is_independent() {
         .accept(budget, id(2), now, last(4), &mut never)
         .unwrap();
     assert_eq!(pool.dropped_messages(), 1);
+    assert_eq!(pool.drops().get(DropReason::FragmentMemory), 1);
     drop(pressure);
     for n in 1..=33 {
         pool.fragments
@@ -132,6 +135,7 @@ fn oldest_evicted_across_tunnels_and_per_path_limit_is_independent() {
             .unwrap();
     }
     assert_eq!(pool.dropped_messages(), 2);
+    assert_eq!(pool.drops().get(DropReason::FragmentTunnelLimit), 1);
     let mut done = false;
     pool.fragments
         .accept(budget, id(2), now, first(4), &mut |data| {
@@ -142,6 +146,9 @@ fn oldest_evicted_across_tunnels_and_per_path_limit_is_independent() {
     assert!(done);
     pool.fragments.remove(id(1));
     assert_eq!(budget.used(Class::Reassembly), 0);
+    // The 32 partial messages still on the closed tunnel.
+    assert_eq!(pool.drops().get(DropReason::TunnelClosed), 32);
+    assert_eq!(pool.dropped_messages(), 34);
 }
 
 #[test]
@@ -163,6 +170,7 @@ fn conflicting_duplicate_drops_all_parts_and_releases_permits() {
             .accept(&pool.budget, id(1), now, conflict, &mut never),
         Err(Error::Fragment)
     ));
+    assert_eq!(pool.drops().get(DropReason::FragmentInvalid), 1);
     assert_eq!(pool.budget.used(Class::Reassembly), 0);
     let _full = pool
         .budget
@@ -174,6 +182,28 @@ fn conflicting_duplicate_drops_all_parts_and_releases_permits() {
         Err(Error::Budget(_))
     ));
     assert_eq!(pool.next_expiry(), None);
+}
+
+#[test]
+fn output_drops_count_by_reason_beside_reassembly_drops() {
+    let mut pool = pool();
+    for reason in [
+        DropReason::StalePath,
+        DropReason::NoRoute,
+        DropReason::NoRoute,
+        DropReason::LaneFull,
+        DropReason::NoLink,
+        DropReason::SealFailed,
+        DropReason::SendFailed,
+    ] {
+        pool.discard_output(reason);
+    }
+    pool.fragments
+        .accept(&pool.budget, id(1), Instant::now(), last(7), &mut |_| {})
+        .unwrap();
+    pool.fragments.remove(id(1));
+    assert_eq!(pool.drops(), Drops::from([0, 0, 0, 0, 1, 1, 2, 1, 1, 1, 1]));
+    assert_eq!(pool.dropped_messages(), 8);
 }
 
 #[test]

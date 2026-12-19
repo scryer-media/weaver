@@ -94,6 +94,9 @@ pub struct Diagnostics {
     /// Retransmissions prepared for UDP output, including handshakes.
     pub udp_resends: u64,
     pub udp_resend_bytes: u64,
+    /// The handshake retransmissions among them.
+    pub udp_handshake_resends: u64,
+    pub udp_handshake_resend_bytes: u64,
     /// Repeated streaming Data payloads before address wrapping.
     pub stream_resend_bytes: u64,
     /// Transport envelope added when sealing data frames, before writing.
@@ -112,7 +115,17 @@ pub struct Diagnostics {
     pub unclassified: MessageBytes,
     pub memory: budget::Snapshot,
     pub builds: tunnels::Snapshot,
+    /// Hops that refused a build, by the class of their refusal.
+    pub build_refusals: metrics::BuildRefusals,
+    /// Refusals that sent a hop on leave or lengthened its leave.
+    pub leaves_started: u64,
+    /// Hops left out of selection now for a refusal.
+    pub on_leave: usize,
+    pub dials: metrics::Dials,
+    pub lease_sets: metrics::LeaseSets,
+    /// The sum of `drops`.
     pub dropped_messages: u64,
+    pub drops: metrics::Drops,
     pub bootstrap: BootstrapTotals,
     pub source_issues: Arc<[SourceIssue]>,
     pub seed_passes: SeedPasses,
@@ -136,6 +149,8 @@ impl Active<'_> {
         let tcp_links = if valid { links.tcp.count() } else { 0 };
         let udp_links = if valid { links.udp.count() } else { 0 };
         let builds = self.tunnels.snapshot();
+        let drops = self.tunnels.drops();
+        let (udp_handshake_resends, udp_handshake_resend_bytes) = links.handshake_resends();
         let state = if !valid {
             State::RouteDown
         } else if self.relay.draining() {
@@ -178,6 +193,8 @@ impl Active<'_> {
             discarded_bytes: links.discarded(),
             udp_resends: links.resends(),
             udp_resend_bytes: links.resend_bytes(),
+            udp_handshake_resends,
+            udp_handshake_resend_bytes,
             stream_resend_bytes: self.counts.stream_resend_bytes(),
             tcp_framing_bytes,
             udp_framing_bytes,
@@ -196,7 +213,13 @@ impl Active<'_> {
             },
             memory: self.owner.budget.snapshot(),
             builds,
-            dropped_messages: self.tunnels.dropped_messages(),
+            build_refusals: self.progress.refusals,
+            leaves_started: self.progress.leaves,
+            on_leave: self.run.on_leave(),
+            dials: links.dials(),
+            lease_sets: self.counts.lease_sets(),
+            dropped_messages: drops.total(),
+            drops,
             bootstrap: self.progress.seeds,
             source_issues: self.progress.issues.clone(),
             seed_passes: self.progress.passes.clone(),

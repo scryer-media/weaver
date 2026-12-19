@@ -285,8 +285,11 @@ impl Fixture {
 #[tokio::test]
 async fn referrals_require_the_selected_source_tunnel_and_owner_and_stay_private() {
     let mut f = Fixture::new().await;
+    let counts = f.addr.counts.lease_sets();
+    assert_eq!((counts.publishes_sent, counts.publishes_confirmed), (1, 1));
     let target = DestHash::new([67; 32]);
     let tags = f.launch(target);
+    assert_eq!(f.addr.counts.lease_sets().queries_sent, PARALLEL as u64);
     let source = f.addr.lookups[&tags[0]].router;
     let referred = Hop::new(63);
     let hash = referred.record.hash();
@@ -351,6 +354,8 @@ async fn referrals_require_the_selected_source_tunnel_and_owner_and_stay_private
         f.answer(*tag, message(MessageType::DatabaseSearchReply, &negative))
             .unwrap();
     }
+    // A malformed reply counts as nothing; a referral is a not-found too.
+    assert_eq!(f.addr.counts.lease_sets().not_found, 3);
     assert!(f.next().is_none());
     f.sim.advance(RETRY);
     f.addr.expire(f.env.now()).unwrap();
@@ -388,6 +393,8 @@ async fn invalid_signature_does_not_cancel_a_valid_sibling() {
     assert_eq!(f.addr.batches[&target].tags.len(), 2);
     f.answer(tags[1], store).unwrap();
     f.verified().await;
+    let counts = f.addr.counts.lease_sets();
+    assert_eq!((counts.invalid, counts.found), (1, 1));
     assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
     assert!(f.addr.lookup_deadlines.is_empty());
 }

@@ -593,6 +593,8 @@ impl Transport {
         }
         self.resolver.expire(now);
         if self.published.as_ref().is_some_and(|p| p.until <= now) {
+            self.counts
+                .lease(crate::driver::metrics::LeaseEvent::PublishUnconfirmed, 1);
             self.ready.push_back(self.published.take().unwrap().attempt);
         }
         while let Some(&(until, target)) = self.lookup_deadlines.first() {
@@ -600,6 +602,10 @@ impl Transport {
                 break;
             }
             let batch = self.take_batch(target);
+            self.counts.lease(
+                crate::driver::metrics::LeaseEvent::TimedOut,
+                batch.tags.len(),
+            );
             self.ready.push_back(batch.attempt);
         }
         if self.paths_until.is_some_and(|at| at <= now) {
@@ -758,7 +764,9 @@ impl Transport {
                 .input
                 .try_send(Input::Lookup(peer, Err(Error::Unreachable)))
             {
-                Ok(()) => {}
+                Ok(()) => self
+                    .counts
+                    .lease(crate::driver::metrics::LeaseEvent::LookupFailed, 1),
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     self.retries.push_back((now + RETRY, attempt));
                 }
@@ -831,6 +839,8 @@ impl Transport {
             self.published = None;
             self.acknowledged = true;
             self.counts
+                .lease(crate::driver::metrics::LeaseEvent::PublishConfirmed, 1);
+            self.counts
                 .directory
                 .received(msg.payload.len() + Header::Standard.size());
             return Ok(());
@@ -884,6 +894,8 @@ impl Transport {
                         .take(8)
                         .map(|h| RouterHash::new(*h))
                         .collect();
+                    self.counts
+                        .lease(crate::driver::metrics::LeaseEvent::NotFound, 1);
                     self.negative(tag, &hints, env.now());
                 }
                 MessageType::DatabaseStore => {

@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::{catalog as f, encode::Encoder};
-use weaver_server_core::proxies::network_metrics::i2p::{Class, Reason, Snapshot, State};
+use weaver_server_core::proxies::network_metrics::i2p::{
+    Class, DialOutcomes, DropReason, Reason, Snapshot, State,
+};
 
 // Derive the full label set and the exhaustive match together. A new router
 // variant must be given an explicit public spelling before it can be exported.
@@ -65,8 +67,22 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     out.sample(&f::I2P_SENT_BYTES, &[], d.sent_bytes);
     out.sample(&f::I2P_ACCEPTED_BYTES, &[], d.accepted_bytes);
     out.sample(&f::I2P_DISCARDED_BYTES, &[], d.discarded_bytes);
-    out.sample(&f::I2P_UDP_RESENDS, &[], d.udp_resends);
-    out.sample(&f::I2P_UDP_RESEND_BYTES, &[], d.udp_resend_bytes);
+    for (kind, packets, bytes) in [
+        (
+            "handshake",
+            d.udp_handshake_resends,
+            d.udp_handshake_resend_bytes,
+        ),
+        (
+            "data",
+            d.udp_resends.saturating_sub(d.udp_handshake_resends),
+            d.udp_resend_bytes
+                .saturating_sub(d.udp_handshake_resend_bytes),
+        ),
+    ] {
+        out.sample(&f::I2P_UDP_RESENDS, &[("kind", kind)], packets);
+        out.sample(&f::I2P_UDP_RESEND_BYTES, &[("kind", kind)], bytes);
+    }
     out.sample(&f::I2P_STREAM_RESEND_BYTES, &[], d.stream_resend_bytes);
     out.sample(
         &f::I2P_FRAMING_BYTES,
@@ -78,7 +94,50 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         &[("transport", "udp")],
         d.udp_framing_bytes,
     );
-    out.sample(&f::I2P_DROPPED_MESSAGES, &[], d.dropped_messages);
+    for reason in DropReason::ALL {
+        let label = match reason {
+            DropReason::FragmentExpired => "fragment_expired",
+            DropReason::FragmentMemory => "fragment_memory",
+            DropReason::FragmentTunnelLimit => "fragment_tunnel_limit",
+            DropReason::FragmentInvalid => "fragment_invalid",
+            DropReason::TunnelClosed => "tunnel_closed",
+            DropReason::StalePath => "stale_path",
+            DropReason::NoRoute => "no_route",
+            DropReason::LaneFull => "lane_full",
+            DropReason::NoLink => "no_link",
+            DropReason::SealFailed => "seal_failed",
+            DropReason::SendFailed => "send_failed",
+        };
+        out.sample(
+            &f::I2P_DROPPED_MESSAGES,
+            &[("reason", label)],
+            d.drops.get(reason),
+        );
+    }
+    for (transport, dials) in [("ntcp2", &d.dials.ntcp2), ("ssu2", &d.dials.ssu2)] {
+        let DialOutcomes {
+            first_succeeded,
+            first_failed,
+            fallback_succeeded,
+            fallback_failed,
+        } = *dials;
+        for (attempt, result, count) in [
+            ("first", "success", first_succeeded),
+            ("first", "failed", first_failed),
+            ("fallback", "success", fallback_succeeded),
+            ("fallback", "failed", fallback_failed),
+        ] {
+            out.sample(
+                &f::I2P_DIALS,
+                &[
+                    ("transport", transport),
+                    ("attempt", attempt),
+                    ("result", result),
+                ],
+                count,
+            );
+        }
+    }
     out.sample(&f::I2P_MAINTENANCE_WAKEUPS, &[], d.maintenance_wakeups);
 
     out.sample(&f::I2P_RELAYED_TUNNELS, &[], d.relayed_tunnels);
@@ -128,6 +187,35 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         builds.consecutive_failures,
     );
     out.sample(&f::I2P_PENDING_BUILDS, &[], builds.pending);
+    let refusals = &d.build_refusals;
+    for (class, count) in [
+        ("probabilistic", refusals.probabilistic),
+        ("transient", refusals.transient),
+        ("bandwidth", refusals.bandwidth),
+        ("critical", refusals.critical),
+    ] {
+        out.sample(&f::I2P_BUILD_REFUSALS, &[("class", class)], count);
+    }
+    out.sample(&f::I2P_HOP_LEAVES, &[], d.leaves_started);
+    out.sample(&f::I2P_HOPS_ON_LEAVE, &[], d.on_leave);
+    let leases = &d.lease_sets;
+    for (result, count) in [
+        ("sent", leases.queries_sent),
+        ("found", leases.found),
+        ("not_found", leases.not_found),
+        ("invalid", leases.invalid),
+        ("timed_out", leases.timed_out),
+        ("given_up", leases.lookups_failed),
+    ] {
+        out.sample(&f::I2P_LEASE_SET_LOOKUPS, &[("result", result)], count);
+    }
+    for (result, count) in [
+        ("sent", leases.publishes_sent),
+        ("confirmed", leases.publishes_confirmed),
+        ("unconfirmed", leases.publishes_unconfirmed),
+    ] {
+        out.sample(&f::I2P_LEASE_SET_PUBLISHES, &[("result", result)], count);
+    }
     out.sample(&f::I2P_TUNNELS, &[("direction", "inbound")], builds.inbound);
     out.sample(
         &f::I2P_TUNNELS,

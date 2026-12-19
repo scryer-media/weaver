@@ -172,9 +172,14 @@ impl StateLoop {
                     false,
                 ),
             };
-            self.links
-                .connecting
-                .insert(peer, links::Dial { since: now, last });
+            self.links.connecting.insert(
+                peer,
+                links::Dial {
+                    since: now,
+                    last,
+                    fallback: next.is_some(),
+                },
+            );
             if first == Kind::Ssu2 {
                 for net in hubs.iter_mut().flatten() {
                     if let Ok(id) = net.hub.start_connect(env, ri, None) {
@@ -185,6 +190,10 @@ impl StateLoop {
                         continue 'peers;
                     }
                 }
+                a.tcp
+                    .shared
+                    .metrics
+                    .dialed(Kind::Ssu2, next.is_some(), false);
                 if last {
                     self.links.connecting.remove(&peer);
                     self.links.failed(&a.owner.budget, peer, now);
@@ -196,6 +205,7 @@ impl StateLoop {
                     links::Dial {
                         since: now,
                         last: true,
+                        fallback: true,
                     },
                 );
             }

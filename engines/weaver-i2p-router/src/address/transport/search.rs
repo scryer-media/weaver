@@ -57,9 +57,13 @@ impl Transport {
                     return Ok(());
                 }
                 if let Some((permit, record)) = result {
+                    self.counts
+                        .lease(crate::driver::metrics::LeaseEvent::Found, 1);
                     self.take_batch(target);
                     permit.send(Input::Lookup(target, Ok(record)));
                 } else {
+                    self.counts
+                        .lease(crate::driver::metrics::LeaseEvent::Invalid, 1);
                     self.negative(tag, &[], now);
                 }
             }
@@ -299,6 +303,8 @@ impl Transport {
         let attempt = std::mem::replace(attempt, Attempt::new(Out::Lookup(target), now));
         let until = now + ATTEMPT;
         if let Some(charge) = reserve {
+            self.counts
+                .lease(crate::driver::metrics::LeaseEvent::QuerySent, tags.len());
             let until = until.min(attempt.until);
             self.lookup_deadlines.insert((until, target));
             self.batches.insert(
@@ -311,6 +317,8 @@ impl Transport {
                 },
             );
         } else {
+            self.counts
+                .lease(crate::driver::metrics::LeaseEvent::PublishSent, 1);
             self.published = Some(Publication {
                 tokens,
                 until,

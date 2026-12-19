@@ -339,6 +339,7 @@ impl Network {
                 links::Dial {
                     since: env.now(),
                     last: false,
+                    fallback: false,
                 },
             );
             state.links.pending.insert((self.family, id), via);
@@ -367,9 +368,11 @@ impl Network {
                 let result = self.dispatch(a, env, reply);
                 if let Some(hash) = target
                     && (empty || result.is_err())
-                    && state
-                        .links
-                        .dial_failed(hash, crate::directory::Transport::Ssu2)
+                    && state.links.dial_failed(
+                        hash,
+                        crate::directory::Transport::Ssu2,
+                        &a.tcp.shared.metrics,
+                    )
                 {
                     state.links.failed(&a.owner.budget, hash, env.now());
                 }
@@ -408,6 +411,11 @@ impl Network {
                 if state.links.pending.remove(&(family, id)).is_some() {
                     a.directory
                         .link_worked(&hash, crate::directory::Transport::Ssu2);
+                    state.links.dial_worked(
+                        &hash,
+                        crate::directory::Transport::Ssu2,
+                        &a.tcp.shared.metrics,
+                    );
                 }
                 state.connected(hash, env);
                 if self.hub.link(id)?.observed().is_some() {
@@ -416,9 +424,11 @@ impl Network {
             }
             udp::Event::Ended { id, .. } => {
                 if let Some(peer) = state.links.pending.remove(&(family, id))
-                    && state
-                        .links
-                        .dial_failed(peer, crate::directory::Transport::Ssu2)
+                    && state.links.dial_failed(
+                        peer,
+                        crate::directory::Transport::Ssu2,
+                        &a.tcp.shared.metrics,
+                    )
                 {
                     state.links.failed(&a.owner.budget, peer, env.now());
                 }

@@ -232,6 +232,8 @@ pub(super) struct History {
     oldest: BTreeSet<(UnixSeconds, RouterHash)>,
     dirty: BTreeSet<RouterHash>,
     removed: BTreeSet<RouterHash>,
+    // When each current leave runs out, one per router on leave.
+    leaves: BTreeSet<(Instant, RouterHash)>,
 }
 
 impl History {
@@ -255,18 +257,35 @@ impl History {
 
     /// A refusal of `class` by a router [`Self::observe`] has a row for:
     /// selection leaves it out until the refusal's leave runs out. Each
-    /// refusal before the next accepted build lengthens the leave.
-    pub fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) {
+    /// refusal before the next accepted build lengthens the leave. False
+    /// when the router has no row, and so goes on no leave.
+    pub fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> bool {
         let Some(entry) = self.entries.get_mut(hash) else {
-            return;
+            return false;
         };
-        let streak = entry
-            .declined
-            .map_or(1, |declined| declined.streak.saturating_add(1));
-        entry.declined = Some(Declined {
-            streak,
-            until: at + class.leave(streak),
-        });
+        let streak = match entry.declined {
+            Some(declined) => {
+                self.leaves.remove(&(declined.until, *hash));
+                declined.streak.saturating_add(1)
+            }
+            None => 1,
+        };
+        let until = at + class.leave(streak);
+        entry.declined = Some(Declined { streak, until });
+        self.leaves.insert((until, *hash));
+        true
+    }
+
+    /// Forget the leaves that have run out by `at`.
+    pub fn end_leaves(&mut self, at: Instant) {
+        while self.leaves.first().is_some_and(|&(until, _)| until <= at) {
+            self.leaves.pop_first();
+        }
+    }
+
+    /// Routers on leave as of the last [`Self::end_leaves`].
+    pub fn on_leave(&self) -> usize {
+        self.leaves.len()
     }
 
     pub fn restore(&mut self, row: StoredHistory, now: UnixSeconds) {
@@ -276,7 +295,7 @@ impl History {
             && let Some((profile, behind)) = Profile::decode(&row.history)
         {
             self.oldest.insert((row.last_used_at, row.hash));
-            self.entries.insert(
+            let replaced = self.entries.insert(
                 row.hash,
                 Entry {
                     profile,
@@ -286,6 +305,9 @@ impl History {
                     declined: None,
                 },
             );
+            if let Some(declined) = replaced.and_then(|entry| entry.declined) {
+                self.leaves.remove(&(declined.until, row.hash));
+            }
         } else {
             self.removed.insert(row.hash);
         }
@@ -312,7 +334,9 @@ impl History {
             Outcome::Built { ms } | Outcome::Agreed { ms } => {
                 profile.successes = profile.successes.saturating_add(UNIT);
                 profile.last_response_ms = Some(ms);
-                entry.declined = None;
+                if let Some(declined) = entry.declined.take() {
+                    self.leaves.remove(&(declined.until, hash));
+                }
             }
             Outcome::Refused => profile.failures = profile.failures.saturating_add(UNIT),
             Outcome::Silent { hops } => {
@@ -332,7 +356,11 @@ impl History {
             }
             self.oldest.pop_first();
             self.dirty.remove(&hash);
-            if self.entries.remove(&hash).unwrap().persisted {
+            let entry = self.entries.remove(&hash).unwrap();
+            if let Some(declined) = entry.declined {
+                self.leaves.remove(&(declined.until, hash));
+            }
+            if entry.persisted {
                 self.removed.insert(hash);
             }
         }
@@ -477,17 +505,26 @@ mod tests {
         let hash = RouterHash::new([1; 32]);
         let mut history = History::default();
         // Only a router with a row can go on leave.
-        history.decline(&hash, start, Bandwidth);
+        assert!(!history.decline(&hash, start, Bandwidth));
         assert_eq!(history.standing(&hash, now, start), Standing::default());
+        assert_eq!(history.on_leave(), 0);
         history.observe(hash, now, Outcome::Refused);
-        history.decline(&hash, start, Bandwidth);
+        assert!(history.decline(&hash, start, Bandwidth));
+        assert_eq!(history.on_leave(), 1);
+        history.end_leaves(at(19));
+        assert_eq!(history.on_leave(), 1);
+        history.end_leaves(at(20));
+        assert_eq!(history.on_leave(), 0);
         let declined = |h: &History, s| h.standing(&hash, now, at(s)).declined;
         assert!(declined(&history, 0) && declined(&history, 19));
         assert!(!declined(&history, 20));
         // A second refusal in a row, after the first leave ran out.
         history.observe(hash, now, Outcome::Refused);
-        history.decline(&hash, at(20), Bandwidth);
+        assert!(history.decline(&hash, at(20), Bandwidth));
         assert!(declined(&history, 59) && !declined(&history, 60));
+        // A refusal during a leave replaces it rather than adding one.
+        assert!(history.decline(&hash, at(20), Bandwidth));
+        assert_eq!(history.on_leave(), 1);
         // A timeout names no hop: it neither starts nor ends a leave.
         let three = NonZeroU8::new(3).unwrap();
         history.observe(hash, now, Outcome::Silent { hops: three });
@@ -495,6 +532,7 @@ mod tests {
         // An accepted build ends the leave and the run of refusals.
         history.observe(hash, now, Outcome::Built { ms: 9 });
         assert!(!declined(&history, 21));
+        assert_eq!(history.on_leave(), 0);
         history.observe(hash, now, Outcome::Refused);
         history.decline(&hash, at(100), Critical);
         assert!(declined(&history, 429) && !declined(&history, 430));

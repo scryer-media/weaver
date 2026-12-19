@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::driver::metrics::DropReason;
 use address::transport::Outgoing;
 use std::task::{Context, Poll};
 mod deferred;
@@ -249,6 +250,7 @@ impl Paths {
             Address::options,
         );
         let shapes = [options.inbound, options.outbound];
+        a.run.end_leaves(now);
         if let Some(address) = &self.address
             && let Some(busiest) = self.probes.outbound_sample(now)
         {
@@ -271,7 +273,10 @@ impl Paths {
                 a.run.observe(&a.directory, hop, seconds, outcome)?;
             }
             for (hop, class) in b.declined(success) {
-                a.run.decline(&hop, now, class)?;
+                a.progress.refusals.add(class);
+                if a.run.decline(&hop, now, class)? {
+                    a.progress.leaves = a.progress.leaves.saturating_add(1);
+                }
             }
             if success {
                 self.failures = 0;
@@ -548,7 +553,7 @@ impl Paths {
                     return true;
                 }
                 packet.discarded(addr);
-                a.tunnels.discard_output();
+                a.tunnels.discard_output(DropReason::StalePath);
                 false
             });
             self.retry = None;
@@ -570,8 +575,10 @@ impl Paths {
                     }
                 },
             };
-            if !packet.current(addr, now)
-                || packet
+            let unsent = if !packet.current(addr, now) {
+                Some(DropReason::StalePath)
+            } else {
+                packet
                     .route(addr, &a.tunnels, now, |peer| {
                         links
                             .ports
@@ -579,9 +586,11 @@ impl Paths {
                             .is_some_and(|p| p.available(Priority::Own))
                     })
                     .is_err()
-            {
+                    .then_some(DropReason::NoRoute)
+            };
+            if let Some(reason) = unsent {
                 packet.discarded(addr);
-                a.tunnels.discard_output();
+                a.tunnels.discard_output(reason);
                 continue;
             }
             let first = packet.first_hop();
@@ -594,7 +603,7 @@ impl Paths {
                     Ok(None) => continue,
                     Err(refused) => {
                         refused.discarded(addr);
-                        a.tunnels.discard_output();
+                        a.tunnels.discard_output(DropReason::LaneFull);
                         continue;
                     }
                 }
@@ -606,7 +615,7 @@ impl Paths {
                         .retry(first, packet, now + Duration::from_secs(1))
                 {
                     refused.discarded(addr);
-                    a.tunnels.discard_output();
+                    a.tunnels.discard_output(DropReason::NoLink);
                 }
                 continue;
             };
@@ -615,7 +624,7 @@ impl Paths {
             let sent = {
                 let Ok(mut packets) = packet.packets(&a.tunnels, now) else {
                     packet.discarded(addr);
-                    a.tunnels.discard_output();
+                    a.tunnels.discard_output(DropReason::SealFailed);
                     continue;
                 };
                 let sent = link.batch(env, &mut packets).is_ok();
@@ -633,7 +642,7 @@ impl Paths {
                         .retry(first, packet, now + Duration::from_millis(50))
                 {
                     refused.discarded(addr);
-                    a.tunnels.discard_output();
+                    a.tunnels.discard_output(DropReason::SendFailed);
                 }
                 continue;
             }

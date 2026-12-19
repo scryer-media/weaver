@@ -5,6 +5,7 @@
 //! prevents a late duplicate from extending the lifetime of a message.
 
 use super::*;
+use crate::driver::metrics::{DropReason, Drops};
 use weaver_i2p_proto::tunnel::Fragment;
 
 const MAX_PARTIAL: usize = 32;
@@ -25,7 +26,7 @@ pub(super) struct Reassembly {
     tunnels: HashMap<TunnelId, std::collections::VecDeque<u32>>,
     head: Option<Key>,
     tail: Option<Key>,
-    pub dropped: u64,
+    pub drops: Drops,
 }
 
 struct Partial {
@@ -46,7 +47,7 @@ impl Reassembly {
 
     pub fn remove(&mut self, tunnel: TunnelId) {
         while let Some(ids) = self.tunnels.get(&tunnel) {
-            self.evict((tunnel, ids[0]));
+            self.evict((tunnel, ids[0]), DropReason::TunnelClosed);
         }
     }
 
@@ -73,16 +74,16 @@ impl Reassembly {
         }
         *part
     }
-    fn evict(&mut self, id: Key) {
+    fn evict(&mut self, id: Key, reason: DropReason) {
         self.unlink(id);
-        self.dropped = self.dropped.saturating_add(1);
+        self.drops.add(reason);
     }
     pub fn expire(&mut self, now: Instant) {
         while let Some(id) = self.head {
             if self.entries[&id].until > now {
                 break;
             }
-            self.evict(id);
+            self.evict(id, DropReason::FragmentExpired);
         }
     }
     fn charge(&mut self, budget: &Budget, bytes: usize, except: Option<Key>) -> Result<Charge> {
@@ -90,7 +91,7 @@ impl Reassembly {
             match budget.charge(Class::Reassembly, bytes) {
                 Ok(charge) => return Ok(charge),
                 Err(error) => match self.head {
-                    Some(id) if Some(id) != except => self.evict(id),
+                    Some(id) if Some(id) != except => self.evict(id, DropReason::FragmentMemory),
                     _ => return Err(error.into()),
                 },
             }
@@ -101,7 +102,7 @@ impl Reassembly {
         if let Some(ids) = self.tunnels.get(&id.0)
             && ids.len() >= MAX_PARTIAL
         {
-            self.evict((id.0, ids[0]));
+            self.evict((id.0, ids[0]), DropReason::FragmentTunnelLimit);
         }
         let charge = self.charge(budget, std::mem::size_of::<Partial>() + 384, None)?;
         let until = now.checked_add(AGE).ok_or(Error::Clock)?;
@@ -193,21 +194,21 @@ impl Reassembly {
             if same && (partial.last == Some(n)) == last {
                 return Ok(None);
             }
-            self.evict(id);
+            self.evict(id, DropReason::FragmentInvalid);
             return Err(Error::Fragment);
         }
         if partial.last.is_some_and(|end| n > end || last)
             || (last && partial.mask >= bit)
             || partial.size + bytes.len() > MAX_BYTES
         {
-            self.evict(id);
+            self.evict(id, DropReason::FragmentInvalid);
             return Err(Error::Fragment);
         }
 
         let charge = match self.charge(budget, bytes.len() + 32, Some(id)) {
             Ok(c) => c,
             Err(e) => {
-                self.evict(id);
+                self.evict(id, DropReason::FragmentMemory);
                 return Err(e);
             }
         };
@@ -224,7 +225,7 @@ impl Reassembly {
             let complete = self.unlink(id);
             let charge = self
                 .charge(budget, complete.size, None)
-                .inspect_err(|_| self.dropped = self.dropped.saturating_add(1))?;
+                .inspect_err(|_| self.drops.add(DropReason::FragmentMemory))?;
             let mut wire = Vec::with_capacity(complete.size);
             for (part, _) in complete.parts.into_iter().flatten() {
                 wire.extend_from_slice(&part)

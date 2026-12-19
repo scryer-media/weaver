@@ -619,6 +619,7 @@ async fn terminal_udp_failure_retires_only_the_failed_family_and_schedules_a_fre
         links::Dial {
             since: now,
             last: false,
+            fallback: false,
         },
     );
     state.links.pending.insert((Family::V4, 8), pending);
@@ -940,6 +941,7 @@ async fn a_link_dial_never_shapes_hop_history() {
         links::Dial {
             since: clock.now(),
             last: true,
+            fallback: false,
         },
     );
     let failed = Event::Open(Some(peer), Box::new(Err(tcp::Error::Closed)));
@@ -947,6 +949,9 @@ async fn a_link_dial_never_shapes_hop_history() {
     // The failed dial backs the dialer off the peer and is no tunnel
     // failure.
     assert!(state.links.connecting.is_empty());
+    let dials = active.tcp.shared.metrics.dials();
+    assert_eq!(dials.ntcp2.first_failed, 1);
+    assert_eq!(dials.ntcp2.first_succeeded + dials.ssu2.first_failed, 0);
     assert!(state.links.banned(peer, clock.now()));
     assert_eq!(active.run.profile(&peer, seconds(&clock)), None);
     // A link that comes up clears the back-off and is no tunnel success.
@@ -955,6 +960,7 @@ async fn a_link_dial_never_shapes_hop_history() {
         links::Dial {
             since: clock.now(),
             last: true,
+            fallback: false,
         },
     );
     state.connected(peer, &clock);
@@ -1001,7 +1007,11 @@ async fn a_dial_that_fails_after_its_entry_aged_out_still_backs_the_router_off()
         crate::directory::Transport::Ssu2,
         crate::directory::Transport::Ntcp2,
     ] {
-        assert!(state.links.dial_failed(peer, transport));
+        assert!(
+            state
+                .links
+                .dial_failed(peer, transport, &active.tcp.shared.metrics)
+        );
     }
 }
 
@@ -1027,6 +1037,7 @@ async fn fallback_dials_past_the_cap_wait_for_the_next_pass() {
             links::Dial {
                 since: clock.now(),
                 last: false,
+                fallback: false,
             },
         );
     }
@@ -1456,6 +1467,13 @@ async fn a_router_with_dead_ssu2_is_reached_over_ntcp2_on_fallback_and_then_dire
     assert_eq!(
         active.directory().worked(&peer.hash),
         Some(crate::directory::Transport::Ntcp2)
+    );
+    let dials = active.tcp.shared.metrics.dials();
+    assert_eq!(dials.ssu2.first_failed, 1);
+    assert_eq!(dials.ntcp2.fallback_succeeded, 1);
+    assert_eq!(
+        dials.ssu2.first_succeeded + dials.ntcp2.first_succeeded + dials.ntcp2.fallback_failed,
+        0
     );
     // The next dial goes straight to NTCP2 and sends nothing over SSU2.
     let mut state = StateLoop::new(clock.now());

@@ -375,6 +375,8 @@ pub(super) struct Dial {
     pub since: Instant,
     // No other transport is left to try after this one.
     pub last: bool,
+    // Made after the other transport failed.
+    pub fallback: bool,
 }
 
 impl Links {
@@ -502,13 +504,33 @@ impl Links {
     /// moves on to the other transport. True when no transport is left
     /// and the router is to be backed off, which is also the case for a
     /// dial whose entry has already aged out.
-    pub fn dial_failed(&mut self, peer: RouterHash, tried: crate::directory::Transport) -> bool {
-        match self.connecting.remove(&peer) {
+    pub fn dial_failed(
+        &mut self,
+        peer: RouterHash,
+        tried: crate::directory::Transport,
+        metrics: &crate::driver::metrics::Links,
+    ) -> bool {
+        let dial = self.connecting.remove(&peer);
+        if let Some(dial) = dial {
+            metrics.dialed(tried, dial.fallback, false);
+        }
+        match dial {
             Some(Dial { last: false, .. }) => {
                 self.fallback.push_back((peer, tried.other()));
                 false
             }
             Some(Dial { last: true, .. }) | None => true,
+        }
+    }
+    /// A dial to `peer` on `transport` made its link.
+    pub fn dial_worked(
+        &self,
+        peer: &RouterHash,
+        transport: crate::directory::Transport,
+        metrics: &crate::driver::metrics::Links,
+    ) {
+        if let Some(dial) = self.connecting.get(peer) {
+            metrics.dialed(transport, dial.fallback, true);
         }
     }
     pub fn banned(&self, peer: RouterHash, now: Instant) -> bool {

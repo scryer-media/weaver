@@ -256,7 +256,7 @@ pub struct Pool {
     timers: BTreeSet<(Instant, TunnelId)>,
     _indices: Charge,
     fragments: reassembly::Reassembly,
-    dropped_output: u64,
+    output_drops: crate::driver::metrics::Drops,
 }
 
 fn wall(env: &impl Env) -> Result<u64> {
@@ -309,7 +309,7 @@ impl Pool {
             timers: BTreeSet::new(),
             _indices: indices,
             fragments: Default::default(),
-            dropped_output: 0,
+            output_drops: Default::default(),
         })
     }
 
@@ -357,10 +357,14 @@ impl Pool {
     }
 
     pub fn dropped_messages(&self) -> u64 {
-        self.fragments.dropped.saturating_add(self.dropped_output)
+        self.drops().total()
     }
-    pub(crate) fn discard_output(&mut self) {
-        self.dropped_output = self.dropped_output.saturating_add(1);
+    /// Messages dropped inbound and outbound, by reason.
+    pub fn drops(&self) -> crate::driver::metrics::Drops {
+        self.fragments.drops.merged(&self.output_drops)
+    }
+    pub(crate) fn discard_output(&mut self, reason: crate::driver::metrics::DropReason) {
+        self.output_drops.add(reason);
     }
     pub fn next_expiry(&self) -> Option<Instant> {
         self.timers

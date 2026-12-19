@@ -27,7 +27,10 @@ pub mod i2p {
         Generation,
         bootstrap::Skipped,
         budget::{Class, Snapshot as Memory, Usage},
-        driver::{BootstrapTotals, Diagnostics, MessageBytes, Reason, State},
+        driver::{
+            BootstrapTotals, BuildRefusals, Diagnostics, DialOutcomes, Dials, DropReason, Drops,
+            LeaseSets, MessageBytes, Reason, State,
+        },
         relay::Counters as RelayCounters,
         tunnels::Snapshot as Builds,
     };

@@ -34,6 +34,10 @@ pub(crate) struct Links {
     discarded: AtomicU64,
     resends: AtomicU64,
     resend_bytes: AtomicU64,
+    handshake_resends: AtomicU64,
+    handshake_resend_bytes: AtomicU64,
+    // Indexed by `dial_slot`.
+    dials: [AtomicU64; 8],
     tcp_framing: AtomicU64,
     udp_framing: AtomicU64,
     pub(crate) direct_directory: Totals,
@@ -50,6 +54,40 @@ impl Links {
     }
     pub(crate) fn resend_bytes(&self) -> u64 {
         self.resend_bytes.load(Relaxed)
+    }
+    /// A resend of handshake packets. It is also in [`Self::resend`]'s
+    /// totals.
+    pub(crate) fn resend_handshake(&self, packets: usize, bytes: usize) {
+        self.resend(packets, bytes);
+        self.handshake_resends.fetch_add(packets as u64, Relaxed);
+        self.handshake_resend_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+    pub(crate) fn handshake_resends(&self) -> (u64, u64) {
+        (
+            self.handshake_resends.load(Relaxed),
+            self.handshake_resend_bytes.load(Relaxed),
+        )
+    }
+    /// A dial on `transport` ended. `fallback` is a dial made after the
+    /// other transport failed.
+    pub(crate) fn dialed(&self, transport: crate::directory::Transport, fallback: bool, ok: bool) {
+        self.dials[dial_slot(transport, fallback, ok)].fetch_add(1, Relaxed);
+    }
+    pub(crate) fn dials(&self) -> Dials {
+        use crate::directory::Transport;
+        let read = |transport| {
+            let at = |fallback, ok| self.dials[dial_slot(transport, fallback, ok)].load(Relaxed);
+            DialOutcomes {
+                first_succeeded: at(false, true),
+                first_failed: at(false, false),
+                fallback_succeeded: at(true, true),
+                fallback_failed: at(true, false),
+            }
+        };
+        Dials {
+            ntcp2: read(Transport::Ntcp2),
+            ssu2: read(Transport::Ssu2),
+        }
     }
     // Count bytes added by sealing at the frame boundary, even when a
     // later write fails. Never infer overhead from unrelated wire totals.
@@ -254,6 +292,142 @@ pub struct Transports {
     pub ssu2: bool,
 }
 
+/// Why the router dropped a message it held, inbound before it was whole
+/// or outbound before it reached a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropReason {
+    /// A partial inbound message was not completed within its age.
+    FragmentExpired,
+    /// A partial or joined inbound message did not fit the reassembly
+    /// memory class.
+    FragmentMemory,
+    /// One inbound tunnel had too many partial messages at once.
+    FragmentTunnelLimit,
+    /// A fragment conflicted with the others of its message or overran it.
+    FragmentInvalid,
+    /// The inbound tunnel ended with partial messages on it.
+    TunnelClosed,
+    /// An outbound message was planned for paths that have since changed.
+    StalePath,
+    /// No outbound tunnel or lease could carry an outbound message.
+    NoRoute,
+    /// The first hop's queue had no room for an outbound message.
+    LaneFull,
+    /// No link to the first hop came up before its retry.
+    NoLink,
+    /// The outbound message could not be split into tunnel packets.
+    SealFailed,
+    /// The link to the first hop refused the batch, and the retry did
+    /// not fit.
+    SendFailed,
+}
+
+impl DropReason {
+    pub const ALL: [Self; 11] = [
+        Self::FragmentExpired,
+        Self::FragmentMemory,
+        Self::FragmentTunnelLimit,
+        Self::FragmentInvalid,
+        Self::TunnelClosed,
+        Self::StalePath,
+        Self::NoRoute,
+        Self::LaneFull,
+        Self::NoLink,
+        Self::SealFailed,
+        Self::SendFailed,
+    ];
+}
+
+/// Dropped messages counted by reason.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Drops([u64; DropReason::ALL.len()]);
+
+impl From<[u64; DropReason::ALL.len()]> for Drops {
+    /// Counts in the order of [`DropReason::ALL`].
+    fn from(counts: [u64; DropReason::ALL.len()]) -> Self {
+        Self(counts)
+    }
+}
+
+impl Drops {
+    pub(crate) fn add(&mut self, reason: DropReason) {
+        let n = &mut self.0[reason as usize];
+        *n = n.saturating_add(1);
+    }
+    pub fn get(&self, reason: DropReason) -> u64 {
+        self.0[reason as usize]
+    }
+    pub fn total(&self) -> u64 {
+        self.0.iter().fold(0, |sum, n| sum.saturating_add(*n))
+    }
+    pub(crate) fn merged(mut self, other: &Self) -> Self {
+        for (n, m) in self.0.iter_mut().zip(other.0) {
+            *n = n.saturating_add(m);
+        }
+        self
+    }
+}
+
+/// Hops that refused a tunnel build, by the class of their refusal.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct BuildRefusals {
+    pub probabilistic: u64,
+    pub transient: u64,
+    pub bandwidth: u64,
+    pub critical: u64,
+}
+
+impl BuildRefusals {
+    pub(crate) fn add(&mut self, class: crate::recovery::Decline) {
+        use crate::recovery::Decline;
+        let n = match class {
+            Decline::Probabilistic => &mut self.probabilistic,
+            Decline::Transient => &mut self.transient,
+            Decline::Bandwidth => &mut self.bandwidth,
+            Decline::Critical => &mut self.critical,
+        };
+        *n = n.saturating_add(1);
+    }
+}
+
+/// How the dials on one transport ended.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct DialOutcomes {
+    /// A router's first dial in a pass, on this transport.
+    pub first_succeeded: u64,
+    pub first_failed: u64,
+    /// The dial on this transport after the other one failed.
+    pub fallback_succeeded: u64,
+    pub fallback_failed: u64,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Dials {
+    pub ntcp2: DialOutcomes,
+    pub ssu2: DialOutcomes,
+}
+
+/// What a destination's lease set lookups and publications came to.
+/// Lookups count each floodfill query; publications count each round of
+/// stores, which one acknowledgement confirms.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct LeaseSets {
+    pub queries_sent: u64,
+    pub found: u64,
+    /// A floodfill answered that it holds no such lease set.
+    pub not_found: u64,
+    /// A floodfill sent a lease set that failed verification.
+    pub invalid: u64,
+    /// Queries still unanswered when their round ended.
+    pub timed_out: u64,
+    /// Lookups given up after their last round.
+    pub lookups_failed: u64,
+    pub publishes_sent: u64,
+    pub publishes_confirmed: u64,
+    /// Publication rounds that ended without an acknowledgement.
+    pub publishes_unconfirmed: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Progress {
     pub blocked: Option<Reason>,
@@ -263,6 +437,9 @@ pub(super) struct Progress {
     pub passes: SeedPasses,
     pub wakeups: u64,
     pub selection_misses: u64,
+    pub refusals: BuildRefusals,
+    /// Hops a refusal sent on leave, or whose leave it lengthened.
+    pub leaves: u64,
 }
 
 impl Progress {
@@ -460,14 +637,55 @@ impl Totals {
     }
 }
 
+fn dial_slot(transport: crate::directory::Transport, fallback: bool, ok: bool) -> usize {
+    let transport = match transport {
+        crate::directory::Transport::Ntcp2 => 0,
+        crate::directory::Transport::Ssu2 => 4,
+    };
+    transport + usize::from(fallback) * 2 + usize::from(ok)
+}
+
+/// One step of a lease set lookup or publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LeaseEvent {
+    QuerySent,
+    Found,
+    NotFound,
+    Invalid,
+    TimedOut,
+    LookupFailed,
+    PublishSent,
+    PublishConfirmed,
+    PublishUnconfirmed,
+}
+
 #[derive(Default)]
 pub(crate) struct AddressBytes {
     pub(crate) streams: Totals,
     pub(crate) directory: Totals,
     pub(crate) unclassified: Totals,
     stream_resend_bytes: AtomicU64,
+    // Indexed by `LeaseEvent`.
+    lease_sets: [AtomicU64; 9],
 }
 impl AddressBytes {
+    pub(crate) fn lease(&self, event: LeaseEvent, n: usize) {
+        self.lease_sets[event as usize].fetch_add(n as u64, Relaxed);
+    }
+    pub(crate) fn lease_sets(&self) -> LeaseSets {
+        let at = |event: LeaseEvent| self.lease_sets[event as usize].load(Relaxed);
+        LeaseSets {
+            queries_sent: at(LeaseEvent::QuerySent),
+            found: at(LeaseEvent::Found),
+            not_found: at(LeaseEvent::NotFound),
+            invalid: at(LeaseEvent::Invalid),
+            timed_out: at(LeaseEvent::TimedOut),
+            lookups_failed: at(LeaseEvent::LookupFailed),
+            publishes_sent: at(LeaseEvent::PublishSent),
+            publishes_confirmed: at(LeaseEvent::PublishConfirmed),
+            publishes_unconfirmed: at(LeaseEvent::PublishUnconfirmed),
+        }
+    }
     pub(crate) fn stream_resend(&self, bytes: usize) {
         self.stream_resend_bytes.fetch_add(bytes as u64, Relaxed);
     }

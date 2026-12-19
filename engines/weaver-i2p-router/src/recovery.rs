@@ -386,10 +386,20 @@ impl Running {
 
     /// Leave a router that refused a build out of selection for a while,
     /// by the refusal's class. Call after [`Self::observe`] records it.
-    pub fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> Result<()> {
+    /// True when the router went on leave.
+    pub fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> Result<bool> {
         self.check()?;
-        self.history.decline(hash, at, class);
-        Ok(())
+        Ok(self.history.decline(hash, at, class))
+    }
+
+    /// Forget the leaves that have run out by `at`.
+    pub fn end_leaves(&mut self, at: Instant) {
+        self.history.end_leaves(at);
+    }
+
+    /// Routers on leave as of the last [`Self::end_leaves`].
+    pub fn on_leave(&self) -> usize {
+        self.history.on_leave()
     }
 
     /// Record what one tunnel build says about one of its hops. A peer

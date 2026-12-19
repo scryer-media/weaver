@@ -18,8 +18,9 @@ use crate::{
     worker::Workers,
 };
 pub use metrics::{
-    AddressEvents, BootstrapTotals, IssueReason, MessageBytes, NumberedPass, RECENT_SEED_PASSES,
-    Reason, SeedPass, SeedPasses, SourceIssue, Transports,
+    AddressEvents, BootstrapTotals, BuildRefusals, DialOutcomes, Dials, DropReason, Drops,
+    IssueReason, LeaseSets, MessageBytes, NumberedPass, RECENT_SEED_PASSES, Reason, SeedPass,
+    SeedPasses, SourceIssue, Transports,
 };
 pub use status::{Demand, Diagnostics, State};
 #[cfg(test)]

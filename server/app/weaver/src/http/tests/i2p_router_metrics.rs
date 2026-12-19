@@ -3,8 +3,9 @@
 
 use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
-    BootstrapTotals, Builds, Class, Diagnostics, Generation, Memory, MessageBytes, Reason,
-    RelayCounters, Skipped, Snapshot, State, Usage,
+    BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, DialOutcomes, Dials, Drops,
+    Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot, State,
+    Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -23,10 +24,46 @@ pub(super) fn sample_i2p() -> Snapshot {
         discarded_bytes: 6,
         udp_resends: 7,
         udp_resend_bytes: 81,
+        udp_handshake_resends: 3,
+        udp_handshake_resend_bytes: 21,
         stream_resend_bytes: 99,
         tcp_framing_bytes: 82,
         udp_framing_bytes: 83,
         dropped_messages: 8,
+        drops: Drops::from([201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211]),
+        dials: Dials {
+            ntcp2: DialOutcomes {
+                first_succeeded: 221,
+                first_failed: 222,
+                fallback_succeeded: 223,
+                fallback_failed: 224,
+            },
+            ssu2: DialOutcomes {
+                first_succeeded: 225,
+                first_failed: 226,
+                fallback_succeeded: 227,
+                fallback_failed: 228,
+            },
+        },
+        build_refusals: BuildRefusals {
+            probabilistic: 231,
+            transient: 232,
+            bandwidth: 233,
+            critical: 234,
+        },
+        leaves_started: 235,
+        on_leave: 236,
+        lease_sets: LeaseSets {
+            queries_sent: 241,
+            found: 242,
+            not_found: 243,
+            invalid: 244,
+            timed_out: 245,
+            lookups_failed: 246,
+            publishes_sent: 247,
+            publishes_confirmed: 248,
+            publishes_unconfirmed: 249,
+        },
         maintenance_wakeups: 9,
         selection_misses: 17,
         interfaces: [Some("en7".into()), None],
@@ -231,12 +268,32 @@ workers 4
 sent_bytes_total 4
 accepted_bytes_total 5
 discarded_bytes_total 6
-udp_resends_total 7
-udp_resend_bytes_total 81
+udp_resends_total{kind="handshake"} 3
+udp_resends_total{kind="data"} 4
+udp_resend_bytes_total{kind="handshake"} 21
+udp_resend_bytes_total{kind="data"} 60
 stream_resend_bytes_total 99
 framing_bytes_total{transport="tcp"} 82
 framing_bytes_total{transport="udp"} 83
-dropped_messages_total 8
+dropped_messages_total{reason="fragment_expired"} 201
+dropped_messages_total{reason="fragment_memory"} 202
+dropped_messages_total{reason="fragment_tunnel_limit"} 203
+dropped_messages_total{reason="fragment_invalid"} 204
+dropped_messages_total{reason="tunnel_closed"} 205
+dropped_messages_total{reason="stale_path"} 206
+dropped_messages_total{reason="no_route"} 207
+dropped_messages_total{reason="lane_full"} 208
+dropped_messages_total{reason="no_link"} 209
+dropped_messages_total{reason="seal_failed"} 210
+dropped_messages_total{reason="send_failed"} 211
+dials_total{transport="ntcp2",attempt="first",result="success"} 221
+dials_total{transport="ntcp2",attempt="first",result="failed"} 222
+dials_total{transport="ntcp2",attempt="fallback",result="success"} 223
+dials_total{transport="ntcp2",attempt="fallback",result="failed"} 224
+dials_total{transport="ssu2",attempt="first",result="success"} 225
+dials_total{transport="ssu2",attempt="first",result="failed"} 226
+dials_total{transport="ssu2",attempt="fallback",result="success"} 227
+dials_total{transport="ssu2",attempt="fallback",result="failed"} 228
 maintenance_wakeups_total 9
 relayed_tunnels 10
 relay_requests_total{result="accepted"} 11
@@ -273,6 +330,21 @@ tunnel_builds_total{result="rejected"} 25
 tunnel_builds_total{result="error"} 26
 consecutive_build_failures 27
 pending_builds 28
+build_refusals_total{class="probabilistic"} 231
+build_refusals_total{class="transient"} 232
+build_refusals_total{class="bandwidth"} 233
+build_refusals_total{class="critical"} 234
+hop_leaves_total 235
+hops_on_leave 236
+lease_set_lookups_total{result="sent"} 241
+lease_set_lookups_total{result="found"} 242
+lease_set_lookups_total{result="not_found"} 243
+lease_set_lookups_total{result="invalid"} 244
+lease_set_lookups_total{result="timed_out"} 245
+lease_set_lookups_total{result="given_up"} 246
+lease_set_publishes_total{result="sent"} 247
+lease_set_publishes_total{result="confirmed"} 248
+lease_set_publishes_total{result="unconfirmed"} 249
 tunnels{direction="inbound"} 29
 tunnels{direction="outbound"} 30
 bootstrap_attempts_total{result="success"} 31

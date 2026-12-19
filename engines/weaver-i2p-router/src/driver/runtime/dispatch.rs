@@ -233,6 +233,11 @@ impl StateLoop {
                         if let Some(peer) = target {
                             a.directory
                                 .link_worked(&peer, crate::directory::Transport::Ntcp2);
+                            self.links.dial_worked(
+                                &peer,
+                                crate::directory::Transport::Ntcp2,
+                                &a.tcp.shared.metrics,
+                            );
                         }
                         self.connected(link.peer(), env);
                         let _ = self.links.install(a, link, env.clone());
@@ -244,10 +249,11 @@ impl StateLoop {
                                 tcp::Error::Busy | tcp::Error::Budget(_) | tcp::Error::Worker
                             ) {
                                 self.links.connecting.remove(&peer);
-                            } else if self
-                                .links
-                                .dial_failed(peer, crate::directory::Transport::Ntcp2)
-                            {
+                            } else if self.links.dial_failed(
+                                peer,
+                                crate::directory::Transport::Ntcp2,
+                                &a.tcp.shared.metrics,
+                            ) {
                                 // A dial is not a tunnel. Only build results
                                 // shape hop history.
                                 self.links.failed(&a.owner.budget, peer, env.now());
