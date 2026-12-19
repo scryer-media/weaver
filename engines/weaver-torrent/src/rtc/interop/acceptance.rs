@@ -136,7 +136,7 @@ async fn two_mapped_routers_keep_private_extra_ports_out_of_sdp() {
         // Only the main port has a forwarding rule. A check from the
         // extra socket is the sole way its address can become known.
         let before: HashSet<_> = wire.ports.lock().keys().copied().collect();
-        let candidates = relay(&a, &b, second.seed.info_hash(), false, None)
+        let candidates = relay(&a, &b, second.seed.info_hash(), false, None, None)
             .await
             .unwrap();
         assert!(candidates.is_empty());

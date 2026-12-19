@@ -62,6 +62,37 @@ struct Torrent {
     peers: tokio_util::task::TaskTracker,
     slots: Arc<Semaphore>,
     cert: Arc<identity::Certificate>,
+    open: Arc<OpenChannels>,
+}
+/// The open channels of a torrent, counted by the peer id the tracker
+/// named for the peer at the far end. That id names the client. The id in
+/// its BitTorrent handshake need not: libtorrent sends a new one on each
+/// connection (`torrent::create_peer_connection`) and keeps one WebRTC
+/// peer per address (`peer_list::add_rtc_peer`), so it drops a second
+/// channel unread. No setup starts with a peer that holds a channel.
+#[derive(Default)]
+pub(super) struct OpenChannels(Mutex<HashMap<Id20, u32>>);
+impl OpenChannels {
+    fn holds(&self, peer: Id20) -> bool {
+        self.0.lock().contains_key(&peer)
+    }
+    pub(super) fn opened(self: &Arc<Self>, peer: Id20) -> OpenChannel {
+        *self.0.lock().entry(peer).or_default() += 1;
+        OpenChannel(self.clone(), peer)
+    }
+}
+/// One open channel's place in [`OpenChannels`], given up when it drops.
+pub(super) struct OpenChannel(Arc<OpenChannels>, Id20);
+impl Drop for OpenChannel {
+    fn drop(&mut self) {
+        let mut open = self.0.0.lock();
+        if let std::collections::hash_map::Entry::Occupied(mut at) = open.entry(self.1) {
+            *at.get_mut() -= 1;
+            if *at.get() == 0 {
+                at.remove();
+            }
+        }
+    }
 }
 #[derive(Default)]
 struct Active {
@@ -176,6 +207,7 @@ impl Endpoint {
                             .as_ref()
                             .map(|t| t.slots.clone())
                             .unwrap_or_else(|| Arc::new(Semaphore::new(10))),
+                        open: sibling.as_ref().map(|t| t.open.clone()).unwrap_or_default(),
                         cert: sibling.map(|t| t.cert.clone()).unwrap_or_default(),
                     })
                 })
@@ -321,6 +353,10 @@ impl Endpoint {
             return None;
         }
         let events = &self.metrics.events;
+        if torrent.open.holds(peer) {
+            events.setup_peer_limit.fetch_add(1, Relaxed);
+            return None;
+        }
         let Ok(local) = torrent.slots.clone().try_acquire_owned() else {
             events.setup_torrent_limit.fetch_add(1, Relaxed);
             return None;
@@ -426,12 +462,9 @@ impl RtcEndpoint for Endpoint {
         })
     }
     fn permits(&self, hash: Id20, peer: Id20) -> bool {
-        let room = self
-            .active
-            .lock()
-            .torrents
-            .get(&hash)
-            .is_some_and(|t| t.id != peer && t.slots.available_permits() > 0);
+        let room = self.active.lock().torrents.get(&hash).is_some_and(|t| {
+            t.id != peer && !t.open.holds(peer) && t.slots.available_permits() > 0
+        });
         room && self.signal.setups.available_permits() > 0
             && self.accept.capacity() > 0
             && self

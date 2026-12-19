@@ -131,6 +131,8 @@ impl Run {
             checked: None,
             started,
             slots: Some(slots),
+            open: torrent.open.clone(),
+            held: None,
             marked: None,
             reason: Err(Exit::Revoked),
             last: Default::default(),
@@ -187,6 +189,8 @@ struct Peer {
     checked: Option<Arc<AtomicBool>>,
     started: Instant,
     slots: Option<Slots>,
+    open: Arc<super::OpenChannels>,
+    held: Option<super::OpenChannel>,
     marked: Option<SocketAddr>,
     reason: Result<Reason, Exit>,
     last: weaver_webrtc::connection::Counters,
@@ -292,6 +296,7 @@ impl Peer {
                 if let Some(slots) = self.slots.take() {
                     self.metrics.opened(self.dest.ours, self.started.elapsed());
                     self.channel.core.lock().admitted();
+                    self.held = Some(self.open.opened(self.dest.peer));
                     let link = self.channel.link(
                         addr,
                         Offer {

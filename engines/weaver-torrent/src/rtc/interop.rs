@@ -391,7 +391,7 @@ async fn exchange(
     nat: bool,
     blocked: Option<SocketAddr>,
 ) -> Option<SocketAddr> {
-    let candidates = relay(offerer, answerer, hash, nat, blocked).await?;
+    let candidates = relay(offerer, answerer, hash, nat, blocked, None).await?;
     Some(candidates[0])
 }
 
@@ -403,10 +403,12 @@ async fn relay(
     hash: Id20,
     nat: bool,
     blocked: Option<SocketAddr>,
+    announced: Option<Id20>,
 ) -> Option<Vec<SocketAddr>> {
     let a = offerer.rtc.as_ref().unwrap();
     let b = answerer.rtc.as_ref().unwrap();
-    let left = rtc_peer_id(offerer.identity().peer_id);
+    // The id the offerer announces. Its handshake sends its own id.
+    let left = announced.unwrap_or_else(|| rtc_peer_id(offerer.identity().peer_id));
     let right = rtc_peer_id(answerer.identity().peer_id);
     let tracker = "wss://tracker.invalid".parse().unwrap();
     a.prepare(hash, left).await.unwrap();
@@ -703,6 +705,41 @@ async fn ordinary_pause_sends_a_close_alert_but_route_revocation_sends_nothing()
         a.stop().await;
         b.stop().await;
     }
+}
+
+// libtorrent announces one peer id and sends another in each handshake
+// (`torrent::create_peer_connection`), then drops a second channel from
+// an address it holds (`peer_list::add_rtc_peer`).
+#[tokio::test(flavor = "multi_thread")]
+async fn no_setup_starts_with_a_peer_that_holds_a_channel_under_its_announced_id() {
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(Some(([11, 0, 0, 2], 6881).into()));
+    let a = session(&left, &wire, 1, Mode::Shared).await;
+    let b = session(&right, &wire, 2, Mode::Shared).await;
+    wire.hold_when_open.set(Arc::downgrade(&b)).unwrap();
+    let transfer = Transfer::new("announced", &a, &b).await;
+    let hash = transfer.seed.info_hash();
+    let announced = Id20::new([7; 20]);
+    let endpoint = b.rtc.as_ref().unwrap();
+    endpoint
+        .prepare(hash, rtc_peer_id(b.identity().peer_id))
+        .await
+        .unwrap();
+    assert!(endpoint.permits(hash, announced));
+    relay(&a, &b, hash, false, None, Some(announced))
+        .await
+        .unwrap();
+    wire.held.notified().await;
+    // No handshake of the torrent sent this id, and the channel holds it.
+    assert!(b.rtc_permits(hash, Some(announced), None));
+    assert!(!endpoint.permits(hash, announced));
+    assert!(endpoint.permits(hash, Id20::new([8; 20])));
+    a.stop().await;
+    wire.release.add_permits(1);
+    while !endpoint.permits(hash, announced) {
+        tokio::task::yield_now().await;
+    }
+    b.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
