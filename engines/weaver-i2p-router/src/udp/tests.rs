@@ -1491,6 +1491,71 @@ async fn a_newcomer_holding_an_issued_token_is_answered_while_spoofed_token_requ
 }
 
 #[tokio::test]
+async fn forged_tokens_from_a_peers_own_prefix_never_keep_out_its_valid_token() {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    for retry in [false, true] {
+        let sim = world();
+        let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+        b.hub.allow_incoming(true);
+        let target =
+            record::endpoint(&b.info, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
+        let body =
+            packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 8])]).unwrap();
+        // Spoofed Session Requests from the peer's own /24, each with a
+        // token this router never issued: more than the prefix's share of
+        // checks, enough to spend its handshake and Retry shares too.
+        let spoofed = address(9);
+        let net = sim.router(spoofed, KEY, caps(spoofed, 1360, false));
+        let socket = net.udp(Family::V4).await.unwrap().unwrap().value;
+        for n in 0..2 * u32::from(session::TOKEN_CHECKS_PER_SECOND) {
+            let ids = hs::Ids {
+                local: 2,
+                remote: 3,
+            };
+            let (_, wire) = hs::Initiator::request(
+                &target.target,
+                ids,
+                n,
+                0xdead_0000 + u64::from(n),
+                &[7; 32],
+                &body,
+            )
+            .unwrap();
+            let batch = [Outgoing {
+                to: target.addr,
+                payload: &wire,
+            }];
+            std::future::poll_fn(|cx| socket.poll_send(cx, &batch))
+                .await
+                .unwrap();
+        }
+        while b.net.net.queued().udp > 0 {
+            b.hub.receive_gated(&mut b.env).await;
+        }
+        // The peer offers a valid token in the same second.
+        let honest = address(1);
+        let token = if retry {
+            b.hub.retry_token(&mut b.env, honest, seen(40))
+        } else {
+            b.hub.grant(&b.env, honest, 77).unwrap();
+            77
+        };
+        let net = sim.router(honest, KEY, caps(honest, 1360, false));
+        let socket = net.udp(Family::V4).await.unwrap().unwrap().value;
+        let wire = session_request(&mut b.env, &b.info, 40, token);
+        let batch = [Outgoing {
+            to: target.addr,
+            payload: &wire,
+        }];
+        std::future::poll_fn(|cx| socket.poll_send(cx, &batch))
+            .await
+            .unwrap();
+        b.hub.receive_gated(&mut b.env).await;
+        assert!(b.hub.agreeing(honest), "retry token: {retry}");
+    }
+}
+
+#[tokio::test]
 async fn forged_tokens_from_many_prefixes_never_keep_out_a_valid_token_from_a_quiet_one() {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};
     let sim = world();

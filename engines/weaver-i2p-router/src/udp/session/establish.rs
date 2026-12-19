@@ -88,6 +88,7 @@ pub(super) struct Admission {
     pub(super) minter: tokens::Minter,
     prefixes: tokens::Retries,
     pub(super) checks: tokens::TokenChecks,
+    pub(super) shared_checks: tokens::SharedTokenChecks,
     pub(super) handshakes: tokens::Handshakes,
 }
 
@@ -106,6 +107,7 @@ impl Default for Admission {
             minter: tokens::Minter::default(),
             prefixes: tokens::Retries::default(),
             checks: tokens::TokenChecks::default(),
+            shared_checks: tokens::SharedTokenChecks::default(),
             handshakes: tokens::Handshakes::default(),
         }
     }

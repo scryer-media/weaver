@@ -388,11 +388,54 @@ pub(super) type TokenChecks = PrefixRate<TOKEN_PREFIXES, TOKEN_CHECKS_PER_SECOND
 /// prefix that has sent nothing.
 pub(super) type Handshakes = PrefixRate<HANDSHAKE_PREFIXES, HANDSHAKES_PER_SECOND>;
 
+/// Token checks a second for datagrams whose prefix has used its share
+/// or cannot be recorded, shared by all of them. A check is two keyed
+/// lookups and at most four HMAC-SHA256 tags over 39 bytes, so this is a
+/// few milliseconds of work a second; past it a token datagram is dropped
+/// unchecked.
+pub(crate) const SHARED_TOKEN_CHECKS_PER_SECOND: u16 = 4096;
+
+/// One allowance of uses a second, shared by every caller.
+#[derive(Default)]
+pub(super) struct Allowance<const LIMIT: u16> {
+    // Uses in the second that ends at the instant held.
+    used: Option<(Instant, u16)>,
+}
+
+impl<const LIMIT: u16> Allowance<LIMIT> {
+    pub fn allow(&mut self, now: Instant) -> bool {
+        let (until, used) = self
+            .used
+            .filter(|(until, _)| *until > now)
+            .unwrap_or((now + Duration::from_secs(1), 0));
+        if used >= LIMIT {
+            return false;
+        }
+        self.used = Some((until, used + 1));
+        true
+    }
+}
+
+/// The allowance of token checks past the per-prefix shares.
+pub(super) type SharedTokenChecks = Allowance<SHARED_TOKEN_CHECKS_PER_SECOND>;
+
+/// What one use of a prefix's share finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Share {
+    /// Counted against the prefix's share.
+    Allowed,
+    /// The prefix has used its share this second.
+    Spent,
+    /// The table is full of counts it may not evict, so the prefix is not
+    /// counted.
+    Unrecorded,
+}
+
 /// Counts uses per prefix for one second from its first, up to `LIMIT`.
 /// A full table never resets a count that reached its limit: it evicts
-/// the oldest entry still below it, and with none, allows the newcomer
-/// without recording it. At most `TABLE` counts and `2 * TABLE` expiry
-/// entries are held; past that a newcomer is also allowed unrecorded.
+/// the oldest entry still below it, and with none, finds the newcomer
+/// `Unrecorded`. At most `TABLE` counts and `2 * TABLE` expiry entries
+/// are held; past that a newcomer is also `Unrecorded`.
 #[derive(Default)]
 pub(super) struct PrefixRate<const TABLE: usize, const LIMIT: u8> {
     counts: HashMap<[u8; 8], (Instant, u8)>,
@@ -411,6 +454,10 @@ impl<const TABLE: usize, const LIMIT: u8> PrefixRate<TABLE, LIMIT> {
     }
 
     pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.take(ip, now) != Share::Spent
+    }
+
+    pub fn take(&mut self, ip: IpAddr, now: Instant) -> Share {
         while let Some(&(until, key)) = self.order.front()
             && until <= now
         {
@@ -429,19 +476,19 @@ impl<const TABLE: usize, const LIMIT: u8> PrefixRate<TABLE, LIMIT> {
         let key = tcp::prefix(ip);
         if let Some((_, used)) = self.counts.get_mut(&key) {
             if *used >= LIMIT {
-                return false;
+                return Share::Spent;
             }
             *used += 1;
-            return true;
+            return Share::Allowed;
         }
         if self.order.len() >= 2 * TABLE || (self.counts.len() >= TABLE && !self.evict()) {
-            return true;
+            return Share::Unrecorded;
         }
         let until = now + Duration::from_secs(1);
         self.counts.insert(key, (until, 1));
         self.order.push_back((until, key));
         self.evictable.push_back((until, key));
-        true
+        Share::Allowed
     }
 
     /// Removes the oldest entry below its limit. False when every entry
@@ -673,16 +720,47 @@ mod tests {
         }
         assert!(!checks.allow(ip(0), start));
         // Prefixes that each use one check evict one another; whatever
-        // the churn, the table and its expiry list stay within bounds and
-        // every newcomer is allowed.
+        // the churn, the table and its expiry list stay within bounds.
+        // Once the expiry list is full, every newcomer in that second is
+        // unrecorded, and only those draw on the shared allowance: the
+        // checks made in the second are bounded whatever the sender.
+        let mut shared = SharedTokenChecks::default();
+        let mut checked = 0;
         for n in 1..20 * TOKEN_PREFIXES {
-            assert!(checks.allow(ip(n), start));
+            let check = match checks.take(ip(n), start) {
+                Share::Allowed => true,
+                Share::Unrecorded => shared.allow(start),
+                Share::Spent => unreachable!("each prefix asks once"),
+            };
+            checked += usize::from(check);
             assert!(checks.counts.len() <= TOKEN_PREFIXES);
             assert!(checks.order.len() <= 2 * TOKEN_PREFIXES);
             assert!(checks.evictable.len() <= 2 * TOKEN_PREFIXES);
         }
+        assert_eq!(
+            checked,
+            2 * TOKEN_PREFIXES - 1 + usize::from(SHARED_TOKEN_CHECKS_PER_SECOND)
+        );
         // The spent prefix was never evicted: it is at its limit.
-        assert!(!checks.allow(ip(0), start));
+        assert_eq!(checks.take(ip(0), start), Share::Spent);
+        // The next second admits newcomers again.
+        let next = start + Duration::from_secs(1);
+        assert_eq!(checks.take(ip(20 * TOKEN_PREFIXES), next), Share::Allowed);
+    }
+
+    #[test]
+    fn the_shared_token_checks_stop_at_their_allowance_each_second() {
+        let start = crate::sim::Simulation::new(std::time::UNIX_EPOCH)
+            .env(1)
+            .now();
+        let mut shared = SharedTokenChecks::default();
+        let allowed = (0..2 * usize::from(SHARED_TOKEN_CHECKS_PER_SECOND))
+            .filter(|_| shared.allow(start))
+            .count();
+        assert_eq!(allowed, usize::from(SHARED_TOKEN_CHECKS_PER_SECOND));
+        let almost = start + Duration::from_millis(999);
+        assert!(!shared.allow(almost));
+        assert!(shared.allow(start + Duration::from_secs(1)));
     }
 
     #[test]

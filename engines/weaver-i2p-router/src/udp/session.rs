@@ -720,19 +720,32 @@ fn admit(
     // checks before the token is checked, so tokens that fail cost each
     // prefix a bounded number of checks and never spend another prefix's
     // share or the token lane. One whose token does not check is then
-    // metered as tokenless.
+    // metered as tokenless. A spoofer inside a prefix can spend its share,
+    // so past the share, or for a prefix that cannot be counted, the check
+    // draws on one allowance shared by all prefixes: a valid token is
+    // still admitted, and one that fails there is dropped. Past that
+    // allowance the datagram is dropped unchecked.
     let offered = (!pending && !core.flights.contains_key(&addr))
         .then(|| hs::offered_token(wire, target))
         .flatten();
     let lane = match offered {
         Some((ids, token)) => {
-            if !core.admission.checks.allow(addr.ip(), now) {
-                return None;
-            }
-            if core.admission.issued(addr, ids, token, core.accept, now) {
+            let a = &mut core.admission;
+            let own = match a.checks.take(addr.ip(), now) {
+                tokens::Share::Allowed => true,
+                tokens::Share::Spent | tokens::Share::Unrecorded => {
+                    if !a.shared_checks.allow(now) {
+                        return None;
+                    }
+                    false
+                }
+            };
+            if a.issued(addr, ids, token, core.accept, now) {
                 Gate::Token
-            } else {
+            } else if own {
                 Gate::Handshake
+            } else {
+                return None;
             }
         }
         None if pending => Gate::Token,
