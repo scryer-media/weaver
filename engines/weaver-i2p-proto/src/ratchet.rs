@@ -54,6 +54,20 @@ impl From<CryptoError> for Error {
     }
 }
 
+/// Seal blocks under a one-time key and tag, the form a floodfill answers
+/// a lookup in: one local clove, with optional date and padding. The wire
+/// starts at the tag. Only the holder of the key can open it, and nothing
+/// outside it tells it from other garlic.
+pub fn one_time(key: &[u8; 32], tag: &Tag, blocks: &[payload::Block<'_>]) -> Result<Vec<u8>> {
+    let mut plain = payload::encode(blocks)?;
+    payload::single_local(&plain)?;
+    ChaChaPoly::new(key)?.seal([0; 12], tag, &mut plain)?;
+    let mut wire = Vec::with_capacity(tag.len() + plain.len());
+    wire.extend_from_slice(tag);
+    wire.extend_from_slice(&plain);
+    Ok(wire)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Suite {
@@ -275,10 +289,89 @@ impl Initiator {
         let (materials, attach) = split(&state)?;
         let mut clear = Zeroizing::new(rest.to_vec());
         attach.open([0; 12], state.handshake_hash(), &mut clear)?;
+        // An authenticated reply spends its tag whatever follows, so a
+        // replay of it is refused by tag before any further work.
+        self.used[slot] = true;
         payload::check(&clear, Stage::Reply)?;
         let session = Session::new(materials, true)?;
-        self.used[slot] = true;
         Ok((session, clear))
+    }
+}
+
+/// A local secret's public key and its agreement with one remote ephemeral.
+struct Shared {
+    public: [u8; 32],
+    dh: Key,
+}
+
+/// One unknown-tag message tried against each suite a destination offers.
+/// The ephemeral is decoded once, and each local secret agrees with it once;
+/// every suite using that secret shares the result. A suite whose overhead
+/// the message cannot hold is refused before any work.
+pub struct Opening<'w, 'k> {
+    wire: &'w [u8],
+    remote_ephemeral: [u8; 32],
+    shared: Vec<(&'k X25519, Result<Shared>)>,
+}
+
+impl<'w, 'k> Opening<'w, 'k> {
+    pub fn new(wire: &'w [u8]) -> Result<Self> {
+        Ok(Self {
+            remote_ephemeral: replay_key(wire)?,
+            wire,
+            shared: Vec::new(),
+        })
+    }
+
+    /// The replay filter's key: the decoded ephemeral.
+    pub fn replay_key(&self) -> [u8; 32] {
+        self.remote_ephemeral
+    }
+
+    pub fn accept(
+        &mut self,
+        suite: Suite,
+        local: &'k X25519,
+        now_secs: u64,
+    ) -> Result<(Responder, Plain)> {
+        if !(suite.new_overhead()..=MAX_WIRE).contains(&self.wire.len()) {
+            return Err(Error::Length);
+        }
+        let index = match self
+            .shared
+            .iter()
+            .position(|(key, _)| std::ptr::eq(*key, local))
+        {
+            Some(index) => index,
+            None => {
+                let shared = local
+                    .public_key()
+                    .and_then(|public| {
+                        Ok(Shared {
+                            public,
+                            dh: local.agree(&self.remote_ephemeral)?,
+                        })
+                    })
+                    .map_err(Error::from);
+                self.shared.push((local, shared));
+                self.shared.len() - 1
+            }
+        };
+        let shared = self.shared[index].1.as_ref().map_err(|e| *e)?;
+        Responder::open_new(
+            suite,
+            local,
+            shared,
+            self.remote_ephemeral,
+            self.wire,
+            now_secs,
+        )
+    }
+
+    /// Local secrets that have agreed with this message's ephemeral.
+    #[cfg(test)]
+    fn agreements(&self) -> usize {
+        self.shared.len()
     }
 }
 
@@ -302,12 +395,22 @@ impl Responder {
         if !(suite.new_overhead()..=MAX_WIRE).contains(&wire.len()) {
             return Err(Error::Length);
         }
-        let remote_ephemeral = replay_key(wire)?;
+        Opening::new(wire)?.accept(suite, local, now_secs)
+    }
+
+    fn open_new(
+        suite: Suite,
+        local: &X25519,
+        shared: &Shared,
+        remote_ephemeral: [u8; 32],
+        wire: &[u8],
+        now_secs: u64,
+    ) -> Result<(Self, Plain)> {
         let mut state = initial(
             suite,
-            &local.public_key()?,
+            &shared.public,
             &remote_ephemeral,
-            local.agree(&remote_ephemeral)?,
+            shared.dh.clone(),
         )?;
         let mut rest = &wire[32..];
         let kem = if let Some((algorithm, size, _)) = suite.kem() {
@@ -353,12 +456,17 @@ impl Responder {
     /// Additional replies must use fresh ephemeral material. Retain each
     /// candidate session only until the initiator confirms one with an ES.
     fn reply_next(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
+        payload::check(payload, Stage::Reply)?;
+        self.seal_reply(e, payload)
+    }
+
+    /// Seal a reply payload the caller has already checked.
+    fn seal_reply(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
         let tag = self.tags.get(self.next).ok_or(Error::Exhausted)?;
         let overhead = self.suite.reply_overhead();
         if payload.len() > MAX_WIRE - overhead {
             return Err(Error::Length);
         }
-        payload::check(payload, Stage::Reply)?;
         let mut wire = Vec::with_capacity(overhead + payload.len());
         wire.extend_from_slice(tag);
         wire.extend_from_slice(&e.representative);

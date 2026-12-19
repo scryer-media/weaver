@@ -172,7 +172,14 @@ impl Scheduler {
     ) -> std::result::Result<(Path, dispatch::Permit), Option<Instant>> {
         let active = flow.lane.path;
         let old = active.or(flow.lane.parked);
-        pacing.route(&mut flow.lane, &routes, flow.tx.empty(), flow.id, now);
+        pacing.route(
+            &mut flow.lane,
+            flow.peer,
+            &routes,
+            flow.tx.empty(),
+            flow.id,
+            now,
+        );
         let Some(path) = flow.lane.path else {
             return Err(self.park(flow, routes.local, now));
         };

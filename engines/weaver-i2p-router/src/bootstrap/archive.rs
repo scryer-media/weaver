@@ -138,17 +138,19 @@ fn preflight(input: &[u8]) -> Result<usize, Failure> {
     if input.len() > MAX_RESEED_BYTES {
         return Err(Failure::Limit);
     }
-    let mut ends = input
-        .windows(4)
-        .enumerate()
-        .filter(|(_, s)| *s == b"PK\x05\x06");
-    let (end, _) = ends.next().ok_or(Failure::Archive)?;
+    // The end record is the last one whose comment reaches the end of the
+    // file. Record data and comments may hold the same four bytes.
+    let last = input.len().checked_sub(22).ok_or(Failure::Archive)?;
+    let end = (last.saturating_sub(usize::from(u16::MAX))..=last)
+        .rev()
+        .find(|&at| {
+            &input[at..at + 4] == b"PK\x05\x06" && at + 22 + short(&input[at..], 20) == input.len()
+        })
+        .ok_or(Failure::Archive)?;
     let tail = input[end..].first_chunk::<22>().ok_or(Failure::Archive)?;
-    if ends.next().is_some()
-        || (end >= 20 && &input[end - 20..end - 16] == b"PK\x06\x07")
+    if (end >= 20 && &input[end - 20..end - 16] == b"PK\x06\x07")
         || tail[4..8] != [0; 4]
         || tail[8..10] != tail[10..12]
-        || end + 22 + short(tail, 20) != input.len()
     {
         return Err(Failure::Archive);
     }

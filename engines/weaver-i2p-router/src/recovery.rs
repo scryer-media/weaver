@@ -64,7 +64,7 @@ pub(crate) fn test_identity(
 }
 #[cfg(test)]
 pub(crate) mod tests;
-pub use history::Profile;
+pub use history::{Outcome, Profile, UNIT};
 
 pub(crate) use crate::ROUTER_PAGE as PAGE;
 const SAVE_INTERVAL: Duration = Duration::from_secs(600);
@@ -377,18 +377,18 @@ impl Running {
         self.history.get(hash, now)
     }
 
-    /// None means a failed tunnel build. A peer known only to a destination
-    /// cannot create a persisted profile.
+    /// Record what one tunnel build says about one of its hops. A peer
+    /// known only to a destination cannot create a persisted profile.
     pub fn observe(
         &mut self,
         dir: &Directory,
         hash: RouterHash,
         now: UnixSeconds,
-        response_ms: Option<u32>,
+        outcome: Outcome,
     ) -> Result<()> {
         self.check()?;
         if dir.contains(&hash) {
-            self.history.observe(hash, now, response_ms);
+            self.history.observe(hash, now, outcome);
         }
         Ok(())
     }

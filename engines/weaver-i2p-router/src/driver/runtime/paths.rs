@@ -48,7 +48,37 @@ struct Build {
     id: TunnelId,
     inbound: bool,
     started: Instant,
-    observed: RouterHash,
+    hops: Vec<RouterHash>,
+    refused: Option<RouterHash>,
+}
+
+impl Build {
+    /// A built tunnel credits every hop. An authenticated refusal names
+    /// the one hop that refused. Silence could be any hop, so each is
+    /// debited an equal share of one failure.
+    fn outcomes(&self, built: Option<u32>) -> Vec<(RouterHash, recovery::Outcome)> {
+        use recovery::Outcome;
+        match (built, self.refused) {
+            (Some(ms), _) => self
+                .hops
+                .iter()
+                .map(|&hop| (hop, Outcome::Built { ms }))
+                .collect(),
+            (None, Some(peer)) => vec![(peer, Outcome::Refused)],
+            (None, None) => {
+                let Some(hops) = u8::try_from(self.hops.len())
+                    .ok()
+                    .and_then(std::num::NonZeroU8::new)
+                else {
+                    return Vec::new();
+                };
+                self.hops
+                    .iter()
+                    .map(|&hop| (hop, Outcome::Silent { hops }))
+                    .collect()
+            }
+        }
+    }
 }
 struct Selection {
     hops: Vec<RouterHash>,
@@ -90,8 +120,10 @@ impl Paths {
         self.builds.is_empty() && self.live.iter().all(Vec::is_empty)
     }
     pub fn refused(&mut self, id: TunnelId, peer: RouterHash) {
-        if let Some(build) = self.builds.iter_mut().find(|b| b.id == id) {
-            build.observed = peer;
+        if let Some(build) = self.builds.iter_mut().find(|b| b.id == id)
+            && build.hops.contains(&peer)
+        {
+            build.refused = Some(peer);
         }
     }
 
@@ -218,12 +250,9 @@ impl Paths {
                 .saturating_duration_since(b.started)
                 .as_millis()
                 .min(u32::MAX as u128) as u32;
-            a.run.observe(
-                &a.directory,
-                b.observed,
-                seconds,
-                success.then_some(elapsed),
-            )?;
+            for (hop, outcome) in b.outcomes(success.then_some(elapsed)) {
+                a.run.observe(&a.directory, hop, seconds, outcome)?;
+            }
             if success {
                 self.failures = 0;
                 self.live[usize::from(!b.inbound)].push(b.id);
@@ -367,7 +396,7 @@ impl Paths {
                 self.builds
                     .iter()
                     .filter(|b| b.inbound == inbound)
-                    .map(|b| b.observed),
+                    .filter_map(|b| b.hops.first().copied()),
             );
             let candidates = if inbound && count == 1 && !opposite.is_empty() {
                 tunnels::select::one_hop_inbound(
@@ -450,7 +479,8 @@ impl Paths {
             self.builds.push(Build {
                 id,
                 inbound,
-                observed: first,
+                hops: selection.hops,
+                refused: None,
                 started: now,
             });
             self.due = now + Duration::from_millis(250);
@@ -509,7 +539,7 @@ impl Paths {
         for _ in 0..4 {
             let (prior, mut packet) = match self.deferred.next(now) {
                 Some((peer, p)) => (Some(peer), p),
-                None if self.retry.is_some() || self.deferred.full() => return,
+                None if self.retry.is_some() => return,
                 None => match addr.try_next(&a.tunnels, &mut a.directory, env) {
                     Ok(Some(p)) => (None, p),
                     Ok(None) => return,
@@ -536,38 +566,56 @@ impl Paths {
             let first = packet.first_hop();
             if prior != Some(first) {
                 // The pump can already have a batch sealed when a lane
-                // fills. Return its excess reservations for local replanning
+                // fills. Return its reservations for local replanning
                 // without starting a wire timer or displacing another hop.
-                if packet.paced() && self.deferred.blocked(first) {
-                    packet.discarded(addr);
-                    a.tunnels.discard_output();
-                    continue;
+                match self.deferred.append(first, packet) {
+                    Ok(Some(next)) => packet = next,
+                    Ok(None) => continue,
+                    Err(refused) => {
+                        refused.discarded(addr);
+                        a.tunnels.discard_output();
+                        continue;
+                    }
                 }
-                let Some(next) = self.deferred.append(first, packet) else {
-                    continue;
-                };
-                packet = next;
             }
             let Some(link) = links.ports.get(&first) else {
                 requests.push(first);
-                self.deferred
-                    .retry(first, packet, now + Duration::from_secs(1));
+                if let Err(refused) =
+                    self.deferred
+                        .retry(first, packet, now + Duration::from_secs(1))
+                {
+                    refused.discarded(addr);
+                    a.tunnels.discard_output();
+                }
                 continue;
             };
-            let Ok(mut packets) = packet.packets(&a.tunnels, now) else {
-                packet.discarded(addr);
-                a.tunnels.discard_output();
-                continue;
+            // The packets borrow the lane; the borrow ends before a retry
+            // can take the lane back.
+            let sent = {
+                let Ok(mut packets) = packet.packets(&a.tunnels, now) else {
+                    packet.discarded(addr);
+                    a.tunnels.discard_output();
+                    continue;
+                };
+                let sent = link.batch(env, &mut packets).is_ok();
+                if sent {
+                    // A failed batch rolls back its prefix. Count it only on
+                    // success, at the same boundary as the Streaming receipt.
+                    self.probes
+                        .flow(packet.via(), packet.stream_cells(&packets));
+                }
+                sent
             };
-            if link.batch(env, &mut packets).is_err() {
-                self.deferred
-                    .retry(first, packet, now + Duration::from_millis(50));
+            if !sent {
+                if let Err(refused) =
+                    self.deferred
+                        .retry(first, packet, now + Duration::from_millis(50))
+                {
+                    refused.discarded(addr);
+                    a.tunnels.discard_output();
+                }
                 continue;
             }
-            // A failed batch rolls back its prefix. Count it only on
-            // success, at the same boundary as the Streaming receipt.
-            self.probes
-                .flow(packet.via(), packet.stream_cells(&packets));
             packet.sent(env.now());
         }
     }
@@ -595,4 +643,36 @@ fn repeated_build_failures_back_off_without_accelerating_idle_or_overflowing() {
     }
     paths.failures = 0;
     assert_eq!(paths.failed_build(Duration::from_secs(15)).as_secs(), 15);
+}
+
+#[test]
+fn a_build_credits_every_hop_a_refusal_one_hop_and_silence_a_share_of_each() {
+    use recovery::Outcome;
+    let [a, b, c] = [1, 2, 3].map(|n| RouterHash::new([n; 32]));
+    let mut build = Build {
+        id: TunnelId::fixture(1),
+        inbound: true,
+        started: Instant::now(),
+        hops: vec![a, b, c],
+        refused: None,
+    };
+    let built = Outcome::Built { ms: 40 };
+    assert_eq!(
+        build.outcomes(Some(40)),
+        [(a, built), (b, built), (c, built)]
+    );
+    let silent = Outcome::Silent {
+        hops: std::num::NonZeroU8::new(3).unwrap(),
+    };
+    assert_eq!(
+        build.outcomes(None),
+        [(a, silent), (b, silent), (c, silent)]
+    );
+    build.refused = Some(b);
+    assert_eq!(build.outcomes(None), [(b, Outcome::Refused)]);
+    // A built tunnel credits every hop, even after a stale refusal.
+    assert_eq!(
+        build.outcomes(Some(40)),
+        [(a, built), (b, built), (c, built)]
+    );
 }

@@ -376,3 +376,144 @@ fn directed_and_local_cloves_are_distinct_and_strictly_bounded() {
     assert!(payload::decode(&[5, 0, 0].repeat(payload::MAX_BLOCKS + 1)).is_err());
     assert!(payload::encode(&[Block::Padding(&vec![0; MAX_WIRE])]).is_err());
 }
+
+// A truncated block: three header bytes promising ten more.
+const TRUNCATED: [u8; 3] = [3, 0, 10];
+
+#[test]
+fn an_authenticated_message_with_a_refused_payload_spends_its_tag() {
+    let (mut sender, mut recv) = pair();
+    let mut tags: BTreeSet<Tag> = recv.tags().collect();
+    let wire = sender
+        .seal_message(0, 1, TRUNCATED.len(), |wire| {
+            wire.extend_from_slice(&TRUNCATED);
+            Ok(())
+        })
+        .unwrap();
+    let tag: Tag = *wire.first_chunk().unwrap();
+    assert!(tags.contains(&tag));
+    assert!(matches!(recv.open(&wire), Err(Error::Payload)));
+    update(&mut tags, &mut recv);
+    assert!(!tags.contains(&tag));
+    assert!(matches!(recv.open(&wire), Err(Error::Tag)));
+    // The window moved on as for any authenticated message.
+    recv.open(&sender.seal(&[]).unwrap()).unwrap();
+}
+
+#[test]
+fn an_authenticated_reply_with_a_refused_payload_spends_its_tag() {
+    let (mut init, mut resp, local) = start(Suite::Classic);
+    let (_, wire) = resp.seal_reply(ephemeral(111), &TRUNCATED).unwrap();
+    let tag: Tag = *wire.first_chunk().unwrap();
+    assert!(init.tags().any(|t| t == tag));
+    assert!(matches!(init.finish(&local, &wire), Err(Error::Payload)));
+    assert!(!init.tags().any(|t| t == tag));
+    assert!(matches!(init.finish(&local, &wire), Err(Error::Tag)));
+    // A second, valid reply still completes the handshake.
+    let (_, wire) = resp.reply_next(ephemeral(112), &[]).unwrap();
+    init.finish(&local, &wire).unwrap();
+}
+
+#[test]
+fn an_unknown_tag_message_agrees_once_per_local_secret_across_suites() {
+    let local = X25519::new(&[27; 32]).unwrap();
+    let classic = X25519::new(&[73; 32]).unwrap();
+    let hybrid = X25519::new(&[74; 32]).unwrap();
+    let (_, wire) = Initiator::start(
+        Suite::Classic,
+        &local,
+        &classic.public_key().unwrap(),
+        ephemeral(31),
+        &hello(),
+    )
+    .unwrap();
+    let mut opening = Opening::new(&wire).unwrap();
+    assert_eq!(opening.replay_key(), replay_key(&wire).unwrap());
+    // A classic message cannot hold a hybrid suite's key section, so those
+    // suites are refused before any agreement.
+    for suite in [Suite::MlKem768, Suite::MlKem512, Suite::MlKem1024] {
+        assert!(wire.len() < suite.new_overhead());
+        assert!(matches!(
+            opening.accept(suite, &hybrid, NOW.into()),
+            Err(Error::Length)
+        ));
+    }
+    assert_eq!(opening.agreements(), 0);
+    let (responder, clear) = opening
+        .accept(Suite::Classic, &classic, NOW.into())
+        .unwrap();
+    assert_eq!(*clear, hello());
+    assert_eq!(responder.peer(), local.public_key().unwrap());
+    // Trying the same secret again reuses its agreement.
+    opening
+        .accept(Suite::Classic, &classic, NOW.into())
+        .unwrap();
+    assert_eq!(opening.agreements(), 1);
+
+    let (_, wire) = Initiator::start(
+        Suite::MlKem768,
+        &local,
+        &hybrid.public_key().unwrap(),
+        ephemeral(41),
+        &hello(),
+    )
+    .unwrap();
+    let mut opening = Opening::new(&wire).unwrap();
+    for suite in [Suite::MlKem512, Suite::Classic] {
+        let secret = if suite == Suite::Classic {
+            &classic
+        } else {
+            &hybrid
+        };
+        assert!(opening.accept(suite, secret, NOW.into()).is_err());
+    }
+    let (_, clear) = opening
+        .accept(Suite::MlKem768, &hybrid, NOW.into())
+        .unwrap();
+    assert_eq!(*clear, hello());
+    assert!(
+        opening
+            .accept(Suite::MlKem1024, &hybrid, NOW.into())
+            .is_err()
+    );
+    // Four suites over two secrets: two agreements.
+    assert_eq!(opening.agreements(), 2);
+}
+
+#[test]
+fn a_one_time_message_opens_only_with_its_key_and_tag() {
+    use crate::i2np::Header;
+    let status = Message {
+        kind: MessageType::DeliveryStatus,
+        id: 7,
+        expiration_ms: u64::from(NOW) * 1000 + 15_000,
+        payload: &[9; 12],
+    };
+    let blocks = [
+        Block::DateTime(NOW),
+        Block::Clove(status),
+        Block::Padding(&[0; 3]),
+    ];
+    let wire = one_time(&[3; 32], &[5; 8], &blocks).unwrap();
+    assert_eq!(wire[..8], [5; 8]);
+    let mut body = (wire.len() as u32).to_be_bytes().to_vec();
+    body.extend_from_slice(&wire);
+    let garlic = Message {
+        kind: MessageType::Garlic,
+        id: 8,
+        expiration_ms: u64::from(NOW) * 1000 + 15_000,
+        payload: &body,
+    };
+    let opened = crate::lease::open_reply(&garlic, &[3; 32], &[5; 8], NOW).unwrap();
+    let inner = Message::parse(Header::Standard, &opened, 1024).unwrap();
+    assert_eq!(inner.kind, MessageType::DeliveryStatus);
+    assert_eq!(inner.payload, [9; 12]);
+    assert!(crate::lease::open_reply(&garlic, &[4; 32], &[5; 8], NOW).is_err());
+    assert!(crate::lease::open_reply(&garlic, &[3; 32], &[6; 8], NOW).is_err());
+    // A clove meant for a destination is not a reply.
+    let addressed = [Block::Destination(DestHash::new([1; 32]), status)];
+    assert_eq!(
+        one_time(&[3; 32], &[5; 8], &addressed).err(),
+        Some(Error::Payload)
+    );
+}

@@ -148,7 +148,7 @@ pub(super) fn sign(
         options: &[
             (b"caps", b"HU"),
             (b"netId", NETWORK.to_string().as_bytes()),
-            (b"router.version", b"0.9.71"),
+            (b"router.version", crate::tunnels::ROUTER_VERSION.as_bytes()),
         ],
     }
     .sign(signing, &mut wire)
@@ -239,7 +239,7 @@ pub(super) fn reachable(
         options: &[
             (b"caps", &[tier, b'R']),
             (b"netId", NETWORK.to_string().as_bytes()),
-            (b"router.version", b"0.9.71"),
+            (b"router.version", crate::tunnels::ROUTER_VERSION.as_bytes()),
         ],
     }
     .sign(signing, &mut wire)

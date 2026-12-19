@@ -4,13 +4,24 @@
 //! Test idle paths in pairs. Only a reply on the chosen inbound tunnel
 //! can confirm a test. Rotate the pairing to distinguish a broken return
 //! path from an outbound failure. Local backpressure does not count.
+//! A test is garlic under a one-time key and tag held here for the owner,
+//! so the routers on either path see only a garlic message.
 use super::*;
 use std::collections::HashSet;
-use weaver_i2p_proto::tunnel::Delivery;
+use weaver_i2p_proto::{ratchet::payload::Block, tunnel::Delivery};
+use zeroize::Zeroizing;
+
+struct Test {
+    outbound: TunnelId,
+    key: Zeroizing<[u8; 32]>,
+    // Wall seconds when sent. The reply's date and expiry are ours.
+    sent: u32,
+}
+
 pub(super) struct Probes {
     next: Instant,
     rotation: usize,
-    pending: HashMap<(TunnelId, [u8; 12]), TunnelId>,
+    pending: HashMap<(TunnelId, [u8; 8]), Test>,
     expires: Option<Instant>,
     confirmed: HashSet<TunnelId>,
     // Reuse the probe's per-tunnel activity index. Zero cells still
@@ -26,8 +37,8 @@ impl Paths {
         msg: &Message<'_>,
         now: Instant,
     ) -> bool {
-        if msg.kind == MessageType::DeliveryStatus {
-            return self.probes.ack(id, msg.payload, now);
+        if msg.kind == MessageType::Garlic && self.probes.ack(id, msg, now) {
+            return true;
         }
         self.probes.flow(id, 0);
         false
@@ -62,7 +73,7 @@ impl Probes {
     }
     pub(super) fn detach(&mut self, id: TunnelId) {
         self.pending
-            .retain(|&(inbound, _), outbound| inbound != id && *outbound != id);
+            .retain(|&(inbound, _), test| inbound != id && test.outbound != id);
         if self.pending.is_empty() {
             self.expires = None;
         }
@@ -70,16 +81,24 @@ impl Probes {
         self.confirmed.remove(&id);
         self.missed.remove(&id);
     }
-    fn ack(&mut self, id: TunnelId, payload: &[u8], now: Instant) -> bool {
+    fn ack(&mut self, id: TunnelId, msg: &Message<'_>, now: Instant) -> bool {
         if self.expires.is_none_or(|at| at <= now) {
             return false;
         }
-        let Ok(token) = <[u8; 12]>::try_from(payload) else {
+        let Some(&tag) = msg.payload.get(4..12).and_then(|t| t.first_chunk::<8>()) else {
             return false;
         };
-        let Some(outbound) = self.pending.remove(&(id, token)) else {
+        let Some(test) = self.pending.get(&(id, tag)) else {
             return false;
         };
+        let opened = weaver_i2p_proto::lease::open_reply(msg, &test.key, &tag, test.sent);
+        if !opened.is_ok_and(|inner| {
+            Message::parse(Header::Standard, &inner, 128)
+                .is_ok_and(|m| m.kind == MessageType::DeliveryStatus)
+        }) {
+            return false;
+        }
+        let outbound = self.pending.remove(&(id, tag)).unwrap().outbound;
         self.missed.remove(&id);
         self.missed.remove(&outbound);
         self.confirmed.extend([id, outbound]);
@@ -107,8 +126,8 @@ impl Probes {
         if self.expires.is_some_and(|at| at <= now) {
             self.expires = None;
             let mut tried = HashSet::new();
-            for ((inbound, _), outbound) in self.pending.drain() {
-                for id in [inbound, outbound] {
+            for ((inbound, _), test) in self.pending.drain() {
+                for id in [inbound, test.outbound] {
                     if tried.insert(id)
                         && !self.flowed.contains_key(&id)
                         && !self.confirmed.contains(&id)
@@ -152,29 +171,36 @@ impl Probes {
                 requests.push(first.router);
                 continue;
             };
-            let mut payload = [0; 12];
-            env.fill(&mut payload[..4]);
-            payload[4..].copy_from_slice(&ms.to_be_bytes());
+            let Sealed {
+                tag,
+                key,
+                sent,
+                wire,
+            } = seal(env, ms);
+            if self.pending.contains_key(&(inbound, tag)) {
+                continue;
+            }
             let delivery = Delivery::Tunnel {
                 gateway: back.router,
                 id: back.tunnel.get().get(),
             };
-            let msg = Message {
-                kind: MessageType::DeliveryStatus,
-                id: random(env),
-                expiration_ms: ms.saturating_add(15000),
-                payload: &payload,
-            };
-            if let Ok(wire) = msg.encode(Header::Standard, 128)
+            let size = wire.as_ref().map_or(Header::Standard.size(), Vec::len);
+            if let Some(wire) = wire
                 && let Ok(mut packets) = pool.packets(owner, outbound, now, delivery, &wire)
                 && port.batch(env, &mut packets).is_ok()
             {
-                pool.maintenance.queued(wire.len());
-                self.pending.insert((inbound, payload), outbound);
+                pool.maintenance.queued(size);
+                self.pending.insert(
+                    (inbound, tag),
+                    Test {
+                        outbound,
+                        key,
+                        sent,
+                    },
+                );
                 self.expires = Some(now + Duration::from_secs(15));
             } else {
-                pool.maintenance
-                    .discarded(Header::Standard.size() + payload.len());
+                pool.maintenance.discarded(size);
             }
         }
         self.rotation = self.rotation.wrapping_add(1);
@@ -241,6 +267,128 @@ fn idle_tunnels_and_early_probe_expiry_do_not_reduce_renewal_demand() {
     assert_eq!(probes.outbound_sample(probes.next), Some(0));
 }
 
+/// A test message: a DeliveryStatus clove sealed under a fresh one-time
+/// key and tag, as standard I2NP garlic.
+struct Sealed {
+    tag: [u8; 8],
+    key: Zeroizing<[u8; 32]>,
+    sent: u32,
+    /// None when the message could not be encoded.
+    wire: Option<Vec<u8>>,
+}
+
+fn seal(env: &mut impl Env, ms: u64) -> Sealed {
+    let mut tag = [0; 8];
+    let mut key = Zeroizing::new([0; 32]);
+    env.fill(&mut tag);
+    env.fill(&mut key[..]);
+    let sent = (ms / 1000) as u32;
+    let expiration_ms = ms.saturating_add(15000);
+    let mut status = [0; 12];
+    env.fill(&mut status[..4]);
+    status[4..].copy_from_slice(&ms.to_be_bytes());
+    let mut padding = [0; 31];
+    let pad = (random(env) % 32) as usize;
+    env.fill(&mut padding[..pad]);
+    let clove = Message {
+        kind: MessageType::DeliveryStatus,
+        id: random(env),
+        expiration_ms,
+        payload: &status,
+    };
+    let blocks = [
+        Block::DateTime(sent),
+        Block::Clove(clove),
+        Block::Padding(&padding[..pad]),
+    ];
+    let id = random(env);
+    let wire = weaver_i2p_proto::ratchet::one_time(&key, &tag, &blocks)
+        .ok()
+        .and_then(|sealed| {
+            let mut body = (sealed.len() as u32).to_be_bytes().to_vec();
+            body.extend_from_slice(&sealed);
+            Message {
+                kind: MessageType::Garlic,
+                id,
+                expiration_ms,
+                payload: &body,
+            }
+            .encode(Header::Standard, 256)
+            .ok()
+        });
+    Sealed {
+        tag,
+        key,
+        sent,
+        wire,
+    }
+}
+
+#[test]
+fn a_tunnel_test_is_garlic_that_only_its_own_key_confirms() {
+    let sim = crate::sim::Simulation::new(UNIX_EPOCH);
+    let mut env = sim.env(5);
+    let now = env.now();
+    let ms = tcp::wall(&env).unwrap();
+    let Sealed {
+        tag,
+        key,
+        sent,
+        wire,
+    } = seal(&mut env, ms);
+    let wire = wire.unwrap();
+    let msg = Message::parse(Header::Standard, &wire, 256).unwrap();
+    assert_eq!(msg.kind, MessageType::Garlic);
+    // Nothing of the status or its token is visible in the wire.
+    assert!(!wire.windows(8).any(|w| w == ms.to_be_bytes()));
+    let mut probes = Probes::new(now);
+    let inbound = TunnelId::fixture(1);
+    let outbound = TunnelId::fixture(2);
+    probes.expires = Some(now + Duration::from_secs(15));
+    let wrong = Zeroizing::new([key[0] ^ 1; 32]);
+    probes.pending.insert(
+        (inbound, tag),
+        Test {
+            outbound,
+            key: wrong,
+            sent,
+        },
+    );
+    assert!(!probes.ack(inbound, &msg, now));
+    probes.pending.insert(
+        (inbound, tag),
+        Test {
+            outbound,
+            key,
+            sent,
+        },
+    );
+    assert!(probes.ack(inbound, &msg, now));
+    assert!(probes.confirmed.contains(&outbound));
+}
+
+#[cfg(test)]
+fn sealed(key: &[u8; 32], tag: [u8; 8], kind: MessageType) -> Vec<u8> {
+    let expiration_ms = 1_015_000;
+    let inner = Message {
+        kind,
+        id: 1,
+        expiration_ms,
+        payload: &[2; 12],
+    };
+    let sealed = weaver_i2p_proto::ratchet::one_time(key, &tag, &[Block::Clove(inner)]).unwrap();
+    let mut body = (sealed.len() as u32).to_be_bytes().to_vec();
+    body.extend_from_slice(&sealed);
+    Message {
+        kind: MessageType::Garlic,
+        id: 2,
+        expiration_ms,
+        payload: &body,
+    }
+    .encode(Header::Standard, 256)
+    .unwrap()
+}
+
 #[test]
 fn only_a_correlated_reply_on_the_expected_live_path_clears_a_strike() {
     let now = crate::sim::Simulation::new(UNIX_EPOCH).env(1).now();
@@ -248,14 +396,54 @@ fn only_a_correlated_reply_on_the_expected_live_path_clears_a_strike() {
     let inbound = TunnelId::fixture(1);
     let outbound = TunnelId::fixture(2);
     let expires = now + Duration::from_secs(15);
-    probes.pending.insert((inbound, [1; 12]), outbound);
+    let test = || Test {
+        outbound,
+        key: Zeroizing::new([3; 32]),
+        sent: 1000,
+    };
+    probes.pending.insert((inbound, [1; 8]), test());
     probes.expires = Some(expires);
     probes.missed.extend([inbound, outbound]);
-    assert!(!probes.ack(outbound, &[1; 12], now));
-    assert!(!probes.ack(inbound, &[0; 12], now));
-    assert!(!probes.ack(inbound, &[1; 12], expires));
+    let good = sealed(&[3; 32], [1; 8], MessageType::DeliveryStatus);
+    let good = Message::parse(Header::Standard, &good, 256).unwrap();
+    let forged = sealed(&[4; 32], [1; 8], MessageType::DeliveryStatus);
+    let forged = Message::parse(Header::Standard, &forged, 256).unwrap();
+    let other = sealed(&[3; 32], [9; 8], MessageType::DeliveryStatus);
+    let other = Message::parse(Header::Standard, &other, 256).unwrap();
+    assert!(!probes.ack(outbound, &good, now));
+    assert!(!probes.ack(inbound, &forged, now));
+    assert!(!probes.ack(inbound, &other, now));
+    assert!(!probes.ack(inbound, &good, expires));
     assert_eq!(probes.missed.len(), 2);
-    assert!(probes.ack(inbound, &[1; 12], now));
+    assert!(probes.ack(inbound, &good, now));
     assert!(probes.missed.is_empty());
-    assert!(!probes.ack(inbound, &[1; 12], now));
+    assert!(!probes.ack(inbound, &good, now));
+}
+
+#[test]
+fn a_plaintext_delivery_status_confirms_no_test() {
+    let sim = crate::sim::Simulation::new(UNIX_EPOCH);
+    let now = sim.env(1).now();
+    let mut probes = Probes::new(now);
+    let inbound = TunnelId::fixture(1);
+    probes.pending.insert(
+        (inbound, [1; 8]),
+        Test {
+            outbound: TunnelId::fixture(2),
+            key: Zeroizing::new([3; 32]),
+            sent: 1000,
+        },
+    );
+    probes.expires = Some(now + Duration::from_secs(15));
+    // The plaintext a test used to carry: the tag bytes in clear.
+    let mut payload = [0; 12];
+    payload[4..].copy_from_slice(&[1; 8]);
+    let plain = Message {
+        kind: MessageType::DeliveryStatus,
+        id: 1,
+        expiration_ms: 1_015_000,
+        payload: &payload,
+    };
+    assert!(!probes.ack(inbound, &plain, now));
+    assert_eq!(probes.pending.len(), 1);
 }

@@ -360,3 +360,44 @@ fn authenticated_one_time_replies_reject_modified_or_forwarded_cloves() {
         Some(Error::Reply)
     );
 }
+
+#[test]
+fn only_tunnel_lookups_with_an_encrypted_reply_may_be_sealed() {
+    let wire = lookup(
+        DestHash::new([1; 32]),
+        LookupReply {
+            gateway: GATEWAY,
+            tunnel: 1,
+            key: [3; 32],
+            tag: [5; 8],
+        },
+        &[],
+        10,
+        EXP,
+    )
+    .unwrap();
+    let public = X25519::new(&[6; 32]).unwrap().public_key().unwrap();
+    let with = |flag: u8, len: usize| {
+        let msg = standard(&wire);
+        let mut payload = msg.payload[..len].to_vec();
+        payload[64] = flag;
+        let inner = Message {
+            payload: &payload,
+            ..msg
+        }
+        .encode(Header::Standard, 512)
+        .unwrap();
+        wrap(&inner, &public, &[7; 32], NOW, 55, EXP, &[])
+    };
+    assert_eq!(Lookup::LeaseSet.flag(), 0x15);
+    assert_eq!(Lookup::RouterInfo.flag(), 0x19);
+    assert!(with(Lookup::LeaseSet.flag(), 112).is_ok());
+    assert!(with(Lookup::RouterInfo.flag(), 112).is_ok());
+    // Any other lookup, and one asking for a plaintext reply, is refused.
+    for flag in [0x11, 0x1d] {
+        assert_eq!(with(flag, 112).err(), Some(Error::Message), "{flag:#x}");
+    }
+    for flag in [0x05, 0x09] {
+        assert_eq!(with(flag, 71).err(), Some(Error::Message), "{flag:#x}");
+    }
+}

@@ -3,6 +3,8 @@
 
 //! A congested first hop holds its own FIFO. Healthy hops can use the rest
 //! of the turn. Messages keep their original link charge and receipt.
+//! No hop holds more than its share, and a full queue refuses a message
+//! rather than parking the hops that are still moving.
 
 use super::{Instant, RouterHash};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -75,18 +77,26 @@ impl<T> Deferred<T> {
 
     // A fresh packet may join an existing lane. Only its head may try the
     // transport. A failed head returns ahead of all packets that followed it.
-    pub fn append(&mut self, peer: RouterHash, item: T) -> Option<T> {
+    // Ok(Some) hands back a packet whose hop has no lane; Err refuses one
+    // whose hop holds its share or when the queue is full.
+    pub fn append(&mut self, peer: RouterHash, item: T) -> Result<Option<T>, T> {
         let Some(lane) = self.lanes.get_mut(&peer) else {
-            return Some(item);
+            return Ok(Some(item));
         };
-        debug_assert!(self.len < CAPACITY);
+        if lane.packets.len() >= PER_HOP || self.len >= CAPACITY {
+            return Err(item);
+        }
         lane.packets.push_back(item);
         self.len += 1;
-        None
+        Ok(None)
     }
 
-    pub fn retry(&mut self, peer: RouterHash, packet: T, at: Instant) {
-        debug_assert!(self.len < CAPACITY);
+    // A head taken by `next` always has its slot back. A packet that
+    // would open a lane is refused when the queue is full.
+    pub fn retry(&mut self, peer: RouterHash, packet: T, at: Instant) -> Result<(), T> {
+        if self.len >= CAPACITY {
+            return Err(packet);
+        }
         let lane = self.lanes.entry(peer).or_insert_with(|| Lane {
             retry: at,
             packets: VecDeque::new(),
@@ -96,6 +106,7 @@ impl<T> Deferred<T> {
         self.deadlines.insert((at, peer));
         lane.packets.push_front(packet);
         self.len += 1;
+        Ok(())
     }
 
     pub fn next(&mut self, now: Instant) -> Option<(RouterHash, T)> {
@@ -136,10 +147,8 @@ fn rotating_full_lanes_retains_only_the_reserved_fifo_slots() {
     let mut q = Deferred::default();
     for index in 0..CAPACITY {
         let peer = RouterHash::new([index as u8; 32]);
-        q.retry(peer, true, now);
-        while !q.full() {
-            assert!(q.append(peer, false).is_none());
-        }
+        q.retry(peer, true, now).unwrap();
+        while q.append(peer, false).is_ok_and(|v| v.is_none()) {}
         q.retain(|keep| *keep);
         let slots: usize = q.lanes.values().map(|lane| lane.packets.capacity()).sum();
         assert!(slots <= crate::address::FIFO_SLACK * q.len);
@@ -157,26 +166,48 @@ fn blocked_hops_preserve_order_without_parking_other_hops() {
     let later = now + std::time::Duration::from_secs(1);
     let [a, b] = [1, 2].map(|v| RouterHash::new([v; 32]));
     let mut q = Deferred::default();
-    q.retry(a, 1, later);
-    assert_eq!(q.append(a, 2), None);
-    assert_eq!(q.append(b, 3), Some(3));
-    q.retry(b, 3, now);
+    q.retry(a, 1, later).unwrap();
+    assert_eq!(q.append(a, 2), Ok(None));
+    assert_eq!(q.append(b, 3), Ok(Some(3)));
+    q.retry(b, 3, now).unwrap();
     assert_eq!(q.next(now), Some((b, 3)));
     assert_eq!(q.next(now), None);
     assert_eq!(q.next(later), Some((a, 1)));
-    q.retry(a, 1, later);
-    for n in 3..=CAPACITY {
-        assert_eq!(q.append(a, n), None);
+    q.retry(a, 1, later).unwrap();
+    for n in 3..=PER_HOP {
+        assert_eq!(q.append(a, n), Ok(None));
     }
-    assert!(q.full());
     assert!(q.blocked(a));
     assert!(!q.blocked(b));
     q.connected(a, now);
     assert_eq!(q.deadline(), Some(now));
     q.retain(|&n| n <= 2);
-    assert!(!q.full());
     assert!(!q.blocked(a));
     assert_eq!(q.next(later), Some((a, 1)));
     assert_eq!(q.next(later), Some((a, 2)));
     assert_eq!(q.deadline(), None);
+}
+
+#[test]
+fn every_hop_keeps_to_its_share_and_a_full_queue_refuses_new_lanes() {
+    let now = Instant::now();
+    let mut q = Deferred::default();
+    let hops: Vec<_> = (0..4).map(|v| RouterHash::new([v; 32])).collect();
+    for &hop in &hops {
+        q.retry(hop, 0, now).unwrap();
+        for n in 1..PER_HOP {
+            assert_eq!(q.append(hop, n), Ok(None));
+        }
+        // One hop cannot take the whole queue.
+        assert_eq!(q.append(hop, PER_HOP), Err(PER_HOP));
+        assert!(q.blocked(hop));
+    }
+    assert!(q.full());
+    let fresh = RouterHash::new([9; 32]);
+    assert_eq!(q.append(fresh, 7), Ok(Some(7)));
+    assert_eq!(q.retry(fresh, 7, now), Err(7));
+    // A head taken from a lane always goes back.
+    let (hop, head) = q.next(now).unwrap();
+    q.retry(hop, head, now).unwrap();
+    assert!(q.full());
 }

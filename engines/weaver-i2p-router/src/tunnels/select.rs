@@ -15,6 +15,7 @@ use std::{collections::HashSet, net::IpAddr};
 use weaver_i2p_proto::routing::MAX_PEERS;
 
 const HOPS: usize = 8;
+const COLD: usize = 2;
 const OCCUPIED: usize = 3;
 const FAILED: usize = 4;
 const CONSTRAINED: usize = 5;
@@ -24,12 +25,14 @@ const TIERS: usize = SHARED + 1;
 /// Prefer successful, responsive peers. Cold peers remain available for
 /// bootstrap, ahead of peers with more failures than successes. Random
 /// draws within a tier avoid ordering routers by their exact timings.
+/// One pick in four is a cold peer drawn uniformly, so the proven tiers
+/// do not feed only themselves and new peers earn a history.
 fn tier(profile: Option<Profile>) -> usize {
     let profile = profile.unwrap_or_default();
     if profile.failures > profile.successes {
         FAILED
     } else if profile.successes == 0 {
-        2
+        COLD
     } else if profile.last_response_ms.is_some_and(|ms| ms <= 1_000) {
         0
     } else {
@@ -165,36 +168,41 @@ pub(crate) fn choose_avoiding<'a>(
     }
     let mut path = Vec::with_capacity(count);
     let mut used = Networks::default();
-    for mut candidates in tiers {
-        for _ in 0..candidates.len() {
-            let peer = candidates.swap_remove(index(env, candidates.len()));
-            if count == 1 && opposite.first() == Some(&peer.hash()) {
-                continue;
-            }
-            if eligible(peer, now) && used.admit(peer) {
-                path.push(peer);
-                if path.len() == count {
-                    // Speed tier must not reliably identify the first hop.
-                    for last in (1..count).rev() {
-                        path.swap(last, index(env, last + 1));
-                    }
-                    // Spread parallel gateways across the shuffled path.
-                    // Reuse is allowed only as a preference fallback.
-                    let usable = |p: &&Verified| opposite.first() != Some(&p.hash());
-                    if let Some(first) = path
-                        .iter()
-                        .position(|p| usable(p) && !occupied.contains(&p.hash()))
-                        .or_else(|| path.iter().position(usable))
-                    {
-                        path.swap(0, first);
-                        return Ok(path);
-                    }
-                    return Err(Error::Path);
+    loop {
+        let explore = index(env, 4) == 0 && !tiers[COLD].is_empty();
+        let Some(candidates) = (if explore {
+            Some(&mut tiers[COLD])
+        } else {
+            tiers.iter_mut().find(|t| !t.is_empty())
+        }) else {
+            return Err(Error::Path);
+        };
+        let peer = candidates.swap_remove(index(env, candidates.len()));
+        if count == 1 && opposite.first() == Some(&peer.hash()) {
+            continue;
+        }
+        if eligible(peer, now) && used.admit(peer) {
+            path.push(peer);
+            if path.len() == count {
+                // Speed tier must not reliably identify the first hop.
+                for last in (1..count).rev() {
+                    path.swap(last, index(env, last + 1));
                 }
+                // Spread parallel gateways across the shuffled path.
+                // Reuse is allowed only as a preference fallback.
+                let usable = |p: &&Verified| opposite.first() != Some(&p.hash());
+                if let Some(first) = path
+                    .iter()
+                    .position(|p| usable(p) && !occupied.contains(&p.hash()))
+                    .or_else(|| path.iter().position(usable))
+                {
+                    path.swap(0, first);
+                    return Ok(path);
+                }
+                return Err(Error::Path);
             }
         }
     }
-    Err(Error::Path)
 }
 
 /// Repeat the check on explicitly supplied build paths as well.
@@ -326,7 +334,7 @@ mod tests {
                 (b"caps", caps),
                 (b"family", family),
                 (b"netId", b"77"),
-                (b"router.version", b"0.9.71"),
+                (b"router.version", crate::tunnels::ROUTER_VERSION.as_bytes()),
             ],
         }
         .sign(&[seed; 32], &mut buf)
@@ -550,10 +558,24 @@ mod tests {
             })
         };
         let mut env = env();
-        let best = choose(&dir, LOCAL, 1, &mut env, &budget, profile).unwrap();
-        assert_eq!(best[0].hash(), a);
-        let next = choose(&dir, a, 1, &mut env, &budget, profile).unwrap();
-        assert_eq!(next[0].hash(), b);
+        // The fast proven peer wins every pick not reserved for a cold one.
+        let mut picks = std::collections::HashMap::new();
+        for _ in 0..400 {
+            let best = choose(&dir, LOCAL, 1, &mut env, &budget, profile).unwrap();
+            *picks.entry(best[0].hash()).or_insert(0) += 1;
+        }
+        assert_eq!(picks.get(&b), None);
+        assert!((60..140).contains(&picks[&c]), "{picks:?}");
+        assert_eq!(picks[&a] + picks[&c], 400);
+        let warm = |hash| {
+            Some(Profile {
+                successes: 2,
+                failures: 0,
+                last_response_ms: Some(if hash == a { 300 } else { 3000 }),
+            })
+        };
+        let next = choose(&dir, a, 1, &mut env, &budget, warm).unwrap();
+        assert_ne!(next[0].hash(), a);
         let unproven = choose(&dir, LOCAL, 1, &mut env, &budget, |hash| {
             profile(hash).map(|mut p| {
                 p.failures = u32::MAX;

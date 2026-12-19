@@ -19,9 +19,10 @@ use std::{
 };
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType},
-    router_store,
+    lease, router_store,
     routing::MAX_RESULTS,
 };
+use zeroize::Zeroizing;
 
 const MAX_PENDING: usize = 32;
 const LIFETIME_MS: u64 = 60_000;
@@ -180,6 +181,21 @@ pub struct Tunnel {
     path: Tunnels,
     peer: RouterHash,
     wire: Vec<u8>,
+    key: Zeroizing<[u8; 32]>,
+    tag: [u8; 8],
+}
+
+/// Fresh secrets for one lookup through a tunnel. The lookup is sealed to
+/// the floodfill's router key under `ephemeral`, and asks for its answer
+/// encrypted under `key` and `tag`, so neither tunnel sees what is sought
+/// or what comes back.
+pub struct Seal {
+    pub router_key: [u8; 32],
+    pub ephemeral: Zeroizing<[u8; 32]>,
+    pub key: Zeroizing<[u8; 32]>,
+    pub tag: [u8; 8],
+    pub id: u32,
+    pub padding: u8,
 }
 
 pub enum Outcome {
@@ -271,7 +287,7 @@ impl AddressDirectory {
         via: Tunnels,
         floodfill: RouterHash,
         target: RouterHash,
-        id: u32,
+        seal: Seal,
         now_ms: u64,
     ) -> Result<Tunnel> {
         if via.owner != self.owner || via.generation != self.generation {
@@ -284,24 +300,43 @@ impl AddressDirectory {
             via.generation,
             now_ms,
         )?;
-        let mut payload = [0; 71];
+        // Tunnel delivery, no excluded peers, one ECIES reply tag.
+        let mut payload = Zeroizing::new([0; 112]);
         payload[..32].copy_from_slice(target.as_bytes());
         payload[32..64].copy_from_slice(via.gateway.as_bytes());
-        payload[64] = 0x09; // RouterInfo with tunnel delivery, no excluded peers
+        payload[64] = lease::Lookup::RouterInfo.flag();
         payload[65..69].copy_from_slice(&via.gateway_tunnel.get().to_be_bytes());
-        let wire = Message {
-            kind: MessageType::DatabaseLookup,
-            id,
-            expiration_ms: pending.expires,
-            payload: &payload,
-        }
-        .encode(Header::Standard, Header::Standard.size() + payload.len())
+        payload[71..103].copy_from_slice(&seal.key[..]);
+        payload[103] = 1;
+        payload[104..].copy_from_slice(&seal.tag);
+        let inner = Zeroizing::new(
+            Message {
+                kind: MessageType::DatabaseLookup,
+                id: seal.id,
+                expiration_ms: pending.expires,
+                payload: &payload[..],
+            }
+            .encode(Header::Standard, Header::Standard.size() + payload.len())
+            .map_err(|_| Error::Record)?,
+        );
+        let padding = [0; 63];
+        let wire = lease::wrap(
+            &inner,
+            &seal.router_key,
+            &seal.ephemeral,
+            (now_ms / 1000) as u32,
+            seal.id,
+            pending.expires,
+            &padding[..usize::from(seal.padding & 63)],
+        )
         .map_err(|_| Error::Record)?;
         Ok(Tunnel {
             handle: self.records.lookup.commit(pending),
             path: via,
             peer: floodfill,
             wire,
+            key: seal.key,
+            tag: seal.tag,
         })
     }
 
@@ -354,17 +389,32 @@ impl Tunnel {
         Ok((self.peer, &self.wire))
     }
 
+    /// The tag the floodfill's encrypted answer starts with.
+    pub fn tag(&self) -> [u8; 8] {
+        self.tag
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reply_key(&self) -> [u8; 32] {
+        *self.key
+    }
+
+    /// Only an answer sealed under this lookup's key and tag is read. A
+    /// plaintext store or search reply is never this lookup's answer.
     pub fn reply(
         &mut self,
         owner: DestHash,
         generation: Generation,
         inbound: TunnelId,
-        wire: &[u8],
+        msg: &Message<'_>,
         now_ms: u64,
     ) -> Result<Reply<Self>> {
         if owner != self.path.owner || inbound != self.path.inbound {
             return Err(Error::Unsolicited);
         }
+        let wire = lease::open_reply(msg, &self.key, &self.tag, (now_ms / 1000) as u32)
+            .map_err(|_| Error::Unsolicited)?;
+        let wire = &wire[..];
         // A tunnel carries no authenticated sender identity. Bind to the
         // inbound tunnel plus target, and verify the signed RouterInfo.
         self.handle.prepare(

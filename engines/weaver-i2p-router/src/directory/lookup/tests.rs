@@ -3,6 +3,7 @@
 
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use weaver_i2p_proto::{noise::X25519, ratchet::payload::Block};
 
 const NOW: u64 = 20_000;
 const GEN: Generation = Generation(3);
@@ -52,6 +53,72 @@ fn store(header: Header, fixture: &str) -> Vec<u8> {
     message(header, MessageType::DatabaseStore, &data)
 }
 
+const KEY: [u8; 32] = [21; 32];
+const TAG: [u8; 8] = [22; 8];
+
+fn floodfill_key() -> X25519 {
+    X25519::new(&[23; 32]).unwrap()
+}
+
+fn seal() -> Seal {
+    Seal {
+        router_key: floodfill_key().public_key().unwrap(),
+        ephemeral: Zeroizing::new([24; 32]),
+        key: Zeroizing::new(KEY),
+        tag: TAG,
+        id: 1,
+        padding: 5,
+    }
+}
+
+/// The lookup a floodfill reads, sealed as the lookup was asked to be.
+fn sealed_lookup(via: Tunnels, wanted: RouterHash) -> Vec<u8> {
+    let mut payload = target_and(wanted, via).to_vec();
+    payload.extend_from_slice(&KEY);
+    payload.push(1);
+    payload.extend_from_slice(&TAG);
+    let inner = Message {
+        kind: MessageType::DatabaseLookup,
+        id: 1,
+        expiration_ms: NOW + LIFETIME_MS,
+        payload: &payload,
+    }
+    .encode(Header::Standard, 512)
+    .unwrap();
+    lease::wrap(
+        &inner,
+        &floodfill_key().public_key().unwrap(),
+        &[24; 32],
+        (NOW / 1000) as u32,
+        1,
+        NOW + LIFETIME_MS,
+        &[0; 5],
+    )
+    .unwrap()
+}
+
+fn target_and(wanted: RouterHash, via: Tunnels) -> [u8; 71] {
+    let mut head = [0; 71];
+    head[..32].copy_from_slice(wanted.as_bytes());
+    head[32..64].copy_from_slice(via.gateway.as_bytes());
+    head[64] = 0x19;
+    head[65..69].copy_from_slice(&via.gateway_tunnel.get().to_be_bytes());
+    head
+}
+
+/// The floodfill's answer, sealed under the lookup's reply key and tag.
+fn answer(wire: &[u8]) -> Vec<u8> {
+    let inner = Message::parse(Header::Standard, wire, wire.len()).unwrap();
+    let sealed = weaver_i2p_proto::ratchet::one_time(&KEY, &TAG, &[Block::Clove(inner)]).unwrap();
+    let mut body = (sealed.len() as u32).to_be_bytes().to_vec();
+    body.extend_from_slice(&sealed);
+    message(Header::Standard, MessageType::Garlic, &body)
+}
+
+fn parsed(wire: &[u8]) -> Message<'_> {
+    Message::parse(Header::Standard, wire, wire.len()).unwrap()
+}
+
 fn path(id: u8) -> Tunnels {
     Tunnels {
         owner: DestHash::new([id; 32]),
@@ -98,10 +165,11 @@ async fn routed_recovery_and_verified_lookup_survive_full_destination_and_reseed
     let reseed = budget
         .reseed(class, crate::bootstrap::DIRECTORY_BYTES)
         .unwrap();
-    let remaining = budget.limit(class) - budget.used(class) - DIRECT_BYTES;
+    let floors = 4 * crate::budget::ADDRESS_DIRECTORY;
+    let remaining = budget.limit(class) - budget.used(class) - DIRECT_BYTES - floors;
     let pressure = budget.charge(class, remaining).unwrap();
     assert!(matches!(
-        destinations[0].tunnel_lookup(path(1), FLOOD, target(), 1, NOW),
+        destinations[0].tunnel_lookup(path(1), FLOOD, target(), seal(), NOW),
         Err(Error::Budget(_))
     ));
     let baseline = budget.used(class);
@@ -123,13 +191,24 @@ async fn routed_recovery_and_verified_lookup_survive_full_destination_and_reseed
     };
     assert!(dir.bootstrap(seed).unwrap());
     assert!(dir.has_direct_floodfill());
+    // A lookup answer must be current, so sign one now.
+    let found = floodfill(98, now);
     let mut request = dir
-        .queue_on(peer, LOCAL, target(), 1, now, |_| Ok(()))
+        .queue_on(peer, LOCAL, found.hash(), 1, now, |_| Ok(()))
         .unwrap();
-    let wire = store(Header::Short, GOOD);
-    let mut message = Message::parse(Header::Short, &wire, 4096).unwrap();
-    message.expiration_ms = now + 10_000;
-    let wire = message.encode(Header::Short, 4096).unwrap();
+    let gzip = weaver_i2p_proto::ssu2::packet::gzip_record(found.wire()).unwrap();
+    let mut data = found.hash().as_bytes().to_vec();
+    data.extend_from_slice(&[0; 5]);
+    data.extend_from_slice(&(gzip.len() as u16).to_be_bytes());
+    data.extend_from_slice(&gzip);
+    let wire = Message {
+        kind: MessageType::DatabaseStore,
+        id: 456,
+        expiration_ms: now + 10_000,
+        payload: &data,
+    }
+    .encode(Header::Short, 4096)
+    .unwrap();
     let checked = request
         .reply(peer, LOCAL, &wire, now)
         .unwrap()
@@ -140,7 +219,7 @@ async fn routed_recovery_and_verified_lookup_survive_full_destination_and_reseed
         dir.finish_lookup(checked, GEN, now),
         Ok(Outcome::Stored { changed: true })
     ));
-    assert_eq!(dir.source(&target()), Some(Source::RouterLookup));
+    assert_eq!(dir.source(&found.hash()), Some(Source::RouterLookup));
     assert_eq!(budget.used(class), baseline);
     assert!(budget.snapshot().get(class).high_water <= budget.limit(class));
     drop((dir, names, destinations, pressure, reseed));
@@ -156,19 +235,16 @@ async fn same_target_and_tunnel_ids_cannot_cross_owners_or_persist() {
     let b = path(2);
     let mut one = AddressDirectory::new(a.owner, GEN, budget.clone()).unwrap();
     let mut two = AddressDirectory::new(b.owner, GEN, budget).unwrap();
-    assert!(one.tunnel_lookup(b, FLOOD, target(), 1, NOW).is_err());
-    let mut r1 = one.tunnel_lookup(a, FLOOD, target(), 1, NOW).unwrap();
-    let mut r2 = two.tunnel_lookup(b, FLOOD, target(), 1, NOW).unwrap();
+    assert!(one.tunnel_lookup(b, FLOOD, target(), seal(), NOW).is_err());
+    let mut r1 = one.tunnel_lookup(a, FLOOD, target(), seal(), NOW).unwrap();
+    let mut r2 = two.tunnel_lookup(b, FLOOD, target(), seal(), NOW).unwrap();
     assert!(r1.delivery(b, NOW).is_err());
     let (peer, wire) = r1.delivery(a, NOW).unwrap();
     assert_eq!(peer, FLOOD);
-    let request = Message::parse(Header::Standard, wire, wire.len()).unwrap();
-    assert_eq!(request.kind, MessageType::DatabaseLookup);
-    assert_eq!(&request.payload[..32], target().as_bytes());
-    assert_eq!(&request.payload[32..64], a.gateway.as_bytes());
-    assert_eq!(&request.payload[64..], &[9, 0, 0, 0, 101, 0, 0]);
+    assert_eq!(wire, &sealed_lookup(a, target())[..]);
 
-    let wire = store(Header::Standard, GOOD);
+    let wire = answer(&store(Header::Standard, GOOD));
+    let wire = parsed(&wire);
     assert!(r1.reply(b.owner, GEN, b.inbound, &wire, NOW).is_err());
     assert!(r1.reply(a.owner, GEN, a.outbound, &wire, NOW).is_err());
     assert!(
@@ -365,12 +441,63 @@ fn bounded_pending_entries_expire_and_return_credit() {
     let base = budget.used(Class::Directory);
     for id in 0..MAX_PENDING as u8 {
         let target = RouterHash::new([id; 32]);
-        dir.tunnel_lookup(route, FLOOD, target, 1, NOW).unwrap();
+        dir.tunnel_lookup(route, FLOOD, target, seal(), NOW)
+            .unwrap();
     }
     assert!(matches!(
-        dir.tunnel_lookup(route, FLOOD, target(), 2, NOW),
+        dir.tunnel_lookup(route, FLOOD, target(), seal(), NOW),
         Err(Error::Full)
     ));
     dir.expire_lookups(NOW + LIFETIME_MS);
     assert_eq!(budget.used(Class::Directory), base);
+}
+
+#[tokio::test]
+async fn a_tunnel_lookup_is_sealed_garlic_and_a_plaintext_answer_confirms_nothing() {
+    let budget = Budget::new(64).unwrap();
+    let workers = Workers::new(budget.clone()).unwrap();
+    let a = path(1);
+    let mut dir = AddressDirectory::new(a.owner, GEN, budget).unwrap();
+    let mut request = dir.tunnel_lookup(a, FLOOD, target(), seal(), NOW).unwrap();
+    let (_, wire) = request.delivery(a, NOW).unwrap();
+    assert_eq!(parsed(wire).kind, MessageType::Garlic);
+    assert_eq!(wire, &sealed_lookup(a, target())[..]);
+    // Neither the target nor the reply key is visible to the tunnels.
+    assert!(
+        !wire
+            .windows(32)
+            .any(|w| w == target().as_bytes() || w == KEY)
+    );
+
+    let plain = store(Header::Standard, GOOD);
+    assert!(
+        request
+            .reply(a.owner, GEN, a.inbound, &parsed(&plain), NOW)
+            .is_err()
+    );
+    let mut referral = target().as_bytes().to_vec();
+    referral.push(1);
+    referral.extend_from_slice(&[7; 32]);
+    referral.extend_from_slice(FLOOD.as_bytes());
+    let plain = message(
+        Header::Standard,
+        MessageType::DatabaseSearchReply,
+        &referral,
+    );
+    assert!(
+        request
+            .reply(a.owner, GEN, a.inbound, &parsed(&plain), NOW)
+            .is_err()
+    );
+    let sealed = answer(&store(Header::Standard, GOOD));
+    let checked = request
+        .reply(a.owner, GEN, a.inbound, &parsed(&sealed), NOW)
+        .unwrap()
+        .verify(&workers)
+        .await
+        .unwrap();
+    assert!(matches!(
+        dir.finish_lookup(checked, GEN, NOW),
+        Ok(Outcome::Stored { changed: true })
+    ));
 }

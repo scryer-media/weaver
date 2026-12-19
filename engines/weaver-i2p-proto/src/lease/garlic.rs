@@ -17,6 +17,30 @@ const MAX_PADDING: usize = 255;
 // Accommodate even a full search reply (255 hashes) plus framing and padding.
 const REPLY_LIMIT: usize = 9 * 1024;
 
+/// The lookups that may be sealed to a floodfill. Each asks for its
+/// answer through a tunnel, encrypted under one ECIES key and tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    LeaseSet,
+    RouterInfo,
+}
+
+impl Lookup {
+    // Tunnel delivery (0x01), the record type, and an ECIES reply (0x10).
+    pub const fn flag(self) -> u8 {
+        match self {
+            Self::LeaseSet => 0x15,
+            Self::RouterInfo => 0x19,
+        }
+    }
+
+    fn of(flag: u8) -> Option<Self> {
+        [Self::LeaseSet, Self::RouterInfo]
+            .into_iter()
+            .find(|kind| kind.flag() == flag)
+    }
+}
+
 impl From<CryptoError> for Error {
     fn from(_: CryptoError) -> Self {
         Self::Crypto
@@ -45,7 +69,13 @@ pub fn wrap(
                 return Err(Error::Unpublished);
             }
         }
-        MessageType::DatabaseLookup if message.payload.get(64) == Some(&0x15) => {}
+        MessageType::DatabaseLookup
+            if message
+                .payload
+                .get(64)
+                .copied()
+                .and_then(Lookup::of)
+                .is_some() => {}
         _ => return Err(Error::Message),
     }
     let short = Zeroizing::new(

@@ -421,6 +421,9 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
     let directory = budget
         .charge(Class::Directory, budget.general_limit(Class::Directory))
         .unwrap();
+    let floors: Vec<_> = (0..4)
+        .map(|_| budget.clone().with_address_directory().unwrap())
+        .collect();
     // More waiting jobs than the shared worker admission limit.
     let mut waiting: Vec<_> = (0..20)
         .map(|_| Box::pin(workers.run_wait(Generation(1), 1, || ())))
@@ -440,7 +443,9 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
         assert_eq!(usage.high_water, usage.limit);
         assert_eq!(usage.refusals, 0);
     }
-    drop((waiting, control, worker, directory, lookups, checkpoint));
+    drop((
+        waiting, control, worker, directory, floors, lookups, checkpoint,
+    ));
     assert!(
         budget
             .snapshot()
@@ -514,4 +519,43 @@ fn reject_overlong_encrypted_multidisk_and_unsupported_archives() {
     too_many[end + 8..end + 12].copy_from_slice(&[0x91, 1, 0x91, 1]);
     assert!(matches!(check_zip(&too_many), Err(Failure::Limit)));
     assert!(check_zip(&vec![0; MAX_RESEED_BYTES + 1]).is_err());
+}
+
+#[test]
+fn the_end_record_is_found_from_the_end_when_data_and_comment_hold_its_signature() {
+    use crate::{ROUTER_INFO_MAX, tcp::record::I2P};
+    use std::io::{Cursor, Write};
+    use weaver_i2p_proto::record::LocalRouterInfo;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let mut padding = [20; 32];
+    padding[8..12].copy_from_slice(b"PK\x05\x06");
+    let mut buf = [0; ROUTER_INFO_MAX];
+    let wire = LocalRouterInfo {
+        padding: &padding,
+        encryption_key: &[21; 32],
+        addresses: &[],
+        published_ms: NOW,
+        options: &[(b"caps", b"Xf"), (b"netId", b"77")],
+    }
+    .sign(&[7; 32], &mut buf)
+    .unwrap();
+    let record = Verified::parse(Bytes::copy_from_slice(wire), NOW).unwrap();
+    let hash = I2P.encode(record.hash().as_bytes());
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(
+        format!("routerInfo-{hash}.dat"),
+        zip_options(CompressionMethod::Stored),
+    )
+    .unwrap();
+    zip.write_all(wire).unwrap();
+    zip.set_raw_comment(b"seeds PK\x05\x06 here".to_vec().into())
+        .unwrap();
+    let payload = zip.finish().unwrap().into_inner();
+    assert!(payload.windows(4).filter(|w| *w == b"PK\x05\x06").count() > 2);
+    assert_eq!(check_zip(&payload).unwrap(), 1);
+    // A comment that does not reach the end of the file is still refused.
+    let mut trailing = payload.clone();
+    trailing.push(0);
+    assert!(check_zip(&trailing).is_err());
 }

@@ -104,6 +104,14 @@ impl Requests {
         counts: Arc<crate::driver::metrics::AddressBytes>,
     ) -> Result<Transport> {
         let options = open.options;
+        let mut handle = handle;
+        handle.budget = match handle.budget.clone().with_address_directory() {
+            Ok(budget) => budget,
+            Err(_) => {
+                let _ = open.reply.send(Err(Error::Busy));
+                return Err(Error::Busy);
+            }
+        };
         let (pump, port) = Pump::start(open, env, &handle, workers.clone(), counts.clone()).await?;
         Ok(Transport {
             counts,
@@ -271,10 +279,6 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
-    pub(crate) fn paced(&self) -> bool {
-        self.receipt.is_some()
-    }
-
     pub(crate) fn stream_cells(&self, packets: &Packets<'_>) -> u8 {
         if matches!(self.pending, Pending::Stream(_)) {
             packets.queued_cells()
@@ -796,22 +800,6 @@ impl Transport {
         if expired(msg.expiration_ms, u64::from(now) * 1000) {
             return Err(Error::Unreachable);
         }
-        if matches!(
-            msg.kind,
-            MessageType::DatabaseSearchReply | MessageType::DatabaseStore
-        ) {
-            self.resolver.receive(
-                &self.workers,
-                (self.port.owner, self.route.generation, id),
-                msg,
-                env.now(),
-                u64::from(now) * 1000,
-            )?;
-            self.counts
-                .directory
-                .received(msg.payload.len() + Header::Standard.size());
-            return Ok(());
-        }
         if msg.kind == MessageType::DeliveryStatus {
             let published = self.published.as_ref().ok_or(Error::Unreachable)?;
             if published.until <= env.now()
@@ -839,6 +827,20 @@ impl Transport {
             .ok_or(Error::Unreachable)?
             .try_into()
             .unwrap();
+        if self.resolver.claims(&tag) {
+            self.resolver.receive(
+                &self.workers,
+                (self.port.owner, self.route.generation, id),
+                tag,
+                msg,
+                env.now(),
+                u64::from(now) * 1000,
+            )?;
+            self.counts
+                .directory
+                .received(msg.payload.len() + Header::Standard.size());
+            return Ok(());
+        }
         if let Some(query) = self.lookups.get(&tag) {
             if id != query.inbound || self.batches[&query.target].until <= env.now() {
                 return Err(Error::Unreachable);
