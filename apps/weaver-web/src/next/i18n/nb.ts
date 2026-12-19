@@ -1272,7 +1272,7 @@ export const nextNb: LocaleDictionary = {
     "Arkivet overstiger grensen for størrelse eller oppføringer",
   "next.i2p.issue.empty": "Ingen brukbare ruteroppføringer",
   "next.i2p.issue.duplicate": "Ingen nye ruteroppføringer",
-  "next.i2p.fetchList": "Hent signert liste fra GitHub",
+  "next.i2p.proposedList": "Bruk den innebygde startlisten",
   "next.i2p.editSources": "Rediger HTTPS-kilder eller bruk en lokal SU3-fil",
   "next.i2p.httpsLines": "HTTPS-kilder, én URL per linje",
   "next.i2p.dnsHelp":
@@ -2289,11 +2289,10 @@ export const nextNb: LocaleDictionary = {
     "Bare en torrentrute kan bruke en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rute som bruker I2P, kan bare bruke I2P-proxyer, uten direkte vei.",
-  "next.i2p.fetch.unreachable":
-    "Den utgående ruten nådde ikke I2P-startlisten.",
-  "next.i2p.fetch.notPublished": "I2P-startlisten er ikke publisert.",
-  "next.i2p.fetch.status":
-    "Verten for I2P-startlisten svarte med en uventet HTTP-status.",
+  "next.i2p.conflict.changeInProgress":
+    "En annen endring av I2P-ruteren pågår fortsatt. Prøv igjen når den er ferdig.",
+  "next.i2p.conflict.stopping":
+    "I2P-ruteren avsluttes. Prøv igjen etter at Weaver er startet på nytt.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den innebygde I2P-ruteren er ikke tilgjengelig på denne ruten.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

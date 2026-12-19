@@ -1250,7 +1250,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.issue.limit": "아카이브가 크기 또는 레코드 한도를 초과함",
   "next.i2p.issue.empty": "사용할 수 있는 라우터 레코드 없음",
   "next.i2p.issue.duplicate": "새 라우터 레코드 없음",
-  "next.i2p.fetchList": "GitHub에서 서명된 목록 가져오기",
+  "next.i2p.proposedList": "내장 시작 목록 사용",
   "next.i2p.editSources": "HTTPS 소스 편집 또는 로컬 SU3 파일 사용",
   "next.i2p.httpsLines": "HTTPS 소스, 한 줄에 URL 하나",
   "next.i2p.dnsHelp":
@@ -2256,11 +2256,10 @@ export const nextKo: LocaleDictionary = {
     "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
-  "next.i2p.fetch.unreachable":
-    "발신 경로가 I2P 시작 목록에 도달하지 못했습니다.",
-  "next.i2p.fetch.notPublished": "I2P 시작 목록이 게시되지 않았습니다.",
-  "next.i2p.fetch.status":
-    "I2P 시작 목록 호스트가 예기치 않은 HTTP 상태를 반환했습니다.",
+  "next.i2p.conflict.changeInProgress":
+    "다른 I2P 라우터 변경 사항을 아직 적용하는 중입니다. 완료된 후 다시 시도하세요.",
+  "next.i2p.conflict.stopping":
+    "I2P 라우터가 종료되는 중입니다. Weaver가 다시 시작된 후 다시 시도하세요.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

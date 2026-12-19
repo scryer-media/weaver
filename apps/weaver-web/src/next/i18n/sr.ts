@@ -1302,7 +1302,7 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.issue.limit": "Архива прелази ограничење величине или броја записа",
   "next.i2p.issue.empty": "Нема употребљивих записа рутера",
   "next.i2p.issue.duplicate": "Нема нових записа рутера",
-  "next.i2p.fetchList": "Преузми потписани списак са GitHub-а",
+  "next.i2p.proposedList": "Користи уграђени почетни списак",
   "next.i2p.editSources": "Уреди HTTPS изворе или користи локалну SU3 датотеку",
   "next.i2p.httpsLines": "HTTPS извори, један URL по реду",
   "next.i2p.dnsHelp":
@@ -2329,11 +2329,10 @@ export const nextSr: LocaleDictionary = {
     "Само торент рута може да користи I2P прокси.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
-  "next.i2p.fetch.unreachable":
-    "Одлазна рута није стигла до почетног I2P списка.",
-  "next.i2p.fetch.notPublished": "Почетни I2P списак није објављен.",
-  "next.i2p.fetch.status":
-    "Сервер почетног I2P списка је вратио неочекиван HTTP статус.",
+  "next.i2p.conflict.changeInProgress":
+    "Друга измена I2P рутера се још примењује. Покушајте поново када се заврши.",
+  "next.i2p.conflict.stopping":
+    "I2P рутер се гаси. Покушајте поново након поновног покретања Weaver-а.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Уграђени I2P рутер није доступан на овој рути.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

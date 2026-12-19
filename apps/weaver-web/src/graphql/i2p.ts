@@ -49,6 +49,7 @@ export const I2P_STATUS_QUERY = gql`
       state
       reason
       supported
+      changePending
       outboundOnly
       sourceIssues {
         position
@@ -84,9 +85,9 @@ export const I2P_BOOTSTRAP_QUERY = gql`
   }
 `;
 
-export const I2P_FETCH_MUTATION = gql`
-  mutation FetchI2pList {
-    fetchI2pList
+export const I2P_PROPOSED_QUERY = gql`
+  query ProposedI2pList {
+    proposedI2pList
   }
 `;
 

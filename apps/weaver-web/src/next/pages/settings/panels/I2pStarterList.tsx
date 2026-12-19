@@ -6,20 +6,21 @@ import { useClient, useMutation, useQuery } from "urql";
 import {
   I2P_ACCEPT_MUTATION,
   I2P_BOOTSTRAP_QUERY,
-  I2P_FETCH_MUTATION,
   I2P_NAMES_QUERY,
   I2P_PREVIEW_QUERY,
+  I2P_PROPOSED_QUERY,
   I2P_REMOVE_NAME_MUTATION,
   I2P_REVOKE_MUTATION,
   I2P_SAVE_NAME_MUTATION,
 } from "@/graphql/i2p";
 import {
   editI2pSources,
-  i2pFetchFailure,
+  i2pChangeFailure,
   listConfirmation,
   readI2pList,
   reviewedList,
   type I2pBootstrap,
+  type I2pChangeOutcome,
   type I2pName,
   type I2pPreview,
 } from "@/lib/i2p";
@@ -108,14 +109,13 @@ export function I2pStarterList({
   onChanged,
 }: {
   dnsProfileId: number | null;
-  onChanged: () => void;
+  onChanged: () => Promise<I2pChangeOutcome>;
 }) {
   const t = useTranslate();
   const client = useClient();
   const fileInput = useRef<HTMLInputElement>(null);
   const su3Input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
-  const [signed, setSigned] = useState(false);
   const [read, refresh] = useQuery<{ i2pBootstrap: I2pBootstrap }>({
     query: I2P_BOOTSTRAP_QUERY,
     requestPolicy: "network-only",
@@ -142,24 +142,23 @@ export function I2pStarterList({
     setError(null);
     if (draft === null) setReview(null);
     setTrusted(null);
-    setSigned(false);
     try {
       let json: string;
       if (proposal) {
         json = await proposal();
       } else {
-        const fetched = await client
-          .mutation<{ fetchI2pList: string }>(I2P_FETCH_MUTATION, {})
+        const proposed = await client
+          .query<{ proposedI2pList: string }>(
+            I2P_PROPOSED_QUERY,
+            {},
+            { requestPolicy: "network-only" },
+          )
           .toPromise();
-        if (fetched.error || !fetched.data) {
-          setError(
-            fetched.error
-              ? i2pFetchFailure(t, fetched.error.graphQLErrors[0])
-              : t("next.networking.loadFailed"),
-          );
+        if (proposed.error || !proposed.data) {
+          setError(t("next.networking.loadFailed"));
           return;
         }
-        json = fetched.data.fetchI2pList;
+        json = proposed.data.proposedI2pList;
       }
       const result = await client
         .query<{ previewI2pList: I2pPreview }>(
@@ -169,13 +168,10 @@ export function I2pStarterList({
         )
         .toPromise();
       if (result.error || !result.data) {
-        setError(
-          result.error?.graphQLErrors[0]?.message ?? t("next.i2p.invalid"),
-        );
+        setError(i2pChangeFailure(t, result.error, t("next.i2p.invalid")));
       } else {
         setReview(reviewedList(json, result.data.previewI2pList));
         setDraft(null);
-        setSigned(!proposal);
       }
     } catch {
       setError(t("next.i2p.invalid"));
@@ -192,16 +188,16 @@ export function I2pStarterList({
     setTrusted(null);
     if (result.error || !result.data) {
       setError(
-        result.error?.graphQLErrors[0]?.message ??
-          t("next.settings.saveFailed"),
+        i2pChangeFailure(t, result.error, t("next.settings.saveFailed")),
       );
       return;
     }
     setReview(null);
     setDraft(null);
-    setSaved(true);
     refresh({ requestPolicy: "network-only" });
-    onChanged();
+    // Done only once the router has applied the change; a blocked reason
+    // shows in the router status instead.
+    setSaved((await onChanged()) === "done");
   };
 
   return (
@@ -238,11 +234,11 @@ export function I2pStarterList({
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <SecondaryButton
-          testId={testIds.tableAction("i2p-fetch-list")}
+          testId={testIds.tableAction("i2p-proposed-list")}
           disabled={busy}
           onClick={() => void inspect()}
         >
-          {t("next.i2p.fetchList")}
+          {t("next.i2p.proposedList")}
         </SecondaryButton>
         <input
           data-testid={testIds.field("i2p-list")}
@@ -264,7 +260,6 @@ export function I2pStarterList({
         >
           {t("next.files.choose")}
         </SecondaryButton>
-        <span className="text-wv-muted">JSON v1 · UTF-8 · ≤ 1 MiB</span>
       </div>
       {reading && <p role="status">{t("next.common.loading")}</p>}
       {review && (
@@ -274,8 +269,7 @@ export function I2pStarterList({
             className="font-mono text-[12px] break-all"
             dir="ltr"
           >
-            {signed && `Weaver · Sigstore ✓ · `}v{review.preview.version} ·
-            SHA-256 · {review.preview.sha256}
+            v{review.preview.version} · SHA-256 · {review.preview.sha256}
           </p>
           <Sources list={review.preview} destinations={review.destinations} />
           {draft === null ? (
@@ -285,7 +279,6 @@ export function I2pStarterList({
               onClick={() => {
                 setDraft(review.preview.sources.join("\n"));
                 setTrusted(null);
-                setSigned(false);
               }}
             >
               {t("next.i2p.editSources")}
@@ -386,7 +379,11 @@ export function I2pStarterList({
   );
 }
 
-export function I2pNames({ onChanged }: { onChanged: () => void }) {
+export function I2pNames({
+  onChanged,
+}: {
+  onChanged: () => Promise<I2pChangeOutcome>;
+}) {
   const t = useTranslate();
   const [cursors, setCursors] = useState<string[]>([]);
   const after = cursors.at(-1) ?? null;
@@ -414,8 +411,7 @@ export function I2pNames({ onChanged }: { onChanged: () => void }) {
     setRemove(null);
     if (result.error || !result.data) {
       setError(
-        result.error?.graphQLErrors[0]?.message ??
-          t("next.settings.saveFailed"),
+        i2pChangeFailure(t, result.error, t("next.settings.saveFailed")),
       );
       return;
     }
@@ -423,7 +419,7 @@ export function I2pNames({ onChanged }: { onChanged: () => void }) {
     setDraft({ name: "", addressBase64: "" });
     if (after === null) refresh({ requestPolicy: "network-only" });
     else setCursors([]);
-    onChanged();
+    void onChanged();
   };
   return (
     <div className="flex flex-col gap-2 px-4 py-3 text-[13px] sm:px-6">

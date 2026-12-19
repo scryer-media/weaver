@@ -94,6 +94,14 @@ impl NetworkRuntime {
             != self.embedded.epoch.load(Ordering::Acquire)
     }
 
+    /// A change is still applying: its permit is held for the work after
+    /// the save (a reset runs under it), or a route refresh is owed. A reset
+    /// that failed is no longer pending; it leaves the router blocked on
+    /// storage. Reads atomics only and waits on nothing.
+    pub fn i2p_change_pending(&self) -> bool {
+        self.embedded.mutations.available_permits() == 0 || self.i2p_reload_pending()
+    }
+
     pub fn i2p_diagnostics(&self) -> (State, Option<Diagnostics>) {
         let configured = self
             .configuration

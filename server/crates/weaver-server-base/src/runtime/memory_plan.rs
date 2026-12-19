@@ -14,8 +14,9 @@
 // resident holds, NNTP read buffers and an enabled embedded I2P router
 // at their effective limits. The profile's fixed sizes give way:
 // the archive decoding allowance, its window, and each repair's workspace.
-// When the whole asks for more than half, those three shrink together,
-// redistributing any shortfall when one hits its floor. Where
+// When the whole asks for more than half, those three shrink together;
+// with the router on, a shortfall left when one hits its floor is
+// redistributed to the others. Where
 // everything fits, every value is the one the profile names.
 
 use crate::runtime::backlog_sizing::{self, BacklogSizing};
@@ -167,17 +168,23 @@ impl MemoryPlan {
                 let scaled = u128::from(asked) * u128::from(room) / u128::from(wanted);
                 (scaled as u64).max(floor).min(asked)
             };
-            // When a proportional share hits its floor the other pool must
-            // give up the difference. Only the floors themselves may overrun.
-            let slots = asked.repair_slots as u64;
-            let repairs = slots.saturating_mul(asked.repair_bytes.min(REPAIR_FLOOR_BYTES));
-            plan.archive_bytes = shrink(asked.archive_bytes, ARCHIVE_FLOOR_BYTES)
-                .min(room.saturating_sub(repairs).max(ARCHIVE_FLOOR_BYTES));
+            plan.archive_bytes = shrink(asked.archive_bytes, ARCHIVE_FLOOR_BYTES);
             plan.window_bytes =
                 shrink(asked.window_bytes, WINDOW_FLOOR_BYTES).min(plan.archive_bytes);
-            let per_slot = room.saturating_sub(plan.archive_bytes) / slots.max(1);
-            plan.repair_bytes = shrink(asked.repair_bytes, REPAIR_FLOOR_BYTES)
-                .min(per_slot.max(REPAIR_FLOOR_BYTES));
+            plan.repair_bytes = shrink(asked.repair_bytes, REPAIR_FLOOR_BYTES);
+            // With the router funded, a proportional share that hits its
+            // floor makes the other pool give up the difference. Only the
+            // floors themselves may overrun.
+            if asked.i2p_bytes != 0 {
+                let slots = asked.repair_slots as u64;
+                let repairs = slots.saturating_mul(asked.repair_bytes.min(REPAIR_FLOOR_BYTES));
+                plan.archive_bytes = plan
+                    .archive_bytes
+                    .min(room.saturating_sub(repairs).max(ARCHIVE_FLOOR_BYTES));
+                plan.window_bytes = plan.window_bytes.min(plan.archive_bytes);
+                let per_slot = room.saturating_sub(plan.archive_bytes) / slots.max(1);
+                plan.repair_bytes = plan.repair_bytes.min(per_slot.max(REPAIR_FLOOR_BYTES));
+            }
         }
         plan
     }

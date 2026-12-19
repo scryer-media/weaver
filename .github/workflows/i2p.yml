@@ -15,6 +15,11 @@ on:
       - "engines/weaver-torrent/**/i2p*.rs"
       - "engines/weaver-torrent/src/tracker/**"
       - "engines/weaver-torrent/src/udp_options.rs"
+      - "engines/weaver-torrent/src/core/net.rs"
+      - "engines/weaver-torrent/src/session/peer_sources.rs"
+      - "engines/weaver-torrent/src/session/construction.rs"
+      - "engines/weaver-torrent/src/torrent_state/live/web_seed.rs"
+      - "engines/weaver-torrent/src/torrent_state/live/on_i2p.rs"
       - "server/crates/**/i2p*/**"
       - "server/crates/**/i2p*.rs"
       - "server/crates/**/migrations/*_i2p*"
@@ -32,10 +37,16 @@ on:
       - "server/crates/weaver-server-base/src/runtime/memory_plan.rs"
       - "server/crates/weaver-server-base/src/runtime/hardware_profile/**"
       - "server/crates/weaver-server-base/src/runtime/memory_plan/**"
+      - "server/crates/weaver-server-api/src/posting/**"
+      - "server/crates/weaver-server-api/src/proxies/i2p.rs"
+      - "server/crates/weaver-server-api/src/proxies/i2p/**"
       - "server/app/weaver/src/http/metrics/i2p*"
       - "server/app/weaver/src/http/tests/i2p*"
       - "apps/weaver-web/**/[Ii]2p*"
       - "e2e/playwright-weaver/tests/i2p-router.spec.ts"
+      - "api/graphql/schema.graphql"
+      - "api/i2p/**"
+      - "fuzz/fuzz_targets/i2p_*"
 permissions:
   contents: read
 

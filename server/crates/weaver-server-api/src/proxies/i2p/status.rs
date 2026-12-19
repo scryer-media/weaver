@@ -52,6 +52,10 @@ pub(super) struct I2pRouterStatus {
     state: I2pState,
     reason: Option<I2pBlockedReason>,
     supported: bool,
+    /// True while the last change is still applying: the work after its
+    /// save, or the route refresh it owes. A change that failed ends with
+    /// `state` BLOCKED and its `reason`.
+    change_pending: bool,
     outbound_only: Option<bool>,
     source_issues: Vec<I2pSourceIssue>,
     /// Absent when no router generation is running.
@@ -115,6 +119,7 @@ impl From<IssueReason> for I2pSourceIssueReason {
 impl I2pRouterStatus {
     pub(super) fn new(
         (state, details): (State, Option<Diagnostics>),
+        change_pending: bool,
         show_counts: bool,
         show_issues: bool,
     ) -> Self {
@@ -139,6 +144,7 @@ impl I2pRouterStatus {
             state: state_name,
             reason,
             supported: weaver_server_core::proxies::BUILT_IN_I2P_SUPPORTED,
+            change_pending,
             outbound_only: details.as_ref().map(|d| d.outbound_only),
             source_issues: details
                 .as_ref()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useClient, useQuery } from "urql";
 import {
   I2P_CLEAR_HISTORY_MUTATION,
@@ -16,9 +16,12 @@ import { SYSTEM_DNS_PROFILE_ID } from "@/lib/dns";
 import {
   compatibleDns,
   draftAfterSave,
+  i2pChangeFailure,
+  i2pChangeOutcome,
   i2pIssueKey,
   i2pResourceMode,
   settingsPatch,
+  type I2pChangeOutcome,
   type I2pResource,
   type I2pSettings,
   type I2pStatus,
@@ -32,6 +35,7 @@ import {
   SecondaryButton,
 } from "@/next/components/controls";
 import { Dialog } from "@/next/components/Dialog";
+import { useVisibleInterval } from "@/next/data/timers";
 import { useProxyNameProfiles } from "@/next/features/networking/dns-choices";
 import { countLabel } from "@/next/i18n/labels";
 import { testIds } from "@/next/testids";
@@ -74,6 +78,53 @@ function RouterStatus({ status }: { status: I2pStatus }) {
   );
 }
 
+const CHANGE_POLL_MS = 1000;
+
+/**
+ * Follow a change once it has answered: read the router status on the
+ * visible-tab interval until it reports nothing left to apply, then give
+ * every caller waiting on it the outcome and refresh the status shown.
+ * Only a read issued after a caller started waiting can settle it, and
+ * nothing is polled while no change is being followed.
+ */
+export function useChangeFollower(
+  refreshStatus: () => void,
+): () => Promise<I2pChangeOutcome> {
+  const client = useClient();
+  const issued = useRef(0);
+  const waiters = useRef<
+    { after: number; settle: (outcome: I2pChangeOutcome) => void }[]
+  >([]);
+  const [following, setFollowing] = useState(false);
+  const check = async () => {
+    const read = ++issued.current;
+    const result = await client
+      .query<{ i2pRouterStatus: I2pStatus }>(
+        I2P_STATUS_QUERY,
+        {},
+        { requestPolicy: "network-only" },
+      )
+      .toPromise();
+    const status = result.data?.i2pRouterStatus;
+    if (!status) return;
+    const outcome = i2pChangeOutcome(status);
+    if (outcome === "pending") return;
+    const due = waiters.current.filter(({ after }) => after < read);
+    if (due.length === 0) return;
+    waiters.current = waiters.current.filter(({ after }) => after >= read);
+    if (waiters.current.length === 0) setFollowing(false);
+    refreshStatus();
+    for (const { settle } of due) settle(outcome);
+  };
+  useVisibleInterval(() => void check(), following ? CHANGE_POLL_MS : null);
+  return () =>
+    new Promise<I2pChangeOutcome>((settle) => {
+      waiters.current.push({ after: issued.current, settle });
+      setFollowing(true);
+      void check();
+    });
+}
+
 export function I2pRouterSettings({
   profiles,
   onClose,
@@ -99,6 +150,7 @@ export function I2pRouterSettings({
     setInitial(read.data.i2pRouterSettings);
   }
   const refreshStatus = () => refresh({ requestPolicy: "network-only" });
+  const track = useChangeFollower(refreshStatus);
   return (
     <Dialog
       open
@@ -131,14 +183,10 @@ export function I2pRouterSettings({
       {supported === false ? (
         <>
           <SectionHeader label={t("next.i2p.names")} sticky={false} />
-          <I2pNames onChanged={refreshStatus} />
+          <I2pNames onChanged={track} />
         </>
       ) : initial ? (
-        <RouterForm
-          profiles={profiles}
-          initial={initial}
-          refreshStatus={refreshStatus}
-        />
+        <RouterForm profiles={profiles} initial={initial} track={track} />
       ) : supported === undefined ? null : read.error ? (
         <SecondaryButton
           onClick={() => reload({ requestPolicy: "network-only" })}
@@ -155,11 +203,11 @@ export function I2pRouterSettings({
 function RouterForm({
   profiles,
   initial,
-  refreshStatus,
+  track,
 }: {
   profiles: ProxyProfile[];
   initial: I2pSettings;
-  refreshStatus: () => void;
+  track: () => Promise<I2pChangeOutcome>;
 }) {
   const t = useTranslate();
   const dns = useProxyNameProfiles();
@@ -199,14 +247,13 @@ function RouterForm({
           .toPromise();
         if (result.error || !result.data?.saveI2pRouterSettings) {
           setError(
-            result.error?.graphQLErrors[0]?.message ??
-              t("next.settings.saveFailed"),
+            i2pChangeFailure(t, result.error, t("next.settings.saveFailed")),
           );
           return;
         }
         setRebind(false);
-        refreshStatus();
       }
+      const settled = track();
       const result = await client
         .query<{ i2pRouterSettings: I2pSettings }>(
           I2P_SETTINGS_QUERY,
@@ -226,7 +273,9 @@ function RouterForm({
         draftAfterSave(pendingRead ?? draft, current, next),
       );
       setError(null);
-      setSuccess(true);
+      // Saved once the router has applied it; a blocked reason shows in
+      // the router status instead.
+      setSuccess((await settled) === "done");
     } finally {
       setFetching(false);
     }
@@ -571,7 +620,7 @@ function RouterForm({
         }
         onChanged={() => {
           setRevision((n) => n + 1);
-          refreshStatus();
+          return track();
         }}
       />
       <SectionHeader label={t("next.i2p.names")} sticky={false} />
@@ -583,13 +632,17 @@ function RouterForm({
           {showNames ? t("next.networking.close") : t("next.common.edit")}
         </SecondaryButton>
       </div>
-      {showNames && <I2pNames key={revision} onChanged={refreshStatus} />}
-      <Maintenance onChanged={refreshStatus} />
+      {showNames && <I2pNames key={revision} onChanged={track} />}
+      <Maintenance onChanged={track} />
     </>
   );
 }
 
-function Maintenance({ onChanged }: { onChanged: () => void }) {
+function Maintenance({
+  onChanged,
+}: {
+  onChanged: () => Promise<I2pChangeOutcome>;
+}) {
   const t = useTranslate();
   const client = useClient();
   const [pending, setPending] = useState<number | null>(null);
@@ -603,20 +656,23 @@ function Maintenance({ onChanged }: { onChanged: () => void }) {
   const commit = async () => {
     if (pending === null || busy) return;
     setBusy(true);
+    setResult("");
     const response = await client
       .mutation(actions[pending].mutation, {})
       .toPromise();
-    setBusy(false);
     setPending(null);
     if (response.error || !response.data) {
+      setBusy(false);
       setResult(
-        response.error?.graphQLErrors[0]?.message ??
-          t("next.settings.saveFailed"),
+        i2pChangeFailure(t, response.error, t("next.settings.saveFailed")),
       );
-    } else {
-      setResult(t("next.settings.saved"));
-      onChanged();
+      return;
     }
+    // Done once the router has applied it; a failed reset shows its
+    // blocked reason in the router status instead.
+    const outcome = await onChanged();
+    setBusy(false);
+    setResult(outcome === "done" ? t("next.settings.saved") : "");
   };
   return (
     <div className="flex flex-wrap gap-2 border-t border-wv-hairline px-4 py-4 sm:px-6">

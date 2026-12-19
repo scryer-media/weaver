@@ -60,6 +60,8 @@ async function open(t, dns) {
     ],
   };
   let saved = { sources: [], signers: [], su3Sha256: null };
+  // What the router reports after a change; a test moves it on.
+  const router = { changePending: false, reason: null };
   await page.route("**/*", (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -84,8 +86,20 @@ async function open(t, dns) {
       return route.fulfill({ json: result });
     };
     if (operationName === "I2pBootstrap") return reply({ i2pBootstrap: saved });
-    if (operationName === "FetchI2pList")
-      return reply({ fetchI2pList: JSON.stringify(proposal) });
+    if (operationName === "I2pStatus")
+      return reply({
+        i2pRouterStatus: {
+          state: router.reason ? "BLOCKED" : "READY",
+          reason: router.reason,
+          supported: true,
+          changePending: router.changePending,
+          outboundOnly: false,
+          sourceIssues: [],
+          counters: null,
+        },
+      });
+    if (operationName === "ProposedI2pList")
+      return reply({ proposedI2pList: JSON.stringify(proposal) });
     const doc = JSON.parse(variables.json);
     const view = {
       version: doc.version,
@@ -116,12 +130,12 @@ async function open(t, dns) {
     calls.map((c) => c.operationName),
     ["I2pBootstrap"],
   );
-  await action("fetch-list").click();
-  // The fetched proposal lists its one source.
+  await action("proposed-list").click();
+  // The proposed list shows its one source.
   await page.getByTestId(testIds.row("i2p-proposal-sources", "1")).waitFor();
   await field("trust").click();
   await action("edit-sources").click();
-  return { page, action, field, calls, proposal };
+  return { page, action, field, calls, proposal, router };
 }
 
 test("a changed proposal requires a fresh review before replacing trust", async (t) => {

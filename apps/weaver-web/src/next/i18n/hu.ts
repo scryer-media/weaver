@@ -1288,7 +1288,7 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.issue.limit": "Az archívum túllépi a méret- vagy rekordkorlátot",
   "next.i2p.issue.empty": "Nincs használható routerrekord",
   "next.i2p.issue.duplicate": "Nincs új routerrekord",
-  "next.i2p.fetchList": "Aláírt lista lekérése a GitHubról",
+  "next.i2p.proposedList": "Beépített kezdőlista használata",
   "next.i2p.editSources":
     "HTTPS-források szerkesztése vagy helyi SU3-fájl használata",
   "next.i2p.httpsLines": "HTTPS-források, soronként egy URL",
@@ -2323,11 +2323,10 @@ export const nextHu: LocaleDictionary = {
     "I2P-proxyt csak torrentútvonal használhat.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
-  "next.i2p.fetch.unreachable":
-    "A kimenő útvonal nem érte el az I2P kezdőlistát.",
-  "next.i2p.fetch.notPublished": "Az I2P kezdőlista nincs közzétéve.",
-  "next.i2p.fetch.status":
-    "Az I2P kezdőlista kiszolgálója váratlan HTTP-állapottal válaszolt.",
+  "next.i2p.conflict.changeInProgress":
+    "Az I2P-útválasztó egy másik módosítása még folyamatban van. Próbálja újra, ha befejeződött.",
+  "next.i2p.conflict.stopping":
+    "Az I2P-útválasztó leáll. Próbálja újra a Weaver újraindítása után.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

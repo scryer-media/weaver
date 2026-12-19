@@ -10,7 +10,9 @@ import {
   compatibleDns,
   draftAfterSave,
   editI2pSources,
-  i2pFetchFailure,
+  i2pChangeFailure,
+  i2pChangeOutcome,
+  i2pConflictKey,
   i2pIssueKey,
   i2pModeChoices,
   i2pProxyInput,
@@ -357,20 +359,57 @@ test("editing a reviewed list replaces only the sources and bounds SU3 before re
   assert.equal(review.json, JSON.stringify(original));
 });
 
-test("a missing starter list reads apart from a route that could not reach it", () => {
-  const fail = (code: string) =>
-    i2pFetchFailure(englishTranslate, {
-      message: "daemon words",
-      extensions: { code },
-    });
+test("a busy router is named by its reason, never the daemon's wording", () => {
+  const fail = (code: string, reason?: string) =>
+    i2pChangeFailure(
+      englishTranslate,
+      {
+        message: "request words",
+        graphQLErrors: [
+          { message: "daemon words", extensions: { code, reason } },
+        ],
+      },
+      "fallback",
+    );
   assert.equal(
-    fail("I2P_LIST_NOT_PUBLISHED"),
-    nextEn["next.i2p.fetch.notPublished"],
+    fail("CONFLICT", "I2P_CHANGE_IN_PROGRESS"),
+    nextEn["next.i2p.conflict.changeInProgress"],
   );
-  assert.equal(fail("I2P_LIST_FETCH"), nextEn["next.i2p.fetch.unreachable"]);
-  assert.equal(fail("I2P_LIST_STATUS"), nextEn["next.i2p.fetch.status"]);
-  assert.notEqual(fail("I2P_LIST_NOT_PUBLISHED"), fail("I2P_LIST_FETCH"));
-  assert.equal(fail("I2P_LIST_SIGNATURE"), "daemon words");
+  assert.equal(
+    fail("CONFLICT", "I2P_STOPPING"),
+    nextEn["next.i2p.conflict.stopping"],
+  );
+  assert.notEqual(
+    nextEn["next.i2p.conflict.changeInProgress"],
+    nextEn["next.i2p.conflict.stopping"],
+  );
+  assert.equal(fail("BAD_USER_INPUT"), "daemon words");
+  assert.equal(
+    i2pChangeFailure(englishTranslate, undefined, "fallback"),
+    "fallback",
+  );
+  const keys = Object.values(i2pConflictKey);
+  assert.equal(new Set(keys).size, keys.length);
+  for (const key of keys) assert.ok(nextEn[key], key);
+});
+
+test("a change is done only once the router has nothing left to apply", () => {
+  assert.equal(
+    i2pChangeOutcome({ changePending: true, reason: null }),
+    "pending",
+  );
+  assert.equal(
+    i2pChangeOutcome({ changePending: true, reason: "STORAGE" }),
+    "pending",
+  );
+  assert.equal(
+    i2pChangeOutcome({ changePending: false, reason: "STORAGE" }),
+    "blocked",
+  );
+  assert.equal(
+    i2pChangeOutcome({ changePending: false, reason: null }),
+    "done",
+  );
 });
 
 test("every source issue reason has its own words", () => {

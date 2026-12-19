@@ -1264,7 +1264,7 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.issue.limit": "Archive exceeds size or record limit",
   "next.i2p.issue.empty": "No usable router records",
   "next.i2p.issue.duplicate": "No new router records",
-  "next.i2p.fetchList": "Fetch signed list from GitHub",
+  "next.i2p.proposedList": "Use the built-in starter list",
   "next.i2p.editSources": "Edit HTTPS sources or use a local SU3 file",
   "next.i2p.httpsLines": "HTTPS sources, one URL per line",
   "next.i2p.dnsHelp":
@@ -2262,11 +2262,10 @@ export const nextEn: LocaleDictionary = {
     "Only a torrent route can use an I2P proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "A route that uses I2P can use only I2P proxies, with no direct path.",
-  "next.i2p.fetch.unreachable":
-    "The outbound route could not reach the I2P starter list.",
-  "next.i2p.fetch.notPublished": "The I2P starter list is not published.",
-  "next.i2p.fetch.status":
-    "The I2P starter list host returned an unexpected HTTP status.",
+  "next.i2p.conflict.changeInProgress":
+    "Another I2P router change is still applying. Try again when it finishes.",
+  "next.i2p.conflict.stopping":
+    "The I2P router is shutting down. Try again after Weaver restarts.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "The built-in I2P router is unavailable on this route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

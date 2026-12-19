@@ -1300,7 +1300,7 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.issue.limit": "Archief overschrijdt de grootte- of recordlimiet",
   "next.i2p.issue.empty": "Geen bruikbare routerrecords",
   "next.i2p.issue.duplicate": "Geen nieuwe routerrecords",
-  "next.i2p.fetchList": "Ondertekende lijst ophalen van GitHub",
+  "next.i2p.proposedList": "Ingebouwde startlijst gebruiken",
   "next.i2p.editSources":
     "HTTPS-bronnen bewerken of een lokaal SU3-bestand gebruiken",
   "next.i2p.httpsLines": "HTTPS-bronnen, één URL per regel",
@@ -2340,11 +2340,10 @@ export const nextNl: LocaleDictionary = {
     "Alleen een torrentroute kan een I2P-proxy gebruiken.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Een route die I2P gebruikt, kan alleen I2P-proxy's gebruiken, zonder direct pad.",
-  "next.i2p.fetch.unreachable":
-    "De uitgaande route heeft de I2P-startlijst niet bereikt.",
-  "next.i2p.fetch.notPublished": "De I2P-startlijst is niet gepubliceerd.",
-  "next.i2p.fetch.status":
-    "De host van de I2P-startlijst antwoordde met een onverwachte HTTP-status.",
+  "next.i2p.conflict.changeInProgress":
+    "Een andere wijziging van de I2P-router wordt nog toegepast. Probeer het opnieuw zodra die klaar is.",
+  "next.i2p.conflict.stopping":
+    "De I2P-router wordt afgesloten. Probeer het opnieuw nadat Weaver opnieuw is gestart.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "De ingebouwde I2P-router is niet beschikbaar op deze route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

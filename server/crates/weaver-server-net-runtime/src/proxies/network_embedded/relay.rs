@@ -5,7 +5,9 @@
 
 use super::super::{I2pMode, NetworkRuntime, test_via};
 use super::{Instance, path_key};
+use std::collections::HashSet;
 use std::sync::{Arc, atomic::Ordering};
+use std::time::Duration;
 use weaver_i2p_router::{
     RouteKey,
     driver::{Reason, State},
@@ -46,6 +48,32 @@ impl NetworkRuntime {
     fn saved_relay(&self, key: RouteKey) -> Option<Arc<Instance>> {
         let blocked = self.quota_blocked_egresses();
         let config = self.configuration.read().expect("network configuration");
+        let found = Self::relay_path_builds(&config, &blocked, key, |egress, ids, timeout| {
+            Self::bottom(&config, egress, timeout).is_ok_and(|bottom| self.builds(&config, ids, bottom))
+        });
+        if !found {
+            return None;
+        }
+        let instance = self
+            .embedded
+            .routes
+            .lock()
+            .expect("router routes")
+            .get(&key)?
+            .upgrade()?;
+        *self.embedded.relay.lock().expect("relay") = Some(instance.clone());
+        Some(instance)
+    }
+
+    // Whether a saved path reaches the router at `key` and `builds`. A path
+    // that does not build is skipped: another policy may reach the same
+    // router on a path that does.
+    fn relay_path_builds(
+        config: &super::super::Configuration,
+        blocked: &HashSet<u32>,
+        key: RouteKey,
+        mut builds: impl FnMut(u32, &[u32], Duration) -> bool,
+    ) -> bool {
         for policy in config.policies.values() {
             for (_, egress, ids) in test_via::paths(&policy.route(), &config.pools) {
                 let Some((last, prefix)) = ids.split_last() else {
@@ -57,30 +85,16 @@ impl NetworkRuntime {
                 if !p.enabled
                     || p.i2p_mode != I2pMode::BuiltIn
                     || blocked.contains(&egress)
-                    || path_key(&config, egress, prefix) != key
+                    || path_key(config, egress, prefix) != key
                 {
                     continue;
                 }
-                // A path that does not build is skipped. Another policy may
-                // reach the same router on a path that does.
-                let Ok(bottom) = Self::bottom(&config, egress, p.timeout()) else {
-                    continue;
-                };
-                if !self.builds(&config, &ids, bottom) {
-                    continue;
+                if builds(egress, &ids, p.timeout()) {
+                    return true;
                 }
-                let instance = self
-                    .embedded
-                    .routes
-                    .lock()
-                    .expect("router routes")
-                    .get(&key)?
-                    .upgrade()?;
-                *self.embedded.relay.lock().expect("relay") = Some(instance.clone());
-                return Some(instance);
             }
         }
-        None
+        false
     }
 
     fn builds(
@@ -97,5 +111,88 @@ impl NetworkRuntime {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{Configuration, NetworkRuntime};
+    use super::path_key;
+    use crate::proxies::{
+        EgressInterface, LegPath, ProxyProfile, RouteLeg, RoutingPolicy, Rung, SYSTEM_EGRESS_ID,
+    };
+    use std::collections::{HashMap, HashSet};
+
+    fn built_in(id: u32) -> ProxyProfile {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": format!("i2p-{id}"), "kind": "I2p", "enabled": true,
+            "host": "", "port": 0, "tunnel_addresses": [], "mtu": 1500,
+            "timeout_seconds": 5, "revision": 1, "i2p_mode": "BuiltIn"
+        }))
+        .unwrap()
+    }
+
+    // One saved route whose ladder tries `rungs` in order on the System
+    // egress.
+    fn configuration(rungs: &[u32]) -> Configuration {
+        Configuration {
+            consumers: HashSet::new(),
+            consumer_labels: Vec::new(),
+            egresses: HashMap::from([(SYSTEM_EGRESS_ID, EgressInterface::system())]),
+            profiles: rungs.iter().map(|id| (*id, built_in(*id))).collect(),
+            pools: HashMap::new(),
+            policies: HashMap::from([(
+                "torrent".to_owned(),
+                RoutingPolicy {
+                    legs: vec![RouteLeg {
+                        egress_id: SYSTEM_EGRESS_ID,
+                        weight: 100,
+                        path: LegPath::Ladder {
+                            rungs: rungs.iter().map(|id| Rung::Proxy { id: *id }).collect(),
+                            direct_fallback: false,
+                        },
+                    }],
+                    ..Default::default()
+                },
+            )]),
+            warnings: HashMap::new(),
+            socket_ledger: HashMap::new(),
+            dns: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_relay_path_that_does_not_build_is_skipped_for_the_next() {
+        let config = configuration(&[10, 11]);
+        let key = path_key(&config, SYSTEM_EGRESS_ID, &[]);
+        let mut tried = Vec::new();
+        assert!(NetworkRuntime::relay_path_builds(
+            &config,
+            &HashSet::new(),
+            key,
+            |_, ids, _| {
+                tried.push(ids.to_vec());
+                ids == [11]
+            }
+        ));
+        assert_eq!(tried, [vec![10], vec![11]]);
+    }
+
+    #[test]
+    fn no_relay_path_builds_when_none_does_or_its_egress_is_blocked() {
+        let config = configuration(&[10, 11]);
+        let key = path_key(&config, SYSTEM_EGRESS_ID, &[]);
+        assert!(!NetworkRuntime::relay_path_builds(
+            &config,
+            &HashSet::new(),
+            key,
+            |_, _, _| false
+        ));
+        assert!(!NetworkRuntime::relay_path_builds(
+            &config,
+            &HashSet::from([SYSTEM_EGRESS_ID]),
+            key,
+            |_, _, _| true
+        ));
     }
 }

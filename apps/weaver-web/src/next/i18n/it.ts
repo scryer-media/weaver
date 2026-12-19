@@ -1294,7 +1294,7 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.issue.limit": "L'archivio supera il limite di dimensione o di voci",
   "next.i2p.issue.empty": "Nessuna voce router utilizzabile",
   "next.i2p.issue.duplicate": "Nessuna nuova voce router",
-  "next.i2p.fetchList": "Ottieni elenco firmato da GitHub",
+  "next.i2p.proposedList": "Usa l’elenco iniziale integrato",
   "next.i2p.editSources": "Modifica le fonti HTTPS o usa un file SU3 locale",
   "next.i2p.httpsLines": "Fonti HTTPS, un URL per riga",
   "next.i2p.dnsHelp":
@@ -2339,11 +2339,10 @@ export const nextIt: LocaleDictionary = {
     "Solo un percorso torrent può usare un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Un percorso che usa I2P può usare solo proxy I2P, senza percorso diretto.",
-  "next.i2p.fetch.unreachable":
-    "Il percorso in uscita non ha raggiunto l'elenco iniziale I2P.",
-  "next.i2p.fetch.notPublished": "L'elenco iniziale I2P non è pubblicato.",
-  "next.i2p.fetch.status":
-    "L'host dell'elenco iniziale I2P ha risposto con uno stato HTTP imprevisto.",
+  "next.i2p.conflict.changeInProgress":
+    "Un’altra modifica del router I2P è ancora in corso. Riprova quando termina.",
+  "next.i2p.conflict.stopping":
+    "Il router I2P si sta arrestando. Riprova dopo il riavvio di Weaver.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Il router I2P integrato non è disponibile su questo percorso.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

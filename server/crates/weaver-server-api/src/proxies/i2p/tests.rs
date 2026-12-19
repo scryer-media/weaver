@@ -28,7 +28,7 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
         "{ i2pBootstrap { sources su3Sha256 signers {name modulusBase64 addedAt} } }",
         "{ i2pNames(limit:8){items {name addressBase64} more} }",
         r#"{ previewI2pList(json:"{}") {sha256} }"#,
-        "mutation {fetchI2pList}",
+        "{ proposedI2pList }",
         "mutation {saveI2pRouterSettings(input:{ipv4:true,relay:{family:IPV4}})}",
         "mutation($input:I2pRouterSettingsInput!) {saveI2pRouterSettings(input:$input)}",
         "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}",
@@ -112,6 +112,29 @@ async fn preview_needs_no_runtime_and_changed_bytes_cannot_be_confirmed() {
         answer.errors[0].extensions.as_ref().unwrap().get("code"),
         Some(&Value::from("INVALID_INPUT"))
     );
+}
+
+#[tokio::test]
+async fn the_proposed_list_is_built_in_and_previews_without_the_runtime() {
+    // No proxy runtime is attached, so nothing here can reach a route.
+    let schema = schema();
+    let answer = schema
+        .execute(Request::new("{proposedI2pList}").data(CallerScope::Admin))
+        .await;
+    assert!(answer.errors.is_empty(), "{:?}", answer.errors);
+    let data = answer.data.into_json().unwrap();
+    let text = data["proposedI2pList"].as_str().unwrap();
+    assert_eq!(text, weaver_server_core::i2p_starter::PROPOSED);
+    let req =
+        Request::new("query($text:String!){previewI2pList(json:$text){sources signers{name}}}")
+            .data(CallerScope::Admin)
+            .variables(Variables::from_json(json!({"text":text})));
+    let answer = schema.execute(req).await;
+    assert!(answer.errors.is_empty(), "{:?}", answer.errors);
+    let data = answer.data.into_json().unwrap();
+    let preview = &data["previewI2pList"];
+    assert_eq!(preview["sources"].as_array().unwrap().len(), 18);
+    assert_eq!(preview["signers"].as_array().unwrap().len(), 19);
 }
 
 #[test]

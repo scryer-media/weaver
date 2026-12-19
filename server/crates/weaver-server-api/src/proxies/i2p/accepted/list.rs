@@ -285,6 +285,36 @@ mod tests {
         assert!(Parsed::parse(&doc.to_string(), now).is_err());
     }
 
+    // The hosts in i2pd's `reseed.urls` default (libi2pd/Config.cpp), less
+    // the one it marks as an expired certificate, and the certificates in
+    // its contrib/certificates/reseed directory.
+    const I2PD_HOSTS: usize = 18;
+    const I2PD_SIGNERS: usize = 19;
+
+    #[test]
+    fn the_built_in_list_is_i2pds_hosts_and_signers() {
+        use weaver_server_core::i2p_starter::PROPOSED;
+        let parsed = Parsed::parse(PROPOSED, UnixSeconds(1_800_000_000)).unwrap();
+        assert!(parsed.upload.is_none());
+        assert!(parsed.names.is_empty());
+        assert_eq!(parsed.accepted.sources.len(), I2PD_HOSTS);
+        for source in &parsed.accepted.sources {
+            assert_eq!(source.kind, store::SourceKind::Https);
+            let url = reqwest::Url::parse(&source.location).unwrap();
+            assert_eq!(url.scheme(), "https");
+            assert!(
+                url.host_str().is_some_and(|host| !host.is_empty()),
+                "{}",
+                source.location
+            );
+        }
+        assert_eq!(parsed.accepted.signers.len(), I2PD_SIGNERS);
+        for signer in &parsed.accepted.signers {
+            assert!(signer.trusted().is_ok(), "{}", signer.name);
+            assert!(signer.name.contains('@'), "{}", signer.name);
+        }
+    }
+
     #[test]
     fn reject_ambiguous_oversized_or_unsupported_lists() {
         let bad =

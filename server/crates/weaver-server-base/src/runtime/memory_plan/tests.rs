@@ -309,3 +309,69 @@ fn a_small_pod_can_fund_the_router_and_both_repairs_at_their_floor() {
     assert!(plan.archive_bytes > ARCHIVE_FLOOR_BYTES);
     assert!(plan.planned_bytes() <= plan.limit_bytes(), "{plan:?}");
 }
+
+// Every profile size the router-off plan is checked over, from below the
+// floors to well past what any machine here can fund.
+fn asked_without_router() -> Vec<Asked> {
+    let mut asked = Vec::new();
+    for archive_mib in [128, 256, 512, 1024, 2048] {
+        for window_mib in [64, 128, 256, 1024] {
+            for repair_mib in [32, 64, 256, 1024] {
+                for repair_slots in [1, 2, 4] {
+                    for holds_cap_bytes in [None, Some(128 * MIB)] {
+                        asked.push(Asked {
+                            archive_bytes: archive_mib * MIB,
+                            window_bytes: window_mib * MIB,
+                            repair_bytes: repair_mib * MIB,
+                            repair_slots,
+                            holds_cap_bytes,
+                            i2p_bytes: 0,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    asked
+}
+
+// The released fit with no router: each fitted limit shrinks by the same
+// proportion, no lower than its floor and no higher than asked.
+fn released_fit(probe: &SystemProfile, memory_bytes: u64, asked: Asked) -> MemoryPlan {
+    let room_for = |plan: &MemoryPlan| {
+        plan.limit_bytes()
+            .saturating_sub(plan.counted_bytes())
+            .saturating_sub(RUN_OVERHEAD_BYTES)
+    };
+    let mut plan = MemoryPlan::fit(probe, memory_bytes, asked);
+    let room = room_for(&plan);
+    let wanted = asked.archive_bytes + asked.repair_slots as u64 * asked.repair_bytes;
+    plan.archive_bytes = asked.archive_bytes;
+    plan.window_bytes = asked.window_bytes.min(asked.archive_bytes);
+    plan.repair_bytes = asked.repair_bytes;
+    if wanted > room {
+        let shrink = |asked: u64, floor: u64| {
+            let scaled = u128::from(asked) * u128::from(room) / u128::from(wanted);
+            (scaled as u64).max(floor).min(asked)
+        };
+        plan.archive_bytes = shrink(asked.archive_bytes, ARCHIVE_FLOOR_BYTES);
+        plan.window_bytes = shrink(asked.window_bytes, WINDOW_FLOOR_BYTES).min(plan.archive_bytes);
+        plan.repair_bytes = shrink(asked.repair_bytes, REPAIR_FLOOR_BYTES);
+    }
+    plan
+}
+
+#[test]
+fn with_the_router_off_the_plan_is_the_released_fit() {
+    for machine in machines() {
+        let memory = HardwareProfile::effective_memory_bytes(&machine);
+        for asked in asked_without_router() {
+            assert_eq!(
+                MemoryPlan::fit(&machine, memory, asked),
+                released_fit(&machine, memory, asked),
+                "{asked:?} on {:?}",
+                machine.memory
+            );
+        }
+    }
+}

@@ -49,6 +49,44 @@ fn now() -> Result<UnixSeconds> {
         .map_err(|_| graphql_error("INTERNAL", "Cannot read the current time."))
 }
 
+/// Why a change was refused with `CONFLICT`, given under `reason`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Busy {
+    /// Another change is still applying.
+    ChangeInProgress,
+    /// The router runtime is shutting down.
+    Stopping,
+}
+
+impl From<TryAcquireError> for Busy {
+    fn from(error: TryAcquireError) -> Self {
+        match error {
+            TryAcquireError::NoPermits => Self::ChangeInProgress,
+            TryAcquireError::Closed => Self::Stopping,
+        }
+    }
+}
+
+impl Busy {
+    // The stable reason a caller decides on, beside the error's code.
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::ChangeInProgress => "I2P_CHANGE_IN_PROGRESS",
+            Self::Stopping => "I2P_STOPPING",
+        }
+    }
+
+    fn into_graphql(self) -> async_graphql::Error {
+        use async_graphql::ErrorExtensions;
+        let message = match self {
+            Self::ChangeInProgress => "An I2P router change is still in progress.",
+            Self::Stopping => "I2P router runtime is stopping.",
+        };
+        graphql_error("CONFLICT", message)
+            .extend_with(|_, extensions| extensions.set("reason", self.reason()))
+    }
+}
+
 /// Router work a change leaves to run after it has answered.
 type Followup = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -84,12 +122,7 @@ where
     let guard = runtime
         .network
         .try_lock_i2p_mutations()
-        .map_err(|busy| match busy {
-            TryAcquireError::NoPermits => {
-                graphql_error("CONFLICT", "An I2P router change is still in progress.")
-            }
-            TryAcquireError::Closed => graphql_error("CONFLICT", "I2P router runtime is stopping."),
-        })?;
+        .map_err(|busy| Busy::from(busy).into_graphql())?;
     tokio::spawn(async move {
         let Saved(answer, next) = persist(runtime.clone())
             .await
@@ -217,6 +250,8 @@ impl I2pQuery {
     #[graphql(name = "i2pRouterStatus", guard = "AdminGuard")]
     async fn router_status(&self, ctx: &Context<'_>) -> Result<I2pRouterStatus> {
         let fields = ctx.look_ahead();
+        let change_pending = fields.field("changePending").exists()
+            && runtime(ctx)?.network.i2p_change_pending();
         let details = if [
             "state",
             "reason",
@@ -234,6 +269,7 @@ impl I2pQuery {
         };
         Ok(I2pRouterStatus::new(
             details,
+            change_pending,
             fields.field("counters").exists(),
             fields.field("sourceIssues").exists(),
         ))
@@ -269,6 +305,14 @@ impl I2pQuery {
         accepted::read_names(ctx, after, limit).await
     }
 
+    /// The starter list built into this release: the reseed hosts and SU3
+    /// signers i2pd ships. No host is contacted and nothing is trusted until
+    /// the operator previews and accepts these exact bytes.
+    #[graphql(name = "proposedI2pList", guard = "AdminGuard")]
+    async fn proposed_list(&self) -> &'static str {
+        weaver_server_core::i2p_starter::PROPOSED
+    }
+
     /// Inspect a locally supplied JSON list. No host is contacted and no
     /// changes are saved. The operator must verify the source of the list.
     #[graphql(name = "previewI2pList", guard = "AdminGuard")]
@@ -282,34 +326,6 @@ pub(super) struct I2pMutation;
 
 #[Object]
 impl I2pMutation {
-    /// Download and authenticate Weaver's proposal. No list is accepted
-    /// until the operator previews and confirms the exact bytes.
-    #[graphql(name = "fetchI2pList", guard = "AdminGuard")]
-    async fn fetch_list(&self, ctx: &Context<'_>) -> Result<String> {
-        use weaver_server_core::i2p_starter::{self, Failure};
-        let runtime = runtime(ctx)?;
-        i2p_starter::fetch(&runtime)
-            .await
-            .map_err(|reason| match reason {
-                Failure::Unreachable => graphql_error(
-                    "I2P_LIST_FETCH",
-                    "Cannot download the I2P list and signature on the outbound route.",
-                ),
-                Failure::NotPublished => {
-                    graphql_error("I2P_LIST_NOT_PUBLISHED", "The I2P list is not published.")
-                }
-                Failure::Status => graphql_error(
-                    "I2P_LIST_STATUS",
-                    "The I2P list host answered with an unexpected HTTP status.",
-                ),
-                Failure::Signature => graphql_error(
-                    "I2P_LIST_SIGNATURE",
-                    "The I2P list signature could not be verified.",
-                ),
-                Failure::Encoding => invalid_input("The I2P list must be UTF-8."),
-            })
-    }
-
     #[graphql(name = "saveI2pRouterSettings", guard = "AdminGuard")]
     async fn save_settings(
         &self,

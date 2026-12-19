@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "./context/translate-context";
+import type { FailedRequest } from "./refusal.ts";
 import {
   I2P_BOUNDS,
   type I2pMode,
@@ -168,27 +169,49 @@ export const i2pIssueKey: Record<I2pSourceIssueReason, string> = {
   DUPLICATE: "next.i2p.issue.duplicate",
 };
 
-/** The dictionary key for each code a starter list download fails with. */
-const i2pFetchKey: Record<string, string> = {
-  I2P_LIST_FETCH: "next.i2p.fetch.unreachable",
-  I2P_LIST_NOT_PUBLISHED: "next.i2p.fetch.notPublished",
-  I2P_LIST_STATUS: "next.i2p.fetch.status",
+/** Where a change stands, read from a status taken after it answered. */
+export type I2pChangeOutcome = "pending" | "done" | "blocked";
+
+/**
+ * A change is done once the router reports nothing left to apply and no
+ * blocked reason; a reason it then reports is the change's outcome.
+ */
+export function i2pChangeOutcome(
+  status: Pick<I2pStatus, "changePending" | "reason">,
+): I2pChangeOutcome {
+  if (status.changePending) return "pending";
+  return status.reason ? "blocked" : "done";
+}
+
+/** The dictionary key for each reason a router change is refused with `CONFLICT`. */
+export const i2pConflictKey: Record<string, string> = {
+  I2P_CHANGE_IN_PROGRESS: "next.i2p.conflict.changeInProgress",
+  I2P_STOPPING: "next.i2p.conflict.stopping",
 };
 
-/** What to show for a failed starter list download, chosen by its code. */
-export function i2pFetchFailure(
+/**
+ * What to show for a router change the daemon refused or failed. A busy
+ * router is named by its code and reason, never by the daemon's wording.
+ */
+export function i2pChangeFailure(
   t: Translate,
-  error: { message: string; extensions?: Record<string, unknown> } | undefined,
+  error: FailedRequest | undefined,
+  fallback: string,
 ): string {
-  const code = error?.extensions?.code;
-  const key = typeof code === "string" ? i2pFetchKey[code] : undefined;
-  return key ? t(key) : (error?.message ?? t("next.networking.loadFailed"));
+  const refusal = error?.graphQLErrors[0];
+  const { code, reason } = refusal?.extensions ?? {};
+  const key =
+    code === "CONFLICT" && typeof reason === "string"
+      ? i2pConflictKey[reason]
+      : undefined;
+  return key ? t(key) : (refusal?.message ?? fallback);
 }
 
 export interface I2pStatus {
   state: string;
   reason: string | null;
   supported: boolean;
+  changePending: boolean;
   outboundOnly: boolean | null;
   sourceIssues: { position: number; reason: I2pSourceIssueReason }[];
   counters: {

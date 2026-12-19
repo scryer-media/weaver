@@ -1312,7 +1312,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.issue.limit": "Το αρχείο υπερβαίνει το όριο μεγέθους ή εγγραφών",
   "next.i2p.issue.empty": "Καμία χρήσιμη εγγραφή δρομολογητή",
   "next.i2p.issue.duplicate": "Καμία νέα εγγραφή δρομολογητή",
-  "next.i2p.fetchList": "Λήψη υπογεγραμμένης λίστας από το GitHub",
+  "next.i2p.proposedList": "Χρήση της ενσωματωμένης αρχικής λίστας",
   "next.i2p.editSources": "Επεξεργασία πηγών HTTPS ή χρήση τοπικού αρχείου SU3",
   "next.i2p.httpsLines": "Πηγές HTTPS, ένα URL ανά γραμμή",
   "next.i2p.dnsHelp":
@@ -2372,11 +2372,10 @@ export const nextEl: LocaleDictionary = {
     "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
-  "next.i2p.fetch.unreachable":
-    "Η εξερχόμενη διαδρομή δεν έφτασε στην αρχική λίστα I2P.",
-  "next.i2p.fetch.notPublished": "Η αρχική λίστα I2P δεν έχει δημοσιευτεί.",
-  "next.i2p.fetch.status":
-    "Ο διακομιστής της αρχικής λίστας I2P απάντησε με μη αναμενόμενη κατάσταση HTTP.",
+  "next.i2p.conflict.changeInProgress":
+    "Μια άλλη αλλαγή του δρομολογητή I2P εφαρμόζεται ακόμη. Δοκιμάστε ξανά όταν ολοκληρωθεί.",
+  "next.i2p.conflict.stopping":
+    "Ο δρομολογητής I2P τερματίζεται. Δοκιμάστε ξανά μετά την επανεκκίνηση του Weaver.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Ο ενσωματωμένος δρομολογητής I2P δεν είναι διαθέσιμος σε αυτή τη διαδρομή.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":

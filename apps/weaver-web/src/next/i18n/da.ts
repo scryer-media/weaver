@@ -1270,7 +1270,7 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.issue.limit": "Arkivet overstiger størrelses- eller postgrænsen",
   "next.i2p.issue.empty": "Ingen brugbare routerposter",
   "next.i2p.issue.duplicate": "Ingen nye routerposter",
-  "next.i2p.fetchList": "Hent signeret liste fra GitHub",
+  "next.i2p.proposedList": "Brug den indbyggede startliste",
   "next.i2p.editSources": "Rediger HTTPS-kilder eller brug en lokal SU3-fil",
   "next.i2p.httpsLines": "HTTPS-kilder, én URL pr. linje",
   "next.i2p.dnsHelp":
@@ -2283,11 +2283,10 @@ export const nextDa: LocaleDictionary = {
     "Kun en torrentrute kan bruge en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rute, der bruger I2P, kan kun bruge I2P-proxyer, uden direkte vej.",
-  "next.i2p.fetch.unreachable":
-    "Den udgående rute kunne ikke nå I2P-startlisten.",
-  "next.i2p.fetch.notPublished": "I2P-startlisten er ikke udgivet.",
-  "next.i2p.fetch.status":
-    "Værten for I2P-startlisten svarede med en uventet HTTP-status.",
+  "next.i2p.conflict.changeInProgress":
+    "En anden ændring af I2P-routeren er stadig i gang. Prøv igen, når den er færdig.",
+  "next.i2p.conflict.stopping":
+    "I2P-routeren lukker ned. Prøv igen, når Weaver er genstartet.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den indbyggede I2P-router er ikke tilgængelig på denne rute.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
