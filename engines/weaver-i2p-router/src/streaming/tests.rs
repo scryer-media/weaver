@@ -11,8 +11,17 @@ use crate::{
     Stream,
     sim::{SimEnv, Simulation},
 };
+use weaver_i2p_proto::streaming::Nacks;
 
 mod termination;
+
+// A report's NACKs, listed as a peer's packet lists them.
+fn listed(nacks: &mut Nacks) -> &mut Vec<u32> {
+    match nacks {
+        Nacks::Listed(list) => list,
+        Nacks::Holes(_) => panic!("a peer's packet lists its NACKs"),
+    }
+}
 
 fn once<T>(future: impl Future<Output = T>) -> Poll<T> {
     std::pin::pin!(future)
@@ -267,7 +276,7 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
         if resume {
             assert_eq!(packet.delay, Some(0));
         } else {
-            assert_eq!(packet.nacks, [1]);
+            assert!(packet.nacks.iter().eq([1]));
         }
 
         // The first stream has not sent its data. The second must have
@@ -883,7 +892,7 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
     }
     let mut report = Packet {
         ack: Some(2),
-        nacks: vec![0],
+        nacks: Nacks::Listed(vec![0]),
         ..Packet::default()
     };
     for _ in 0..2 {
@@ -898,12 +907,12 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
     // Extending the boundary to include a missing tail proves no progress,
     // and nothing sent after the tail has arrived, so neither is lost.
     report.ack = Some(3);
-    report.nacks.push(3);
+    listed(&mut report.nacks).push(3);
     for _ in 0..2 {
         tx.acknowledge(&report, now).unwrap();
     }
     assert!(tx.retransmit(now).unwrap().is_none());
-    report.nacks.pop();
+    listed(&mut report.nacks).pop();
     for _ in 0..2 {
         tx.acknowledge(&report, now).unwrap();
     }
@@ -912,7 +921,7 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
     let deadline = tx.deadline(now).unwrap();
     assert!(deadline > now);
     assert_eq!(tx.retransmit(deadline).unwrap().unwrap().data[0], 0);
-    report.nacks.clear();
+    listed(&mut report.nacks).clear();
     tx.acknowledge(&report, deadline).unwrap();
     assert!(tx.empty());
 }
@@ -1002,7 +1011,7 @@ fn numbered(pair: &Pair, n: u32) -> Outbound {
 fn ack_through(seq: u32, nacks: Vec<u32>) -> Packet {
     Packet {
         ack: Some(seq),
-        nacks,
+        nacks: Nacks::Listed(nacks),
         ..Packet::default()
     }
 }
@@ -1165,7 +1174,7 @@ fn burst_loss_recovers_all_holes_from_one_report() {
     }
     let ack = Packet {
         ack: Some(4),
-        nacks: vec![0, 2, 3],
+        nacks: Nacks::Listed(vec![0, 2, 3]),
         ..Packet::default()
     };
     // One report shows every hole; repeating it changes nothing.
@@ -1213,20 +1222,20 @@ fn selective_acks_unlink_retries_across_window_wrap() {
     }
     let mut ack = Packet {
         ack: Some(wrap + 3),
-        nacks: vec![wrap - 3, wrap - 2, wrap - 1, wrap, wrap + 2, wrap + 3],
+        nacks: Nacks::Listed(vec![wrap - 3, wrap - 2, wrap - 1, wrap, wrap + 2, wrap + 3]),
         ..Packet::default()
     };
     tx.acknowledge(&ack, now).unwrap();
     tx.acknowledge(&ack, now).unwrap();
     // ACK the head, middle and tail before the driver drains the fast queue.
-    ack.nacks = vec![wrap - 2, wrap, wrap + 2];
+    ack.nacks = Nacks::Listed(vec![wrap - 2, wrap, wrap + 2]);
     tx.acknowledge(&ack, now).unwrap();
-    for &seq in &ack.nacks {
+    for seq in ack.nacks.iter() {
         let retry = tx.retransmit(now).unwrap().unwrap();
         assert_eq!(retry.data.as_ref(), &seq.to_be_bytes());
     }
     assert!(tx.retransmit(now).unwrap().is_none());
-    ack.nacks.clear();
+    listed(&mut ack.nacks).clear();
     tx.acknowledge(&ack, now).unwrap();
     assert!(tx.empty());
     assert!(tx.deadline(now).is_none());
@@ -1447,7 +1456,7 @@ async fn a_reordered_flight_is_not_resent_by_java_and_a_loss_is_within_two_follo
             }
             arrive(&mut pair, seq);
             for (packet, _) in sent_by_a(&mut pair).await {
-                named += usize::from(packet.nacks.contains(&1));
+                named += usize::from(packet.nacks.iter().any(|n| n == 1));
                 if named == JAVA_FAST_RETRANSMIT && third.is_none() {
                     third = Some(pair.env.now());
                 }
@@ -1754,7 +1763,7 @@ async fn lost_gap_reports_repeat_twice_and_stop_on_delivery_or_silence() {
                 .received
                 .packet;
             assert_eq!(packet.ack, Some(3));
-            assert_eq!(packet.nacks, [1]);
+            assert!(packet.nacks.iter().eq([1]));
             assert!(pair.b.output(&pair.env).await.unwrap().is_none());
             if report == fill_after {
                 pair.b
@@ -1836,7 +1845,7 @@ async fn a_new_hole_and_the_last_fill_report_at_once_and_a_partial_fill_follows(
             .packet;
         assert_eq!(report.seq, 0);
         assert_eq!(report.ack, Some(4));
-        assert_eq!(report.nacks, missing);
+        assert_eq!(report.nacks.iter().collect::<Vec<_>>(), missing);
         if !missing.is_empty() && !paced {
             reverse(&mut pair).await;
         }

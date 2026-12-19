@@ -187,6 +187,13 @@ impl Decoded {
     }
 }
 
+// What the decoding job leaves: the packet verified, or the frame that
+// takes the stream's stored key.
+enum Checked {
+    Verified(std::result::Result<wire::Received, wire::Error>),
+    NeedsKey(wire::Frame),
+}
+
 struct Flow {
     id: u32,
     peer: DestHash,
@@ -665,33 +672,52 @@ impl Streams {
         if data.len() > wire::MAX_DATA {
             return Err(wire::Error::Size.into());
         }
-        // ACK processing must still release outstanding sends when all
-        // stream bytes are committed. Only retained data uses that pool.
-        // One frame of decoding scratch is charged at construction.
-        let frame = self
-            .workers
-            .run_wait(self.generation, 96 * 1024, move || wire::decode(&data))
-            .await
-            .map_err(|_| Error::Worker)?
-            .value?;
-        let (from, to) = (frame.from_port, frame.to_port);
-        let known = self
-            .identify(peer, frame.send_id(), frame.receive_id(), from, to)?
-            .map(|id| self.flows[&id].verifier.clone());
         let local = self.local.hash();
         let seconds = env
             .wall()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Error::Clock)?
             .as_secs();
-        let received = self
+        // ACK processing must still release outstanding sends when all
+        // stream bytes are committed. Only retained data uses that pool.
+        // One job decodes and verifies within the decoding scratch; the
+        // stream's stored key, found by the decoded IDs, is needed only
+        // by a signed packet without a key of its own, verified in a
+        // second job.
+        let (from, to, send, remote, checked) = self
             .workers
-            .run_wait(self.generation, 16384, move || {
-                frame.verify(peer, local, known.as_ref(), seconds)
+            .run_wait(self.generation, 96 * 1024, move || {
+                let frame = wire::decode(&data)?;
+                let ids = (frame.from_port, frame.to_port);
+                let (send, remote) = (frame.send_id(), frame.receive_id());
+                let checked = if frame.needs_key() {
+                    Checked::NeedsKey(frame)
+                } else {
+                    // Without a stored key `verify` skips only its owner
+                    // check, which `identify` makes: the stream's key is
+                    // its peer's.
+                    Checked::Verified(frame.verify(peer, local, None, seconds))
+                };
+                Ok::<_, wire::Error>((ids.0, ids.1, send, remote, checked))
             })
             .await
             .map_err(|_| Error::Worker)?
             .value?;
+        let known = self
+            .identify(peer, send, remote, from, to)?
+            .map(|id| self.flows[&id].verifier.clone());
+        let received = match checked {
+            Checked::Verified(received) => received?,
+            Checked::NeedsKey(frame) => {
+                self.workers
+                    .run_wait(self.generation, 16384, move || {
+                        frame.verify(peer, local, known.as_ref(), seconds)
+                    })
+                    .await
+                    .map_err(|_| Error::Worker)?
+                    .value?
+            }
+        };
         self.decoded(env, peer, Decoded { received, from, to })
     }
 

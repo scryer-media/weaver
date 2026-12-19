@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use weaver_i2p_proto::streaming::Packet;
+use weaver_i2p_proto::streaming::{HOLE_SPAN, Holes, Nacks, Packet};
 
 use super::{
     Error, Outbound, Result,
@@ -21,6 +21,8 @@ use super::{
 use crate::budget::{Budget, Charge, Class};
 
 pub(super) const WINDOW: usize = 512;
+// A receive window's holes go out as a copy of its bitmap span.
+const _: () = assert!(WINDOW <= HOLE_SPAN);
 /// The sequences a peer accepts past its lowest missing one unless it is
 /// known to take more: Java's `Connection.MAX_WINDOW_SIZE` (128), past
 /// which `MessageInputStream.canAccept` drops a packet.
@@ -163,11 +165,11 @@ impl Bits {
         }
     }
 
-    /// The sequences in `from..=to` whose bit is `on`, ascending, at most
-    /// `limit` of them, a word at a time. The span is shorter than the ring.
-    fn span_with(&self, on: bool, from: u32, to: u32, limit: usize, out: &mut Vec<u32>) {
+    /// The `n`th sequence, from zero, in `from..=to` whose bit is `on`, a
+    /// word at a time.
+    fn nth(&self, on: bool, from: u32, to: u32, mut n: u32) -> Option<u32> {
         let mut seq = from;
-        while seq <= to && out.len() < limit {
+        while seq <= to {
             let i = slot(seq);
             let shift = i % 64;
             let take = ((64 - shift) as u32).min(to - seq + 1);
@@ -176,16 +178,40 @@ impl Bits {
             if take < 64 {
                 word &= (1u64 << take) - 1;
             }
-            while word != 0 && out.len() < limit {
-                out.push(seq + word.trailing_zeros());
-                word &= word - 1;
+            let count = word.count_ones();
+            if n < count {
+                for _ in 0..n {
+                    word &= word - 1;
+                }
+                return Some(seq + word.trailing_zeros());
             }
+            n -= count;
             seq += take;
         }
+        None
     }
 
-    fn span(&self, from: u32, to: u32, out: &mut Vec<u32>) {
-        self.span_with(true, from, to, usize::MAX, out);
+    /// The missing sequences of the `len` from `from` on, as a copy of
+    /// their bits. The span is no longer than the ring.
+    fn holes(&self, from: u32, len: usize) -> Holes {
+        let mut bits = [0; HOLE_SPAN / 64];
+        for (k, word) in bits.iter_mut().enumerate().take(len.div_ceil(64)) {
+            *word = self.word_at(from.wrapping_add(64 * k as u32));
+        }
+        Holes::new(from, len, bits)
+    }
+
+    /// The 64 bits from `seq` on, bit `i` for `seq + i`, across the ring's
+    /// end.
+    fn word_at(&self, seq: u32) -> u64 {
+        let i = slot(seq);
+        let (word, shift) = (i / 64, i % 64);
+        let low = self.0[word] >> shift;
+        if shift == 0 {
+            low
+        } else {
+            low | self.0[(word + 1) % self.0.len()] << (64 - shift)
+        }
     }
 
     /// The lowest sequence in `from..=to` whose bit is set, a word at a time.
@@ -534,24 +560,25 @@ impl Receive {
 
     /// The ACK through and the holes below it, at most 255 of them as the
     /// wire allows; with more, the ACK stops short of the first hole that
-    /// does not fit. Read a word of the bitmap at a time.
-    pub fn ack(&self, selective: bool) -> (Option<u32>, Vec<u32>) {
+    /// does not fit. Read a word of the bitmap at a time; the holes are a
+    /// copy of its span, listed only as the packet is encoded.
+    pub fn ack(&self, selective: bool) -> (Option<u32>, Nacks) {
         let through = self.next.checked_sub(1);
-        let mut gaps = Vec::new();
         if !selective || self.blocked || self.closed || self.next > self.highest {
-            return (through, gaps);
+            return (through, Nacks::default());
         }
-        self.bitmap
-            .span_with(false, self.next, self.highest, 256, &mut gaps);
-        let bound = if gaps.len() > 255 {
-            gaps.pop().unwrap().checked_sub(1)
-        } else {
-            Some(self.highest)
+        let bound = match self.bitmap.nth(false, self.next, self.highest, 255) {
+            Some(hole) => hole.checked_sub(1),
+            None => Some(self.highest),
         };
         // The newest held packet below the first hole that does not fit.
-        let held = bound.and_then(|bound| self.bitmap.last(true, self.next, bound));
-        gaps.retain(|&gap| held.is_some_and(|held| gap < held));
-        (held.or(through), gaps)
+        match bound.and_then(|bound| self.bitmap.last(true, self.next, bound)) {
+            Some(held) => {
+                let holes = self.bitmap.holes(self.next, (held - self.next) as usize);
+                (Some(held), Nacks::Holes(holes))
+            }
+            None => (through, Nacks::default()),
+        }
     }
 }
 
@@ -1130,7 +1157,7 @@ impl SendWindow {
         let base = self.base;
         if self.span == WIDE_SPAN
             && !self.wide_shown
-            && let Some(hole) = packet.nacks.iter().copied().filter(|&n| n >= base).min()
+            && let Some(hole) = packet.nacks.iter().filter(|&n| n >= base).min()
         {
             if through >= hole + SPAN {
                 self.wide_shown = true;
@@ -1138,23 +1165,16 @@ impl SendWindow {
                 self.narrow_sign = true;
             }
         }
-        let mut gaps = packet
-            .nacks
-            .iter()
-            .copied()
-            .filter(|&n| n >= base)
-            .peekable();
+        let mut gaps = packet.nacks.iter().filter(|&n| n >= base).peekable();
         // The slots this report can change: those still held at or below
         // what earlier reports covered, then what this one newly covers.
-        let mut visit = Vec::new();
-        let fresh = match self.reported {
-            Some(high) if high >= base => {
-                self.held.span(base, high.min(through), &mut visit);
-                high + 1
-            }
-            _ => base,
+        // Each is read from the bitmap as it is reached; a visit changes
+        // only its own bit.
+        let (held_to, fresh) = match self.reported {
+            Some(high) if high >= base => (Some(high.min(through)), high + 1),
+            _ => (None, base),
         };
-        visit.extend(fresh..=through);
+        let mut at = base;
         self.reported = Some(self.reported.map_or(through, |high| high.max(through)));
         let mut advanced = false;
         let mut sample = None;
@@ -1165,7 +1185,19 @@ impl SendWindow {
         // that its first transmission arrived.
         let mut head = false;
         let mut original = false;
-        for seq in visit {
+        loop {
+            let seq = match held_to {
+                Some(to) if at <= to => match self.held.first(at, to) {
+                    Some(seq) => seq,
+                    None => {
+                        at = fresh;
+                        continue;
+                    }
+                },
+                _ if at.max(fresh) <= through => at.max(fresh),
+                _ => break,
+            };
+            at = seq + 1;
             self.held.set(seq, true);
             while gaps.next_if(|&n| n < seq).is_some() {}
             if gaps.next_if_eq(&seq).is_some() {
@@ -1684,7 +1716,7 @@ mod tests {
         assert!((last as usize) < WINDOW);
         // The peer hears of every held segment and of the hole, never of
         // the refused one.
-        assert_eq!(rx.ack(true), (Some(last), vec![0]));
+        assert_eq!(listed(&rx), (Some(last), vec![0]));
         assert_eq!(held.load(Ordering::Relaxed), last as usize * cost);
         let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
         assert!(!rx.insert(&data(0, size), &budget).unwrap());
@@ -1714,12 +1746,12 @@ mod tests {
             arrive(&mut rx, seq).unwrap();
         }
         assert!(!rx.blocked);
-        assert_eq!(rx.ack(true), (Some(99), vec![]));
+        assert_eq!(listed(&rx), (Some(99), vec![]));
         // Packets past a hole are kept and reported; only the hole is asked for.
         for seq in 101..150 {
             arrive(&mut rx, seq).unwrap();
         }
-        assert_eq!(rx.ack(true), (Some(149), vec![100]));
+        assert_eq!(listed(&rx), (Some(149), vec![100]));
         arrive(&mut rx, 100).unwrap();
         // The choke comes at the bound: a full window of full packets.
         let mut seq = 150;
@@ -1728,14 +1760,14 @@ mod tests {
             seq += 1;
         }
         assert_eq!(seq as usize, WINDOW);
-        assert_eq!(rx.ack(true), (Some(seq - 1), vec![]));
+        assert_eq!(listed(&rx), (Some(seq - 1), vec![]));
         // A peer that sends on through the choke is held to twice the bound.
         while arrive(&mut rx, seq).is_ok() {
             seq += 1;
         }
         assert_eq!(seq as usize, 2 * WINDOW);
         assert!(matches!(arrive(&mut rx, seq), Err(Error::Held)));
-        assert_eq!(rx.ack(true), (Some(seq - 1), vec![]));
+        assert_eq!(listed(&rx), (Some(seq - 1), vec![]));
     }
 
     #[test]
@@ -1785,7 +1817,7 @@ mod tests {
             other.deliver(&mail);
         }
         assert!(!other.blocked);
-        assert_eq!(other.ack(true), (Some(99), vec![]));
+        assert_eq!(listed(&other), (Some(99), vec![]));
         drop(streams);
         assert_eq!(held.load(Ordering::Relaxed), 0);
     }
@@ -1922,7 +1954,7 @@ mod tests {
         tx.acknowledge(
             &Packet {
                 ack: Some(3),
-                nacks: vec![1, 2],
+                nacks: Nacks::Listed(vec![1, 2]),
                 delay: Some(65_534),
                 ..Packet::default()
             },
@@ -1941,7 +1973,7 @@ mod tests {
         tx.acknowledge(
             &Packet {
                 ack: Some(3),
-                nacks: vec![2],
+                nacks: Nacks::Listed(vec![2]),
                 ..Packet::default()
             },
             later,
@@ -2203,7 +2235,7 @@ mod tests {
             tx.remember(message(), now, false);
         }
         let report = Packet {
-            nacks: vec![0, 1],
+            nacks: Nacks::Listed(vec![0, 1]),
             ..ack(2)
         };
         let cost = super::super::pacing::cost(message().data.len());
@@ -2329,6 +2361,12 @@ mod tests {
         assert_eq!(tx.span, WIDE_SPAN);
     }
 
+    // The selective ACK with its holes listed.
+    fn listed(rx: &Receive) -> (Option<u32>, Vec<u32>) {
+        let (through, nacks) = rx.ack(true);
+        (through, nacks.iter().collect())
+    }
+
     // The per-sequence walk the word-at-a-time ACK replaced.
     fn walked_ack(rx: &Receive) -> (Option<u32>, Vec<u32>) {
         let mut through = rx.next.checked_sub(1);
@@ -2350,6 +2388,12 @@ mod tests {
 
     #[test]
     fn the_ack_read_by_words_matches_the_walk_over_every_sequence() {
+        let key = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();
+        let mut destination = vec![0; 391];
+        destination[352..384]
+            .copy_from_slice(aws_lc_rs::signature::KeyPair::public_key(&key).as_ref());
+        destination[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+        let local = weaver_i2p_proto::streaming::Local::new(destination.into(), &[5; 32]).unwrap();
         let budget = Budget::configured(64).unwrap();
         let mut rx = Receive::new(
             &budget,
@@ -2382,11 +2426,24 @@ mod tests {
             if round % 2 == 0 {
                 rx.bitmap.set(next + span, true);
             }
-            assert_eq!(rx.ack(true), walked_ack(&rx), "round {round}");
-            let mut set = Vec::new();
-            rx.bitmap.span(next, next + span, &mut set);
-            let walked: Vec<u32> = (next..=next + span).filter(|&n| rx.held(n)).collect();
-            assert_eq!(set, walked);
+            let walked = walked_ack(&rx);
+            assert_eq!(listed(&rx), walked, "round {round}");
+            // The packet carrying the copied holes encodes byte for byte as
+            // the one carrying the walked list.
+            let (ack, nacks) = rx.ack(true);
+            let packet = |nacks| Packet {
+                send_id: 1,
+                receive_id: 2,
+                ack,
+                nacks,
+                ..Packet::default()
+            };
+            let encode = |p: &Packet| local.encode(p, local.hash(), 1, 2, 9).unwrap();
+            assert_eq!(
+                encode(&packet(nacks)),
+                encode(&packet(Nacks::Listed(walked.1))),
+                "round {round}"
+            );
             assert_eq!(
                 rx.bitmap.last(false, next, next + span),
                 (next..=next + span).rev().find(|&n| !rx.held(n)),
@@ -2398,13 +2455,13 @@ mod tests {
             Arc::new(Reserve::new(&budget).unwrap()),
             Arc::default(),
         );
-        assert_eq!(fresh.ack(true), (None, Vec::new()));
-        assert_eq!(fresh.ack(true), walked_ack(&fresh));
+        assert_eq!(listed(&fresh), (None, Vec::new()));
+        assert_eq!(listed(&fresh), walked_ack(&fresh));
     }
 
     fn nacked(through: u32, nacks: &[u32]) -> Packet {
         Packet {
-            nacks: nacks.to_vec(),
+            nacks: Nacks::Listed(nacks.to_vec()),
             ..ack(through)
         }
     }

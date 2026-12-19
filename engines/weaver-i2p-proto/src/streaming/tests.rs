@@ -78,7 +78,7 @@ fn data_header_and_plain_ack_are_network_order() {
         send_id: 9,
         receive_id: 42,
         ack: Some(5),
-        nacks: vec![1, 3],
+        nacks: Nacks::Listed(vec![1, 3]),
         delay: Some(0),
         ..Packet::default()
     };
@@ -102,7 +102,7 @@ fn data_header_and_plain_ack_are_network_order() {
         .verify(local.hash(), local.hash(), None, 0)
         .unwrap()
         .packet;
-    assert_eq!(ack.nacks, [1, 3]);
+    assert!(ack.nacks.iter().eq([1, 3]));
     assert_eq!(ack.delay, Some(0));
 }
 
@@ -155,6 +155,94 @@ fn signed_syn_binds_peer_recipient_and_payload_and_close_uses_prior_key() {
     assert_eq!(received.resend_delay, 2);
 }
 
+// Only a signed packet with no key of its own, a CLOSE or RESET, takes
+// the stream's stored key; data, ACKs and the SYN that carries its key
+// are verified without it.
+#[test]
+fn only_a_signed_packet_without_its_own_key_needs_the_stored_one() {
+    let local = local();
+    let frame = |packet: Packet| {
+        let data = local.encode(&packet, local.hash(), 1, 2, 9).unwrap();
+        decode(&data).unwrap()
+    };
+    let base = || Packet {
+        send_id: 1,
+        receive_id: 2,
+        seq: 1,
+        ack: Some(0),
+        ..Packet::default()
+    };
+    let syn = Packet {
+        send_id: 0,
+        seq: 0,
+        syn: true,
+        ..base()
+    };
+    let data = Packet {
+        payload: Bytes::from_static(b"data"),
+        ..base()
+    };
+    let close = Packet {
+        close: true,
+        ..base()
+    };
+    let reset = Packet {
+        reset: true,
+        ..base()
+    };
+    let needs = [syn, base(), data, close, reset].map(|p| frame(p).needs_key());
+    assert_eq!(needs, [false, false, false, true, true]);
+}
+
+// Holes read from a window encode byte for byte as the list of the same
+// sequences, over seeded spans from empty to full and sparse to dense.
+#[test]
+fn holes_encode_exactly_as_the_list_they_name() {
+    let local = local();
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut draw = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for round in 0..3000 {
+        let from = (draw() % 100_000) as u32;
+        let len = (draw() % (HOLE_SPAN as u64 + 1)) as usize;
+        let density = draw() % 8;
+        let bits = std::array::from_fn(|_| match density {
+            0 => 0,
+            7 => u64::MAX,
+            d => (0..d).fold(0, |bits, _| bits | draw()),
+        });
+        let holes = Holes::new(from, len, bits);
+        let list: Vec<u32> = (0..len)
+            .filter(|&i| bits[i / 64] >> (i % 64) & 1 == 0)
+            .map(|i| from + i as u32)
+            .collect();
+        assert!(
+            Nacks::Holes(holes).iter().eq(list.iter().copied()),
+            "round {round}"
+        );
+        let packet = |nacks| Packet {
+            send_id: 1,
+            receive_id: 2,
+            ack: Some(from + len as u32),
+            nacks,
+            ..Packet::default()
+        };
+        let read = Nacks::Holes(holes);
+        let listed = Nacks::Listed(list);
+        assert_eq!(read.len(), listed.len());
+        let encode = |p: &Packet| local.encode(p, local.hash(), 1, 2, 9).ok();
+        assert_eq!(
+            encode(&packet(read)),
+            encode(&packet(listed)),
+            "round {round}"
+        );
+    }
+}
+
 #[test]
 fn the_resend_delay_byte_is_read_after_any_number_of_nacks() {
     let local = local();
@@ -164,7 +252,7 @@ fn the_resend_delay_byte_is_read_after_any_number_of_nacks() {
             receive_id: 2,
             seq: 0,
             ack: Some(100),
-            nacks: (0..count).map(|n| n * 3 + 1).collect(),
+            nacks: Nacks::Listed((0..count).map(|n| n * 3 + 1).collect()),
             ..Packet::default()
         };
         let data = local.encode(&packet, local.hash(), 1, 2, 9).unwrap();

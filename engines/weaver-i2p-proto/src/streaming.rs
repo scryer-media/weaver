@@ -192,6 +192,21 @@ impl Frame {
         integer(&self.wire[4..8])
     }
 
+    /// Whether verifying takes the stream's stored key: a signed packet
+    /// with no key of its own, a CLOSE or RESET. A header too short to
+    /// say needs none; verifying it fails on its own.
+    pub fn needs_key(&self) -> bool {
+        let Some(&count) = self.wire.get(16) else {
+            return false;
+        };
+        let header = HEADER + 4 * usize::from(count);
+        let Some(head) = self.wire.get(..header) else {
+            return false;
+        };
+        let flags = short(&head[header - 4..header - 2]);
+        flags & SIGNED != 0 && flags & FROM == 0
+    }
+
     /// Bind to the session peer, the local recipient and, after SYN, the
     /// stream's verified key. Only a fresh, signed SYN may supply a key.
     pub fn verify(
@@ -302,7 +317,7 @@ impl Frame {
                 receive_id,
                 seq,
                 ack: (flags & NO_ACK == 0 && (!syn || send_id != 0)).then_some(ack),
-                nacks,
+                nacks: Nacks::Listed(nacks),
                 delay,
                 mtu,
                 syn,
@@ -322,13 +337,135 @@ pub struct Packet {
     pub receive_id: u32,
     pub seq: u32,
     pub ack: Option<u32>,
-    pub nacks: Vec<u32>,
+    pub nacks: Nacks,
     pub delay: Option<u16>,
     pub mtu: Option<u16>,
     pub syn: bool,
     pub close: bool,
     pub reset: bool,
     pub payload: Bytes,
+}
+
+/// The most sequences a [`Holes`] spans.
+pub const HOLE_SPAN: usize = 512;
+const HOLE_WORDS: usize = HOLE_SPAN / 64;
+
+/// The sequences a packet names missing, ascending, at most 255 of them
+/// to be encoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nacks {
+    /// One by one, as a peer's packet lists them.
+    Listed(Vec<u32>),
+    /// Read from a receive window as the packet is encoded.
+    Holes(Holes),
+}
+
+impl Default for Nacks {
+    fn default() -> Self {
+        Self::Listed(Vec::new())
+    }
+}
+
+impl Nacks {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Listed(list) => list.len(),
+            Self::Holes(holes) => holes.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> NackIter<'_> {
+        match self {
+            Self::Listed(list) => NackIter::Listed(list.iter()),
+            Self::Holes(holes) => NackIter::Holes {
+                holes,
+                word: 0,
+                bits: holes.missing(0),
+            },
+        }
+    }
+}
+
+/// The missing sequences of a span: `from + i` for each `i < len` whose
+/// bit is clear. Bit `i` is bit `i % 64` of word `i / 64`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holes {
+    from: u32,
+    len: u16,
+    bits: [u64; HOLE_WORDS],
+}
+
+impl Holes {
+    /// The span of `len` sequences from `from`, at most [`HOLE_SPAN`];
+    /// bits at or past `len` are ignored.
+    pub fn new(from: u32, len: usize, bits: [u64; HOLE_WORDS]) -> Self {
+        Self {
+            from,
+            len: len.min(HOLE_SPAN) as u16,
+            bits,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        (0..HOLE_WORDS)
+            .map(|word| self.missing(word).count_ones() as usize)
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    // Word `word`'s missing sequences as set bits, none past `len`.
+    fn missing(&self, word: usize) -> u64 {
+        let start = word * 64;
+        let len = usize::from(self.len);
+        if word >= HOLE_WORDS || start >= len {
+            return 0;
+        }
+        let missing = !self.bits[word];
+        if len - start < 64 {
+            missing & ((1u64 << (len - start)) - 1)
+        } else {
+            missing
+        }
+    }
+}
+
+/// The sequences of [`Nacks`], ascending.
+pub enum NackIter<'a> {
+    Listed(std::slice::Iter<'a, u32>),
+    Holes {
+        holes: &'a Holes,
+        word: usize,
+        bits: u64,
+    },
+}
+
+impl Iterator for NackIter<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        match self {
+            Self::Listed(list) => list.next().copied(),
+            Self::Holes { holes, word, bits } => loop {
+                if *bits != 0 {
+                    let bit = bits.trailing_zeros();
+                    *bits &= *bits - 1;
+                    return Some(holes.from + (*word * 64) as u32 + bit);
+                }
+                if *word + 1 >= HOLE_WORDS {
+                    return None;
+                }
+                *word += 1;
+                *bits = holes.missing(*word);
+            },
+        }
+    }
 }
 
 /// The signing key is parsed once per destination and never leaves it.
@@ -381,7 +518,7 @@ impl Local {
             packet.extend(peer.as_bytes());
         } else {
             packet.push(p.nacks.len() as u8);
-            for n in &p.nacks {
+            for n in p.nacks.iter() {
                 packet.extend(n.to_be_bytes());
             }
         }
