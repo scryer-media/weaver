@@ -57,6 +57,21 @@ pub(super) async fn on_i2p(
     private: bool,
     disable_pex: bool,
 ) -> Harness {
+    let add = AddTorrentOptions {
+        disable_pex,
+        ..Default::default()
+    };
+    on_i2p_as(name, ours, private, 0x00, add).await
+}
+
+/// [`on_i2p`], holding the pieces `have` names, added with `add`.
+async fn on_i2p_as(
+    name: &str,
+    ours: &Arc<FakeEndpoint>,
+    private: bool,
+    have: u8,
+    add: AddTorrentOptions,
+) -> Harness {
     let out = TempDir::with_prefix(name).unwrap();
     let opts = SessionOptions {
         socket_factory: Arc::new(OnI2p(Arc::clone(ours))),
@@ -82,10 +97,9 @@ pub(super) async fn on_i2p(
     let add = AddTorrentOptions {
         storage_factory: Some(MemoryStorageFactory::default().clone_box()),
         trackers: Some(vec!["http://tracker.i2p/announce".to_owned()]),
-        disable_pex,
-        ..Default::default()
+        ..add
     };
-    let have = BF::from_boxed_slice(vec![0x00].into());
+    let have = BF::from_boxed_slice(vec![have].into());
     Harness::adding(session, out, torrent, crate::Checkpoint::pieces(have), add).await
 }
 
@@ -175,6 +189,26 @@ impl Harness {
         )))
         .await
     }
+
+    /// The peer sends us the I2P PEX message whose bencoded body is `body`,
+    /// read as it comes off the wire.
+    async fn send_i2p_pex_body(&self, peer: &PeerHandler, body: &[u8]) -> anyhow::Result<()> {
+        let msg: I2pPex<ByteBuf<'_>> = crate::bencode::from_bytes(body).unwrap();
+        peer.on_received_message(Message::Extended(ExtendedMessage::I2pPex(msg)))
+            .await
+    }
+}
+
+/// The body of an I2P PEX message adding `added`, written as libtorrent
+/// writes one, `dropped` and all (src/i2p_pex.cpp:339-387).
+fn i2p_pex_body(added: impl IntoIterator<Item = DestHash>) -> Vec<u8> {
+    let added: Vec<u8> = added.into_iter().flat_map(|h| *h.as_bytes()).collect();
+    let mut body = format!("d5:added{}:", added.len()).into_bytes();
+    body.extend(&added);
+    body.extend(format!("7:added.f{}:", added.len() / 32).into_bytes());
+    body.extend(vec![0; added.len() / 32]);
+    body.extend(b"7:dropped0:e");
+    body
 }
 
 /// The next I2P PEX message queued for the peer, and when.
@@ -239,15 +273,11 @@ async fn an_i2p_pex_message_adds_its_whole_entries_but_ours() {
     let h = on_i2p("i2p_pex_added", &ours, false, false).await;
     let (peer, _rx) = h.i2p_peer(hash(2), true);
     let own = ours.hash().unwrap();
-    h.send_i2p_pex(
-        &peer,
-        &I2pPex::new([own, hash(2), hash(7), hash(8)], [hash(9)]),
-    )
-    .await
-    .unwrap();
+    h.send_i2p_pex(&peer, &I2pPex::new([own, hash(2), hash(7), hash(8)]))
+        .await
+        .unwrap();
     assert!(h.knows_i2p(hash(7)));
     assert!(h.knows_i2p(hash(8)));
-    assert!(!h.knows_i2p(hash(9)));
     assert!(h.i2p_handle(own).is_none());
     let sources = h
         .peers
@@ -258,7 +288,7 @@ async fn an_i2p_pex_message_adds_its_whole_entries_but_ours() {
     let private = on_i2p("i2p_pex_private_reads", &net.endpoint(3), true, false).await;
     let (peer, _rx) = private.i2p_peer(hash(2), true);
     private
-        .send_i2p_pex(&peer, &I2pPex::new([hash(7)], []))
+        .send_i2p_pex(&peer, &I2pPex::new([hash(7)]))
         .await
         .unwrap();
     assert!(!private.knows_i2p(hash(7)));
@@ -272,7 +302,7 @@ async fn a_seventh_i2p_pex_message_within_a_minute_ends_the_connection() {
     let h = on_i2p("i2p_pex_flood", &net.endpoint(1), false, false).await;
     tokio::time::pause();
     let (peer, _rx) = h.i2p_peer(hash(2), true);
-    let msg = I2pPex::new([], []);
+    let msg = I2pPex::new([]);
     for _ in 0..6 {
         h.send_i2p_pex(&peer, &msg).await.unwrap();
     }
@@ -329,15 +359,15 @@ async fn a_second_connection_still_connecting_wakes_the_sender() {
     let _dialling = h.hold(dialled, &dtx);
     let (at, first) = next_i2p_pex(&mut rx).await;
     assert_eq!(at, before);
-    assert_eq!(first, I2pPex::new([hash(2)], []));
+    assert_eq!(first, I2pPex::new([hash(2)]));
     sender.abort();
 }
 
 // src/i2p_pex.cpp:86-148, 274-302: the torrent builds its message on its
 // own minute, from the start of the run, whether or not a connection sends
 // it; a connection sends the whole list first, then, a minute apart, the
-// torrent's message of the minute while it has changes: the peers listed
-// since the build before, and those dropped.
+// torrent's message of the minute while it adds peers: those listed since
+// the build before. A peer that left is named in no message.
 #[tokio::test]
 async fn the_whole_list_goes_first_then_the_torrents_message_a_minute_apart() {
     let net = FakeI2p::default();
@@ -356,7 +386,7 @@ async fn the_whole_list_goes_first_then_the_torrents_message_a_minute_apart() {
     let (b, _rb) = h.i2p_peer(hash(3), true);
     let held_b = h.hold(b.addr, &b.tx);
     let (start, first) = next_i2p_pex(&mut rx).await;
-    assert_eq!(first, I2pPex::new([hash(2), hash(3)], []));
+    assert_eq!(first, I2pPex::new([hash(2), hash(3)]));
 
     // The torrent built its first message at its second minute, and the
     // connection sends it at its own, a second later.
@@ -364,7 +394,7 @@ async fn the_whole_list_goes_first_then_the_torrents_message_a_minute_apart() {
     let built = h.i2p_pex_minutes(2).await;
     assert!(built > t0 && built < at, "{built:?} {at:?}");
     minutes_after(start, at, 1);
-    assert_eq!(second, I2pPex::new([hash(2), hash(3)], []));
+    assert_eq!(second, I2pPex::new([hash(2), hash(3)]));
 
     // A peer that came, and one that left.
     let (c, _rc) = h.i2p_peer(hash(4), true);
@@ -373,7 +403,7 @@ async fn the_whole_list_goes_first_then_the_torrents_message_a_minute_apart() {
     drop(held_b);
     let (third_at, third) = next_i2p_pex(&mut rx).await;
     minutes_after(at, third_at, 1);
-    assert_eq!(third, I2pPex::new([hash(4)], [hash(3)]));
+    assert_eq!(third, I2pPex::new([hash(4)]));
 
     // A minute with no change sends nothing; the next one with a change
     // does, at its minute.
@@ -382,26 +412,26 @@ async fn the_whole_list_goes_first_then_the_torrents_message_a_minute_apart() {
     let _d = h.hold(d.addr, &d.tx);
     let (at, fourth) = next_i2p_pex(&mut rx).await;
     minutes_after(third_at, at, 2);
-    assert_eq!(fourth, I2pPex::new([hash(5)], []));
+    assert_eq!(fourth, I2pPex::new([hash(5)]));
     sender.abort();
 }
 
 // src/i2p_pex.cpp:37, 116-131, 351-367: a message adds at most 50 peers.
 // The whole list stops at 50; a build that meets a 51st new peer stops
-// there, the 51st counted as listed and those after it as dropped.
+// there, the 51st counted as listed and those after it as gone.
 #[test]
 fn a_message_adds_at_most_fifty_peers() {
     let listed: Vec<DestHash> = (0..60).map(hash).collect();
-    assert_eq!(whole_list(listed.clone()).counts(), (MAX_I2P_PEX_ADDED, 0));
+    assert_eq!(whole_list(listed.clone()).count(), MAX_I2P_PEX_ADDED);
 
     let diff = I2pPexDiff::default();
     diff.tick(1, || listed[..10].to_vec());
     let first = diff.current().unwrap();
-    assert_eq!(first, I2pPex::new(listed[..10].iter().copied(), []));
+    assert_eq!(first, I2pPex::new(listed[..10].iter().copied()));
     diff.tick(1, || listed.clone());
     assert_eq!(
         diff.current().unwrap(),
-        I2pPex::new(listed[10..60].iter().copied(), [])
+        I2pPex::new(listed[10..60].iter().copied())
     );
     // Nothing changed: nothing to send.
     diff.tick(1, || listed.clone());
@@ -412,17 +442,14 @@ fn a_message_adds_at_most_fifty_peers() {
     let mut now = listed[5..].to_vec();
     now.extend(&listed[..5]);
     // 55 new, then the five listed before: the walk stops at the 51st new
-    // one, so the five are dropped.
+    // one, so the five count as gone.
     diff.tick(1, || now.clone());
-    let msg = diff.current().unwrap();
-    let mut dropped = msg_dropped(&msg);
     assert_eq!(
-        msg,
-        I2pPex::new(listed[5..55].iter().copied(), dropped.iter().copied())
+        diff.current().unwrap(),
+        I2pPex::new(listed[5..55].iter().copied())
     );
-    dropped.sort();
-    assert_eq!(dropped, listed[..5]);
-    // The 51st was counted as listed, so is not added later.
+    // The 51st was counted as listed, so is not added later; the five
+    // gone are added again.
     diff.tick(1, || now.clone());
     assert_eq!(
         diff.current().unwrap(),
@@ -430,8 +457,7 @@ fn a_message_adds_at_most_fifty_peers() {
             listed[56..60]
                 .iter()
                 .copied()
-                .chain(listed[..5].iter().copied()),
-            []
+                .chain(listed[..5].iter().copied())
         )
     );
 
@@ -441,40 +467,152 @@ fn a_message_adds_at_most_fifty_peers() {
     diff.tick(0, || unreachable!());
     assert_eq!(
         diff.current(),
-        Some(I2pPex::new(listed[..1].iter().copied(), []))
+        Some(I2pPex::new(listed[..1].iter().copied()))
     );
 }
 
-// src/i2p_pex.cpp:140-144: a message drops every peer that left since the
-// build before, however many.
+// No message names a dropped peer: libtorrent reads no `dropped` list
+// (src/i2p_pex.cpp:231-234), and i2psnark neither writes nor reads one
+// (ExtensionHandler.java:350, 410). A build that only lost peers sends
+// nothing, and no message we send has the key.
 #[test]
-fn a_message_drops_every_peer_that_left() {
-    let listed: Vec<DestHash> = (0..500u32)
-        .map(|n| DestHash::new(n.to_be_bytes().repeat(8).try_into().unwrap()))
-        .collect();
+fn no_message_names_a_dropped_peer() {
+    let listed: Vec<DestHash> = (0..40).map(hash).collect();
     let diff = I2pPexDiff::default();
-    // Each build adds fifty, and counts the 51st as listed, until one
-    // finds every peer listed before.
-    loop {
-        diff.tick(1, || listed.clone());
-        if diff.current().is_none() {
-            break;
-        }
-    }
+    diff.tick(1, || listed.clone());
+    let first = diff.current().unwrap();
+    diff.tick(1, || listed[..10].to_vec());
+    assert_eq!(diff.current(), None);
     diff.tick(1, Vec::new);
-    assert_eq!(diff.current().unwrap().counts(), (0, 500));
+    assert_eq!(diff.current(), None);
+    for msg in [first, whole_list(listed)] {
+        let mut body = Vec::new();
+        crate::bencode::bencode_serialize_to_writer(msg.as_borrowed(), &mut body).unwrap();
+        assert!(!body.windows(7).any(|w| w == b"dropped"));
+    }
 }
 
-/// The peers `msg` drops, in its order.
-fn msg_dropped(msg: &I2pPex<ByteBufOwned>) -> Vec<DestHash> {
-    let mut body = Vec::new();
-    crate::bencode::bencode_serialize_to_writer(msg.as_borrowed(), &mut body).unwrap();
-    let at = body.windows(7).position(|w| w == b"dropped").unwrap() + 7;
-    let colon = at + body[at..].iter().position(|&b| b == b':').unwrap();
-    body[colon + 1..body.len() - 1]
-        .as_chunks::<32>()
-        .0
-        .iter()
-        .map(|c| DestHash::new(*c))
-        .collect()
+// A message naming more peers than MAX_I2P_PEX_ADDED adds its first 50 and
+// ignores the rest; the connection stays. i2psnark takes no more than it
+// would send (ExtensionHandler.java:354-436), and 50 is libtorrent's
+// (src/i2p_pex.cpp:37).
+#[tokio::test]
+async fn a_message_past_fifty_peers_adds_its_first_fifty_and_keeps_the_connection() {
+    let net = FakeI2p::default();
+    let h = on_i2p("i2p_pex_capped", &net.endpoint(1), false, false).await;
+    let (peer, _rx) = h.i2p_peer(hash(2), true);
+    let named: Vec<DestHash> = (10..70).map(hash).collect();
+    h.send_i2p_pex_body(&peer, &i2p_pex_body(named.iter().copied()))
+        .await
+        .unwrap();
+    for (n, &hash) in named.iter().enumerate() {
+        assert_eq!(h.knows_i2p(hash), n < MAX_I2P_PEX_ADDED, "entry {n}");
+    }
+    // The next message is read as the first was.
+    h.send_i2p_pex_body(&peer, &i2p_pex_body([hash(80)]))
+        .await
+        .unwrap();
+    assert!(h.knows_i2p(hash(80)));
+}
+
+// Peers are taken only while the torrent wants more outgoing ones (i2psnark
+// `gotPeers` and `needOutboundPeers`, PeerCoordinator.java:594-606, 1725):
+// a finished torrent takes none, nor one at its connection limit. Neither
+// ends the connection.
+#[tokio::test]
+async fn a_torrent_that_wants_no_more_peers_takes_none_from_a_message() {
+    let net = FakeI2p::default();
+    let finished = on_i2p_as(
+        "i2p_pex_finished",
+        &net.endpoint(1),
+        false,
+        0b1100_0000,
+        AddTorrentOptions::default(),
+    )
+    .await;
+    assert!(finished.is_finished());
+    let (peer, _rx) = finished.i2p_peer(hash(2), true);
+    finished
+        .send_i2p_pex_body(&peer, &i2p_pex_body([hash(7)]))
+        .await
+        .unwrap();
+    assert!(!finished.knows_i2p(hash(7)));
+
+    let full = on_i2p_as(
+        "i2p_pex_full",
+        &net.endpoint(3),
+        false,
+        0x00,
+        AddTorrentOptions {
+            peer_limit: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (peer, _rx) = full.i2p_peer(hash(2), true);
+    let held = full.hold(peer.addr, &peer.tx);
+    full.send_i2p_pex_body(&peer, &i2p_pex_body([hash(7)]))
+        .await
+        .unwrap();
+    assert!(!full.knows_i2p(hash(7)));
+    // With room again, the next message is taken.
+    drop(held);
+    full.send_i2p_pex_body(&peer, &i2p_pex_body([hash(8)]))
+        .await
+        .unwrap();
+    assert!(full.knows_i2p(hash(8)));
+}
+
+// A private torrent on I2P has no I2P PEX either way (libtorrent
+// src/i2p_pex.cpp:176-180): the extended handshake it writes does not name
+// it, a frame of one from the peer is read as not advertised, and a peer
+// that names it is sent none, while a public torrent's is.
+#[tokio::test]
+async fn a_private_torrent_on_i2p_has_no_i2p_pex_on_the_wire() {
+    let net = FakeI2p::default();
+    let mut frame = Vec::new();
+    let body = i2p_pex_body([hash(7)]);
+    frame.extend(u32::try_from(body.len() + 2).unwrap().to_be_bytes());
+    frame.extend([20, MY_EXTENDED_I2P_PEX]);
+    frame.extend(&body);
+    let public = on_i2p("i2p_pex_wire_public", &net.endpoint(1), false, false).await;
+    let private = on_i2p("i2p_pex_wire_private", &net.endpoint(3), true, false).await;
+    tokio::time::pause();
+    for (name, private, h) in [("public", false, &public), ("private", true, &private)] {
+        let (a, mut rx) = h.i2p_peer(hash(2), true);
+        let _a = h.hold(a.addr, &a.tx);
+        let (b, _rb) = h.i2p_peer(hash(4), true);
+        let _b = h.hold(b.addr, &b.tx);
+
+        let mut ours = ExtendedHandshake::new();
+        (&a).update_my_extended_handshake(&mut ours).unwrap();
+        let mut written = vec![0; 1024];
+        let len = ExtendedMessage::Handshake(ours)
+            .serialize(&mut written, &Default::default)
+            .unwrap();
+        let names_it = written[..len].windows(9).any(|w| w == b"7:i2p_pex");
+        assert_eq!(names_it, !private, "{name}");
+
+        let advertised = h.advertised(&a);
+        let read = match Message::deserialize_advertised(&frame, &[], None, &advertised) {
+            Ok((Message::Extended(ExtendedMessage::I2pPex(pex)), _)) => Some(pex.added().count()),
+            Ok((Message::Extended(ExtendedMessage::NotAdvertised(MY_EXTENDED_I2P_PEX)), _)) => None,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(read, (!private).then_some(1), "{name}");
+
+        // The peer names i2p_pex as 7.
+        let theirs: ExtendedHandshake<ByteBuf<'_>> =
+            crate::bencode::from_bytes(b"d1:md7:i2p_pexi7eee").unwrap();
+        (&a).on_extended_handshake(&theirs).unwrap();
+        if private {
+            tokio::time::advance(3 * I2P_PEX_INTERVAL).await;
+            while let Ok(request) = rx.try_recv() {
+                assert!(!matches!(request, WriterRequest::I2pPex(_)), "{name}");
+            }
+        } else {
+            let (_, first) = next_i2p_pex(&mut rx).await;
+            assert_eq!(first, I2pPex::new([hash(2), hash(4)]), "{name}");
+        }
+    }
 }

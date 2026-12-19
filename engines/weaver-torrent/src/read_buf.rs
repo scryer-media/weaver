@@ -46,7 +46,6 @@ pub(crate) enum IoWait {
     Writing,
     WritingExtendedHandshake,
     WritingBitfield,
-    WritingI2pPex,
 }
 
 impl IoWait {
@@ -57,7 +56,6 @@ impl IoWait {
             Self::Writing => "writing",
             Self::WritingExtendedHandshake => "writing extended handshake",
             Self::WritingBitfield => "writing bitfield",
-            Self::WritingI2pPex => "writing i2p pex",
         }
     }
 
@@ -67,7 +65,6 @@ impl IoWait {
             2 => Self::Writing,
             3 => Self::WritingExtendedHandshake,
             4 => Self::WritingBitfield,
-            5 => Self::WritingI2pPex,
             _ => return None,
         })
     }

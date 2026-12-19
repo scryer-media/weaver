@@ -57,7 +57,7 @@ mod admission;
 mod blocks;
 mod disk_jobs;
 mod handler;
-mod i2p_pex;
+pub(crate) mod i2p_pex;
 mod lifecycle;
 mod on_i2p;
 mod peer_events;

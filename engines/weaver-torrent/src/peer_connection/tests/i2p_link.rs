@@ -315,11 +315,11 @@ async fn frame_starting(read: &mut BoxAsyncReadVectored, prefix: &[u8]) -> Vec<u
     }
 }
 
-// libtorrent v2.1.2 src/i2p_pex.cpp:297-316 sends an I2P PEX message of any
-// length. One longer than the writer's buffer goes out whole, as its frame
+// The longest I2P PEX message we send, MAX_I2P_PEX_ADDED peers and no
+// dropped list, fits the writer's buffer and goes out whole, as its frame
 // says, and the messages behind it follow.
 #[tokio::test(start_paused = true)]
-async fn an_i2p_pex_message_longer_than_the_writers_buffer_goes_out_whole() {
+async fn the_longest_i2p_pex_message_goes_out_whole() {
     let (a, b) = FakeI2p::pair();
     let named = Arc::new(tokio::sync::Notify::new());
     let connection = over_i2p_to(
@@ -351,13 +351,10 @@ async fn an_i2p_pex_message_longer_than_the_writers_buffer_goes_out_whole() {
 
     let peer =
         |n: u32| crate::peer_book::DestHash::new(n.to_be_bytes().repeat(8).try_into().unwrap());
-    let long = I2pPex::new((0..50).map(peer), (1000..3000).map(peer));
-    assert!(
-        long.frame_len()
-            > crate::peer_protocol::max_frame_len(None)
-                + crate::peer_protocol::PIECE_MESSAGE_DEFAULT_LEN
-    );
-    let short = I2pPex::new([peer(1)], []);
+    let most = crate::torrent_state::live::i2p_pex::MAX_I2P_PEX_ADDED as u32;
+    let long = I2pPex::new((0..most).map(peer));
+    assert!(long.frame_len() <= crate::peer_protocol::max_frame_len(None));
+    let short = I2pPex::new([peer(1)]);
     for msg in [&long, &short] {
         tx.send(WriterRequest::I2pPex(msg.clone())).unwrap();
     }

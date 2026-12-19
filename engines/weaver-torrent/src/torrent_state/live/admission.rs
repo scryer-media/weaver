@@ -905,6 +905,13 @@ impl TorrentStateLive {
         }
     }
 
+    /// Whether the torrent wants more outgoing peers: it has pieces left to
+    /// fetch and room under its connection limit (i2psnark
+    /// `needOutboundPeers`, PeerCoordinator.java:594-606).
+    pub(crate) fn wants_outgoing_peers(&self) -> bool {
+        self.connection_count() < self.peer_limit && !self.is_finished_and_no_active_streams()
+    }
+
     // A torrent wants peers, outgoing and incoming, unless it has nothing
     // left to fetch and its own upload is closed, so it has nothing to give.
     fn wants_peers(&self) -> bool {

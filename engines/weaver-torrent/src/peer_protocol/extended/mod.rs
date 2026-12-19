@@ -791,7 +791,8 @@ mod tests {
     // libtorrent v2.1.2 src/i2p_pex.cpp:195-229: an I2P PEX message is
     // judged by its length before it is read, one that is not a dictionary
     // ends the connection, and one under our id on a connection we did not
-    // advertise it on is ignored unread. Ours goes under the peer's id.
+    // advertise it on is ignored unread. Ours goes under the peer's id,
+    // with no `dropped` list.
     #[test]
     fn an_i2p_pex_message_is_judged_read_and_written_as_libtorrent_does() {
         use super::{MY_EXTENDED_I2P_PEX, i2p_pex::I2pPex};
@@ -830,7 +831,7 @@ mod tests {
             assert!(matches!(read(payload, &tcp), Ok(None)));
         }
 
-        let msg = I2pPex::new([DestHash::new([5; 32])], []);
+        let msg = I2pPex::new([DestHash::new([5; 32])]);
         let msg = Message::Extended(ExtendedMessage::I2pPex(msg.as_borrowed()));
         let mut out = [0u8; 128];
         let peer = PeerExtendedMessageIds {
@@ -840,7 +841,7 @@ mod tests {
         let len = msg.serialize(&mut out, &|| peer).unwrap();
         let mut body = b"d5:added32:".to_vec();
         body.extend([5; 32]);
-        body.extend(b"7:added.f1:\x007:dropped0:e");
+        body.extend(b"7:added.f1:\x00e");
         assert_eq!(&out[..len], &extended_frame(12, &body)[..]);
         assert!(matches!(
             msg.serialize(&mut out, &PeerExtendedMessageIds::default),
