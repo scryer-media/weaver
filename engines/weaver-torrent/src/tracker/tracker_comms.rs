@@ -1532,7 +1532,7 @@ pub struct TrackerAnnounce {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unannounced {
     /// The session speaks no protocol for its URL: a scheme it has none
-    /// for, or a tracker on I2P over anything but HTTP. libtorrent 2.1
+    /// for, or a tracker on I2P over anything but HTTP or UDP. libtorrent 2.1
     /// keeps such a tracker in the list and fails it with
     /// `errors::unsupported_url_protocol` before any lookup
     /// (udp_tracker_connection.cpp:76-87).

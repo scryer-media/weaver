@@ -121,7 +121,8 @@ pub enum TrackerStatusGql {
     /// It is not announced to.
     Disabled,
     /// It is listed and never announced to: the torrent's route speaks no
-    /// protocol for its URL, such as UDP to a tracker on I2P.
+    /// protocol for its URL, such as HTTPS to a tracker on I2P, or UDP to
+    /// one over an external I2P router.
     Unsupported,
 }
 
