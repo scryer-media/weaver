@@ -216,7 +216,13 @@ impl StateLoop {
                                 } else {
                                     metrics.unclassified.discarded(dropped.reason, size);
                                 }
-                                if dropped.error == address::Error::Busy {
+                                // A full address, by any of its tables.
+                                if matches!(
+                                    dropped.error,
+                                    address::Error::Busy
+                                        | address::Error::Sessions
+                                        | address::Error::Records
+                                ) {
                                     metrics.discard(size);
                                 }
                             }

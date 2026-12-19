@@ -221,6 +221,7 @@ impl Crypto {
             .destination(DESTINATION_RESERVE)
             .map_err(|_| Error::Busy)?;
         let address = budget.address();
+        let openings = Openings::new(Self::share_of(&budget) / INDEX_BYTES);
         Ok(Self {
             keys,
             cache: Cache::new(budget.lease_rows_per_address()),
@@ -239,7 +240,7 @@ impl Crypto {
             peers: HashMap::new(),
             timers: BTreeSet::new(),
             recent: Replay::default(),
-            openings: Openings::default(),
+            openings,
             tick: 0,
             lru: BTreeSet::new(),
             by_peer: HashMap::new(),
@@ -305,9 +306,19 @@ impl Crypto {
 
     // The Sessions bytes this address may hold beyond its reserve.
     fn share(&self) -> usize {
-        self.budget
-            .session_share_bytes()
-            .max(SHARE_FLOOR * SESSION_MAX)
+        Self::share_of(&self.budget)
+    }
+
+    fn share_of(budget: &Budget) -> usize {
+        budget.session_share_bytes().max(SHARE_FLOOR * SESSION_MAX)
+    }
+
+    // Start the opening buckets afresh.
+    #[cfg(test)]
+    fn reset_openings(&mut self) {
+        self.held -= self.openings.bytes();
+        self.openings = Openings::new(self.share() / INDEX_BYTES);
+        self.settle();
     }
 
     fn extra_bytes(&self) -> usize {
@@ -1140,8 +1151,14 @@ impl Crypto {
                 return Err(Dropped::new(Discard::LeaseSet));
             }
             let local = destination.local;
+            let before = self.openings.bytes();
             if !self.openings.admit(peer, now) {
                 return Err(Dropped::of(Error::Busy, Discard::Busy));
+            }
+            // The buckets are charged with the sessions they guard.
+            self.held = self.held + self.openings.bytes() - before;
+            if !self.settle() {
+                return Err(Dropped::of(Error::Sessions, Discard::Busy));
             }
             let displace = if self.recent.admits(now) {
                 Displace::Any
@@ -1725,7 +1742,7 @@ mod tests {
         let before = a.by_peer[&peer].clone();
         fill_replay_period(&mut a, NOW);
         // The opening rate has room; the refusal is the slot rule's.
-        a.openings = openings::Openings::default();
+        a.reset_openings();
         let mut fresh = party(&mut Simulation::new(UNIX_EPOCH).env(61), 2);
         know(&mut fresh, &a);
         let open = fresh
@@ -1826,7 +1843,7 @@ mod tests {
             .find(|id| !a.peers[id].carried)
             .unwrap();
         fill_replay_period(&mut a, NOW);
-        a.openings = openings::Openings::default();
+        a.reset_openings();
         let mut fresh = party(&mut Simulation::new(UNIX_EPOCH).env(61), 2);
         know(&mut fresh, &a);
         let open = fresh

@@ -18,9 +18,13 @@ use crate::{
     tunnels::TunnelId,
     worker::Workers,
 };
+use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
+    future::Future,
+    pin::Pin,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 use weaver_i2p_proto::{lease::Lease, streaming::Local};
@@ -118,6 +122,43 @@ struct Refresh {
     datagrams: Vec<Outgoing>,
 }
 
+/// Lease set lookups one address has out at once. The transport's lookup
+/// mailbox and validation jobs are sized for this many.
+const LOOKUPS: usize = PENDING;
+
+/// What one pending dial holds: its row, deadline and wait entries, the
+/// caller's two answer channels and its watch in the closed set.
+pub(crate) const DIAL_BYTES: usize = (size_of::<u64>() + size_of::<Dial>()) * 8 / 7
+    + size_of::<(Instant, u64)>()
+    + 24
+    + size_of::<u64>()
+    + 2 * 64
+    + size_of::<Result<Opened>>()
+    + 128;
+
+// A destination being looked up: the dials and the deferred traffic that
+// wait for its lease set, and whether its lookup has gone out.
+#[derive(Default)]
+struct Looking {
+    dials: Vec<u64>,
+    refresh: Option<Refresh>,
+    sent: bool,
+}
+
+// Resolves with the dial's id once its caller has gone.
+struct Gone {
+    id: u64,
+    caller: oneshot::Receiver<()>,
+}
+
+impl Future for Gone {
+    type Output = u64;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u64> {
+        let id = self.id;
+        Pin::new(&mut self.caller).poll(cx).map(|_| id)
+    }
+}
+
 pub(super) struct Pump<E> {
     route: Route,
     counts: Arc<crate::driver::metrics::AddressBytes>,
@@ -138,12 +179,21 @@ pub(super) struct Pump<E> {
     endpoint: Endpoint,
     incoming: Option<mpsc::Sender<(DestHash, Opened)>>,
     listening: watch::Sender<bool>,
-    waiting: HashMap<DestHash, Vec<Dial>>,
-    refresh: HashMap<DestHash, Refresh>,
+    // Pending dials by id, each in the deadline order until answered.
+    dials: HashMap<u64, Dial>,
+    next_dial: u64,
+    dial_limit: usize,
+    deadlines: BTreeSet<(Instant, u64)>,
+    // Dials whose callers may leave; each fires once.
+    gone: FuturesUnordered<Gone>,
+    by_stream: HashMap<u32, u64>,
+    looking: HashMap<DestHash, Looking>,
+    // Destinations waiting for a free lookup, in arrival order.
+    lookup_queue: VecDeque<DestHash>,
+    lookups: usize,
     deferred: usize,
-    queued: usize,
-    connecting: HashMap<u32, (Opened, Dial)>,
-    wake: Option<Instant>,
+    deferred_datagrams: usize,
+    datagram_limit: usize,
     leases: watch::Receiver<LeaseState>,
     renewal: Option<Instant>,
     reply: Option<oneshot::Sender<Result<Bytes>>>,
@@ -157,6 +207,9 @@ struct Dial {
     until: Instant,
     port: u16,
     reply: oneshot::Sender<Result<Opened>>,
+    // The open stream, once its SYN is out.
+    stream: Option<(u32, Opened)>,
+    _charge: Charge,
 }
 
 fn seconds(env: &impl Env) -> Result<u32> {
@@ -228,6 +281,8 @@ impl<E: Env + Sync> Pump<E> {
         let (listening, _status) = watch::channel(false);
         let owner = crypto.keys.hash;
         let charge = Arc::new(charge);
+        let dial_limit = handle.budget.dials_per_address();
+        let datagram_limit = handle.budget.datagrams_per_address();
         Ok((
             Self {
                 route: handle.route.clone(),
@@ -246,14 +301,20 @@ impl<E: Env + Sync> Pump<E> {
                 endpoint: open.endpoint,
                 incoming: None,
                 listening,
-                waiting: HashMap::new(),
-                refresh: HashMap::new(),
+                dials: HashMap::new(),
+                next_dial: 0,
+                dial_limit,
+                deadlines: BTreeSet::new(),
+                gone: FuturesUnordered::new(),
+                by_stream: HashMap::new(),
+                looking: HashMap::new(),
+                lookup_queue: VecDeque::new(),
+                lookups: 0,
                 deferred: 0,
-                wake: None,
+                deferred_datagrams: 0,
+                datagram_limit,
                 leases: updates,
                 renewal: None,
-                queued: 0,
-                connecting: HashMap::new(),
                 reply: Some(open.reply),
                 output,
                 input: rx,
@@ -298,82 +359,107 @@ impl<E: Env + Sync> Pump<E> {
         result
     }
 
-    fn dial(&mut self, destination: Bytes, dial: Dial) {
+    // Send the SYN of dial `id` to `destination`.
+    fn dial(&mut self, destination: Bytes, id: u64) {
+        let Some(dial) = self.dials.get_mut(&id) else {
+            return;
+        };
         if dial.reply.is_closed() {
+            self.end(id);
             return;
         }
         match self
             .streams
             .open(self.env.as_mut().unwrap(), destination, 0, dial.port)
         {
-            Ok((id, stream)) => {
-                self.connecting.insert(id, (stream, dial));
+            Ok((stream, opened)) => {
+                dial.stream = Some((stream, opened));
+                self.by_stream.insert(stream, id);
             }
-            Err(_) => {
-                let _ = dial.reply.send(Err(Error::Busy));
-            }
+            Err(_) => self.answer(id, Err(Error::Busy)),
         }
     }
 
-    fn expire_dials(&mut self, now: Instant) {
-        if self.wake.is_none_or(|at| now < at) {
-            return;
+    // Take dial `id` out of every index. Its stream, if any, is the
+    // caller's to keep or to reset.
+    fn take(&mut self, id: u64) -> Option<Dial> {
+        let dial = self.dials.remove(&id)?;
+        self.deadlines.remove(&(dial.until, id));
+        if let Some((stream, _)) = &dial.stream {
+            self.by_stream.remove(stream);
         }
-        let mut next = None;
-        let mut expired = |dial: &Dial| {
-            if dial.until <= now || dial.reply.is_closed() {
-                return true;
-            }
-            next = Some(next.map_or(dial.until, |at: Instant| at.min(dial.until)));
-            false
-        };
-        self.waiting.retain(|_, dials| {
-            for dial in dials.extract_if(.., |dial| expired(dial)) {
-                self.queued -= 1;
-                let _ = dial.reply.send(Err(Error::Open(Unreached::NoReply)));
-            }
-            !dials.is_empty()
-        });
-        for (id, (_, dial)) in self.connecting.extract_if(|_, (_, dial)| expired(dial)) {
-            self.streams.abandon(id);
-            let _ = dial.reply.send(Err(Error::Open(Unreached::Unanswered)));
-        }
-        self.wake = next;
+        Some(dial)
     }
 
-    // Ready once a caller has dropped its side of a dial. At most PENDING
-    // dials are queued or connecting, so each poll costs a bounded scan.
-    fn poll_gone(
-        waiting: &mut HashMap<DestHash, Vec<Dial>>,
-        connecting: &mut HashMap<u32, (Opened, Dial)>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        let mut dials = waiting
-            .values_mut()
-            .flatten()
-            .chain(connecting.values_mut().map(|(_, dial)| dial));
-        if dials.any(|dial| dial.reply.poll_closed(cx).is_ready()) {
-            std::task::Poll::Ready(())
-        } else {
-            std::task::Poll::Pending
+    fn answer(&mut self, id: u64, result: Result<Opened>) {
+        if let Some(dial) = self.take(id) {
+            let _ = dial.reply.send(result);
         }
     }
 
-    // A caller that gave up bounds its dial: free the dial now, and reset
-    // a stream whose SYN went out, rather than wait for DIAL_TIMEOUT.
-    fn drop_gone(&mut self) {
-        self.waiting.retain(|_, dials| {
-            let before = dials.len();
-            dials.retain(|dial| !dial.reply.is_closed());
-            self.queued -= before - dials.len();
-            !dials.is_empty()
-        });
-        for (id, _) in self
-            .connecting
-            .extract_if(|_, (_, dial)| dial.reply.is_closed())
+    // Free dial `id` without an answer, resetting a stream whose SYN went
+    // out, rather than wait for DIAL_TIMEOUT.
+    fn end(&mut self, id: u64) {
+        if let Some(Dial {
+            stream: Some((stream, _)),
+            ..
+        }) = self.take(id)
         {
-            self.streams.abandon(id);
+            self.streams.abandon(stream);
         }
+    }
+
+    fn wake(&self) -> Option<Instant> {
+        self.deadlines.first().map(|&(at, _)| at)
+    }
+
+    // Answer every dial whose deadline has passed, in deadline order.
+    fn expire_dials(&mut self, now: Instant) {
+        while let Some(&(at, id)) = self.deadlines.first()
+            && at <= now
+        {
+            let Some(dial) = self.take(id) else {
+                continue;
+            };
+            let cause = match dial.stream {
+                Some((stream, _)) => {
+                    self.streams.abandon(stream);
+                    Unreached::Unanswered
+                }
+                None => Unreached::NoReply,
+            };
+            let _ = dial.reply.send(Err(Error::Open(cause)));
+        }
+    }
+
+    fn poll_gone(gone: &mut FuturesUnordered<Gone>, cx: &mut Context<'_>) -> Poll<u64> {
+        match gone.poll_next_unpin(cx) {
+            Poll::Ready(Some(id)) => Poll::Ready(id),
+            Poll::Ready(None) | Poll::Pending => Poll::Pending,
+        }
+    }
+
+    // Send queued lookups while the window has room.
+    async fn send_lookups(&mut self) -> Result<()> {
+        while self.lookups < LOOKUPS
+            && let Some(peer) = self.lookup_queue.pop_front()
+        {
+            let Some(looking) = self.looking.get_mut(&peer).filter(|l| !l.sent) else {
+                continue;
+            };
+            // Every dial for it may have ended while it waited.
+            if !looking.dials.iter().any(|id| self.dials.contains_key(id)) {
+                self.looking.remove(&peer);
+                continue;
+            }
+            looking.sent = true;
+            self.lookups += 1;
+            self.output
+                .send(Out::Lookup(peer))
+                .await
+                .map_err(|_| Error::Down)?;
+        }
+        Ok(())
     }
 
     fn finish(&mut self) {
@@ -388,7 +474,9 @@ impl<E: Env + Sync> Pump<E> {
             }
         }
         while let Some(id) = self.streams.completed() {
-            if let Some((stream, dial)) = self.connecting.remove(&id) {
+            if let Some(dial) = self.by_stream.get(&id).copied().and_then(|d| self.take(d))
+                && let Some((_, stream)) = dial.stream
+            {
                 if !self.streams.is_established(id).unwrap_or(false) {
                     let _ = dial.reply.send(Err(Error::Open(Unreached::Unanswered)));
                 } else if let Err(Ok(stream)) = dial.reply.send(Ok(stream)) {
@@ -428,31 +516,52 @@ impl<E: Env + Sync> Pump<E> {
                 }
                 let _ = reply.send(result);
             }
-            Command::Connect { peer, port, reply } => {
+            Command::Connect {
+                peer,
+                port,
+                reply,
+                gone,
+            } => {
                 if reply.is_closed() {
                     return Ok(());
                 }
-                if self.queued + self.connecting.len() + self.refresh.len() >= PENDING {
+                // A full table refuses new dials; the pending ones go on.
+                let charge = (self.dials.len() < self.dial_limit)
+                    .then(|| {
+                        let budget = &self.crypto.as_ref().unwrap().budget;
+                        budget.charge(Class::Control, DIAL_BYTES).ok()
+                    })
+                    .flatten();
+                let Some(charge) = charge else {
                     let _ = reply.send(Err(Error::Busy));
                     return Ok(());
-                }
+                };
                 let until = self.env.as_ref().unwrap().now() + DIAL_TIMEOUT;
-                self.wake = Some(self.wake.map_or(until, |at| at.min(until)));
-                let dial = Dial { port, reply, until };
+                let id = self.next_dial;
+                self.next_dial += 1;
+                self.dials.insert(
+                    id,
+                    Dial {
+                        port,
+                        reply,
+                        until,
+                        stream: None,
+                        _charge: charge,
+                    },
+                );
+                self.deadlines.insert((until, id));
+                self.gone.push(Gone { id, caller: gone });
                 if let Some(record) = self.crypto.as_mut().unwrap().cache.get(peer, now) {
                     let dest = record.destination.clone();
                     self.crypto.as_mut().unwrap().cache.protect(peer);
-                    self.dial(dest, dial);
+                    self.dial(dest, id);
                 } else {
-                    let waiting = self.waiting.entry(peer).or_default();
-                    if waiting.is_empty() && !self.refresh.contains_key(&peer) {
-                        self.output
-                            .send(Out::Lookup(peer))
-                            .await
-                            .map_err(|_| Error::Down)?
+                    let looking = self.looking.entry(peer).or_default();
+                    if looking.dials.is_empty() && looking.refresh.is_none() {
+                        self.lookup_queue.push_back(peer);
                     }
-                    waiting.push(dial);
-                    self.queued += 1;
+                    looking.dials.push(id);
+                    self.send_lookups().await?;
                 }
             }
             Command::BindDatagrams {
@@ -488,9 +597,10 @@ impl<E: Env + Sync> Pump<E> {
         let peer = item.peer;
         let now = seconds(self.env.as_ref().unwrap())?;
         if self.crypto.as_mut().unwrap().cache.get(peer, now).is_none() {
-            if self.deferred < PENDING && self.request_refresh(peer).await? {
-                self.refresh.get_mut(&peer).unwrap().datagrams.push(item);
-                self.deferred += 1;
+            if self.deferred_datagrams < self.datagram_limit && self.request_refresh(peer).await? {
+                let looking = self.looking.get_mut(&peer).unwrap();
+                looking.refresh.get_or_insert_default().datagrams.push(item);
+                self.deferred_datagrams += 1;
             } else {
                 self.ports.lost(DatagramLoss::Busy);
             }
@@ -556,20 +666,46 @@ impl<E: Env + Sync> Pump<E> {
             .map_err(|_| Error::Busy)
     }
 
+    // Traffic for `peer` may wait for its lease set: true once its lookup
+    // is out. Unpaced traffic is never queued behind the lookup window.
     async fn request_refresh(&mut self, peer: DestHash) -> Result<bool> {
-        if self.refresh.contains_key(&peer) {
+        if let Some(looking) = self.looking.get_mut(&peer) {
+            if !looking.sent {
+                if self.lookups >= LOOKUPS {
+                    return Ok(false);
+                }
+                // Its dials wait in the queue; send it now instead. The
+                // queue skips it when it comes up.
+                looking.sent = true;
+                self.lookups += 1;
+                self.output
+                    .send(Out::Lookup(peer))
+                    .await
+                    .map_err(|_| Error::Down)?;
+            }
+            self.looking
+                .get_mut(&peer)
+                .unwrap()
+                .refresh
+                .get_or_insert_default();
             return Ok(true);
         }
-        if self.queued + self.connecting.len() + self.refresh.len() >= PENDING {
+        if self.lookups >= LOOKUPS {
             return Ok(false);
         }
-        if !self.waiting.contains_key(&peer) {
-            self.output
-                .send(Out::Lookup(peer))
-                .await
-                .map_err(|_| Error::Down)?;
-        }
-        self.refresh.insert(peer, Refresh::default());
+        self.output
+            .send(Out::Lookup(peer))
+            .await
+            .map_err(|_| Error::Down)?;
+        self.lookups += 1;
+        self.looking.insert(
+            peer,
+            Looking {
+                refresh: Some(Refresh::default()),
+                sent: true,
+                ..Looking::default()
+            },
+        );
         Ok(true)
     }
 
@@ -590,9 +726,14 @@ impl<E: Env + Sync> Pump<E> {
             if !self.request_refresh(peer).await? || dispatch.is_some() {
                 return Ok(());
             }
-            let refresh = self.refresh.get_mut(&peer).unwrap();
+            let refresh = self
+                .looking
+                .get_mut(&peer)
+                .unwrap()
+                .refresh
+                .get_or_insert_default();
             match data {
-                Some(item) if self.deferred < PENDING => {
+                Some(item) if self.deferred < self.dial_limit => {
                     refresh.items.push(item);
                     self.deferred += 1;
                 }
@@ -840,15 +981,18 @@ impl<E: Env + Sync> Pump<E> {
     async fn event(&mut self, event: Input) -> Result<()> {
         match event {
             Input::Lookup(peer, wire) => {
-                let dials = self.waiting.remove(&peer).unwrap_or_default();
-                let deferred = self.refresh.remove(&peer);
-                self.deferred -= deferred
-                    .as_ref()
-                    .map_or(0, |r| r.items.len() + r.datagrams.len());
-                if dials.is_empty() && deferred.is_none() {
+                if !self.looking.get(&peer).is_some_and(|l| l.sent) {
                     return Ok(());
-                };
-                self.queued -= dials.len();
+                }
+                let looking = self.looking.remove(&peer).unwrap();
+                self.lookups -= 1;
+                self.send_lookups().await?;
+                let dials = looking.dials;
+                let deferred = looking.refresh;
+                if let Some(refresh) = &deferred {
+                    self.deferred -= refresh.items.len();
+                    self.deferred_datagrams -= refresh.datagrams.len();
+                }
                 let now = seconds(self.env.as_ref().unwrap())?;
                 let result = wire.and_then(|record| {
                     self.crypto
@@ -889,12 +1033,10 @@ impl<E: Env + Sync> Pump<E> {
                     }
                     self.report_datagrams();
                 }
-                for dial in dials {
+                for id in dials {
                     match &result {
-                        Ok(dest) => self.dial(dest.clone(), dial),
-                        Err(e) => {
-                            let _ = dial.reply.send(Err(*e));
-                        }
+                        Ok(dest) => self.dial(dest.clone(), id),
+                        Err(e) => self.answer(id, Err(*e)),
                     }
                 }
             }
@@ -1063,7 +1205,7 @@ impl<E: Env + Sync> Pump<E> {
                 .into_iter()
                 .chain(self.streams.next_deadline())
                 .chain(self.renewal)
-                .chain(self.wake)
+                .chain(self.wake())
                 .min();
             tokio::select! {
                 changed=self.leases.changed(), if self.renewal.is_none()=>{
@@ -1087,7 +1229,7 @@ impl<E: Env + Sync> Pump<E> {
                         let _=tx.reserve().await;
                     }
                 }, if self.streams.awaiting_accept() && self.incoming.is_some()=>{},
-                _=std::future::poll_fn(|cx| Self::poll_gone(&mut self.waiting, &mut self.connecting, cx)), if self.queued + self.connecting.len() > 0=>self.drop_gone(),
+                id=std::future::poll_fn(|cx| Self::poll_gone(&mut self.gone, cx)), if !self.gone.is_empty()=>self.end(id),
                 _=timer(deadline,instant)=>{},
                 _=async{if let Some(tx)=&self.incoming{tx.closed().await}else{std::future::pending().await}}=>self.close_listener(),
             }

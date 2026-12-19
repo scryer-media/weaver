@@ -77,20 +77,42 @@ impl Fixture {
             _handle,
         }
     }
-    async fn dial(&mut self, peer: DestHash) -> oneshot::Receiver<Result<Opened>> {
+    async fn dial(&mut self, peer: DestHash) -> Caller {
         let (reply, rx) = oneshot::channel();
+        let (waiting, gone) = oneshot::channel();
         self.pump
             .command(
                 Command::Connect {
                     peer,
                     port: 9,
                     reply,
+                    gone,
                 },
                 NOW,
             )
             .await
             .unwrap();
-        rx
+        Caller {
+            answer: rx,
+            _waiting: waiting,
+        }
+    }
+}
+
+// A dial's caller: dropping it is the caller leaving.
+struct Caller {
+    answer: oneshot::Receiver<Result<Opened>>,
+    _waiting: oneshot::Sender<()>,
+}
+
+impl std::future::IntoFuture for Caller {
+    type Output = std::result::Result<Result<Opened>, oneshot::error::RecvError>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output>>>;
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let _waiting = self._waiting;
+            self.answer.await
+        })
     }
 }
 
@@ -208,24 +230,47 @@ async fn publication_burst_retries_only_the_last_set_when_the_clock_catches_up()
     assert_eq!(record.published(), NOW + 17);
 }
 
+// The pending table holds the address's share of Control bytes in dials.
+// One more is refused at once; the pending ones are untouched, and
+// expiry answers every one and frees its charge.
 #[tokio::test]
 async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
-    let mut f = Fixture::new().await;
+    // A second address halves the share, so the table's limit, not the
+    // other Control users, is what refuses.
+    let budget = Budget::new(64).unwrap();
+    let _other = budget.address();
+    let mut f = Fixture::with_budget(budget).await;
     let peer = DestHash::new([4; 32]);
+    let limit = f.budget.dials_per_address();
+    assert_eq!(f.pump.dial_limit, limit);
+    let before = f.budget.used(Class::Control);
     let mut replies = Vec::new();
-    for _ in 0..PENDING {
+    for _ in 0..limit {
         replies.push(f.dial(peer).await);
     }
+    let held = f.budget.used(Class::Control) - before;
+    eprintln!("IDLE dial {} bytes, {limit} dials", held / limit);
+    assert_eq!(held, limit * DIAL_BYTES);
+    assert!(DIAL_BYTES <= 1024);
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));
     assert!(f.port.out.try_recv().is_err());
     assert!(matches!(f.dial(peer).await.await, Ok(Err(Error::Busy))));
+    assert_eq!(f.pump.dials.len(), limit);
     f.sim.advance(DIAL_TIMEOUT);
     f.pump.expire_dials(f.pump.env.as_ref().unwrap().now());
-    assert_eq!(f.pump.queued, 0);
-    assert!(f.pump.waiting.is_empty());
+    assert!(f.pump.dials.is_empty());
+    assert!(f.pump.deadlines.is_empty());
+    assert_eq!(f.budget.used(Class::Control), before);
     for rx in replies {
         assert!(matches!(rx.await, Ok(Err(Error::Open(Unreached::NoReply)))));
     }
+    // The lookup still out answers into an empty wait, and the next dial
+    // asks again.
+    f.pump
+        .event(Input::Lookup(peer, Err(Error::Unreachable)))
+        .await
+        .unwrap();
+    assert!(f.pump.looking.is_empty());
     let retry = f.dial(peer).await;
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));
     f.pump
@@ -233,6 +278,47 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
         .await
         .unwrap();
     assert!(matches!(retry.await, Ok(Err(Error::Unreachable))));
+}
+
+// Lookups go out at most LOOKUPS at a time; the rest wait in arrival
+// order and go out as answers come back.
+#[tokio::test]
+async fn lookups_beyond_the_window_wait_in_order() {
+    let mut f = Fixture::new().await;
+    let peer = |n: usize| {
+        let mut hash = [7; 32];
+        hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        DestHash::new(hash)
+    };
+    let mut callers = Vec::new();
+    for n in 0..LOOKUPS + 2 {
+        callers.push(f.dial(peer(n)).await);
+    }
+    for n in 0..LOOKUPS {
+        assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == peer(n)));
+    }
+    assert!(f.port.out.try_recv().is_err());
+    assert_eq!(f.pump.lookups, LOOKUPS);
+    // A caller that leaves while queued gives up its turn.
+    drop(callers.remove(LOOKUPS));
+    let left = loop {
+        let id = f.pump.gone.next().await.unwrap();
+        if f.pump.dials.contains_key(&id) {
+            break id;
+        }
+    };
+    f.pump.end(left);
+    f.pump
+        .event(Input::Lookup(peer(0), Err(Error::Unreachable)))
+        .await
+        .unwrap();
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == peer(LOOKUPS + 1)));
+    assert!(f.port.out.try_recv().is_err());
+    assert!(matches!(
+        callers.remove(0).await,
+        Ok(Err(Error::Unreachable))
+    ));
+    assert_eq!(f.pump.lookups, LOOKUPS);
 }
 
 #[tokio::test]
@@ -415,7 +501,7 @@ async fn expired_dispatch_coalesces_lookup_without_replaying_the_old_segment() {
         .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))
         .await
         .unwrap();
-    assert!(f.pump.refresh.is_empty());
+    assert!(f.pump.looking.is_empty());
     assert!(f.port.out.try_recv().is_err());
 }
 
@@ -470,7 +556,7 @@ async fn a_stream_near_the_lease_end_refreshes_before_it() {
         .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))
         .await
         .unwrap();
-    assert!(f.pump.refresh.is_empty());
+    assert!(f.pump.looking.is_empty());
     // Past the old end, sending goes on to the new leases.
     f.sim.advance(Duration::from_secs(60));
     assert_eq!(f.control(keys.hash).await.unwrap().expires, now + 600);
@@ -503,7 +589,7 @@ async fn a_destination_without_a_stream_is_not_looked_up() {
     f.stream_send(busy.hash, 30).await;
     assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == busy.hash));
     assert!(f.port.out.try_recv().is_err());
-    assert!(!f.pump.refresh.contains_key(&idle.hash));
+    assert!(!f.pump.looking.contains_key(&idle.hash));
 }
 
 #[tokio::test]
@@ -554,7 +640,7 @@ async fn expired_lease_refreshes_once_and_deferred_send_survives_control_pressur
     );
     drop(hold);
     event.await.unwrap();
-    assert!(f.pump.refresh.is_empty());
+    assert!(f.pump.looking.is_empty());
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Packet(packet,_)) if packet.peer==keys.hash));
     assert!(f.port.out.try_recv().is_err());
 }
@@ -680,7 +766,7 @@ async fn a_dial_whose_caller_left_before_the_answer_resets_the_peer_and_frees_th
     let mut f = Fixture::new().await;
     let mut remote = remote_peer(&mut f, 321);
     let caller = f.dial(remote.keys.hash).await;
-    let id = *f.pump.connecting.keys().next().unwrap();
+    let id = *f.pump.by_stream.keys().next().unwrap();
     // The SYN has left; its answer has not arrived.
     let (syn, _) = f.pump.next_stream().await.unwrap().unwrap();
     assert!(!syn.data.is_empty());
@@ -693,7 +779,7 @@ async fn a_dial_whose_caller_left_before_the_answer_resets_the_peer_and_frees_th
     let reset = received_stream_packet(&f, &mut remote, out);
     assert!(reset.reset);
     assert_eq!((reset.send_id, reset.receive_id), (0, id));
-    assert!(f.pump.connecting.is_empty());
+    assert!(f.pump.by_stream.is_empty() && f.pump.dials.is_empty());
     assert_eq!(f.pump.streams.stream_count(), 0);
     assert!(f.port.out.try_recv().is_err());
 }
@@ -704,7 +790,7 @@ async fn a_stream_answered_after_its_caller_left_is_reset_not_kept_open() {
     let mut remote = remote_peer(&mut f, 322);
     let mut env = f.sim.env(323);
     let caller = f.dial(remote.keys.hash).await;
-    let id = *f.pump.connecting.keys().next().unwrap();
+    let id = *f.pump.by_stream.keys().next().unwrap();
     let (syn, _) = f.pump.next_stream().await.unwrap().unwrap();
     // The peer accepts the SYN and answers it.
     let budget = Budget::configured(64).unwrap();
@@ -729,7 +815,7 @@ async fn a_stream_answered_after_its_caller_left_is_reset_not_kept_open() {
     // The answer completes the dial; the pump finds the caller gone and
     // answers the peer's new session with the reset at once.
     f.pump.event(Input::Packet(wire, charge)).await.unwrap();
-    assert!(f.pump.connecting.is_empty());
+    assert!(f.pump.by_stream.is_empty() && f.pump.dials.is_empty());
     assert_eq!(f.pump.streams.stream_count(), 0);
     let out = f.port.out.try_recv().unwrap();
     let reset = received_stream_packet(&f, &mut remote, out);
@@ -924,13 +1010,13 @@ mod datagram_ports {
         }
         assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == keys.hash));
         assert!(f.port.out.try_recv().is_err());
-        assert_eq!(f.pump.deferred, 2);
+        assert_eq!(f.pump.deferred_datagrams, 2);
         f.pump
             .event(Input::Lookup(keys.hash, Err(Error::Unreachable)))
             .await
             .unwrap();
-        assert_eq!(f.pump.deferred, 0);
-        assert!(f.pump.refresh.is_empty());
+        assert_eq!(f.pump.deferred_datagrams, 0);
+        assert!(f.pump.looking.is_empty());
         let events = f.pump.crypto.as_mut().unwrap().events.take();
         assert!(events.contains(&Event::Datagram(Moved::Dropped {
             loss: DatagramLoss::Unreachable,
@@ -950,7 +1036,7 @@ mod datagram_ports {
             .await
             .unwrap();
         assert!(matches!(f.port.out.try_recv(), Ok(Out::Packet(p, _)) if p.peer == keys.hash));
-        assert_eq!(f.pump.deferred, 0);
+        assert_eq!(f.pump.deferred_datagrams, 0);
     }
 }
 

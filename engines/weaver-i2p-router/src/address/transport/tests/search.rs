@@ -532,15 +532,17 @@ async fn full_packet_queues_allow_replacement_and_only_the_latest_publication() 
     let mut pending = Vec::new();
     for i in 0..PENDING {
         let (reply, rx) = oneshot::channel();
+        let (waiting, gone) = oneshot::channel::<()>();
         f._address
             .tx
             .try_send(Command::Connect {
                 peer: DestHash::new([i as u8; 32]),
                 port: 1,
                 reply,
+                gone,
             })
             .unwrap();
-        pending.push(rx);
+        pending.push((rx, waiting));
     }
     poll_fn(|cx| {
         assert!(f.addr.poll_pump(cx).is_pending());

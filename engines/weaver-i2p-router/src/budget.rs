@@ -412,6 +412,21 @@ impl Budget {
             .max(1)
     }
 
+    /// The dials one address may hold pending: its even share of the
+    /// general Control bytes at `DIAL_BYTES` each, and always at least one.
+    pub(crate) fn dials_per_address(&self) -> usize {
+        self.share(Class::Control, crate::address::DIAL_BYTES)
+            .max(1)
+    }
+
+    /// The datagrams one address may hold, waiting to be sent or read:
+    /// its even share of the general Streams bytes at the largest
+    /// payload, and always at least one.
+    pub(crate) fn datagrams_per_address(&self) -> usize {
+        self.share(Class::Streams, crate::address::MAX_PAYLOAD)
+            .max(1)
+    }
+
     /// The streams one address may hold: its even share of the general
     /// Streams bytes, at `STREAM_BYTES` each, and always at least one.
     pub(crate) fn streams_per_address(&self) -> usize {

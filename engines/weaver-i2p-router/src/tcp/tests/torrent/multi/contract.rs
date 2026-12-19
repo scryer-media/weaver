@@ -214,7 +214,7 @@ fn shape(value: linked::address::Shape) -> Shape {
 }
 fn error(value: address::Error) -> Error {
     match value {
-        address::Error::Busy => Error::Busy,
+        address::Error::Busy | address::Error::Sessions | address::Error::Records => Error::Busy,
         address::Error::Down | address::Error::Random => Error::Down,
         address::Error::Settings => Error::Settings,
         address::Error::Listener => Error::Listener,
@@ -284,6 +284,9 @@ async fn forward(mut session: Session, address: &AddressHandle, state: &Controls
                         Err(e)=>{let _=reply.send(Err(error(e)));}
                     }
                 }
+                // The linked contract carries streams only; a dropped reply
+                // answers a datagram operation as unavailable.
+                Some(Operation::BindDatagrams{..} | Operation::SendDatagram{..})=>{}
             },
             Some(done)=listeners.join_next()=>done.unwrap(),
         }

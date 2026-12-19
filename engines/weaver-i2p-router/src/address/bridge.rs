@@ -80,7 +80,9 @@ impl Session {
             command=self.0.commands.recv()=>command?,
         };
         Some(match command {
-            Command::Connect { peer, port, reply } => Operation::Connect {
+            Command::Connect {
+                peer, port, reply, ..
+            } => Operation::Connect {
                 peer: *peer.as_bytes(),
                 port,
                 reply,

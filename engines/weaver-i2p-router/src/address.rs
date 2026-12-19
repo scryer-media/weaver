@@ -30,6 +30,7 @@ mod datagrams;
 mod pump;
 mod records;
 mod sessions;
+pub(crate) use pump::DIAL_BYTES;
 pub(crate) use records::PEER_BYTES;
 pub(crate) use sessions::DESTINATION_RESERVE;
 pub(crate) mod transport;
@@ -233,6 +234,8 @@ pub(crate) enum Command {
         peer: DestHash,
         port: u16,
         reply: oneshot::Sender<Result<Opened>>,
+        /// Closes when the caller stops waiting.
+        gone: oneshot::Receiver<()>,
     },
     Listen {
         incoming: mpsc::Sender<(DestHash, Opened)>,
@@ -393,8 +396,15 @@ impl AddressHandle {
     pub async fn connect_hash(&self, peer: DestHash, port: u16) -> Result<Opened> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
+        // Held until this call returns or is dropped.
+        let (_waiting, gone) = oneshot::channel();
         self.tx
-            .try_send(Command::Connect { peer, port, reply })
+            .try_send(Command::Connect {
+                peer,
+                port,
+                reply,
+                gone,
+            })
             .map_err(admission)?;
         tokio::select! {
             result=self.receive(rx)=>result,
