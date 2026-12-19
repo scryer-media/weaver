@@ -188,7 +188,7 @@ fn a_peer_record_must_be_current_while_a_reseed_and_our_store_bring_back_old_one
 #[test]
 fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
     let budget = Budget::new(64).unwrap();
-    let mut dir = Directory(Records::new(budget.clone(), 2, None).unwrap());
+    let mut dir = Directory(Records::new(budget.clone(), 2, None, None).unwrap());
     let a = ssu_floodfill(1, 1000);
     let b = ssu_floodfill(2, 2000);
     let (ah, bh) = (a.hash(), b.hash());
@@ -207,6 +207,7 @@ fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
     let delta = dir.changes();
     assert_eq!(delta.routers.len(), 2);
     assert_eq!(delta.routers_removed, [bh]);
+    dir.changes();
     dir.saved();
     dir.expire(MAX_AGE_SECS * 1000 + 4000);
     assert_eq!(dir.changes().routers_removed, [ah]);
@@ -218,7 +219,7 @@ fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
 #[test]
 fn first_reachable_seed_survives_newer_incompatible_rows_and_persists_at_capacity() {
     let budget = Budget::configured(64).unwrap();
-    let mut dir = Directory(Records::new(budget, 3, Some(ipv4(Generation(1)))).unwrap());
+    let mut dir = Directory(Records::new(budget, 3, Some(ipv4(Generation(1))), None).unwrap());
     let old = ssu_floodfill(1, 2000);
     let removed = old.hash();
     dir.restore(old).unwrap();
@@ -233,6 +234,7 @@ fn first_reachable_seed_survives_newer_incompatible_rows_and_persists_at_capacit
     assert_eq!(delta.routers_removed, [removed]);
     assert_eq!(delta.routers.len(), 1);
     assert_eq!(delta.routers[0].hash, key);
+    dir.changes();
     dir.saved();
     assert!(dir.changes().is_empty());
     assert!(dir.bootstrap(ssu_floodfill(5, 5000)).unwrap());
@@ -254,6 +256,7 @@ fn pinned_rows_behind_the_only_dialable_floodfill_survive_slot_rotation() {
     for id in 2..=crate::driver::MIN_KNOWN {
         dir.direct(peer(id as u8, 3000, b"R")).unwrap();
     }
+    dir.changes();
     dir.saved();
     let pinned = [80, 81].map(|id| {
         let row = peer(id, 2000, b"R");
@@ -261,6 +264,7 @@ fn pinned_rows_behind_the_only_dialable_floodfill_survive_slot_rotation() {
         dir.direct(row).unwrap();
         hash
     });
+    dir.changes();
     let _wires = dir.checkpoint_wires();
     assert_eq!(_wires.len(), pinned.len());
     let class = Class::Directory;
@@ -307,7 +311,7 @@ fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
         .collect();
     assert_eq!(direct.len(), 2);
     for hash in &dir.0.floodfills[List::All as usize].any {
-        assert_eq!(dir.0.rows[hash].direct_floodfill, direct.contains(hash));
+        assert_eq!(dir.0.direct_floodfill(hash), direct.contains(hash));
     }
     assert!(dir.0.remove(direct[0]));
     assert!(dir.has_direct_floodfill());
@@ -318,18 +322,26 @@ fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
 fn assert_current_index(dir: &Directory) {
     let records = &dir.0;
     let current = &records.floodfills[List::Current as usize];
+    let columns = &records.columns;
     for hash in &current.any {
-        let row = &records.rows[hash];
-        assert!(row.current && row.record.floodfill);
-        assert_eq!(row.direct_floodfill, current.direct.contains(hash));
+        let slot = records.slots[hash];
+        assert!(columns.has(slot, CURRENT) && columns.record(slot).floodfill);
+        assert_eq!(
+            records.direct_floodfill(hash),
+            current.direct.contains(hash)
+        );
     }
     let floodfills = records
-        .rows
-        .values()
-        .filter(|row| row.current && row.record.floodfill)
+        .live
+        .iter()
+        .filter(|&&slot| columns.has(slot, CURRENT) && columns.record(slot).floodfill)
         .count();
     assert_eq!(floodfills, current.any.len());
-    let current = records.rows.values().filter(|row| row.current).count();
+    let current = records
+        .live
+        .iter()
+        .filter(|&&slot| columns.has(slot, CURRENT))
+        .count();
     assert_eq!(current, records.current.len());
 }
 
@@ -488,4 +500,71 @@ fn the_selection_window_narrows_with_size_after_an_hour_and_keeps_90_routers_and
     // Not again within the minute.
     dir.age(now + 59_000);
     assert_eq!(dir.hop_cutoff(), start - 20 * hour - 4 * minute);
+}
+
+#[test]
+fn a_checkpoint_takes_a_bounded_share_and_the_rest_waits_for_the_next() {
+    let budget = Budget::configured(64).unwrap();
+    let mut dir = Directory::routed(budget, ipv4(Generation(1))).unwrap();
+    dir.0.checkpoint = 2;
+    let hashes: Vec<_> = (1..=5u8)
+        .map(|id| {
+            let row = peer(id, 3000, b"R");
+            let hash = row.hash();
+            dir.direct(row).unwrap();
+            hash
+        })
+        .collect();
+    let mut written = Vec::new();
+    for want in [2, 2, 1] {
+        assert_eq!(dir.change_counts().0, want);
+        let delta = dir.changes();
+        assert_eq!(delta.routers.len(), want);
+        written.extend(delta.routers.iter().map(|r| r.hash));
+        dir.saved();
+    }
+    assert_eq!(dir.change_counts(), (0, 0));
+    written.sort();
+    let mut all = hashes.clone();
+    all.sort();
+    assert_eq!(written, all);
+    // Written routers owe a tombstone when they leave; the tombstones are
+    // taken in bounded shares too.
+    for hash in &hashes {
+        assert!(dir.0.remove(*hash));
+    }
+    let mut tombstones = 0;
+    while dir.change_counts().1 > 0 {
+        tombstones += dir.changes().routers_removed.len();
+        dir.saved();
+    }
+    assert_eq!(tombstones, hashes.len());
+}
+
+#[test]
+fn a_removed_router_frees_its_slot_for_the_next_and_the_draw_stays_dense() {
+    let budget = Budget::configured(64).unwrap();
+    let mut dir = Directory::routed(budget, ipv4(Generation(1))).unwrap();
+    let hashes: Vec<_> = (1..=4u8)
+        .map(|id| {
+            let row = peer(id, 3000, b"R");
+            let hash = row.hash();
+            dir.direct(row).unwrap();
+            hash
+        })
+        .collect();
+    assert!(dir.0.remove(hashes[1]));
+    assert_eq!(dir.0.columns.free.len(), 1);
+    dir.direct(peer(9, 3000, b"R")).unwrap();
+    // The freed slot was taken again: the columns did not grow.
+    assert_eq!(dir.0.columns.hash.len(), 4);
+    assert!(dir.0.columns.free.is_empty());
+    assert_eq!(dir.len(), 4);
+    let drawn: HashSet<_> = (0..dir.len()).map(|i| dir.at(i).hash()).collect();
+    let listed: HashSet<_> = dir.iter().map(Verified::hash).collect();
+    assert_eq!(drawn, listed);
+    assert!(!drawn.contains(&hashes[1]));
+    for (i, &slot) in dir.0.live.iter().enumerate() {
+        assert_eq!(dir.0.columns.position[slot as usize] as usize, i);
+    }
 }

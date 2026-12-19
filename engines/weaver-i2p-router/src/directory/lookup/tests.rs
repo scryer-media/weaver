@@ -178,11 +178,13 @@ async fn routed_recovery_and_verified_lookup_survive_full_destination_and_reseed
     }
     assert_eq!(dir.len(), MIN_KNOWN);
     assert_eq!(budget.used(class), baseline);
+    dir.changes();
     dir.saved();
     let now = crate::directory::MAX_AGE_SECS * 1000 + 1001;
     dir.expire(now);
     assert!(dir.is_empty());
     assert_eq!(dir.changes().routers_removed.len(), MIN_KNOWN);
+    dir.changes();
     dir.saved();
     let seed = floodfill(99, now);
     let peer = Peer {
@@ -230,7 +232,7 @@ async fn routed_recovery_and_verified_lookup_survive_full_destination_and_reseed
 async fn same_target_and_tunnel_ids_cannot_cross_owners_or_persist() {
     let budget = Budget::new(64).unwrap();
     let workers = Workers::new(budget.clone()).unwrap();
-    let router = Directory::new(budget.clone()).unwrap();
+    let mut router = Directory::new(budget.clone()).unwrap();
     let a = path(1);
     let b = path(2);
     let mut one = AddressDirectory::new(a.owner, GEN, budget.clone()).unwrap();

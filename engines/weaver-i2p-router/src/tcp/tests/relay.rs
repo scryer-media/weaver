@@ -65,7 +65,12 @@ async fn exercise() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Seed exactly the identity that the production router will reopen.
     let signed = {
         let workers = Arc::new(worker::Workers::new(budget.clone())?);
-        let recovery = Recovery::new(store.clone(), budget.clone(), workers);
+        let recovery = Recovery::new(
+            store.clone(),
+            budget.clone(),
+            workers,
+            crate::directory::DEFAULT_ROUTERS as usize,
+        );
         let (_tx, rx) = watch::channel(caps.clone());
         let mut run = recovery
             .start(&mut env, rx, Some(provider::LOCAL), false)

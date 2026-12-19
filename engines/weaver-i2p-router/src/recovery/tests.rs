@@ -216,7 +216,12 @@ impl Lab {
         };
         let db = Arc::new(Fake::default());
         let workers = Arc::new(Workers::new(budget.clone()).unwrap());
-        let recovery = Recovery::new(db.clone(), budget, workers);
+        let recovery = Recovery::new(
+            db.clone(),
+            budget,
+            workers,
+            crate::directory::DEFAULT_ROUTERS as usize,
+        );
         Self {
             sim,
             env,
@@ -424,7 +429,8 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
         let peer = lab.peer();
         lab.dir.direct(peer).unwrap();
     }
-    run.invalid.extend((0..MAX_PEERS).map(key));
+    run.invalid
+        .extend((0..crate::directory::CHECKPOINT_ROUTERS).map(key));
     for i in 0..history::LIMIT {
         run.history
             .observe(key(i), UnixSeconds(NOW), Outcome::Refused);
@@ -688,7 +694,10 @@ async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
 
 #[test]
 fn restore_rejects_oversized_pages_before_advancing_the_cursor() {
-    for (cap, size) in [(MAX_PEERS, PAGE), (history::LIMIT, HISTORY_PAGE)] {
+    for (cap, size) in [
+        (crate::directory::DEFAULT_ROUTERS as usize, PAGE),
+        (history::LIMIT, HISTORY_PAGE),
+    ] {
         let mut cursor = Cursor::new(cap, size);
         let mut page = Page {
             rows: (0..=size).map(key).collect(),

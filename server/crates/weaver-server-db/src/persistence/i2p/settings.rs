@@ -185,6 +185,7 @@ impl Settings {
             },
             router: driver::Settings {
                 workers: driver::Settings::default().workers,
+                routers: driver::Settings::default().routers,
                 limits: tcp::Limits {
                     links: number(&row, "tcp_max_links")?,
                     inbound_kib: optional(&row, "bandwidth_in_kib")?,

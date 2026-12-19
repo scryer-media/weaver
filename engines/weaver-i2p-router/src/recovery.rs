@@ -18,7 +18,7 @@ use std::{
 
 use bytes::Bytes;
 use tokio::sync::{Mutex, watch};
-use weaver_i2p_proto::{noise::X25519, routing::MAX_PEERS};
+use weaver_i2p_proto::noise::X25519;
 
 use crate::{
     Capabilities, Env, Family, Generation, HISTORY_PAGE, Identity, IdentityError, Page, Prune,
@@ -100,8 +100,8 @@ const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize, sql: bool
     snapshot + writes * 80 + rows * binding_bytes(ROUTER_INFO_MAX)
 }
 pub(crate) const CHECKPOINT_BYTES: usize = checkpoint_bytes(
-    MAX_PEERS + history::LIMIT,
-    2 * (MAX_PEERS + history::LIMIT),
+    crate::directory::CHECKPOINT_ROUTERS + history::LIMIT,
+    2 * (crate::directory::CHECKPOINT_ROUTERS + history::LIMIT),
     crate::driver::MIN_KNOWN,
     true,
 );
@@ -154,6 +154,8 @@ struct Shared {
     workers: Arc<Workers>,
     writer: Mutex<()>,
     revision: AtomicU64,
+    /// The most routers the directory holds, and the store keeps.
+    routers: usize,
 }
 
 pub struct Running {
@@ -187,8 +189,14 @@ fn check(caps: &watch::Receiver<Capabilities>, generation: Generation) -> Result
 }
 
 impl Recovery {
-    pub(crate) fn new(store: Arc<dyn RouterStore>, budget: Budget, workers: Arc<Workers>) -> Self {
+    pub(crate) fn new(
+        store: Arc<dyn RouterStore>,
+        budget: Budget,
+        workers: Arc<Workers>,
+        routers: usize,
+    ) -> Self {
         Self(Arc::new(Shared {
+            routers,
             store,
             budget,
             workers,
@@ -228,7 +236,7 @@ impl Recovery {
         // router hashes, identity material and the local signed record.
         let control = self.0.budget.charge(
             Class::Control,
-            history::LIMIT * 512 + MAX_PEERS * 96 + 16384,
+            history::LIMIT * 512 + self.0.routers * 96 + 16384,
         )?;
         let _writer = self.0.writer.lock().await;
         check(&caps, generation)?;
@@ -430,7 +438,7 @@ impl Running {
         let now = UnixSeconds(ms / 1000);
         let prune = Prune {
             routers_before: UnixSeconds(now.0.saturating_sub(MAX_AGE_SECS)),
-            routers_kept: MAX_PEERS,
+            routers_kept: self.shared.routers,
             history_before: UnixSeconds(now.0.saturating_sub(history::AGE)),
             history_kept: history::LIMIT,
         };
@@ -445,7 +453,7 @@ impl Running {
             }
         }
         let _page = self.shared.budget.charge(Class::Control, PAGE_BYTES)?;
-        let mut cursor = Cursor::new(MAX_PEERS, PAGE);
+        let mut cursor = Cursor::new(self.shared.routers, PAGE);
         loop {
             let page = self
                 .shared
@@ -484,7 +492,11 @@ impl Running {
                 if let Some(record) = record {
                     dir.restore(record)?;
                 }
-                if !dir.contains(&hash) {
+                // One checkpoint deletes the rejected rows. Past that bound
+                // they stay stored, are rejected again on the next restore,
+                // and age out with the prune.
+                if !dir.contains(&hash) && self.invalid.len() < crate::directory::CHECKPOINT_ROUTERS
+                {
                     self.invalid.insert(hash);
                 }
             }
@@ -528,7 +540,7 @@ impl Running {
         }
         let mut prune = Prune {
             routers_before: UnixSeconds(0),
-            routers_kept: MAX_PEERS,
+            routers_kept: self.shared.routers,
             history_before: UnixSeconds(0),
             history_kept: history::LIMIT,
         };
@@ -687,8 +699,9 @@ impl Running {
         }
     }
 
+    /// Writes every change, one bounded checkpoint at a time.
     async fn save(&mut self, dir: &mut Directory, ms: u64) -> Result<()> {
-        if let Some((delta, _charge)) = self.snapshot(dir, ms)? {
+        while let Some((delta, _charge)) = self.snapshot(dir, ms)? {
             self.shared.store.save(delta).await?;
             self.check()?;
             dir.saved();
