@@ -558,7 +558,9 @@ impl SendWindow {
         let left = self.window.saturating_sub(self.count + 1);
         let interval = self.min_rtt(now).map_or(super::ACK_DELAY, |min| min / 4);
         (last || left * 3 < self.window)
-            && self.asked.is_none_or(|at| now.saturating_duration_since(at) >= interval)
+            && self
+                .asked
+                .is_none_or(|at| now.saturating_duration_since(at) >= interval)
     }
 
     pub fn ask_ack(&mut self, now: Instant) {
@@ -743,7 +745,10 @@ impl SendWindow {
         self.threshold = flight.threshold;
         self.credits = 0;
         let rtt = self.min_rtt(now).or(self.smoothed).unwrap_or_default();
-        self.observe_ack_wait(now.saturating_duration_since(flight.original).saturating_sub(rtt));
+        self.observe_ack_wait(
+            now.saturating_duration_since(flight.original)
+                .saturating_sub(rtt),
+        );
         self.rto = flight.prior_rto;
         if let Some(mean) = self.smoothed {
             self.reset_rto(mean);
@@ -752,7 +757,8 @@ impl SendWindow {
 
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
         let pause = self.pause.filter(|&until| until > now);
-        if pause.is_none() && (self.order[LOCAL].head.is_some() || self.order[FAST].head.is_some()) {
+        if pause.is_none() && (self.order[LOCAL].head.is_some() || self.order[FAST].head.is_some())
+        {
             return Some(now);
         }
         let Some(seq) = self.order[SENT].head else {
@@ -1138,7 +1144,8 @@ mod tests {
         assert_eq!(seq, 1);
         assert!(tx.complete(seq, Some(due)));
         assert!(!tx.room(due));
-        tx.acknowledge(&ack(1), due + Duration::from_millis(100)).unwrap();
+        tx.acknowledge(&ack(1), due + Duration::from_millis(100))
+            .unwrap();
         assert!(tx.room(due + Duration::from_millis(100)));
     }
 
