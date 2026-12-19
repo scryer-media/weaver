@@ -186,6 +186,8 @@ pub(super) struct Receive {
     peer_hold: usize,
     pub closed: bool,
     pub blocked: bool,
+    /// Payload bytes taken, each sequence once.
+    pub taken: u64,
 }
 
 impl Drop for Receive {
@@ -211,6 +213,7 @@ impl Receive {
             peer_held,
             closed: false,
             blocked: false,
+            taken: 0,
         })
     }
 
@@ -297,6 +300,7 @@ impl Receive {
         }));
         self.bitmap.set(seq, true);
         self.highest = self.highest.max(seq);
+        self.taken += packet.payload.len() as u64;
         Ok(seq != self.next || packet.syn || packet.close)
     }
 
@@ -518,7 +522,18 @@ struct Newest {
     rtt: Duration,
 }
 
+/// What the sender met since the stream last took these.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(super) struct Signals {
+    pub timeouts: u32,
+    pub lost_time: u32,
+    pub lost_tail: u32,
+    pub tail_probes: u32,
+    pub chokes: u32,
+}
+
 pub(super) struct SendWindow {
+    pub signals: Signals,
     slots: Vec<Option<Box<Sent>>>,
     base: u32,
     pub next: u32,
@@ -595,6 +610,7 @@ pub(super) struct SendWindow {
 impl SendWindow {
     pub fn new() -> Self {
         Self {
+            signals: Signals::default(),
             slots: ring(),
             base: 0,
             next: 0,
@@ -873,6 +889,9 @@ impl SendWindow {
         };
         match packet.delay {
             Some(ms) if current && ms >= CHOKE_DELAY => {
+                if self.pause.is_none() {
+                    self.signals.chokes += 1;
+                }
                 self.pause = Some(now + Duration::from_millis(u64::from(ms)));
                 self.choke_mark = packet.ack;
                 self.choke_through = self.next.saturating_sub(1);
@@ -1098,6 +1117,11 @@ impl SendWindow {
             }
             packet.mark = Mark::Lost;
             self.fast_count += 1;
+            if self.probed.is_some() {
+                self.signals.lost_tail += 1;
+            } else {
+                self.signals.lost_time += 1;
+            }
             self.count_flight(seq, false);
             self.unlink(SENT, seq);
             self.enqueue(FAST, seq);
@@ -1280,6 +1304,7 @@ impl SendWindow {
         }
         if cause == Cause::TailProbe {
             self.probed = Some(now);
+            self.signals.tail_probes += 1;
         }
         let sent = self.slots[slot(seq)].as_mut().unwrap();
         sent.cause = Some(cause);
@@ -1352,6 +1377,7 @@ impl SendWindow {
                 lost: false,
             });
             self.rto = (self.rto * 2).min(MAX_RTO);
+            self.signals.timeouts += 1;
             if self.narrow_sign && !self.wide_shown {
                 self.span = SPAN;
             }

@@ -15,9 +15,9 @@ use std::sync::{
 
 use weaver_i2p_router::events::{
     Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, Direction, Event, Garlic,
-    Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup, LookupKind, Near,
-    NetDb, Pass, Pool, RecordSource, Refusal, Removal, Reseed, SessionPhase, Side, Transport,
-    Trigger, Tunnel,
+    Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup, LookupKind,
+    LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathHalf, Pool, RecordSource, Refusal,
+    Removal, Reseed, ResetCause, SessionPhase, Side, Stream, StreamEnd, Transport, Trigger, Tunnel,
 };
 
 /// Histogram bucket bounds in milliseconds. The last bucket is open.
@@ -25,6 +25,20 @@ pub const DURATION_BOUNDS_MS: [u64; 11] = [
     50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 20_000, 30_000, 60_000,
 ];
 const BUCKETS: usize = DURATION_BOUNDS_MS.len() + 1;
+
+/// Stream size bucket bounds in bytes, both ways together. The last
+/// bucket is open.
+pub const SIZE_BOUNDS_BYTES: [u64; 8] = [
+    1 << 10,
+    16 << 10,
+    256 << 10,
+    1 << 20,
+    16 << 20,
+    256 << 20,
+    1 << 30,
+    16 << 30,
+];
+const SIZE_BUCKETS: usize = SIZE_BOUNDS_BYTES.len() + 1;
 
 /// Events kept for the diagnostics bundle, newest last.
 pub const RING: usize = 512;
@@ -47,6 +61,13 @@ const TRIGGER: usize = Trigger::VALUES.len();
 const SOURCE: usize = LeaseSource::VALUES.len();
 const REMOVAL: usize = Removal::VALUES.len();
 const CLASS: usize = Class::VALUES.len();
+const OPEN_FAILURE: usize = OpenFailure::VALUES.len();
+const RESET: usize = ResetCause::VALUES.len();
+const END: usize = StreamEnd::VALUES.len();
+const LOSS: usize = LossRule::VALUES.len();
+const HALF: usize = PathHalf::VALUES.len();
+const MOVE: usize = MoveCause::VALUES.len();
+const SIGNAL: usize = Signal::VALUES.len();
 /// A garlic session event that is not an opening or an establishment.
 const GARLIC: usize = 4 + PHASE;
 /// A tunnel test: passed, or missed on a direction.
@@ -116,6 +137,78 @@ impl Histogram {
     }
 }
 
+/// Per-bucket stream sizes against [`SIZE_BOUNDS_BYTES`] and their sum.
+struct Sizes {
+    buckets: [AtomicU64; SIZE_BUCKETS],
+    sum: Counts<1>,
+}
+
+impl Sizes {
+    const fn new() -> Self {
+        Self {
+            buckets: [const { AtomicU64::new(0) }; SIZE_BUCKETS],
+            sum: Counts::new(),
+        }
+    }
+    fn observe(&self, bytes: u64) {
+        let bucket = SIZE_BOUNDS_BYTES.partition_point(|&bound| bound < bytes);
+        self.buckets[bucket].fetch_add(1, Ordering::Relaxed);
+        self.sum.add(0, bytes);
+    }
+    fn get(&self) -> SizeHistogram {
+        SizeHistogram {
+            buckets: std::array::from_fn(|b| self.buckets[b].load(Ordering::Relaxed)),
+            sum_bytes: self.sum.get(0),
+        }
+    }
+}
+
+/// Stream sizes: per-bucket counts against [`SIZE_BOUNDS_BYTES`], the
+/// open bucket last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeHistogram {
+    pub buckets: [u64; SIZE_BUCKETS],
+    pub sum_bytes: u64,
+}
+
+impl SizeHistogram {
+    pub fn count(&self) -> u64 {
+        self.buckets.iter().sum()
+    }
+}
+
+/// What a stream's sender met, as counted apart from its life events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    ChokeSent,
+    ChokeReceived,
+    Timeout,
+    TailProbe,
+    BlackoutEntered,
+    BlackoutLeft,
+}
+
+impl Signal {
+    pub const VALUES: &[Self] = &[
+        Self::ChokeSent,
+        Self::ChokeReceived,
+        Self::Timeout,
+        Self::TailProbe,
+        Self::BlackoutEntered,
+        Self::BlackoutLeft,
+    ];
+    fn id(self) -> usize {
+        match self {
+            Self::ChokeSent => 0,
+            Self::ChokeReceived => 1,
+            Self::Timeout => 2,
+            Self::TailProbe => 3,
+            Self::BlackoutEntered => 4,
+            Self::BlackoutLeft => 5,
+        }
+    }
+}
+
 struct Ring {
     entries: [Option<(u64, Event)>; RING],
     next: usize,
@@ -147,6 +240,15 @@ pub struct Events {
     tunnels_expired: Counts<D>,
     drained_bytes: Counts<1>,
     budget_exhausted: Counts<CLASS>,
+    stream_open_failures: Counts<OPEN_FAILURE>,
+    stream_resets_sent: Counts<RESET>,
+    streams_closed: Counts<END>,
+    stream_bytes: Sizes,
+    stream_rtt_ms: Durations<1>,
+    stream_losses: Counts<LOSS>,
+    stream_lost_packets: Counts<LOSS>,
+    stream_moves: Counts<{ HALF * MOVE }>,
+    stream_signals: Counts<SIGNAL>,
     ring: Mutex<Ring>,
     /// Events left out of the ring while the bundle was reading it.
     ring_skipped: Counts<1>,
@@ -299,6 +401,15 @@ impl Events {
             tunnels_expired: Counts::new(),
             drained_bytes: Counts::new(),
             budget_exhausted: Counts::new(),
+            stream_open_failures: Counts::new(),
+            stream_resets_sent: Counts::new(),
+            streams_closed: Counts::new(),
+            stream_bytes: Sizes::new(),
+            stream_rtt_ms: Durations::new(),
+            stream_losses: Counts::new(),
+            stream_lost_packets: Counts::new(),
+            stream_moves: Counts::new(),
+            stream_signals: Counts::new(),
             ring: Mutex::new(Ring {
                 entries: [None; RING],
                 next: 0,
@@ -309,7 +420,8 @@ impl Events {
 
     /// Counts one event and keeps it in the ring. The ring is skipped,
     /// and the skip counted, while the bundle holds it: the router never
-    /// waits here.
+    /// waits here. Stream events that come with every stream or every
+    /// loss are counted only, so they cannot push the rest out of the ring.
     pub fn record(&self, event: &Event, wall_ms: u64) {
         match *event {
             Event::Link(link) => self.link(link),
@@ -337,6 +449,11 @@ impl Events {
             ) => {}
             Event::Budget(Budget::Exhausted { class }) => self.budget_exhausted.add(class.id(), 1),
             Event::Budget(Budget::Refused { class: _, count: _ }) => {}
+            Event::Stream(stream) => {
+                if !self.stream(stream) {
+                    return;
+                }
+            }
         }
         match self.ring.try_lock() {
             Ok(mut ring) => {
@@ -456,6 +573,83 @@ impl Events {
             ),
             Tunnel::Expired { direction } => self.tunnels_expired.add(direction.id(), 1),
         }
+    }
+
+    /// Counts a stream event; true when it also joins the ring. Opens,
+    /// answers, SYN repeats, received resets and undone timeouts are
+    /// exported from the router's status already.
+    fn stream(&self, event: Stream) -> bool {
+        match event {
+            Stream::Opened
+            | Stream::Answered { ms: _ }
+            | Stream::SynResent
+            | Stream::TimeoutUndone => false,
+            Stream::ResetReceived => true,
+            Stream::OpenFailed { cause } => {
+                self.stream_open_failures.add(cause.id(), 1);
+                true
+            }
+            Stream::ResetSent { cause } => {
+                self.stream_resets_sent.add(cause.id(), 1);
+                true
+            }
+            Stream::Closed { end, bytes, rtt_ms } => {
+                self.streams_closed.add(end.id(), 1);
+                self.stream_bytes.observe(bytes);
+                if let Some(ms) = rtt_ms {
+                    self.stream_rtt_ms.observe(0, ms);
+                }
+                end != StreamEnd::Closed
+            }
+            Stream::ChokeSent => self.signal(Signal::ChokeSent, false),
+            Stream::ChokeReceived => self.signal(Signal::ChokeReceived, false),
+            Stream::Timeout => self.signal(Signal::Timeout, false),
+            Stream::TailProbe => self.signal(Signal::TailProbe, false),
+            Stream::Blackout { entered: true } => self.signal(Signal::BlackoutEntered, true),
+            Stream::Blackout { entered: false } => self.signal(Signal::BlackoutLeft, true),
+            Stream::LossDetected { rule, packets } => {
+                self.stream_losses.add(rule.id(), 1);
+                self.stream_lost_packets.add(rule.id(), u64::from(packets));
+                false
+            }
+            Stream::PathMoved { half, cause } => {
+                self.stream_moves.add(half.id() * MOVE + cause.id(), 1);
+                true
+            }
+        }
+    }
+
+    fn signal(&self, signal: Signal, ringed: bool) -> bool {
+        self.stream_signals.add(signal.id(), 1);
+        ringed
+    }
+
+    pub fn stream_open_failures(&self, cause: OpenFailure) -> u64 {
+        self.stream_open_failures.get(cause.id())
+    }
+    pub fn stream_resets_sent(&self, cause: ResetCause) -> u64 {
+        self.stream_resets_sent.get(cause.id())
+    }
+    pub fn streams_closed(&self, end: StreamEnd) -> u64 {
+        self.streams_closed.get(end.id())
+    }
+    pub fn stream_bytes(&self) -> SizeHistogram {
+        self.stream_bytes.get()
+    }
+    pub fn stream_rtt_ms(&self) -> Histogram {
+        self.stream_rtt_ms.get(0)
+    }
+    pub fn stream_losses(&self, rule: LossRule) -> u64 {
+        self.stream_losses.get(rule.id())
+    }
+    pub fn stream_lost_packets(&self, rule: LossRule) -> u64 {
+        self.stream_lost_packets.get(rule.id())
+    }
+    pub fn stream_moves(&self, half: PathHalf, cause: MoveCause) -> u64 {
+        self.stream_moves.get(half.id() * MOVE + cause.id())
+    }
+    pub fn stream_signals(&self, signal: Signal) -> u64 {
+        self.stream_signals.get(signal.id())
     }
 
     pub fn garlic_opened(&self, by: Side) -> u64 {
@@ -743,5 +937,62 @@ mod tests {
         assert_eq!(events.drained_bytes(), 1_024);
         assert_eq!(events.budget_exhausted(Class::Streams), 1);
         assert_eq!(events.recent().len(), 9);
+    }
+
+    #[test]
+    fn stream_events_land_in_their_counters_and_only_the_rare_ones_in_the_ring() {
+        let events = Events::new();
+        let moved = Event::Stream(Stream::PathMoved {
+            half: PathHalf::Remote,
+            cause: MoveCause::Stalled,
+        });
+        for event in [
+            Stream::Opened,
+            Stream::Answered { ms: 900 },
+            Stream::Timeout,
+            Stream::Timeout,
+            Stream::LossDetected {
+                rule: LossRule::Tail,
+                packets: 3,
+            },
+            Stream::Closed {
+                end: StreamEnd::Closed,
+                bytes: 2 << 20,
+                rtt_ms: Some(700),
+            },
+            Stream::Closed {
+                end: StreamEnd::Idle,
+                bytes: 0,
+                rtt_ms: None,
+            },
+            Stream::ResetSent {
+                cause: ResetCause::Unaccepted,
+            },
+            Stream::Blackout { entered: true },
+        ] {
+            events.record(&Event::Stream(event), 1);
+        }
+        events.record(&moved, 2);
+        assert_eq!(events.stream_signals(Signal::Timeout), 2);
+        assert_eq!(events.stream_signals(Signal::BlackoutEntered), 1);
+        assert_eq!(events.stream_signals(Signal::BlackoutLeft), 0);
+        assert_eq!(events.stream_losses(LossRule::Tail), 1);
+        assert_eq!(events.stream_lost_packets(LossRule::Tail), 3);
+        assert_eq!(events.stream_losses(LossRule::Time), 0);
+        assert_eq!(events.streams_closed(StreamEnd::Closed), 1);
+        assert_eq!(events.streams_closed(StreamEnd::Idle), 1);
+        let bytes = events.stream_bytes();
+        assert_eq!(
+            (bytes.count(), bytes.buckets[0], bytes.buckets[4]),
+            (2, 1, 1)
+        );
+        assert_eq!(events.stream_rtt_ms().count(), 1);
+        assert_eq!(events.stream_resets_sent(ResetCause::Unaccepted), 1);
+        assert_eq!(events.stream_moves(PathHalf::Remote, MoveCause::Stalled), 1);
+        assert_eq!(events.stream_moves(PathHalf::Local, MoveCause::Stalled), 0);
+        // The idle end, the reset, the blackout and the move.
+        let recent = events.recent();
+        assert_eq!(recent.len(), 4);
+        assert_eq!(recent[3], (2, moved));
     }
 }

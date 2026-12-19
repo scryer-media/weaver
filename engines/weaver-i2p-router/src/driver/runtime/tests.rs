@@ -64,7 +64,8 @@ impl Clock {
                 | Event::Inbound(_)
                 | Event::Lease(_)
                 | Event::Tunnel(_)
-                | Event::Budget(_) => None,
+                | Event::Budget(_)
+                | Event::Stream(_) => None,
             })
             .collect()
     }

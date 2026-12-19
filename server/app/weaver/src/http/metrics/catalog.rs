@@ -1027,6 +1027,24 @@ metric_families! {
         "Bytes that arrived on inbound I2P tunnels kept only to drain.");
     I2P_MEMORY_EXHAUSTED = ("weaver_i2p_router_memory_class_exhausted_total", Counter, ["router", "class"],
         "Times an I2P memory class began refusing charges after an interval without refusals.");
+    I2P_STREAM_OPEN_FAILURES = ("weaver_i2p_router_stream_open_failures_total", Counter, ["router", "cause"],
+        "I2P streams this router opened that ended before an answer, by cause.");
+    I2P_STREAM_RESET_CAUSES = ("weaver_i2p_router_stream_resets_sent_by_cause_total", Counter, ["router", "cause"],
+        "I2P stream resets this router sent, by cause.");
+    I2P_STREAMS_CLOSED = ("weaver_i2p_router_streams_closed_total", Counter, ["router", "end"],
+        "Answered I2P streams that ended, by how they ended.");
+    I2P_STREAM_BYTES = ("weaver_i2p_router_stream_bytes", Histogram, ["router"],
+        "Data bytes an answered I2P stream moved both ways before it ended.");
+    I2P_STREAM_ROUND_TRIP = ("weaver_i2p_router_stream_round_trip_seconds", Histogram, ["router"],
+        "Smoothed round trip of an answered I2P stream when it ended, for streams that measured one.");
+    I2P_STREAM_LOSSES = ("weaver_i2p_router_stream_losses_total", Counter, ["router", "rule"],
+        "Acknowledgements or timers that found I2P stream packets lost, by the rule that found them.");
+    I2P_STREAM_LOST_PACKETS = ("weaver_i2p_router_stream_lost_packets_total", Counter, ["router", "rule"],
+        "I2P stream packets found lost, by the rule that found them.");
+    I2P_STREAM_PATH_MOVES = ("weaver_i2p_router_stream_path_moves_total", Counter, ["router", "half", "cause"],
+        "I2P streams that left their tunnel or the peer's lease, by which changed and why.");
+    I2P_STREAM_SIGNALS = ("weaver_i2p_router_stream_signals_total", Counter, ["router", "signal"],
+        "I2P stream chokes sent and received, retransmission timeouts, tail probes, and paths that went silent or came back.");
     I2P_EVENT_RING_SKIPPED = ("weaver_i2p_router_event_ring_skipped_total", Counter, ["router"],
         "I2P router events left out of the diagnostics ring while a bundle was reading it.");
     I2P_FLOODFILLS = ("weaver_i2p_router_floodfills", Gauge, ["window"],

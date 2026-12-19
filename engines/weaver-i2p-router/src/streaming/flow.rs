@@ -8,8 +8,8 @@ use super::*;
 pub(super) const GAP_REPEAT: Duration = Duration::from_millis(500);
 
 pub(super) enum Expiry {
-    Reject,
-    Remove(Option<ErrorKind>),
+    Reject(crate::events::ResetCause),
+    Remove(StreamEnd),
 }
 
 pub(super) enum Kind {
@@ -42,22 +42,58 @@ impl Flow {
             limits.set(state, now);
         }
     }
+
+    /// Hand over what the sender met since the last report. Each count is
+    /// at most a few per packet heard or sent.
+    pub(super) fn report(&mut self, events: &mut crate::events::Outbox) {
+        use crate::events::{LossRule, Outbox};
+        let mut emit = |event, times: u32| {
+            for _ in 0..times.min(Outbox::LIMIT as u32) {
+                events.emit(Event::Stream(event));
+            }
+        };
+        let signals = std::mem::take(&mut self.tx.signals);
+        emit(Stream::ChokeReceived, signals.chokes);
+        emit(Stream::Timeout, signals.timeouts);
+        emit(Stream::TailProbe, signals.tail_probes);
+        for (rule, packets) in [
+            (LossRule::Time, signals.lost_time),
+            (LossRule::Tail, signals.lost_tail),
+        ] {
+            emit(
+                Stream::LossDetected { rule, packets },
+                u32::from(packets > 0),
+            );
+        }
+        if let Some((half, cause)) = self.moved.take() {
+            emit(Stream::PathMoved { half, cause }, 1);
+        }
+        if std::mem::take(&mut self.silence_changed) {
+            emit(
+                Stream::Blackout {
+                    entered: self.silent,
+                },
+                1,
+            );
+        }
+    }
 }
 
 impl Flow {
     pub(super) fn expiry(&self, now: Instant) -> Option<Expiry> {
+        use crate::events::ResetCause;
         if self.backlog.is_some_and(|(at, _)| now >= at + BACKLOG_AGE) {
-            Some(Expiry::Reject)
+            Some(Expiry::Reject(ResetCause::Unaccepted))
         } else if self.linger.is_some_and(|at| now >= at) {
-            Some(Expiry::Remove(None))
+            Some(Expiry::Remove(StreamEnd::Closed))
         } else if now >= self.idle {
-            Some(Expiry::Remove(Some(ErrorKind::TimedOut)))
+            Some(Expiry::Remove(StreamEnd::Idle))
         } else if self.remote == 0 && self.mail.lock().dropped {
             // A dropped opening stream resets a peer that has our SYN.
             Some(if self.tx.next > 0 {
-                Expiry::Reject
+                Expiry::Reject(ResetCause::Abandoned)
             } else {
-                Expiry::Remove(Some(ErrorKind::ConnectionAborted))
+                Expiry::Remove(StreamEnd::Aborted)
             })
         } else {
             None
@@ -282,8 +318,7 @@ impl Flow {
             if self.unacked == 0 {
                 self.gap_repeats = self.gap_repeats.saturating_add(1);
             }
-            self.ack =
-                (self.gap_repeats < 2).then(|| now + GAP_REPEAT * (1 << self.gap_repeats));
+            self.ack = (self.gap_repeats < 2).then(|| now + GAP_REPEAT * (1 << self.gap_repeats));
         }
         self.unacked = 0;
         // A lost window update can silence the peer for the entire

@@ -500,6 +500,9 @@ pub(super) struct Room {
     /// A hop has heard nothing for the tail-probe bound and admits only
     /// probes.
     pub blackout: bool,
+    /// A full hop has heard nothing for the tail-probe bound, whether or
+    /// not this call admits its probe.
+    pub silent: bool,
 }
 
 /// What a stream's send window holds when it is routed.
@@ -715,7 +718,7 @@ impl Pacing {
         flight: Flight,
         seed: u32,
         now: Instant,
-    ) {
+    ) -> Option<crate::events::MoveCause> {
         let drained = flight == Flight::Drained;
         debug_assert!(lane.peer.is_none_or(|known| known == peer));
         lane.peer = Some(peer);
@@ -750,7 +753,7 @@ impl Pacing {
             })
         {
             lane.path = Some(Path { lease, ..path });
-            return;
+            return None;
         }
         // An unused path can take one of several senders. Once it has
         // a user, stay sticky. Preserve the surviving half on renewal.
@@ -787,14 +790,21 @@ impl Pacing {
             let parked = old.or(lane.parked);
             self.release(lane);
             lane.parked = parked;
-            return;
+            return None;
         };
         let path = Path { via, lease };
         lane.repairing_since = None;
         if old.is_some_and(|p| p.hops(peer) == path.hops(peer)) {
             lane.path = Some(path);
-            return;
+            return None;
         }
+        use crate::events::MoveCause;
+        let cause = old.map(|_| match () {
+            () if rotated.is_some() => MoveCause::Timeout,
+            () if stalled => MoveCause::Stalled,
+            () if spread => MoveCause::Spread,
+            () => MoveCause::Gone,
+        });
         // Take the new hops before leaving the old ones, so a hop on both
         // keeps its meter and a destination keeps its leases' estimates.
         self.peers.entry(peer).or_default().lanes += 1;
@@ -805,6 +815,7 @@ impl Pacing {
         self.on_via.entry(via).or_default().insert(lane.id);
         lane.path = Some(path);
         lane.answered = false;
+        cause
     }
 
     /// Which leases a stream may move to: those with more than
@@ -867,6 +878,7 @@ impl Pacing {
                 cap: INITIAL_WINDOW,
                 wake: None,
                 blackout: false,
+                silent: false,
             };
         };
         let mut room = u64::MAX;
@@ -900,6 +912,7 @@ impl Pacing {
             cap,
             wake: wake.filter(|_| held),
             blackout: blackout && held,
+            silent: blackout,
         }
     }
 
@@ -967,6 +980,11 @@ impl Pacing {
                     loss: m.loss_cap.is_some(),
                     ceiling: m.ceiling,
                     granted: m.granted,
+                    phase: match m.mode {
+                        Mode::Startup => super::limits::Phase::Startup,
+                        Mode::Drain => super::limits::Phase::Drain,
+                        Mode::Cruise(_) => super::limits::Phase::Cycle,
+                    },
                 })
         });
         Some(super::limits::MeterPair { local, lease })

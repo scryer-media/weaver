@@ -120,7 +120,7 @@ async fn streams_to_one_destination_share_its_hold_until_the_last_closes() {
     drop((first, second));
     let ids: Vec<_> = pair.b.flows.keys().copied().collect();
     for id in ids {
-        pair.b.remove(id, None);
+        pair.b.remove(id, StreamEnd::Closed);
     }
     assert!(pair.b.held.is_empty());
 }
@@ -140,7 +140,7 @@ async fn each_stream_knows_its_place_among_its_destination_streams() {
     assert_eq!(order.len(), 4);
     // The last, the first, then one in the middle.
     for id in [order[3], order[0], order[2], order[1]] {
-        pair.a.remove(id, None);
+        pair.a.remove(id, StreamEnd::Closed);
         let ids = pair.a.per_peer.get(&peer).cloned().unwrap_or_default();
         for (&stream, flow) in &pair.a.flows {
             let walked = ids.iter().position(|&other| other == stream);
@@ -504,7 +504,7 @@ async fn receipt_pressure_parks_before_sequence_assignment_and_fences_retired_id
     assert_eq!(pair.a.flows[&id].tx.next, next + 1);
     let second = second.unwrap();
     assert!(!second.cancelled());
-    pair.a.remove(id, None);
+    pair.a.remove(id, StreamEnd::Closed);
     assert!(second.cancelled());
     assert!(pair.a.scheduler.pending(id));
     drop(second);
@@ -2337,6 +2337,27 @@ async fn walk_leases(tunnels: [u32; 3]) {
     );
 }
 
+use crate::events::Stream as Typed;
+
+fn stream_events(env: &SimEnv) -> Vec<Typed> {
+    use crate::events::Event;
+    env.events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Stream(stream) => Some(stream),
+            Event::Link(_)
+            | Event::Reseed(_)
+            | Event::NetDb(_)
+            | Event::Build(_)
+            | Event::Garlic(_)
+            | Event::Inbound(_)
+            | Event::Lease(_)
+            | Event::Tunnel(_)
+            | Event::Budget(_) => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn stream_events_count_opens_resends_answers_requests_and_resets() {
     use crate::driver::metrics::AddressBytes;
@@ -2368,6 +2389,19 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
         (1, 1, 1)
     );
     assert_eq!(events.first_answer.iter().sum::<u64>(), 1);
+    let typed = stream_events(&pair.env);
+    assert!(
+        matches!(
+            typed[..],
+            [
+                Typed::Opened,
+                Typed::Timeout,
+                Typed::SynResent,
+                Typed::Answered { ms: 9000 }
+            ]
+        ),
+        "{typed:?}"
+    );
     assert_eq!(theirs.stream_events().incoming_accepted, 1);
     // An answer is not an open of the peer's own.
     assert_eq!(theirs.stream_events().opened, 0);
@@ -2390,6 +2424,20 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
     assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(pair.a.is_established(refused).is_err());
+    use crate::events::{OpenFailure, ResetCause};
+    assert_eq!(
+        stream_events(&pair.env),
+        [
+            Typed::Opened,
+            Typed::ResetSent {
+                cause: ResetCause::Refused
+            },
+            Typed::ResetReceived,
+            Typed::OpenFailed {
+                cause: OpenFailure::Reset
+            },
+        ]
+    );
     let theirs = theirs.stream_events();
     assert_eq!((theirs.incoming_refused, theirs.resets_sent), (1, 1));
     let ours = ours.stream_events();

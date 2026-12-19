@@ -61,6 +61,9 @@ pub use ports::{
 };
 pub use streaming::{
     Opened, ReadMark,
-    limits::{Limit, LimitSample, LimitSink, MeterPair, MeterSample, WindowSample, set_limit_sink},
+    limits::{
+        Limit, LimitSample, LimitSink, MeterPair, MeterSample, Phase as MeterPhase, WindowSample,
+        set_limit_sink,
+    },
 };
 pub use weaver_i2p_proto::{DestHash, ROUTER_INFO_MAX, RouterHash};

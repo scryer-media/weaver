@@ -180,7 +180,7 @@ impl Scheduler {
         } else {
             pacing::Flight::Open
         };
-        pacing.route(&mut flow.lane, flow.peer, &routes, flight, flow.id, now);
+        let cause = pacing.route(&mut flow.lane, flow.peer, &routes, flight, flow.id, now);
         let Some(path) = flow.lane.path else {
             flow.limit(limits::Limit::Path, now);
             return Err(self.park(flow, routes.local, now));
@@ -192,6 +192,15 @@ impl Scheduler {
         });
         if local || remote {
             flow.tx.change_path(local, remote);
+            if let Some(cause) = cause {
+                use crate::events::PathHalf;
+                let half = match (local, remote) {
+                    (true, true) => PathHalf::Both,
+                    (true, false) => PathHalf::Local,
+                    (false, _) => PathHalf::Remote,
+                };
+                flow.moved = Some((half, cause));
+            }
         }
         // A temporary pause releases the active meter, even when the
         // replacement has the same identity and keeps its loss evidence.
@@ -251,6 +260,10 @@ impl Scheduler {
             .filter(|_| flow.queued_data_size(now).is_some())
             .map(|at| (at, room.blackout));
         flow.tx.set_cap(room.cap, wake);
+        if room.silent != flow.silent {
+            flow.silent = room.silent;
+            flow.silence_changed = !flow.silence_changed;
+        }
         let decision = self.choose(flow, pacing, routes, now, ready);
         if let Some(limits) = &mut flow.limits {
             limits.track(flow.lane.path.map(|p| [p.via.get().get(), p.lease.tunnel]));

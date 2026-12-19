@@ -25,6 +25,7 @@ pub enum Event {
     Lease(LeaseSet),
     Tunnel(Tunnel),
     Budget(Budget),
+    Stream(Stream),
 }
 
 /// Events held by a part of the router that has no env at hand, until its
@@ -539,6 +540,136 @@ pub enum Budget {
     },
 }
 
+// ---- streams ----------------------------------------------------------------
+
+/// Why a stream we opened never got an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenFailure {
+    /// Our SYN ran out of repeats.
+    TimedOut,
+    /// The peer reset it.
+    Reset,
+    /// The dialler gave it up.
+    Abandoned,
+    /// The peer's answer was not one the stream can take.
+    Invalid,
+}
+
+/// Why we reset a stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetCause {
+    /// A peer's open found no listener on its port, or no room.
+    Refused,
+    /// The local end gave up a stream the peer had heard of.
+    Abandoned,
+    /// A peer's open waited too long to be accepted.
+    Unaccepted,
+    /// The listener closed with the stream waiting to be accepted.
+    ListenerClosed,
+}
+
+/// How a stream ended. A route change ends every stream of the address
+/// at once and is not reported per stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// Both sides closed it.
+    Closed,
+    /// The peer reset it.
+    Reset,
+    /// The local end gave it up.
+    Aborted,
+    /// Nothing moved on it past its idle limit.
+    Idle,
+    /// A packet ran out of repeats.
+    TimedOut,
+    /// The peer sent what the stream cannot take.
+    Invalid,
+}
+
+/// Which rule found packets lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LossRule {
+    /// A later packet was acknowledged a round trip and the reordering
+    /// window ago.
+    Time,
+    /// The same, shown by the answer to a tail probe.
+    Tail,
+}
+
+/// Which half of a stream's path changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathHalf {
+    /// The outbound tunnel.
+    Local,
+    /// The peer's lease.
+    Remote,
+    Both,
+}
+
+/// Why a stream left its path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveCause {
+    /// A timeout with no answer since the path was taken.
+    Timeout,
+    /// Repairs without delivery for a while.
+    Stalled,
+    /// Between flights, to an idle path beside a shared one.
+    Spread,
+    /// The tunnel or the lease left, or the lease is near its end.
+    Gone,
+}
+
+/// The life of a stream and what its sender met. Each is at most one
+/// event per stream per packet heard or sent, never one per byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// Our SYN went out.
+    Opened,
+    /// The peer answered our SYN `ms` after its first send.
+    Answered {
+        ms: u32,
+    },
+    OpenFailed {
+        cause: OpenFailure,
+    },
+    /// Our SYN went again before an answer.
+    SynResent,
+    ResetSent {
+        cause: ResetCause,
+    },
+    ResetReceived,
+    /// `bytes` of data moved both ways; `rtt_ms` is the smoothed round
+    /// trip when one was measured.
+    Closed {
+        end: StreamEnd,
+        bytes: u64,
+        rtt_ms: Option<u32>,
+    },
+    /// We asked the peer to stop sending, as our buffer filled.
+    ChokeSent,
+    /// The peer asked us to stop sending.
+    ChokeReceived,
+    /// The retransmission timer fired.
+    Timeout,
+    /// The next ACK showed the timeout early, and its backoff was undone.
+    TimeoutUndone,
+    /// `packets` were found lost by one ACK or timer.
+    LossDetected {
+        rule: LossRule,
+        packets: u32,
+    },
+    /// The last packet went again to draw an ACK.
+    TailProbe,
+    PathMoved {
+        half: PathHalf,
+        cause: MoveCause,
+    },
+    /// The path went silent and admits only probes, or came back.
+    Blackout {
+        entered: bool,
+    },
+}
+
 // ---- label sets ----------------------------------------------------------
 
 /// A closed set of label values. `VALUES` lists every value once, in id
@@ -585,6 +716,12 @@ fieldless! {
         DatabaseSearchReply, TunnelBuild, TunnelData, TunnelGateway, Other,
     ];
     Ssu2Discard => [Expired, Displaced, Memory, Invalid];
+    OpenFailure => [TimedOut, Reset, Abandoned, Invalid];
+    ResetCause => [Refused, Abandoned, Unaccepted, ListenerClosed];
+    StreamEnd => [Closed, Reset, Aborted, Idle, TimedOut, Invalid];
+    LossRule => [Time, Tail];
+    PathHalf => [Local, Remote, Both];
+    MoveCause => [Timeout, Stalled, Spread, Gone];
     Decline => [Probabilistic, Transient, Bandwidth, Critical];
     IssueReason => [
         UnknownSource, RouteDown, Name, NoSuchName, NoAddress, LookupTimedOut, NotValidated,
@@ -780,6 +917,12 @@ mod tests {
         dense::<Discard>();
         dense::<FirstFragment>();
         dense::<Ssu2Discard>();
+        dense::<OpenFailure>();
+        dense::<ResetCause>();
+        dense::<StreamEnd>();
+        dense::<LossRule>();
+        dense::<PathHalf>();
+        dense::<MoveCause>();
         assert_eq!(Discard::VALUES, &Discard::ALL);
         assert_eq!(FirstFragment::VALUES, &FirstFragment::ALL);
         assert_eq!(Ssu2Discard::VALUES, &Ssu2Discard::ALL);
