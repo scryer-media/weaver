@@ -276,6 +276,13 @@ impl Flow {
         } else {
             return Ok(None);
         };
+        // A packet the window keeps needs its slot table. Refused, the
+        // stream asks again after `TABLE_RETRY`.
+        if !matches!(kind, Kind::Ack) && !self.tx.reserve(&self.mail.budget) {
+            self.table_retry = Some(now + TABLE_RETRY);
+            return Ok(None);
+        }
+        self.table_retry = None;
         if packet.seq == u32::MAX {
             return Err(Error::Sequence);
         }
@@ -369,6 +376,7 @@ impl Flow {
             self.resume_at,
             self.backlog.map(|(at, _)| at + BACKLOG_AGE),
             self.linger,
+            self.table_retry,
             Some(self.idle),
         ]
         .into_iter()

@@ -136,12 +136,17 @@ async fn each_stream_knows_its_place_among_its_destination_streams() {
         })
         .collect();
     let peer = *pair.a.per_peer.keys().next().unwrap();
-    let order: Vec<u32> = pair.a.per_peer[&peer].clone();
+    let order: Vec<u32> = pair.a.per_peer[&peer].ids.clone();
     assert_eq!(order.len(), 4);
     // The last, the first, then one in the middle.
     for id in [order[3], order[0], order[2], order[1]] {
         pair.a.remove(id, StreamEnd::Closed);
-        let ids = pair.a.per_peer.get(&peer).cloned().unwrap_or_default();
+        let ids = pair
+            .a
+            .per_peer
+            .get(&peer)
+            .map(|peer| peer.ids.clone())
+            .unwrap_or_default();
         for (&stream, flow) in &pair.a.flows {
             let walked = ids.iter().position(|&other| other == stream);
             assert_eq!(walked, Some(flow.peer_slot));
@@ -1181,7 +1186,7 @@ fn selective_acks_unlink_retries_across_window_wrap() {
     let pair = Pair::new();
     let mut tx = SendWindow::new();
     let now = pair.env.now();
-    let wrap = WINDOW as u32;
+    let wrap = window::WINDOW as u32;
     for n in 0..wrap + 4 {
         assert!(tx.room(now));
         tx.remember(
@@ -1723,7 +1728,9 @@ async fn cancelled_dials_reserve_completion_slots_until_drained() {
     }
     assert!(matches!(
         pair.a.open(&mut pair.env, pair.remote.clone(), 0, 0),
-        Err(Error::Full)
+        Err(Error::Budget(crate::budget::Error::Exhausted(
+            Class::Streams
+        )))
     ));
     for id in ids {
         assert_eq!(pair.a.completed(), Some(id));
@@ -1778,6 +1785,11 @@ async fn a_missing_packet_can_unlock_the_receive_window_at_the_stream_limit() {
     let _held = pair.budget.charge(Class::Streams, free).unwrap();
 
     pair.b.input(&mut pair.env, peer, first.data).await.unwrap();
+    // The hole closed, so its slot table went back to the budget.
+    let _table = pair
+        .budget
+        .charge(Class::Streams, window::TABLE_BYTES)
+        .unwrap();
     assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(1))));
     // A partial read cannot release the stream's reserved packet.
     assert!(matches!(
@@ -1829,8 +1841,12 @@ async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() 
         let peer = pair.b.local.hash();
         let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
         let pressure = pair.budget.charge(Class::Streams, free).unwrap();
+        // The ACK empties the send window, whose slot table goes to the
+        // waiter queued after the writer.
+        let mut table = Box::pin(pair.budget.wait(Class::Streams, window::TABLE_BYTES));
         if writer_waiting {
             assert!(once(left.write(b"x")).is_pending());
+            assert!(once(table.as_mut()).is_pending());
         }
         let result = pair.a.input(&mut pair.env, peer, reply.data.clone()).await;
         let flow = pair.a.flows.values().next().unwrap();
@@ -1841,6 +1857,7 @@ async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() 
             assert!(matches!(result, Err(Error::Budget(_))));
             assert_eq!(flow.rx.ack(false).0, Some(1));
             assert!(matches!(once(left.write(b"x")), Poll::Ready(Ok(1))));
+            assert!(matches!(once(table.as_mut()), Poll::Ready(Ok(_))));
             drop(pressure);
             pair.a.input(&mut pair.env, peer, reply.data).await.unwrap();
         } else {
@@ -2479,4 +2496,57 @@ async fn a_destination_turns_live_with_its_first_stream_and_idle_with_its_last()
     pair.a.revoke();
     assert_eq!(pair.a.peer_changes(), None);
     assert_eq!(pair.a.peer_changes.order.len(), 0);
+}
+
+#[tokio::test]
+async fn an_idle_stream_holds_its_own_state_and_nothing_up_front() {
+    let mut pair = Pair::new();
+    let used = |pair: &Pair| {
+        (
+            pair.budget.used(Class::Streams),
+            pair.budget.used(Class::Control),
+        )
+    };
+    let before = used(&pair);
+    let first = pair.connect().await;
+    let one = used(&pair);
+    // Each end holds one stream, its destination's only one.
+    assert_eq!(one.0 - before.0, 2 * IDLE_STREAM_BYTES);
+    assert_eq!(one.1 - before.1, 2 * FIN_BYTES);
+    let second = pair.connect().await;
+    let two = used(&pair);
+    assert_eq!(two.0 - one.0, 2 * (IDLE_STREAM_BYTES - PEER_BYTES));
+    assert_eq!(two.1 - one.1, 2 * FIN_BYTES);
+    assert!(IDLE_STREAM_BYTES <= 10 * 1024);
+    drop((first, second));
+}
+
+#[tokio::test]
+async fn the_open_past_the_limit_is_refused_by_the_budget_and_open_streams_go_on() {
+    let mut pair = Pair::new();
+    let mut connected = vec![pair.connect().await, pair.connect().await];
+    let mut dialing = Vec::new();
+    while pair.a.stream_count() < pair.a.limit {
+        let (_, handle) = pair
+            .a
+            .open(&mut pair.env, pair.remote.clone(), 0, 0)
+            .unwrap();
+        dialing.push(handle);
+    }
+    assert!(matches!(
+        pair.a.open(&mut pair.env, pair.remote.clone(), 0, 0),
+        Err(Error::Budget(crate::budget::Error::Exhausted(
+            Class::Streams
+        )))
+    ));
+    assert_eq!(pair.a.stream_count(), pair.a.limit);
+    for (left, _) in &mut connected {
+        left.write_u8(7).await.unwrap();
+    }
+    while forward(&mut pair.env, &mut pair.a, &mut pair.b).await {}
+    for (_, right) in &mut connected {
+        assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(7))));
+    }
+    assert_eq!(pair.a.stream_count(), pair.a.limit);
+    drop(dialing);
 }

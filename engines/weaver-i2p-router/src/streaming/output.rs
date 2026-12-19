@@ -204,7 +204,7 @@ impl Streams {
     }
 
     async fn next_reset(&mut self) -> Option<Outbound> {
-        while let Some(reply) = self.rejects.front() {
+        while let Some((reply, _)) = self.rejects.front() {
             let cause = reply.cause;
             let packet = Packet {
                 send_id: reply.remote,

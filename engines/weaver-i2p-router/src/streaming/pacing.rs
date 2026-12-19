@@ -453,21 +453,25 @@ const KEPT_TUNNELS: usize = 2 * crate::address::MAX_QUANTITY as usize;
 /// default (`TunnelPoolSettings.DEFAULT_QUANTITY`) and 5 by i2pd's
 /// (`DEFAULT_INBOUND_TUNNELS_QUANTITY`, Destination.h). 4 keeps a Java
 /// peer's lease set across one rotation and most of an i2pd peer's, at a
-/// fixed charge per stream. Provisional until the lab's loss cells settle
+/// fixed charge per destination. Provisional until the lab's loss cells settle
 /// it.
 const KEPT_LEASES: usize = 4;
-// Kept tunnel meters and the attached set, with bucket slack.
+// Tunnel meters, kept or in use, and the attached set, with bucket slack.
+// A stream on a tunnel that leaves the attached set moves off it.
 pub(super) const GRANT_BYTES: usize =
     2 * KEPT_TUNNELS * (size_of::<(Hop, Meter)>() + size_of::<TunnelId>() * 2 + 2);
-// Per stream: its two active meters and a destination's kept leases, its
-// entry in the tunnel index and its destination's entry, with bucket slack.
-pub(super) const METER_BYTES: usize = 2
-    * ((2 + KEPT_LEASES) * (size_of::<(Hop, Meter)>() + 1)
-        + size_of::<(TunnelId, HashSet<u32>)>()
-        + size_of::<u32>()
-        + size_of::<(DestHash, Peer)>()
-        + KEPT_LEASES * size_of::<Hop>()
-        + 3);
+/// The leases one destination publishes at most (`MAX_NUM_LEASES`,
+/// LeaseSet.h): the lease meters its streams can hold in use.
+pub(super) const LEASES: usize = 16;
+/// One lease meter in use, with bucket slack. A destination's first
+/// `LEASES` streams each hold one; tunnel meters are the address's own,
+/// within `GRANT_BYTES`.
+pub(super) const LEASE_METER_BYTES: usize = 2 * (size_of::<(Hop, Meter)>() + 1);
+/// A destination's entry and its kept leases' meters, with bucket slack.
+pub(super) const PEER_METER_BYTES: usize = 2
+    * (size_of::<(DestHash, Peer)>()
+        + 1
+        + KEPT_LEASES * (size_of::<(Hop, Meter)>() + 1 + size_of::<Hop>()));
 
 /// Seconds before its end at which a lease stops taking new streams, and
 /// a destination is looked up again: i2pd's `LEASE_ENDDATE_THRESHOLD`.

@@ -15,6 +15,10 @@ struct Lookup {
     streams: HashSet<u32>,
 }
 
+/// A destination's lookup entry and request, with bucket slack.
+pub(super) const LOOKUP_BYTES: usize =
+    2 * (size_of::<(DestHash, Lookup)>() + 1 + size_of::<DestHash>());
+
 pub(super) struct Scheduler {
     pub(super) receipts: dispatch::Receipts,
     // An ID cannot be reused while old completions can still arrive.
@@ -64,7 +68,7 @@ impl Streams {
     pub(crate) fn leases_changed(&mut self, peer: DestHash) {
         // Only this destination's reservations need to recheck their
         // gateway. A surviving lease keeps its original booking.
-        if let Some(ids) = self.per_peer.get(&peer) {
+        if let Some(ids) = self.per_peer.get(&peer).map(|peer| &peer.ids) {
             for &id in ids {
                 if self.flows[&id].lane.reserved.is_some() {
                     self.ready.push(id);

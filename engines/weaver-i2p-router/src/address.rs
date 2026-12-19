@@ -17,7 +17,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
-const ACCEPT: usize = 16;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 // The pump answers every dial, lookup and SYN together, with its cause
 // by this deadline from when it takes the dial.
@@ -409,7 +408,11 @@ impl AddressHandle {
     pub async fn listen(&self) -> Result<Listener> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
-        let (incoming, accepted) = mpsc::channel(ACCEPT);
+        // Streams handed over and not yet taken, scaled with the stream
+        // table; past them the pump holds the rest in its backlog.
+        let (incoming, accepted) = mpsc::channel(crate::streaming::per_limit(
+            self.budget.streams_per_address(),
+        ));
         self.tx
             .try_send(Command::Listen { incoming, reply })
             .map_err(admission)?;

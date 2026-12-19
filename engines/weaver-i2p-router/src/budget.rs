@@ -65,8 +65,9 @@ pub(crate) const ADDRESS_PACKETS: usize = 1024 * 1024;
 /// the router directory cannot leave it unable to learn any.
 pub(crate) const ADDRESS_DIRECTORY: usize = 16 * 1024;
 /// Streams bytes an address plans per stream when it sizes its stream
-/// table. A stream's held Streams charge stays within it.
-pub(crate) const STREAM_BYTES: usize = 32 * 1024;
+/// table: what an idle stream holds as its destination's only stream.
+/// What a stream buffers is charged as it is held.
+pub(crate) const STREAM_BYTES: usize = crate::streaming::IDLE_STREAM_BYTES;
 
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.

@@ -36,6 +36,8 @@ pub(super) const MOST_MARK: usize = HOLD_CHUNKS * MTU;
 pub(super) struct Chunk {
     pub bytes: Bytes,
     pub charge: Arc<Charge>,
+    // Held by the receive window's packet taken next in order.
+    pub _progress: Option<Arc<()>>,
 }
 
 #[derive(Default)]
@@ -193,15 +195,19 @@ impl Buffers {
 
 pub(super) struct Mail {
     id: u32,
-    budget: Budget,
+    pub(super) budget: Budget,
     ready: Arc<Ready>,
     buffers: Mutex<Buffers>,
     _charge: Charge,
 }
 
+/// A mailbox and its allocation header. Queued chunks charge their own
+/// entries.
+pub(super) const MAIL_BYTES: usize = size_of::<Mail>() + 64;
+
 impl Mail {
     pub fn new(id: u32, budget: Budget, ready: Arc<Ready>) -> Result<Arc<Self>, Error> {
-        let charge = budget.charge(Class::Streams, 4096)?;
+        let charge = budget.charge(Class::Streams, MAIL_BYTES)?;
         Ok(Arc::new(Self {
             id,
             budget,
@@ -393,6 +399,7 @@ impl AsyncWrite for Handle {
         io.outgoing.push_back(Chunk {
             bytes: Bytes::copy_from_slice(&bytes[..n]),
             charge: Arc::new(charge),
+            _progress: None,
         });
         self.mail.schedule(&io);
         Poll::Ready(Ok(n))

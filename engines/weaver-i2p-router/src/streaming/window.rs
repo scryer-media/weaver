@@ -66,6 +66,68 @@ fn ring<T>() -> Vec<Option<Box<T>>> {
     (0..WINDOW).map(|_| None).collect()
 }
 
+/// Bytes of one window's slot table.
+pub(super) const TABLE_BYTES: usize = WINDOW * size_of::<Option<Box<()>>>();
+
+/// Packets by sequence. The `WINDOW` slots exist only while the window
+/// holds a packet: its owner charges them with `reserve` before the first
+/// is put and `release` frees them once the last is gone. A window used
+/// without a budget, as its own tests do, allocates them uncharged.
+struct Table<T> {
+    slots: Vec<Option<Box<T>>>,
+    charge: Option<Charge>,
+}
+
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            charge: None,
+        }
+    }
+}
+
+impl<T> Table<T> {
+    fn get(&self, seq: u32) -> Option<&T> {
+        self.slots.get(slot(seq))?.as_deref()
+    }
+
+    fn get_mut(&mut self, seq: u32) -> Option<&mut T> {
+        self.slots.get_mut(slot(seq))?.as_deref_mut()
+    }
+
+    fn take(&mut self, seq: u32) -> Option<Box<T>> {
+        self.slots.get_mut(slot(seq))?.take()
+    }
+
+    fn put(&mut self, seq: u32, value: Box<T>) {
+        if self.slots.is_empty() {
+            self.slots = ring();
+        }
+        self.slots[slot(seq)] = Some(value);
+    }
+
+    fn allocated(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    fn reserve(&mut self, budget: &Budget) -> std::result::Result<(), crate::budget::Error> {
+        if self.charge.is_none() {
+            self.charge = Some(budget.charge(Class::Streams, TABLE_BYTES)?);
+        }
+        if self.slots.is_empty() {
+            self.slots = ring();
+        }
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        debug_assert!(self.slots.iter().all(Option::is_none));
+        self.slots = Vec::new();
+        self.charge = None;
+    }
+}
+
 /// One bit per ring slot.
 #[derive(Clone, Default)]
 struct Bits([u64; WINDOW / 64]);
@@ -151,6 +213,36 @@ struct Segment {
 // Include the shared charge and allocation headers for it and the payload.
 pub(super) const RECEIVE_OVERHEAD: usize = size_of::<Segment>() + size_of::<Charge>() + 64;
 
+/// Bytes of one reserve slot: the largest packet a stream retains.
+const PACKET_BYTES: usize = super::wire::MAX_PACKET + RECEIVE_OVERHEAD;
+/// Reserve slots per address.
+pub(super) const RESERVE_SLOTS: usize = 8;
+
+/// Packets an address's streams may take next in order when the budget
+/// refuses them, so a reader waiting on one stream is not starved by
+/// unread data on the others. Each slot is one packet's charge, free while
+/// only the reserve holds it; a stream holds at most one until its reader
+/// takes that packet. Charged with the address's own state, so the
+/// Streams class holds only what streams hold.
+#[derive(Default)]
+pub(super) struct Reserve(Box<[Arc<Charge>]>);
+
+impl Reserve {
+    pub fn new(budget: &Budget) -> Result<Self> {
+        (0..RESERVE_SLOTS)
+            .map(|_| Ok(Arc::new(budget.charge(Class::Control, PACKET_BYTES)?)))
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+
+    fn take(&self) -> Option<Arc<Charge>> {
+        self.0
+            .iter()
+            .find(|slot| Arc::strong_count(slot) == 1)
+            .cloned()
+    }
+}
+
 /// Charged bytes one stream holds for its reader, received in order or
 /// ahead of a hole: a full window of full packets. That covers the
 /// largest window either reference sends into (i2pd 512 packets; Java
@@ -171,8 +263,15 @@ pub(super) fn destination_hold(budget: &Budget) -> usize {
 }
 
 pub(super) struct Receive {
-    slots: Vec<Option<Box<Segment>>>,
-    progress: Arc<Charge>,
+    // Packets ahead of a hole, and those next in order while there is one.
+    slots: Table<Segment>,
+    // The packet next in order while no hole holds the table.
+    head: Option<Box<Segment>>,
+    // Held by the stream's packet taken next in order, until its reader
+    // takes it. While free, the next such packet may use a reserve slot
+    // and passes the stream's ceilings.
+    progress: Arc<()>,
+    reserve: Arc<Reserve>,
     bitmap: Bits,
     next: u32,
     highest: u32,
@@ -198,11 +297,12 @@ impl Drop for Receive {
 
 impl Receive {
     /// `peer_held` is shared by every stream to the same destination.
-    pub fn new(budget: &Budget, peer_held: Arc<AtomicUsize>) -> Result<Self> {
-        let progress = budget.charge(Class::Streams, super::wire::MAX_PACKET + RECEIVE_OVERHEAD)?;
-        Ok(Self {
-            slots: ring(),
-            progress: Arc::new(progress),
+    pub fn new(budget: &Budget, reserve: Arc<Reserve>, peer_held: Arc<AtomicUsize>) -> Self {
+        Self {
+            slots: Table::default(),
+            head: None,
+            progress: Arc::default(),
+            reserve,
             bitmap: Bits::default(),
             next: 0,
             highest: 0,
@@ -214,7 +314,7 @@ impl Receive {
             closed: false,
             blocked: false,
             taken: 0,
-        })
+        }
     }
 
     pub fn peer_held(&self) -> &Arc<AtomicUsize> {
@@ -275,29 +375,42 @@ impl Receive {
         {
             return Err(Error::Held);
         }
-        let i = slot(seq);
         // Out-of-order packets or two full send windows can otherwise
         // consume the last byte needed to make either side readable.
         // Only the receiver creates references. A partially read chunk
         // keeps its slot until the application releases its final byte.
-        let charge = if reserved {
-            self.progress.clone()
-        } else {
-            Arc::new(budget.charge(Class::Streams, cost)?)
+        let charge = match budget.charge(Class::Streams, cost) {
+            Ok(charge) => Arc::new(charge),
+            Err(refused) => match reserved.then(|| self.reserve.take()).flatten() {
+                Some(slot) => slot,
+                None => return Err(refused.into()),
+            },
         };
+        if ahead && !self.slots.allocated() {
+            self.slots.reserve(budget)?;
+            if let Some(head) = self.head.take() {
+                self.slots.put(self.next, head);
+            }
+        }
         if ahead {
             self.ahead += cost;
             self.counted += cost;
             self.peer_held.fetch_add(cost, Ordering::Relaxed);
         }
-        self.slots[i] = Some(Box::new(Segment {
+        let segment = Box::new(Segment {
             chunk: Chunk {
                 bytes: packet.payload.clone(),
                 charge,
+                _progress: reserved.then(|| self.progress.clone()),
             },
             close: packet.close,
             ahead,
-        }));
+        });
+        if self.slots.allocated() {
+            self.slots.put(seq, segment);
+        } else {
+            self.head = Some(segment);
+        }
         self.bitmap.set(seq, true);
         self.highest = self.highest.max(seq);
         self.taken += packet.payload.len() as u64;
@@ -315,8 +428,11 @@ impl Receive {
         let before = self.next;
         let mut app = mail.lock();
         while !self.closed && self.held(self.next) {
-            let i = slot(self.next);
-            let segment = self.slots[i].take().unwrap();
+            let segment = self
+                .slots
+                .take(self.next)
+                .or_else(|| self.head.take())
+                .unwrap();
             self.bitmap.set(self.next, false);
             self.next += 1;
             if segment.ahead {
@@ -342,6 +458,9 @@ impl Receive {
                 .fetch_sub(self.counted - held, Ordering::Relaxed);
         }
         self.counted = held;
+        if self.ahead == 0 && self.slots.allocated() {
+            self.slots.release();
+        }
         // The destination's share chokes only a stream that holds data, so
         // its own reads reopen it.
         let peer = self.peer_held.load(Ordering::Relaxed);
@@ -534,7 +653,7 @@ pub(super) struct Signals {
 
 pub(super) struct SendWindow {
     pub signals: Signals,
-    slots: Vec<Option<Box<Sent>>>,
+    slots: Table<Sent>,
     base: u32,
     pub next: u32,
     pub delivered: u64,
@@ -611,7 +730,7 @@ impl SendWindow {
     pub fn new() -> Self {
         Self {
             signals: Signals::default(),
-            slots: ring(),
+            slots: Table::default(),
             base: 0,
             next: 0,
             delivered: 0,
@@ -691,6 +810,17 @@ impl SendWindow {
         self.count == 0
     }
 
+    /// Charge the slot table before a packet is remembered. False when
+    /// the budget refuses it.
+    pub fn reserve(&mut self, budget: &Budget) -> bool {
+        self.slots.reserve(budget).is_ok()
+    }
+
+    /// Whether the SYN, the first sequence, is acknowledged.
+    pub fn syn_acked(&self) -> bool {
+        self.base > 0
+    }
+
     pub fn room(&self, now: Instant) -> bool {
         !self.finished
             && (self.flight == 0 || self.flight + PACKET <= self.cap)
@@ -724,7 +854,7 @@ impl SendWindow {
     }
 
     fn count_flight(&mut self, seq: u32, on: bool) {
-        let packet = self.slots[slot(seq)].as_mut().unwrap();
+        let packet = self.slots.get_mut(seq).unwrap();
         if packet.counted != on {
             packet.counted = on;
             let cost = super::pacing::cost(packet.message.data.len());
@@ -741,24 +871,24 @@ impl SendWindow {
         let queue = if queue == LOCAL { SENT } else { queue };
         let prev = order.tail.replace(seq);
         if let Some(last) = prev {
-            self.slots[slot(last)].as_mut().unwrap().links[queue].next = Some(seq);
+            self.slots.get_mut(last).unwrap().links[queue].next = Some(seq);
         } else {
             order.head = Some(seq);
         }
-        self.slots[slot(seq)].as_mut().unwrap().links[queue] = Links { prev, next: None };
+        self.slots.get_mut(seq).unwrap().links[queue] = Links { prev, next: None };
     }
 
     fn unlink(&mut self, queue: usize, seq: u32) {
         let order = &mut self.order[queue];
         let queue = if queue == LOCAL { SENT } else { queue };
-        let Links { prev, next } = self.slots[slot(seq)].as_ref().unwrap().links[queue];
+        let Links { prev, next } = self.slots.get(seq).unwrap().links[queue];
         if let Some(left) = prev {
-            self.slots[slot(left)].as_mut().unwrap().links[queue].next = next;
+            self.slots.get_mut(left).unwrap().links[queue].next = next;
         } else {
             order.head = next;
         }
         if let Some(right) = next {
-            self.slots[slot(right)].as_mut().unwrap().links[queue].prev = prev;
+            self.slots.get_mut(right).unwrap().links[queue].prev = prev;
         } else {
             order.tail = prev;
         }
@@ -771,22 +901,24 @@ impl SendWindow {
 
     pub fn remember_pending(&mut self, message: Outbound, close: bool) -> u32 {
         let seq = self.next;
-        self.slots[slot(seq)] = Some(Box::new(Sent {
-            links: [Links::default(); 2],
-            message,
-            sent: None,
-            path: self.path,
-            pending_path: self.path,
-            phase: Phase::Pending,
-            cancel: None,
-            cause: None,
-            order: 0,
-            retries: 0,
-            mark: Mark::Unreported,
-            counted: true,
-        }));
-        self.flight +=
-            super::pacing::cost(self.slots[slot(seq)].as_ref().unwrap().message.data.len());
+        self.slots.put(
+            seq,
+            Box::new(Sent {
+                links: [Links::default(); 2],
+                message,
+                sent: None,
+                path: self.path,
+                pending_path: self.path,
+                phase: Phase::Pending,
+                cancel: None,
+                cause: None,
+                order: 0,
+                retries: 0,
+                mark: Mark::Unreported,
+                counted: true,
+            }),
+        );
+        self.flight += super::pacing::cost(self.slots.get(seq).unwrap().message.data.len());
         self.next += 1;
         self.count += 1;
         self.finished = close;
@@ -949,7 +1081,6 @@ impl SendWindow {
         let mut head = false;
         let mut original = false;
         for seq in visit {
-            let i = slot(seq);
             self.held.set(seq, true);
             while gaps.next_if(|&n| n < seq).is_some() {}
             if gaps.next_if_eq(&seq).is_some() {
@@ -958,7 +1089,7 @@ impl SendWindow {
                 {
                     flight.lost = true;
                 }
-                if let Some(sent) = &mut self.slots[i]
+                if let Some(sent) = self.slots.get_mut(seq)
                     && sent.phase == Phase::InFlight
                     && sent.mark == Mark::Unreported
                 {
@@ -966,7 +1097,7 @@ impl SendWindow {
                 }
                 continue;
             }
-            let Some(sent) = &self.slots[i] else {
+            let Some(sent) = self.slots.get(seq) else {
                 self.held.set(seq, false);
                 continue;
             };
@@ -988,7 +1119,7 @@ impl SendWindow {
                 Phase::InFlight | Phase::Pending => {}
                 Phase::Retry => self.unlink(LOCAL, seq),
             }
-            let sent = self.slots[i].take().unwrap();
+            let sent = self.slots.take(seq).unwrap();
             if sent.counted {
                 self.flight -= super::pacing::cost(sent.message.data.len());
             }
@@ -1045,8 +1176,11 @@ impl SendWindow {
             }
             self.count -= 1;
         }
-        while self.base < self.next && self.slots[slot(self.base)].is_none() {
+        while self.base < self.next && self.slots.get(self.base).is_none() {
             self.base += 1;
+        }
+        if self.count == 0 && self.slots.allocated() {
+            self.slots.release();
         }
         if advanced {
             self.probed = None;
@@ -1106,7 +1240,7 @@ impl SendWindow {
         let Some(newest) = self.newest else { return };
         let wait = newest.rtt + self.reorder_window(now, newest.rtt);
         while let Some(seq) = self.order[SENT].head {
-            let packet = self.slots[slot(seq)].as_mut().unwrap();
+            let packet = self.slots.get_mut(seq).unwrap();
             if packet.order >= newest.order || packet.mark != Mark::Missing {
                 break;
             }
@@ -1157,11 +1291,7 @@ impl SendWindow {
     /// again from a tail probe.
     pub fn timeout_due(&self) -> Option<(u32, Instant)> {
         let seq = self.order[SENT].head?;
-        let sent = self.slots[slot(seq)]
-            .as_ref()
-            .unwrap()
-            .sent
-            .expect("in flight");
+        let sent = self.slots.get(seq).unwrap().sent.expect("in flight");
         let Some(flight) = self.recovery else {
             let probe = self.probed.map_or(sent, |at| at + self.rto);
             return Some((seq, (sent + self.rto).max(probe)));
@@ -1223,7 +1353,7 @@ impl SendWindow {
         let held = self.pause.is_some_and(|until| until > now);
         if !held {
             if let Some(seq) = self.order[LOCAL].head {
-                let packet = self.slots[slot(seq)].as_ref().unwrap();
+                let packet = self.slots.get(seq).unwrap();
                 return packet
                     .sent
                     .is_some()
@@ -1245,7 +1375,7 @@ impl SendWindow {
 
     pub fn repair(&self, now: Instant) -> Option<Repair> {
         let (seq, cause) = self.due_repair(now)?;
-        let sent = self.slots[slot(seq)].as_ref().unwrap();
+        let sent = self.slots.get(seq).unwrap();
         sent.sent?;
         (seq != 0).then_some(Repair {
             bytes: sent.message.data.len(),
@@ -1266,7 +1396,7 @@ impl SendWindow {
     /// Peek until the caller has a live path and a dispatch permit.
     pub fn retry_pending(&self, now: Instant) -> Option<(u32, Outbound)> {
         let seq = self.order[LOCAL].head?;
-        let packet = self.slots[slot(seq)].as_ref().unwrap();
+        let packet = self.slots.get(seq).unwrap();
         (packet.sent.is_none() && self.pause.is_none_or(|until| until <= now))
             .then(|| (seq, packet.message.clone()))
     }
@@ -1278,7 +1408,7 @@ impl SendWindow {
     }
 
     fn queue_on_path(&mut self, seq: u32) {
-        let packet = self.slots[slot(seq)].as_mut().unwrap();
+        let packet = self.slots.get_mut(seq).unwrap();
         packet.pending_path = self.path;
         packet.phase = Phase::Pending;
     }
@@ -1287,7 +1417,7 @@ impl SendWindow {
         let Some((seq, cause)) = self.due_repair(now) else {
             return Ok(None);
         };
-        let sent = self.slots[slot(seq)].as_ref().unwrap();
+        let sent = self.slots.get(seq).unwrap();
         if sent.retries == 10 {
             return Err(Error::Timeout);
         }
@@ -1306,7 +1436,7 @@ impl SendWindow {
             self.probed = Some(now);
             self.signals.tail_probes += 1;
         }
-        let sent = self.slots[slot(seq)].as_mut().unwrap();
+        let sent = self.slots.get_mut(seq).unwrap();
         sent.cause = Some(cause);
         let mut message = sent.message.clone();
         message.turn = sent.retries + 1;
@@ -1314,7 +1444,7 @@ impl SendWindow {
     }
 
     pub fn cancel_flag(&mut self, seq: u32) -> Arc<AtomicBool> {
-        let packet = self.slots[slot(seq)].as_mut().unwrap();
+        let packet = self.slots.get_mut(seq).unwrap();
         debug_assert!(packet.phase == Phase::Pending && packet.sent.is_some());
         packet
             .cancel
@@ -1328,7 +1458,7 @@ impl SendWindow {
         if seq < self.base || seq >= self.next {
             return false;
         }
-        let Some(packet) = self.slots[slot(seq)].as_mut() else {
+        let Some(packet) = self.slots.get_mut(seq) else {
             return false;
         };
         if packet.phase != Phase::Pending {
@@ -1341,7 +1471,7 @@ impl SendWindow {
             return true;
         };
         self.count_flight(seq, true);
-        let packet = self.slots[slot(seq)].as_mut().unwrap();
+        let packet = self.slots.get_mut(seq).unwrap();
         packet.phase = Phase::InFlight;
         packet.path = packet.pending_path;
         let cause = packet.cause.take().unwrap_or(Cause::Timeout);
@@ -1425,7 +1555,11 @@ mod tests {
     fn a_stream_holds_a_bounded_run_ahead_of_its_hole_and_acks_nothing_past_it() {
         let budget = Budget::new(64).unwrap();
         let held = Arc::new(AtomicUsize::new(0));
-        let mut rx = Receive::new(&budget, held.clone()).unwrap();
+        let mut rx = Receive::new(
+            &budget,
+            Arc::new(Reserve::new(&budget).unwrap()),
+            held.clone(),
+        );
         let size = 3000;
         let cost = Receive::cost(&vec![0; size]);
         let mut last = 0;
@@ -1456,7 +1590,11 @@ mod tests {
     #[test]
     fn unread_data_and_data_past_a_hole_are_acked_up_to_the_bound() {
         let budget = Budget::new(64).unwrap();
-        let mut rx = Receive::new(&budget, Arc::default()).unwrap();
+        let mut rx = Receive::new(
+            &budget,
+            Arc::new(Reserve::new(&budget).unwrap()),
+            Arc::default(),
+        );
         let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
         let size = weaver_i2p_proto::streaming::MTU;
         let arrive = |rx: &mut Receive, seq: u32| {
@@ -1501,7 +1639,11 @@ mod tests {
         let held = Arc::new(AtomicUsize::new(0));
         let mut streams = Vec::new();
         for id in 0..16 {
-            let mut rx = Receive::new(&budget, held.clone()).unwrap();
+            let mut rx = Receive::new(
+                &budget,
+                Arc::new(Reserve::new(&budget).unwrap()),
+                held.clone(),
+            );
             let mail = Mail::new(id, budget.clone(), Arc::default()).unwrap();
             // The peer sends until choked, then a window more.
             let mut seq = 0;
@@ -1524,7 +1666,11 @@ mod tests {
         assert_eq!(held.load(Ordering::Relaxed), buffered);
         assert!(streams.iter().all(|(rx, _)| rx.blocked));
         // Another destination's stream still receives and is acknowledged.
-        let mut other = Receive::new(&budget, Arc::default()).unwrap();
+        let mut other = Receive::new(
+            &budget,
+            Arc::new(Reserve::new(&budget).unwrap()),
+            Arc::default(),
+        );
         let mail = Mail::new(99, budget.clone(), Arc::default()).unwrap();
         for seq in 0..100 {
             other.insert(&data(seq, size), &budget).unwrap();
@@ -1545,7 +1691,11 @@ mod tests {
         let mut refused = None;
         let mut streams = Vec::new();
         'fill: for stream in 0.. {
-            let mut rx = Receive::new(&budget, held.clone()).unwrap();
+            let mut rx = Receive::new(
+                &budget,
+                Arc::new(Reserve::new(&budget).unwrap()),
+                held.clone(),
+            );
             for seq in 1..WINDOW as u32 {
                 match rx.insert(&data(seq, size), &budget) {
                     Ok(_) => {}
@@ -1562,7 +1712,11 @@ mod tests {
         assert!(refused.is_some_and(|n| n > 0));
         assert!(held.load(Ordering::Relaxed) <= hold);
         assert!(held.load(Ordering::Relaxed) + Receive::cost(&vec![0; size]) > hold);
-        let mut other = Receive::new(&budget, Arc::default()).unwrap();
+        let mut other = Receive::new(
+            &budget,
+            Arc::new(Reserve::new(&budget).unwrap()),
+            Arc::default(),
+        );
         other.insert(&data(1, size), &budget).unwrap();
         drop(streams);
         assert_eq!(held.load(Ordering::Relaxed), 0);
@@ -1644,7 +1798,7 @@ mod tests {
         tx.requeue(seq);
         assert_eq!(tx.deadline(at), None);
         assert!(tx.complete(seq, Some(at)));
-        assert_eq!(tx.slots[slot(seq)].as_ref().unwrap().retries, 0);
+        assert_eq!(tx.slots.get(seq).unwrap().retries, 0);
     }
 
     #[test]
@@ -2089,7 +2243,11 @@ mod tests {
     #[test]
     fn the_ack_read_by_words_matches_the_walk_over_every_sequence() {
         let budget = Budget::configured(64).unwrap();
-        let mut rx = Receive::new(&budget, Arc::default()).unwrap();
+        let mut rx = Receive::new(
+            &budget,
+            Arc::new(Reserve::new(&budget).unwrap()),
+            Arc::default(),
+        );
         let mut state = 0x9e37_79b9_7f4a_7c15u64;
         let mut draw = move || {
             state ^= state << 13;
@@ -2127,7 +2285,11 @@ mod tests {
             );
         }
         // An empty receiver acknowledges nothing.
-        let fresh = Receive::new(&budget, Arc::default()).unwrap();
+        let fresh = Receive::new(
+            &budget,
+            Arc::new(Reserve::new(&budget).unwrap()),
+            Arc::default(),
+        );
         assert_eq!(fresh.ack(true), (None, Vec::new()));
         assert_eq!(fresh.ack(true), walked_ack(&fresh));
     }
@@ -2310,7 +2472,11 @@ mod tests {
         impl Reader {
             fn new(mark: usize) -> Self {
                 let budget = Budget::new(64).unwrap();
-                let rx = Receive::new(&budget, Arc::default()).unwrap();
+                let rx = Receive::new(
+                    &budget,
+                    Arc::new(Reserve::new(&budget).unwrap()),
+                    Arc::default(),
+                );
                 let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
                 mail.set_read_mark(mark);
                 let stream = mail.open().stream;

@@ -15,6 +15,7 @@ pub(crate) struct Timers<T = Instant, I = u64> {
     levels: Vec<Level<T, I>>,
     first: Option<Key<T, I>>,
     free: Vec<u32>,
+    limit: usize,
 }
 
 impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
@@ -32,7 +33,51 @@ impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
             levels,
             first: None,
             free: (0..limit as u32).rev().collect(),
+            limit,
         }
+    }
+
+    /// Slots for up to `limit` entries, allocated as they are first used:
+    /// the table doubles when every slot is taken, at a cost linear in the
+    /// slots it has, so constant per entry over its growth.
+    pub(crate) fn lazy(limit: usize) -> Self {
+        Self {
+            levels: Vec::new(),
+            first: None,
+            free: Vec::new(),
+            limit,
+        }
+    }
+
+    /// Back to no slots. Every slot must be free.
+    pub(crate) fn reset(&mut self) {
+        debug_assert!(self.first.is_none());
+        debug_assert_eq!(self.free.len(), self.levels.first().map_or(0, |l| l.len()));
+        *self = Self::lazy(self.limit);
+    }
+
+    fn grow(&mut self) {
+        let len = self.levels.first().map_or(0, |level| level.len());
+        let size = (len * 2).max(WIDTH).min(self.limit);
+        assert!(size > len, "admitted timer");
+        let mut base = self
+            .levels
+            .first()
+            .map(|level| level.to_vec())
+            .unwrap_or_default();
+        base.resize(size, None);
+        let mut levels = vec![base.into_boxed_slice()];
+        while levels.last().unwrap().len() > WIDTH {
+            let upper = levels
+                .last()
+                .unwrap()
+                .chunks(WIDTH)
+                .map(|row| row.iter().flatten().min().copied())
+                .collect();
+            levels.push(upper);
+        }
+        self.levels = levels;
+        self.free.extend((len as u32..size as u32).rev());
     }
 
     pub(crate) fn first(&self) -> Option<(T, I)> {
@@ -51,6 +96,9 @@ impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
 
     pub(crate) fn set(&mut self, slot: &mut Option<u32>, due: T, id: I) {
         // Owners bound admission before insertion and release on removal.
+        if slot.is_none() && self.free.is_empty() {
+            self.grow();
+        }
         let index = *slot.get_or_insert_with(|| self.free.pop().expect("admitted timer"));
         let key = (due, id, index);
         let mut row = index as usize;
@@ -118,8 +166,15 @@ mod tests {
     #[test]
     fn exact_deadlines_match_ordered_set_across_cancellation_and_slot_reuse() {
         let start = Instant::now();
-        for count in [8, 16, 17, 255, 256, 257, 4000] {
-            let mut timers = Timers::new(count);
+        for (count, lazy) in [8, 16, 17, 255, 256, 257, 4000]
+            .into_iter()
+            .flat_map(|count| [(count, false), (count, true)])
+        {
+            let mut timers = if lazy {
+                Timers::lazy(count)
+            } else {
+                Timers::new(count)
+            };
             // The hub reserves 256 bytes per link for session indices.
             assert!(timers.heap_bytes() <= 48 * count);
             let mut handles = vec![None; count];
@@ -162,6 +217,12 @@ mod tests {
                 timers.release(handle);
             }
             assert_eq!(timers.free.len(), count);
+            // A lazy table holds no more slots than were used at once.
+            assert!(timers.heap_bytes() <= 48 * count);
+            if lazy {
+                timers.reset();
+                assert_eq!(timers.heap_bytes(), 0);
+            }
         }
     }
 }
