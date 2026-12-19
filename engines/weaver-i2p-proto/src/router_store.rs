@@ -72,7 +72,12 @@ fn request(
     payload[32..64].copy_from_slice(from.as_bytes());
     payload[64] = flag; // no reply tunnel or reply key
     payload[65..67].copy_from_slice(&(excluded.len() as u16).to_be_bytes());
-    for (slot, hash) in payload[67..].chunks_exact_mut(32).zip(excluded) {
+    for (slot, hash) in payload[67..]
+        .as_chunks_mut::<32>()
+        .0
+        .iter_mut()
+        .zip(excluded)
+    {
         slot.copy_from_slice(hash.as_bytes());
     }
     let payload = &payload[..67 + excluded.len() * 32];
@@ -194,7 +199,7 @@ mod tests {
         assert_eq!(&wire[41..73], from.as_bytes());
         assert_eq!(&wire[73..76], &[0x0c, 0, 16]);
         assert_eq!(wire.len(), 76 + 16 * 32);
-        for (i, hash) in wire[76..].chunks_exact(32).zip(&excluded) {
+        for (i, hash) in wire[76..].as_chunks::<32>().0.iter().zip(&excluded) {
             assert_eq!(i, hash.as_bytes());
         }
         assert_eq!(
