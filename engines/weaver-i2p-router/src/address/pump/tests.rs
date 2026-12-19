@@ -891,13 +891,13 @@ async fn an_unanswered_syn_moves_to_the_next_lease_and_is_answered_there() {
 
 mod datagram_ports {
     use super::*;
-    use crate::address::datagrams::{Outgoing, QUEUE};
+    use crate::address::datagrams::Outgoing;
     use crate::address::{Received, Sender};
     use crate::events::{Datagram as Moved, DatagramLoss, Event};
     use weaver_i2p_proto::datagram::{self, Datagram2, Datagram3, Kind};
 
     async fn bind(f: &mut Fixture, port: u16) -> mpsc::Receiver<Received> {
-        let (incoming, rx) = mpsc::channel(QUEUE);
+        let (incoming, rx) = mpsc::channel(f.budget.datagrams_per_address());
         let (reply, bound) = oneshot::channel();
         f.pump
             .command(

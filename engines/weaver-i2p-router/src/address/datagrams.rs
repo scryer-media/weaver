@@ -26,8 +26,6 @@ use weaver_i2p_proto::{
 
 /// Ports one destination binds at once.
 pub const PORTS: usize = 4;
-/// Datagrams a port holds until its owner reads them.
-pub const QUEUE: usize = 32;
 /// The largest payload sent. Proposal 160 asks for datagrams under 4 KB;
 /// a scrape of 74 torrents is 1.5 KB.
 pub const MAX_PAYLOAD: usize = 4096;
@@ -118,7 +116,9 @@ impl AddressHandle {
             return Err(Error::Settings);
         }
         let (reply, rx) = tokio::sync::oneshot::channel();
-        let (incoming, received) = mpsc::channel(QUEUE);
+        // A port holds what its owner has not read up to the address's
+        // datagram share, read again at each delivery.
+        let (incoming, received) = mpsc::channel(self.budget.datagrams_per_address());
         self.tx
             .try_send(Command::BindDatagrams {
                 port,
@@ -279,6 +279,10 @@ impl Ports {
             self.bound.swap_remove(at);
             events.emit(RouterEvent::Datagram(Event::Unbound));
             return self.lost(DatagramLoss::Unbound);
+        }
+        let incoming = &self.bound[at].incoming;
+        if incoming.max_capacity() - incoming.capacity() >= budget.datagrams_per_address() {
+            return self.lost(DatagramLoss::Full);
         }
         let Ok(charge) = budget.charge(Class::Streams, envelope.body.len()) else {
             return self.lost(DatagramLoss::Budget);
