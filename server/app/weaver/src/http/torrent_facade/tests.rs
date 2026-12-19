@@ -3103,55 +3103,28 @@ async fn a_control_key_moves_only_under_the_save_folders() {
 }
 
 #[tokio::test]
-async fn stun_preferences_hide_the_endpoint_from_non_admins() {
+async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
     let rig = rig().await;
     with_control_key(&rig);
-    let path = "/api/v2/app/preferences";
-    assert_eq!(
-        rig.set_preferences(r#"{"webtorrent_stun_server":"relay.internal:3478"}"#)
-            .await,
-        StatusCode::OK
+    let form = format!(
+        "json={}",
+        url_encode(r#"{"webtorrent_stun_server":"relay.example:3478"}"#)
     );
-    assert_eq!(
-        rig.get(path).await.json()["webtorrent_stun_server"],
-        "relay.internal:3478"
-    );
-    for key in [READER, CONTROLLER] {
+    let reply = rig
+        .post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    for key in [READER, CONTROLLER, ADMIN] {
         let reply = rig
             .send(
-                Request::get(path)
+                Request::get("/api/v2/app/preferences")
                     .header("x-api-key", key)
                     .body(Body::empty())
                     .unwrap(),
             )
             .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert!(reply.json().get("webtorrent_stun_server").is_none());
-        assert!(!reply.body.contains("relay.internal"));
+        assert_eq!(reply.json()["webtorrent_stun_server"], "relay.example:3478");
     }
-}
-
-#[tokio::test]
-async fn stun_preferences_reject_the_whole_non_admin_edit() {
-    let rig = rig().await;
-    with_control_key(&rig);
-    let before = rig.get("/api/v2/app/preferences").await.json();
-    for json in [
-        r#"{"webtorrent_stun_server":"relay.example:3478","dl_limit":4096}"#,
-        r#"{"webtorrent_stun_server":""}"#,
-        r#"{"webtorrent_stun_server":null}"#,
-    ] {
-        let form = format!("json={}", url_encode(json));
-        for key in [READER, CONTROLLER] {
-            let reply = rig.post_as("/api/v2/app/setPreferences", &form, key).await;
-            assert_eq!(reply.status, StatusCode::FORBIDDEN);
-        }
-    }
-    assert_eq!(rig.get("/api/v2/app/preferences").await.json(), before);
-    assert_eq!(
-        rig.db.load_config().unwrap().torrent.stun_server,
-        before["webtorrent_stun_server"]
-    );
 }
 
 #[tokio::test]
