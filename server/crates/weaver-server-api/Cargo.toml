@@ -46,3 +46,7 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 weaver-server-core = { path = "../weaver-server-core", default-features = false, features = ["test-support"] }
 # A posting job's frozen plan, decoded from its stored state.
 weaver-posting = { path = "../../../engines/weaver-posting" }
+# An I2P failure as its leg raises it and its tracker records it, read back
+# through the tracker's API row.
+weaver-torrent = { workspace = true }
+weaver-tunnel = { path = "../../../engines/weaver-tunnel" }

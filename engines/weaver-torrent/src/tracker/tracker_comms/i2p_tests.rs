@@ -1575,39 +1575,79 @@ async fn an_i2p_tracker_the_router_does_not_reach_carries_its_cause() {
         Fault::Unreached(Unreached::Refused(Refusal::Expired)),
         Fault::Unreached(Unreached::Unanswered),
     ] {
-        let listener = listener().await;
-        let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
-        *route.leg.refuse.lock() = Some(fault);
-        let net = FakeI2p::default();
-        let endpoint = net.endpoint(7);
-        let i2p = transport(&endpoint);
-        let stats = manual();
-        let stopped = StoppedAnnounces::default();
-        let token = CancellationToken::new();
-        let url: Url = "http://tracker.i2p/announce".parse().unwrap();
-        let (peers, status) = start(
-            &url,
-            route.clone(),
-            Some(&i2p),
-            Arc::new(Counting::default()),
-            &stats,
-            &stopped,
-            &token,
-        )
-        .await;
-        let mut rx = status.subscribe();
-        rx.wait_for(|rows| rows[0].last.is_some()).await.unwrap();
-        let error = status.announces()[0]
-            .last
-            .clone()
-            .unwrap()
-            .result
-            .unwrap_err();
+        let error = announced_through_a_leg_that_answers(fault).await;
         assert_eq!(error.kind, AnnounceErrorKind::I2p(fault), "{error}");
-        peers.stop().await;
-        stopped.wait_idle().await;
-        token.cancel();
     }
+}
+
+// A router that is not up, a session that is not, and a full router reach
+// the tracker's failure with their cause as raised, and its message names
+// it.
+#[tokio::test]
+async fn an_i2p_tracker_whose_router_or_session_fails_carries_the_cause() {
+    use weaver_tunnel::i2p::session::{
+        Blocked, Fault, Lost, NoSessionCause, RouterDownCause, Table,
+    };
+    for fault in [
+        Fault::Lost(Lost::RouterDown(RouterDownCause::Ended)),
+        Fault::Lost(Lost::RouterDown(RouterDownCause::Stopped)),
+        Fault::Lost(Lost::RouterDown(RouterDownCause::NotRunning)),
+        Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+            Blocked::InvalidSources,
+        ))),
+        Fault::Lost(Lost::RouterDown(RouterDownCause::Failed)),
+        Fault::NoSession(NoSessionCause::NotOpened),
+        Fault::NoSession(NoSessionCause::Ended),
+        Fault::NoSession(NoSessionCause::Shut),
+        Fault::Busy(Table::Address),
+        Fault::Busy(Table::Sessions),
+        Fault::Busy(Table::Records),
+        Fault::Busy(Table::Names),
+        Fault::Busy(Table::Ports),
+    ] {
+        let error = announced_through_a_leg_that_answers(fault).await;
+        assert_eq!(error.kind, AnnounceErrorKind::I2p(fault), "{error}");
+        assert!(error.message.contains(&fault.to_string()), "{error}");
+    }
+}
+
+// The failure of an announce to a tracker on I2P whose leg answers every
+// open with `fault`.
+async fn announced_through_a_leg_that_answers(
+    fault: weaver_tunnel::i2p::session::Fault,
+) -> super::AnnounceError {
+    let listener = listener().await;
+    let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
+    *route.leg.refuse.lock() = Some(fault);
+    let net = FakeI2p::default();
+    let endpoint = net.endpoint(7);
+    let i2p = transport(&endpoint);
+    let stats = manual();
+    let stopped = StoppedAnnounces::default();
+    let token = CancellationToken::new();
+    let url: Url = "http://tracker.i2p/announce".parse().unwrap();
+    let (peers, status) = start(
+        &url,
+        route.clone(),
+        Some(&i2p),
+        Arc::new(Counting::default()),
+        &stats,
+        &stopped,
+        &token,
+    )
+    .await;
+    let mut rx = status.subscribe();
+    rx.wait_for(|rows| rows[0].last.is_some()).await.unwrap();
+    let error = status.announces()[0]
+        .last
+        .clone()
+        .unwrap()
+        .result
+        .unwrap_err();
+    peers.stop().await;
+    stopped.wait_idle().await;
+    token.cancel();
+    error
 }
 
 // The stream's open is the connect: its time counts in the 45 s from the

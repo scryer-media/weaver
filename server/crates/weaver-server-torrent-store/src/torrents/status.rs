@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use weaver_server_net::proxies::ResolvedBy;
 use weaver_server_settings::settings::model::{Seeding, SeedingGoalMode};
 use weaver_torrent::{AnnounceErrorKind, NamedBy, TrackerAnnounce};
-use weaver_tunnel::i2p::session::Fault;
+use weaver_tunnel::i2p::session::{Blocked, Fault, Lost, NoSessionCause, RouterDownCause, Table};
 
 /// What a torrent, or anything asked of one, is refused with while torrents
 /// are turned off.
@@ -203,9 +203,35 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                     Fault::Unreached(_)
                     | Fault::Name(_)
                     | Fault::NotReady
-                    | Fault::NoSession(_)
-                    | Fault::Lost(_)
-                    | Fault::Busy(_)
+                    | Fault::NoSession(
+                        NoSessionCause::NotOpened | NoSessionCause::Ended | NoSessionCause::Shut,
+                    )
+                    | Fault::Lost(
+                        Lost::RouterDown(
+                            RouterDownCause::Ended
+                            | RouterDownCause::Stopped
+                            | RouterDownCause::NotRunning
+                            | RouterDownCause::Blocked(
+                                Blocked::NeedsSources
+                                | Blocked::InvalidSources
+                                | Blocked::BootstrapFailed
+                                | Blocked::UnreadableIdentity
+                                | Blocked::NoTransport
+                                | Blocked::Storage,
+                            )
+                            | RouterDownCause::Failed,
+                        )
+                        | Lost::Closed
+                        | Lost::Revoked
+                        | Lost::Control(_),
+                    )
+                    | Fault::Busy(
+                        Table::Address
+                        | Table::Sessions
+                        | Table::Records
+                        | Table::Names
+                        | Table::Ports,
+                    )
                     | Fault::Settings
                     | Fault::Random
                     | Fault::DatagramTooLarge { .. }
@@ -825,8 +851,25 @@ mod tests {
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Stopped))),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::NotRunning))),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::NeedsSources,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::InvalidSources,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
                 Blocked::BootstrapFailed,
             )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::UnreadableIdentity,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::NoTransport,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::Storage,
+            )))),
+            i2p(Fault::Lost(Lost::Closed)),
+            i2p(Fault::Lost(Lost::Revoked)),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Failed))),
             i2p(Fault::Busy(Table::Address)),
             i2p(Fault::Busy(Table::Sessions)),

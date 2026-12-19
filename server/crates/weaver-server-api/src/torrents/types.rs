@@ -1798,4 +1798,51 @@ mod tests {
             ]
         );
     }
+
+    // An I2P failure reaches a tracker's row as its leg raised it: the
+    // row names the cause in its message, each cause apart, and the
+    // tracker is not working.
+    #[test]
+    fn an_i2p_failure_reaches_the_tracker_row_as_raised() {
+        use weaver_i2p_router::driver::Reason;
+        use weaver_torrent::{AnnounceError, AnnounceErrorKind, LastAnnounce, TrackerAnnounce};
+        use weaver_tunnel::i2p::RouterUnavailable;
+        use weaver_tunnel::i2p::session::{Fault, NoSessionCause, Table};
+        let raised = [
+            // A router that is not up, with why.
+            RouterUnavailable::Blocked(Reason::NoTransport).fault(),
+            RouterUnavailable::Blocked(Reason::Storage).fault(),
+            RouterUnavailable::NotRunning.fault(),
+            RouterUnavailable::Stopped.fault(),
+            RouterUnavailable::Failed.fault(),
+            // No session, with why.
+            RouterUnavailable::Closed.fault(),
+            Fault::NoSession(NoSessionCause::NotOpened),
+            Fault::NoSession(NoSessionCause::Ended),
+            // A full table, by name; a datagram port bound already.
+            Fault::Busy(Table::Address),
+            Fault::Busy(Table::Records),
+            Fault::Busy(Table::Ports),
+        ];
+        let mut messages = std::collections::HashSet::new();
+        for fault in raised {
+            let announce = TrackerAnnounce {
+                url: "http://tracker.i2p/announce".into(),
+                last: Some(LastAnnounce {
+                    at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000),
+                    result: Err(AnnounceError {
+                        kind: AnnounceErrorKind::I2p(fault),
+                        message: fault.to_string(),
+                    }),
+                }),
+                fails: 1,
+                ..TrackerAnnounce::default()
+            };
+            let row = TorrentTrackerGql::from(status::tracker_view(0, &announce));
+            assert_eq!(row.status, TrackerStatusGql::NotWorking, "{fault:?}");
+            assert_eq!(row.message, Some(fault.to_string()), "{fault:?}");
+            messages.insert(fault.to_string());
+        }
+        assert_eq!(messages.len(), raised.len(), "{messages:?}");
+    }
 }

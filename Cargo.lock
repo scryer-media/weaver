@@ -6878,6 +6878,8 @@ dependencies = [
  "weaver-posting",
  "weaver-server-core",
  "weaver-server-db",
+ "weaver-torrent",
+ "weaver-tunnel",
  "weaver-yenc",
  "zstd",
 ]
