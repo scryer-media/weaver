@@ -141,7 +141,7 @@ impl Session {
         };
         match target {
             Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
-                t.live().is_some_and(|live| {
+                t.running().is_some_and(|live| {
                     (peer.is_none() || live.peers_wanted() > 0) && live.rtc_permits(peer, addr)
                 })
             }
@@ -165,7 +165,7 @@ impl Session {
         };
         let target = match target {
             Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
-                let live = t.live()?;
+                let live = t.running()?;
                 if !live.rtc_permits(peer, None) {
                     return None;
                 }

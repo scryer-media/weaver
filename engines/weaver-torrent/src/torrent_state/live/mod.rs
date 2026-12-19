@@ -241,6 +241,8 @@ pub enum AddIncomingPeerResult {
 pub struct RunGauges {
     peers: Arc<AggregatePeerStatsAtomic>,
     download: Arc<SpeedEstimator>,
+    /// The run itself, which this record does not keep alive.
+    pub(crate) live: std::sync::Weak<TorrentStateLive>,
 }
 
 impl RunGauges {

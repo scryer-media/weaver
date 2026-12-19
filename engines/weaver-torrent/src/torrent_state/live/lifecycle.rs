@@ -148,6 +148,7 @@ impl TorrentStateLive {
         state.shared.run.store(Some(Arc::new(RunGauges {
             peers: state.peers.stats.clone(),
             download: state.down_speed_estimator.clone(),
+            live: Arc::downgrade(&state),
         })));
         // The list a pause left is held to the filter as it is now. Under the
         // torrent's lock, as a filter change reads `live()` under it: the

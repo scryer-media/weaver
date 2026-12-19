@@ -268,6 +268,23 @@ async fn rtc_ordinary_pause_requests_a_graceful_finish() {
     session.stop().await;
 }
 
+#[tokio::test]
+async fn rtc_permits_answer_while_the_torrent_lock_is_held() {
+    let dir = TempDir::new().unwrap();
+    let (session, _) = session(&dir, 1).await;
+    let torrent = TestTorrent::new("rtc_unlocked", 2048, 1024).await.unwrap();
+    let handle = add(&session, &torrent, &MemoryStorageFactory::default()).await;
+    let hash = handle.info_hash();
+    let banned: SocketAddr = "192.0.2.7:5000".parse().unwrap();
+    handle.ban_peers(&[banned.ip()]).unwrap();
+    {
+        let _held = handle.locked.write();
+        assert!(session.rtc_permits(hash, None, Some("192.0.2.1:5000".parse().unwrap())));
+        assert!(!session.rtc_permits(hash, None, Some(banned)));
+    }
+    session.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_sessions_trade_a_torrent_and_a_magnet_over_rtc() {
     trade_over_rtc().await;

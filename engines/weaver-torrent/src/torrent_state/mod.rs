@@ -1030,6 +1030,12 @@ impl ManagedTorrent {
         self.shared.run.load_full()
     }
 
+    /// The running run, read without the torrent's lock. It is still given
+    /// while a pause is ending the run, until the run holds nothing.
+    pub(crate) fn running(&self) -> Option<Arc<TorrentStateLive>> {
+        self.shared.run.load().as_ref()?.live.upgrade()
+    }
+
     /// The torrent's files moved while it runs: its reads take the turns of
     /// the volume they are on now, from here on. Nothing to do for a
     /// torrent not running; its next run asks for the turns when it starts.
