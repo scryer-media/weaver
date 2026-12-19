@@ -5,7 +5,6 @@
 //! their public descriptions. ICE checks find them by local username.
 use super::{SOCKET_SPACE, Signalling};
 use crate::core::hash_id::Id20;
-use parking_lot::Mutex;
 use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
@@ -38,6 +37,8 @@ struct Pending {
     id: Id20,
     sent: SentOffer,
     certificate: Identity,
+    // An answer naming the offer has been read.
+    answered: bool,
     _slot: Grant,
     _space: Grant,
 }
@@ -48,7 +49,6 @@ pub(super) struct Book {
     hashes: HashMap<Id20, Trackers>,
     users: HashMap<String, Pending>,
     deadlines: BTreeSet<(Instant, String)>,
-    running: bool,
     expired: u64,
 }
 
@@ -79,6 +79,9 @@ impl Book {
         Some(offer)
     }
 
+    // Offers expire when the next announce makes offers and when an answer
+    // is looked up. No timer runs for them; the per torrent and tracker cap
+    // bounds what waits for either.
     fn expire(&mut self, now: Instant) {
         while let Some((until, user)) = self.deadlines.first() {
             if *until > now {
@@ -88,41 +91,15 @@ impl Book {
             self.expired += 1;
         }
     }
-
-    fn schedule(&mut self, book: &Arc<Mutex<Self>>) {
-        if self.running || self.deadlines.is_empty() {
-            return;
-        }
-        self.running = true;
-        let weak = Arc::downgrade(book);
-        tokio::spawn(async move {
-            // Every new deadline is 120 seconds from insertion. It cannot
-            // precede the one we are already waiting for.
-            loop {
-                let next = {
-                    let Some(book) = weak.upgrade() else { return };
-                    let mut book = book.lock();
-                    book.expire(Instant::now());
-                    let Some((until, _)) = book.deadlines.first() else {
-                        book.running = false;
-                        return;
-                    };
-                    *until
-                };
-                tokio::time::sleep_until(next).await;
-            }
-        });
-    }
 }
 
 #[tokio::test(start_paused = true)]
-async fn late_answer_before_sweep_counts_the_expired_offer_once() {
+async fn an_expired_offer_goes_at_the_next_announce_and_refuses_its_answer() {
     let signal = Signalling {
         budget: Arc::default(),
         ..Signalling::default()
     };
-    // The timer task has not had its turn yet.
-    signal.book.lock().running = true;
+    let cap = signal.budget.maximum(Class::Offer);
     let cert = Identity::generate(1_800_000_000).unwrap();
     let tracker = Url::parse("wss://tracker.invalid").unwrap();
     let hash = Id20::new([1; 20]);
@@ -131,11 +108,28 @@ async fn late_answer_before_sweep_counts_the_expired_offer_once() {
         .unwrap()
         .pop()
         .unwrap();
+    tokio::time::advance(Duration::from_secs(119)).await;
     assert_eq!(signal.offer_counts(), (0, 1));
+    assert!(signal.budget.reserve(Class::Offer, cap).is_none());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    // Without an announce or an answer the offer is still held.
+    assert_eq!(signal.offer_counts(), (0, 1));
+    assert!(signal.offers(hash, &tracker, &cert, 0).unwrap().is_empty());
+    assert_eq!(signal.offer_counts(), (1, 0));
+    assert!(signal.budget.reserve(Class::Offer, cap).is_some());
+    assert!(signal.take(hash, &tracker, offer.id).is_none());
+    assert_eq!(signal.offer_counts(), (1, 0));
+
+    // An answer arriving first expires the offer and is refused.
+    let offer = signal
+        .offers(hash, &tracker, &cert, 1)
+        .unwrap()
+        .pop()
+        .unwrap();
     tokio::time::advance(Duration::from_secs(120)).await;
     assert!(signal.take(hash, &tracker, offer.id).is_none());
-    signal.book.lock().expire(Instant::now());
-    assert_eq!(signal.offer_counts(), (1, 0));
+    assert_eq!(signal.offer_counts(), (2, 0));
+    assert!(signal.budget.reserve(Class::Offer, cap).is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -274,14 +268,33 @@ impl Signalling {
                     id,
                     sent: SentOffer::new(description.clone()).with_headroom(SOCKET_SPACE),
                     certificate: cert.clone(),
+                    answered: false,
                     _slot: slot,
                     _space: space,
                 },
             );
-            book.schedule(&self.book);
             offers.push(LocalOffer { id, description });
         }
         Ok(offers)
+    }
+
+    /// Whether `id` names an offer of `hash` that still waits for its first
+    /// answer from `tracker`. The offer is marked answered, so a second
+    /// answer finds none.
+    pub(crate) fn answered(&self, hash: Id20, tracker: &Url, id: Id20) -> bool {
+        let mut book = self.book.lock();
+        book.expire(Instant::now());
+        let Some(user) = book
+            .hashes
+            .get(&hash)
+            .and_then(|trackers| trackers.get(tracker)?.get(&id))
+            .cloned()
+        else {
+            return false;
+        };
+        book.users
+            .get_mut(&user)
+            .is_some_and(|offer| !std::mem::replace(&mut offer.answered, true))
     }
 
     pub(crate) fn take(
@@ -291,13 +304,9 @@ impl Signalling {
         id: Id20,
     ) -> Option<(SentOffer, Identity)> {
         let mut book = self.book.lock();
+        book.expire(Instant::now());
         let user = book.hashes.get(&hash)?.get(tracker)?.get(&id)?.clone();
         let item = book.remove(&user)?;
-        if item.until <= Instant::now() {
-            // Removal also retired the deadline, so the timer cannot count it.
-            book.expired += 1;
-            return None;
-        }
         Some((item.sent, item.certificate))
     }
 

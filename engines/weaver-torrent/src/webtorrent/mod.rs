@@ -122,6 +122,12 @@ impl TrackerAccess<'_> {
         self.0.take(hash, tracker, id);
     }
 
+    /// Whether `id` names an offer that waits for its first answer; see
+    /// [`Signalling::answered`].
+    pub fn answered(&self, hash: Id20, tracker: &Url, id: Id20) -> bool {
+        self.0.answered(hash, tracker, id)
+    }
+
     pub fn sent_offers(&self, used: usize) {
         self.0
             .offers_sent

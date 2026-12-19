@@ -32,16 +32,14 @@ pub(super) enum Exit {
     AddressConflict,
     Refused,
     Send,
-    Admission,
     AnswerLost,
     Revoked,
 }
-const EXITS: [&str; 7] = [
+const EXITS: [&str; 6] = [
     "ended_port_unavailable",
     "ended_address_conflict",
     "ended_refused",
     "ended_send",
-    "ended_admission",
     "ended_answer_lost",
     "ended_revoked",
 ];
@@ -111,6 +109,7 @@ route_events!(
     setup_torrent_limit,
     setup_process_limit,
     setup_peer_limit,
+    setup_accept_limit,
     channels_opened,
     channels_opened_offerer,
     channels_opened_answerer,
@@ -193,7 +192,10 @@ impl Metrics {
             (&self.events.channels_opened_answerer, &self.answerer_nanos)
         };
         opens.fetch_add(1, Relaxed);
-        nanos.fetch_add(duration.as_nanos() as u64, Relaxed);
+        nanos.fetch_add(
+            u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX),
+            Relaxed,
+        );
         self.events.channels_opened.fetch_add(1, Relaxed);
     }
     pub(super) fn setup_timeout(&self, stage: Stage, progress: IceProgress) {

@@ -266,9 +266,6 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // failure (libtorrent disconnects with `duplicate_peer_id` at normal
         // severity).
         let supports_dht = handshake.supports_dht();
-        // WebTorrent clients may request data without first sending Interested.
-        let interested =
-            ckind == ConnectionKind::Rtc && matches!(&handshake.peer_id.0[..3], b"-WW" | b"-WD");
         if !self.state.set_peer_live(
             self.addr,
             self.connection,
@@ -278,9 +275,6 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             &self.requests,
         ) {
             return Err(crate::Error::Disconnect.into());
-        }
-        if interested {
-            self.on_peer_interested();
         }
         if supports_dht {
             self.send_dht_port();

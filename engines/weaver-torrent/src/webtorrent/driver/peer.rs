@@ -72,7 +72,7 @@ impl Run {
         let built = match handshake {
             Handshake::Offered(sent, _) => {
                 let user = sent.description.ufrag().to_owned();
-                Connection::offered(sent, remote.description, setup, permit)
+                Connection::offered(*sent, remote.description, setup, permit)
                     .map(|c| (c, user, None))
             }
             Handshake::Answer(tx) => Connection::answer(
@@ -236,7 +236,7 @@ impl Peer {
         )
     }
 
-    fn observe(&mut self, run: &Run) -> bool {
+    fn observe(&mut self) -> bool {
         self.account();
         let (state, addr) = {
             let c = self.channel.core.lock();
@@ -301,10 +301,7 @@ impl Peer {
                             checked: self.checked.get_or_insert_default().clone(),
                         },
                     );
-                    if run.accept.try_send(link).is_err() {
-                        self.reason = Err(Exit::Admission);
-                        return false;
-                    }
+                    slots.accept.send(link);
                 }
             }
         }
@@ -400,7 +397,7 @@ impl Peer {
                     return;
                 }
             }
-            if !self.observe(run) {
+            if !self.observe() {
                 break;
             }
             self.channel.wake();

@@ -97,7 +97,7 @@ async fn websocket_download_moves_between_socks5_exits() {
     let tracker = listener.local_addr().unwrap();
     let destination = (tracker.ip().to_string(), tracker.port());
     let url = format!("ws://{tracker}/announce").parse().unwrap();
-    let torrent = TestTorrent::new("migrating", 2 * PIECE, PIECE as u32)
+    let torrent = TestTorrent::new("migrating", 2 * PIECE, u32::try_from(PIECE).unwrap())
         .await
         .unwrap();
     let storage = MemoryStorageFactory::default();
@@ -126,7 +126,7 @@ async fn websocket_download_moves_between_socks5_exits() {
             &dir,
             Arc::new(Inside(socket.clone(), target)),
             None,
-            1 + generation as u8,
+            1 + u8::try_from(generation).unwrap(),
             SessionOptions {
                 disable_trackers: false,
                 http_client: Some(Arc::new(crate::test_support::Loopback::with(move || {
@@ -166,7 +166,7 @@ async fn websocket_download_moves_between_socks5_exits() {
             &peer_dir,
             outside.clone(),
             None,
-            3 + generation as u8,
+            3 + u8::try_from(generation).unwrap(),
             SessionOptions {
                 disable_trackers: false,
                 ..isolated_session_opts(false)

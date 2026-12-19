@@ -300,33 +300,40 @@ pub(crate) struct DhtTap {
     inbox: std::sync::OnceLock<tokio::sync::mpsc::Sender<(Box<[u8]>, SocketAddr)>>,
 }
 
+/// Whether the datagram `head` then `tail` is a DTLS record or a STUN
+/// message: what a WebRTC socket takes, on a socket it shares and on one of
+/// its own.
+pub(crate) fn is_rtc(head: &[u8], tail: &[u8]) -> bool {
+    let len = head.len() + tail.len();
+    let byte = |i: usize| {
+        if i < head.len() {
+            head[i]
+        } else {
+            tail[i - head.len()]
+        }
+    };
+    if len == 0 {
+        return false;
+    }
+    match byte(0) {
+        20..=26 => true,
+        0 | 1 => {
+            len >= 20
+                && len.is_multiple_of(4)
+                && [byte(4), byte(5), byte(6), byte(7)] == [0x21, 0x12, 0xa4, 0x42]
+                && u16::from_be_bytes([byte(2), byte(3)]) as usize + 20 == len
+        }
+        _ => false,
+    }
+}
+
 impl DhtTap {
     pub(crate) fn take_rtc(&self, head: &[u8], tail: &[u8], from: SocketAddr) -> bool {
         let Some(tap) = self.rtc.get() else {
             return false;
         };
-        let len = head.len() + tail.len();
-        let byte = |i: usize| {
-            if i < head.len() {
-                head[i]
-            } else {
-                tail[i - head.len()]
-            }
-        };
-        if len == 0 {
-            return false;
-        }
-        let rtc = match byte(0) {
-            20..=26 => true,
-            0 | 1 => {
-                len >= 20
-                    && len.is_multiple_of(4)
-                    && [byte(4), byte(5), byte(6), byte(7)] == [0x21, 0x12, 0xa4, 0x42]
-                    && u16::from_be_bytes([byte(2), byte(3)]) as usize + 20 == len
-            }
-            _ => false,
-        };
-        if rtc && len <= 1500 {
+        let rtc = is_rtc(head, tail);
+        if rtc && head.len() + tail.len() <= 1500 {
             tap.take(head, tail, from);
         }
         rtc

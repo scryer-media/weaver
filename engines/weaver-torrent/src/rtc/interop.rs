@@ -60,7 +60,7 @@ struct Wire {
     noise: Option<acceptance::Noise>,
     // Hold encrypted application data for the first pair of ports until
     // the second answer is issued. ICE and DTLS still run independently.
-    hold: Option<SocketAddr>,
+    hold: std::sync::OnceLock<SocketAddr>,
     held: Notify,
     release: tokio::sync::Semaphore,
 }
@@ -225,7 +225,7 @@ impl DatagramSocket for Socket {
             if bytes.len() > buf.len() {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            if self.wire.hold == Some(self.outside)
+            if self.wire.hold.get() == Some(&self.outside)
                 && bytes.first() == Some(&23)
                 && self.wire.hold_when_open.get().is_none_or(|s| {
                     s.upgrade()
@@ -500,7 +500,7 @@ impl Wire {
             filtered: Default::default(),
             tcp_seed: None,
             noise: None,
-            hold,
+            hold: hold.map(Into::into).unwrap_or_default(),
             held: Notify::new(),
             release: tokio::sync::Semaphore::new(0),
         })
@@ -785,6 +785,44 @@ async fn lifecycle_one_datagram_error_keeps_the_reader_and_its_offers() {
             .take(hash, &tracker, offer.id)
             .is_some()
     );
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn the_dedicated_socket_takes_only_stun_and_dtls() {
+    let dir = TempDir::new().unwrap();
+    let wire = Wire::new(None);
+    let session = session(&dir, &wire, 1, Mode::Dedicated).await;
+    let torrent = TestTorrent::new("classify", 32768, 16384).await.unwrap();
+    let handle = add(&session, &torrent, &MemoryStorageFactory::default()).await;
+    let hash = handle.info_hash();
+    let endpoint = session.rtc.as_ref().unwrap();
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    endpoint
+        .prepare(hash, rtc_peer_id(session.identity().peer_id))
+        .await
+        .unwrap();
+    let offer = endpoint.offers(hash, &tracker, 1).unwrap().pop().unwrap();
+    let addr = offer.description.candidates[0].address;
+    // The socket's reader stops at encrypted data.
+    wire.hold.set(addr).unwrap();
+    let tx = wire.ports.lock()[&addr].tx.clone();
+    let mut stun = vec![0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42];
+    stun.extend([7; 12]);
+    let mut no_cookie = stun.clone();
+    no_cookie[4..8].fill(0);
+    let mut wrong_length = stun.clone();
+    wrong_length[3] = 4;
+    for packet in [no_cookie, wrong_length, vec![1; 20], stun] {
+        tx.try_send((packet, addr)).unwrap();
+    }
+    // The reader takes datagrams in order. It has classified all four
+    // when it stops at the marker, before classifying that.
+    tx.try_send((vec![23, 0], addr)).unwrap();
+    wire.held.notified().await;
+    let metrics: HashMap<_, _> = session.webrtc_metrics().into_iter().collect();
+    assert_eq!(metrics["datagrams_received"], 1);
+    wire.release.add_permits(1);
     session.stop().await;
 }
 

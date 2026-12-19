@@ -5,7 +5,7 @@
 //! setup, cryptography and transport timers. Its peers share that runtime.
 use super::{
     LocalOffer, Remote, Signalling,
-    addresses::RouteAddresses,
+    addresses::{RouteAddresses, StunServer},
     channel::Channel,
     port::{Destination, Packet, Port, Shared},
 };
@@ -13,7 +13,7 @@ use crate::{
     Session,
     core::hash_id::Id20,
     listen::Accept,
-    network::{Resolver, SocketFactory},
+    network::SocketFactory,
     rtc::{Offer, RtcEndpoint, Unavailable},
     stream_connect::{ConnectionKind, Link},
     tracker::ListenPort,
@@ -269,12 +269,13 @@ impl Endpoint {
             active: Arc::downgrade(&self.active),
             session: Arc::downgrade(&session),
             stop: stop.clone(),
-            server: self.server.clone(),
-            resolver: session.resolver.clone(),
+            stun: Arc::new(StunServer::new(
+                session.resolver.clone(),
+                self.server.clone(),
+            )),
             signal: self.signal.clone(),
             metrics: self.metrics.clone(),
             handle: handle.clone(),
-            accept: self.accept.clone(),
             main: OnceLock::new(),
             extras: Default::default(),
             binding: Default::default(),
@@ -329,6 +330,12 @@ impl Endpoint {
             events.setup_process_limit.fetch_add(1, Relaxed);
             return None;
         };
+        // The opened channel's place in the accept queue is held from here
+        // through ICE and DTLS. A setup never opens without one.
+        let Ok(accept) = self.accept.clone().try_reserve_owned() else {
+            events.setup_accept_limit.fetch_add(1, Relaxed);
+            return None;
+        };
         let Some(reservation) = run.session.upgrade()?.reserve_rtc(hash, Some(peer)) else {
             events.setup_peer_limit.fetch_add(1, Relaxed);
             return None;
@@ -336,6 +343,7 @@ impl Endpoint {
         let slots = Slots {
             _torrent: local,
             _process: process,
+            accept,
             reservation,
         };
         events.setups_started.fetch_add(1, Relaxed);
@@ -425,6 +433,7 @@ impl RtcEndpoint for Endpoint {
             .get(&hash)
             .is_some_and(|t| t.id != peer && t.slots.available_permits() > 0);
         room && self.signal.setups.available_permits() > 0
+            && self.accept.capacity() > 0
             && self
                 .session
                 .get()
@@ -481,7 +490,13 @@ impl RtcEndpoint for Endpoint {
         };
         self.metrics.answered.fetch_add(1, Relaxed);
         let handle = run.handle.clone();
-        handle.spawn(run.connect(hash, torrent, slots, answer, Handshake::Offered(sent, cert)));
+        handle.spawn(run.connect(
+            hash,
+            torrent,
+            slots,
+            answer,
+            Handshake::Offered(Box::new(sent), cert),
+        ));
         true
     }
     fn end(&self, hash: Id20) {
@@ -527,15 +542,22 @@ impl RtcEndpoint for Endpoint {
     fn metrics(&self) -> Vec<(crate::session_stats::webrtc::WebRtcMetric, u64)> {
         self.snapshot()
     }
+    #[cfg(test)]
+    fn hold_accept(&self, places: usize) -> Vec<mpsc::OwnedPermit<Link>> {
+        (0..places)
+            .map_while(|_| self.accept.clone().try_reserve_owned().ok())
+            .collect()
+    }
 }
 struct Slots {
     _torrent: OwnedSemaphorePermit,
     _process: OwnedSemaphorePermit,
+    accept: mpsc::OwnedPermit<Link>,
     reservation: crate::rtc::Reservation,
 }
 enum Handshake {
     Answer(oneshot::Sender<Description>),
-    Offered(SentOffer, Identity),
+    Offered(Box<SentOffer>, Identity),
 }
 // All sockets of a route run on one thread. Replenish only after yielding
 // that thread, and only for permits actually consumed. Waiting peers are
@@ -598,8 +620,7 @@ pub(super) struct Run {
     active: Weak<Mutex<Active>>,
     pub stop: CancellationToken,
     pub session: Weak<Session>,
-    pub resolver: Arc<dyn Resolver>,
-    pub server: Arc<str>,
+    pub stun: Arc<StunServer>,
     pub signal: Arc<Signalling>,
     pub metrics: Arc<Metrics>,
     pub main: OnceLock<Arc<Port>>,
@@ -608,7 +629,6 @@ pub(super) struct Run {
     factory: Arc<dyn SocketFactory>,
     bind: SocketAddr,
     handle: Handle,
-    accept: mpsc::Sender<Link>,
 }
 
 impl Run {

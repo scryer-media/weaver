@@ -162,8 +162,8 @@ pub const fn weaver_prefix(version: &str) -> [u8; 8] {
         b'W',
         b'V',
         DIGITS[parts[0]],
-        b'0' + (parts[1] / 10) as u8,
-        b'0' + (parts[1] % 10) as u8,
+        DIGITS[parts[1] / 10],
+        DIGITS[parts[1] % 10],
         DIGITS[parts[2]],
         b'-',
     ]

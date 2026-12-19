@@ -133,7 +133,7 @@ async fn shared_socket_throughput() -> anyhow::Result<()> {
             let mut received = [0u8; 128];
             let start = Instant::now();
             for i in 0..PINGS {
-                ping[tx..tx + 2].copy_from_slice(&(i as u16).to_be_bytes());
+                ping[tx..tx + 2].copy_from_slice(&u16::try_from(i).unwrap().to_be_bytes());
                 source.send_to(&ping, sink.bind_addr()).await?;
                 let (n, from) = sink.recv_from(&mut received).await?;
                 assert_eq!(from, source.bind_addr());
@@ -146,7 +146,7 @@ async fn shared_socket_throughput() -> anyhow::Result<()> {
             let start = Instant::now();
             let send = async {
                 for i in 0..MIB * 16 {
-                    block.fill(i as u8);
+                    block.fill(i.to_le_bytes()[0]);
                     writer.write_all(&block).await?;
                 }
                 writer.flush().await
@@ -154,7 +154,7 @@ async fn shared_socket_throughput() -> anyhow::Result<()> {
             let receive = async {
                 for i in 0..MIB * 16 {
                     reader.read_exact(&mut buf).await?;
-                    assert!(buf.iter().all(|&b| b == i as u8));
+                    assert!(buf.iter().all(|&b| b == i.to_le_bytes()[0]));
                 }
                 Ok::<_, std::io::Error>(())
             };

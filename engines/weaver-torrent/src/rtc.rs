@@ -57,22 +57,31 @@ pub(crate) fn plaintext_allowed(host: Option<&str>) -> bool {
         })
 }
 
+/// Why a WebSocket tracker, and WebRTC with it, is not used by a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Unavailable {
+pub enum Unavailable {
+    /// The torrent moved to another route.
     #[error("torrent moved to another route")]
     Moved,
+    /// WebRTC is turned off.
     #[error("WebRTC disabled")]
     Disabled,
+    /// A plaintext `ws://` tracker, while those are not allowed.
     #[error("Plaintext WebSocket disabled. Use wss:// or set WEAVER_ALLOW_PLAINTEXT_WS=1")]
     Plaintext,
+    /// The WebRTC certificate could not be created.
     #[error("WebRTC certificate creation failed")]
     Identity,
+    /// The route has no UDP socket yet.
     #[error("waiting for a UDP socket on this route")]
     NoUdp,
+    /// The route does not carry UDP.
     #[error("route does not carry UDP")]
     NoDatagrams,
+    /// An SSL torrent, which cannot use WebRTC.
     #[error("SSL torrent cannot use WebRTC")]
     Ssl,
+    /// An I2P torrent, which cannot use WebRTC.
     #[error("I2P torrent cannot use WebRTC")]
     I2p,
 }
@@ -94,6 +103,14 @@ pub(crate) trait RtcEndpoint: PeerAcceptor {
     fn metrics(&self) -> Vec<(crate::session_stats::webrtc::WebRtcMetric, u64)>;
     #[cfg(test)]
     fn signalling(&self) -> &Signalling;
+    /// Take places in the accept queue, as many as are free up to `places`.
+    #[cfg(test)]
+    fn hold_accept(
+        &self,
+        _places: usize,
+    ) -> Vec<tokio::sync::mpsc::OwnedPermit<crate::stream_connect::Link>> {
+        unimplemented!("only a route driver has an accept queue")
+    }
     /// None for a route without UDP, zero when every slot is in use.
     fn capacity(&self) -> Option<usize>;
     /// A full endpoint can still announce and answer tracker events.

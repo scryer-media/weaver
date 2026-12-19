@@ -479,7 +479,8 @@ impl Port {
                     match msg {
                         Ok((n, addr)) => {
                             failures = 0;
-                            if (1..=1500).contains(&n) && matches!(buf[0], 0 | 1 | 20..=26) {
+                            // Classified as on a socket shared with uTP.
+                            if crate::network::is_rtc(&buf[..n], &[]) {
                                 gate.take(&mut batches, &buf[..n], &[], addr);
                             }
                         }
@@ -536,13 +537,12 @@ impl Port {
                 }
             }
         });
-        let resolver = run.resolver.clone();
-        let server = run.server.clone();
+        let stun = run.stun.clone();
         let metrics = run.metrics.clone();
         tokio::spawn(async move {
             tokio::select! {
                 _=stop.cancelled()=>{},
-                _=sources.run(&*resolver,&server,&*socket, &metrics)=>{},
+                _=sources.run(&stun,&*socket, &metrics)=>{},
             }
         });
         port
