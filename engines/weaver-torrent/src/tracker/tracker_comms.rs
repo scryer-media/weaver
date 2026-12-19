@@ -3351,9 +3351,9 @@ impl HttpTracker {
         let mut queries = Vec::with_capacity(legs.len());
         for (family, leg, event) in &legs {
             request.port = match i2p {
-                // An I2P tracker checks that the port is not 0, and ignores
-                // it otherwise (libtorrent 2.0.15 announces 1 from its I2P
-                // listen socket, src/session_impl.cpp:1326-1338).
+                // A destination is dialled whole, so the port names
+                // nothing; trackers may ignore it and should not require it
+                // (the I2P BitTorrent specification, "Announces").
                 true => I2P_PORT,
                 false => announced_port(ports.of(*family == Some(Family::V6))),
             };
@@ -3429,8 +3429,10 @@ impl HttpTracker {
     }
 }
 
-/// The port an announce to a tracker on I2P carries.
-const I2P_PORT: u16 = 1;
+/// The port an announce to a tracker on I2P carries: 6881, the one
+/// i2psnark sends (TrackerClient.java:92, 912) and the specification names
+/// for older trackers.
+const I2P_PORT: u16 = 6881;
 
 /// An HTTP tracker's answer to an announce, read; the tracker id it gives
 /// is kept in `identity`. The peers of a tracker on I2P (`i2p`) are read

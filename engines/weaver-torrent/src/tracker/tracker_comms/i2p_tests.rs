@@ -206,15 +206,14 @@ fn compact(hashes: &[I2pHash], extra: usize) -> Vec<u8> {
 }
 
 // What an I2P tracker hears for each event: the shape's own arguments with
-// the port 1, no address of ours, and our destination as `ip` last,
-// unescaped (libtorrent 2.0.15 src/http_tracker_connection.cpp:173-185,
-// 198-215; src/session_impl.cpp:1326-1338). Its answer's 32-byte entries
-// are I2P peers, entered in the peer book, a short one at the end left out,
-// where libtorrent 2.1 refuses the answer (src/http_tracker_connection.cpp:
-// 46-50, 605-609). The `.i2p` name is handed to the route, never to a
-// resolver.
+// the port 6881, no address of ours, and our destination as `ip` last,
+// unescaped, as i2psnark announces (TrackerClient.java:904-933). Its
+// answer's 32-byte entries are I2P peers, entered in the peer book, a
+// short one at the end left out as i2psnark leaves it
+// (TrackerInfo.java:177-197). The `.i2p` name is handed to the route,
+// never to a resolver.
 #[tokio::test]
-async fn an_i2p_tracker_hears_our_destination_and_port_one_at_every_event() {
+async fn an_i2p_tracker_hears_our_destination_and_port_6881_at_every_event() {
     let listener = listener().await;
     let route = Arc::new(I2pRoute {
         tracker: listener.local_addr().unwrap(),
@@ -244,7 +243,7 @@ async fn an_i2p_tracker_hears_our_destination_and_port_one_at_every_event() {
     assert_eq!(
         q,
         format!(
-            "{HEAD}&event=started&port=1&uploaded=0&downloaded=0&left=90&corrupt=0\
+            "{HEAD}&event=started&port=6881&uploaded=0&downloaded=0&left=90&corrupt=0\
              &redundant=0&compact=1&no_peer_id=0&numwant=200&key=24301&{ip}"
         )
     );
@@ -269,7 +268,7 @@ async fn an_i2p_tracker_hears_our_destination_and_port_one_at_every_event() {
     assert_eq!(
         q,
         format!(
-            "{HEAD}&port=1&uploaded=0&downloaded=0&left=90&corrupt=0&redundant=0\
+            "{HEAD}&port=6881&uploaded=0&downloaded=0&left=90&corrupt=0&redundant=0\
              &compact=1&no_peer_id=0&numwant=200&key=24301&{ip}"
         )
     );
@@ -283,7 +282,7 @@ async fn an_i2p_tracker_hears_our_destination_and_port_one_at_every_event() {
     assert_eq!(
         q,
         format!(
-            "{HEAD}&event=completed&port=1&uploaded=7&downloaded=90&left=0&corrupt=0\
+            "{HEAD}&event=completed&port=6881&uploaded=7&downloaded=90&left=0&corrupt=0\
              &redundant=0&compact=1&no_peer_id=0&numwant=200&key=24301&{ip}"
         )
     );
@@ -302,7 +301,7 @@ async fn an_i2p_tracker_hears_our_destination_and_port_one_at_every_event() {
     assert_eq!(
         q,
         format!(
-            "{HEAD}&event=stopped&port=1&uploaded=42&downloaded=90&left=0&corrupt=0\
+            "{HEAD}&event=stopped&port=6881&uploaded=42&downloaded=90&left=0&corrupt=0\
              &redundant=0&compact=1&no_peer_id=0&numwant=0&key=24301&{ip}"
         )
     );
