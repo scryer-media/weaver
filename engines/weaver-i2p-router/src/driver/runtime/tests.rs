@@ -568,7 +568,13 @@ async fn terminal_udp_failure_retires_only_the_failed_family_and_schedules_a_fre
     for family in [Family::V4, Family::V6] {
         state.links.install_udp(&active, family, 7, peer).unwrap();
     }
-    state.links.connecting.insert(pending, now);
+    state.links.connecting.insert(
+        pending,
+        links::Dial {
+            since: now,
+            last: false,
+        },
+    );
     state.links.pending.insert((Family::V4, 8), pending);
     network::Network::handle(
         &mut slot,
@@ -585,7 +591,10 @@ async fn terminal_udp_failure_retires_only_the_failed_family_and_schedules_a_fre
     assert!(state.links.udp_port((Family::V4, 7)).is_none());
     assert!(state.links.pending.is_empty());
     assert!(state.links.connecting.is_empty());
-    assert_eq!(state.links.fallback.pop_front(), Some(pending));
+    assert_eq!(
+        state.links.fallback.pop_front(),
+        Some((pending, crate::directory::Transport::Ntcp2))
+    );
     let delay = Duration::from_secs(5);
     assert_eq!(state.bind_at, [Some(now + delay), None]);
     sim.advance(delay);
@@ -880,7 +889,13 @@ async fn a_link_dial_never_shapes_hop_history() {
     active.directory().bootstrap(record).unwrap();
     let seconds = |clock: &Clock| UnixSeconds(tcp::wall(clock).unwrap() / 1000);
     let mut state = StateLoop::new(clock.now());
-    state.links.connecting.insert(peer, clock.now());
+    state.links.connecting.insert(
+        peer,
+        links::Dial {
+            since: clock.now(),
+            last: true,
+        },
+    );
     let failed = Event::Open(Some(peer), Box::new(Err(tcp::Error::Closed)));
     state.event(&mut active, &mut clock, failed).await.unwrap();
     // The failed dial backs the dialer off the peer and is no tunnel
@@ -889,7 +904,13 @@ async fn a_link_dial_never_shapes_hop_history() {
     assert!(state.links.banned(peer, clock.now()));
     assert_eq!(active.run.profile(&peer, seconds(&clock)), None);
     // A link that comes up clears the back-off and is no tunnel success.
-    state.links.connecting.insert(peer, clock.now());
+    state.links.connecting.insert(
+        peer,
+        links::Dial {
+            since: clock.now(),
+            last: true,
+        },
+    );
     state.connected(peer, &clock);
     assert!(state.links.connecting.is_empty());
     assert!(!state.links.banned(peer, clock.now()));
@@ -1131,4 +1152,189 @@ async fn an_address_opened_published_and_retired_is_counted_once_each() {
     };
     assert_eq!(counts(&mut state, &mut active, &mut clock).await, retired);
     assert_eq!(state.owners.len(), 1);
+}
+
+/// A reachable router on the simulated route that publishes both
+/// transports. Its listener holds what dials it; its socket, when bound,
+/// holds what is sent to it.
+struct Peer {
+    net: Arc<SimNet>,
+    tcp: Tcp,
+    _udp: Option<Box<dyn crate::Datagrams>>,
+    record: Bytes,
+    hash: RouterHash,
+}
+
+async fn two_transport_peer(sim: &Simulation, clock: &mut Clock, host: u8, ssu2: bool) -> Peer {
+    use crate::{AddressSource, RouterNet};
+    let addr = ([192, 0, 2, host], 14444).into();
+    let route = RouteKey([1; 32]);
+    let net = Arc::new(sim.router(
+        addr,
+        route,
+        FamilyCaps {
+            udp_payload_max: Some(1360),
+            inbound: Some((addr, AddressSource::Configured)),
+            ..Default::default()
+        },
+    ));
+    let (signed, key, _) = crate::recovery::relay_identity(clock, &net.capabilities().borrow());
+    let udp = if ssu2 {
+        Some(net.udp(Family::V4).await.unwrap().unwrap().value)
+    } else {
+        None
+    };
+    let tcp = Tcp::new(
+        net.clone(),
+        route,
+        &*clock,
+        Budget::new(64).unwrap(),
+        Limits::default(),
+        signed.clone(),
+        key,
+    )
+    .await
+    .unwrap();
+    let hash = Verified::parse(signed.clone(), tcp::wall(&*clock).unwrap())
+        .unwrap()
+        .hash();
+    Peer {
+        net,
+        tcp,
+        _udp: udp,
+        record: signed,
+        hash,
+    }
+}
+
+/// Polls every dial job once, so each TCP dial reaches its peer.
+fn poll_jobs(state: &mut StateLoop) {
+    use futures::FutureExt;
+    // No dial completes without its peer's answer.
+    assert!(!matches!(
+        state.links.jobs.next().now_or_never(),
+        Some(Some(_))
+    ));
+}
+
+#[tokio::test]
+async fn routers_on_both_transports_get_first_dials_on_both() {
+    let (sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), true);
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = clock.now();
+    let (_, slot) = network::Network::open(&mut active, Family::V4, now)
+        .unwrap()
+        .unwrap()
+        .await;
+    let mut hubs = [slot, None];
+    let mut peers = Vec::new();
+    for host in 10..22 {
+        let peer = two_transport_peer(&sim, &mut clock, host, true).await;
+        let ms = tcp::wall(&clock).unwrap();
+        let record = Verified::parse(peer.record.clone(), ms).unwrap();
+        active.directory().bootstrap(record).unwrap();
+        peers.push(peer);
+    }
+    let mut listeners = Vec::new();
+    for peer in &peers {
+        listeners.push(peer.tcp.listen().await.unwrap());
+    }
+    let mut state = StateLoop::new(now);
+    let wanted = peers.iter().map(|p| p.hash).collect();
+    state.dial(&active, &mut clock, &mut hubs, wanted);
+    hubs[0]
+        .as_mut()
+        .unwrap()
+        .hub
+        .flush(&mut clock)
+        .await
+        .unwrap();
+    poll_jobs(&mut state);
+    let (mut ntcp2, mut ssu2) = (0, 0);
+    for peer in &peers {
+        let received = peer.net.queued();
+        // Each router is dialled once, on one transport.
+        assert_eq!(received.tcp + usize::from(received.udp > 0), 1);
+        ntcp2 += received.tcp;
+        ssu2 += usize::from(received.udp > 0);
+    }
+    assert_eq!(state.links.pending.len(), ssu2);
+    assert!(ntcp2 > 0 && ssu2 > 0, "{ntcp2} NTCP2, {ssu2} SSU2");
+}
+
+#[tokio::test]
+async fn a_router_with_dead_ssu2_is_reached_over_ntcp2_on_fallback_and_then_directly() {
+    let (sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), true);
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = clock.now();
+    let (_, slot) = network::Network::open(&mut active, Family::V4, now)
+        .unwrap()
+        .unwrap()
+        .await;
+    let mut hubs = [slot, None];
+    // The router publishes SSU2 but no longer answers on it. SSU2 last
+    // worked, so it is the first choice.
+    let peer = two_transport_peer(&sim, &mut clock, 10, false).await;
+    let ms = tcp::wall(&clock).unwrap();
+    let record = Verified::parse(peer.record.clone(), ms).unwrap();
+    active.directory().bootstrap(record).unwrap();
+    let listener = peer.tcp.listen().await.unwrap();
+    active
+        .directory()
+        .link_worked(&peer.hash, crate::directory::Transport::Ssu2);
+    let mut state = StateLoop::new(now);
+    state.dial(&active, &mut clock, &mut hubs, vec![peer.hash]);
+    hubs[0]
+        .as_mut()
+        .unwrap()
+        .hub
+        .flush(&mut clock)
+        .await
+        .unwrap();
+    poll_jobs(&mut state);
+    assert_eq!(state.links.pending.len(), 1);
+    assert_eq!(peer.net.queued().tcp, 0);
+    // The SSU2 handshake times out and moves the router to NTCP2.
+    sim.advance(Duration::from_secs(16));
+    while state.links.fallback.is_empty() {
+        let event = network::next(&mut hubs[0], clock.clone()).await;
+        network::Network::handle(&mut hubs[0], &mut active, &mut state, &mut clock, event).await;
+    }
+    assert!(state.links.pending.is_empty());
+    assert!(!state.links.banned(peer.hash, clock.now()));
+    state.dial(&active, &mut clock, &mut hubs, Vec::new());
+    let response = Entropy::draw(&mut clock);
+    let (opened, accepted) = tokio::join!(state.links.jobs.next(), async {
+        listener
+            .accept(&clock)
+            .await?
+            .establish(&clock, response)
+            .await
+    });
+    let _inbound = accepted.unwrap();
+    state
+        .event(&mut active, &mut clock, opened.unwrap())
+        .await
+        .unwrap();
+    assert!(state.links.ports.contains_key(&peer.hash));
+    assert_eq!(
+        active.directory().worked(&peer.hash),
+        Some(crate::directory::Transport::Ntcp2)
+    );
+    // The next dial goes straight to NTCP2 and sends nothing over SSU2.
+    let mut state = StateLoop::new(clock.now());
+    state.dial(&active, &mut clock, &mut hubs, vec![peer.hash]);
+    poll_jobs(&mut state);
+    assert!(state.links.pending.is_empty());
+    assert_eq!(peer.net.queued().tcp, 1);
 }

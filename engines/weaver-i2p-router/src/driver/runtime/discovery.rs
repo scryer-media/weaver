@@ -3,6 +3,7 @@
 
 //! Directory exploration, bootstrap, and route-scoped link selection.
 use super::*;
+use crate::directory::Transport as Kind;
 
 impl StateLoop {
     pub(super) fn connected(&mut self, peer: RouterHash, env: &impl Env) {
@@ -120,12 +121,14 @@ impl StateLoop {
         let now = env.now();
         self.links
             .connecting
-            .retain(|_, t| now.saturating_duration_since(*t) < Duration::from_secs(35));
+            .retain(|_, dial| now.saturating_duration_since(dial.since) < Duration::from_secs(35));
+        let caps = a.caps.borrow().clone();
+        let udp = hubs.iter().any(Option::is_some);
         let fallback = std::mem::take(&mut self.links.fallback);
-        'peers: for (peer, tcp_only) in fallback
+        'peers: for (peer, next) in fallback
             .into_iter()
-            .map(|p| (p, true))
-            .chain(wanted.into_iter().map(|p| (p, false)))
+            .map(|(p, t)| (p, Some(t)))
+            .chain(wanted.into_iter().map(|p| (p, None)))
         {
             if self.links.connecting.len() >= 12 {
                 break;
@@ -141,8 +144,30 @@ impl StateLoop {
                 self.want(peer);
                 continue;
             };
-            self.links.connecting.insert(peer, now);
-            if !tcp_only {
+            // A router reachable on both transports is dialled first on the
+            // one that last worked, else on either at random, so first dials
+            // spread over both. A failed first dial moves to the other.
+            let (first, last) = match next {
+                Some(transport) => (transport, true),
+                None if !udp => (Kind::Ntcp2, true),
+                None if !crate::tcp::record::dialable(ri, &caps) => (Kind::Ssu2, false),
+                None => (
+                    a.directory.worked(&peer).unwrap_or_else(|| {
+                        let mut draw = [0];
+                        env.fill(&mut draw);
+                        if draw[0] & 1 == 0 {
+                            Kind::Ntcp2
+                        } else {
+                            Kind::Ssu2
+                        }
+                    }),
+                    false,
+                ),
+            };
+            self.links
+                .connecting
+                .insert(peer, links::Dial { since: now, last });
+            if first == Kind::Ssu2 {
                 for net in hubs.iter_mut().flatten() {
                     if let Ok(id) = net.hub.start_connect(env, ri, None) {
                         self.links.pending.insert((net.hub.family(), id), peer);
@@ -152,6 +177,19 @@ impl StateLoop {
                         continue 'peers;
                     }
                 }
+                if last {
+                    self.links.connecting.remove(&peer);
+                    self.links.failed(&a.owner.budget, peer, now);
+                    continue;
+                }
+                // SSU2 could not start, so NTCP2 is this router's last try.
+                self.links.connecting.insert(
+                    peer,
+                    links::Dial {
+                        since: now,
+                        last: true,
+                    },
+                );
             }
             let tcp = a.tcp.clone();
             let record = ri.for_dial();

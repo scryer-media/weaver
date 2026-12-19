@@ -95,9 +95,14 @@ impl Network {
 
     fn cancel_introduction(&mut self, links: &mut Links) {
         if let Some(peer) = self.introduction.take()
-            && links.connecting.remove(&peer).is_some()
+            && links
+                .connecting
+                .remove(&peer)
+                .is_some_and(|dial| !dial.last)
         {
-            links.fallback.push_back(peer);
+            links
+                .fallback
+                .push_back((peer, crate::directory::Transport::Ntcp2));
         }
     }
 
@@ -329,7 +334,13 @@ impl Network {
             && let Some(record) = a.directory.get(&via)
             && let Ok(id) = self.hub.start_connect(env, record, None)
         {
-            state.links.connecting.insert(via, env.now());
+            state.links.connecting.insert(
+                via,
+                links::Dial {
+                    since: env.now(),
+                    last: false,
+                },
+            );
             state.links.pending.insert((self.family, id), via);
         }
         false
@@ -356,9 +367,11 @@ impl Network {
                 let result = self.dispatch(a, env, reply);
                 if let Some(hash) = target
                     && (empty || result.is_err())
-                    && state.links.connecting.remove(&hash).is_some()
+                    && state
+                        .links
+                        .dial_failed(hash, crate::directory::Transport::Ssu2)
                 {
-                    state.links.fallback.push_back(hash);
+                    state.links.failed(&a.owner.budget, hash, env.now());
                 }
                 return result;
             }
@@ -392,16 +405,22 @@ impl Network {
                     self.hub.reject(env, id);
                     return Err(error);
                 }
-                state.links.pending.remove(&(family, id));
+                if state.links.pending.remove(&(family, id)).is_some() {
+                    a.directory
+                        .link_worked(&hash, crate::directory::Transport::Ssu2);
+                }
                 state.connected(hash, env);
                 if self.hub.link(id)?.observed().is_some() {
                     self.via = Some(id)
                 }
             }
             udp::Event::Ended { id, .. } => {
-                if let Some(peer) = state.links.pending.remove(&(family, id)) {
-                    state.links.connecting.remove(&peer);
-                    state.links.fallback.push_back(peer);
+                if let Some(peer) = state.links.pending.remove(&(family, id))
+                    && state
+                        .links
+                        .dial_failed(peer, crate::directory::Transport::Ssu2)
+                {
+                    state.links.failed(&a.owner.budget, peer, env.now());
                 }
                 if let Some(peer) = state.links.ended(family, id) {
                     if let Some(ctl) = &mut self.controller {

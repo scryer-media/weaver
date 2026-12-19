@@ -352,7 +352,7 @@ impl Index {
 pub(super) struct Links {
     pub ports: HashMap<RouterHash, Port>,
     pub jobs: FuturesUnordered<crate::BoxFuture<'static, Event>>,
-    pub connecting: HashMap<RouterHash, Instant>,
+    pub connecting: HashMap<RouterHash, Dial>,
     pub pending: HashMap<(Family, u64), RouterHash>,
     udp: HashMap<Session, (Port, usize)>,
     by_peer: HashMap<(Family, RouterHash), u64>,
@@ -365,7 +365,16 @@ pub(super) struct Links {
     pub inbound: usize,
     pub checks: usize,
     pub builds: usize,
-    pub fallback: VecDeque<RouterHash>,
+    // Routers whose first dial failed, with the transport still to try.
+    pub fallback: VecDeque<(RouterHash, crate::directory::Transport)>,
+}
+
+/// An outbound dial in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Dial {
+    pub since: Instant,
+    // No other transport is left to try after this one.
+    pub last: bool,
 }
 
 impl Links {
@@ -489,6 +498,19 @@ impl Links {
         entry.1 = entry.1.saturating_add(1).min(8);
         entry.0 = now + Duration::from_secs(2 << entry.1);
     }
+    /// Ends a dial to `peer` that `tried` did not complete. A first dial
+    /// moves on to the other transport. True when no transport is left
+    /// and the router is to be backed off.
+    pub fn dial_failed(&mut self, peer: RouterHash, tried: crate::directory::Transport) -> bool {
+        match self.connecting.remove(&peer) {
+            Some(Dial { last: false, .. }) => {
+                self.fallback.push_back((peer, tried.other()));
+                false
+            }
+            Some(Dial { last: true, .. }) => true,
+            None => false,
+        }
+    }
     pub fn banned(&self, peer: RouterHash, now: Instant) -> bool {
         self.attempts
             .get(&peer)
@@ -609,8 +631,9 @@ impl Links {
             if side != family {
                 return true;
             }
-            if self.connecting.remove(peer).is_some() {
-                self.fallback.push_back(*peer);
+            if self.connecting.remove(peer).is_some_and(|dial| !dial.last) {
+                self.fallback
+                    .push_back((*peer, crate::directory::Transport::Ntcp2));
             }
             false
         });

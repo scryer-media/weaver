@@ -147,6 +147,22 @@ pub enum Source {
     Address(DestHash),
 }
 
+/// The transport a dial to a router uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Transport {
+    Ntcp2,
+    Ssu2,
+}
+
+impl Transport {
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::Ntcp2 => Self::Ssu2,
+            Self::Ssu2 => Self::Ntcp2,
+        }
+    }
+}
+
 struct Entry {
     record: Verified,
     source: Source,
@@ -155,6 +171,9 @@ struct Entry {
     // Admission order, in memory only. A newer record of the same router
     // keeps the order of the first; an evicted router is admitted afresh.
     admitted: u64,
+    // The transport the last outbound link to this router came up on, in
+    // memory only. A newer record of the same router keeps it.
+    worked: Option<Transport>,
     position: usize,
     persisted: bool,
     // None occupies one of the maximum-size slots charged with the indices.
@@ -280,6 +299,7 @@ impl Records {
         }
         let replacing = self.rows.contains_key(&hash);
         let admitted = self.rows.get(&hash).map(|old| old.admitted);
+        let worked = self.rows.get(&hash).and_then(|old| old.worked);
         let reuse_slot = self.rows.get(&hash).is_some_and(|old| old.bytes.is_none());
         // Check transport compatibility once on admission. The route is
         // generation-scoped, and selection never needs to parse the records.
@@ -365,6 +385,7 @@ impl Records {
             hash,
             Entry {
                 admitted,
+                worked,
                 position: self.peers.len() - 1,
                 record,
                 source,
@@ -432,6 +453,17 @@ impl Directory {
     /// The admission sequence of a present router.
     pub(crate) fn admitted(&self, hash: &RouterHash) -> Option<u64> {
         self.0.rows.get(hash).map(|e| e.admitted)
+    }
+    /// The transport the last outbound link to a present router came up on.
+    pub(crate) fn worked(&self, hash: &RouterHash) -> Option<Transport> {
+        self.0.rows.get(hash).and_then(|e| e.worked)
+    }
+    /// Remembers the transport an outbound link to a present router came
+    /// up on. Nothing is written to the store.
+    pub(crate) fn link_worked(&mut self, hash: &RouterHash, transport: Transport) {
+        if let Some(entry) = self.0.rows.get_mut(hash) {
+            entry.worked = Some(transport);
+        }
     }
     pub fn direct(&mut self, record: Verified) -> Result<bool> {
         self.0.insert(record, Source::Direct)
