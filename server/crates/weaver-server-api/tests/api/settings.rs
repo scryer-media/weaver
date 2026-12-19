@@ -1472,8 +1472,11 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], false);
     assert_eq!(torrent["peerTcp"], true);
     assert_eq!(torrent["peerUtp"], true);
-    assert_eq!(torrent["webrtc"], false);
-    assert_eq!(torrent["stunServer"], "stun.l.google.com:19302");
+    assert_eq!(torrent["webrtc"], true);
+    assert_eq!(
+        torrent["stunServer"],
+        "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+    );
     assert_eq!(torrent["preferDownloading"], "TCP");
     assert_eq!(torrent["preferSeeding"], "UTP");
     assert_eq!(
@@ -1489,7 +1492,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
             r#"mutation {{ updateSettings(input: {{ torrent: {{
                 connectionsLimit: null, unchokeSlotsLimit: 16, connectionSpeed: 60,
                 allowMultipleConnectionsPerIp: true, preferDownloading: UTP,
-                webrtc: true, stunServer: "",
+                webrtc: false, stunServer: "",
                 dhtBootstrapNodes: " router.example:6881 ,, 192.0.2.9:25401", blocklistEnabled: true,
                 blocklist: " C:\\lists\\level1.p2p ", stopTrackerTimeoutSecs: 0
             }} }}) {{ torrent {{ {FIELDS} }} }} }}"#
@@ -1500,7 +1503,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert!(torrent["connectionsLimit"].is_null(), "no limit");
     assert_eq!(torrent["unchokeSlotsLimit"], 16);
     assert_eq!(torrent["connectionSpeed"], 60);
-    assert_eq!(torrent["webrtc"], true);
+    assert_eq!(torrent["webrtc"], false);
     assert_eq!(torrent["stunServer"], "");
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], true);
     assert_eq!(torrent["preferDownloading"], "UTP");

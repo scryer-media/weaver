@@ -257,14 +257,15 @@ impl RouteAddresses {
     /// at its exit cannot supply an IP and makes no STUN request.
     /// Each round probes the route's resolved STUN addresses, which keeps
     /// the NAT binding alive. A probe that fails, by its send or by having
-    /// no answer at the next round, sends the route back to its resolver.
+    /// no answer at the next round, sends the route to its resolver for the
+    /// next server of the list.
     pub(super) async fn run(
         &self,
         stun: &StunServer,
         socket: &dyn DatagramSocket,
         metrics: &Metrics,
     ) {
-        if stun.name.is_empty() {
+        if stun.names.is_empty() {
             return std::future::pending().await;
         }
         let mut last = None;
@@ -290,25 +291,40 @@ impl RouteAddresses {
     }
 }
 
-/// The STUN server of one route, resolved once through the route's own
-/// resolver and shared by every socket of the route. A failed resolution
-/// is never kept.
+/// The STUN servers of one route, in the operator's order. One is in use
+/// at a time: it is resolved once through the route's own resolver and
+/// shared by every socket of the route. The next takes its place only
+/// when it fails to resolve or to answer, so no server learns the route's
+/// address while another serves. A failed resolution is never kept.
 pub(super) struct StunServer {
     resolver: Arc<dyn Resolver>,
-    name: Arc<str>,
+    names: Vec<Box<str>>,
     resolving: tokio::sync::Mutex<()>,
-    // The addresses, and which lookup of the name gave them.
+    // The addresses, and which lookup gave them.
     resolved: Mutex<(u64, Option<[Option<SocketAddr>; 2]>)>,
+    // The lookups that failed, which is how far down the list the route is.
+    passed: std::sync::atomic::AtomicUsize,
 }
 
 impl StunServer {
-    pub(super) fn new(resolver: Arc<dyn Resolver>, name: Arc<str>) -> Self {
+    /// `names` is `host:port` entries separated by commas.
+    pub(super) fn new(resolver: Arc<dyn Resolver>, names: &str) -> Self {
         Self {
             resolver,
-            name,
+            names: names
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(Into::into)
+                .collect(),
             resolving: Default::default(),
             resolved: Default::default(),
+            passed: Default::default(),
         }
+    }
+
+    fn name(&self) -> &str {
+        &self.names[self.passed.load(Relaxed) % self.names.len()]
     }
 
     /// The addresses, with the lookup that gave them.
@@ -317,7 +333,7 @@ impl StunServer {
         if let (lookup, Some(servers)) = *self.resolved.lock() {
             return (lookup, servers);
         }
-        let servers = timeout(PROBE, resolve(&*self.resolver, &self.name))
+        let servers = timeout(PROBE, resolve(&*self.resolver, self.name()))
             .await
             .unwrap_or_default();
         if servers.iter().all(Option::is_none) {
@@ -325,6 +341,7 @@ impl StunServer {
                 .events
                 .stun_resolution_failures
                 .fetch_add(1, Relaxed);
+            self.passed.fetch_add(1, Relaxed);
             return (self.resolved.lock().0, servers);
         }
         let mut resolved = self.resolved.lock();
@@ -337,8 +354,8 @@ impl StunServer {
     // sockets of a route share one lookup a round.
     fn failed(&self, lookup: u64) {
         let mut resolved = self.resolved.lock();
-        if resolved.0 == lookup {
-            resolved.1 = None;
+        if resolved.0 == lookup && resolved.1.take().is_some() {
+            self.passed.fetch_add(1, Relaxed);
         }
     }
 }
@@ -448,9 +465,15 @@ mod tests {
     }
     impl Resolver for Network {
         fn resolve<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Resolved>> {
-            assert_eq!((host, port), ("stun.invalid", 3478));
+            assert_eq!(port, 3478);
             self.lookups.fetch_add(1, Relaxed);
-            Box::pin(async move { Ok(Resolved::Addresses(vec![([10, 0, 0, 1], port).into()])) })
+            let found = match host {
+                "stun.invalid" => Ok(Resolved::Addresses(vec![([10, 0, 0, 1], port).into()])),
+                "second.invalid" => Ok(Resolved::Addresses(vec![([10, 0, 0, 3], port).into()])),
+                "gone.invalid" => Err(io::ErrorKind::NotFound.into()),
+                other => panic!("unexpected STUN name {other}"),
+            };
+            Box::pin(async move { found })
         }
     }
     impl DatagramSocket for Network {
@@ -489,10 +512,10 @@ mod tests {
         let metrics = Metrics::default();
         let route = RouteAddresses::new(io.bind_addr(), None, None, None, None, None);
         assert!(route.candidates().is_empty());
-        let none = StunServer::new(io.clone(), "".into());
+        let none = StunServer::new(io.clone(), "");
         assert!(futures::poll!(Box::pin(route.run(&none, &*io, &metrics))).is_pending());
         assert!(rx.is_empty());
-        let stun = StunServer::new(io.clone(), "stun.invalid:3478".into());
+        let stun = StunServer::new(io.clone(), "stun.invalid:3478");
         let mut gather = Box::pin(route.run(&stun, &*io, &metrics));
         let (mut packet, server) = tokio::select! {
             _ = &mut gather => unreachable!(),
@@ -523,7 +546,7 @@ mod tests {
         let (io, mut rx) = Network::new();
         let metrics = Metrics::default();
         let route = RouteAddresses::new(io.bind_addr(), None, None, None, None, None);
-        let stun = StunServer::new(io.clone(), "stun.invalid:3478".into());
+        let stun = StunServer::new(io.clone(), "stun.invalid:3478");
         let mut gather = Box::pin(route.run(&stun, &*io, &metrics));
         for round in 0..6 {
             let (mut packet, server) = tokio::select! {
@@ -541,5 +564,45 @@ mod tests {
             }
         }
         assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_stun_server_serves_only_after_the_one_in_use_fails() {
+        let (io, mut rx) = Network::new();
+        let metrics = Metrics::default();
+        let route = RouteAddresses::new(io.bind_addr(), None, None, None, None, None);
+        let stun = StunServer::new(
+            io.clone(),
+            "gone.invalid:3478, stun.invalid:3478,second.invalid:3478",
+        );
+        let mut gather = Box::pin(route.run(&stun, &*io, &metrics));
+        let (first, second): (SocketAddr, SocketAddr) =
+            (([10, 0, 0, 1], 3478).into(), ([10, 0, 0, 3], 3478).into());
+        // The first name does not resolve, so no round probes it. A server
+        // that answers keeps serving. One that stops answering gives way to
+        // the next, and the end of the list returns to its start.
+        for (round, (expected, answered)) in [
+            (first, true),
+            (first, false),
+            (second, true),
+            (second, false),
+            (first, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut packet, server) = tokio::select! {
+                _ = &mut gather => unreachable!(),
+                sent = rx.recv() => sent.unwrap(),
+            };
+            assert_eq!(server, expected, "round {round}");
+            if answered {
+                packet[..4].copy_from_slice(&[1, 1, 0, 12]);
+                packet.extend([0, 1, 0, 8, 0, 1, 0, 80, 8, 8, 8, 8]);
+                assert!(route.receive(server, &packet, &metrics));
+            }
+        }
+        assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 5);
+        assert_eq!(metrics.events.stun_resolution_failures.load(Relaxed), 2);
     }
 }

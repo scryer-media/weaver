@@ -636,7 +636,8 @@ pub struct SessionOptions {
     pub webrtc: bool,
     /// Whether the route carries UDP, independently of uTP and DHT settings.
     pub webrtc_datagrams: bool,
-    /// Routed STUN discovery. Empty disables it.
+    /// Routed STUN discovery: `host:port` entries separated by commas,
+    /// tried in order. Empty disables it.
     pub stun_server: String,
     #[cfg(test)]
     pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
@@ -873,7 +874,9 @@ impl SessionOptions {
             rtc: None,
             webrtc: false,
             webrtc_datagrams: true,
-            stun_server: "stun.l.google.com:19302".into(),
+            stun_server:
+                "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+                    .into(),
             dht: Some(DhtSessionConfig::default()),
             bind_device_name: None,
             disable_trackers: false,

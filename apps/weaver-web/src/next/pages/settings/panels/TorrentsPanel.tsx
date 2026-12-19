@@ -2092,7 +2092,8 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   peerTcp: true,
   peerUtp: true,
   webrtc: false,
-  stunServer: "stun.l.google.com:19302",
+  stunServer:
+    "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478",
   preferDownloading: "TCP",
   preferSeeding: "UTP",
   dhtBootstrapNodes: "dht.transmissionbt.com:6881,dht.libtorrent.org:25401",

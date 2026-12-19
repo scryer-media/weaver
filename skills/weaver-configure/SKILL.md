@@ -132,6 +132,8 @@ for matching torrents. Private torrents use only their own trackers. I2P
 and SSL torrents do not use WebRTC.
 
 The STUN server learns the route’s public IP address when WebRTC runs.
-The default is `stun.l.google.com:19302`. Enter one host and port, or
-leave the field empty to disable STUN. These settings are outside the
+The default is `stun.cloudflare.com:3478`, then `stun.l.google.com:19302`,
+then `global.stun.twilio.com:3478`. One server is used at a time, and the
+next only when it fails. Enter up to four `host:port` entries separated by
+commas, or leave the field empty to disable STUN. These settings are outside the
 writes offered by this skill.
