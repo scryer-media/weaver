@@ -39,7 +39,6 @@ use crate::{
     api::TorrentIdOrHash,
     bitv_factory::BitVFactory,
     connection_slots::ConnectionSlots,
-    ip_ranges::IpRanges,
     limits::Limits,
     peer_connection::PeerConnectionOptions,
     read_buf::ReadBuf,
@@ -78,15 +77,17 @@ mod peer_finder;
 mod peer_sources;
 mod ports;
 mod turnover;
+pub(crate) use add::selected_files;
 pub use options::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, IpFilter,
-    ListOnlyResponse, SessionLimits, SessionOptions, SessionPersistenceConfig, SharedLimits,
-    TrackersChanged,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
+    FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
+    SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
-pub(crate) use peer_sources::{a_tracker_answered, speaks_pex};
+pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 
 use external_ip::ExternalIps;
+use options::AddressFilter;
 
 pub const SUPPORTED_SCHEMES: [&str; 3] = ["http:", "https:", "magnet:"];
 
@@ -107,7 +108,6 @@ fn torrent_from_bytes(bytes: Bytes) -> anyhow::Result<ParsedTorrentFile> {
         bytes = bytes.len(),
         info_bytes = parsed.info.raw_bytes.0.len(),
         keys = ?metainfo_keys(&bytes),
-        info_hash = ?parsed.info_hash,
         "torrent read"
     );
     Ok(ParsedTorrentFile {
@@ -131,6 +131,11 @@ fn metainfo_keys(bytes: &[u8]) -> Vec<String> {
 #[derive(Default)]
 pub struct SessionDatabase {
     torrents: HashMap<TorrentId, ManagedTorrentHandle>,
+    /// The adds under way, each from its start until its torrent is added
+    /// in its place: a magnet's while its metadata is fetched, which a peer
+    /// that connects to it joins, and one whose metadata is known.
+    fetching: HashMap<FetchKey, Claim>,
+    next_fetch: FetchKey,
     index: TorrentIndex,
     // Rings as a torrent is added: a magnet's torrent enters the session
     // once its metadata is received.
@@ -139,51 +144,631 @@ pub struct SessionDatabase {
 
 impl SessionDatabase {
     fn add_torrent(&mut self, torrent: ManagedTorrentHandle, id: TorrentId) {
-        self.index
-            .insert(id, torrent.info_hashes(), torrent.encryption());
+        self.index.insert(
+            Indexed::Torrent(id),
+            torrent.info_hashes(),
+            torrent.encryption(),
+        );
         self.torrents.insert(id, torrent);
         self.added.notify_waiters();
     }
 
     fn remove_torrent(&mut self, id: TorrentId) -> Option<ManagedTorrentHandle> {
         let removed = self.torrents.remove(&id)?;
-        self.index
-            .remove(id, removed.info_hashes(), removed.encryption());
+        self.index.remove(
+            Indexed::Torrent(id),
+            removed.info_hashes(),
+            removed.encryption(),
+        );
         Some(removed)
     }
 
     /// The torrent that answers to `hash`, one of its 20-byte ids.
     fn by_hash(&self, hash: Id20) -> Option<(TorrentId, &ManagedTorrentHandle)> {
-        let id = self.index.by_hash(hash)?;
+        let Indexed::Torrent(id) = self.index.by_hash(hash)? else {
+            return None;
+        };
         Some((id, self.torrents.get(&id)?))
+    }
+
+    /// The torrent or the metadata fetch that answers to `hash`.
+    fn target_of(&self, hash: Id20) -> Option<Target> {
+        match self.index.by_hash(hash)? {
+            Indexed::Torrent(id) => Some(Target::Torrent(id, self.torrents.get(&id)?.clone())),
+            Indexed::Fetching(key) => Some(Target::Fetching(
+                self.fetching.get(&key)?.magnet.as_ref()?.clone(),
+            )),
+        }
+    }
+
+    /// Claims every 20-byte id of `info_hashes` for an add, before the add
+    /// does anything outside the session: an add finds the session's
+    /// torrent, or another add under way, by one of them, and stops there
+    /// (libtorrent `session_impl::add_torrent_impl` looks the torrent up by
+    /// its hashes before it makes it, `src/session_impl.cpp:5327-5336`).
+    /// A magnet's `magnet` is the fetch a peer greeting one joins; an add
+    /// whose metadata is known has none, and a peer greeting it is refused
+    /// until its torrent is in. Its encryption counts in what the listener
+    /// accepts.
+    fn claim(
+        &mut self,
+        info_hashes: InfoHashes,
+        encryption: Option<crate::mse::EncryptionPolicy>,
+        magnet: Option<Arc<FetchingMagnet>>,
+    ) -> Registered {
+        for hash in info_hashes.ids20() {
+            match self.index.by_hash(hash) {
+                Some(Indexed::Torrent(id)) => {
+                    if let Some(handle) = self.torrents.get(&id) {
+                        return Registered::Torrent(id, handle.clone());
+                    }
+                    return Registered::Taken;
+                }
+                Some(Indexed::Fetching(_)) => return Registered::Taken,
+                None => {}
+            }
+        }
+        let key = self.next_fetch;
+        self.next_fetch += 1;
+        self.index
+            .insert(Indexed::Fetching(key), info_hashes, encryption);
+        self.fetching.insert(
+            key,
+            Claim {
+                info_hashes,
+                named: info_hashes,
+                encryption,
+                magnet,
+                peers: Default::default(),
+                ended: None,
+            },
+        );
+        Registered::Fetch(key)
+    }
+
+    /// Where the fetch claimed under `key` shows its peer list.
+    fn fetch_peers(&self, key: FetchKey) -> Option<Arc<FetchPeers>> {
+        Some(self.fetching.get(&key)?.peers.clone())
+    }
+
+    /// Where the fetch that `hash` names shows its peer list.
+    #[cfg(test)]
+    pub(crate) fn fetch_peers_of(&self, hash: Id20) -> Option<Arc<FetchPeers>> {
+        match self.index.by_hash(hash)? {
+            Indexed::Fetching(key) => self.fetch_peers(key),
+            Indexed::Torrent(_) => None,
+        }
+    }
+
+    /// Whether the fetch that `hash` names, if one does, lets a WebRTC
+    /// setup with `peer`, or a check of `addr`, go on
+    /// ([`FetchPeers::rtc_permits`]).
+    fn fetch_rtc_permits(
+        &self,
+        hash: Id20,
+        peer: Option<Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        match self.index.by_hash(hash) {
+            Some(Indexed::Fetching(key)) => self
+                .fetching
+                .get(&key)
+                .is_none_or(|claim| claim.peers.rtc_permits(peer, addr)),
+            _ => true,
+        }
+    }
+
+    fn release_fetch(&mut self, key: FetchKey) -> Option<Claim> {
+        let claim = self.fetching.remove(&key)?;
+        self.index
+            .remove(Indexed::Fetching(key), claim.info_hashes, claim.encryption);
+        // The ids it named too, should its metadata not list one of them.
+        self.index.remove_ids(Indexed::Fetching(key), claim.named);
+        Some(claim)
+    }
+
+    /// Claims for the fetch `key`, which named `named`, every 20-byte id of
+    /// `all`, its metadata's hashes, that it did not name: a hybrid's other
+    /// hash. An id no one holds is claimed. One a torrent of the session or
+    /// an add whose metadata is known holds ends this add. One another fetch
+    /// holds ends the fetch that named the v1 hash, and the one that named
+    /// the v2 hash goes on: the operator's ruling of 2026-12-15. The
+    /// survivor keeps its one presence at its trackers: no `stopped`, no
+    /// second `started`, the same peer id and key, its counters running on.
+    /// That is not what either reference does: qBittorrent keeps the
+    /// torrent added by its v2 hash too, but re-adds it
+    /// (`SessionImpl::handleTorrentConflictAlert`, `sessionimpl.cpp:6889-6933`,
+    /// then `reloadTorrent`, `sessionimpl.cpp:5890-5903`), which announces
+    /// it anew under a new peer id; bare libtorrent pauses both
+    /// (`torrent::set_metadata`, `torrent.cpp:8406-8436`). The ended fetch's
+    /// claim is removed and its ids re-pointed in this one hold, so no third
+    /// add slips in between, then its end signal fires.
+    fn grow_claim(&mut self, key: FetchKey, named: InfoHashes, all: InfoHashes) -> Grown {
+        let Some(claim) = self.fetching.get(&key) else {
+            // Another fetch took the torrent over before this one got here.
+            return Grown::Ended(AddEnded::Duplicate);
+        };
+        let ours = claim.info_hashes;
+        let encryption = claim.encryption;
+        let named_v1 = all.v1.is_some_and(|v1| named.answers_to(v1));
+        let mut ended = Vec::new();
+        for hash in all.ids20().filter(|hash| !ours.answers_to(*hash)) {
+            match self.index.by_hash(hash) {
+                None => {}
+                Some(Indexed::Fetching(other)) if other == key => {}
+                Some(Indexed::Fetching(other))
+                    if !named_v1
+                        && self
+                            .fetching
+                            .get(&other)
+                            .is_some_and(|claim| claim.magnet.is_some()) =>
+                {
+                    ended.push(other);
+                }
+                Some(Indexed::Fetching(other)) => {
+                    // This fetch named the v1 hash, or the other add's
+                    // metadata is known: this one ends, and tells the one
+                    // that goes on whom it ended.
+                    if let Some(claim) = self.fetching.get_mut(&other) {
+                        claim.ended.get_or_insert(named);
+                    }
+                    self.release_fetch(key);
+                    return Grown::Ended(AddEnded::Duplicate);
+                }
+                Some(Indexed::Torrent(_)) => {
+                    self.release_fetch(key);
+                    return Grown::Ended(AddEnded::Duplicate);
+                }
+            }
+        }
+        let mut ended_named = None;
+        for other in ended {
+            if let Some(claim) = self.release_fetch(other) {
+                ended_named = Some(claim.named);
+                if let Some(magnet) = claim.magnet {
+                    magnet.end.end(AddEnded::Duplicate);
+                }
+            }
+        }
+        self.index
+            .insert_ids(Indexed::Fetching(key), all, encryption);
+        if let Some(claim) = self.fetching.get_mut(&key) {
+            claim.info_hashes = all;
+            if ended_named.is_some() {
+                claim.ended = ended_named;
+            }
+        }
+        Grown::Claimed
+    }
+
+    /// The hashes another add named that ended so the fetch `key` goes on.
+    fn ended_for(&self, key: FetchKey) -> Option<InfoHashes> {
+        self.fetching.get(&key)?.ended
+    }
+
+    /// Ends the magnet's add under way that named `named`, as the session
+    /// ends one: its claim is released, then its end signal fires. An add
+    /// whose metadata is known, or one that named other hashes, is left.
+    fn end_add(&mut self, named: InfoHashes, why: AddEnded) -> bool {
+        let Some(key) = named
+            .ids20()
+            .find_map(|hash| match self.index.by_hash(hash) {
+                Some(Indexed::Fetching(key)) => Some(key),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        if !self
+            .fetching
+            .get(&key)
+            .is_some_and(|claim| claim.named == named && claim.magnet.is_some())
+        {
+            return false;
+        }
+        let Some(claim) = self.release_fetch(key) else {
+            return false;
+        };
+        if let Some(magnet) = claim.magnet {
+            magnet.end.end(why);
+        }
+        true
+    }
+
+    /// Whether an add under way answers to `hash`.
+    #[cfg(test)]
+    pub(crate) fn is_claimed(&self, hash: Id20) -> bool {
+        matches!(self.index.by_hash(hash), Some(Indexed::Fetching(_)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fetching_count(&self) -> usize {
+        self.fetching.len()
+    }
+}
+
+/// Names a metadata fetch while it runs.
+type FetchKey = u64;
+
+/// What a 20-byte id names in the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Indexed {
+    Torrent(TorrentId),
+    Fetching(FetchKey),
+}
+
+/// What an incoming connection greets.
+pub(crate) enum Target {
+    Torrent(TorrentId, ManagedTorrentHandle),
+    Fetching(Arc<FetchingMagnet>),
+}
+
+/// An add's claim on its ids ([`SessionDatabase::claim`]).
+struct Claim {
+    /// Every id claimed: those the add named, and a hybrid's other hash
+    /// once its metadata gave it ([`SessionDatabase::grow_claim`]).
+    info_hashes: InfoHashes,
+    named: InfoHashes,
+    encryption: Option<crate::mse::EncryptionPolicy>,
+    magnet: Option<Arc<FetchingMagnet>>,
+    /// The fetch's peer list, which a WebRTC setup for the magnet is
+    /// checked against before it starts.
+    peers: Arc<FetchPeers>,
+    /// The hashes another add named that ended so this one goes on.
+    ended: Option<InfoHashes>,
+}
+
+/// What a fetch's claim became once its metadata gave every hash.
+enum Grown {
+    Claimed,
+    Ended(AddEnded),
+}
+
+/// Why the session ended an add under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AddEnded {
+    /// Another torrent of the session, or another add under way, answers
+    /// to one of the torrent's hashes and goes on in its place: a hybrid
+    /// added once by each of its hashes.
+    #[error("the torrent is added already under another of its info hashes")]
+    Duplicate,
+}
+
+/// Ends an add under way, once, saying why.
+#[derive(Default)]
+pub(crate) struct EndSignal {
+    token: CancellationToken,
+    why: std::sync::OnceLock<AddEnded>,
+}
+
+impl EndSignal {
+    /// Ends the add with `why`; a second end changes nothing.
+    fn end(&self, why: AddEnded) {
+        if self.why.set(why).is_ok() {
+            self.token.cancel();
+        }
+    }
+
+    /// Why the add was ended. Asked only once it was; the one reason there
+    /// is stands in otherwise.
+    fn why(&self) -> AddEnded {
+        self.why.get().copied().unwrap_or(AddEnded::Duplicate)
+    }
+
+    /// `step`'s answer, or why the add was ended first. Ending drops
+    /// `step` where it waits.
+    pub(crate) async fn unless_ended<T>(
+        &self,
+        step: impl std::future::Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        tokio::select! {
+            biased;
+            () = self.token.cancelled() => Err(self.why().into()),
+            answer = step => answer,
+        }
+    }
+}
+
+/// How an add claimed its ids.
+enum Registered {
+    Fetch(FetchKey),
+    /// A torrent of the session answers to one of them.
+    Torrent(TorrentId, ManagedTorrentHandle),
+    /// Another add under way answers to one of them.
+    Taken,
+}
+
+/// The most incoming connections waiting for a fetch to take them.
+const FETCH_INCOMING_QUEUE: usize = 8;
+
+/// A magnet whose metadata is being fetched, as the listener sees it: what
+/// a connection greeting it is checked against, and where it is handed.
+pub(crate) struct FetchingMagnet {
+    pub networks: Networks,
+    pub peer_id: Id20,
+    /// The torrent's peer options over the session's.
+    pub peer_opts: PeerConnectionOptions,
+    pub incoming: tokio::sync::mpsc::Sender<IncomingForFetch>,
+    /// Fires when the session ends the add, from its claim to its torrent
+    /// going in: every wait of the add between races it.
+    pub end: EndSignal,
+}
+
+/// Where a magnet's fetch shows its peer list, from the moment the fetch
+/// makes it: its bans, and the peer ids it is connected to.
+#[derive(Debug)]
+pub(crate) struct FetchPeers(
+    tokio::sync::watch::Sender<std::sync::Weak<crate::torrent_state::live::peers::PeerStates>>,
+);
+
+impl Default for FetchPeers {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(std::sync::Weak::new()))
+    }
+}
+
+impl FetchPeers {
+    pub(crate) fn show(&self, peers: &Arc<crate::torrent_state::live::peers::PeerStates>) {
+        self.0.send_replace(Arc::downgrade(peers));
+    }
+
+    /// Whether a WebRTC setup with `peer`, or a check of `addr`, may go
+    /// on: no ban of the fetch covers `addr`, and the fetch holds no
+    /// connection to `peer`. Before the fetch makes its list, nothing is
+    /// refused here.
+    pub(crate) fn rtc_permits(
+        &self,
+        peer: Option<Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        self.0.borrow().upgrade().is_none_or(|peers| {
+            !addr.is_some_and(|a| peers.is_banned(a))
+                && !peer.is_some_and(|id| peers.has_peer_id(id))
+        })
+    }
+
+    /// The fetch's peer list, once the fetch has made it.
+    #[cfg(test)]
+    pub(crate) async fn shown(&self) -> Arc<crate::torrent_state::live::peers::PeerStates> {
+        let mut shown = self.0.subscribe();
+        loop {
+            if let Some(peers) = shown.borrow_and_update().upgrade() {
+                return peers;
+            }
+            // Self holds the sender, so the channel stays open.
+            let _ = shown.changed().await;
+        }
+    }
+}
+
+/// A connection a peer opened to a magnet whose metadata is being fetched,
+/// past the session's checks, with the slot it holds under the session's
+/// cap.
+pub(crate) struct IncomingForFetch {
+    pub checked: CheckedIncomingConnection,
+    pub slot: crate::connection_slots::ConnectionSlot,
+    /// The thread a uTP stream runs on.
+    pub home: Option<tokio::runtime::Handle>,
+    /// The port the connection came to: the one we listen on.
+    pub our_port: u16,
+    pub stats: Arc<SessionStats>,
+}
+
+/// Holds a magnet's fetch registered while the fetch runs, and releases it
+/// when dropped: the fetch failed, or was given up.
+pub(crate) struct FetchRegistration {
+    session: std::sync::Weak<Session>,
+    key: Option<FetchKey>,
+}
+
+impl FetchRegistration {
+    /// Releases the registration under `db`, the lock the fetched torrent
+    /// is added under, so no connection finds neither.
+    fn release_in(mut self, db: &mut SessionDatabase) {
+        if let Some(key) = self.key.take() {
+            db.release_fetch(key);
+        }
+    }
+
+    /// The fetch's key, while it is registered.
+    fn key(&self) -> Option<FetchKey> {
+        self.key
+    }
+
+    /// Whether the claim still stands in `db`: the session ending the add
+    /// removed it.
+    fn stands_in(&self, db: &SessionDatabase) -> bool {
+        self.key.is_some_and(|key| db.fetching.contains_key(&key))
+    }
+}
+
+impl Drop for FetchRegistration {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take()
+            && let Some(session) = self.session.upgrade()
+        {
+            session.db.write().release_fetch(key);
+        }
+    }
+}
+
+/// A magnet's metadata fetch as it stands once the metadata is in, held
+/// while the add's metadata hook runs and its torrent is built
+/// ([`AddTorrentOptions::metadata_hook`]). The torrent goes on with the
+/// fetch's connections and its peer list (libtorrent
+/// `torrent::set_metadata` keeps both).
+///
+/// While held, the fetch stays registered under the link's ids, so a peer
+/// that connects for the magnet is taken as the fetch took one and kept
+/// with the others. It holds at most the fetch's 128 connections, each with
+/// its frames kept within [`crate::read_buf::FRAME_RECORD_LIMIT`], about
+/// 34 MiB in all at the bound, a keepalive written through each on a live
+/// connection's schedule, up to 8 connections waiting to be taken, and the
+/// fetch's peer list, within its own bound. It holds them for as long as
+/// it is held: no timer of its own ends it. Dropping it closes the
+/// connections, with no failure counted against their peers, releases the
+/// registration, and ends its tasks.
+pub(crate) struct FetchHandover {
+    // Dropped before the registration, so the tasks end first.
+    late: Option<LateTask>,
+    kept: Arc<crate::peer_info_reader::KeptWhileChecking>,
+    peers: Arc<crate::torrent_state::live::peers::PeerStates>,
+    registration: Option<FetchRegistration>,
+}
+
+struct LateTask {
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<crate::dht_utils::Openings>,
+}
+
+impl Drop for LateTask {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl FetchHandover {
+    // What a fetch left, its connections kept alive from now under
+    // `peer_opts`, and the peers that connect for the magnet taken from
+    // `late` while it is registered.
+    fn new(
+        registration: Option<FetchRegistration>,
+        kept: Vec<crate::peer_info_reader::KeptConnection>,
+        list: PeerList,
+        networks: Networks,
+        peer_opts: &PeerConnectionOptions,
+        late: Option<crate::dht_utils::LateIncoming>,
+        opening: crate::dht_utils::Openings,
+    ) -> Self {
+        let kept = Arc::new(crate::peer_info_reader::KeptWhileChecking::alive(
+            kept, peer_opts,
+        ));
+        // As the fetch's list did: no pieces yet, and one connection to an
+        // address.
+        let peers = Arc::new(
+            crate::torrent_state::live::peers::PeerStates::founded_on(list, Default::default(), 0)
+                .on_networks(networks)
+                .allowing_multiple_connections_per_ip(Arc::new(
+                    std::sync::atomic::AtomicBool::new(true),
+                )),
+        );
+        // A peer of a connection kept that says where it listens is listed
+        // there, as the fetch listed it.
+        let listing = Arc::downgrade(&peers);
+        kept.listened_by(Arc::new(move |from, listen| {
+            if let Some(peers) = listing.upgrade() {
+                let _ = peers.listens_at(from.into(), listen);
+            }
+        }));
+        // Its connections still opening are kept as their handshakes end,
+        // by the same task.
+        let late = late.filter(|_| registration.is_some());
+        if let Some(late) = &late {
+            late.incoming.peers.show(&peers);
+        }
+        let late = (late.is_some() || !opening.0.is_empty()).then(|| {
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            LateTask {
+                stop,
+                task: tokio::spawn(crate::dht_utils::keep_late_incoming(
+                    late,
+                    peers.clone(),
+                    kept.clone(),
+                    stopped,
+                    opening,
+                )),
+            }
+        });
+        Self {
+            late,
+            kept,
+            peers,
+            registration,
+        }
+    }
+
+    // The registration, the connections and the peer list, for the
+    // torrent's build. A peer that connects for the magnet is still taken
+    // until [`Self::finish`], once the torrent is registered in its place.
+    async fn before_build(
+        &mut self,
+    ) -> (
+        Option<FetchRegistration>,
+        Vec<crate::peer_info_reader::KeptConnection>,
+        PeerList,
+    ) {
+        self.kept.stop().await;
+        (
+            self.registration.take(),
+            self.kept.take(),
+            self.peers.idle_list(),
+        )
+    }
+
+    // The connections taken since [`Self::before_build`], those still
+    // opening, and the peer list as the fetch left it, the peers that
+    // connected since among it: the fetch takes no peer that connects from
+    // now, and those it was taking are kept or let go first.
+    async fn finish(
+        mut self,
+    ) -> (
+        Vec<crate::peer_info_reader::KeptConnection>,
+        crate::dht_utils::Openings,
+        PeerList,
+    ) {
+        let mut opening = crate::dht_utils::Openings::default();
+        if let Some(mut late) = self.late.take() {
+            let (stop, _) = tokio::sync::oneshot::channel();
+            let _ = std::mem::replace(&mut late.stop, stop).send(());
+            if let Ok(left) = (&mut late.task).await {
+                opening = left;
+            }
+        }
+        self.kept.stop().await;
+        (self.kept.take(), opening, self.peers.idle_list())
     }
 }
 
 /// Each torrent's 20-byte ids, and `HASH('req2', id)` an encryption
 /// handshake names each by, so an accepted connection finds its torrent
 /// in one lookup (libtorrent `torrent_list::find_obfuscated`); and how many
-/// torrents set each encryption policy over the session's.
+/// torrents set each encryption policy over the session's. A magnet whose
+/// metadata is being fetched is indexed as its fetch.
 #[derive(Default)]
 struct TorrentIndex {
-    by_hash: HashMap<Id20, TorrentId>,
+    by_hash: HashMap<Id20, Indexed>,
     /// The id and the policy its torrent sets over the session's.
-    by_obfuscated: HashMap<Id20, (Id20, TorrentId, Option<crate::mse::EncryptionPolicy>)>,
-    /// Torrents setting `Disabled`, `Prefer` and `Require`.
-    overrides: [usize; 3],
+    by_obfuscated: HashMap<Id20, (Id20, Indexed, Option<crate::mse::EncryptionPolicy>)>,
+    /// Torrents setting `Disabled`, `Allow`, `Require` and `Prefer`.
+    overrides: [usize; 4],
 }
 
 impl TorrentIndex {
     fn slot(policy: crate::mse::EncryptionPolicy) -> usize {
         match policy {
             crate::mse::EncryptionPolicy::Disabled => 0,
-            crate::mse::EncryptionPolicy::Prefer => 1,
+            crate::mse::EncryptionPolicy::Allow => 1,
             crate::mse::EncryptionPolicy::Require => 2,
+            crate::mse::EncryptionPolicy::Prefer => 3,
         }
     }
 
     fn insert(
         &mut self,
-        id: TorrentId,
+        id: Indexed,
+        hashes: InfoHashes,
+        encryption: Option<crate::mse::EncryptionPolicy>,
+    ) {
+        self.insert_ids(id, hashes, encryption);
+        if let Some(policy) = encryption {
+            self.overrides[Self::slot(policy)] += 1;
+        }
+    }
+
+    // The ids of `hashes` for `id`, its policy counted once already.
+    fn insert_ids(
+        &mut self,
+        id: Indexed,
         hashes: InfoHashes,
         encryption: Option<crate::mse::EncryptionPolicy>,
     ) {
@@ -192,17 +777,23 @@ impl TorrentIndex {
             self.by_obfuscated
                 .insert(crate::mse::obfuscated_hash(&hash), (hash, id, encryption));
         }
-        if let Some(policy) = encryption {
-            self.overrides[Self::slot(policy)] += 1;
-        }
     }
 
     fn remove(
         &mut self,
-        id: TorrentId,
+        id: Indexed,
         hashes: InfoHashes,
         encryption: Option<crate::mse::EncryptionPolicy>,
     ) {
+        self.remove_ids(id, hashes);
+        if let Some(policy) = encryption {
+            let count = &mut self.overrides[Self::slot(policy)];
+            *count = count.saturating_sub(1);
+        }
+    }
+
+    // The ids of `hashes` that name `id`, its policy left counted.
+    fn remove_ids(&mut self, id: Indexed, hashes: InfoHashes) {
         for hash in hashes.ids20() {
             if self.by_hash.get(&hash) == Some(&id) {
                 self.by_hash.remove(&hash);
@@ -212,13 +803,9 @@ impl TorrentIndex {
                 self.by_obfuscated.remove(&obfuscated);
             }
         }
-        if let Some(policy) = encryption {
-            let count = &mut self.overrides[Self::slot(policy)];
-            *count = count.saturating_sub(1);
-        }
     }
 
-    fn by_hash(&self, hash: Id20) -> Option<TorrentId> {
+    fn by_hash(&self, hash: Id20) -> Option<Indexed> {
         self.by_hash.get(&hash).copied()
     }
 
@@ -228,7 +815,7 @@ impl TorrentIndex {
         &self,
         obfuscated: &Id20,
         session: crate::mse::EncryptionPolicy,
-    ) -> Option<(Id20, TorrentId, crate::mse::EncryptionPolicy)> {
+    ) -> Option<(Id20, Indexed, crate::mse::EncryptionPolicy)> {
         let (hash, id, encryption) = *self.by_obfuscated.get(obfuscated)?;
         Some((hash, id, encryption.unwrap_or(session)))
     }
@@ -237,11 +824,11 @@ impl TorrentIndex {
     /// `session` and every torrent's policy. A torrent with none of its own
     /// keeps `session`, which already counts.
     fn incoming(&self, session: crate::mse::EncryptionPolicy) -> crate::mse::Incoming {
-        use crate::mse::EncryptionPolicy::{Disabled, Prefer, Require};
+        use crate::mse::EncryptionPolicy::{Allow, Disabled, Prefer, Require};
         let any = |policy| self.overrides[Self::slot(policy)] > 0;
         crate::mse::Incoming {
-            encrypted: session != Disabled || any(Prefer) || any(Require),
-            plaintext: session != Require || any(Disabled) || any(Prefer),
+            encrypted: session != Disabled || any(Allow) || any(Prefer) || any(Require),
+            plaintext: session != Require || any(Disabled) || any(Allow) || any(Prefer),
         }
     }
 }
@@ -278,6 +865,8 @@ fn dht_peers(
 }
 
 pub struct Session {
+    pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
+    rtc_unavailable: crate::rtc::Unavailable,
     // Core state and services
     pub(crate) db: RwLock<SessionDatabase>,
     next_id: AtomicUsize,
@@ -314,6 +903,9 @@ pub struct Session {
     udp_tracker_client: UdpTrackerClient,
     disable_trackers: bool,
     stopped_announces: StoppedAnnounces,
+    // `SessionOptions::tracker_receive_timeout` and
+    // `tracker_completion_timeout`.
+    tracker_timeouts: crate::tracker::TrackerTimeouts,
     // The turns HTTP announces take, shared with every session that shares
     // limits.
     http_announces: HttpAnnounces,
@@ -354,17 +946,16 @@ pub struct Session {
     // Read by every torrent's peer list at each judgment; changed by
     // `set_allow_multiple_connections_per_ip`.
     pub(crate) allow_multiple_connections_per_ip: Arc<AtomicBool>,
+    // What every torrent's hostless peers are reached at; see
+    // [`crate::peer_book`].
+    pub(crate) peer_book: Arc<crate::peer_book::PeerBook>,
     // `SessionOptions::allow_idna`.
     pub(crate) allow_idna: bool,
-    // The addresses banned for bad data sent to any torrent, refused by
-    // every torrent's peer list and at every incoming connection while the
-    // session runs.
-    pub(crate) bad_data_bans: Arc<crate::torrent_state::live::peers::SessionBans>,
     pub ratelimits: Limits,
 
-    // Read wherever an address is judged; changed by `set_ip_filter`.
-    ip_filter: RwLock<IpFilter>,
-    pub allowlist: Option<IpRanges>,
+    // Read wherever an address is judged, by the DHT too; changed by
+    // `set_ip_filter`.
+    filter: Arc<AddressFilter>,
 
     // Monitoring / tracing / logging
     pub(crate) stats: Arc<SessionStats>,
@@ -458,8 +1049,10 @@ pub fn read_local_file_including_stdin(filename: &str) -> anyhow::Result<Vec<u8>
 }
 
 pub(crate) struct CheckedIncomingConnection {
+    /// The remote peer connected to us or made the channel offer.
+    pub opened_by_peer: bool,
     pub kind: ConnectionKind,
-    pub addr: SocketAddr,
+    pub peer: crate::peer_handle::PeerHandle,
     pub reader: BoxAsyncReadVectored,
     pub writer: crate::mse::Outbound,
     pub read_buf: ReadBuf,
@@ -625,7 +1218,7 @@ impl Session {
 
     /// The IP filter the session holds to now.
     pub fn ip_filter(&self) -> IpFilter {
-        self.ip_filter.read().clone()
+        self.filter.held.read().clone()
     }
 
     /// Hold the session to `filter` from now on: every torrent's peers it
@@ -633,10 +1226,12 @@ impl Session {
     /// (libtorrent `session_impl::set_ip_filter` and
     /// `update_privileged_ports`, which run `torrent::ip_filter_updated` and
     /// `privileged_port_updated` over every torrent). Trackers are held to it
-    /// from their next announce.
+    /// from their next announce, and the DHT from its next datagram: a node
+    /// its table already holds stays until it fails (libtorrent v2.1.2
+    /// `apply_filter_to_dht`).
     pub fn set_ip_filter(&self, filter: IpFilter) {
         {
-            let mut held = self.ip_filter.write();
+            let mut held = self.filter.held.write();
             if *held == filter {
                 return;
             }
@@ -652,7 +1247,7 @@ impl Session {
 
     /// Whether the session refuses a peer on `port`.
     pub(crate) fn refuses_port(&self, port: u16) -> bool {
-        self.ip_filter.read().refuses_port(port)
+        self.filter.held.read().refuses_port(port)
     }
 
     fn merge_peer_opts(&self, other: Option<PeerConnectionOptions>) -> PeerConnectionOptions {
@@ -729,7 +1324,7 @@ impl Session {
     /// listeners, DHT and local discovery are gone, and its torrents' peers
     /// dropped, before the trackers hear stopped, when they may.
     pub async fn stop(&self) {
-        let listen = self.listen_addr();
+        let listen = self.listen_addr().is_some();
         info!(
             ?listen,
             "stopping the session: closing its listeners, DHT and local discovery"
@@ -783,6 +1378,9 @@ impl Session {
             "stopping the session: closing its trackers and removing its port mappings"
         );
         self.cancellation_token.cancel();
+        if let Some(endpoint) = &self.rtc {
+            endpoint.trackers().pool().shutdown().await;
+        }
         self.tasks.close();
         self.tasks.wait().await;
         info!(?listen, "the session stopped");
@@ -803,6 +1401,15 @@ impl Session {
         }
     }
 
+    /// Ends the magnet's add under way that named `named`, with `why`, as
+    /// the session ends one: its claim goes, its fetch, or its metadata
+    /// hook, is dropped where it waits, and its trackers that answered a
+    /// `started` hear `stopped`. The add returns `why`. False when no
+    /// magnet's add that named exactly `named` is under way here.
+    pub fn end_add(&self, named: InfoHashes, why: AddEnded) -> bool {
+        self.db.write().end_add(named, why)
+    }
+
     pub fn listen_addr(&self) -> Option<SocketAddr> {
         self.listen_addr
     }
@@ -814,6 +1421,15 @@ impl Session {
         self.utp_threads
             .as_deref()
             .map_or([0; 3], crate::peer_connection::on_utp_threads)
+    }
+
+    /// The connections carried over from a metadata fetch that a torrent of
+    /// the session took up on one of its uTP threads.
+    #[cfg(test)]
+    pub(crate) fn resumed_on_utp_threads(&self) -> usize {
+        self.utp_threads
+            .as_deref()
+            .map_or(0, crate::peer_connection::resumed_on_utp_threads)
     }
 
     /// Whether the session listens on uTP as well, on the listen address.
@@ -853,7 +1469,7 @@ impl Session {
             return handle.wait_for_certificate();
         }
         if handle.waits_for_certificate() {
-            handle.start(None, false)?;
+            handle.start(false)?;
         }
         Ok(())
     }
@@ -865,11 +1481,24 @@ pub(crate) struct ResolveMagnetResult {
     /// The torrent's peer list, as the metadata connections left it.
     pub peers: PeerList,
     pub seen_peers: Vec<SocketAddr>,
+    /// The fetch's connections, handed over to be the torrent's.
+    pub kept: Vec<crate::peer_info_reader::KeptConnection>,
+    /// Where peers that connect for the magnet still come while the fetch
+    /// is registered, and what they are answered with.
+    pub late: Option<crate::dht_utils::LateIncoming>,
+    /// Its connections still opening as the metadata came in, and their
+    /// peers.
+    pub opening: crate::dht_utils::Openings,
+    pub opening_at: Vec<crate::peer_handle::PeerHandle>,
+    /// The torrent's peer options over the session's.
+    pub peer_opts: PeerConnectionOptions,
 }
 
 // Ad adapter for converting stats into the format that tracker_comms accepts.
 struct PeerRxTorrentInfo {
     info_hashes: InfoHashes,
+    // A tracker can ask for peers before the add becomes a managed torrent.
+    peer_limit: Option<usize>,
     // Weak for the reason `Session::reachable` gives.
     session: std::sync::Weak<Session>,
     // Kept once found, so the counters stay readable after the torrent is

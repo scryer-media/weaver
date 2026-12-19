@@ -125,6 +125,7 @@ impl std::fmt::Debug for Returned {
 struct Read {
     shelves: Vec<(Arc<Shelf>, u64)>,
     stopped: bool,
+    gone: bool,
 }
 
 impl Returned {
@@ -132,6 +133,13 @@ impl Returned {
     // came to stands.
     pub fn stopped(&self) -> bool {
         self.read.stopped
+    }
+
+    // The repair stopped with no shutdown and no stop asked of it, because
+    // the job's working directory went: the job fails, as its next write
+    // would, rather than lending the set again.
+    pub fn gone(&self) -> bool {
+        self.read.gone
     }
 }
 
@@ -145,6 +153,12 @@ impl Loan {
     // for them.
     pub(super) fn withhold(&mut self, members: BTreeSet<MemberId>) {
         self.access.withheld = members;
+    }
+
+    // The members another set has ruled clean as they stand: the repair
+    // need not read them back to rule the same.
+    pub(super) fn vouch(&mut self, members: BTreeSet<MemberId>) {
+        self.access.vouched = members;
     }
 
     // Run the repair, where it is not in anyone's way, within `budget`. A
@@ -163,6 +177,11 @@ impl Loan {
         self.access.let_go();
         self.access.report_end(running);
         let stopped = self.access.stopped();
+        let gone = stopped
+            && self.access.gone.get()
+            && !self.access.stop.raised()
+            && !shutdown.started()
+            && !self.access.unwritten;
         let access = self.access;
         if let Some(dir) = &access.scratch {
             super::remove_scratch(dir);
@@ -202,6 +221,7 @@ impl Loan {
                     .map(|(_, shelf)| shelf)
                     .collect(),
                 stopped,
+                gone,
             },
         }
     }
@@ -294,7 +314,14 @@ impl Lent {
     // The pipeline began shutting down, or the job's working directory was
     // released: the repair reads and writes nothing more.
     pub fn stopped(&self) -> bool {
-        self.stop.raised() || self.shutdown.started() || self.unwritten || !self.internal.is_dir()
+        if self.stop.raised() || self.shutdown.started() || self.unwritten {
+            return true;
+        }
+        let gone = !self.internal.is_dir();
+        if gone {
+            self.gone.set(true);
+        }
+        gone
     }
 
     // The loan's thread begins: it waits for what was still queued for the
@@ -372,6 +399,8 @@ pub struct Lent {
     // repair is lent. The repair never makes it again: once it is gone, the
     // job's working directory was released under the repair.
     pub internal: PathBuf,
+    // The working directory was found gone while the loan read.
+    pub gone: std::cell::Cell<bool>,
     pub members: BTreeMap<(NodeId, MemberId), Taken>,
     // Members lifted out of their namespace, and where each lives now.
     pub homes: BTreeMap<(NodeId, MemberId), (NodeId, MemberId)>,
@@ -397,6 +426,8 @@ pub struct Lent {
     pub shutdown: Shutdown,
     // The members the disk has no room for the repair to rebuild.
     pub withheld: BTreeSet<MemberId>,
+    // The members another set ruled clean as they stand.
+    pub vouched: BTreeSet<MemberId>,
     // The volume of the job's working directory, where its scratch and
     // spill files lie, and the read turn the loan holds (`Reading`): every
     // read of a file is made in a turn of the file's volume.
@@ -854,6 +885,7 @@ impl NamespaceWriter {
             scratch_later: BTreeMap::new(),
             unwritten: false,
             internal: self.working_dir.join(weaver_graph::names::INTERNAL_DIR),
+            gone: std::cell::Cell::new(false),
             members: BTreeMap::new(),
             homes: BTreeMap::new(),
             usage: RefCell::default(),
@@ -870,6 +902,7 @@ impl NamespaceWriter {
             scratch: None,
             shutdown: Shutdown::default(),
             withheld: BTreeSet::new(),
+            vouched: BTreeSet::new(),
             working: self.working_volume(),
             reading: RefCell::default(),
             stop: Arc::default(),
@@ -1622,6 +1655,10 @@ impl MemberAccess for Lent {
 
     fn withheld(&self, member: MemberId) -> bool {
         self.withheld.contains(&member)
+    }
+
+    fn vouched(&self, member: MemberId) -> bool {
+        self.vouched.contains(&member)
     }
 
     fn arrived(&self, member: MemberId, range: ByteRange, out: &mut Vec<ByteRange>) {

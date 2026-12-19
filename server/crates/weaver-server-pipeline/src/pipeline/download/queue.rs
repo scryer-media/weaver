@@ -38,6 +38,18 @@ pub struct DownloadWork {
     // accumulated) on each transport failure; advisory only, so an index left
     // stale by a pool rebuild merely skips one server for one attempt.
     pub avoid_server: Option<usize>,
+    // Where the work sat in its queue when it was taken, if it came from one.
+    pub place: Option<QueuePlace>,
+}
+
+// Where an item sat in its queue when it was taken, and the servers it was
+// excluded from then. An item a server refused since goes back to this
+// place instead of the tail, so the servers after it ask it before the
+// articles behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueuePlace {
+    key: Key,
+    exclude_servers: weaver_nntp::ServerSet,
 }
 
 impl DownloadWork {
@@ -98,6 +110,7 @@ pub struct QueueItem {
     pub completion_critical: bool,
     pub exclude_servers: weaver_nntp::ServerSet,
     pub avoid_server: Option<usize>,
+    pub place: Option<QueuePlace>,
     message_id: Option<MessageId>,
     counters: Option<Arc<crate::pipeline::queue::JobCounters>>,
 }
@@ -133,6 +146,7 @@ impl QueueItem {
             completion_critical: self.completion_critical,
             exclude_servers: self.exclude_servers,
             avoid_server: self.avoid_server,
+            place: self.place,
         })
     }
 }
@@ -149,6 +163,7 @@ impl From<DownloadWork> for QueueItem {
             completion_critical: work.completion_critical,
             exclude_servers: work.exclude_servers,
             avoid_server: work.avoid_server,
+            place: work.place,
             message_id: Some(work.message_id),
             counters: work.counters,
         }
@@ -194,8 +209,9 @@ fn completion_rank_for(completion_critical: bool, is_recovery: bool, first_artic
 // serves keys in ascending order of (class, priority, rank, sequence), where
 // a lower priority number is served first, an unranked item sorts as the
 // highest rank, and the sequence is insertion order. The sequence is unique
-// within a queue, so no two items share a key, and the bit below it, which
-// says whether a rank was given, never decides an order.
+// within a queue, except that an item put back at its place keeps its own:
+// no two items share a key, and the bit below the sequence, which says
+// whether a rank was given, never decides an order.
 //
 // hi: class (2 bits) | priority (32) | rank, high 30 bits
 // lo: rank, low 2 bits | sequence (61) | ranked (1)
@@ -346,6 +362,10 @@ struct FileSlots {
     // A second queued item of a segment, or an item whose segment number is
     // far past the dense run.
     more: BTreeSet<(u32, Key)>,
+    // The rank last given the file's ordinary items, and the priority it was
+    // given at: an item put back at its place takes it, so a rank given
+    // while the item was out still reaches it.
+    rank: Option<(u32, u32)>,
 }
 
 impl FileSlots {
@@ -450,6 +470,8 @@ pub struct DownloadQueue {
     // Queued recovery items, which the restart checkpoint never holds back.
     // Maintained on push/pop.
     recovery_work: usize,
+    // Items put in, counted up on every put, for the counts' stamp.
+    puts: u64,
     // Where each file's queued items sit, maintained on every push, removal
     // and re-key. A caller that names the segments it moves finds them here,
     // not by a walk of the queue. A file's slots stay once made, so an item
@@ -462,9 +484,10 @@ pub struct DownloadQueue {
     first_articles: HashSet<SegmentId>,
     // Per server, where its last walk of this queue left off: every item
     // keyed below the floor was refused it, under the conditions its memo
-    // names. An item put in below a floor lowers it, and a change to the
-    // steering every item carries drops them all, so a floor never hides an
-    // item the server may take. Indexed by server; empty until one walks.
+    // names, except the ones put in below it since, which the floor records.
+    // A change to the steering every item carries drops them all, so a floor
+    // never hides an item the server may take. Indexed by server; empty
+    // until one walks.
     scan_floors: Vec<Option<ScanFloor>>,
     // What the files' queued counts last answered the index bootstrap, the
     // list of index files it was answered for, and the counts' stamp then
@@ -473,10 +496,10 @@ pub struct DownloadQueue {
 }
 
 // A value that differs after any change to a file's queued count: every item
-// put in takes one of the two sequences, each of which moves one way only,
-// and an item taken out with none put in shortens the queue. A re-key moves
-// neither and changes no count.
-type CountsStamp = (u64, u64, usize);
+// put in counts up the puts, which move one way only, and an item taken out
+// with none put in shortens the queue. A re-key moves neither and changes no
+// count.
+type CountsStamp = (u64, usize);
 
 pub type BootstrapAnswer = Result<(), crate::pipeline::download::worker::BlockedBy>;
 
@@ -492,11 +515,22 @@ pub(crate) enum ScanPoint {
 }
 
 // One server's floor: the walk starts at `from`, and `memo` says under
-// which conditions the items below it were refused.
+// which conditions the items below it were refused. `below` holds the keys
+// put in below `from` since that the server may take; a walk visits them
+// first, in order, so the floor never moves back.
 struct ScanFloor {
     from: ScanPoint,
     memo: crate::pipeline::download::worker::ScanMemo,
+    below: BTreeSet<Key>,
 }
+
+// Where a server's walk resumes: its floor, the memo it was recorded under,
+// and the keys put in below it since.
+pub(in crate::pipeline::download) type ScanResume = (
+    ScanPoint,
+    crate::pipeline::download::worker::ScanMemo,
+    BTreeSet<Key>,
+);
 
 impl DownloadQueue {
     pub fn new() -> Self {
@@ -507,6 +541,7 @@ impl DownloadQueue {
             next_ahead_sequence: SEQUENCE_START,
             job_id: None,
             extras: Extras::default(),
+            puts: 0,
             excluded_work: 0,
             steered_sets: HashMap::new(),
             recovery_work: 0,
@@ -518,11 +553,7 @@ impl DownloadQueue {
     }
 
     fn counts_stamp(&self) -> CountsStamp {
-        (
-            self.next_sequence,
-            self.next_ahead_sequence,
-            self.order.len(),
-        )
+        (self.puts, self.order.len())
     }
 
     // The answer `walk` gives for the files' queued counts and
@@ -546,41 +577,42 @@ impl DownloadQueue {
         answer
     }
 
-    // Takes `server`'s floor, leaving it none: where its walk may start, and
-    // the memo it was recorded under.
+    // Takes `server`'s floor, leaving it none: where its walk may start, the
+    // memo it was recorded under, and the keys put in below it since.
     pub(in crate::pipeline::download) fn take_scan_floor(
         &mut self,
         server: usize,
-    ) -> Option<(ScanPoint, crate::pipeline::download::worker::ScanMemo)> {
+    ) -> Option<ScanResume> {
         let floor = self.scan_floors.get_mut(server)?.take()?;
-        Some((floor.from, floor.memo))
+        Some((floor.from, floor.memo, floor.below))
     }
 
-    // Records that every item below `from` was refused `server` under the
-    // conditions `memo` names.
+    // Records that every item below `from` but those in `below` was refused
+    // `server` under the conditions `memo` names.
     pub(in crate::pipeline::download) fn set_scan_floor(
         &mut self,
         server: usize,
         from: ScanPoint,
         memo: crate::pipeline::download::worker::ScanMemo,
+        below: BTreeSet<Key>,
     ) {
         if self.scan_floors.len() <= server {
             self.scan_floors.resize_with(server + 1, || None);
         }
-        self.scan_floors[server] = Some(ScanFloor { from, memo });
+        self.scan_floors[server] = Some(ScanFloor { from, memo, below });
     }
 
-    // An item keyed `key` was put in: no floor of a server that may take it
-    // may stand above it. A server the item is refused to, under the
-    // conditions its floor was recorded with, keeps its floor: the item is
-    // one more refusal below it. Nothing is asked where no server has
-    // walked, or of a floor already at or above the item. Each other floor
-    // is asked once, and an item its exclusions do not already refuse is
-    // weighed by the provider policy: its quota check and a walk of the
-    // priority levels, so a step or so per server of the pool for each
-    // floor. With every one of 50 servers holding a floor that is about
+    // An item keyed `key` was put in: a floor of a server that may take it and
+    // stands above it records the key, and stays where it is. A server the
+    // item is refused to, under the conditions its floor was recorded with,
+    // records nothing: the item is one more refusal below it. Nothing is asked
+    // where no server has walked, or of a floor already at or above the item.
+    // Each other floor is asked once, and an item its exclusions do not
+    // already refuse is weighed by the provider policy: its quota check and a
+    // walk of the priority levels, so a step or so per server of the pool for
+    // each floor. With every one of 50 servers holding a floor that is about
     // 2,500 steps for one item put in, and no allocation.
-    fn lower_scan_floors(
+    fn record_below_floors(
         &mut self,
         key: Key,
         exclude_servers: weaver_nntp::ServerSet,
@@ -594,9 +626,41 @@ impl DownloadQueue {
                 ScanPoint::At(from) if from <= key => {}
                 ScanPoint::Head => {}
                 _ if floor.memo.refuses(server, exclude_servers, byte_estimate) => {}
-                _ => floor.from = ScanPoint::At(key),
+                _ => {
+                    floor.below.insert(key);
+                }
             }
         }
+    }
+
+    // A key left the queue: no floor keeps it, so what a floor records is
+    // never more than what is queued.
+    fn forget_below_floors(&mut self, key: Key) {
+        for floor in self.scan_floors.iter_mut().flatten() {
+            if !floor.below.is_empty() {
+                floor.below.remove(&key);
+            }
+        }
+    }
+
+    // The first item `matches` takes among the keys `below` records, each
+    // key visited leaving it, and then at or after `from`, in dispatch
+    // order: every recorded key is below `from`. Says whether the item was a
+    // recorded one, which leaves the walk's place at `from`.
+    pub(crate) fn find_resumed(
+        &self,
+        below: &mut BTreeSet<Key>,
+        from: ScanPoint,
+        mut matches: impl FnMut(&QueuedWork<'_>) -> bool,
+    ) -> (ScanPoint, bool) {
+        while let Some(key) = below.pop_first() {
+            if let Some(entry) = self.order.get(&key)
+                && matches(&Self::view(self.job_id, &self.extras, key, *entry))
+            {
+                return (ScanPoint::At(key), true);
+            }
+        }
+        (self.find_from(from, matches), false)
     }
 
     // The first item at or after `from` that `matches` takes, in dispatch
@@ -681,12 +745,14 @@ impl DownloadQueue {
                 completion_critical: false,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 avoid_server: None,
+                place: None,
                 message_id: None,
                 counters: None,
             });
             return;
         }
         let sequence = self.take_sequence();
+        self.puts += 1;
         let first_article = self.first_articles.contains(&segment_id);
         let key = Key::new(
             completion_rank_for(false, false, first_article),
@@ -694,7 +760,7 @@ impl DownloadQueue {
             None,
             sequence,
         );
-        self.lower_scan_floors(key, weaver_nntp::ServerSet::EMPTY, byte_estimate);
+        self.record_below_floors(key, weaver_nntp::ServerSet::EMPTY, byte_estimate);
         let slots = self.files.entry(segment_id.file_id).or_default();
         if slots.groups.is_none() {
             slots.groups = Some(Arc::clone(groups));
@@ -717,32 +783,35 @@ impl DownloadQueue {
         sequence
     }
 
+    // Puts an item in. A first article a server refused walks ahead of the
+    // untried ones. Any other item a server refused since it was taken goes
+    // back to the place it was taken from: its sequence, and its rank while
+    // it is in the class and at the priority it left under, the file's rank
+    // given since winning over the one it left with. Everything else, and a
+    // second copy whose place is taken, goes in at the tail.
     pub fn push(&mut self, item: impl Into<QueueItem>) {
         let item = item.into();
         let first_article = self.first_articles.contains(&item.segment_id);
-        let sequence =
+        let class = completion_rank_for(item.completion_critical, item.is_recovery, first_article);
+        let key =
             if walks_ahead(first_article, item.exclude_servers) && self.next_ahead_sequence > 0 {
                 self.next_ahead_sequence -= 1;
-                self.next_ahead_sequence
+                Key::new(class, item.priority, None, self.next_ahead_sequence)
             } else {
-                self.take_sequence()
+                self.put_back_key(&item, class)
+                    .unwrap_or_else(|| Key::new(class, item.priority, None, self.take_sequence()))
             };
+        self.puts += 1;
         let steered = item.is_steered();
         if steered {
             self.excluded_work += 1;
             *self.steered_sets.entry(item.exclude_servers).or_default() += 1;
         }
         self.recovery_work += usize::from(item.is_recovery);
-        let key = Key::new(
-            completion_rank_for(item.completion_critical, item.is_recovery, first_article),
-            item.priority,
-            None,
-            sequence,
-        );
         if item.completion_critical {
             self.critical_len += 1;
         }
-        self.lower_scan_floors(key, item.exclude_servers, item.byte_estimate);
+        self.record_below_floors(key, item.exclude_servers, item.byte_estimate);
         let file_id = item.segment_id.file_id;
         let job_id = *self.job_id.get_or_insert(file_id.job_id);
         let slots = self.files.entry(file_id).or_default();
@@ -780,6 +849,35 @@ impl DownloadQueue {
                 meta: (extra << 1) | u32::from(item.is_recovery),
             },
         );
+    }
+
+    // The key an item a server refused since it was taken goes back under:
+    // None for an item with no place, one no new server refused, or one
+    // whose place another item holds. One lookup of the file and one of the
+    // order.
+    fn put_back_key(&self, item: &QueueItem, class: u8) -> Option<Key> {
+        let place = item.place?;
+        if item
+            .exclude_servers
+            .difference(place.exclude_servers)
+            .is_empty()
+        {
+            return None;
+        }
+        let rank = (class == place.key.completion_rank() && item.priority == place.key.priority())
+            .then(|| {
+                self.files
+                    .get(&item.segment_id.file_id)
+                    .and_then(|slots| slots.rank)
+                    .filter(|(priority, _)| {
+                        class == COMPLETION_RANK_ORDINARY && *priority == item.priority
+                    })
+                    .map(|(_, rank)| rank)
+                    .or(place.key.rank())
+            })
+            .flatten();
+        let key = Key::new(class, item.priority, rank, place.key.sequence());
+        (!self.order.contains_key(&key)).then_some(key)
     }
 
     // The predicate's view of one queued item.
@@ -822,6 +920,7 @@ impl DownloadQueue {
     // The item of an entry just removed from `order`, with its counts and
     // slot let go.
     fn taken(&mut self, key: Key, entry: Entry) -> QueueItem {
+        self.forget_below_floors(key);
         let extra = entry.extra().and_then(|index| self.extras.take(index));
         let job_id = extra
             .as_ref()
@@ -859,6 +958,10 @@ impl DownloadQueue {
                 completion_critical,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 avoid_server: None,
+                place: Some(QueuePlace {
+                    key,
+                    exclude_servers: weaver_nntp::ServerSet::EMPTY,
+                }),
                 message_id: None,
                 counters: None,
             },
@@ -885,6 +988,10 @@ impl DownloadQueue {
                     completion_critical,
                     exclude_servers: extra.exclude_servers,
                     avoid_server: extra.avoid_server,
+                    place: Some(QueuePlace {
+                        key,
+                        exclude_servers: extra.exclude_servers,
+                    }),
                     message_id: extra.message_id,
                     counters: extra.counters,
                 }
@@ -1041,6 +1148,16 @@ impl DownloadQueue {
         self.iter().filter(|work| predicate(work)).count()
     }
 
+    // How many keys the servers' floors hold put in below them.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn recorded_below_floors(&self) -> usize {
+        self.scan_floors
+            .iter()
+            .flatten()
+            .map(|floor| floor.below.len())
+            .sum()
+    }
+
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     pub fn drain_all(&mut self) -> Vec<QueueItem> {
         std::iter::from_fn(|| self.pop()).collect()
@@ -1161,9 +1278,12 @@ impl DownloadQueue {
     // priority keep their keys. Only the file's own slots are read. Returns
     // how many items moved.
     pub fn rank_ordinary_file(&mut self, file_id: NzbFileId, priority: u32, rank: u32) -> usize {
-        let Some(slots) = self.files.get(&file_id) else {
+        let Some(slots) = self.files.get_mut(&file_id) else {
             return 0;
         };
+        // Kept for the file's items that are out, which take it when a
+        // server refuses them and they go back to their place.
+        slots.rank = Some((priority, rank));
         if slots.queued == 0 {
             return 0;
         }
@@ -1186,11 +1306,12 @@ impl DownloadQueue {
         let Some(entry) = self.order.remove(&old) else {
             return;
         };
+        self.forget_below_floors(old);
         let exclude_servers = entry
             .extra()
             .and_then(|index| self.extras.get(index))
             .map_or(weaver_nntp::ServerSet::EMPTY, |extra| extra.exclude_servers);
-        self.lower_scan_floors(new, exclude_servers, entry.byte_estimate);
+        self.record_below_floors(new, exclude_servers, entry.byte_estimate);
         self.order.insert(new, entry);
         let job_id = entry
             .extra()

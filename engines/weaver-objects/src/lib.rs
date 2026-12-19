@@ -7,6 +7,7 @@
 // asks for an object by kind through `build`.
 
 mod beside;
+mod byte_value;
 pub mod crypt;
 mod elimination;
 pub mod engine;

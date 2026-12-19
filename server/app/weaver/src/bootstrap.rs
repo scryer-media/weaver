@@ -442,6 +442,7 @@ mod tests {
             upload_cap: None,
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: String::new(),
             hardware_profile: None,
             intermediate_dir: None,

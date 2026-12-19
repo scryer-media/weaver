@@ -124,6 +124,51 @@ fn recall_is_not_a_refund_and_only_targets_one_socket() {
     assert_eq!(budget.snapshot().physical, 0);
 }
 
+// A post waiting for a permit reads as unserved only until an idle socket is
+// recalled for it, and not at all once it stops waiting.
+#[test]
+fn a_waiting_post_is_unserved_until_a_recall_serves_it() {
+    let budget = SocketBudget::new(1);
+    let socket = budget.try_acquire().unwrap();
+    socket.active();
+    assert_eq!(budget.post_waits_unserved(), 0, "no post waits");
+    assert_eq!(budget.post_waiters(), 0);
+
+    let waiter = budget.wait_for_permit();
+    assert_eq!(
+        budget.post_waits_unserved(),
+        1,
+        "a busy socket is not recalled, so the post is unserved"
+    );
+    assert_eq!(budget.post_waiters(), 1);
+    let (send, recv) = std::sync::mpsc::channel();
+    socket.idle(
+        SocketPhase::OwnedIdle,
+        Arc::new(move |id| send.send(id).unwrap()),
+    );
+    assert_eq!(recv.try_recv().unwrap(), socket.id());
+    assert_eq!(
+        budget.post_waits_unserved(),
+        0,
+        "the recall served the waiting post"
+    );
+    assert_eq!(budget.post_waiters(), 1, "served, the post still waits");
+    drop(waiter);
+    assert_eq!(budget.post_waits_unserved(), 0, "the post left");
+    assert_eq!(budget.post_waiters(), 0);
+
+    let waiter = budget.wait_for_permit();
+    assert_eq!(budget.post_waits_unserved(), 1, "nothing idle to recall");
+    drop(waiter);
+    assert_eq!(
+        budget.post_waits_unserved(),
+        0,
+        "a post that leaves unserved is not counted"
+    );
+    assert_eq!(budget.post_waiters(), 0);
+    drop(socket);
+}
+
 #[test]
 fn cap_reduction_drains_without_replacement_growth() {
     let budget = SocketBudget::new(3);

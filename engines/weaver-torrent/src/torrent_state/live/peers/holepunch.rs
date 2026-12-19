@@ -18,9 +18,10 @@ impl PeerStates {
     /// turned away at admission.
     pub fn holepunch(&self, addr: SocketAddr) {
         self.admit(
-            addr,
+            addr.into(),
             Displace::EraseCandidates,
             None,
+            false,
             |peer| peer.holepunch(self),
             || Some(Peer::new_holepunched(addr)),
         );

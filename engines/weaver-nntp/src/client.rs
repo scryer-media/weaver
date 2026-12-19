@@ -14,9 +14,10 @@ use crate::ServerSet;
 use crate::connection::ServerConfig;
 use crate::error::NntpError;
 use crate::fused_yenc::FusedArticleBody;
-use crate::health::{CooldownReason, ServerState};
+use crate::health::ServerState;
 use crate::pool::{
-    BodyServerAvailability, FreshConnectAdmission, NntpPool, PoolConfig, ServerId, ServerPoolConfig,
+    BodyServerAvailability, FreshConnectAdmission, NntpPool, PoolConfig, RouteRole, ServerId,
+    ServerPoolConfig,
 };
 use crate::tls::TransportReadStats;
 use crate::transfer::QuotaRejection;
@@ -108,7 +109,9 @@ pub enum BlockingBodyLaneAcquireError {
 }
 
 impl BlockingBodyLaneAcquireError {
-    fn from_connect_error(server: ServerId, error: NntpError) -> Self {
+    // `posting` says the dial was a posting lane's: see
+    // `NntpError::is_credentials_refusal_for`.
+    fn from_connect_error(server: ServerId, error: NntpError, posting: bool) -> Self {
         if matches!(
             error,
             NntpError::TooManyConnections | NntpError::ServerOverLimit { .. }
@@ -116,7 +119,7 @@ impl BlockingBodyLaneAcquireError {
             Self::ProviderCapacity(error)
         } else if error.is_route_capacity() {
             Self::RouteCapacity(error)
-        } else if error.is_credentials_refusal() {
+        } else if error.is_credentials_refusal_for(posting) {
             Self::CredentialsRefused { server, error }
         } else if matches!(error, NntpError::NoSuchGroup) {
             Self::GroupsNotCarried { server, error }
@@ -232,6 +235,45 @@ impl std::fmt::Display for BlockingBodyLaneAcquireError {
 
 impl std::error::Error for BlockingBodyLaneAcquireError {}
 
+// Which lane a leased dial opens; it words the dial's warnings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaneKind {
+    Body,
+    Post,
+}
+
+impl LaneKind {
+    // The route the lane dials on.
+    fn role(self) -> RouteRole {
+        match self {
+            Self::Body => RouteRole::Download,
+            Self::Post => RouteRole::Post,
+        }
+    }
+}
+
+// Why one server's leased dial (`NntpClient::dial_blocking_lane`) opened no
+// lane. Each acquire folds these into its own answer.
+#[derive(Debug)]
+enum LaneDialRefusal {
+    // The server's reconnect stamp was held by another caller.
+    Contended,
+    // The server is recovering and its one probe connection is out.
+    Recovering,
+    // The server refuses this pool's credentials.
+    CredentialsRefused(NntpError),
+    // No permit or socket was free.
+    LocalCapacity,
+    // The server's settings cannot open this lane.
+    Unsupported,
+    // The server's connect settings could not be read.
+    Config(NntpError),
+    // The server is in its over-limit holdoff.
+    HeldOff(NntpError),
+    // The connect itself failed; already recorded against the server.
+    Connect(BlockingBodyLaneAcquireError),
+}
+
 // How a server selection asks each server's quota.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuotaCheck {
@@ -346,6 +388,19 @@ pub struct FetchAttemptTrace {
     pub elapsed: Duration,
     pub outcome: FetchAttemptOutcome,
     pub error: Option<String>,
+    // The failure is one of the path to the server (see
+    // `pool::path_failure`), not the provider answering.
+    pub path_failure: bool,
+}
+
+impl FetchAttemptTrace {
+    fn failure_source(&self) -> crate::health::FailureSource {
+        if self.path_failure {
+            crate::health::FailureSource::Path
+        } else {
+            crate::health::FailureSource::Provider
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -717,143 +772,82 @@ impl NntpClient {
                 saw_local_capacity = true;
                 continue;
             }
-            let Some(permit) = self
-                .pool
-                .try_acquire_blocking_permit_uncontended(server, demanded)
-            else {
-                // Another caller held the server's reconnect stamp for the
-                // moment: a lost race, retried at once like a contended
-                // selection, never waited on as if capacity were short.
-                saw_contention = true;
-                continue;
-            };
-            let permit = match permit {
-                Ok(permit) => permit,
-                // Kept apart from a permit or socket shortage: one is a queue
-                // to wait in, the other is a server holding itself open for a
-                // single probe.
-                Err(NntpError::ServerRecovering) => {
-                    saw_recovery_gate = true;
-                    continue;
-                }
-                Err(error) if error.is_credentials_refusal() => {
-                    credentials_refused.get_or_insert(
-                        BlockingBodyLaneAcquireError::CredentialsRefused { server, error },
-                    );
-                    continue;
-                }
-                Err(_) => {
-                    saw_local_capacity = true;
-                    continue;
-                }
-            };
-            let config = self
-                .pool
-                .blocking_connect_config(server)
-                .map_err(BlockingBodyLaneAcquireError::Other)?;
-            if !supports_blocking_body_lane(&config) {
-                continue;
-            }
-            // Blocking lanes always open a fresh socket, so a held-off server
-            // can only answer with the holdoff error. Skipping it here keeps
-            // surplus lanes parked instead of re-attempting every dispatch.
-            // Asked with the permit in hand so that the one caller admitted
-            // as the post-holdoff probe is a caller that will actually dial.
-            let admission = match self.pool.admit_fresh_connect(server) {
-                Ok(admission) => admission,
-                Err(error) => {
-                    provider_capacity_error = Some(error);
-                    continue;
-                }
-            };
-            let started = Instant::now();
-            let health_lease = Arc::clone(&permit.health_lease);
-            let probe = health_lease.0.probing();
-            match self
-                .pool
-                .with_blocking_connect_admission(server, probe, || {
+            let dialed = self.dial_blocking_lane(
+                server,
+                demanded,
+                LaneKind::Body,
+                |server| {
+                    self.pool
+                        .blocking_connect_config(server)
+                        .map(|config| supports_blocking_body_lane(&config).then_some(config))
+                },
+                |config, permit| {
                     crate::blocking::BlockingBodyLane::connect(
                         server,
                         self.pool.stable_server_id(server).unwrap_or_default(),
                         self.pool.server_transfer_control(server),
-                        &config,
+                        config,
                         groups,
                         self.soft_timeout,
                         permit,
                     )
-                }) {
+                },
+            );
+            match dialed {
                 Ok(lane) => {
-                    self.pool.note_provider_admitted(server, admission);
                     // The lane is fed: the work presses for no route.
                     route_demand.clear();
                     return Ok(lane);
                 }
-                Err(error) => {
-                    self.record_blocking_connect_failure(
-                        server.0,
-                        admission,
-                        &error,
-                        &health_lease.0,
+                // Another caller held the server's reconnect stamp for the
+                // moment: a lost race, retried at once like a contended
+                // selection, never waited on as if capacity were short.
+                Err(LaneDialRefusal::Contended) => saw_contention = true,
+                // Kept apart from a permit or socket shortage: one is a queue
+                // to wait in, the other is a server holding itself open for a
+                // single probe.
+                Err(LaneDialRefusal::Recovering) => saw_recovery_gate = true,
+                Err(LaneDialRefusal::CredentialsRefused(error)) => {
+                    credentials_refused.get_or_insert(
+                        BlockingBodyLaneAcquireError::CredentialsRefused { server, error },
                     );
-                    // Debug for every failure, and one WARN per server per
-                    // window carrying how many it stands for. A lane that
-                    // cannot connect is invisible otherwise: the work is
-                    // requeued for another lane, so the download
-                    // keeps running — slowly, on a fraction of its lanes, with
-                    // nothing above debug to say why. A full route is told as
-                    // one: the dial never left this machine.
-                    let admitted = self.pool.note_blocking_connect_warning(server);
-                    if error.is_route_capacity() {
-                        weaver_log_throttle::event_throttled!(
-                            admitted,
-                            WARN,
-                            server = server.0,
-                            address = %self.pool.server_address(server),
-                            error = %error,
-                            "blocking BODY lane not opened: the server's network route is full; the work waits for room"
-                        );
-                    } else {
-                        weaver_log_throttle::event_throttled!(
-                            admitted,
-                            WARN,
-                            server = server.0,
-                            address = %self.pool.server_address(server),
-                            error = %error,
-                            elapsed_ms = started.elapsed().as_millis(),
-                            "blocking BODY lane connect failed"
-                        );
-                    }
-                    match BlockingBodyLaneAcquireError::from_connect_error(server, error) {
-                        BlockingBodyLaneAcquireError::ProviderCapacity(error) => {
-                            provider_capacity_error = Some(error);
-                        }
-                        BlockingBodyLaneAcquireError::RouteCapacity(error) => {
-                            // Each full route's demand is kept, not only the
-                            // one whose error is kept.
-                            route_demand.extend(error.route_demand());
-                            route_capacity_error = Some(error);
-                        }
-                        // A server's real fault is kept over a later
-                        // refusal that says nothing about its server.
-                        BlockingBodyLaneAcquireError::Other(error) => {
-                            if is_server_evidence(&error)
-                                || !other_error.as_ref().is_some_and(is_server_evidence)
-                            {
-                                other_error = Some(error);
-                            }
-                        }
-                        refused @ BlockingBodyLaneAcquireError::CredentialsRefused { .. } => {
-                            credentials_refused.get_or_insert(refused);
-                        }
-                        not_carried @ BlockingBodyLaneAcquireError::GroupsNotCarried { .. } => {
-                            groups_not_carried.get_or_insert(not_carried);
-                        }
-                        BlockingBodyLaneAcquireError::LocalCapacity
-                        | BlockingBodyLaneAcquireError::ServerRecovering
-                        | BlockingBodyLaneAcquireError::NoEligibleServer
-                        | BlockingBodyLaneAcquireError::SelectionContended => unreachable!(),
-                    }
                 }
+                Err(LaneDialRefusal::LocalCapacity) => saw_local_capacity = true,
+                Err(LaneDialRefusal::Unsupported) => {}
+                Err(LaneDialRefusal::Config(error)) => {
+                    return Err(BlockingBodyLaneAcquireError::Other(error));
+                }
+                Err(LaneDialRefusal::HeldOff(error)) => provider_capacity_error = Some(error),
+                Err(LaneDialRefusal::Connect(refusal)) => match refusal {
+                    BlockingBodyLaneAcquireError::ProviderCapacity(error) => {
+                        provider_capacity_error = Some(error);
+                    }
+                    BlockingBodyLaneAcquireError::RouteCapacity(error) => {
+                        // Each full route's demand is kept, not only the
+                        // one whose error is kept.
+                        route_demand.extend(error.route_demand());
+                        route_capacity_error = Some(error);
+                    }
+                    // A server's real fault is kept over a later
+                    // refusal that says nothing about its server.
+                    BlockingBodyLaneAcquireError::Other(error) => {
+                        if is_server_evidence(&error)
+                            || !other_error.as_ref().is_some_and(is_server_evidence)
+                        {
+                            other_error = Some(error);
+                        }
+                    }
+                    refused @ BlockingBodyLaneAcquireError::CredentialsRefused { .. } => {
+                        credentials_refused.get_or_insert(refused);
+                    }
+                    not_carried @ BlockingBodyLaneAcquireError::GroupsNotCarried { .. } => {
+                        groups_not_carried.get_or_insert(not_carried);
+                    }
+                    BlockingBodyLaneAcquireError::LocalCapacity
+                    | BlockingBodyLaneAcquireError::ServerRecovering
+                    | BlockingBodyLaneAcquireError::NoEligibleServer
+                    | BlockingBodyLaneAcquireError::SelectionContended => unreachable!(),
+                },
             }
         }
         if let Some(error) = provider_capacity_error {
@@ -888,6 +882,260 @@ impl NntpClient {
             Err(self
                 .credentials_refusal(exclude)
                 .unwrap_or(BlockingBodyLaneAcquireError::NoEligibleServer))
+        }
+    }
+
+    // Open a posting lane on `server`, leased from the pool as a BODY lane
+    // is: it holds one of the server's connection permits for its life and
+    // passes the same recovery, credentials and over-limit gates.
+    //
+    // It dials through the server's posting route when one is set, and
+    // through its download route otherwise. The server must be available
+    // (not disabled, cooling down, quarantined or off its route); the
+    // download-only choices (quotas, fill tiers, provider policy, ranking)
+    // do not apply to a post. A refusal on a full route leaves that route's
+    // demand in `route_demand`. It does not wait and does not retry.
+    pub fn acquire_blocking_post_lane(
+        &self,
+        server: ServerId,
+        route_demand: &mut Vec<weaver_tunnel::pipe::Demand>,
+    ) -> std::result::Result<crate::blocking::BlockingPostLane, BlockingBodyLaneAcquireError> {
+        route_demand.clear();
+        self.post_server_guard(server)?;
+        let dialed = self.dial_blocking_lane(
+            server,
+            true,
+            LaneKind::Post,
+            |server| self.pool.blocking_post_connect_config(server).map(Some),
+            // The permit counts as posting's from the moment it is granted,
+            // through the dial, until the lane drops it.
+            |config, permit| {
+                crate::blocking::BlockingPostLane::connect_leased(
+                    server,
+                    self.pool.stable_server_id(server).unwrap_or_default(),
+                    config,
+                    permit,
+                    self.pool.hold_post_lane(server),
+                )
+            },
+        );
+        match dialed {
+            Ok(lane) => Ok(lane),
+            Err(LaneDialRefusal::Contended) => {
+                Err(BlockingBodyLaneAcquireError::SelectionContended)
+            }
+            Err(LaneDialRefusal::Recovering) => Err(BlockingBodyLaneAcquireError::ServerRecovering),
+            Err(LaneDialRefusal::CredentialsRefused(error)) => {
+                Err(BlockingBodyLaneAcquireError::CredentialsRefused { server, error })
+            }
+            Err(LaneDialRefusal::LocalCapacity) => Err(BlockingBodyLaneAcquireError::LocalCapacity),
+            Err(LaneDialRefusal::Unsupported) => {
+                Err(BlockingBodyLaneAcquireError::NoEligibleServer)
+            }
+            Err(LaneDialRefusal::Config(error)) => Err(BlockingBodyLaneAcquireError::Other(error)),
+            Err(LaneDialRefusal::HeldOff(error)) => {
+                Err(BlockingBodyLaneAcquireError::ProviderCapacity(error))
+            }
+            Err(LaneDialRefusal::Connect(refusal)) => {
+                if let BlockingBodyLaneAcquireError::RouteCapacity(error) = &refusal {
+                    route_demand.extend(error.route_demand());
+                }
+                Err(refusal)
+            }
+        }
+    }
+
+    // Server `server`'s refusal of the login lapses now, as its quiet time
+    // ending does: its health takes it back, and its quarantine's probe is
+    // due.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lapse_login_refusal_for_test(&self, server: ServerId) {
+        self.pool
+            .health()
+            .blocking_lock()
+            .lapse_disable_for_test(server.0);
+        self.pool.expire_quarantine_for_test(server.0);
+    }
+
+    // The server guards a posting lane keeps from the BODY selection: the
+    // server is known, available in health, on its route, and neither
+    // cooling down nor disabled. A posting route of the server's own is held
+    // only by a state the provider's answers produced: one its download
+    // route's path failures alone produced holds downloads, not posts. A
+    // server out for refusing this pool's credentials answers with that
+    // refusal, as the BODY acquire does.
+    fn post_server_guard(
+        &self,
+        server: ServerId,
+    ) -> std::result::Result<(), BlockingBodyLaneAcquireError> {
+        let Some(mut health) = self.try_lock_health() else {
+            return Err(BlockingBodyLaneAcquireError::SelectionContended);
+        };
+        health.check_reenable_all();
+        let idx = server.0;
+        if idx >= self.pool.server_count() {
+            return Err(BlockingBodyLaneAcquireError::NoEligibleServer);
+        }
+        // A server not allowed posts refuses as one that takes no posts
+        // does, and nothing is dialled.
+        if !self.pool.posting_allowed(idx) {
+            return Err(BlockingBodyLaneAcquireError::Other(
+                NntpError::PostingNotPermitted,
+            ));
+        }
+        let route_available = self.pool.route_available_for(idx, RouteRole::Post);
+        let down = !health.is_available(idx)
+            || matches!(
+                health.server(idx).state(),
+                ServerState::CoolingDown { .. } | ServerState::Disabled { .. }
+            );
+        let held = down
+            && (!self.pool.own_post_route(idx, RouteRole::Post)
+                || health.server(idx).provider_failed());
+        let usable = route_available && !held;
+        drop(health);
+        if usable {
+            return Ok(());
+        }
+        if route_available && self.pool.refuses_credentials(idx) {
+            return Err(BlockingBodyLaneAcquireError::CredentialsRefused {
+                server,
+                error: NntpError::AuthenticationRejected,
+            });
+        }
+        Err(BlockingBodyLaneAcquireError::NoEligibleServer)
+    }
+
+    // The shared health state, taken with a few yielding `try_lock`s.
+    // This runs on a blocking worker thread, so the tokio mutex cannot be
+    // awaited. The critical sections behind it are microseconds long, so a
+    // few yielding retries turn nearly every collision into a hit. `None`
+    // is contention, not a verdict about any server.
+    fn try_lock_health(&self) -> Option<tokio::sync::MutexGuard<'_, crate::health::HealthTracker>> {
+        for attempt in 0..BLOCKING_HEALTH_LOCK_SPINS {
+            if let Ok(guard) = self.pool.health().try_lock() {
+                return Some(guard);
+            }
+            if attempt + 1 < BLOCKING_HEALTH_LOCK_SPINS {
+                std::thread::yield_now();
+            }
+        }
+        None
+    }
+
+    // One server's dial of a leased lane, shared by the BODY and posting
+    // acquires: the permit, the lane's connect settings, the over-limit
+    // admission, and the connect under the server's auth admission. A
+    // failed connect is recorded against the server and warned about here,
+    // once, whichever lane asked.
+    fn dial_blocking_lane<L>(
+        &self,
+        server: ServerId,
+        demanded: bool,
+        kind: LaneKind,
+        config_for: impl FnOnce(ServerId) -> crate::Result<Option<ServerConfig>>,
+        connect: impl FnOnce(&ServerConfig, crate::pool::BlockingConnectionPermit) -> crate::Result<L>,
+    ) -> std::result::Result<L, LaneDialRefusal> {
+        let Some(permit) =
+            self.pool
+                .try_acquire_blocking_permit_uncontended(server, demanded, kind.role())
+        else {
+            return Err(LaneDialRefusal::Contended);
+        };
+        let permit = match permit {
+            Ok(permit) => permit,
+            Err(NntpError::ServerRecovering) => return Err(LaneDialRefusal::Recovering),
+            Err(error) if error.is_credentials_refusal() => {
+                return Err(LaneDialRefusal::CredentialsRefused(error));
+            }
+            Err(_) => return Err(LaneDialRefusal::LocalCapacity),
+        };
+        let config = match config_for(server) {
+            Ok(Some(config)) => config,
+            Ok(None) => return Err(LaneDialRefusal::Unsupported),
+            Err(error) => return Err(LaneDialRefusal::Config(error)),
+        };
+        // Blocking lanes always open a fresh socket, so a held-off server
+        // can only answer with the holdoff error. Skipping it here keeps
+        // surplus lanes parked instead of re-attempting every dispatch.
+        // Asked with the permit in hand so that the one caller admitted
+        // as the post-holdoff probe is a caller that will actually dial.
+        let admission = self
+            .pool
+            .admit_fresh_connect(server)
+            .map_err(LaneDialRefusal::HeldOff)?;
+        let started = Instant::now();
+        let health_lease = Arc::clone(&permit.health_lease);
+        let probe = health_lease.0.probing();
+        match self
+            .pool
+            .with_blocking_connect_admission(server, kind.role(), probe, || {
+                connect(&config, permit)
+            }) {
+            Ok(lane) => {
+                self.pool.note_provider_admitted(server, admission);
+                Ok(lane)
+            }
+            Err(error) => {
+                self.record_blocking_connect_failure_on(
+                    server.0,
+                    kind.role(),
+                    admission,
+                    &error,
+                    &health_lease.0,
+                );
+                // Debug for every failure, and one WARN per server per
+                // window carrying how many it stands for. A lane that
+                // cannot connect is invisible otherwise: the work is
+                // requeued for another lane, so the download
+                // keeps running — slowly, on a fraction of its lanes, with
+                // nothing above debug to say why. A full route is told as
+                // one: the dial never left this machine.
+                let admitted = self.pool.note_blocking_connect_warning(server);
+                match (kind, error.is_route_capacity()) {
+                    (LaneKind::Body, true) => weaver_log_throttle::event_throttled!(
+                        admitted,
+                        WARN,
+                        server = server.0,
+                        address = %self.pool.server_address(server),
+                        error = %error,
+                        "blocking BODY lane not opened: the server's network route is full; the work waits for room"
+                    ),
+                    (LaneKind::Body, false) => weaver_log_throttle::event_throttled!(
+                        admitted,
+                        WARN,
+                        server = server.0,
+                        address = %self.pool.server_address(server),
+                        error = %error,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "blocking BODY lane connect failed"
+                    ),
+                    (LaneKind::Post, true) => weaver_log_throttle::event_throttled!(
+                        admitted,
+                        WARN,
+                        server = server.0,
+                        address = %self.pool.server_address(server),
+                        error = %error,
+                        "posting lane not opened: the server's posting route is full; the post waits for room"
+                    ),
+                    (LaneKind::Post, false) => weaver_log_throttle::event_throttled!(
+                        admitted,
+                        WARN,
+                        server = server.0,
+                        address = %self.pool.server_address(server),
+                        error = %error,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "posting lane connect failed"
+                    ),
+                }
+                Err(LaneDialRefusal::Connect(
+                    BlockingBodyLaneAcquireError::from_connect_error(
+                        server,
+                        error,
+                        kind == LaneKind::Post,
+                    ),
+                ))
+            }
         }
     }
 
@@ -984,6 +1232,7 @@ impl NntpClient {
                         ticket,
                         success,
                         matches!(attempt.outcome, FetchAttemptOutcome::AuthenticationFailure),
+                        attempt.failure_source(),
                     );
                     if success {
                         health.record_latency(attempt.server_idx, attempt.elapsed);
@@ -1005,10 +1254,11 @@ impl NntpClient {
                         .record_failure(attempt.server_idx, true);
                 }
                 FetchAttemptOutcome::TransientFailure => {
-                    self.pool
-                        .health()
-                        .blocking_lock()
-                        .record_failure(attempt.server_idx, false);
+                    self.pool.health().blocking_lock().record_failure_from(
+                        attempt.server_idx,
+                        false,
+                        attempt.failure_source(),
+                    );
                 }
                 FetchAttemptOutcome::NotFound
                 | FetchAttemptOutcome::QuotaBlocked
@@ -1036,20 +1286,7 @@ impl NntpClient {
         let server_count = self.pool.server_count();
         let server_groups = self.pool.server_groups();
         let backfill_flags = self.pool.server_backfill_flags();
-        // This runs on a blocking worker thread, so the tokio mutex cannot be
-        // awaited. The critical sections behind it are microseconds long, so a
-        // few yielding retries turn nearly every collision into a hit.
-        let mut health = None;
-        for attempt in 0..BLOCKING_HEALTH_LOCK_SPINS {
-            if let Ok(guard) = self.pool.health().try_lock() {
-                health = Some(guard);
-                break;
-            }
-            if attempt + 1 < BLOCKING_HEALTH_LOCK_SPINS {
-                std::thread::yield_now();
-            }
-        }
-        let mut health = health?;
+        let mut health = self.try_lock_health()?;
         health.check_reenable_all();
         let backfill_unlocked = self.pool.fill_servers_exhausted(exclude);
 
@@ -1113,9 +1350,31 @@ impl NntpClient {
         })
     }
 
+    #[cfg(test)]
     fn record_blocking_connect_failure(
         &self,
         server_idx: usize,
+        admission: FreshConnectAdmission,
+        error: &NntpError,
+        ticket: &crate::recovery::ConnectionHealth,
+    ) {
+        self.record_blocking_connect_failure_on(
+            server_idx,
+            RouteRole::Download,
+            admission,
+            error,
+            ticket,
+        );
+    }
+
+    // A failed connect of a lane on the route `role` takes. An over-limit
+    // refusal is booked on that route's sockets and holds the server off.
+    // Anything else is booked as a route probe's dial books it: see
+    // [`crate::pool::dial_failure_booking`].
+    fn record_blocking_connect_failure_on(
+        &self,
+        server_idx: usize,
+        role: RouteRole,
         admission: FreshConnectAdmission,
         error: &NntpError,
         ticket: &crate::recovery::ConnectionHealth,
@@ -1124,41 +1383,26 @@ impl NntpClient {
             // Provider admission pressure parks new sockets, it does not make
             // the server unhealthy. Cooling the whole server here would also
             // block already-established healthy lanes from refilling.
-            self.pool.note_provider_over_limit(ServerId(server_idx));
+            self.pool
+                .note_provider_over_limit_on(ServerId(server_idx), role);
             return;
         }
         // Any other failure says nothing about the provider's limit; if this
         // connect was the post-holdoff probe, let the next caller ask.
         self.pool
             .release_over_limit_probe(ServerId(server_idx), admission);
-        if matches!(
-            error,
-            NntpError::AuthenticationFailed
-                | NntpError::AuthenticationRejected
-                | NntpError::AuthenticationRequired
-                | NntpError::AccessDenied
-        ) {
+        let booking =
+            self.pool
+                .dial_failure_booking(server_idx, role, error, crate::pool::DialSide::Lane);
+        if let Some(scope) = booking.hold {
+            self.pool
+                .note_blocking_connect_failure(server_idx, role, scope);
+        }
+        if let Some((source, auth)) = booking.health {
             self.pool
                 .health()
                 .blocking_lock()
-                .record_connection_outcome(server_idx, ticket, false, true);
-        } else if cooldown_reason(error).is_some() {
-            self.pool.note_blocking_connect_failure(server_idx);
-            self.pool
-                .health()
-                .blocking_lock()
-                .record_connection_outcome(server_idx, ticket, false, false);
-        } else if error.is_unclassed_setup_answer() {
-            // An answer with no class, read before the lane opened (an odd
-            // greeting, a 483, an unknown AUTHINFO reply, a greeting line
-            // that does not parse), is the server refusing the connection
-            // in its own words. It counts against the server's health, which
-            // cools it once such answers repeat. The server did answer, so it
-            // takes no reconnect delay as a dropped dial does.
-            self.pool
-                .health()
-                .blocking_lock()
-                .record_connection_outcome(server_idx, ticket, false, false);
+                .record_connection_outcome(server_idx, ticket, false, auth, source);
         }
         self.pool.retire_quarantined_idle(server_idx);
     }
@@ -1332,29 +1576,6 @@ impl NntpClient {
         result.extend(rest.iter().map(|(idx, _)| *idx));
 
         result
-    }
-}
-
-fn cooldown_reason(err: &NntpError) -> Option<CooldownReason> {
-    match err {
-        NntpError::Io(_)
-        | NntpError::Timeout
-        | NntpError::ConnectionClosed
-        | NntpError::TruncatedMultilineBody
-        | NntpError::ServerDisconnectedMidBody
-        | NntpError::MalformedMultilineTerminator
-        | NntpError::ServiceUnavailable
-        | NntpError::SoftTimeout(_) => Some(CooldownReason::Transport),
-        NntpError::TooManyConnections => None,
-        // The holdoff already answers this locally; nothing reached the server.
-        NntpError::ServerOverLimit { .. } => None,
-        NntpError::PoolExhausted => None,
-        // Never obtaining a connection is our own capacity, not the server's
-        // health: nothing was sent, so the server said nothing wrong. Cooling
-        // it here strands every download behind a 10 s transient cooldown when
-        // only one server is configured.
-        NntpError::AcquireTimeout(_) => None,
-        _ => None,
     }
 }
 

@@ -5,9 +5,10 @@
 // member, it claims the others as further volumes, and the namespace keeps
 // every volume's bytes in the member's own file.
 //
-// It declines the segment feed. A PAR3 block is checked by a BLAKE3
-// fingerprint, not a CRC32, so the segment checksums fold into nothing it
-// can compare; it reads members back to verify them instead. It keeps the
+// A PAR3 block is checked by a BLAKE3 fingerprint, not a CRC32, so the
+// segment checksums fold into nothing it can compare. Its bound members'
+// articles are hashed as they are decoded instead (`hashing`), and it reads
+// back only the extents they left unknown. It keeps the
 // front of each volume to learn early which members it describes, and reads
 // every arrived run of each volume back when it repairs, a piece at a time,
 // leaving its data and recovery blocks where they lie until the rebuild
@@ -19,10 +20,13 @@
 // identifies it, and the next bind gives it the described name. A described
 // file no member is is announced absent, and the repair writes it whole.
 
+mod binding;
 mod columns;
 pub(crate) mod facts;
+mod hashing;
 mod identity;
 mod rebuild;
+mod refused;
 mod volumes;
 
 #[cfg(test)]
@@ -35,7 +39,7 @@ use bytes::Bytes;
 use par3_rs::layout::{BlockLayout, FileLayout};
 use par3_rs::runtime::ExecutionOptions;
 use par3_rs::{
-    ChunkDescription, Fingerprint, HEADER_SIZE, MAGIC, Packet, PacketHeader, PacketType, Par3File,
+    ChunkDescription, HEADER_SIZE, MAGIC, Packet, PacketBody, PacketHeader, PacketType, Par3File,
     Par3Set, ScanLimits,
 };
 use serde::{Deserialize, Serialize};
@@ -68,10 +72,14 @@ struct Settled {
     blocks_reachable: u64,
     damaged_slices: u64,
     outcome: RepairOutcome,
+    // Ruled clean on another set's word that every bound member is clean,
+    // reading none back.
+    vouched: bool,
 }
 
 impl Settled {
-    // A PAR3 ruling reads every bound member back.
+    // A PAR3 ruling reads every bound member back, unless another set
+    // vouched for them all.
     fn ruling(&self, id: &str) -> SetRuling {
         SetRuling {
             id: id.to_owned(),
@@ -79,7 +87,7 @@ impl Settled {
             blocks_reachable: self.blocks_reachable,
             damaged_slices: self.damaged_slices,
             outcome: Some(self.outcome),
-            read: true,
+            read: !self.vouched,
             name: None,
         }
     }
@@ -103,12 +111,18 @@ struct Volume {
     front: Vec<u8>,
     arrived: Coverage,
     closed: bool,
-    // The recovery blocks the volume's name says it carries.
-    named_blocks: Option<u64>,
+    // The rows the volume's name says it carries. A volume is cut and named
+    // by row, one recovery block of each cohort of its set, so it brings
+    // this many blocks to every cohort; a set of one cohort has a block a
+    // row.
+    named_rows: Option<u64>,
     // The name it was bound under, which a later volume of the set continues.
     name: Option<String>,
     // How many times what its front reads as has changed.
     changes: u64,
+    // How many times what arrived of it has changed: a scan of its spans
+    // kept stands while this does.
+    held: u64,
 }
 
 impl Volume {
@@ -117,7 +131,10 @@ impl Volume {
         let mut packets = Vec::new();
         for span in readable(&self.arrived) {
             let end = span.end.min(self.front.len() as u64);
-            if let Some(bytes) = self.front.get(span.start as usize..end as usize) {
+            if let Some(bytes) = usize::try_from(span.start)
+                .ok()
+                .and_then(|start| self.front.get(start..end as usize))
+            {
                 scan(bytes, &mut packets);
             }
         }
@@ -155,7 +172,7 @@ impl Volume {
             }
             at = at.saturating_add(header.length);
         }
-        at > 0 && self.named_blocks.unwrap_or(0) > 0
+        at > 0 && self.named_rows.unwrap_or(0) > 0
     }
 }
 
@@ -219,20 +236,6 @@ impl Fitting {
     }
 }
 
-// The lengths of a group of described files. A member fits one of them
-// exactly when it fits the group.
-#[derive(Debug, Default)]
-struct Lengths(BTreeSet<u64>);
-
-impl Lengths {
-    fn fitted_by(&self, unnamed: Unnamed) -> bool {
-        match unnamed.bound() {
-            Length::Exact(length) => self.0.contains(&length),
-            Length::AtMost(bound) => self.0.range(..=bound).next().is_some(),
-        }
-    }
-}
-
 // Of `files`, each described path and size in order, those `missing` says
 // no member carries or is bound to and no unnamed member may yet turn out
 // to be, onto `out` once each. An unnamed member a readback identified may
@@ -266,132 +269,6 @@ fn absent<'f>(
                 out.push(named);
             }
         }
-    }
-}
-
-// A described file as binding by name sees it.
-#[derive(Clone, Copy, Debug)]
-struct Described<'f> {
-    path: &'f str,
-    name: &'f str,
-    size: u64,
-}
-
-impl<'f> Described<'f> {
-    fn of(file: &'f par3_rs::Par3File) -> Self {
-        Self {
-            path: file.path(),
-            name: file.name(),
-            size: file.size(),
-        }
-    }
-}
-
-// The members' names, each with the first member that carries it and how
-// many do. A described file is answered to by the members carrying its
-// path or its bare name.
-struct Names<'n>(BTreeMap<&'n str, (MemberId, usize)>);
-
-impl<'n> Names<'n> {
-    fn of(members: impl Iterator<Item = (&'n str, MemberId)>, work: &mut u64) -> Self {
-        let mut names: BTreeMap<&'n str, (MemberId, usize)> = BTreeMap::new();
-        for (name, member) in members {
-            *work += 1;
-            names.entry(name).or_insert((member, 0)).1 += 1;
-        }
-        Self(names)
-    }
-
-    // The names the file answers to that members carry, each once.
-    fn answering(&self, file: Described<'_>) -> impl Iterator<Item = (MemberId, usize)> {
-        let path = self.0.get(file.path);
-        let name = (file.name != file.path)
-            .then(|| self.0.get(file.name))
-            .flatten();
-        path.into_iter().chain(name).copied()
-    }
-
-    // The one member that answers to the file, when only one does.
-    fn only(&self, file: Described<'_>) -> Option<MemberId> {
-        let mut answering = self.answering(file);
-        match (answering.next(), answering.next()) {
-            (Some((member, 1)), None) => Some(member),
-            _ => None,
-        }
-    }
-
-    // Whether any member answers to the file.
-    fn carried(&self, file: Described<'_>) -> bool {
-        self.answering(file).next().is_some()
-    }
-}
-
-// What the members' names say of the described files.
-struct ByName<'f> {
-    // Each path exactly one member answers to, and that member.
-    bound: BTreeMap<String, MemberId>,
-    // Every described path, and whether a member answers to it.
-    described: BTreeMap<String, bool>,
-    // The members no described file answers to whose length fits a file
-    // none does.
-    unnamed: BTreeMap<MemberId, Unnamed>,
-    // The length of each described path, as the first file of it says.
-    lengths: BTreeMap<&'f str, u64>,
-}
-
-// Binding by name over `files`, every file the sets describe in order, and
-// `others`, the namespace's members the object does not own. Each file and
-// each member is looked at a bounded number of times, each look counted in
-// `work`.
-fn by_name<'f, 'm, I>(files: &[Described<'f>], others: impl Fn() -> I, work: &mut u64) -> ByName<'f>
-where
-    I: Iterator<Item = &'m Member>,
-{
-    let names = Names::of(
-        others().map(|member| (member.name.as_str(), member.id)),
-        work,
-    );
-    let mut bound = BTreeMap::new();
-    let mut described = BTreeMap::new();
-    // Every path and bare name a described file answers to, and the length
-    // of each path.
-    let mut answered: BTreeSet<&str> = BTreeSet::new();
-    let mut lengths: BTreeMap<&'f str, u64> = BTreeMap::new();
-    for &file in files {
-        *work += 1;
-        if let Some(member) = names.only(file) {
-            bound.insert(file.path.to_owned(), member);
-        }
-        described.insert(file.path.to_owned(), names.carried(file));
-        answered.insert(file.path);
-        answered.insert(file.name);
-        lengths.entry(file.path).or_insert(file.size);
-    }
-    // The lengths of the files no member answers to.
-    let free = Lengths(
-        files
-            .iter()
-            .filter(|file| described.get(file.path) == Some(&false))
-            .map(|file| file.size)
-            .collect(),
-    );
-    let unnamed = others()
-        .filter(|member| {
-            *work += 1;
-            !answered.contains(member.name.as_str())
-        })
-        .filter_map(|member| {
-            Some((
-                member.id,
-                Unnamed::of(member).filter(|u| free.fitted_by(*u))?,
-            ))
-        })
-        .collect();
-    ByName {
-        bound,
-        described,
-        unnamed,
-        lengths,
     }
 }
 
@@ -431,7 +308,10 @@ pub struct Par3 {
     described: BTreeMap<String, bool>,
     // The described path a readback identified each unnamed member as.
     identified: BTreeMap<MemberId, String>,
-    // Damaged blocks the last repair found while it waited.
+    // The rows the last repair still lacked while it waited, summed over
+    // its waiting sets: for each, its lost blocks past the recovery blocks
+    // in hand in its thinnest cohort, as if every lost block lay there. A
+    // repair counts the lost blocks but not their cohorts.
     needed: u64,
     // What the last repair came to, for the members bound then.
     last: Option<Ruling>,
@@ -451,6 +331,12 @@ pub struct Par3 {
     // either changes.
     shown: Shown,
     refused_blocks: u64,
+    // The rows those blocks need: for each set, the most of them one of its
+    // cohorts holds, summed over the sets.
+    refused_rows: u64,
+    // The most cohorts a set counted then deals its blocks round, at least
+    // one: the blocks a row of the volumes brings.
+    cohorts: u64,
     // What the kept fronts were last read as.
     fronts: Mutex<Fronts>,
     // How many sets the kept fronts described when a volume last closed: a
@@ -461,6 +347,36 @@ pub struct Par3 {
     // packet of these sets. Not kept across a restart: the bytes past the
     // hole are offered again.
     searches: Searches<par3_rs::FingerprintHasher>,
+    // What the last repair's read of the volumes found, for the next to
+    // scan only the volumes that changed since. Not kept across a restart.
+    // Let go once a read finds every set settled: see `quiet`.
+    scans: volumes::Scans,
+    // The last read, when it found every set settled: what the volumes held
+    // then, and each set it described. While they hold the same, a repair
+    // rules from `settled` without reading them. Not kept across a restart.
+    quiet: Option<Quiet>,
+    // The bound members' extents checked as their articles are decoded.
+    // Not kept across a restart.
+    hashers: hashing::Hashers,
+    // Bound paths whose member changed since the hashers last took them.
+    hashing_paths: BTreeSet<String>,
+    // The paths each covered member is bound to.
+    bound_by: BTreeMap<MemberId, BTreeSet<String>>,
+    // What binding found, for the next bind to weigh only what changed.
+    // Not kept across a restart.
+    binding: binding::Binding,
+    // Moved whenever a readback identifies a member or a refusal is new.
+    stamp: u64,
+    // The sets' whole blocks, for counting what refusals lose.
+    refusing: refused::Refusing,
+}
+
+// A read that found every set settled: each readable volume as `repaired`
+// lists it, and each set by its id with its described paths, in the order
+// the read described them.
+struct Quiet {
+    held: Vec<(VolumeIndex, u64, Vec<ByteRange>)>,
+    sets: Vec<(String, Vec<String>)>,
 }
 
 // The packets each volume's kept front held when it was last scanned, and
@@ -500,9 +416,19 @@ impl Par3 {
             memory_limit: REPAIR_MEMORY_LIMIT,
             shown: Shown::default(),
             refused_blocks: 0,
+            refused_rows: 0,
+            cohorts: 1,
             fronts: Mutex::new(Fronts::default()),
             known_sets: 0,
             searches: Searches::default(),
+            scans: volumes::Scans::default(),
+            quiet: None,
+            hashers: hashing::Hashers::default(),
+            hashing_paths: BTreeSet::new(),
+            bound_by: BTreeMap::new(),
+            binding: binding::Binding::default(),
+            stamp: 0,
+            refusing: refused::Refusing::default(),
         }
     }
 
@@ -511,7 +437,28 @@ impl Par3 {
     // What it covered before, when that changed.
     fn set_bound(&mut self, bound: BTreeMap<String, MemberId>) -> Option<BTreeSet<MemberId>> {
         let covered: BTreeSet<MemberId> = bound.values().copied().collect();
+        // The paths whose member changed, for the hashers.
+        for (path, member) in &bound {
+            if self.bound.get(path) != Some(member) {
+                self.hashing_paths.insert(path.clone());
+            }
+        }
+        for path in self.bound.keys() {
+            if !bound.contains_key(path) {
+                self.hashing_paths.insert(path.clone());
+            }
+        }
+        if bound != self.bound {
+            self.binding.recount = true;
+        }
         self.bound = bound;
+        self.bound_by.clear();
+        for (path, member) in &self.bound {
+            self.bound_by
+                .entry(*member)
+                .or_default()
+                .insert(path.clone());
+        }
         if covered != self.covered {
             self.covered_changes += 1;
             return Some(std::mem::replace(&mut self.covered, covered));
@@ -559,65 +506,20 @@ impl Par3 {
         self.volumes.iter().any(|volume| !volume.closed)
     }
 
-    // The input blocks whose whole-block extents in the bound files a
-    // refused range touches, each once. A file's last, partial block may be
-    // packed with another file's, so it is left out: the count never runs
-    // ahead of the blocks really lost. Nor is a block whose fingerprint a
-    // whole block of a bound file nothing refused carries: equal
-    // fingerprints are equal bytes, and the rebuild copies them.
-    fn count_refused(&mut self, sets: &[Par3Set]) {
-        let mut blocks = 0u64;
-        for set in sets {
-            let size = set.block_size();
-            if size == 0 {
-                continue;
-            }
-            let refused = |member: &MemberId, range: ByteRange| {
-                self.shown.refusals.get(member).is_some_and(|ranges| {
-                    ranges
-                        .iter()
-                        .any(|refused| refused.intersect(range).is_some_and(|at| !at.is_empty()))
-                })
-            };
-            let fingerprint = |index: u64| set.block_checksum(index).map(|sum| sum.fingerprint);
-            let (lost, kept): (Vec<_>, Vec<_>) = set
-                .files()
-                .iter()
-                .filter_map(|file| Some((self.bound.get(file.path())?, file)))
-                .flat_map(|(member, file)| {
-                    whole_blocks(file, size).map(move |(range, index)| (member, range, index))
-                })
-                .partition(|(member, range, _)| refused(member, *range));
-            if lost.is_empty() {
-                continue;
-            }
-            let held: BTreeSet<Fingerprint> = kept
-                .iter()
-                .filter_map(|(_, _, index)| fingerprint(*index))
-                .collect();
-            let lost: BTreeSet<u64> = lost
-                .iter()
-                .map(|(_, _, index)| *index)
-                .filter(|index| fingerprint(*index).is_none_or(|sum| !held.contains(&sum)))
-                .collect();
-            blocks += lost.len() as u64;
-        }
-        self.refused_blocks = blocks;
-    }
-
-    // The blocks the volumes can still bring, by what their names say. A
-    // volume that names none carries none once it is read through without
-    // showing a recovery packet; before that it says nothing, and `None`.
-    // A loss inside a volume is not counted against it, so the reach never
-    // falls short of the blocks really there.
+    // The rows the volumes can still bring, by what their names say: so
+    // many blocks to every cohort. A volume that names none carries none
+    // once it is read through without showing a recovery packet; before
+    // that it says nothing, and `None`. A loss inside a volume is not
+    // counted against it, so the reach never falls short of the rows
+    // really there.
     fn reach(&self) -> Option<u64> {
         self.volumes
             .iter()
-            .map(|volume| match volume.named_blocks {
+            .map(|volume| match volume.named_rows {
                 // Claimed by its name and nothing of it read yet: what it
                 // brings is not known.
                 _ if !volume.closed && volume.arrived.runs().next().is_none() => None,
-                Some(blocks) => Some(blocks),
+                Some(rows) => Some(rows),
                 None if volume.closed && !volume.shows_recovery() => Some(0),
                 None => None,
             })
@@ -625,66 +527,86 @@ impl Par3 {
     }
 
     // The object's ruling on what was refused: impossible once the refused
-    // blocks outrun what its volumes can bring.
+    // blocks of a cohort outrun the rows its volumes can bring.
     fn refused_short(&self) -> Option<RepairOutcome> {
         let damaged = self.refused_blocks;
         if damaged == 0 {
             return None;
         }
-        let reachable = self.reach()?;
-        (damaged > reachable).then_some(RepairOutcome::Impossible { damaged, reachable })
+        let rows = self.reach()?;
+        (self.refused_rows > rows).then_some(RepairOutcome::Impossible {
+            damaged,
+            reachable: rows.saturating_mul(self.cohorts),
+        })
     }
 
     // Whether the refusals show the object will be short before any repair
     // has said so: whole blocks of bound files will never come, no repair
     // has ruled since what it binds last changed, none has settled a set,
-    // and the blocks its volumes can bring are known and may cover them.
+    // and the rows its volumes can bring are known and may cover them.
     // Its first repair then finds the blocks in hand rather than waiting on
     // them; a repair's ruling takes over from there.
     fn refused_wanting(&self) -> bool {
         self.refused_blocks > 0
             && self.last.is_none()
             && self.settled.is_empty()
-            && self
-                .reach()
-                .is_some_and(|reach| self.refused_blocks <= reach)
+            && self.reach().is_some_and(|reach| self.refused_rows <= reach)
     }
 
-    // The volumes wanted whole now, by index. While the last repair waits
-    // on damaged blocks, every open one. While only the refusals show the
-    // object will be short, the fewest that bring the refused blocks past
-    // those the closed volumes hold, fewest blocks first: the order a
-    // shortfall reads them in, so none is fetched that the repair would not
-    // have asked for. Otherwise none.
+    // The volumes wanted whole now, by index: those that bring the rows
+    // still lacking. While the last repair waits on damaged blocks, the
+    // rows it lacked past the recovery it held; while only the refusals
+    // show the object will be short, the rows they need past those the
+    // closed volumes hold. Otherwise none.
+    //
+    // Smallest first until the rows are covered, then any of those taken
+    // that the rest cover without: the fewest blocks a repair would ask
+    // for. Should the named volumes not bring them all, every open volume
+    // whose name says nothing is wanted too. A repair still short once
+    // these close asks again; a closed volume is never asked twice.
     fn raised(&self) -> Vec<bool> {
-        if self.needed > 0 {
-            return vec![true; self.volumes.len()];
-        }
         let mut raised = vec![false; self.volumes.len()];
-        if !self.refused_wanting() {
+        let lacking = if self.needed > 0 {
+            self.needed
+        } else if self.refused_wanting() {
+            let held: u64 = self
+                .volumes
+                .iter()
+                .filter(|volume| volume.closed)
+                .filter_map(|volume| volume.named_rows)
+                .sum();
+            self.refused_rows.saturating_sub(held)
+        } else {
+            return raised;
+        };
+        if lacking == 0 {
             return raised;
         }
-        let held: u64 = self
-            .volumes
-            .iter()
-            .filter(|volume| volume.closed)
-            .filter_map(|volume| volume.named_blocks)
-            .sum();
-        let mut shortfall = self.refused_blocks.saturating_sub(held);
+        let rows = |index: usize| self.volumes[index].named_rows.unwrap_or(0);
         let mut order: Vec<usize> = (0..self.volumes.len())
-            .filter(|index| !self.volumes[*index].closed)
+            .filter(|index| !self.volumes[*index].closed && rows(*index) > 0)
             .collect();
-        order.sort_by_key(|index| (self.volumes[*index].named_blocks, *index));
+        order.sort_by_key(|index| (rows(*index), *index));
+        let mut brought = 0u64;
+        let mut taken = Vec::new();
         for index in order {
-            if shortfall == 0 {
+            if brought >= lacking {
                 break;
             }
-            let blocks = self.volumes[index].named_blocks.unwrap_or(0);
-            if blocks == 0 {
-                continue;
+            brought = brought.saturating_add(rows(index));
+            taken.push(index);
+        }
+        for index in taken {
+            if brought - rows(index) >= lacking {
+                brought -= rows(index);
+            } else {
+                raised[index] = true;
             }
-            shortfall = shortfall.saturating_sub(blocks);
-            raised[index] = true;
+        }
+        if brought < lacking {
+            for (index, volume) in self.volumes.iter().enumerate() {
+                raised[index] |= !volume.closed && volume.named_rows.is_none();
+            }
         }
         raised
     }
@@ -714,7 +636,7 @@ impl Par3 {
             return None;
         }
         let mut order: Vec<usize> = (0..self.volumes.len()).collect();
-        order.sort_by_key(|index| (self.volumes[*index].named_blocks, *index));
+        order.sort_by_key(|index| (self.volumes[*index].named_rows, *index));
         order.into_iter().find(|index| !self.volumes[*index].closed)
     }
 
@@ -771,14 +693,31 @@ impl Par3 {
         let files: Vec<&FileLayout> = layouts.iter().flat_map(BlockLayout::files).collect();
         let candidates = identity::Candidates::new(&files, |path| self.free(path));
         let mut read = 0;
+        // The members of each content, in member order, by the paths that
+        // content is described at.
+        let mut alike: BTreeMap<&[&str], Vec<MemberId>> = BTreeMap::new();
         for (&member, unnamed) in &self.unnamed {
             if !unnamed.complete || !unnamed.intact || self.identified.contains_key(&member) {
                 continue;
             }
             let len = unnamed.length;
-            if let Some(path) = candidates.identify(access, member, len, &mut read) {
-                self.identified.insert(member, path.to_owned());
+            if let Some(paths) = candidates.identify(access, member, len, &mut read) {
+                alike.entry(paths).or_default().push(member);
             }
+        }
+        // One member to one path: the paths of a content no member was
+        // identified as before take its members in turn, in the sets'
+        // order. Members past its paths stay unidentified, and paths past
+        // its members stay absent.
+        let had: BTreeSet<&str> = self.identified.values().map(String::as_str).collect();
+        let mut paired = Vec::new();
+        for (paths, members) in alike {
+            let open = paths.iter().filter(|path| !had.contains(*path));
+            paired.extend(members.into_iter().zip(open));
+        }
+        for (member, path) in paired {
+            self.identified.insert(member, (*path).to_owned());
+            self.binding.identified(member, path);
         }
         // A member with no intact byte has nothing to say what it is, so it
         // is what is left, as a PAR2 member no slice named is. The repair
@@ -806,8 +745,10 @@ impl Par3 {
             .collect();
         let mut work = 0;
         for (path, member) in by_elimination(&free, &blank, &mut work) {
+            self.binding.identified(member, &path);
             self.identified.insert(member, path);
         }
+        self.stamp += 1;
         let mut bound = std::mem::take(&mut self.bound);
         bound.extend(self.by_content());
         self.set_bound(bound);
@@ -907,6 +848,43 @@ fn scan(bytes: &[u8], into: &mut Vec<Packet>) {
     }
 }
 
+// The cohorts a set's one FFT matrix deals its blocks round, block `i` and
+// recovery block `i` to cohort `i` round them; one under a Cauchy matrix,
+// or for a set that names no one matrix.
+fn cohorts(set: &Par3Set) -> u64 {
+    match set.matrix_packets() {
+        [only] => match only.body() {
+            PacketBody::FftMatrix(fft) => fft.interleave.saturating_add(1),
+            _ => 1,
+        },
+        _ => 1,
+    }
+}
+
+// How many of `indices` the fullest of `cohorts` cohorts holds.
+fn most_in_a_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> u64 {
+    by_cohort(indices, cohorts).into_values().max().unwrap_or(0)
+}
+
+// How many of `indices` the emptiest of `cohorts` cohorts holds: none while
+// a cohort holds none.
+fn fewest_in_a_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> u64 {
+    let counts = by_cohort(indices, cohorts);
+    match counts.len() as u64 == cohorts.max(1) {
+        true => counts.into_values().min().unwrap_or(0),
+        false => 0,
+    }
+}
+
+// How many of `indices` each cohort holds, for the cohorts holding any.
+fn by_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> BTreeMap<u64, u64> {
+    let mut counts = BTreeMap::new();
+    for index in indices {
+        *counts.entry(index % cohorts.max(1)).or_insert(0) += 1;
+    }
+    counts
+}
+
 // The whole blocks a file's chunks map, each as its range in the file and
 // its input block index.
 fn whole_blocks(file: &Par3File, size: u64) -> impl Iterator<Item = (ByteRange, u64)> + '_ {
@@ -952,6 +930,7 @@ impl Object for Par3 {
     ) {
         let volume = self.volume(delivery.volume);
         volume.arrived.write(delivery.range(), delivery.provenance);
+        volume.held += 1;
         let Ok(offset) = usize::try_from(delivery.offset) else {
             return;
         };
@@ -1018,6 +997,7 @@ impl Object for Par3 {
     fn unposted(&mut self, volume: VolumeIndex, range: ByteRange) {
         if let Some(found) = self.volumes.get_mut(volume.0 as usize) {
             found.arrived.erase(range);
+            found.held += 1;
             found.closed = false;
             found.changes += 1;
         }
@@ -1088,7 +1068,7 @@ impl Object for Par3 {
     fn bound(&mut self, volume: VolumeIndex, name: &str, _front: &[u8], _length: Option<u64>) {
         self.searches.end(name);
         let found = self.volume(volume);
-        found.named_blocks = recovery_volume::named_blocks(name, ".par3");
+        found.named_rows = recovery_volume::named_blocks(name, ".par3");
         found.name = Some(name.to_owned());
         if matches!(
             self.last,
@@ -1125,91 +1105,41 @@ impl Recovery for Par3 {
     }
 
     // By path or bare name, where only a unique match binds; or by content,
-    // for a member no described name answers to, which takes the described
-    // name.
+    // for a member no described name answers to. A member under the
+    // described path keeps its name; one under only the bare name of a path
+    // that runs through folders, or found by content, takes the described
+    // path.
     fn bind(&mut self, namespace: &mut Namespace, renamed: &mut Vec<MemberId>) {
-        self.newly.clear();
-        if self.shown.bind(namespace, self.id) {
-            self.damage_shown();
+        self.bind_changed(namespace, renamed);
+    }
+
+    // Everything kept of the old namespace, its members and its
+    // generations, goes: what is bound and covered, the unnamed and
+    // identified members, the rulings over the members bound then, the
+    // evidence fed, the refusals and what they counted, and the hashers.
+    // The next bind is whole, as a new object's is.
+    fn rehomed(&mut self) {
+        if !self.covered.is_empty() {
+            self.covered_changes += 1;
         }
-        let sets = self.front_sets();
-        let files: Vec<Described<'_>> = sets
-            .iter()
-            .flat_map(Par3Set::files)
-            .map(Described::of)
-            .collect();
-        let id = self.id;
-        let ByName {
-            mut bound,
-            described,
-            unnamed,
-            lengths,
-        } = by_name(
-            &files,
-            || {
-                namespace
-                    .members()
-                    .filter(move |member| member.bound_to != Some(id))
-            },
-            &mut 0,
-        );
-        // A verdict stands on what the object could bind when it ruled: the
-        // files described, the members bound, and the members it may yet
-        // identify once it is complete. A rename only moves a member from
-        // the last to the second, so a member completing is what makes it
-        // stale.
-        let learned = !described.keys().eq(self.described.keys())
-            || unnamed.iter().any(|(member, now)| {
-                now.complete && self.unnamed.get(member).is_none_or(|was| !was.complete)
-            });
-        self.unnamed = unnamed;
-        self.described = described;
-        let unnamed = &self.unnamed;
-        self.identified
-            .retain(|member, _| unnamed.contains_key(member));
-        // The name each member recognised had before it.
-        let mut before: BTreeMap<MemberId, String> = BTreeMap::new();
-        for (path, member) in self.by_content() {
-            let Some(&length) = lengths.get(path.as_str()) else {
-                continue;
-            };
-            if let Some(record) = namespace.get(member) {
-                before.entry(member).or_insert_with(|| record.name.clone());
-            }
-            if namespace.recognise(member, &path, length).is_some() {
-                renamed.push(member);
-            }
-            bound.insert(path, member);
-        }
-        // A member bound under its own name keeps it, and takes the
-        // described length as `Namespace::take_described` says, once the
-        // set's blocks verify.
-        let verified = matches!(
-            self.last,
-            Some(Ruling::Reached(
-                RepairOutcome::Clean | RepairOutcome::Repaired { .. }
-            ))
-        );
-        for (path, member) in &bound {
-            let Some(&size) = lengths.get(path.as_str()) else {
-                continue;
-            };
-            if namespace.take_described(*member, size, verified) {
-                renamed.push(*member);
-            }
-        }
-        if learned || bound != self.bound {
+        if !self.bound.is_empty() {
             self.last = None;
+            self.ruled.clear();
         }
-        if let Some(was) = self.set_bound(bound) {
-            for member in self.covered.difference(&was) {
-                let name = before
-                    .remove(member)
-                    .or_else(|| Some(namespace.get(*member)?.name.clone()));
-                self.newly.extend(name.map(|name| (*member, name)));
-            }
-        }
-        self.count_refused(&sets);
+        self.bound.clear();
+        self.covered.clear();
+        self.bound_by.clear();
+        self.newly.clear();
+        self.unnamed.clear();
+        self.identified.clear();
+        self.settled.clear();
+        self.input = crate::grid::Grid::default();
+        self.shown.rehomed();
+        self.refused_blocks = 0;
+        self.refused_rows = 0;
+        self.cohorts = 1;
+        self.hashers.rehomed();
+        self.binding = binding::Binding::default();
     }
 
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {
@@ -1271,11 +1201,14 @@ impl Recovery for Par3 {
         self.feed_proven(member, segments);
     }
 
-    // TODO: record what arrives on the set's blocks, as PAR2 does on its
-    // slices (`block_sizes`, and the grid at each block size), so a damaged
-    // member names its bad blocks without a read-back. Only the whole
-    // member's CRC32 is kept here.
+    // Only the whole member's CRC32 is kept here. The set's blocks are
+    // ruled by the articles hashed as they are decoded (`hashed`): an extent
+    // they ruled is known, and a ruling reads back only the extents they
+    // left unknown, each by its own range, and of those only what arrived.
+    // A damaged or lost article so names its own blocks without a read of
+    // the rest of the member.
     fn feed_proven(&mut self, member: MemberId, segments: &[Segment]) {
+        self.hashers.fed(member, segments);
         self.input.offer_all(member, crate::grid::WHOLE, segments);
     }
 
@@ -1287,21 +1220,33 @@ impl Recovery for Par3 {
             Refusal::Own => {}
             Refusal::Damage => self.damage_shown(),
         }
+        self.stamp += 1;
         let sets = self.front_sets();
         self.count_refused(&sets);
+    }
+
+    fn hashing(&self, member: MemberId) -> Option<Arc<dyn weaver_graph::Hashing>> {
+        self.hashers.hashing(member)
+    }
+
+    fn hashing_version(&self) -> u64 {
+        self.hashers.version()
+    }
+
+    fn hashed(&mut self, member: MemberId, range: ByteRange, hashed: weaver_graph::Hashed) {
+        self.hashers.hashed(member, range, hashed);
     }
 
     // Nothing is known before a readback.
     fn verdicts(&self, _member: MemberId, _out: &mut Vec<SliceVerdict>) {}
 
-    // While the last repair waits on damaged blocks, every open volume is
-    // wanted now. While it read no set whole and damage shows, the one
-    // volume that may describe them is, all of it, then the next once that
-    // one is read through without one. Otherwise every volume whose head
-    // shows it carries recovery is deferred: the rest waits until a repair
-    // is short, or until a refusal shows it will be, and then only the
-    // volumes that cover the refused blocks are (`raised`). Nothing of the
-    // deferral is kept: the same fronts say it again on every round.
+    // While it read no set whole and damage shows, the one volume that may
+    // describe them is wanted now, all of it, then the next once that one
+    // is read through without one. Otherwise every volume whose head shows
+    // it carries recovery is deferred: the rest waits until a repair is
+    // short, or until a refusal shows it will be, and then only the volumes
+    // that bring the rows lacking are (`raised`). Nothing of the deferral
+    // is kept: the same fronts say it again on every round.
     fn wants(&self, out: &mut Vec<Seek>) {
         let describing = self.describing();
         let raised = self.raised();
@@ -1348,116 +1293,10 @@ impl Recovery for Par3 {
         access: &mut dyn MemberAccess,
         budget: weaver_graph::Budget,
     ) -> RepairOutcome {
-        if let Some(short) = self.refused_short() {
-            return short;
-        }
-        // Every readable span of every volume, scanned one at a time a piece
-        // at a time; a span that does not read back whole is left out. The
-        // data and recovery blocks stay in the volumes until spent.
-        let spans = self
-            .volumes
-            .iter()
-            .enumerate()
-            .flat_map(|(index, volume)| {
-                readable(&volume.arrived)
-                    .into_iter()
-                    .map(move |span| (VolumeIndex(index as u32), span))
-            })
-            .collect();
-        let volumes::Read {
-            sets,
-            payloads,
-            volumes,
-        } = volumes::read(spans, ScanLimits::default(), MAX_SETS, access);
-        // With no set described by anything read, the object waits on a
-        // volume that may carry a description while damage shows; with no
-        // damage, or none left open, it checked nothing.
-        if sets.is_empty() {
-            self.needed = 0;
-            self.ruled.clear();
-            let waiting = self.describer().is_some();
-            self.last = Some(Ruling::Undescribed {
-                closed: self.closed(),
-                waiting,
-            });
-            return match waiting {
-                true => RepairOutcome::Waiting,
-                false => RepairOutcome::Unread,
-            };
-        }
-        self.identify(&sets, access);
-        let coming = self.coming();
-        let mut outcome = RepairOutcome::Unread;
-        let mut waiting = 0;
-        self.ruled.clear();
-        let arriving = self.arriving();
-        for (set, mut payloads) in sets.into_iter().zip(payloads) {
-            // The digest of the set's root packet, which its recovery packets
-            // name it by.
-            let id: String = set
-                .root_hash()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            let members: Vec<Option<MemberId>> = set
-                .files()
-                .iter()
-                .map(|file| self.bound.get(file.path()).copied())
-                .collect();
-            if let Some(settled) = self.settled.get(&id).filter(|was| was.members == members) {
-                self.ruled.push(settled.ruling(&id));
-                outcome = combine(outcome, settled.outcome);
-                continue;
-            }
-            let result = if self.identifying(&set, &arriving) {
-                rebuild::SetRepair {
-                    outcome: RepairOutcome::Waiting,
-                    lost: 0,
-                }
-            } else {
-                rebuild::repair_set(
-                    (&set, &mut payloads, &volumes),
-                    &self.bound,
-                    &self.input,
-                    coming,
-                    weaver_graph::Budget {
-                        memory_bytes: Some(self.workspace(&budget)),
-                        window_bytes: budget.window_bytes,
-                        window_reserved: budget.window_reserved,
-                        threads: budget.threads,
-                        pool: budget.pool.clone(),
-                        lender: budget.lender.clone(),
-                        storage: budget.storage,
-                    },
-                    access,
-                )
-            };
-            if result.outcome == RepairOutcome::Waiting {
-                waiting += result.lost;
-            }
-            let settled = Settled {
-                members,
-                slice_size: set.block_size(),
-                blocks_reachable: rebuild::usable_recovery(&set, &payloads).len() as u64,
-                damaged_slices: result.lost,
-                outcome: result.outcome,
-            };
-            self.ruled.push(settled.ruling(&id));
-            if matches!(
-                result.outcome,
-                RepairOutcome::Clean | RepairOutcome::Repaired { .. }
-            ) {
-                self.settled.insert(id, settled);
-            }
-            outcome = combine(outcome, result.outcome);
-        }
-        self.needed = waiting;
-        self.last = Some(match outcome {
-            RepairOutcome::Waiting => Ruling::Short {
-                closed: self.closed(),
-            },
-            reached => Ruling::Reached(reached),
-        });
+        let outcome = self.repaired(access, budget);
+        // What the read found is kept for the next; the pieces of the
+        // volumes it held go with it.
+        self.scans.let_go_pieces();
         outcome
     }
 
@@ -1497,5 +1336,208 @@ impl Recovery for Par3 {
                 reason: UnboundReason::Undescribed,
             });
         }
+    }
+}
+
+impl Par3 {
+    // The ruling the last read stands at, unread, while it found every set
+    // settled and nothing since could change one: the volumes hold what
+    // they held, no member a repair would identify waits, and each set is
+    // still settled over the members its paths are bound to. A read then
+    // finds the same sets, binds nothing new and rules each from `settled`,
+    // as this does. `None` otherwise, and the volumes are read.
+    fn still_settled(
+        &mut self,
+        held: &[(VolumeIndex, u64, Vec<ByteRange>)],
+    ) -> Option<RepairOutcome> {
+        let quiet = self.quiet.as_ref().filter(|quiet| quiet.held == held)?;
+        let identifies = self
+            .unnamed
+            .iter()
+            .any(|(member, unnamed)| unnamed.complete && !self.identified.contains_key(member));
+        if identifies
+            || self
+                .by_content()
+                .iter()
+                .any(|(path, member)| self.bound.get(path) != Some(member))
+        {
+            return None;
+        }
+        let mut ruled = Vec::with_capacity(quiet.sets.len());
+        let mut outcome = RepairOutcome::Unread;
+        for (id, paths) in &quiet.sets {
+            let members: Vec<Option<MemberId>> = paths
+                .iter()
+                .map(|path| self.bound.get(path).copied())
+                .collect();
+            let settled = self.settled.get(id).filter(|was| was.members == members)?;
+            ruled.push(settled.ruling(id));
+            outcome = combine(outcome, settled.outcome);
+        }
+        self.ruled = ruled;
+        self.needed = 0;
+        self.last = Some(Ruling::Reached(outcome));
+        Some(outcome)
+    }
+
+    fn repaired(
+        &mut self,
+        access: &mut dyn MemberAccess,
+        budget: weaver_graph::Budget,
+    ) -> RepairOutcome {
+        if let Some(short) = self.refused_short() {
+            return short;
+        }
+        // Every readable span of every volume, scanned one at a time a piece
+        // at a time; a span that does not read back whole is left out. The
+        // data and recovery blocks stay in the volumes until spent.
+        let held: Vec<(VolumeIndex, u64, Vec<ByteRange>)> = self
+            .volumes
+            .iter()
+            .enumerate()
+            .map(|(index, volume)| {
+                (
+                    VolumeIndex(index as u32),
+                    volume.held,
+                    readable(&volume.arrived),
+                )
+            })
+            .filter(|(_, _, spans)| !spans.is_empty())
+            .collect();
+        if let Some(outcome) = self.still_settled(&held) {
+            return outcome;
+        }
+        self.quiet = None;
+        let grant = self.workspace(&budget);
+        let volumes::Read {
+            sets,
+            payloads,
+            volumes,
+        } = volumes::read_kept(
+            &mut self.scans,
+            held.clone(),
+            ScanLimits::default(),
+            MAX_SETS,
+            grant,
+            access,
+        );
+        // With no set described by anything read, the object waits on a
+        // volume that may carry a description while damage shows; with no
+        // damage, or none left open, it checked nothing.
+        if sets.is_empty() {
+            self.needed = 0;
+            self.ruled.clear();
+            let waiting = self.describer().is_some();
+            self.last = Some(Ruling::Undescribed {
+                closed: self.closed(),
+                waiting,
+            });
+            return match waiting {
+                true => RepairOutcome::Waiting,
+                false => RepairOutcome::Unread,
+            };
+        }
+        self.identify(&sets, access);
+        let coming = self.coming();
+        let mut outcome = RepairOutcome::Unread;
+        let mut waiting = 0;
+        self.ruled.clear();
+        let arriving = self.arriving();
+        // Each set read, while every one so far is settled.
+        let mut quiet = Some(Vec::with_capacity(sets.len()));
+        for (set, mut payloads) in sets.into_iter().zip(payloads) {
+            // The digest of the set's root packet, which its recovery packets
+            // name it by.
+            let id: String = set
+                .root_hash()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let members: Vec<Option<MemberId>> = set
+                .files()
+                .iter()
+                .map(|file| self.bound.get(file.path()).copied())
+                .collect();
+            let described = |id: &str| {
+                let paths = set.files().iter().map(|file| file.path().to_owned());
+                (id.to_owned(), paths.collect::<Vec<_>>())
+            };
+            if let Some(settled) = self.settled.get(&id).filter(|was| was.members == members) {
+                self.ruled.push(settled.ruling(&id));
+                outcome = combine(outcome, settled.outcome);
+                if let Some(quiet) = quiet.as_mut() {
+                    quiet.push(described(&id));
+                }
+                continue;
+            }
+            let result = if self.identifying(&set, &arriving) {
+                rebuild::SetRepair {
+                    outcome: RepairOutcome::Waiting,
+                    lost: 0,
+                    vouched: false,
+                }
+            } else {
+                let memory_bytes = Some(self.workspace(&budget));
+                rebuild::repair_set(
+                    (&set, &mut payloads, &volumes),
+                    &self.bound,
+                    (&self.input, &mut self.hashers),
+                    coming,
+                    weaver_graph::Budget {
+                        memory_bytes,
+                        window_bytes: budget.window_bytes,
+                        window_reserved: budget.window_reserved,
+                        threads: budget.threads,
+                        pool: budget.pool.clone(),
+                        lender: budget.lender.clone(),
+                        storage: budget.storage,
+                    },
+                    access,
+                )
+            };
+            let usable = rebuild::usable_recovery(&set, &payloads);
+            if result.outcome == RepairOutcome::Waiting && result.lost > 0 {
+                // Every lost block may lie in the cohort holding the fewest
+                // recovery blocks; at least one row more, so a repair that
+                // waits always asks for something.
+                let held = fewest_in_a_cohort(usable.iter().copied(), cohorts(&set));
+                waiting += result.lost.saturating_sub(held).max(1);
+            }
+            let settled = Settled {
+                members,
+                slice_size: set.block_size(),
+                blocks_reachable: usable.len() as u64,
+                damaged_slices: result.lost,
+                outcome: result.outcome,
+                vouched: result.vouched,
+            };
+            self.ruled.push(settled.ruling(&id));
+            if matches!(
+                result.outcome,
+                RepairOutcome::Clean | RepairOutcome::Repaired { .. }
+            ) {
+                if let Some(quiet) = quiet.as_mut() {
+                    quiet.push(described(&id));
+                }
+                self.settled.insert(id, settled);
+            } else {
+                quiet = None;
+            }
+            outcome = combine(outcome, result.outcome);
+        }
+        // Every set settled: what the read kept is no more use while the
+        // volumes hold what they hold, and a change to one is read afresh.
+        if let Some(sets) = quiet {
+            self.quiet = Some(Quiet { held, sets });
+            self.scans = volumes::Scans::default();
+        }
+        self.needed = waiting;
+        self.last = Some(match outcome {
+            RepairOutcome::Waiting => Ruling::Short {
+                closed: self.closed(),
+            },
+            reached => Ruling::Reached(reached),
+        });
+        outcome
     }
 }

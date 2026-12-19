@@ -1581,18 +1581,18 @@ async fn seeded_sized(seed: u8, piece_length: u32, sizes: [usize; 3]) -> Seeded 
         std::fs::write(set.join(name), bytes).unwrap();
     }
     let created = create_torrent(
+        weaver_torrent::SourceReads::AtOnce,
         &set,
         CreateTorrentOptions {
-            name: None,
-            trackers: Vec::new(),
+            format: weaver_torrent::TorrentFormat::V1,
             piece_length: Some(piece_length),
-            ssl_cert: None,
+            ..Default::default()
         },
         &BlockingSpawner::new(1),
     )
     .await
     .unwrap();
-    let bytes = created.as_bytes().unwrap();
+    let bytes = created.torrent_bytes();
     let metainfo = torrent_from_bytes(&bytes).unwrap();
     let info = metainfo.info.data.validate().unwrap();
     let layout = Arc::new(layout_of(&info).unwrap());

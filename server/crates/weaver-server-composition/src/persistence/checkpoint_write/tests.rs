@@ -23,6 +23,7 @@ async fn transient_retries_back_off_until_commit_without_reporting_blocked() {
     let (_shutdown, stopped) = watch::channel(false);
     let attempts = Cell::new(0);
     let delays_ms = [250, 500, 1000, 2000, 4000, 8000, 16000, 30000, 30000];
+    let retries = std::cell::RefCell::new(Vec::new());
     let write = replay(
         &control,
         stopped,
@@ -35,6 +36,7 @@ async fn transient_retries_back_off_until_commit_without_reporting_blocked() {
             })
         },
         |_, _| panic!("transient failures must not require explicit resume"),
+        |retrying| retries.borrow_mut().push(retrying),
     );
     tokio::pin!(write);
     assert!(poll_once(write.as_mut()).await.is_pending());
@@ -52,6 +54,10 @@ async fn transient_retries_back_off_until_commit_without_reporting_blocked() {
         }
     }
     assert_eq!(attempts.get(), delays_ms.len() + 1);
+    // Retrying after each failure, and not once the last attempt landed.
+    let mut expected = vec![true; delays_ms.len()];
+    expected.push(false);
+    assert_eq!(*retries.borrow(), expected);
 }
 
 #[tokio::test(start_paused = true)]
@@ -72,6 +78,7 @@ async fn permanent_failure_waits_for_explicit_resume() {
             })
         },
         |_, _| blocked.set(blocked.get() + 1),
+        |retrying| assert!(!retrying, "a refused write does not wait to retry"),
     );
     tokio::pin!(write);
     assert!(poll_once(write.as_mut()).await.is_pending());
@@ -104,6 +111,7 @@ async fn resume_during_failed_attempt_is_not_lost() {
             })
         },
         |revision, _| assert_ne!(revision, control.revision()),
+        |_| {},
     )
     .await;
     assert!(matches!(result, Ok(true)));
@@ -124,6 +132,7 @@ async fn cancellation_retains_inflight_write_until_it_returns_without_acknowledg
             async move { returned.await.unwrap() }
         },
         |_, _| panic!("write has not failed"),
+        |_| {},
     );
     tokio::pin!(write);
     assert!(poll_once(write.as_mut()).await.is_pending());
@@ -149,6 +158,7 @@ async fn shutdown_stops_retries_and_preserves_the_unresolved_error() {
             std::future::ready(Err(busy()))
         },
         |_, _| {},
+        |_| {},
     );
     tokio::pin!(write);
     assert!(poll_once(write.as_mut()).await.is_pending());

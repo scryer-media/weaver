@@ -17,7 +17,10 @@ pub struct Database {
     target: DatabaseTarget,
     sql_services: DatabaseServices,
     sql_worker: DatabaseRuntimeWorker,
-    encryption_key: Option<crate::persistence::encryption::EncryptionKey>,
+    // The instance key, shared with every clone of the handle: one set after
+    // a clone was taken, as start-up sets it after the writer took its own,
+    // reaches that clone too.
+    encryption_key: Arc<std::sync::OnceLock<crate::persistence::encryption::EncryptionKey>>,
     // The torrent listen port the environment pins for this run, handed
     // over once at start-up. A database never handed one has none.
     torrent_port_pin: Option<u16>,
@@ -44,7 +47,7 @@ impl Database {
             sql_services,
             #[cfg(any(test, feature = "test-support"))]
             datastore_takes: Arc::default(),
-            encryption_key: None,
+            encryption_key: Arc::default(),
             torrent_port_pin: None,
             _ephemeral_dir: None,
         })
@@ -57,7 +60,7 @@ impl Database {
             Arc::new(tempfile::tempdir().map_err(|e| StateError::Database(e.to_string()))?);
         let target = DatabaseTarget::SqlitePath(tempdir.path().join("weaver.db"));
         let mut db = Self::open_target(target, migrations)?;
-        db.encryption_key = Some(super::encryption::EncryptionKey::generate());
+        db.set_encryption_key(super::encryption::EncryptionKey::generate());
         db._ephemeral_dir = Some(tempdir);
         Ok(db)
     }
@@ -203,8 +206,12 @@ impl Database {
     }
 
     // Set the encryption key used to protect sensitive fields (passwords).
+    // The first key set reaches every clone of the handle. A key set over
+    // another goes to this handle alone, from here on.
     pub fn set_encryption_key(&mut self, key: crate::persistence::encryption::EncryptionKey) {
-        self.encryption_key = Some(key);
+        if let Err(key) = self.encryption_key.set(key) {
+            self.encryption_key = Arc::new(std::sync::OnceLock::from(key));
+        }
     }
 
     // Set the torrent listen port the environment pins for this run. The
@@ -221,7 +228,7 @@ impl Database {
 
     // Get a reference to the encryption key, if set.
     pub fn encryption_key(&self) -> Option<&crate::persistence::encryption::EncryptionKey> {
-        self.encryption_key.as_ref()
+        self.encryption_key.get()
     }
 
     // Answer a trivial query, to prove the datastore is reachable.

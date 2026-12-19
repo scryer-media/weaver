@@ -18,10 +18,44 @@ use crate::{Error, peer_connection::AnswerBacklog};
 
 use super::{
     peer::{PeerRx, PeerTx},
-    web_seed::{SeedLink, WEB_SEED_TICK, WebSeedConnection},
+    web_seed::{SeedLink, WEB_SEED_TICK, Waste, WebSeedConnection, WebSeedHandler},
 };
 
 use super::{Held, PeerFlowControl, PeerHandler, PeerLifetime, TorrentStateLive};
+use crate::{buffers::ByteBuf, peer_protocol::Piece};
+
+impl WebSeedHandler for &'_ PeerHandler {
+    async fn on_web_seed_block(&self, piece: Piece<ByteBuf<'_>>, moved: u32) -> anyhow::Result<()> {
+        use anyhow::Context;
+        self.on_received_piece_moved(piece, moved.into())
+            .await
+            .context("on_received_piece")
+    }
+
+    fn keeps_cut(&self) -> Option<Waste> {
+        if self.state.ended() {
+            return None;
+        }
+        let state = Arc::downgrade(&self.state);
+        Some(Box::new(move |block| {
+            if let Some(state) = state.upgrade() {
+                state.add_cut_block(block);
+            }
+        }))
+    }
+
+    fn still_kept(&self, piece: u32) -> bool {
+        let Some(piece) = self.state.lengths.validate_piece_index(piece) else {
+            return false;
+        };
+        !self.state.ended()
+            && self
+                .state
+                .lock_read("still_kept")
+                .get_chunks()
+                .is_ok_and(|chunks| !chunks.is_piece_have(piece))
+    }
+}
 
 impl TorrentStateLive {
     /// Connects to the web seeds that are due every WEB_SEED_TICK, and as
@@ -29,7 +63,9 @@ impl TorrentStateLive {
     /// `maybe_connect_web_seeds`). A torrent with no web seed, or one that
     /// is finished with no stream wanting more, wants nothing of one: it
     /// waits without a timer for a web seed to change, a stream to open or
-    /// close, or the torrent to want pieces again.
+    /// close, or the torrent to want pieces again. One whose web seeds are
+    /// all on hosts it does not reach waits, as one with none does, for a
+    /// seed to change or the torrent to move onto I2P.
     pub(super) async fn task_web_seeds(self: Arc<Self>) -> crate::Result<()> {
         let mut tick = tokio::time::interval(WEB_SEED_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -40,7 +76,8 @@ impl TorrentStateLive {
             wanting.as_mut().enable();
             let mut streamed = std::pin::pin!(self.streams.changed.notified());
             streamed.as_mut().enable();
-            if self.shared.web_seeds.is_empty() {
+            let hosts = self.peers.networks().web_seeds();
+            if self.shared.web_seeds.none_reached(hosts) {
                 self.shared.web_seeds.changed().await;
             } else if self.is_finished_and_no_active_streams() {
                 tokio::select! {
@@ -85,6 +122,7 @@ impl TorrentStateLive {
             tokio::time::Instant::now(),
             |lacks| self.web_layout.bitfield(lacks).any(),
             session.allow_idna,
+            self.peers.networks().web_seeds(),
         );
         for due in due {
             // The IP filter: a seed it blocks is tried again later.
@@ -130,12 +168,13 @@ impl TorrentStateLive {
         _held: Held,
     ) -> crate::Result<()> {
         let addr = link.handle();
-        let counters = self
+        let (counters, connection) = self
             .peers
-            .with_peer(addr, |p| p.stats.counters.clone())
+            .with_peer(addr, |p| (p.stats.counters.clone(), p.connection()))
             .ok_or(Error::BugPeerNotFound)?;
         let handler = PeerHandler {
             addr,
+            connection,
             incoming: false,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
@@ -169,6 +208,7 @@ impl TorrentStateLive {
             .upgrade()
             .is_some_and(|session| session.allow_idna);
         let counts = &self.session_stats.web_seeds;
+        let hosts = || self.peers.networks().web_seeds();
         let connection = WebSeedConnection::new(
             clients,
             resolver,
@@ -178,6 +218,7 @@ impl TorrentStateLive {
             &self.shared.user_agent,
         )
         .allowing_idna(allow_idna)
+        .reaching(&hosts)
         .counting(counts.clone());
         let res = tokio::select! {
             r = handler.task_peer_chunk_requester() => r,

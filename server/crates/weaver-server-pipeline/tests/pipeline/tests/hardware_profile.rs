@@ -23,6 +23,7 @@ async fn a_chosen_profile_is_in_force_for_the_next_activity() {
         Some(HardwareProfileInForce {
             active: HardwareProfile::Balanced,
             scheduled: None,
+            webrtc: false,
         })
     );
     // What an extraction that started before the change holds.
@@ -40,6 +41,7 @@ async fn a_chosen_profile_is_in_force_for_the_next_activity() {
         Some(HardwareProfileInForce {
             active: HardwareProfile::Efficient,
             scheduled: None,
+            webrtc: false,
         })
     );
     // Running work finishes on what it started with.
@@ -48,6 +50,97 @@ async fn a_chosen_profile_is_in_force_for_the_next_activity() {
         &profile_grant(&pipeline).pool()
     ));
     assert_eq!(running.size(), 6);
+}
+
+// The in-force record carries the saved WebRTC setting from start, and the
+// tuning in force counts WebRTC's memory only while it is on.
+#[tokio::test]
+async fn the_saved_webrtc_setting_is_in_force_from_start() {
+    for webrtc in [false, true] {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let pipeline = pipeline_on_twelve_cores_with_webrtc(&temp_dir, webrtc).await;
+        assert_eq!(
+            shared(&pipeline).hardware_profile_in_force(),
+            Some(HardwareProfileInForce {
+                active: HardwareProfile::Balanced,
+                scheduled: None,
+                webrtc,
+            })
+        );
+        assert_eq!(
+            tuner(&pipeline).profile_tuning(),
+            HardwareProfile::Balanced.tuning(&twelve_core_machine(), webrtc)
+        );
+        assert_eq!(
+            tuner(&pipeline).profile_tuning().memory_plan.webrtc_counted,
+            webrtc
+        );
+        assert_limits_of(&pipeline, HardwareProfile::Balanced);
+    }
+}
+
+// A save that changes the WebRTC setting re-applies the tuning once, on the
+// pipeline's turn; a save with the setting it already holds posts nothing.
+#[tokio::test]
+async fn a_webrtc_change_reapplies_the_tuning_once() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
+    let queue = Arc::clone(&shared(&pipeline).queue);
+    let in_force = |webrtc| {
+        Some(HardwareProfileInForce {
+            active: HardwareProfile::Balanced,
+            scheduled: None,
+            webrtc,
+        })
+    };
+    assert_eq!(
+        shared(&pipeline).hardware_profile_in_force(),
+        in_force(false)
+    );
+
+    // The same value posts nothing.
+    report_all(&pipeline);
+    let before = queue.revision();
+    handle(&pipeline).set_webrtc(false);
+    assert_eq!(queue.revision(), before);
+
+    // A change is recorded at once and applied on the pipeline's turn.
+    handle(&pipeline).set_webrtc(true);
+    assert_eq!(queue.revision(), before + 1);
+    assert_eq!(
+        shared(&pipeline).hardware_profile_in_force(),
+        in_force(false)
+    );
+    apply_intents(&mut pipeline).await;
+    assert_eq!(
+        shared(&pipeline).hardware_profile_in_force(),
+        in_force(true)
+    );
+    assert_limits_of(&pipeline, HardwareProfile::Balanced);
+    assert_eq!(
+        tuner(&pipeline).profile_tuning(),
+        HardwareProfile::Balanced.tuning(&twelve_core_machine(), true)
+    );
+    let applied = profile_grant(&pipeline).pool();
+    let after_apply = queue.revision();
+
+    // Saving it on again posts nothing, and a later turn re-applies nothing.
+    handle(&pipeline).set_webrtc(true);
+    assert_eq!(queue.revision(), after_apply);
+    apply_intents(&mut pipeline).await;
+    assert!(Arc::ptr_eq(&applied, &profile_grant(&pipeline).pool()));
+
+    // Back off, the tuning returns to the one it started with.
+    handle(&pipeline).set_webrtc(false);
+    apply_intents(&mut pipeline).await;
+    assert_eq!(
+        shared(&pipeline).hardware_profile_in_force(),
+        in_force(false)
+    );
+    assert_eq!(
+        tuner(&pipeline).profile_tuning(),
+        HardwareProfile::Balanced.tuning(&twelve_core_machine(), false)
+    );
 }
 
 // The holds keep exactly what their settings resolve to under every profile:
@@ -104,6 +197,7 @@ async fn a_scheduled_profile_overrides_the_choice_until_the_schedule_lets_go() {
         Some(HardwareProfileInForce {
             active: HardwareProfile::Efficient,
             scheduled: Some(HardwareProfile::Efficient),
+            webrtc: false,
         })
     );
     assert_eq!(scheduled_limit(&pipeline), Some(128 * 1024));
@@ -121,6 +215,7 @@ async fn a_scheduled_profile_overrides_the_choice_until_the_schedule_lets_go() {
         Some(HardwareProfileInForce {
             active: HardwareProfile::Balanced,
             scheduled: None,
+            webrtc: false,
         })
     );
 }
@@ -143,6 +238,7 @@ async fn a_scheduled_profile_the_machine_cannot_honour_is_skipped() {
         Some(HardwareProfileInForce {
             active: HardwareProfile::Balanced,
             scheduled: None,
+            webrtc: false,
         })
     );
 
@@ -207,8 +303,8 @@ async fn a_profile_change_reaches_the_next_run_and_not_the_running_one() {
     open_first.send(()).unwrap();
     let first_budget = heard.recv().unwrap();
 
-    let balanced = HardwareProfile::Balanced.tuning(tuner(&pipeline).system_profile());
-    let efficient = HardwareProfile::Efficient.tuning(tuner(&pipeline).system_profile());
+    let balanced = HardwareProfile::Balanced.tuning(tuner(&pipeline).system_profile(), false);
+    let efficient = HardwareProfile::Efficient.tuning(tuner(&pipeline).system_profile(), false);
     assert_eq!(
         lent(&first_budget),
         (
@@ -326,6 +422,7 @@ async fn a_repair_runs_inside_a_pool_as_wide_as_its_grant() {
         20,
         None,
         machine,
+        false,
     )
     .await;
     for profile in [
@@ -377,6 +474,7 @@ async fn a_hard_stop_holds_only_to_memory_read_from_the_machine() {
         20,
         None,
         guessed,
+        false,
     )
     .await;
     let grant = profile_grant(&pipeline);
@@ -385,6 +483,6 @@ async fn a_hard_stop_holds_only_to_memory_read_from_the_machine() {
     // What the guessed size feeds elsewhere is as before.
     assert_eq!(
         tuner(&pipeline).profile_tuning(),
-        HardwareProfile::Balanced.tuning(&twelve_core_machine())
+        HardwareProfile::Balanced.tuning(&twelve_core_machine(), false)
     );
 }

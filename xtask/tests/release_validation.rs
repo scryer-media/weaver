@@ -164,8 +164,8 @@ fn static_publish_validation_still_rejects_missing_platforms() {
     let tools = ValidationTools::new();
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/deploy.yml")).unwrap();
     let invalid = workflow.replace(
+        "platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/386",
         "platforms: linux/amd64,linux/arm64",
-        "platforms: linux/amd64",
     );
     assert_ne!(invalid, workflow);
     let workflow_path = tools.temp.path().join("deploy.yml");
@@ -178,7 +178,8 @@ fn static_publish_validation_still_rejects_missing_platforms() {
         .unwrap();
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("must cover linux/amd64 and linux/arm64")
+        String::from_utf8_lossy(&output.stderr)
+            .contains("must cover linux/amd64, linux/arm64, linux/arm/v7 and linux/386")
     );
     tools.assert_no_docker();
 }
@@ -195,7 +196,7 @@ fn full_publish_validation_keeps_the_docker_build_check() {
     let call = fs::read_to_string(tools.temp.path().join("docker.log")).unwrap();
     assert!(call.starts_with("buildx build --check "), "{call}");
     assert!(
-        call.contains("--platform linux/amd64,linux/arm64"),
+        call.contains("--platform linux/amd64,linux/arm64,linux/arm/v7,linux/386"),
         "{call}"
     );
 }

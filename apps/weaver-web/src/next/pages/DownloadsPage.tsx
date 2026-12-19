@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { useShortPhone } from "@/lib/android-layout";
 import {
   memo,
   useCallback,
@@ -9,9 +10,14 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent,
 } from "react";
-import { useNavigate } from "react-router";
+import {
+  androidOpenPending,
+  subscribeAndroidOpen,
+  takeAndroidOpen,
+} from "@/lib/android-bridge";
 import {
   useClient,
   useMutation,
@@ -104,7 +110,12 @@ import {
   type QueueTab,
 } from "../data/queue-page";
 import { useQueuePage } from "../data/use-live-queue";
-import { EM_DASH, formatDayClock, formatSize } from "../data/format";
+import {
+  EM_DASH,
+  formatDayClock,
+  formatSize,
+  splitSpeed,
+} from "../data/format";
 import { ratePhase } from "../data/phase-bars";
 import {
   categoryFacets,
@@ -124,6 +135,22 @@ import {
 } from "../data/status";
 import { countLabel } from "../i18n/labels";
 import { NextShell } from "../shell/NextShell";
+import { useReport } from "../shell/use-report";
+import { PhoneChips, PhoneSortChip } from "../components/phone-chips";
+import { Dialog } from "../components/Dialog";
+import {
+  PhoneIconButton,
+  PhoneSelectedCount,
+  PhoneTopBar,
+} from "../shell/PhoneShell";
+import { usePhone } from "../components/use-phone";
+import { useTouchLayout } from "../components/use-touch-layout";
+import { DownloadCard } from "./downloads/DownloadCard";
+import { JobDetail } from "./JobDetailPage";
+import { useJobPane } from "../components/use-job-pane";
+import { useJobPanes } from "../components/use-panes";
+import { HoldStrip } from "../components/HoldStrip";
+import { PanelFrame } from "../shell/PhoneShell";
 import {
   AttentionBlock,
   CategoryListBlock,
@@ -145,6 +172,7 @@ import {
   stillFilesMissing,
 } from "../features/torrents/FilesMissingDialog";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
+import { copyMagnetLinks } from "../features/torrents/copy-magnet";
 import { useTorrentSummaries } from "../data/use-torrents";
 import {
   useTorrentAddsOffered,
@@ -179,6 +207,7 @@ type BulkReport = "paused" | "resumed" | "priority" | "category" | "cancelled";
 /** The statuses a global pause or a download block holds back. */
 const HELD_BACK_STATUSES = new Set(["DOWNLOADING", "QUEUED", "PROPAGATING"]);
 const NO_ETAS: ReadonlyMap<number, string> = new Map();
+const NO_IDS: readonly number[] = [];
 
 /** What a batch mutation answers. */
 interface BatchResult {
@@ -393,6 +422,7 @@ export function DownloadsPage() {
     torrentsResumeAt,
     downloadBlock,
     diskVolumes,
+    torrentDownSpeed,
   } = useNextData();
   // The ETA's cap; 0 is none.
   const speedLimit = useSpeedLimitInForce().inForce ?? 0;
@@ -421,6 +451,22 @@ export function DownloadsPage() {
   const [droppedFiles, setDroppedFiles] = useState<readonly File[] | null>(
     null,
   );
+  // A link the Android or desktop app handed over, for the dialog's link field.
+  const [handedLink, setHandedLink] = useState<string | null>(null);
+  // What the Android or desktop app hands over opens the Add dialog, one dialog's worth at
+  // a time; anything more waits until it closes. The person still confirms.
+  const handedOver = useSyncExternalStore(
+    subscribeAndroidOpen,
+    androidOpenPending,
+    () => 0,
+  );
+  useEffect(() => {
+    if (handedOver === 0 || uploadOpen) return;
+    const { files, link } = takeAndroidOpen();
+    setDroppedFiles(files.length > 0 ? files : null);
+    setHandedLink(link);
+    setUploadOpen(true);
+  }, [handedOver, uploadOpen]);
   const [dropping, setDropping] = useState(false);
   // dragenter and dragleave fire for every child the pointer crosses, so the
   // highlight tracks how deep inside the pane the drag is, not the last event.
@@ -445,19 +491,13 @@ export function DownloadsPage() {
   // The torrent whose Resume found its files missing.
   const [filesMissingId, setFilesMissingId] = useState<number | null>(null);
   const [, recheckTorrent] = useMutation(RECHECK_TORRENT_MUTATION);
-  const navigate = useNavigate();
-  // A double-clicked row opens the job's own screen, where the inspector's detail link goes.
-  const openJob = useCallback(
-    (id: number) => void navigate(`/jobs/${id}`),
-    [navigate],
-  );
   // A selection batch the daemon refused because the queue moved since the
   // operator confirmed it: the count it matches now, and the batch to run again.
   const [reconfirm, setReconfirm] = useState<{
     matched: number;
     run: () => void;
   } | null>(null);
-  const [report, setReport] = useState<string | null>(null);
+  const [report, setReport, reportId] = useReport();
 
   const client = useClient();
 
@@ -632,6 +672,24 @@ export function DownloadsPage() {
 
   const visibleGroups = DOWNLOAD_GROUP_ORDER.filter(
     (group) => grouped.get(group)!.length > 0,
+  );
+  // The cards in the order they are drawn, for the job beside them on a
+  // tablet; nothing is sorted for it anywhere else.
+  const jobPanes = useJobPanes();
+  const etaSort = sort === "eta" ? etaById : null;
+  const listedIds = useMemo(
+    () =>
+      jobPanes
+        ? DOWNLOAD_GROUP_ORDER.flatMap((group) =>
+            sortJobs(grouped.get(group)!, sort, etaSort).map((job) => job.id),
+          )
+        : NO_IDS,
+    [jobPanes, grouped, sort, etaSort],
+  );
+  // Rows that came, not a failed or outdated answer, say which jobs are listed.
+  const pane = useJobPane(
+    listedIds,
+    !page.isLoading && page.error === null && !page.stale,
   );
 
   const selected = jobs.find((job) => job.id === selectedId) ?? null;
@@ -891,6 +949,20 @@ export function DownloadsPage() {
       >
         {t("table.category")}
       </BulkMenu>
+      {/* Every match holds no ids to read links for; it copies ticked rows only. */}
+      {torrentsOn && !allMatching ? (
+        <BulkButton
+          icon="copy"
+          testId={torrentTestIds.bulkCopyMagnet}
+          onClick={() =>
+            void copyMagnetLinks(client, [...picked], t).then((outcome) =>
+              setReport(outcome.message),
+            )
+          }
+        >
+          {t("next.torrent.copyMagnet")}
+        </BulkButton>
+      ) : null}
       <BulkButton
         icon="cancelDownload"
         tone="danger"
@@ -928,7 +1000,7 @@ export function DownloadsPage() {
         },
       );
     },
-    [client, pauseJob, refreshQueue, resumeJob],
+    [client, pauseJob, refreshQueue, resumeJob, setReport],
   );
   const askCancelRow = useCallback(
     (id: number) =>
@@ -977,17 +1049,22 @@ export function DownloadsPage() {
       ? t("jobs.serverQuotaBadge")
       : t("jobs.egressQuotaBadge");
 
-  // A speed test holds the queue on its own, apart from a pause.
+  // A speed test, and a device off Wi-Fi, hold the queue apart from a pause.
+  const offWifi = downloadBlock.kind === "WIFI";
   const heldBy =
     downloadBlock.kind === "SPEED_TEST"
       ? t("jobs.speedTestBadge")
-      : t("next.downloads.waitPaused");
+      : offWifi
+        ? t("jobs.wifiBadge")
+        : t("next.downloads.waitPaused");
+  // Resuming does not bring Wi-Fi back, so the control offers the pause.
+  const weaverPaused = isPaused && !offWifi;
 
   /** What stands in for time left while a download is held; null when it is not. */
   const heldValue = useCallback(
     (job: JobData): string | null => {
       if (statusToken(job.status) === "paused")
-        return t("next.downloads.waitPaused");
+        return offWifi ? heldBy : t("next.downloads.waitPaused");
       if (HELD_BACK_STATUSES.has(job.status)) {
         if (blocked) return blockEta;
         if (isPaused) return heldBy;
@@ -997,7 +1074,7 @@ export function DownloadsPage() {
       }
       return null;
     },
-    [blockEta, blocked, heldBy, isPaused, t, torrentsPaused],
+    [blockEta, blocked, heldBy, isPaused, offWifi, t, torrentsPaused],
   );
   const holdValue = useCallback(
     (job: JobData): string | null =>
@@ -1010,9 +1087,234 @@ export function DownloadsPage() {
     [t, diskVolumes],
   );
 
+  // A phone held sideways has the pager at the end of the list, not under it.
+  const shortPhone = useShortPhone();
+  // A phone has the add button over the list; a tablet has Add in its rail.
+  const phone = usePhone();
+  // In the touch layout the queue is cards, the tabs are chips at the top of
+  // the list, and the pager ends the list.
+  const touch = useTouchLayout();
+  const [searchShown, setSearchShown] = useState(false);
+  // The top bar folds to one line once the list scrolls.
+  const [scrolled, setScrolled] = useState(false);
+  const [phoneMenu, setPhoneMenu] = useState<"sort" | "priority" | null>(null);
+  const [selectionSheet, setSelectionSheet] = useState(false);
+  const pagerAtEnd = touch || shortPhone;
+  const pager = (
+    <Pagination
+      pageIndex={clampedPage}
+      pageCount={pageCount}
+      onPage={(next) =>
+        setPageIndex(Math.max(0, Math.min(pageCount - 1, next)))
+      }
+      pageSize={pageSize}
+      pageSizes={PAGE_SIZES}
+      onPageSize={(next) => reset(() => setPageSize(next))}
+      total={page.totalCount}
+    />
+  );
+
+  const queueTabs = [
+    {
+      id: "all" as const,
+      label: t("history.filterAll"),
+      count: tabCounts.all,
+    },
+    {
+      id: "downloading" as const,
+      label: t("next.downloads.tabDownloading"),
+      count: tabCounts.downloading,
+    },
+    ...(torrentsOn
+      ? [
+          {
+            id: "seeding" as const,
+            label: t("next.downloads.tabSeeding"),
+            count: tabCounts.seeding,
+          },
+        ]
+      : []),
+    {
+      id: "queued" as const,
+      label: t("status.queued"),
+      count: tabCounts.queued,
+    },
+    {
+      id: "paused" as const,
+      label: t("status.paused"),
+      count: tabCounts.paused,
+    },
+  ];
+  const sortLabel = t(
+    SORT_OPTIONS.find((option) => option.value === sort)!.label,
+  );
+  const leftLine =
+    remainingBytes > 0
+      ? `${t("next.downloads.leftShort", { size: formatSize(remainingBytes) })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`
+      : page.isLoading
+        ? t("next.downloads.fetchingQueue")
+        : tabCounts.all === 0
+          ? t("next.downloads.queueClear")
+          : // With nothing left to fetch, a job may still be unpacking.
+            tabCounts.paused === tabCounts.all
+            ? t("status.paused")
+            : t("next.downloads.leftShort", { size: formatSize(0) });
+  const phoneSpeed = splitSpeed(
+    (weaverPaused ? 0 : speed) + (torrentsOn ? torrentDownSpeed : 0),
+  );
+
   return (
     <NextShell
       title={t("next.nav.downloads")}
+      aside={
+        pane.openId === null ? undefined : (
+          <JobDetail
+            key={pane.openId}
+            jobId={pane.openId}
+            Frame={PanelFrame}
+            beside={pane.panes}
+            onBack={pane.close}
+            onGone={pane.onGone}
+          />
+        )
+      }
+      asideOnly={!pane.panes}
+      onAdd={() => setUploadOpen(true)}
+      phoneBar={
+        pickedCount > 0 ? (
+          <PhoneTopBar
+            overflow={false}
+            actions={
+              <>
+                <PhoneIconButton
+                  icon="pause"
+                  label={t("action.pause")}
+                  disabled={bulkBusy}
+                  onClick={() => void pausePicked()}
+                />
+                <div className="relative">
+                  <PhoneIconButton
+                    icon="priority"
+                    label={t("next.downloads.setPriority")}
+                    disabled={bulkBusy}
+                    aria-haspopup="menu"
+                    aria-expanded={phoneMenu === "priority"}
+                    data-wv-menu-trigger=""
+                    onClick={() =>
+                      setPhoneMenu(phoneMenu === "priority" ? null : "priority")
+                    }
+                  />
+                  <Menu
+                    open={phoneMenu === "priority"}
+                    onDismiss={() => setPhoneMenu(null)}
+                    label={t("next.downloads.setPriority")}
+                    className="top-12 right-0 w-[200px]"
+                  >
+                    {priorityOptions.map((option) => (
+                      <MenuItem
+                        key={option.value}
+                        onSelect={() => {
+                          setPhoneMenu(null);
+                          void setPickedPriority(option.value);
+                        }}
+                      >
+                        {option.label}
+                      </MenuItem>
+                    ))}
+                  </Menu>
+                </div>
+                <PhoneIconButton
+                  icon="cancelDownload"
+                  label={t("action.cancel")}
+                  tone="danger"
+                  disabled={bulkBusy}
+                  onClick={() => setConfirmCancel(true)}
+                />
+                <PhoneIconButton
+                  icon="moreActions"
+                  label={t("next.common.moreActions")}
+                  onClick={() => setSelectionSheet(true)}
+                />
+              </>
+            }
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <PhoneIconButton
+                icon="close"
+                label={t("next.common.clear")}
+                onClick={clearPicked}
+              />
+              <PhoneSelectedCount
+                label={t("bulk.selected", { count: pickedCount })}
+                count={pickedCount}
+              />
+            </div>
+          </PhoneTopBar>
+        ) : (
+          <PhoneTopBar
+            actions={
+              <>
+                <PhoneIconButton
+                  icon={weaverPaused ? "resume" : "pause"}
+                  label={t(
+                    weaverPaused ? WEAVER_PAUSE.resume : WEAVER_PAUSE.pause,
+                  )}
+                  tone={weaverPaused ? "warn" : "fg"}
+                  onClick={() =>
+                    void (weaverPaused ? resumeAll({}) : pauseAll({}))
+                  }
+                  testId={
+                    weaverPaused
+                      ? WEAVER_PAUSE.testIds.resume
+                      : WEAVER_PAUSE.testIds.pause
+                  }
+                />
+                <PhoneIconButton
+                  icon="search"
+                  label={t("next.downloads.search")}
+                  aria-expanded={searchShown || query !== ""}
+                  onClick={() => {
+                    if (searchShown || query !== "") {
+                      reset(() => setQuery(""));
+                      setSearchShown(false);
+                    } else {
+                      setSearchShown(true);
+                    }
+                  }}
+                  testId={testIds.queueSearchOpen}
+                />
+              </>
+            }
+          >
+            <h1
+              aria-label={`${t("next.nav.downloads")}, ${phoneSpeed.value} ${phoneSpeed.unit}`}
+              className={cn(
+                "m-0 flex min-w-0 flex-1",
+                scrolled
+                  ? "items-baseline gap-3"
+                  : "flex-col items-start gap-px",
+              )}
+            >
+              <span
+                className={cn(
+                  "font-wv-mono font-semibold tracking-[-0.02em] whitespace-nowrap",
+                  scrolled
+                    ? "text-[20px] leading-[26px]"
+                    : "text-[27px] leading-[30px]",
+                )}
+              >
+                {phoneSpeed.value}
+                <span className="ml-[7px] text-[14px] font-normal tracking-normal text-wv-muted">
+                  {phoneSpeed.unit}
+                </span>
+              </span>
+              <span className="min-w-0 truncate font-wv-mono text-[13px] leading-[17px] text-wv-muted">
+                {leftLine}
+              </span>
+            </h1>
+          </PhoneTopBar>
+        )
+      }
       // On a phone the queue gets the screen: the controls wait behind one
       // button, which shows a hold or an active search while they are away.
       controlsFlyout={{
@@ -1032,7 +1334,7 @@ export function DownloadsPage() {
                 pauseLabel: t(WEAVER_PAUSE.pause),
                 resumeLabel: t(WEAVER_PAUSE.resume),
                 resumingInKey: WEAVER_PAUSE.resumingIn,
-                paused: isPaused,
+                paused: weaverPaused,
                 resumeAt,
                 onPause: (resumeAfterSecs) =>
                   void pauseAll({ resumeAfterSecs }),
@@ -1076,7 +1378,7 @@ export function DownloadsPage() {
           />
           <PauseControl
             target={WEAVER_PAUSE}
-            paused={isPaused}
+            paused={weaverPaused}
             resumeAt={resumeAt}
             onPause={(resumeAfterSecs) => void pauseAll({ resumeAfterSecs })}
             onResume={() => void resumeAll({})}
@@ -1135,8 +1437,8 @@ export function DownloadsPage() {
       railFooter={<ProvidersBlock />}
       beforeContent={
         <>
-          {/* The time to finish and the disks give way to the queue on a phone. */}
-          <div className="flex flex-none border-b border-wv-hairline bg-wv-app max-sm:hidden">
+          {/* The time to finish and the disks give way to the queue on a touch screen. */}
+          <div className="wv-summary flex flex-none border-b border-wv-hairline bg-wv-app wv-touch:hidden">
             <MetricCell
               eyebrow={t("next.downloads.completeIn")}
               value={
@@ -1161,37 +1463,8 @@ export function DownloadsPage() {
           </div>
 
           <Tabs
-            tabs={[
-              {
-                id: "all" as const,
-                label: t("history.filterAll"),
-                count: tabCounts.all,
-              },
-              {
-                id: "downloading" as const,
-                label: t("next.downloads.tabDownloading"),
-                count: tabCounts.downloading,
-              },
-              ...(torrentsOn
-                ? [
-                    {
-                      id: "seeding" as const,
-                      label: t("next.downloads.tabSeeding"),
-                      count: tabCounts.seeding,
-                    },
-                  ]
-                : []),
-              {
-                id: "queued" as const,
-                label: t("status.queued"),
-                count: tabCounts.queued,
-              },
-              {
-                id: "paused" as const,
-                label: t("status.paused"),
-                count: tabCounts.paused,
-              },
-            ]}
+            className="wv-touch:hidden"
+            tabs={queueTabs}
             active={tab}
             onSelect={(next) => reset(() => setTab(next))}
             testId="queue"
@@ -1252,7 +1525,20 @@ export function DownloadsPage() {
           />
 
           {/* From xl the actions sit in the tab row instead; below it there is no room. */}
-          {pickedCount === 0 ? null : (
+          {touch && (searchShown || query !== "") ? (
+            <div className="flex-none bg-wv-chrome px-4 pb-3">
+              <TextField
+                label={t("next.downloads.search")}
+                placeholder={t("next.downloads.search")}
+                mono={false}
+                autoFocus
+                value={query}
+                onChange={(next) => reset(() => setQuery(next))}
+                className="w-full"
+              />
+            </div>
+          ) : null}
+          {pickedCount === 0 || touch ? null : (
             <BulkBar
               count={pickedCount}
               onClear={clearPicked}
@@ -1263,19 +1549,8 @@ export function DownloadsPage() {
           )}
         </>
       }
-      afterContent={
-        <Pagination
-          pageIndex={clampedPage}
-          pageCount={pageCount}
-          onPage={(next) =>
-            setPageIndex(Math.max(0, Math.min(pageCount - 1, next)))
-          }
-          pageSize={pageSize}
-          pageSizes={PAGE_SIZES}
-          onPageSize={(next) => reset(() => setPageSize(next))}
-          total={page.totalCount}
-        />
-      }
+      afterContent={pagerAtEnd ? undefined : pager}
+      statusNoteId={reportId}
       statusNote={report ?? undefined}
       statusRight={
         pageCount > 1
@@ -1325,8 +1600,46 @@ export function DownloadsPage() {
         {/* The rows lay out by the list's own width, which the inspector beside it takes from. */}
         <div
           aria-busy={showingStale}
-          className={`@container flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list${showingStale ? " opacity-60" : ""}`}
+          onScroll={
+            touch
+              ? (event) => {
+                  const next = event.currentTarget.scrollTop > 24;
+                  if (next !== scrolled) setScrolled(next);
+                }
+              : undefined
+          }
+          className={cn(
+            "@container flex min-h-0 flex-1 flex-col overflow-y-auto",
+            touch ? "gap-2 px-3 pb-24" : "bg-wv-list",
+            showingStale && "opacity-60",
+          )}
         >
+          <HoldStrip />
+          {touch ? (
+            <PhoneChips
+              name="queue"
+              tabs={queueTabs}
+              active={tab}
+              onSelect={(next) => reset(() => setTab(next))}
+              sort={
+                <PhoneSortChip
+                  open={phoneMenu === "sort"}
+                  onOpen={(open) => setPhoneMenu(open ? "sort" : null)}
+                  label={`${t("next.downloads.sortBy")} ${sortLabel}`}
+                  menuLabel={t("next.downloads.sortMenu")}
+                  options={SORT_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: t(option.label),
+                  }))}
+                  selected={sort}
+                  onSelect={(next) => {
+                    reset(() => setSort(next));
+                    setPhoneMenu(null);
+                  }}
+                />
+              }
+            />
+          ) : null}
           {page.isLoading ? (
             <EmptyState
               loading
@@ -1337,6 +1650,7 @@ export function DownloadsPage() {
             <EmptyState
               centered
               testId={testIds.queueEmpty}
+              help
               title={t("next.downloads.emptyTitle")}
               body={t(
                 torrentAdds
@@ -1364,24 +1678,33 @@ export function DownloadsPage() {
                   rows={grouped.get(group)!}
                   sort={sort}
                   etaById={sort === "eta" ? etaById : null}
-                  selectedId={selectedId}
+                  selectedId={touch ? pane.openId : selectedId}
                   picked={picked}
                   onToggleGroup={toggleGroup}
                   onSelect={toggleSelected}
-                  onOpen={openJob}
+                  onOpen={pane.open}
                   onPick={togglePicked}
                   statusLabel={statusLabel}
                   onPause={pauseRow}
                   onCancel={askCancelRow}
                   torrents={torrents}
                   seedingColumn={seedingColumn}
+                  offWifi={offWifi}
                   heldOf={heldValue}
                   holdOf={holdValue}
                   diskOf={diskValue}
+                  phone={touch}
                 />
               ))}
             </QueueEtaContext>
           )}
+          {pagerAtEnd &&
+          // Cards draw the pager only when the list can have pages.
+          !(touch && page.totalCount <= Math.min(...PAGE_SIZES)) ? (
+            <div className={cn("mt-auto flex-none", touch && "-mx-3")}>
+              {pager}
+            </div>
+          ) : null}
         </div>
         {dropping ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center border border-dashed border-wv-accent bg-wv-selected">
@@ -1395,6 +1718,38 @@ export function DownloadsPage() {
           </div>
         ) : null}
       </div>
+
+      {phone && pickedCount === 0 ? (
+        <button
+          type="button"
+          aria-label={t("next.addNzb.title")}
+          data-testid={torrentTestIds.addOpen}
+          onClick={() => setUploadOpen(true)}
+          className="absolute right-4 bottom-4 z-10 flex size-[60px] cursor-pointer items-center justify-center rounded-wv-fab bg-wv-accent text-wv-on-accent shadow-wv-float"
+        >
+          <Icon name="add" size={28} />
+        </button>
+      ) : null}
+
+      {touch ? (
+        <Dialog
+          open={selectionSheet}
+          title={t("bulk.selected", { count: pickedCount })}
+          onDismiss={() => setSelectionSheet(false)}
+        >
+          <div
+            className="flex flex-col gap-2 px-4 pb-3 [&_button]:w-full [&_button]:justify-start"
+            onClick={(event) => {
+              // A plain action closes the sheet; a menu stays open to be chosen from.
+              const button = (event.target as HTMLElement).closest("button");
+              if (button && button.getAttribute("aria-haspopup") === null)
+                setSelectionSheet(false);
+            }}
+          >
+            {bulkActions}
+          </div>
+        </Dialog>
+      ) : null}
 
       {selected === null ? null : (
         <DownloadInspector
@@ -1480,8 +1835,10 @@ export function DownloadsPage() {
         other={{
           label: t("next.inspector.openDetail"),
           onConfirm: () => {
-            if (filesMissingId !== null)
-              void navigate(`/jobs/${filesMissingId}`);
+            const id = filesMissingId;
+            if (id === null) return;
+            setFilesMissingId(null);
+            pane.open(id);
           },
         }}
       />
@@ -1514,9 +1871,11 @@ export function DownloadsPage() {
       <AddNzbDialog
         open={uploadOpen}
         initialFiles={droppedFiles}
+        initialLink={handedLink}
         onClose={() => {
           setUploadOpen(false);
           setDroppedFiles(null);
+          setHandedLink(null);
         }}
       />
     </NextShell>
@@ -1554,12 +1913,16 @@ interface QueueGroupProps {
   statusLabel: (status: string) => string;
   onPause: (id: number, paused: boolean) => void;
   onCancel: (id: number) => void;
+  /** The device's Wi-Fi holds the whole queue, so no resume moves its rows. */
+  offWifi: boolean;
   heldOf: (job: JobData) => string | null;
   holdOf: (job: JobData) => string | null;
   /** What the download is doing with its disk, in full, while the row shows it. */
   diskOf: (job: JobData) => string | null;
   torrents: ReadonlyMap<number, TorrentSummaryData>;
   seedingColumn: boolean;
+  /** Draw cards with no heading, for a phone. */
+  phone: boolean;
 }
 
 /**
@@ -1582,11 +1945,13 @@ const QueueGroup = memo(function QueueGroup({
   statusLabel,
   onPause,
   onCancel,
+  offWifi,
   heldOf,
   holdOf,
   diskOf,
   torrents,
   seedingColumn,
+  phone,
 }: QueueGroupProps) {
   const t = useTranslate();
   const sorted = sortJobs(rows, sort, etaById);
@@ -1594,6 +1959,46 @@ const QueueGroup = memo(function QueueGroup({
     const key = torrentStateLabelKey(torrent?.state);
     return key ? t(key) : null;
   };
+  if (phone) {
+    const selecting = picked.size > 0;
+    return (
+      <>
+        {sorted.map((job) => {
+          const disk = diskOf(job);
+          return (
+            <DownloadCard
+              key={job.id}
+              job={job}
+              picked={picked.has(job.id)}
+              open={selectedId === job.id}
+              selecting={selecting}
+              onPick={onPick}
+              onOpen={onOpen}
+              onPause={onPause}
+              statusLabel={statusLabel}
+              held={heldOf(job)}
+              hold={
+                stateLabel(torrents.get(job.id)) ??
+                holdOf(job) ??
+                (disk ? t("next.status.diskShort") : null)
+              }
+              seeding={seedingOf(torrents.get(job.id))}
+              statusTitle={
+                job.status === "PROPAGATING" &&
+                job.downloadRetryAtEpochMs != null
+                  ? t("next.status.propagationUntil", {
+                      time: new Date(
+                        job.downloadRetryAtEpochMs,
+                      ).toLocaleString(),
+                    })
+                  : (disk ?? undefined)
+              }
+            />
+          );
+        })}
+      </>
+    );
+  }
   return (
     <section className="flex flex-none flex-col">
       <SectionHeader
@@ -1604,6 +2009,7 @@ const QueueGroup = memo(function QueueGroup({
             })}
             checked={rows.every((job) => picked.has(job.id))}
             onChange={() => onToggleGroup(group)}
+            className="wv-hit [--wv-hit-b:8px] [--wv-hit-t:8px]"
           />
         }
         label={t(DOWNLOAD_GROUP_LABEL[group])}
@@ -1611,7 +2017,9 @@ const QueueGroup = memo(function QueueGroup({
         note={
           DOWNLOAD_GROUP_NOTE[group] === null
             ? undefined
-            : t(DOWNLOAD_GROUP_NOTE[group])
+            : offWifi && group === "paused"
+              ? t("next.attention.waitingForWifi")
+              : t(DOWNLOAD_GROUP_NOTE[group])
         }
       />
       {sorted.map((job) => {

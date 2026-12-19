@@ -1,0 +1,262 @@
+# Public torrent swarm gate (the release gate's swarm-public flow).
+#
+# Layered onto docker-compose.yml in the flow's compose project. The flow
+# exports SWARM_RUN_DIR, a directory of this run that internal/swarmrig
+# prepares before the stack starts; every client's data and every capture is
+# a bind mount under it.
+#
+# Every BitTorrent packet travels on `swarm`, an internal network with no
+# route out. The clients (three qBittorrents, rqbit, Transmission and eight
+# DHT-only Transmission nodes), the tracker and the web seed sit on it alone;
+# Weaver sits on it and on the project's default network. The Transmissions
+# add an on-link default route (services/swarm-transmission/start.sh); the
+# network still forwards nothing out. The harness
+# reaches the clients' control APIs through swarm-api, the one container on
+# both networks besides Weaver, with one engine-assigned port on 127.0.0.1 per
+# API. No container name, network name or host port is fixed.
+#
+# swarm-capture runs in Weaver's network namespace and records every flow
+# Weaver opens on either network, and every BitTorrent, DHT, tracker and web
+# seed message it can decode; swarm-qbt-b-capture and
+# swarm-transmission-capture do the same for qbt-b and Transmission.
+
+networks:
+  swarm:
+    internal: true
+  # The web seed's network. A web seed a torrent names is asked only at a
+  # public address, so it sits in 198.18.0.0/15, the range set aside for
+  # network tests (RFC 2544), which Weaver takes for public. The network is
+  # closed like the swarm's: nothing on it reaches or is reached from outside.
+  swarm-web:
+    internal: true
+    ipam:
+      config:
+        - subnet: 198.18.53.0/24
+
+x-qbittorrent: &qbittorrent
+  image: ${PTR_QBITTORRENT_IMAGE:-ptr-qbittorrent:local}
+  pull_policy: never
+  build:
+    context: ./services/ptr-qbittorrent
+    args:
+      QBITTORRENT_BASE_IMAGE: qbittorrentofficial/qbittorrent-nox:5.3.0-2@sha256:43b2d352cf76330a7ca34c7320b9b74227d6f31e662e0e123d0457206b09a7ea
+  networks: [swarm]
+
+x-qbittorrent-env: &qbittorrent-env
+  QBITTORRENT_LISTEN_PORT: "6881"
+  QBITTORRENT_ENCRYPTION: "allow"
+  QBITTORRENT_DHT: "true"
+  QBITTORRENT_PEX: "true"
+  QBITTORRENT_LSD: "false"
+  QBITTORRENT_BT_PROTOCOL: "tcp"
+  QBITTORRENT_RESOLVE_PEER_COUNTRIES: "false"
+  QBITTORRENT_WEBUI_HOST_HEADER_VALIDATION: "false"
+
+x-transmission: &transmission
+  image: lscr.io/linuxserver/transmission:4.1.4-r0-ls373@sha256:54d90761b75cac1c2af6901ce6edaac037cbd77ce8624236321e33154602f76a
+  pull_policy: never
+  networks: [swarm]
+  # start.sh adds the default route as root, then drops to nobody.
+  cap_add: [NET_ADMIN]
+  entrypoint: ["/bin/sh", "/swarm/start.sh"]
+  # The DHT's built-in bootstrap names (tr-dht.cc DefaultBootstraps) point
+  # at loopback; each daemon bootstraps from its dht.bootstrap.
+  extra_hosts:
+    - "dht.transmissionbt.com:127.0.0.1"
+    - "router.bittorrent.com:127.0.0.1"
+    - "dht.libtorrent.org:127.0.0.1"
+  depends_on: [weaver, swarm-qbt-a, swarm-qbt-b]
+
+services:
+  weaver:
+    networks: [default, swarm, swarm-web]
+    environment:
+      # The fixture tracker sits on a private address under a one-label name.
+      WEAVER_E2E_LOCAL_TRACKERS: "1"
+      # Weaver draws its listen port at random on a fresh database; the
+      # swarm's peers, DHT bootstrap lists and KRPC probes name it as
+      # swarmrig's weaverPeer, so it is pinned there. The direct route takes
+      # port slot 0, so it listens, and its DHT node binds, on this port.
+      WEAVER_TORRENT_PORT: "6881"
+    volumes:
+      # A torrent job's source must lie inside a folder downloads may be
+      # placed in (TorrentJobInput); swarmrig's weaverSrc.
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/weaver-src:/data/complete/swarm-src
+
+  swarm-capture:
+    image: ptr-tools:local
+    pull_policy: never
+    build: ./services/ptr-tools
+    network_mode: "service:weaver"
+    depends_on: [weaver]
+    cap_add: [NET_RAW, NET_ADMIN]
+    # Every TCP port is followed, so a BitTorrent handshake on any port is
+    # read; 8080 (tracker) and 80 (web seed) are decoded as HTTP.
+    command: ["sniff", "-swarm", "-out", "/capture/weaver.jsonl", "-http-ports", "8080,80"]
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/capture:/capture
+
+  swarm-qbt-a:
+    <<: *qbittorrent
+    environment:
+      <<: *qbittorrent-env
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/qbt-a:/qbittorrent-downloads
+
+  swarm-qbt-b:
+    <<: *qbittorrent
+    environment:
+      <<: *qbittorrent-env
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/qbt-b:/qbittorrent-downloads
+
+  # qbt-c learns peers only from what it is told: no DHT, no PEX, no LSD.
+  swarm-qbt-c:
+    <<: *qbittorrent
+    environment:
+      <<: *qbittorrent-env
+      QBITTORRENT_DHT: "false"
+      QBITTORRENT_PEX: "false"
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/qbt-c:/qbittorrent-downloads
+
+  swarm-qbt-b-capture:
+    image: ptr-tools:local
+    pull_policy: never
+    build: ./services/ptr-tools
+    network_mode: "service:swarm-qbt-b"
+    depends_on: [swarm-qbt-b]
+    cap_add: [NET_RAW, NET_ADMIN]
+    command: ["sniff", "-swarm", "-out", "/capture/qbt-b.jsonl", "-ports", "6881"]
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/capture:/capture
+
+  # rqbit, as the torrent lane runs it; trackers and the peers it is handed
+  # only.
+  swarm-rqbit:
+    image: ${E2E_TORRENT_PEER_IMAGE:-weaver-e2e-torrent-peer:local}
+    pull_policy: never
+    networks: [swarm]
+    command: ["--disable-dht", "--disable-lsd", "--disable-upnp-port-forward", "--http-api-listen-addr", "0.0.0.0:3030", "--listen-port", "6881", "server", "start", "--disable-persistence", "/payload"]
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/rqbit:/payload
+
+  # Transmission, run as the daemon alone over the settings.json and
+  # dht.bootstrap the run writes (internal/swarmrig/transmission.go); the
+  # image's init and environment are not used. start.sh adds an on-link
+  # default route, which Transmission needs before it sends any DHT
+  # message, and runs the daemon as nobody once its capture has started.
+  swarm-transmission:
+    <<: *transmission
+    depends_on: [weaver, swarm-qbt-a, swarm-qbt-b, swarm-dht-1, swarm-dht-2, swarm-dht-3, swarm-dht-4, swarm-dht-5, swarm-dht-6, swarm-dht-7, swarm-dht-8]
+    environment:
+      SWARM_CAPTURE_FILE: /capture/transmission.jsonl
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/transmission-config:/config
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/transmission:/downloads
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/capture:/capture:ro
+
+  swarm-transmission-capture:
+    image: ptr-tools:local
+    pull_policy: never
+    build: ./services/ptr-tools
+    network_mode: "service:swarm-transmission"
+    depends_on: [swarm-transmission]
+    cap_add: [NET_RAW, NET_ADMIN]
+    command: ["sniff", "-swarm", "-out", "/capture/transmission.jsonl", "-http-ports", "8080,80"]
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/capture:/capture
+
+  # DHT-only nodes: Transmission daemons that hold no torrent and only
+  # answer and route on the DHT, so the peer Transmission's table reaches
+  # the size at which it announces and searches (swarmrig dhtNodes).
+  swarm-dht-1:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-1-config:/config
+
+  swarm-dht-2:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-2-config:/config
+
+  swarm-dht-3:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-3-config:/config
+
+  swarm-dht-4:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-4-config:/config
+
+  swarm-dht-5:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-5-config:/config
+
+  swarm-dht-6:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-6-config:/config
+
+  swarm-dht-7:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-7-config:/config
+
+  swarm-dht-8:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-8-config:/config
+
+  # The torrent lane's fixture tracker, under three names: Weaver's tracker
+  # rules match a torrent by its tracker's host.
+  swarm-tracker:
+    image: ${E2E_WEAVER_PLAYWRIGHT_IMAGE:-weaver-e2e-playwright:local}
+    pull_policy: never
+    command: ["node", "tests/support/torrent-tracker-server.mjs"]
+    volumes:
+      - ./playwright-weaver/tests:/work/tests:ro
+    networks:
+      swarm:
+        aliases: [tracker, tracker-nopex, tracker-nodht, tracker-ssl]
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 2s
+      timeout: 2s
+      retries: 5
+
+  swarm-webseed:
+    image: docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417
+    pull_policy: never
+    networks:
+      swarm:
+        aliases: [webseed]
+      swarm-web: {}
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/webseed:/usr/share/nginx/html:ro
+
+  swarm-api:
+    image: docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417
+    pull_policy: never
+    networks: [default, swarm]
+    depends_on: [swarm-qbt-a, swarm-qbt-b, swarm-qbt-c, swarm-rqbit, swarm-tracker, swarm-transmission]
+    ports:
+      - "127.0.0.1::8081"
+      - "127.0.0.1::8082"
+      - "127.0.0.1::8083"
+      - "127.0.0.1::8084"
+      - "127.0.0.1::8085"
+      - "127.0.0.1::8086"
+    volumes:
+      - ./services/swarm-api/default.conf:/etc/nginx/conf.d/default.conf:ro

@@ -463,7 +463,8 @@ async fn a_posted_requests_answer_is_read_while_its_route_carries_it() {
     let url = reqwest::Url::parse(&format!("http://{addr}/sign-in")).unwrap();
     let method = ProviderMethod::PostJson(b"{\"ask\":1}".to_vec());
     let headers = [("x-test", "yes".to_owned())];
-    let answer = routed_post(
+    let (head_taken, head_was_taken) = tokio::sync::oneshot::channel();
+    let answer = weaver_server_net_runtime::vpn_providers::routed_post_seen(
         &runtime,
         "TEST",
         &url,
@@ -471,13 +472,13 @@ async fn a_posted_requests_answer_is_read_while_its_route_carries_it() {
         &headers,
         1024,
         reqwest::Client::builder,
+        move || head_taken.send(()).unwrap(),
     );
     let release = async {
         head_was_sent.await.unwrap();
-        // Let the client take the headers in before the rest is sent.
-        for _ in 0..64 {
-            tokio::task::yield_now().await;
-        }
+        // The client has the headers in, and has not read the body, before
+        // the rest is sent.
+        head_was_taken.await.unwrap();
         send_rest.send(()).unwrap();
     };
     let (answer, ()) = tokio::join!(answer, release);

@@ -24,22 +24,29 @@ members = [
     "server/crates/weaver-server-pipeline",
     "server/crates/weaver-server-orchestration",
     "server/crates/weaver-server-torrents",
+    "server/crates/weaver-server-posting-store",
+    "server/crates/weaver-server-posting",
+    "server/crates/weaver-server-torrent-create",
     "server/crates/weaver-server-api",
     "engines/weaver-nntp",
     "engines/weaver-tunnel",
     "engines/weaver-nzb",
+    "engines/weaver-posting",
     "engines/weaver-yenc",
     "engines/weaver-graph",
     "engines/weaver-objects",
     "engines/weaver-torrent",
+    "engines/weaver-webrtc",
     "engines/weaver-utp",
     "engines/weaver-dnssec",
+    "engines/weaver-i2p-proto",
+    "engines/weaver-i2p-router",
 ]
 exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
-version = "0.17.9"
+version = "0.18.0"
 edition = "2024"
 license-file = "LICENSE"
 repository = "https://github.com/scryer-media/weaver"
@@ -54,24 +61,24 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 bytes = { version = "1", default-features = false, features = ["std"] }
 http = { version = "1", default-features = false }
 async-graphql = { version = "7.2", default-features = false, features = ["chrono"] }
-crc-turbo = { version = "1.11.1", default-features = false, features = ["std"] }
+crc-turbo = { version = "1.13.1", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 # Bulk BLAKE3 (files, articles, NZBs): the kernels par2-rs and par3-rs use.
 # `blake3` stays for keyed hashes, derived keys and short inputs.
-blake3-scryer-media = "0.1.0"
+blake3-scryer-media = "0.1.2"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "getrandom"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = { version = "0.11", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
-aws-lc-rs = { version = "1.19", default-features = false, features = ["non-fips"] }
+aws-lc-rs = { version = "1.20", default-features = false, features = ["non-fips"] }
 rsa = { version = "0.10", default-features = false, features = ["pkcs1v15", "sha1"] }
 blowfish = { version = "0.10", default-features = false, features = ["bcrypt", "zeroize"] }
-crypto-bigint = { version = "0.7.11", default-features = false, features = ["zeroize"] }
+crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["fast"] }
-ml-dsa = { version = "0.1.2", default-features = false }
+ml-dsa = { version = "0.1.3", default-features = false }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 getrandom = { version = "0.4", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["std"] }
@@ -87,6 +94,7 @@ quick-xml = { version = "0.42", default-features = false }
 bitvec = { version = "1.1", default-features = false, features = ["std"] }
 # The torrent session.
 weaver-torrent = { path = "engines/weaver-torrent" }
+weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
 anyhow = "1"
@@ -96,7 +104,7 @@ async-compression = "0.4"
 async-stream = "0.3"
 async-trait = "0.1"
 atoi = "3"
-backon = "1.6"
+backon = "1.7"
 bstr = "1"
 byteorder = "1"
 chardetng = "1"
@@ -110,13 +118,13 @@ httparse = "1"
 indexmap = "2"
 network-interface = "2"
 nix = "0.32"
-parking_lot = "0.12"
+parking_lot = "0.13"
 percent-encoding = "2"
 serde_derive = "1"
 tokio-stream = "0.1"
 url = { version = "2", default-features = false }
-walkdir = "2"
-windows = "0.101"
+walkdir = "3"
+windows = "0.62"
 rmp-serde = { version = "1.3", default-features = false }
 clap = { version = "4", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "derive"] }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
@@ -130,17 +138,17 @@ mime_guess = { version = "2", default-features = false }
 async-graphql-axum = { version = "7.2", default-features = false }
 # The MCP endpoint: server side of the streamable HTTP transport only. No
 # client, no auth or child-process transports.
-rmcp = { version = "3.11", default-features = false, features = ["server", "transport-streamable-http-server"] }
-socket2 = { version = "0.6.5", features = ["all"] }
+rmcp = { version = "3.15", default-features = false, features = ["server", "transport-streamable-http-server"] }
+socket2 = { version = "0.6.7", features = ["all"] }
 memchr = { version = "2", default-features = false, features = ["std"] }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
-sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "sqlite", "postgres", "chrono", "json", "macros", "migrate"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "sqlite", "postgres", "chrono", "json", "macros", "migrate"] }
 tempfile = { version = "3", default-features = false, features = ["getrandom"] }
 memmap2 = { version = "0.9", default-features = false }
 zstd = { version = "0.14", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-sevenz-turbo = { version = "0.31.0", default-features = false, features = ["aes256", "aws-lc-crypto", "brotli", "bzip2", "deflate", "lz4", "ppmd", "util", "zstd"] }
-lzma-turbo = { version = "0.12.1", default-features = false, features = ["std", "asm", "crc", "crypto", "xz"] }
+sevenz-turbo = { version = "0.31.5", default-features = false, features = ["aes256", "aws-lc-crypto", "brotli", "bzip2", "deflate", "lz4", "ppmd", "util", "zstd"] }
+lzma-turbo = { version = "0.12.4", default-features = false, features = ["std", "asm", "crc", "crypto", "xz"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip", "brotli", "deflate", "zstd", "socks"] }
 semver = { version = "1.0", default-features = false, features = ["serde", "std"] }
 httpdate = { version = "1.0", default-features = false }
@@ -187,7 +195,9 @@ windows-sys = { version = "0.101", default-features = false }
 # authenticates the index packet, and the verifiers and repairer take the
 # caller's `ReadStrategy`. `blake3` is named because `default-features = false`
 # leaves it off; it builds no GPU code. `wgpu` and `crypto-rust` stay off.
-par2-rs = { version = "0.15.0", default-features = false, features = ["crypto-aws-lc", "blake3"] }
+# 0.15.2 adds `Par2Creator::with_source_names`: posting records each file
+# under its set name while reading it from its own path.
+par2-rs = { version = "0.15.4", default-features = false, features = ["crypto-aws-lc", "blake3"] }
 # Native PAR3 verification and repair; shares CPU arithmetic with PAR2.
 # 0.4.1 is a floor, not just a preference: before it, a session alone on the
 # budget that could not fit its own admitted packets was reported as peer
@@ -207,7 +217,7 @@ par2-rs = { version = "0.15.0", default-features = false, features = ["crypto-aw
 # `ReadStrategy` for verification reads, and adds
 # `StreamingVerifier::set_pool_hashing`, which hashes a fed piece of
 # `POOL_HASH_BYTES` or more beside its blocks on the caller's Rayon pool.
-par3-rs = { version = "0.9.0", default-features = false }
+par3-rs = { version = "0.9.3", default-features = false }
 # 0.7 is a contract, not just a floor: `RarVolumeFacts::volume_number` is
 # `Option<u32>` there, and volume-facts registration keys on "the header
 # stated a number" versus "the format states none" — a distinction 0.5.x
@@ -248,7 +258,12 @@ par3-rs = { version = "0.9.0", default-features = false }
 # 0.16.9 verifies RAR5 BLAKE2sp with wider vector rotates on AVX-512VL and
 # SVE2. 0.16.11 shares reedsolomon-rs 0.6 with par2-rs and par3-rs, so the
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
-unrar-rs = { version = "0.16.11", default-features = false, features = ["crypto-aws-lc"] }
+unrar-rs = { version = "0.16.13", default-features = false, features = ["crypto-aws-lc"] }
+
+[profile.dev]
+debug = 0
+split-debuginfo = "off"
+incremental = false
 
 [profile.release]
 lto = "fat"

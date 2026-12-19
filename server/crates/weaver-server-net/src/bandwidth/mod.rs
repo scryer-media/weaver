@@ -9,6 +9,7 @@ pub mod queries;
 pub mod rate_limiter;
 pub mod record;
 pub mod service;
+pub mod upload;
 mod weekday;
 pub use caps::QuotaWeekday;
 pub use limits::QuotaState;

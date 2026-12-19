@@ -7,6 +7,7 @@ import { Client, CombinedError, Provider, type OperationResult } from "urql";
 import { fromValue, mergeMap, pipe, type Source } from "wonka";
 import { TranslateContext } from "@/lib/context/translate-context";
 import en from "@/lib/i18n/locales/en";
+import { NextDataContext, type NextData } from "@/next/data/next-data";
 import { nextEn } from "@/next/i18n/en";
 import {
   SettingsShellProvider,
@@ -145,11 +146,14 @@ createRoot(document.getElementById("root")!).render(
       }}
     >
       <MemoryRouter>
-        <SettingsShellProvider {...shell}>
-          <main className="mx-auto max-w-[1400px] p-8">
-            <ProvidersPanel />
-          </main>
-        </SettingsShellProvider>
+        {/* The shell's live state the panel reads: posting is off. */}
+        <NextDataContext.Provider value={{ posting: "off" } as NextData}>
+          <SettingsShellProvider {...shell}>
+            <main className="mx-auto max-w-[1400px] p-8">
+              <ProvidersPanel />
+            </main>
+          </SettingsShellProvider>
+        </NextDataContext.Provider>
       </MemoryRouter>
     </TranslateContext.Provider>
   </Provider>,

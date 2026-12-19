@@ -320,9 +320,14 @@ impl V2Hashes {
     /// [`TorrentMetaV1Info::compare_hash`](crate::core::torrent_metainfo::TorrentMetaV1Info::compare_hash)
     /// (libtorrent `torrent::on_blocks_hashed`).
     pub fn compare_hash(&self, piece: u32, blocks: &[Id32]) -> Option<bool> {
-        let f = self.file_of(piece)?;
         let expected = self.expected(piece)?;
-        Some(merkle::piece_root(blocks, f.length, self.piece_length) == expected)
+        Some(self.piece_root_of(piece, blocks)? == expected)
+    }
+
+    /// The root of `piece`'s subtree from its block hashes.
+    pub fn piece_root_of(&self, piece: u32, blocks: &[Id32]) -> Option<Id32> {
+        let f = self.file_of(piece)?;
+        Some(merkle::piece_root(blocks, f.length, self.piece_length))
     }
 }
 

@@ -57,13 +57,12 @@ func runAdversarialBounded(args []string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, exe, append([]string{"adversarial"}, args...)...)
-	configureWeaverReleaseCommandCancellation(cmd)
 	cmd.Dir = e2eDir()
 	cmd.Env = mergeChildEnv(os.Environ(), map[string]string{adversarialBoundedEnv: "1"})
 	passFullRunLock(cmd)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	err = cmd.Run()
+	err = runWeaverReleaseCommand(cmd)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("adversarial lane exceeded %s", timeout)
 	}

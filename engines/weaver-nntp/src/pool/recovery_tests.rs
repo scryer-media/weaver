@@ -824,6 +824,7 @@ fn lanes_whose_route_went_away_say_nothing_of_their_server() {
                 elapsed: Duration::ZERO,
                 outcome,
                 error: Some("the tunnel stopped before this connection finished".into()),
+                path_failure: false,
             })
             .collect();
         client.record_blocking_attempts(&attempts);

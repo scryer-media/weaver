@@ -21,7 +21,7 @@
 // Everything here is pure. The caller owns the filesystem, the target-name
 // decision, and the ordering of the renames it is handed.
 
-use crate::deobfuscate::{contains_protected_media_structure, is_obfuscated};
+use crate::deobfuscate::{contains_protected_media_structure, is_archive_part_name, is_obfuscated};
 
 // A file that the finished job is about to hand to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,55 @@ pub struct DeliveredFile<'a> {
     // The extension the file's leading bytes identify, when its name carries
     // none. The caller sniffs; see [`crate::content_sniff`].
     pub content_extension: Option<&'a str>,
+    // What the post's recovery sets say of the file's name.
+    pub recovery: RecoveryNaming,
+}
+
+// What the recovery sets (PAR2, PAR3) that came with the post say of a
+// delivered file's name. A set that names the file at the path it is
+// delivered under describes it; a file extracted from an archive a set
+// covers is not described by that set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RecoveryNaming {
+    // No set describes the file: its name is judged on its own.
+    #[default]
+    Undescribed,
+    // Sets describe the file, and every name each of them describes is
+    // strictly obfuscated ([`is_obfuscated`]): the set vouches for no
+    // readable name, and the file's name is judged on its own.
+    DescribedObfuscated,
+    // A set that describes the file describes some name that is not
+    // strictly obfuscated: the poster's names stand, and the file keeps its.
+    DescribedReadable,
+}
+
+impl RecoveryNaming {
+    // The naming of a file the sets whose verdicts `sets_obfuscated` lists
+    // describe, each `true` when every name that set describes is strictly
+    // obfuscated ([`set_names_obfuscated`]). No set: undescribed.
+    pub fn of(sets_obfuscated: impl IntoIterator<Item = bool>) -> Self {
+        let mut naming = Self::Undescribed;
+        for obfuscated in sets_obfuscated {
+            if !obfuscated {
+                return Self::DescribedReadable;
+            }
+            naming = Self::DescribedObfuscated;
+        }
+        naming
+    }
+}
+
+// Whether every name one recovery set describes is strictly obfuscated
+// ([`is_obfuscated`], judged on each path's bare filename). Archive parts
+// and recovery files ([`is_archive_part_name`]) say nothing of whether the
+// poster's names are readable, and are left out. A set with no other name
+// vouches for none, and answers `true`.
+pub fn set_names_obfuscated<'n>(paths: impl IntoIterator<Item = &'n str>) -> bool {
+    paths
+        .into_iter()
+        .map(file_name_of)
+        .filter(|name| !is_archive_part_name(name))
+        .all(is_obfuscated)
 }
 
 // One rename to apply, both paths relative to the delivery root.
@@ -87,6 +136,9 @@ const READABILITY_SEPARATORS: [char; 3] = [' ', '.', '_'];
 // `is_unwanted` is the operator's unwanted extension policy, asked about the
 // candidate's bare filename. A candidate it refuses, or one carrying an
 // [`EXECUTABLE_EXTENSIONS`] extension, leaves the delivery with its own names.
+// So does a candidate a recovery set names among readable names
+// ([`RecoveryNaming::DescribedReadable`]): the pass does not move on to the
+// next largest file.
 pub fn select_rename_candidate(
     files: &[DeliveredFile<'_>],
     is_unwanted: impl Fn(&str) -> bool,
@@ -132,6 +184,10 @@ pub fn select_rename_candidate(
     }
 
     if is_unwanted(name) || has_executable_extension(name) {
+        return None;
+    }
+
+    if candidate.recovery == RecoveryNaming::DescribedReadable {
         return None;
     }
 
@@ -483,6 +539,15 @@ mod tests {
             relative_path,
             bytes,
             content_extension: None,
+            recovery: RecoveryNaming::Undescribed,
+        }
+    }
+
+    // A file the one recovery set whose names are `set` describes.
+    fn described<'a>(relative_path: &'a str, bytes: u64, set: &[&str]) -> DeliveredFile<'a> {
+        DeliveredFile {
+            recovery: RecoveryNaming::of([set_names_obfuscated(set.iter().copied())]),
+            ..file(relative_path, bytes)
         }
     }
 
@@ -665,6 +730,137 @@ mod tests {
             Some(0)
         );
         assert_eq!(select_rename_candidate(&files, no_policy), Some(0));
+    }
+
+    // ── recovery sets ───────────────────────────────────────────────────
+
+    #[test]
+    fn a_file_a_set_names_among_readable_names_keeps_its_name() {
+        // An all-lowercase one-word stem reads as obfuscated on its own.
+        assert!(looks_obfuscated_for_delivery("large.log"));
+        let set = ["large.log", "notes.txt", "readme.txt"];
+        let files = [
+            described("large.log", 900 * MIB, &set),
+            described("notes.txt", 4096, &set),
+        ];
+        assert_eq!(files[0].recovery, RecoveryNaming::DescribedReadable);
+        assert_eq!(select_rename_candidate(&files, no_policy), None);
+    }
+
+    #[test]
+    fn a_file_a_set_of_strictly_obfuscated_names_describes_is_renamed() {
+        let set = [
+            "Yb5drZSkNi20UCMkb.mkv",
+            "Kf2ptQWmXe81ZBnrd.nfo",
+            "2c0837e5fa42c8cfb5d5e583168a2af4",
+        ];
+        let files = [
+            described("Yb5drZSkNi20UCMkb.mkv", 900 * MIB, &set),
+            described("Kf2ptQWmXe81ZBnrd.nfo", 4096, &set),
+        ];
+        assert_eq!(files[0].recovery, RecoveryNaming::DescribedObfuscated);
+        assert_eq!(select_rename_candidate(&files, no_policy), Some(0));
+    }
+
+    #[test]
+    fn an_undescribed_lowercase_one_word_file_is_renamed() {
+        let files = [file("large.log", 900 * MIB), file("notes.txt", 4096)];
+        assert_eq!(files[0].recovery, RecoveryNaming::Undescribed);
+        assert_eq!(select_rename_candidate(&files, no_policy), Some(0));
+    }
+
+    #[test]
+    fn one_readable_name_among_obfuscated_ones_keeps_the_sets_names() {
+        let set = [
+            "Yb5drZSkNi20UCMkb.mkv",
+            "Kf2ptQWmXe81ZBnrd.mkv",
+            "Qw8rTyUiOp45AsDfG.mkv",
+            "2c0837e5fa42c8cfb5d5e583168a2af4",
+            "notes.txt",
+        ];
+        let files = [
+            described("Yb5drZSkNi20UCMkb.mkv", 900 * MIB, &set),
+            described("notes.txt", 4096, &set),
+        ];
+        assert_eq!(files[0].recovery, RecoveryNaming::DescribedReadable);
+        assert_eq!(select_rename_candidate(&files, no_policy), None);
+    }
+
+    #[test]
+    fn a_kept_largest_file_leaves_the_rest_alone() {
+        // The pass does not move on to the next largest file.
+        let set = ["large.log", "notes.txt"];
+        let files = [
+            described("large.log", 2700 * MIB, &set),
+            file("Yb5drZSkNi20UCMkb.mkv", 900 * MIB),
+        ];
+        assert_eq!(select_rename_candidate(&files, no_policy), None);
+    }
+
+    #[test]
+    fn a_file_any_readable_set_describes_keeps_its_name() {
+        assert_eq!(RecoveryNaming::of([]), RecoveryNaming::Undescribed);
+        assert_eq!(
+            RecoveryNaming::of([true, true]),
+            RecoveryNaming::DescribedObfuscated
+        );
+        assert_eq!(
+            RecoveryNaming::of([true, false]),
+            RecoveryNaming::DescribedReadable
+        );
+    }
+
+    #[test]
+    fn set_names_are_judged_by_their_bare_filenames() {
+        assert!(set_names_obfuscated([
+            "payload/Yb5drZSkNi20UCMkb.mkv",
+            "2c0837e5fa42c8cfb5d5e583168a2af4"
+        ]));
+        assert!(!set_names_obfuscated([
+            "payload/Yb5drZSkNi20UCMkb.mkv",
+            "payload/notes.txt"
+        ]));
+    }
+
+    // Hash-named volumes, as an obfuscated post names them.
+    const HASH_VOLUMES: [&str; 3] = [
+        "2c0837e5fa42c8cfb5d5e583168a2af4.part01.rar",
+        "2c0837e5fa42c8cfb5d5e583168a2af4.part02.rar",
+        "2c0837e5fa42c8cfb5d5e583168a2af4.r00",
+    ];
+
+    #[test]
+    fn hash_named_volumes_beside_a_hash_named_payload_let_it_be_renamed() {
+        let set: Vec<&str> = HASH_VOLUMES
+            .iter()
+            .copied()
+            .chain(["Yb5drZSkNi20UCMkb.mkv"])
+            .collect();
+        let files = [described("Yb5drZSkNi20UCMkb.mkv", 900 * MIB, &set)];
+        assert_eq!(files[0].recovery, RecoveryNaming::DescribedObfuscated);
+        assert_eq!(select_rename_candidate(&files, no_policy), Some(0));
+    }
+
+    #[test]
+    fn hash_named_volumes_beside_a_readable_name_keep_it() {
+        let set: Vec<&str> = HASH_VOLUMES.iter().copied().chain(["large.log"]).collect();
+        let files = [described("large.log", 900 * MIB, &set)];
+        assert_eq!(files[0].recovery, RecoveryNaming::DescribedReadable);
+        assert_eq!(select_rename_candidate(&files, no_policy), None);
+    }
+
+    #[test]
+    fn a_set_of_archive_parts_alone_counts_as_obfuscated() {
+        assert!(set_names_obfuscated(HASH_VOLUMES));
+        assert!(set_names_obfuscated([
+            "Silver.Horizon.2024.part01.rar",
+            "Silver.Horizon.2024.vol00+01.par2",
+            "Silver.Horizon.2024.7z.001",
+        ]));
+        assert_eq!(
+            RecoveryNaming::of([set_names_obfuscated(HASH_VOLUMES)]),
+            RecoveryNaming::DescribedObfuscated
+        );
     }
 
     // ── plan_renames ────────────────────────────────────────────────────

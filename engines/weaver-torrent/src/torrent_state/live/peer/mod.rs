@@ -27,6 +27,7 @@ use tokio::sync::{
 use tokio::time::Instant;
 
 use crate::mse::Encryption;
+use crate::peer_book::BookEntry;
 use crate::peer_connection::WriterRequest;
 use crate::peer_protocol::extended::ut_pex::{
     PEX_ENCRYPTION, PEX_HOLEPUNCH, PEX_SEED, PEX_UTP, PexPeerInfo,
@@ -420,10 +421,22 @@ pub(crate) fn opening_rank(trust: Trust) -> DisconnectRank {
 pub(crate) struct Peer {
     pub addr: PeerHandle,
     state: PeerState,
+    // The number of the connection `state` holds, given as it was made;
+    // what a connection's own cleanup checks it still names, so a link one
+    // replaced clears nothing of its successor.
+    connection: ConnectionNo,
     pub stats: stats::atomic::PeerStats,
     // Where the peer listens, when we know. We can connect to the peer when it
     // listens on the address it is listed under.
     pub outgoing_address: Option<SocketAddr>,
+    // A peer with no host of its own (an I2P destination) listens where it
+    // is listed: a source named it, or it said it accepts connections
+    // (libtorrent `torrent_peer::connectable`). An address peer reads
+    // `outgoing_address` instead.
+    listens_at_handle: bool,
+    // The hold on the session's peer book that keeps a peer with no IP
+    // address named while this entry lives; None for one at an address.
+    entry: Option<BookEntry>,
     // Connections that failed in a row; one that delivers data clears it.
     failcount: u32,
     // What its last connection showed: it has every piece, or said it only
@@ -439,12 +452,13 @@ pub(crate) struct Peer {
     // `torrent_peer::last_connected`, set in `peer_list::connection_closed`).
     last_connected: Option<Instant>,
     // Whether the next connection we make to the peer tries the encrypted
-    // handshake where encryption is preferred: plain at first, encrypted
-    // when the PEX message that first named it says its sender reached it
-    // so, then the method our last connection to it completed, or the
-    // other one after a connection that completed neither (libtorrent
-    // `torrent_peer::pe_support`).
-    encrypt: bool,
+    // handshake where either may be tried: unset at first, so the policy
+    // the connection is made under says (plain under Allow, encrypted under
+    // Prefer); encrypted when the PEX message that first named it says its
+    // sender reached it so; then the method our last connection to it
+    // completed, or the other one after a connection that completed neither
+    // (libtorrent `torrent_peer::pe_support`).
+    encrypt: Option<bool>,
     // The connections to the peer that followed a failed encrypted
     // handshake at once (libtorrent `torrent_peer::fast_reconnects`).
     fast_reconnects: u8,
@@ -484,14 +498,17 @@ pub(crate) struct Peer {
 impl Peer {
     /// A peer that connected to us. The peer list counts it on admission.
     pub fn new_live_for_incoming_connection(
-        addr: SocketAddr,
+        addr: PeerHandle,
+        entry: Option<BookEntry>,
         peer_id: Id20,
         tx: PeerTx,
         connection_kind: ConnectionKind,
+        connection: ConnectionNo,
     ) -> Self {
         let stats = stats::atomic::PeerStats::default();
         Self {
-            addr: addr.into(),
+            addr,
+            connection,
             state: PeerState::Live(Box::new(LivePeerState::new(
                 peer_id,
                 tx,
@@ -500,12 +517,16 @@ impl Peer {
                 false,
             ))),
             stats,
-            outgoing_address: listen_address(addr, connection_kind),
+            outgoing_address: addr
+                .dial_addr()
+                .and_then(|addr| listen_address(addr, connection_kind)),
+            listens_at_handle: false,
+            entry,
             failcount: 0,
             upload_only: false,
             maybe_upload_only: false,
             last_connected: None,
-            encrypt: false,
+            encrypt: None,
             fast_reconnects: 0,
             fast_reconnect: false,
             last_optimistic_unchoke: None,
@@ -520,10 +541,39 @@ impl Peer {
         }
     }
 
+    /// Data channels are tracker introductions, even on the side that
+    /// offered the channel and never dialled a listed peer.
+    pub(crate) fn record_offer(&mut self, ours: bool) {
+        self.sources = PeerSourceFlag::Tracker.into();
+        if let Some(live) = self.get_live_mut() {
+            live.outgoing = ours;
+        }
+    }
+
     /// A peer `sources` named, listening where it was named. The peer list
     /// counts it on admission.
     pub fn new_with_outgoing_address(addr: SocketAddr, sources: PeerSources) -> Self {
         Self::not_connected(addr.into(), Some(addr), sources)
+    }
+
+    /// A peer `sources` named at `handle`, listening there: at its address,
+    /// or, with no host of its own, at the handle itself, which `entry`
+    /// keeps named. None for a web seed, which no source names, and for a
+    /// hostless peer with no entry.
+    pub fn named(
+        handle: PeerHandle,
+        entry: Option<BookEntry>,
+        sources: PeerSources,
+    ) -> Option<Self> {
+        match handle.addr() {
+            Some(addr) => Some(Self::new_with_outgoing_address(addr, sources)),
+            None if handle.is_listed() => Some(Self {
+                listens_at_handle: true,
+                entry: Some(entry?),
+                ..Self::not_connected(handle, None, sources)
+            }),
+            None => None,
+        }
     }
 
     /// A peer under `addr` we are not connected to, dialled at
@@ -537,13 +587,16 @@ impl Peer {
         Self {
             addr,
             outgoing_address,
+            listens_at_handle: false,
+            entry: None,
             stats: Default::default(),
             state: Default::default(),
+            connection: ConnectionNo::default(),
             failcount: 0,
             upload_only: false,
             maybe_upload_only: false,
             last_connected: None,
-            encrypt: false,
+            encrypt: None,
             fast_reconnects: 0,
             fast_reconnect: false,
             last_optimistic_unchoke: None,
@@ -578,8 +631,21 @@ impl Peer {
     /// Whether the peer listens at the address it is listed under, so we
     /// can connect to it there.
     pub(crate) fn listens_where_listed(&self) -> bool {
-        self.outgoing_address
-            .is_some_and(|at| self.addr == PeerHandle::from(at))
+        match self.addr.addr() {
+            Some(addr) => self.outgoing_address == Some(addr),
+            None => self.listens_at_handle,
+        }
+    }
+
+    /// The live peer, with no host of its own, said it accepts connections:
+    /// it is dialled where it is listed (libtorrent sets
+    /// `torrent_peer::connectable` as the extended handshake names a port).
+    pub(crate) fn listens_at_its_handle(&mut self, peers: &PeerStates) {
+        if self.addr.addr().is_none() && !self.listens_at_handle {
+            self.listens_at_handle = true;
+            peers.pex_changed();
+            peers.reindex(self);
+        }
     }
 
     // The state of a peer we are not connected to. A banned peer is no
@@ -588,9 +654,10 @@ impl Peer {
     // upload while the list says we are finished, however it came to be
     // idle: named again, let go, or brought into a new run.
     fn idle_state(&self, peers: &PeerStates) -> PeerState {
-        if self.listens_where_listed()
+        if self.addr.is_redialable()
+            && self.listens_where_listed()
             && (self.failcount < MAX_FAILCOUNT || self.holepunch)
-            && !self.addr.ip().is_some_and(|ip| peers.is_banned(ip))
+            && !peers.is_entry_banned(self.addr, self.outgoing_address)
         {
             if self.holepunch || self.needed(peers.is_finished()) {
                 PeerState::Queued
@@ -668,6 +735,12 @@ impl Peer {
     /// 3 * failcount`).
     pub(crate) fn connect_timeout(&self, base: Duration) -> Duration {
         base + CONNECT_TIMEOUT_PER_FAILURE * self.failcount
+    }
+
+    /// A connection to the peer, made elsewhere, is opening at `now`: it is
+    /// dialled again only after the wait a close then would start.
+    pub(crate) fn opening_at(&mut self, now: Instant) {
+        self.last_connected = Some(now);
     }
 
     /// The earliest time we may connect to the peer: `(failcount + 1)`
@@ -787,7 +860,7 @@ impl Peer {
         }
         self.holepunch = true;
         self.supports_utp = true;
-        self.outgoing_address = self.addr.addr();
+        self.outgoing_address = self.addr.dial_addr();
         self.set_state(self.idle_state(peers), peers);
         self.is_connect_candidate()
     }
@@ -821,15 +894,19 @@ impl Peer {
     }
 
     /// Whether the connection we are making to the peer, its transport just
-    /// open where encryption is preferred, tries the encrypted handshake.
-    /// The next tries the other method unless this one completes its
-    /// handshake, and follows at once when an encrypted one does not, at
-    /// most [`MAX_FAST_RECONNECTS`] times (libtorrent
-    /// `bt_peer_connection::on_connected`, `peer_connection::fast_reconnect`).
-    pub(crate) fn encrypt_outgoing(&mut self) -> bool {
-        let encrypt = self.encrypt;
-        self.encrypt = !encrypt;
-        self.fast_reconnect = encrypt && self.fast_reconnects < MAX_FAST_RECONNECTS;
+    /// open where either handshake may be tried, tries the encrypted one;
+    /// `untried` says which a peer with no handshake completed starts with
+    /// (see [`crate::EncryptionPolicy::Prefer`]). The next tries the other
+    /// method unless this one completes its handshake, and follows at once
+    /// when an encrypted one does not, at most [`MAX_FAST_RECONNECTS`] times
+    /// (libtorrent `bt_peer_connection::on_connected`,
+    /// `peer_connection::fast_reconnect`). Over a link that tries the plain
+    /// handshake first (`plain_first`) the order is reversed: a plain one
+    /// that does not complete is followed at once by an encrypted one.
+    pub(crate) fn encrypt_outgoing(&mut self, untried: bool, plain_first: bool) -> bool {
+        let encrypt = self.encrypt.unwrap_or(untried);
+        self.encrypt = Some(!encrypt);
+        self.fast_reconnect = encrypt != plain_first && self.fast_reconnects < MAX_FAST_RECONNECTS;
         encrypt
     }
 
@@ -856,7 +933,7 @@ impl Peer {
     /// `peer_list::insert_peer` sets `pe_support` for a new peer only).
     pub(crate) fn pex_named_new(&mut self, flags: u8) {
         if flags & PEX_ENCRYPTION != 0 {
-            self.encrypt = true;
+            self.encrypt = Some(true);
         }
     }
 
@@ -868,7 +945,7 @@ impl Peer {
     /// The next connection tries it first again. libtorrent writes
     /// `pe_support` there only under `pe_enabled`, and only outgoing.
     pub(crate) fn outgoing_method_worked(&mut self, encrypted: bool) {
-        self.encrypt = encrypted;
+        self.encrypt = Some(encrypted);
     }
 
     /// The peer's connection completed its handshake as `encryption` says,
@@ -893,6 +970,75 @@ impl Peer {
             self.outgoing_address = Some(listen);
             peers.pex_changed();
             peers.reindex(self);
+        }
+    }
+
+    /// Where the peer, with no connection, listed where it connected from
+    /// and listening at another port of that address, is to be listed: there
+    /// it is dialled (libtorrent `peer_list::update_peer_port` gives the one
+    /// entry of the address the port the peer said).
+    pub(crate) fn moves_to(&self) -> Option<PeerHandle> {
+        let addr = self.addr.dial_addr()?;
+        if self.connected_out().is_some() {
+            return None;
+        }
+        self.outgoing_address
+            .filter(|listen| *listen != addr && listen.ip() == addr.ip())
+            .map(PeerHandle::from)
+    }
+
+    /// The peer moved to be listed at `to`, where it listens.
+    pub(crate) fn listed_at(&mut self, to: PeerHandle) {
+        self.addr = to;
+    }
+
+    /// `other`, an entry of the same peer listed at another port, joins this
+    /// one, which stays where it is listed. Every source that named either
+    /// names it, and either speaking the holepunch extension counts. Of
+    /// how a connection to the peer is tried (encryption, uTP), the entry
+    /// listed where the peer listens keeps its own. With a connection, this
+    /// entry's failures, wait, trust and what the connection shows stand,
+    /// as its close sets them. Without one, the stricter of the two stand:
+    /// the more failures, the lower trust, and the later close with what it
+    /// showed of whether the peer only uploads. Counters stay this entry's.
+    pub(crate) fn absorb(&mut self, other: &Peer) {
+        let resumed_found =
+            |p: &Peer| !p.sources.contains(PeerSourceFlag::ResumeData) || p.resumed_found;
+        self.resumed_found = resumed_found(self) && resumed_found(other);
+        for source in other.sources.iter() {
+            self.sources.insert(source);
+        }
+        self.supports_holepunch |= other.supports_holepunch;
+        self.listens_at_handle |= other.listens_at_handle;
+        if other.listens_where_listed() && !self.listens_where_listed() {
+            self.encrypt = other.encrypt;
+            self.fast_reconnects = other.fast_reconnects;
+            self.supports_utp = other.supports_utp;
+            self.confirmed_utp = other.confirmed_utp;
+        }
+        if self.connected_out().is_none() {
+            self.failcount = self.failcount.max(other.failcount);
+            if other.trust.points() < self.trust.points() {
+                self.trust = other.trust;
+            }
+            if other.last_connected > self.last_connected {
+                self.last_connected = other.last_connected;
+                self.upload_only = other.upload_only;
+                self.maybe_upload_only = other.maybe_upload_only;
+            }
+        }
+    }
+
+    /// The peer, with no connection, settles as its fields say now: still
+    /// not needed when it was let go as not needed, else as
+    /// [`Peer::idle_state`] says.
+    pub(crate) fn settle_idle(&mut self, peers: &PeerStates) {
+        match self.state {
+            PeerState::Queued | PeerState::Dead => {
+                self.set_state(self.idle_state(peers), peers);
+            }
+            PeerState::NotNeeded => peers.reindex(self),
+            PeerState::Connecting(_) | PeerState::Live(_) => peers.reindex(self),
         }
     }
 
@@ -1021,8 +1167,11 @@ impl Peer {
         Peer {
             addr: self.addr,
             state: PeerState::Dead,
+            connection: ConnectionNo::default(),
             stats: Default::default(),
             outgoing_address: self.outgoing_address,
+            listens_at_handle: self.listens_at_handle,
+            entry: self.entry.clone(),
             failcount: self.failcount,
             upload_only: self.upload_only,
             maybe_upload_only: self.maybe_upload_only,
@@ -1095,6 +1244,16 @@ impl Peer {
         }
     }
 
+    /// Whether the peer's connection is a dial of ours being set up, or one
+    /// that went live less than `settles` ago.
+    pub(crate) fn dial_settling(&self, settles: Duration) -> bool {
+        match &self.state {
+            PeerState::Connecting(_) => true,
+            PeerState::Live(live) => live.outgoing && live.live_since.elapsed() < settles,
+            PeerState::Queued | PeerState::Dead | PeerState::NotNeeded => false,
+        }
+    }
+
     /// Whether we made the peer's connection, open or opening; None when it
     /// has none.
     pub(crate) fn connected_out(&self) -> Option<bool> {
@@ -1142,6 +1301,21 @@ impl PeerState {
     }
 }
 
+/// A connection's number within its torrent, given as the connection is
+/// made, before it dials or is taken; none is ever given twice in a run.
+/// Every cleanup a connection makes as it ends acts only while its peer's
+/// entry still holds this number, so a connection that replaced another at
+/// the same handle keeps what is its own when the other ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConnectionNo(u64);
+
+impl ConnectionNo {
+    /// The number after `made` connections were numbered.
+    pub(crate) fn after(made: u64) -> Self {
+        Self(made + 1)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum IncomingConnectionResult {
     #[error("peer already active")]
@@ -1151,6 +1325,18 @@ pub enum IncomingConnectionResult {
 impl Peer {
     pub fn get_state(&self) -> &PeerState {
         &self.state
+    }
+
+    /// The number of the connection the peer has, or had last.
+    pub(crate) fn connection(&self) -> ConnectionNo {
+        self.connection
+    }
+
+    /// Whether the peer's connection, open or opening, is connection
+    /// `connection`.
+    pub(crate) fn holds(&self, connection: ConnectionNo) -> bool {
+        self.connection == connection
+            && matches!(&self.state, PeerState::Connecting(_) | PeerState::Live(_))
     }
 
     pub fn take_state(&mut self, counters: &PeerStates) -> PeerState {
@@ -1203,14 +1389,29 @@ impl Peer {
         &mut self,
         now: Instant,
         counters: &PeerStates,
-    ) -> Option<(PeerRx, PeerTx)> {
+    ) -> Option<(PeerRx, PeerTx, ConnectionNo)> {
         if !self.is_due(now) {
             return None;
         }
         let (tx, rx) = unbounded_channel();
         let tx_2 = tx.clone();
         self.set_state(PeerState::Connecting(tx), counters);
-        Some((rx, tx_2))
+        self.connection = counters.next_connection();
+        Some((rx, tx_2, self.connection))
+    }
+
+    /// A connection we opened, `connection`, becomes the peer's one
+    /// connection in one step: the one it had, if any, is returned to be
+    /// closed and cleared.
+    pub(crate) fn connecting(
+        &mut self,
+        tx: PeerTx,
+        connection: ConnectionNo,
+        counters: &PeerStates,
+    ) -> PeerState {
+        let old = self.set_state(PeerState::Connecting(tx), counters);
+        self.connection = connection;
+        old
     }
 
     pub fn incoming_connection(
@@ -1219,19 +1420,30 @@ impl Peer {
         tx: PeerTx,
         counters: &PeerStates,
         connection_kind: ConnectionKind,
+        connection: ConnectionNo,
     ) -> Result<(), IncomingConnectionResult> {
         if matches!(&self.state, PeerState::Connecting(..) | PeerState::Live(..)) {
             return Err(IncomingConnectionResult::AlreadyActive);
         }
-        match self.take_state(counters) {
-            PeerState::Queued | PeerState::Dead | PeerState::NotNeeded => {
-                let live =
-                    LivePeerState::new(peer_id, tx, connection_kind, &self.stats.counters, false);
-                self.set_state(PeerState::Live(Box::new(live)), counters);
-            }
-            PeerState::Connecting(..) | PeerState::Live(..) => unreachable!(),
-        }
+        self.replace_with_incoming(peer_id, tx, connection_kind, connection, counters);
         Ok(())
+    }
+
+    /// The connection `connection` the peer opened to us becomes its one
+    /// connection, live, in one step: the one it had, open or opening, is
+    /// returned to be closed and cleared.
+    pub(crate) fn replace_with_incoming(
+        &mut self,
+        peer_id: Id20,
+        tx: PeerTx,
+        connection_kind: ConnectionKind,
+        connection: ConnectionNo,
+        counters: &PeerStates,
+    ) -> PeerState {
+        let live = LivePeerState::new(peer_id, tx, connection_kind, &self.stats.counters, false);
+        let old = self.set_state(PeerState::Live(Box::new(live)), counters);
+        self.connection = connection;
+        old
     }
 
     pub fn connecting_to_live(
@@ -1309,6 +1521,10 @@ pub(crate) struct LivePeerState {
     // Whether we made the connection (libtorrent
     // `peer_connection::is_outgoing`).
     outgoing: bool,
+    // Whether the peer named its listen port on this connection, in its
+    // extended handshake (libtorrent `peer_connection::received_listen_port`,
+    // set in v2.0.15 src/bt_peer_connection.cpp:2046-2053).
+    told_listen_port: bool,
 
     // The pieces the peer has. Empty until its first message, which makes
     // them known: sized to the torrent from then on (libtorrent
@@ -1383,6 +1599,14 @@ pub(crate) struct LivePeerState {
     // While we super-seed, the two pieces we last told the peer we have,
     // the newer first (libtorrent `peer_connection::m_superseed_piece`).
     super_seeded: [Option<ValidPieceIndex>; 2],
+    // The peer's first message is in, so its pieces are known.
+    pieces_known: bool,
+    // The connection opened with the super-seed view and the peer's first
+    // message is not in, so it was handed no piece yet: a super-seed hands
+    // the first two once its pieces are known, where libtorrent hands them
+    // with the bitfield it writes. Until then, an end to super-seeding
+    // tells it every piece, as one handed a piece is told.
+    first_pieces_pending: bool,
 
     // The peer's extended handshake names ut_holepunch (libtorrent
     // `bt_peer_connection::m_holepunch_id`).
@@ -1482,6 +1706,20 @@ pub(crate) enum Refused {
 }
 
 impl LivePeerState {
+    /// The peer named its listen port on this connection. Returns whether
+    /// that is news.
+    pub(crate) fn told_listen_port(&mut self) -> bool {
+        !std::mem::replace(&mut self.told_listen_port, true)
+    }
+
+    /// Whether an I2P PEX message may name the peer of this connection: we
+    /// made it, or the peer named its listen port on it (libtorrent v2.1.2
+    /// src/i2p_pex.cpp:40-52, `include_peer`). A live connection is past
+    /// its handshake.
+    pub(crate) fn i2p_pex_lists(&self) -> bool {
+        self.outgoing || self.told_listen_port
+    }
+
     /// A connection that just went live, to a peer with `counters`; we made
     /// it when `outgoing`.
     pub fn new(
@@ -1510,6 +1748,7 @@ impl LivePeerState {
             at_live: transfer,
             ever_interested: false,
             outgoing,
+            told_listen_port: false,
             bitfield: BF::default(),
             seeder: false,
             pieces_stamp: next_pieces_stamp(),
@@ -1529,6 +1768,8 @@ impl LivePeerState {
             upload: Arc::default(),
             invalid_requests: 0,
             super_seeded: [None; 2],
+            pieces_known: false,
+            first_pieces_pending: false,
             supports_holepunch: false,
             supports_upload_only: false,
             upload_only: false,
@@ -1678,9 +1919,37 @@ impl LivePeerState {
         self.super_seeded.iter().flatten().copied()
     }
 
+    /// The peer's first message is in: its first pieces are handed now, if
+    /// any are.
+    pub(crate) fn first_pieces_known(&mut self) {
+        self.pieces_known = true;
+        self.first_pieces_pending = false;
+    }
+
+    /// The connection opened with the super-seed view: until its first
+    /// pieces are handed, the peer is owed every piece when super-seeding
+    /// ends.
+    pub(crate) fn super_seed_shown(&mut self) {
+        self.first_pieces_pending = !self.pieces_known;
+    }
+
+    /// Ends super-seeding for the peer, if it holds a piece it was handed
+    /// or its first pieces are still to be handed: it holds none, and is
+    /// sent what we have as a connection opens with it, every piece once
+    /// super-seeding is off (libtorrent `peer_connection::superseed_piece`
+    /// with no piece, which writes the bitfield again).
+    pub(crate) fn end_super_seed(&mut self) {
+        let pending = std::mem::replace(&mut self.first_pieces_pending, false);
+        if self.super_seeded[0].is_none() && !pending {
+            return;
+        }
+        self.super_seeded = [None; 2];
+        let _ = self.tx.send(WriterRequest::Bitfield);
+    }
+
     /// Tells the peer, super-seeding, that we have `new`, in place of
     /// `replace` when it holds that piece, else of the older piece it
-    /// holds; with no `new`, it holds none (libtorrent
+    /// holds; with no `new`, super-seeding ends for it (libtorrent
     /// `peer_connection::superseed_piece`).
     pub(crate) fn hand_super_seed(
         &mut self,
@@ -1688,7 +1957,7 @@ impl LivePeerState {
         new: Option<ValidPieceIndex>,
     ) {
         let Some(new) = new else {
-            self.super_seeded = [None; 2];
+            self.end_super_seed();
             return;
         };
         let _ = self
@@ -1743,6 +2012,7 @@ impl LivePeerState {
     ) -> crate::session_stats::swarm::LiveEnd {
         use crate::session_stats::swarm::{Direction, LiveEnd, PeerHad, UploadTaken};
         LiveEnd {
+            transport: self.connection_kind,
             // Named for who opened it: `in` is a connection the peer made.
             direction: if self.outgoing {
                 Direction::Out

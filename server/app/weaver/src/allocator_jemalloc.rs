@@ -205,7 +205,7 @@ pub(crate) fn bind_lane_thread() {
     }
 }
 
-// SQLite's allocations, served by jemalloc on macOS.
+// SQLite's allocations, served by jemalloc on macOS and Android.
 //
 // SQLite is compiled into the binary with its default allocator, the C
 // library's malloc. On macOS that heap keeps the pages its callers free, so a
@@ -217,9 +217,12 @@ pub(crate) fn bind_lane_thread() {
 // Must run before SQLite is first used: SQLite refuses a new allocator once
 // it is initialized, and then keeps its own.
 //
-// Only macOS. The Linux release builds link musl, whose allocator returns
+// Android's own allocator is as slow to return them: a purge above leaves
+// SQLite's freed pages resident there too.
+//
+// Only those two. The Linux release builds link musl, whose allocator returns
 // freed memory on its own; Windows builds the other allocator module.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "android"))]
 pub(crate) fn route_sqlite_allocations() {
     use std::ffi::{c_int, c_void};
 
@@ -327,9 +330,11 @@ mod tests {
     fn the_configured_settings_are_the_ones_jemalloc_starts_with() {
         // `opt.*` is what the constructor read; reading it back proves the
         // configuration string reached jemalloc rather than being ignored.
-        fn opt_ms(name: &std::ffi::CStr) -> i64 {
-            let mut value: i64 = -1;
-            let mut len = std::mem::size_of::<i64>();
+        // Each is an `ssize_t` or a `size_t`, the width of `isize`, and
+        // jemalloc refuses a read of any other width.
+        fn opt_ms(name: &std::ffi::CStr) -> isize {
+            let mut value: isize = -1;
+            let mut len = std::mem::size_of::<isize>();
             // SAFETY: the output buffer and its length match the type
             // `mallctl` documents for these options, and no input is given.
             let rc = unsafe {
@@ -348,7 +353,7 @@ mod tests {
         assert_eq!(opt_ms(c"opt.dirty_decay_ms"), 3000);
         assert_eq!(opt_ms(c"opt.muzzy_decay_ms"), 0);
         // `opt.lg_extent_max_active_fit` is a `size_t`, read here as the
-        // same eight bytes.
+        // same width.
         assert_eq!(opt_ms(c"opt.lg_extent_max_active_fit"), 20);
         // Off where no purge thread runs: a merged free run of any size
         // decays instead of going back to the system the moment it forms.

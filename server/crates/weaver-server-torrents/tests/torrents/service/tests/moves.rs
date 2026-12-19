@@ -604,7 +604,11 @@ async fn a_move_that_will_keep_a_file_forgets_the_pieces_before_it_moves() {
     assert!(handle.live().is_some(), "it does not run");
     let (reached_tx, reached) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    *locked(&crate::torrents::service::MOVE_FORGOT_HOLD) = Some((reached_tx, released));
+    rig.service
+        .inner
+        .holds
+        .move_forgot
+        .set(reached_tx, released);
     let moving = {
         let service = rig.service.clone();
         let to = taken.to_string_lossy().into_owned();
@@ -649,7 +653,12 @@ async fn a_move_that_will_keep_a_file_forgets_the_pieces_before_it_moves() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_move_that_forgot_the_pieces_checks_them_where_they_stayed() {
     let (rig, job_id, data, save, taken) = seeding_beside_a_taken_name().await;
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, taken.to_string_lossy().into_owned())
         .await
@@ -678,7 +687,7 @@ pub(super) struct HeldMove {
 pub(super) async fn move_held_before_its_check(rig: &Rig, job_id: JobId, to: &Path) -> HeldMove {
     let (reached_tx, reached) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    *locked(&crate::torrents::service::MOVE_CHECK_HOLD) = Some((reached_tx, released));
+    rig.service.inner.holds.move_check.set(reached_tx, released);
     let moving = {
         let service = rig.service.clone();
         let to = to.to_string_lossy().into_owned();
@@ -727,10 +736,15 @@ async fn a_failed_move_that_left_a_strangers_file_serves_none_of_it() {
     let theirs = strangers(&data);
     {
         let (at, theirs) = (save.join("a.bin"), theirs.clone());
-        *locked(&crate::torrents::service::MOVE_RECORD_MEETS) =
+        *locked(&rig.service.inner.holds.seams.move_record_meets) =
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
     let held = move_held_before_its_check(&rig, job_id, &free).await;
     assert_eq!(std::fs::read(save.join("a.bin")).unwrap(), theirs);
     assert_eq!(std::fs::read(free.join("a.bin")).unwrap(), data);
@@ -765,7 +779,7 @@ async fn a_file_that_appears_where_a_seed_moves_is_served_to_no_peer() {
     let theirs = strangers(&data);
     {
         let (at, theirs) = (free.join("a.bin"), theirs.clone());
-        *locked(&crate::torrents::service::MOVE_BEGIN_MEETS) =
+        *locked(&rig.service.inner.holds.seams.move_begin_meets) =
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
     let held = move_held_before_its_check(&rig, job_id, &free).await;
@@ -801,10 +815,15 @@ async fn a_recheck_reads_files_a_move_left_shut_and_finds_the_torrents_own() {
     std::fs::create_dir_all(&free).unwrap();
     {
         let (at, theirs) = (free.join("a.bin"), strangers(&data));
-        *locked(&crate::torrents::service::MOVE_BEGIN_MEETS) =
+        *locked(&rig.service.inner.holds.seams.move_begin_meets) =
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
-    crate::torrents::service::MOVE_CHECK_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_check_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, free.to_string_lossy().into_owned())
         .await
@@ -863,7 +882,7 @@ async fn a_run_ended_after_a_move_kept_a_file_checks_every_piece_at_the_next_sta
     let marked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let (db, marked) = (rig.db.clone(), Arc::clone(&marked));
-        *locked(&crate::torrents::service::MOVE_BEGIN_MEETS) = Some(Box::new(move || {
+        *locked(&rig.service.inner.holds.seams.move_begin_meets) = Some(Box::new(move || {
             let saved = db.torrent_pieces(job_id).unwrap().unwrap();
             marked.store(saved.checking, Ordering::Release);
         }));
@@ -881,7 +900,7 @@ async fn a_run_ended_after_a_move_kept_a_file_checks_every_piece_at_the_next_sta
     let theirs = strangers(&data);
     {
         let (at, theirs) = (free.join("a.bin"), theirs.clone());
-        *locked(&crate::torrents::service::MOVE_BEGIN_MEETS) =
+        *locked(&rig.service.inner.holds.seams.move_begin_meets) =
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
     let held = move_held_before_its_check(&rig, job_id, &free).await;
@@ -898,7 +917,12 @@ async fn a_run_ended_after_a_move_kept_a_file_checks_every_piece_at_the_next_sta
         Some(free.to_string_lossy().into_owned())
     );
     // The run ends with the check never begun.
-    crate::torrents::service::MOVE_CHECK_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_check_fails
+        .store(true, Ordering::Release);
     held.release.send(()).unwrap();
     held.moving.await.unwrap().unwrap();
     rig.service.stop().await;
@@ -1218,7 +1242,7 @@ async fn a_checkpoint_as_a_move_that_kept_a_file_is_recorded_still_says_checking
     std::fs::create_dir_all(&free).unwrap();
     {
         let (at, theirs) = (free.join("a.bin"), strangers(&data));
-        *locked(&crate::torrents::service::MOVE_BEGIN_MEETS) =
+        *locked(&rig.service.inner.holds.seams.move_begin_meets) =
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
     // What the row holds after the checkpoint: whether its pieces are to
@@ -1228,7 +1252,7 @@ async fn a_checkpoint_as_a_move_that_kept_a_file_is_recorded_still_says_checking
     {
         let (service, db, saved) = (rig.service.clone(), rig.db.clone(), Arc::clone(&saved));
         let runtime = tokio::runtime::Handle::current();
-        *locked(&crate::torrents::service::MOVE_RECORDED_MEETS) = Some(Box::new(move || {
+        *locked(&rig.service.inner.holds.seams.move_recorded_meets) = Some(Box::new(move || {
             // Whatever was written before, this checkpoint writes the
             // pieces.
             store.lost_saved();
@@ -1282,7 +1306,7 @@ async fn a_torrent_in_error_resumed_mid_move_starts_once_the_move_ends() {
     let plain = rig.dir.path().join("plain");
     let (reached_tx, reached) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    *locked(&crate::torrents::service::MOVE_RECORD_MEETS) = Some(Box::new(move || {
+    *locked(&rig.service.inner.holds.seams.move_record_meets) = Some(Box::new(move || {
         reached_tx.send(()).unwrap();
         released.recv().unwrap();
     }));
@@ -1326,10 +1350,15 @@ async fn a_move_that_kept_a_file_and_was_not_recorded_checks_the_files_put_back(
     std::fs::create_dir_all(&free).unwrap();
     {
         let (at, theirs) = (free.join("a.bin"), strangers(&data));
-        *locked(&crate::torrents::service::MOVE_BEGIN_MEETS) =
+        *locked(&rig.service.inner.holds.seams.move_begin_meets) =
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, free.to_string_lossy().into_owned())
         .await
@@ -1366,7 +1395,7 @@ async fn a_checkpoint_while_placed_files_move_says_checking_and_not_after() {
         let (service, db, during) = (rig.service.clone(), rig.db.clone(), Arc::clone(&during));
         let store = Arc::clone(&store);
         let runtime = tokio::runtime::Handle::current();
-        *locked(&crate::torrents::service::MOVE_RECORD_MEETS) = Some(Box::new(move || {
+        *locked(&rig.service.inner.holds.seams.move_record_meets) = Some(Box::new(move || {
             store.lost_saved();
             runtime.block_on(service.save_checkpoints([job_id].into()));
             *locked(&during) = Some(checking(&db));

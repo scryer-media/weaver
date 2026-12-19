@@ -115,6 +115,17 @@ fn client(port: u16) -> weaver_nntp::client::NntpClient {
 // still has queued are taken off its queue, so every seat the dispatch
 // passes below hand out is one a probe batch asked for.
 pub async fn armed(scenario: &Scenario, port: u16) -> (tempfile::TempDir, Pipeline) {
+    let (temp_dir, mut pipeline) = armed_with_queue(scenario, port).await;
+    let state = pipeline.jobs.get_mut(&JOB).unwrap();
+    if let Some(active) = state.articles.active_mut() {
+        active.download_queue.extract_matching(|_| true);
+        active.recovery_queue.extract_matching(|_| true);
+    }
+    (temp_dir, pipeline)
+}
+
+// As [`armed`], with the articles it still has queued left on its queue.
+pub async fn armed_with_queue(scenario: &Scenario, port: u16) -> (tempfile::TempDir, Pipeline) {
     let (temp_dir, mut pipeline, _) = admit_with(scenario, |pipeline, _| {
         pipeline.nntp = Arc::new(client(port));
     })
@@ -127,12 +138,14 @@ pub async fn armed(scenario: &Scenario, port: u16) -> (tempfile::TempDir, Pipeli
         }
     }
     assert!(pipeline.post_probes.out(JOB), "the losses arm a round");
-    let state = pipeline.jobs.get_mut(&JOB).unwrap();
-    if let Some(active) = state.articles.active_mut() {
-        active.download_queue.extract_matching(|_| true);
-        active.recovery_queue.extract_matching(|_| true);
-    }
     (temp_dir, pipeline)
+}
+
+pub fn queued_articles(pipeline: &Pipeline) -> usize {
+    pipeline.jobs[&JOB]
+        .articles
+        .active()
+        .map_or(0, |active| active.download_queue.len())
 }
 
 // Seat the waiting batches and hear the lanes answer them until the round

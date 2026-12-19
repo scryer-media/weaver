@@ -570,6 +570,75 @@ async fn a_resume_racing_the_restore_pass_is_never_undone() {
     third.stop().await;
 }
 
+// A batch resume of a torrent that crashed the daemon, dropped while its
+// write is held, lets nothing go: the torrent keeps its hold and its
+// marker, and the next resume lets it go to restore at the next tick.
+#[tokio::test(start_paused = true)]
+async fn a_batch_resume_dropped_during_its_write_keeps_the_crash_hold() {
+    use crate::jobs::handle::QueueAction;
+    use weaver_server_base::runtime::panic_trap::{Trap, boot_marks, read_marks};
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.service.stop().await;
+    let marks = rig.dir.path().join("marks");
+    Trap::new(&marks, "test")
+        .write(Some(job_id), "in its unpacking", None)
+        .unwrap();
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    again.park_crashed(boot_marks(&marks, |job| job == job_id));
+    reopen(&again).await;
+    let crashed = Some("crashed the daemon: in its unpacking");
+    assert_eq!(
+        again.torrent(job_id).await.unwrap().detail.as_deref(),
+        crashed
+    );
+
+    let (reached, at) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    again.inner.holds.intents.set(reached, released);
+    let service = again.clone();
+    let running =
+        tokio::spawn(async move { service.act_many(vec![(job_id, QueueAction::Resume)]).await });
+    at.await.unwrap();
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    drop(go_on);
+    assert!(
+        again.inner.live.lock().await[&job_id]
+            .restore_held
+            .is_some()
+    );
+    assert_eq!(read_marks(&marks).len(), 1);
+    assert_eq!(
+        rig.db.get_torrent(job_id).unwrap().unwrap().intent(),
+        TorrentIntent::Paused
+    );
+    assert_eq!(
+        again.torrent(job_id).await.unwrap().detail.as_deref(),
+        crashed
+    );
+
+    let outcome = again.act_many(vec![(job_id, QueueAction::Resume)]).await;
+    assert!(matches!(outcome.get(&job_id), Some(Ok(()))), "{outcome:?}");
+    assert!(read_marks(&marks).is_empty());
+    assert!(
+        again.inner.live.lock().await[&job_id]
+            .restore_held
+            .is_none()
+    );
+    again.tick().await;
+    again.restored().await;
+    assert!(again.inner.live.lock().await[&job_id].attached.is_some());
+    assert_eq!(again.torrent(job_id).await.unwrap().detail, None);
+    again.stop().await;
+}
+
 // A torrent stopped when it crashed the daemon stays stopped, and says
 // why until a resume.
 #[tokio::test(start_paused = true)]
@@ -1063,6 +1132,63 @@ async fn a_removal_while_restoring_waits_for_the_restore() {
     assert!(again.torrent(job_id).await.is_none());
     assert_eq!(rig.db.get_torrent(job_id).unwrap(), None);
     assert!(again.inner.restoring.lock().unwrap().is_empty());
+    again.stop().await;
+}
+
+// A torrent that fails while its restore makes its store, as a failure
+// does not wait for the restore: the store made, its tee among it, finds
+// the torrent gone and is let go of as a leaving torrent's is. The restore
+// ends without handing it in, and nothing of it holds the torrent's lane
+// or stands in a flush's way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_made_for_a_torrent_failed_meanwhile_is_let_go_of() {
+    let archive = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "set.rar",
+            &[("set.rar", archive)],
+            128,
+            false,
+        ))))
+        .await
+        .unwrap();
+    // Its store has a tee, so a store made for it again has one.
+    tee_of(&rig.service, job_id).await;
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    again.open().await.unwrap();
+    let mut written = again.written();
+    again.hold_made_stores(true);
+    let restoring = {
+        let again = again.clone();
+        tokio::spawn(async move { again.restore_job(job_id).await })
+    };
+    written
+        .wait_for(|written| written.checkpoints_read == 1)
+        .await
+        .unwrap();
+    again.fail(job_id, "no room".into()).await;
+    assert!(again.torrent(job_id).await.is_none());
+    again.hold_made_stores(false);
+    assert!(!restoring.await.unwrap());
+    assert!(again.inner.restoring.lock().unwrap().is_empty());
+    let (landed, landing) = tokio::sync::oneshot::channel();
+    rig.db
+        .try_queue_job_write(job_id, "after", move |_| {
+            let _ = landed.send(());
+            Ok(())
+        })
+        .unwrap();
+    landing.await.unwrap();
+    rig.db.flush_write_queue().await.unwrap();
     again.stop().await;
 }
 
@@ -1786,6 +1912,7 @@ fn password_rule(host: &str, passwords: &[&str]) -> TrackerRule {
         client: None,
         torrent_route: false,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,
@@ -1989,6 +2116,9 @@ async fn the_service_answers_while_its_stored_torrents_load() {
     rig.service.stop().await;
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     assert!(again.loading());
@@ -2101,6 +2231,9 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
     let before = answered.borrow().len();
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     // The asker: its read begun, and the torrent's rows read.
@@ -2125,6 +2258,9 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
         .wait_for(|events| events.len() > before)
         .await
         .unwrap();
+    // The client has taken that answer: `stopped` is owed only to a tracker
+    // whose `started` it read answered.
+    announces_answered(&again, kept).await;
     again.pause(kept).await.unwrap();
     let heard = answered
         .wait_for(|events| events.len() > before + 1)
@@ -2246,6 +2382,9 @@ async fn a_queue_move_asked_for_under_the_load_holds_after_it() {
     rig.service.stop().await;
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     again.reorder(&[c], QueueMoveTarget::Top).await.unwrap();
@@ -2307,6 +2446,9 @@ async fn a_torrent_being_read_is_waited_for_not_read_twice() {
     rig.service.stop().await;
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     // The load's page, as far as its read: the torrent is its to read.
@@ -2467,7 +2609,7 @@ async fn a_restored_torrent_joins_one_session_though_its_route_changed() {
         let again = again.clone();
         tokio::spawn(async move {
             if again.restore_job(job_id).await {
-                again.attach(job_id, None).await;
+                again.attach(job_id).await;
             }
         })
     };
@@ -2493,6 +2635,9 @@ async fn a_restored_torrent_joins_one_session_though_its_route_changed() {
         .wait_for(|events| events.len() > before)
         .await
         .unwrap();
+    // The client has taken that answer: `stopped` is owed only to a tracker
+    // whose `started` it read answered.
+    announces_answered(&again, job_id).await;
     again.pause(job_id).await.unwrap();
     let heard = answered
         .wait_for(|events| events.len() > before + 1)
@@ -2826,6 +2971,9 @@ async fn a_crash_after_completing_restores_every_piece() {
         .wait_for(|events| events.len() > before)
         .await
         .unwrap();
+    // The client has taken that answer: `stopped` is owed only to a tracker
+    // whose `started` it read answered.
+    announces_answered(&again, job_id).await;
     again.pause(job_id).await.unwrap();
     let heard = answered
         .wait_for(|events| events.len() > before + 1)

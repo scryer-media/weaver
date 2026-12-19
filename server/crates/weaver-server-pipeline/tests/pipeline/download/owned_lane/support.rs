@@ -33,6 +33,7 @@ pub(super) fn tail_work(segment_number: u32, retry_count: u32) -> DownloadWork {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     }
 }
 
@@ -68,7 +69,7 @@ pub(super) fn test_admitted_state(job_id: JobId) -> crate::jobs::handle::SharedP
             wanted_bytes: 0,
             password: None,
             category: None,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             output_dir: None,
             error: None,
             download_wait_reason: None,
@@ -106,6 +107,7 @@ pub(super) fn test_lease(
         pressure_clear: true,
         repeated: None,
         works,
+        hashing: None,
     }
 }
 

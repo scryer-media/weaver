@@ -34,6 +34,7 @@ import {
 import { useNextData } from "../../data/next-data";
 import { WV } from "../../data/palette";
 import {
+  everyJobPaused,
   nothingDownloading,
   queuePageInput,
   queueSelection,
@@ -42,10 +43,14 @@ import {
 import { useQueuePage } from "../../data/use-live-queue";
 import { countLabel } from "../../i18n/labels";
 import { DailyBars } from "./DailyBars";
+import { OverviewCards, type OverviewFigure } from "./OverviewCards";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { DashboardSlot } from "./shell-slots";
 import { useUsageHistory } from "./usage";
 
 // The tile needs the queue's totals, not its rows.
+const NO_VOLUMES: StorageVolume[] = [];
+
 const QUEUE_TOTALS_INPUT = queuePageInput(
   queueSelection({ facets: NO_FACETS, query: "" }),
   "priority",
@@ -67,6 +72,8 @@ function downloadsWord(
       return t("next.attention.quotaReached");
     case "schedule":
       return t("next.attention.scheduleHold");
+    case "wifi":
+      return t("next.attention.waitingForWifi");
     default:
       return t("next.overview.running");
   }
@@ -150,9 +157,128 @@ export function OverviewDashboard() {
   };
   const finishedCount = finished.complete + finished.partial + finished.failed;
   const up = providersUp(providers, t, now);
-  const block = downloadsState(isPaused, downloadBlock);
+  const held = downloadsState(isPaused, downloadBlock);
+  // Every job paused by itself holds the queue as a global pause does.
+  const block =
+    held.state === "running" && everyJobPaused(page.stateCounts)
+      ? { ...held, state: "paused" as const }
+      : held;
   const days = total?.days ?? [];
   const last30 = sumDays(days);
+
+  const touch = useTouchLayout();
+  const speedNote = [
+    peakSpeed > 0
+      ? t("next.monitoring.peak", { value: peak.value, unit: peak.unit })
+      : t("next.monitoring.noTraffic"),
+    limit === null
+      ? null
+      : t("next.overview.limit", { rate: formatRate(limit) }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const queueValue =
+    remaining > 0 ? formatEtaFromRemainingBytes(remaining, etaSpeed) : EM_DASH;
+  const queueNote =
+    queue.summary.totalItems > 0
+      ? countLabel(t, "next.overview.jobs", queue.summary.totalItems, {
+          size: formatSize(remaining),
+        })
+      : t("next.overview.queueEmpty");
+  const finishedNote = usage ? (
+    <Link
+      to={`/history?since=${usage.todayStartEpochSec}`}
+      className="wv-tap hover:text-wv-accent"
+    >
+      {t("next.overview.finished", { ...finished })}
+    </Link>
+  ) : (
+    t("next.overview.finished", { ...finished })
+  );
+  const dataNote = t("next.overview.dataPeriods", {
+    week: formatSize(total?.week.bytes ?? 0),
+    month: formatSize(total?.month.bytes ?? 0),
+    all: formatSize(total?.allTime.bytes ?? 0),
+  });
+  const downloadsValue = downloadsWord(
+    t,
+    block.state,
+    downloadBlock.egressName ?? "",
+  );
+  const downloadsClass =
+    block.state === "running" ? "text-wv-accent" : "text-wv-warn";
+  const downloadsNote =
+    block.state === "running" || block.state === "wifi"
+      ? EM_DASH
+      : block.liftsAtEpochMs != null
+        ? t("next.attention.resumes", {
+            time:
+              block.state === "egressQuota"
+                ? formatDayClock(block.liftsAtEpochMs)
+                : formatClock(block.liftsAtEpochMs),
+          })
+        : t("next.overview.untilResumed");
+  const dailyBars = (
+    <DailyBars
+      days={days.map((day) => day.day)}
+      series={[
+        {
+          label: t("next.overview.last30"),
+          color: WV.accent,
+          values: days.map((day) => day.bytes),
+        },
+      ]}
+      format={formatSize}
+      label={t("next.overview.last30")}
+    />
+  );
+
+  if (touch) {
+    const figures: OverviewFigure[] = [
+      {
+        eyebrow: t("next.overview.finishedToday"),
+        value: formatCount(finishedCount),
+        note: finishedNote,
+      },
+      {
+        eyebrow: t("next.overview.dataToday"),
+        value: today.value,
+        unit: today.unit,
+        note: dataNote,
+      },
+      {
+        eyebrow: t("next.overview.queue"),
+        value: queueValue,
+        note: queueNote,
+      },
+      {
+        eyebrow: t("next.overview.downloads"),
+        value: downloadsValue,
+        valueClassName: downloadsClass,
+        note:
+          block.state === "running" || block.state === "wifi"
+            ? undefined
+            : downloadsNote,
+      },
+    ];
+    return (
+      <>
+        {error ? <DashboardSlot slot="status">{error}</DashboardSlot> : null}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <OverviewCards
+            speed={speed}
+            speedNote={speedNote}
+            figures={figures}
+            providers={providers}
+            providersAside={`${formatCount(up.up)} / ${up.total}`}
+            now={now}
+            last30={{ aside: formatSize(last30.bytes), chart: dailyBars }}
+            volumes={systemInfo?.systemInfo?.configuredStorage ?? NO_VOLUMES}
+          />
+        </div>
+      </>
+    );
+  }
 
   return (
     <>
@@ -265,7 +391,7 @@ export function OverviewDashboard() {
               block.state === "running" ? "text-wv-accent" : "text-wv-warn"
             }
             note={
-              block.state === "running"
+              block.state === "running" || block.state === "wifi"
                 ? EM_DASH
                 : block.liftsAtEpochMs != null
                   ? t("next.attention.resumes", {

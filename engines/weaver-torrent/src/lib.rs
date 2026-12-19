@@ -48,13 +48,14 @@ mod chunk_tracker;
 pub mod clone_to_owned;
 mod connection_slots;
 pub mod core;
-mod create_torrent_file;
+pub mod create;
 pub mod dht;
 mod dht_utils;
 mod disk;
 mod error;
 pub mod file_info;
 mod file_ops;
+mod i2p;
 mod identity;
 mod ip_ranges;
 pub mod limits;
@@ -66,15 +67,22 @@ mod mse;
 pub mod natpmp;
 pub mod network;
 mod off_shard;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no transport holds a peer without an address yet")
+)]
+mod peer_book;
 mod peer_connection;
 mod peer_handle;
 mod peer_info_reader;
 pub mod peer_protocol;
+mod piece_pads;
 mod piece_priority;
 mod piece_tracker;
 mod port_mapper;
 mod read_buf;
 pub mod route_interface;
+mod rtc;
 mod session;
 mod session_persistence;
 pub mod session_stats;
@@ -91,17 +99,21 @@ mod udp_options;
 pub mod upnp;
 mod v2_hashes;
 mod vectored_traits;
+mod webtorrent;
 
 pub use error::{DialErrors, Error, Result};
 
 pub use crate::core::spawn_utils::spawn as librqbit_spawn;
 pub use crate::tracker::{
-    AnnounceError, AnnounceErrorKind, AnnounceOk, LastAnnounce, TrackerAnnounce, TrackerStatus,
+    AnnounceError, AnnounceErrorKind, AnnounceOk, AnnouncedPeer, LastAnnounce, TrackerAnnounce,
+    TrackerStatus,
 };
 // Tracker edits name trackers by URL.
 pub use api::Api;
 pub use api_error::{ApiError, WithStatus, WithStatusError};
-pub use create_torrent_file::{CreateTorrentOptions, CreateTorrentResult, create_torrent};
+pub use create::{
+    CreateTorrentOptions, CreatedTorrent, SourceReads, TorrentFormat, TorrentMeta, create_torrent,
+};
 pub use ip_ranges::IpRanges;
 pub use listen::{ListenFailed, ListenerMode, ListenerOptions};
 pub use mse::{Encryption, EncryptionPolicy, MseError};
@@ -109,9 +121,10 @@ pub use network::{SocketFactory, StreamListener};
 pub use peer_connection::PeerConnectionOptions;
 pub use piece_priority::{FilePriority, PiecePriority};
 pub use session::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Discovery, FetchPhase,
-    IpFilter, Ipv6RouteChange, ListOnlyResponse, MetadataFetch, SUPPORTED_SCHEMES, Session,
-    SessionLimits, SessionOptions, SessionPersistenceConfig, SharedLimits, TrackersChanged,
+    AddEnded, AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
+    Discovery, FetchPhase, FetchedMetadata, IpFilter, Ipv6RouteChange, ListOnlyResponse,
+    MetadataFetch, MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits, SessionOptions,
+    SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use ssl::SslIdentity;
 pub use stream_connect::{
@@ -123,8 +136,8 @@ pub use torrent_state::{
     initializing::Checkpoint,
     live::RunGauges,
     live::UploadWatch,
-    live::peer::info::{PeerFlags, PeerInfo},
-    live::peers::ResumePeers,
+    live::peer::info::{PeerAddress, PeerFlags, PeerInfo},
+    live::peers::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, ResumePeers, TooManyBans, operator_room},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};
 pub use url::Url;

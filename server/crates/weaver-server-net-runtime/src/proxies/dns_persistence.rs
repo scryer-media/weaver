@@ -929,9 +929,9 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
     }
 }
 
-// A restore checks the DNS it brings as saves would have: every list can be
-// read and every profile is one a save would take, and the routes are
-// checked as a save checks them.
+// A restore checks the network it brings as saves would have: every list can
+// be read and every profile is one a save would take, and the routes are
+// checked as a save checks them, proxies, pools and DNS together.
 pub async fn validate_restored_dns(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
     for row in conn
         .fetch_all("SELECT id, name, servers FROM dns_server_lists", &[])
@@ -973,5 +973,6 @@ pub async fn validate_restored_dns(conn: &mut SqlConn<'_>) -> Result<(), StateEr
         let pool = super::network_persistence::pool_row(row)?;
         pools.insert(pool.id, pool);
     }
+    super::network_persistence::checked_routes(conn, &profiles, &pools).await?;
     validate_route_dns(conn, &profiles, &pools, Touched::All).await
 }

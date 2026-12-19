@@ -205,7 +205,7 @@ func startStandardManagedWeaver(preserveState bool) error {
 	// lines. Scoped to `completion` rather than the whole pipeline on purpose:
 	// the full pipeline at debug is a firehose that perturbs the timing of the
 	// very starvation behaviour these runs are trying to measure.
-	cmd.Env = managedWeaverEnv(os.Environ(), localRunDir(), "info,weaver::pipeline=debug,weaver_server_pipeline::pipeline::completion=debug")
+	cmd.Env = managedWeaverEnv(os.Environ(), localRunDir(), gateWeaverLog)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {

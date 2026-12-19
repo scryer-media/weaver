@@ -333,7 +333,9 @@ fn a_window_over_the_ceiling_is_refused() {
 }
 
 // A step that fails after the file was made, here a preallocation no disk
-// can give, removes the file and gives back what it charged.
+// can give, removes the file and gives back what it charged. A length that
+// fits a 32-bit `usize` is one a disk can give, so the test is 64-bit only.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_failed_step_leaves_no_file() {
     let dir = tempfile::tempdir().unwrap();

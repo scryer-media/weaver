@@ -6,6 +6,7 @@ import {
   routeReasonText,
   statedReasonText,
   type TorrentData,
+  type TorrentTrackerData,
 } from "../../../lib/torrents.ts";
 import { normalizeGraphqlTimestamp } from "../../../lib/job-types.ts";
 import {
@@ -23,6 +24,17 @@ export interface TorrentField {
   label: string;
   value: string;
   wide?: boolean;
+}
+
+/** The scheduled interval includes any tracker minimum or failure backoff. */
+export function trackerInterval(
+  tracker: Pick<TorrentTrackerData, "lastAnnounceAt" | "nextAnnounceAt">,
+): string | null {
+  const last = normalizeGraphqlTimestamp(tracker.lastAnnounceAt);
+  const next = normalizeGraphqlTimestamp(tracker.nextAnnounceAt);
+  return last !== null && next !== null && next > last
+    ? formatDuration((next - last) / 1000)
+    : null;
 }
 
 const seconds = (value: number | null) =>

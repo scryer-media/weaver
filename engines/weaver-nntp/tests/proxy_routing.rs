@@ -85,6 +85,7 @@ fn bridge_dialer(
         )),
         runtime: tokio::runtime::Handle::current(),
         server: 0,
+        direction: Default::default(),
     })
 }
 

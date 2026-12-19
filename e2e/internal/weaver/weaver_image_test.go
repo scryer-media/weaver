@@ -179,7 +179,7 @@ func TestWeaverImagePlanDockerfilePublishedShape(t *testing.T) {
 	if !found || !strings.Contains(builder, "make pkg-config") || strings.Contains(runtime, "make pkg-config") {
 		t.Fatalf("jemalloc requires make in the builder only:\n%s", dockerfile)
 	}
-	if !strings.Contains(dockerfile, "cargo build --locked -p weaver --features e2e-local-trackers") {
+	if !strings.Contains(dockerfile, "cargo build --locked --jobs 8 -p weaver --features e2e-local-trackers") {
 		t.Fatalf("published dockerfile must restore --locked and let torrents announce to the compose tracker:\n%s", dockerfile)
 	}
 	if strings.Contains(dockerfile, "--release") || strings.Contains(dockerfile, "unknown-linux-musl") {
@@ -214,6 +214,20 @@ func TestWeaverImagePlanDockerfilePublishedShape(t *testing.T) {
 		if !strings.Contains(dockerfile, fragment) {
 			t.Fatalf("published dockerfile is missing cache optimization %q:\n%s", fragment, dockerfile)
 		}
+	}
+}
+
+// The compile cap changes the Dockerfile, and so the image's fingerprint and
+// tag, but not the cargo target cache: a checkout keeps its compiled target.
+func TestWeaverImageCompileCapKeepsTheTargetCache(t *testing.T) {
+	plan := weaverImagePlan{Toolchain: "1.97.1", CacheScope: cacheScopeForRoot("/repos/weaver")}
+	dockerfile := plan.dockerfile()
+	if strings.Count(dockerfile, "--jobs 8 ") != 1 {
+		t.Fatalf("the image build must cap its compile at 8 jobs:\n%s", dockerfile)
+	}
+	want := "--mount=type=cache,id=weaver-e2e-cargo-target-" + plan.CacheScope + ",target=/app/target,"
+	if !strings.Contains(dockerfile, want) {
+		t.Fatalf("the cargo target cache id moved:\n%s", dockerfile)
 	}
 }
 

@@ -36,7 +36,7 @@ weaver-server-api = { path = "../../crates/weaver-server-api", default-features 
 # The tray resolves the running `.app` bundle with the shared classifier, and
 # the Windows upgrade helper runs from a copy of this binary. Pinned to the same
 # signed tag the server core uses, so one version lands in the lock file.
-application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.3" }
+application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.4" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 weaver-log-throttle = { workspace = true }
@@ -99,15 +99,15 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 # release build sets `JEMALLOC_SYS_WITH_LG_PAGE` for each target it
 # cross-compiles.
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-tikv-jemallocator = { version = "0.7", default-features = false }
-tikv-jemalloc-sys = { version = "0.7", default-features = false }
+tikv-jemallocator = { version = "0.8", default-features = false }
+tikv-jemalloc-sys = { version = "0.8", default-features = false }
 
 # On glibc Linux only, build jemalloc so its background purge thread can be
 # switched on; `allocator_jemalloc` switches it on. The crate marks musl as
 # unsupported, and Mach-O has no background thread, so every other target
 # keeps the build above unchanged.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
-tikv-jemalloc-sys = { version = "0.7", default-features = false, features = ["background_threads_runtime_support"] }
+tikv-jemalloc-sys = { version = "0.8", default-features = false, features = ["background_threads_runtime_support"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Windows has no jemalloc, and its system heap serializes threaded allocation
@@ -131,6 +131,9 @@ windows-sys = { workspace = true, features = [
   # ignore-Ctrl+C flag inherited from the upgrade helper, so the server still
   # answers the console interrupt it is stopped with.
   "Win32_System_Console",
+  # `COPYDATASTRUCT`, which a second `--open` sends its target to the running
+  # tray in.
+  "Win32_System_DataExchange",
   # `CreateMutexW`, `RegCreateKeyExW` and `CreateFileW` take
   # `SECURITY_ATTRIBUTES`, whose type this feature defines. Another crate in
   # the graph currently enables it too, but this crate must not compile only by
@@ -192,6 +195,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSDictionary",
     "NSDistributedNotificationCenter",
     "NSEnumerator",
+    "NSError",
     "NSGeometry",
     "NSNotification",
     "NSObjCRuntime",
@@ -256,7 +260,11 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationDelegate",
     "WKNavigationResponse",
     "WKOpenPanelParameters",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
     "WKUIDelegate",
+    "WKUserContentController",
+    "WKUserScript",
     "WKWebView",
     "WKWebViewConfiguration",
     "WKWindowFeatures",

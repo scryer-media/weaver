@@ -103,7 +103,7 @@ impl Pipeline {
                 output_dir: request.working_dir.clone(),
                 created_at: 0,
                 category: request.spec.category.clone(),
-                metadata: request.spec.metadata.clone(),
+                metadata: request.spec.metadata.to_vec(),
                 status: "queued",
                 download_state: "queued",
                 post_state: "idle",
@@ -159,6 +159,7 @@ impl TestHarness {
             upload_cap: None,
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: data_dir.display().to_string(),
             hardware_profile: None,
             intermediate_dir: Some(intermediate_dir.display().to_string()),
@@ -357,7 +358,7 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
             files: vec![],
             total_bytes: 0,
             category: None,
-            metadata: vec![],
+            metadata: Default::default(),
         },
         status: JobStatus::Downloading,
         download_state: crate::jobs::model::DownloadState::Downloading,
@@ -381,6 +382,7 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
         delivered: None,
         delivery_left_behind: Vec::new(),
         delivery_source: None,
+        delivery_recovery_named: None,
         working_dir,
         downloaded_bytes: 0,
         checkpointed_download_bytes: 0,
@@ -432,7 +434,7 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
         wanted_bytes: 0,
         password: None,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -465,7 +467,7 @@ pub fn history_row_with_output_dir(
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }
@@ -634,6 +636,7 @@ pub async fn new_direct_pipeline_at_roots(
                 same_filesystem: true,
             },
         },
+        false,
     )
     .await
 }
@@ -650,6 +653,7 @@ pub async fn new_direct_pipeline_on_machine(
     total_connections: usize,
     direct_store: Option<crate::settings::DirectStoreOverrides>,
     profile: SystemProfile,
+    webrtc: bool,
 ) -> (Pipeline, PathBuf, PathBuf) {
     let mut db = Database::open(&db_path).unwrap();
     // Jobs added through the handle persist their archive password, which
@@ -662,7 +666,11 @@ pub async fn new_direct_pipeline_on_machine(
     let config: SharedConfig = Arc::new(RwLock::new(Config {
         upload_cap: None,
         seeding: None,
-        torrent: Default::default(),
+        torrent: crate::settings::TorrentConfig {
+            webrtc,
+            ..Default::default()
+        },
+        posting: Default::default(),
         data_dir: data_dir.display().to_string(),
         hardware_profile: None,
         intermediate_dir: Some(intermediate_dir.display().to_string()),
@@ -1525,7 +1533,7 @@ pub fn rar_job_spec(name: &str, files: &[(String, Vec<u8>)]) -> JobSpec {
         password: None,
         total_bytes: files.iter().map(|(_, bytes)| bytes.len() as u64).sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: files
             .iter()
             .enumerate()
@@ -1559,7 +1567,7 @@ pub fn standalone_job_spec(name: &str, files: &[(String, u32)]) -> JobSpec {
         password: None,
         total_bytes: files.iter().map(|(_, bytes)| *bytes as u64).sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: files
             .iter()
             .enumerate()
@@ -1594,7 +1602,7 @@ pub fn standalone_with_par2_job_spec(
         password: None,
         total_bytes: (payload_bytes + recovery_bytes + 16) as u64,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![
             FileSpec {
                 filename: "payload.bin".to_string(),
@@ -1754,7 +1762,7 @@ pub fn segmented_job_spec(name: &str, filename: &str, segment_sizes: &[u32]) -> 
         password: None,
         total_bytes: segment_sizes.iter().map(|size| *size as u64).sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: filename.to_string(),
             role: FileRole::Standalone,
@@ -1878,7 +1886,7 @@ pub async fn insert_active_job_with_persisted_nzb_named(
             output_dir: working_dir.clone(),
             created_at: 0,
             category: spec.category.clone(),
-            metadata: spec.metadata.clone(),
+            metadata: spec.metadata.to_vec(),
             status: "downloading",
             download_state: "downloading",
             post_state: "idle",
@@ -1917,6 +1925,7 @@ pub async fn insert_active_job_with_persisted_nzb_named(
             delivered: None,
             delivery_left_behind: Vec::new(),
             delivery_source: None,
+            delivery_recovery_named: None,
             working_dir: working_dir.clone(),
             downloaded_bytes: 0,
             checkpointed_download_bytes: 0,
@@ -1961,8 +1970,24 @@ pub async fn insert_delivered_job(
     filename: &str,
     payload: &[u8],
 ) -> PathBuf {
+    insert_delivered_job_from(pipeline, job_id, name, filename, payload, None).await
+}
+
+// [`insert_delivered_job`] with the persisted NZB's file name chosen by the
+// caller: a restart names the restored job after it.
+pub async fn insert_delivered_job_from(
+    pipeline: &mut Pipeline,
+    job_id: JobId,
+    name: &str,
+    filename: &str,
+    payload: &[u8],
+    nzb_file_name: Option<&str>,
+) -> PathBuf {
     let spec = standalone_job_spec(name, &[(filename.to_string(), payload.len() as u32)]);
-    let working_dir = insert_active_job(pipeline, job_id, spec).await;
+    let nzb_zstd = nzb_zstd_for(&spec);
+    let working_dir =
+        insert_active_job_with_persisted_nzb_named(pipeline, job_id, spec, nzb_zstd, nzb_file_name)
+            .await;
     let work = pipeline
         .jobs
         .get_mut(&job_id)
@@ -1992,6 +2017,7 @@ pub async fn insert_delivered_job(
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         })
         .await;
     drain_decode_results(pipeline, 1).await;
@@ -2208,6 +2234,7 @@ async fn submit_decoded_segment_declaring(
                 yenc_name: filename.to_string(),
                 checkpoint_plan: checkpoint_plan(pipeline, file_id),
                 segments,
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: PoolServers::stamped(

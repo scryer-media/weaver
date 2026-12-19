@@ -72,6 +72,11 @@ impl ProxyServerDouble {
         .await
     }
 
+    // One exit for both a mapped TCP destination and UDP associations.
+    pub async fn start_with_udp(mapping: HashMap<(String, u16), SocketAddr>) -> Self {
+        Self::serving(TransportKind::Socks5, None, mapping, true, false).await
+    }
+
     async fn serving(
         kind: TransportKind,
         auth: Option<(String, String)>,

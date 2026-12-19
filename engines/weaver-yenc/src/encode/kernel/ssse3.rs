@@ -18,7 +18,7 @@
 //
 // The line end is `x86_common`'s.
 
-use std::arch::x86_64::*;
+use super::x86_arch::*;
 
 use super::scalar::encode_simd_frame;
 use super::x86_common::{Align64, BITS, Block, Dense, SMX, main_loop, popcnt_table};

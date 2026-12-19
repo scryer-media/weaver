@@ -44,11 +44,12 @@ fn bstr(s: &str) -> String {
 // and a v2 torrent, a torrent added and removed, and an unknown hash.
 #[test]
 fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
-    use super::{Id20, InfoHashes, TorrentIndex};
+    use super::{Id20, Indexed, InfoHashes, TorrentIndex};
     use crate::core::hash_id::Id32;
     use crate::mse::{EncryptionPolicy, Incoming, obfuscated_hash};
     let policies = [
         EncryptionPolicy::Disabled,
+        EncryptionPolicy::Allow,
         EncryptionPolicy::Prefer,
         EncryptionPolicy::Require,
     ];
@@ -74,8 +75,8 @@ fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
             },
             Some(EncryptionPolicy::Disabled),
         ),
-        (3, v1(5), Some(EncryptionPolicy::Prefer)),
-        (4, v1(6), None),
+        (3, v1(5), Some(EncryptionPolicy::Allow)),
+        (4, v1(6), Some(EncryptionPolicy::Prefer)),
     ];
     let removed = (5, v1(7), Some(EncryptionPolicy::Prefer));
     let unknown = Id20::new([8; 20]);
@@ -89,10 +90,10 @@ fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
             .collect();
         let mut index = TorrentIndex::default();
         for &(id, hashes, encryption) in &held {
-            index.insert(id, hashes, encryption);
+            index.insert(Indexed::Torrent(id), hashes, encryption);
         }
-        index.insert(removed.0, removed.1, removed.2);
-        index.remove(removed.0, removed.1, removed.2);
+        index.insert(Indexed::Torrent(removed.0), removed.1, removed.2);
+        index.remove(Indexed::Torrent(removed.0), removed.1, removed.2);
 
         let candidates: Vec<Id20> = seeded
             .iter()
@@ -118,13 +119,13 @@ fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
                     hashes
                         .ids20()
                         .find(|ih| obfuscated_hash(ih) == obfuscated)
-                        .map(|ih| (ih, *id, p.unwrap_or(session)))
+                        .map(|ih| (ih, Indexed::Torrent(*id), p.unwrap_or(session)))
                 });
                 assert_eq!(index.by_obfuscated(&obfuscated, session), scanned);
                 let scanned = held
                     .iter()
                     .find(|(_, hashes, _)| hashes.answers_to(hash))
-                    .map(|(id, _, _)| *id);
+                    .map(|(id, _, _)| Indexed::Torrent(*id));
                 assert_eq!(index.by_hash(hash), scanned);
             }
         }
@@ -1333,7 +1334,7 @@ fn a_read_torrent_logs_no_passkey() {
         "{text}"
     );
     assert!(
-        text.contains(&format!("{:?}", parsed.meta.info_hash)),
+        !text.contains(&format!("{:?}", parsed.meta.info_hash)),
         "{text}"
     );
     assert!(!text.contains("s3cret"), "{text}");
@@ -1598,7 +1599,7 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(private.is_private());
     assert_eq!(private.shared().tracker_tiers(), own_tiers());
     assert_eq!(
-        session.announce_tiers(private.shared().tracker_tiers(), true),
+        session.announce_tiers(private.shared().tracker_tiers(), super::Networks::PRIVATE),
         own_tiers()
     );
 
@@ -1610,7 +1611,7 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     let mut with_session = with_added.clone();
     with_session.push(operator("http://session.test/announce"));
     assert_eq!(
-        session.announce_tiers(public.shared().tracker_tiers(), public.is_private()),
+        session.announce_tiers(public.shared().tracker_tiers(), public.networks()),
         with_session
     );
 
@@ -1623,9 +1624,179 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(!all_off.is_private());
     assert_eq!(all_off.shared().tracker_tiers(), with_added);
     assert_eq!(
-        session.announce_tiers(all_off.shared().tracker_tiers(), all_off.is_private()),
+        session.announce_tiers(all_off.shared().tracker_tiers(), all_off.networks()),
         with_session
     );
+
+    session.stop().await;
+}
+
+// A torrent with a tracker on I2P is on I2P from its add, public or not
+// (libtorrent 2.0.15 src/torrent_info.cpp:1660-1661, src/magnet_uri.cpp:
+// 350-352): it holds I2P peers alone and announces to its trackers on I2P
+// alone, the session's included. A torrent not on I2P passes over the
+// session's trackers on I2P.
+#[tokio::test]
+async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().to_owned(),
+        SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            trackers: HashSet::from([
+                url("http://session.test/announce"),
+                url("http://session.i2p/announce"),
+            ]),
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+
+    let add = |name: &'static str, bytes: Bytes, trackers: Option<Vec<String>>| {
+        let session = session.clone();
+        let output_folder = dir.path().join(name).to_str().unwrap().to_owned();
+        async move {
+            session
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes),
+                    Some(AddTorrentOptions {
+                        paused: true,
+                        output_folder: Some(output_folder),
+                        trackers,
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap()
+        }
+    };
+    let on_i2p = || Some(vec!["http://added.i2p/announce".to_owned()]);
+
+    // Named by the operator at the add.
+    let public = add("public", torrent_bytes("public", false), on_i2p()).await;
+    assert_eq!(public.networks(), super::Networks::of(false, true));
+    let mut announced = operator("http://added.i2p/announce");
+    announced.push(Tracker::operator(url("http://session.i2p/announce")));
+    assert_eq!(
+        session
+            .announce_tiers(public.shared().tracker_tiers(), public.networks())
+            .concat(),
+        announced
+    );
+
+    // Named by the torrent file, beside one off I2P: a private torrent
+    // keeps its own trackers alone.
+    let own = "http://own.i2p/announce";
+    let off_i2p = "http://own.test/announce";
+    let private = format!(
+        "d8:announce{}13:announce-listll{}{}ee4:infod6:lengthi1e4:name{}12:piece lengthi16384e6:pieces{}7:privatei1eee",
+        bstr(own),
+        bstr(own),
+        bstr(off_i2p),
+        bstr("private"),
+        bstr(&"x".repeat(20)),
+    );
+    let private = add("private", private.into_bytes().into(), on_i2p()).await;
+    assert_eq!(private.networks(), super::Networks::of(true, true));
+    assert_eq!(
+        session
+            .announce_tiers(private.shared().tracker_tiers(), private.networks())
+            .concat(),
+        vec![Tracker::torrent(url(own))]
+    );
+
+    let off = add("off", torrent_bytes("off", false), None).await;
+    assert_eq!(off.networks(), super::Networks::PUBLIC);
+    let mut announced = own_tiers();
+    announced.push(operator("http://session.test/announce"));
+    assert_eq!(
+        session.announce_tiers(off.shared().tracker_tiers(), off.networks()),
+        announced
+    );
+
+    session.stop().await;
+}
+
+// A torrent is on I2P when its own file names a tracker on I2P, even where
+// the trackers given at the add take the place of the file's (libtorrent
+// 2.0.15 src/torrent_info.cpp:1661 and 1684 mark the file, src/torrent.cpp:
+// 314-315 the torrent); and when a restore says it was on I2P, with no
+// tracker on I2P left (src/read_resume_data.cpp:279).
+#[tokio::test]
+async fn a_torrent_is_on_i2p_from_its_own_file_and_from_its_restore() {
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().to_owned(),
+        SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+    let add = |name: &'static str, bytes: Bytes, opts: AddTorrentOptions| {
+        let session = session.clone();
+        let output_folder = dir.path().join(name).to_str().unwrap().to_owned();
+        async move {
+            session
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes),
+                    Some(AddTorrentOptions {
+                        paused: true,
+                        output_folder: Some(output_folder),
+                        ..opts
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap()
+        }
+    };
+
+    let own = "http://own.i2p/announce";
+    let file = format!(
+        "d8:announce{}4:infod6:lengthi1e4:name{}12:piece lengthi16384e6:pieces{}ee",
+        bstr(own),
+        bstr("own"),
+        bstr(&"x".repeat(20)),
+    );
+    let replaced = add(
+        "own",
+        file.into_bytes().into(),
+        AddTorrentOptions {
+            tracker_tiers: Some(vec![operator("http://given.test/announce")]),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(replaced.is_i2p());
+    assert_eq!(replaced.networks(), super::Networks::of(false, true));
+
+    let restored = add(
+        "restored",
+        torrent_bytes("restored", false),
+        AddTorrentOptions {
+            i2p: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(restored.is_i2p());
+    assert_eq!(restored.networks(), super::Networks::of(false, true));
+
+    let off = add(
+        "off",
+        torrent_bytes("off", false),
+        AddTorrentOptions::default(),
+    )
+    .await;
+    assert!(!off.is_i2p());
 
     session.stop().await;
 }
@@ -1818,8 +1989,10 @@ pub(super) async fn seeding_with(
         Some("connection_slots"),
     );
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
@@ -1827,8 +2000,7 @@ pub(super) async fn seeding_with(
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
@@ -1879,6 +2051,7 @@ fn tracker_stats(
         info_hashes: handle.info_hashes(),
         session: std::sync::Arc::downgrade(session),
         torrent: Default::default(),
+        peer_limit: None,
     };
     let stats = info.get();
     (info, stats)
@@ -1903,8 +2076,10 @@ async fn unadded(name: &str) -> (TempDir, Bytes, std::sync::Arc<Session>) {
     let dir =
         crate::tests::test_util::create_default_random_dir_with_torrents(1, 16384, Some(name));
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
@@ -1912,8 +2087,7 @@ async fn unadded(name: &str) -> (TempDir, Bytes, std::sync::Arc<Session>) {
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
@@ -1927,6 +2101,84 @@ async fn unadded(name: &str) -> (TempDir, Bytes, std::sync::Arc<Session>) {
     .await
     .unwrap();
     (dir, torrent, session)
+}
+
+// An announce's counters are read from the torrent the session's index
+// finds under either of a hybrid's ids, as a link may name one of them.
+#[tokio::test]
+async fn an_announce_finds_a_hybrid_by_either_of_its_ids() {
+    let dir = crate::tests::test_util::create_default_random_dir_with_torrents(
+        1,
+        16384,
+        Some("hybrid_stats"),
+    );
+    let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
+        dir.path(),
+        crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::Hybrid,
+            piece_length: Some(16384),
+            ..Default::default()
+        },
+        &crate::spawn_utils::BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap()
+    .torrent_bytes();
+    let (_other_dir, other, session) = unadded("hybrid_stats_other").await;
+    let mut added = Vec::new();
+    for bytes in [other, torrent] {
+        added.push(
+            session
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes),
+                    Some(AddTorrentOptions {
+                        output_folder: Some(dir.path().to_str().unwrap().to_owned()),
+                        overwrite: true,
+                        paused: true,
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap(),
+        );
+    }
+    let hybrid = &added[1];
+    let both = hybrid.info_hashes();
+    let (v1, v2) = (both.v1.unwrap(), both.v2.unwrap());
+    let unknown = super::InfoHashes {
+        v1: Some(super::Id20::new([9; 20])),
+        v2: None,
+    };
+    for (hashes, found) in [
+        (both, Some(hybrid.id())),
+        (
+            super::InfoHashes {
+                v1: Some(v1),
+                v2: None,
+            },
+            Some(hybrid.id()),
+        ),
+        (
+            super::InfoHashes {
+                v1: None,
+                v2: Some(v2),
+            },
+            Some(hybrid.id()),
+        ),
+        (unknown, None),
+    ] {
+        let info = super::PeerRxTorrentInfo {
+            info_hashes: hashes,
+            session: std::sync::Arc::downgrade(&session),
+            torrent: Default::default(),
+            peer_limit: None,
+        };
+        assert_eq!(info.torrent().map(|t| t.id()), found, "{hashes:?}");
+    }
+    session.stop().await;
 }
 
 // libtorrent waits for a magnet's metadata on `metadata_received_alert`:
@@ -1944,6 +2196,7 @@ async fn a_magnets_completion_wait_finds_its_torrent_as_it_is_added() {
         info_hashes,
         session: std::sync::Arc::downgrade(&session),
         torrent: Default::default(),
+        peer_limit: None,
     };
     let mut wait = info.wait_until_completed();
     assert!((&mut wait).now_or_never().is_none());
@@ -2006,8 +2259,10 @@ async fn file_levels_and_the_picking_toggles_are_set_at_add_and_changed_after() 
     let dir =
         crate::tests::test_util::create_default_random_dir_with_torrents(2, PIECE, Some("levels"));
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(u32::try_from(PIECE).unwrap()),
             ..Default::default()
         },
@@ -2015,8 +2270,7 @@ async fn file_levels_and_the_picking_toggles_are_set_at_add_and_changed_after() 
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
@@ -2102,8 +2356,10 @@ async fn a_finished_selection_short_of_a_seed_announces_what_the_torrent_lacks()
         Some("partial_selection"),
     );
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(u32::try_from(PIECE).unwrap()),
             ..Default::default()
         },
@@ -2111,8 +2367,7 @@ async fn a_finished_selection_short_of_a_seed_announces_what_the_torrent_lacks()
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     std::fs::remove_file(dir.path().join("1.data")).unwrap();
     let session = Session::new_with_opts(
         dir.path().into(),
@@ -2176,4 +2431,32 @@ async fn a_finished_selection_short_of_a_seed_announces_what_the_torrent_lacks()
         Some(PIECE as u64)
     );
     session.stop().await;
+}
+
+// A torrent on I2P announces to its `.i2p` trackers alone, and to none of
+// the session's: a tier with none of them is dropped, and one with some
+// keeps them in their order.
+#[tokio::test]
+async fn a_torrent_on_i2p_announces_to_its_i2p_trackers_alone() {
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().to_owned(),
+        SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            trackers: HashSet::from([url("http://session.i2p/announce")]),
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+    let own = tiers(&[
+        &["http://a.test/announce", "http://a.i2p/announce"],
+        &["udp://b.test:6969/announce"],
+        &["http://c.I2P./announce"],
+    ]);
+    assert_eq!(
+        session.announce_tiers(own, super::Networks::I2P),
+        tiers(&[&["http://a.i2p/announce"], &["http://c.I2P./announce"]])
+    );
 }

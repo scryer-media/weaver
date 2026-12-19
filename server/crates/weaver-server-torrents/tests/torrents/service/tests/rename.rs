@@ -142,7 +142,7 @@ async fn a_display_name_given_before_the_metainfo_survives_its_arrival() {
         .unwrap();
     rig.service.rename_torrent(job_id, "Mine").await.unwrap();
     rig.service
-        .resolved(job_id, Bytes::from(bytes), &[], None)
+        .resolved(job_id, Bytes::from(bytes), &[], Default::default())
         .await
         .unwrap();
     let view = rig.service.torrent(job_id).await.unwrap();
@@ -632,6 +632,7 @@ async fn a_written_file_renamed_is_deleted_at_its_new_name() {
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();

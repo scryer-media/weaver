@@ -19,6 +19,16 @@ import { testIds } from "@/next/testids";
 /* ------------------------------------------------------------------ buttons */
 
 /**
+ * At phone width every button is a 44px touch target with rounded corners and
+ * a larger label; from `sm` up it keeps its desktop size and square corners.
+ */
+const PHONE_BUTTON =
+  "wv-touch:h-11 wv-touch:rounded-wv-control wv-touch:text-[14px]";
+/** A field at phone width: as tall as a button, rounded, and 16px text so a phone browser does not zoom in on focus. */
+const PHONE_FIELD =
+  "wv-touch:h-11 wv-touch:rounded-wv-control wv-touch:text-[16px]";
+
+/**
  * The top bar's right-hand cluster is always
  * `[contextual control] [secondary] [primary]`, and these three are the whole
  * button vocabulary. A button may lead with an icon from `ICONS`, named by the
@@ -53,9 +63,11 @@ export function PrimaryButton({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        "flex h-[34px] cursor-pointer items-center whitespace-nowrap px-4 text-[13px] font-medium",
+        "flex h-[34px] cursor-pointer items-center justify-center whitespace-nowrap px-4 text-[13px] font-medium wv-touch:px-5",
+        PHONE_BUTTON,
         disabled
-          ? "cursor-default bg-wv-button text-wv-disabled"
+          ? // On a touch screen it sits on a card of the same colour, so an edge keeps it a button.
+            "cursor-default bg-wv-button text-wv-disabled wv-touch:ring-1 wv-touch:ring-wv-control wv-touch:ring-inset"
           : "bg-wv-accent text-wv-on-accent hover:bg-wv-accent-hover",
         className,
       )}
@@ -107,10 +119,11 @@ export function SecondaryButton({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        "flex cursor-pointer items-center justify-center whitespace-nowrap border border-wv-control bg-wv-button font-medium",
+        "flex cursor-pointer items-center justify-center whitespace-nowrap border border-wv-control bg-wv-button font-medium wv-touch:bg-transparent",
         size === "compact"
           ? "h-8 px-3 text-[12.5px]"
           : "h-[34px] px-[14px] text-[13px]",
+        PHONE_BUTTON,
         disabled
           ? "cursor-default text-wv-disabled"
           : "text-wv-fg hover:border-wv-control-hover hover:bg-wv-button-hover",
@@ -164,6 +177,8 @@ export function DangerButton({
         size === "compact"
           ? "h-8 px-3 text-[12.5px]"
           : "h-[34px] px-[14px] text-[13px]",
+        PHONE_BUTTON,
+        !solid && "wv-touch:bg-transparent",
         disabled
           ? "cursor-default opacity-50"
           : solid
@@ -191,6 +206,10 @@ export function DangerButton({
  *
  * Two sizes: forms use 38×20 with a 14px knob, table cells 34×18 with a 12px
  * knob and no caption — the column header already says what the switch means.
+ *
+ * At phone width both are the rounded 52×30 switch with a 20px knob and no
+ * caption, filled with the accent when on, and answer a touch a little beyond
+ * their edge so the target is 48px tall.
  */
 export function Toggle({
   checked,
@@ -216,7 +235,7 @@ export function Toggle({
         <span
           aria-hidden="true"
           className={cn(
-            "font-wv-mono text-[11px] uppercase tracking-[0.12em]",
+            "font-wv-mono text-[11px] uppercase tracking-[0.12em] wv-touch:hidden",
             checked ? "text-wv-fg" : "text-wv-muted",
           )}
         >
@@ -234,16 +253,20 @@ export function Toggle({
         className={cn(
           "flex flex-none cursor-pointer items-center border p-[2px]",
           table ? "h-[18px] w-[34px]" : "h-5 w-[38px]",
+          "wv-touch:relative wv-touch:h-[30px] wv-touch:w-[52px] wv-touch:rounded-[15px] wv-touch:px-1 wv-touch:after:absolute wv-touch:after:-inset-x-1 wv-touch:after:-inset-y-[9px] wv-touch:after:content-['']",
           checked
-            ? "justify-end border-wv-accent bg-wv-accent/18"
-            : "justify-start border-wv-control bg-wv-button",
+            ? "justify-end border-wv-accent bg-wv-accent/18 wv-touch:bg-wv-accent"
+            : "justify-start border-wv-control bg-wv-button wv-touch:border-[1.5px] wv-touch:bg-transparent",
           disabled && "cursor-default opacity-50",
         )}
       >
         <span
           className={cn(
             table ? "size-3" : "size-[14px]",
-            checked ? "bg-wv-accent" : "bg-wv-control-hover-strong",
+            "wv-touch:size-5 wv-touch:rounded-full",
+            checked
+              ? "bg-wv-accent wv-touch:bg-wv-on-accent"
+              : "bg-wv-control-hover-strong wv-touch:bg-wv-control",
           )}
         />
       </button>
@@ -260,6 +283,8 @@ export function Toggle({
  * Rows own the click that opens them, so the box stops propagation itself —
  * every caller would otherwise have to remember to, and one that forgot would
  * open a job when you meant to tick it.
+ *
+ * At phone width the square is 24px, rounded, and ticked with a check mark.
  */
 export function CheckBox({
   checked,
@@ -300,15 +325,19 @@ export function CheckBox({
       <span
         aria-hidden="true"
         className={cn(
-          "size-3.5 flex-none border",
+          "flex size-3.5 flex-none items-center justify-center border wv-touch:size-6 wv-touch:rounded-wv-check wv-touch:border-[1.5px]",
           checked
-            ? "!border-wv-accent bg-wv-accent"
+            ? "!border-wv-accent bg-wv-accent text-wv-on-accent"
             : cn(
-                "!border-wv-faint",
+                "!border-wv-faint wv-touch:!border-wv-control",
                 !disabled && "group-hover:!border-wv-muted",
               ),
         )}
-      />
+      >
+        {checked ? (
+          <Icon name="ticked" size={16} className="hidden wv-touch:block" />
+        ) : null}
+      </span>
     </button>
   );
 }
@@ -343,6 +372,7 @@ export function Segmented<T extends string>({
       className={cn(
         "flex border border-wv-control",
         compact ? "bg-wv-button" : "bg-wv-input",
+        "wv-touch:overflow-hidden wv-touch:rounded-wv-segment wv-touch:bg-transparent",
         className,
       )}
     >
@@ -367,11 +397,14 @@ export function Segmented<T extends string>({
                 ? "cursor-default opacity-50"
                 : "cursor-pointer hover:text-wv-strong",
               compact
-                ? "h-[28px] px-[11px] font-wv-mono text-[11.5px]"
-                : "h-8 px-[13px] text-[12.5px]",
+                ? "h-[28px] px-[11px] font-wv-mono text-[11.5px] wv-touch:h-11 wv-touch:px-3 wv-touch:text-[13px]"
+                : "h-8 px-[13px] text-[12.5px] wv-touch:h-11 wv-touch:flex-1 wv-touch:justify-center wv-touch:text-[14px]",
               index > 0 && "border-l border-wv-control",
               active
-                ? "bg-wv-segment-active font-medium text-wv-strong"
+                ? cn(
+                    "bg-wv-segment-active font-medium text-wv-strong",
+                    "wv-touch:bg-wv-chosen",
+                  )
                 : "text-wv-muted",
             )}
           >
@@ -399,7 +432,7 @@ export function UnitStrip<T extends string>({
   onChange: (next: T) => void;
 }) {
   return (
-    <div className="flex border border-wv-control bg-wv-input">
+    <div className="flex border border-wv-control bg-wv-input wv-touch:overflow-hidden wv-touch:rounded-wv-segment">
       {options.map((option, index) => (
         <button
           key={option.value}
@@ -407,7 +440,7 @@ export function UnitStrip<T extends string>({
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
           className={cn(
-            "flex h-8 cursor-pointer items-center px-[13px] font-wv-mono text-[12px]",
+            "flex h-8 cursor-pointer items-center px-[13px] font-wv-mono text-[12px] wv-touch:h-11",
             index > 0 && "border-l border-wv-control",
             value === option.value
               ? "bg-wv-segment-active font-medium text-wv-strong"
@@ -475,7 +508,8 @@ export function Select<T extends string>({
           setPlacement(open ? null : placeMenu(event.currentTarget))
         }
         className={cn(
-          "flex h-[34px] min-w-[min(208px,100%)] max-w-full items-center justify-between gap-3 border border-wv-control bg-wv-input px-3 text-[13px]",
+          "flex h-[34px] min-w-[min(208px,100%)] max-w-full items-center justify-between gap-3 border border-wv-control bg-wv-input px-3 text-[13px] wv-touch:px-4",
+          PHONE_BUTTON,
           disabled
             ? "cursor-default text-wv-disabled"
             : "cursor-pointer text-wv-fg hover:border-wv-control-hover-strong",
@@ -581,7 +615,8 @@ export function MultiSelect<T extends string>({
           setPlacement(open ? null : placeMenu(event.currentTarget))
         }
         className={cn(
-          "flex h-[34px] min-w-[min(208px,100%)] max-w-full cursor-pointer items-center justify-between gap-3 border border-wv-control bg-wv-input px-3 text-[13px] hover:border-wv-control-hover-strong",
+          "flex h-[34px] min-w-[min(208px,100%)] max-w-full cursor-pointer items-center justify-between gap-3 border border-wv-control bg-wv-input px-3 text-[13px] hover:border-wv-control-hover-strong wv-touch:px-4",
+          PHONE_BUTTON,
           chosen.length === 0 ? "text-wv-muted" : "text-wv-fg",
           className,
         )}
@@ -766,8 +801,9 @@ export function TextField({
       onFocus={onFocus}
       onKeyDown={onKeyDown}
       className={cn(
-        "h-[34px] border border-wv-control bg-wv-input px-3 text-wv-fg outline-none focus:border-wv-control-focus",
+        "h-[34px] border border-wv-control bg-wv-input px-3 text-wv-fg outline-none focus:border-wv-control-focus wv-touch:px-4",
         mono ? "font-wv-mono text-[12px]" : "text-[13px]",
+        PHONE_FIELD,
         className,
       )}
     />
@@ -881,6 +917,10 @@ export function NumberField({
     <label
       className={cn(
         "flex h-[34px] cursor-text items-center border border-wv-control bg-wv-input focus-within:border-wv-control-focus",
+        PHONE_FIELD,
+        // On touch the outline is drawn inside, so the field itself is the
+        // whole 44px target rather than the box less its border.
+        "wv-touch:border-0 wv-touch:shadow-[inset_0_0_0_1px_var(--color-wv-control)] wv-touch:focus-within:shadow-[inset_0_0_0_1px_var(--color-wv-control-focus)]",
         suffix === undefined ? "w-[110px]" : "w-fit",
         disabled && "cursor-default",
         className,
@@ -904,19 +944,21 @@ export function NumberField({
           }
         }}
         className={cn(
-          "h-full min-w-0 bg-transparent pl-3 font-wv-mono text-[12px] text-wv-fg outline-none",
+          "h-full min-w-0 bg-transparent pl-3 font-wv-mono text-[12px] text-wv-fg outline-none wv-touch:pl-4 wv-touch:text-[16px]",
           suffix === undefined
             ? "flex-1 pr-3"
             : narrow
               ? "w-[42px] flex-none"
               : "w-[86px] flex-none",
+          // A phone's field takes the width it is given, its unit at the end.
+          suffix !== undefined && "wv-touch:w-auto wv-touch:flex-1",
           disabled && "text-wv-disabled",
         )}
       />
       {suffix === undefined ? null : (
         <span
           className={cn(
-            "flex-none pr-3 font-wv-mono text-[11.5px] text-wv-muted",
+            "flex-none pr-3 font-wv-mono text-[11.5px] text-wv-muted wv-touch:pr-4 wv-touch:text-[14px]",
             narrow ? "pl-0.5" : "pl-2",
           )}
         >
@@ -964,7 +1006,7 @@ export function TextArea({
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       className={cn(
-        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus",
+        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
         className,
       )}
     />
@@ -1001,6 +1043,7 @@ export function TimeField({
       onChange={(event) => onChange(event.target.value)}
       className={cn(
         "h-[34px] w-[120px] border border-wv-control bg-wv-input px-3 font-wv-mono text-[12px] text-wv-fg outline-none focus:border-wv-control-focus",
+        PHONE_FIELD,
         className,
       )}
     />

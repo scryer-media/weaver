@@ -68,7 +68,7 @@ pub use records::{
     CoverageRecord, CryptRecord, EnvelopeRecord, LiftRecord, MemberRecord, NodeRecord, NodeState,
     TreeRecord,
 };
-pub use recovery::{Recovery, Segment, SliceVerdict};
+pub use recovery::{Hashed, Hashing, Recovery, Segment, SliceVerdict};
 pub use seek::{Pull, Purpose, Seek, SeekUp, Weight, When};
 pub use sniff::{
     HEAD_VERDICT_BYTES, Listed, Sniff, VERDICT_BYTES, listed, names_recovery, par2_index, signed,

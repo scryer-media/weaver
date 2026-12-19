@@ -99,6 +99,8 @@ jobs:
           git config gpg.format ssh
           git config gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.github/release-signing-allowed-signers"
           git verify-tag "$RELEASE_TAG"
+          # Bind the verified tag to the exact commit used by the build jobs.
+          test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
           git fetch --no-tags origin "refs/heads/${release_branch}:refs/remotes/origin/${release_branch}"
           git merge-base --is-ancestor "${RELEASE_TAG}^{commit}" "origin/${release_branch}"
       # The GitHub Release body is this file, so a tag without its notes stops
@@ -146,6 +148,9 @@ jobs:
       - name: Format check
         working-directory: apps/weaver-web
         run: npm run format:check
+      - name: Unit tests
+        working-directory: apps/weaver-web
+        run: npm test
       - name: Build web app
         working-directory: apps/weaver-web
         run: npm run build
@@ -1029,7 +1034,9 @@ jobs:
       - name: Install musl toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools mold nasm
+          sudo apt-get install -y musl-tools nasm
+      - name: Install LLVM matching rustc
+        run: bash .github/scripts/install-llvm-for-rustc.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: v0-rust-ubuntu-26.04
@@ -1055,21 +1062,24 @@ jobs:
           path: apps/weaver-web/dist
       - name: Set target CPU flags
         run: |
+          cargo run -p xtask --locked -- cross-lto-env --target "x86_64-unknown-linux-musl" --profile release > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "x86_64-unknown-linux-musl" --lane portable)" >> "$GITHUB_ENV"
       - name: Build release binary
         run: |
-          if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
-            export CC_x86_64_unknown_linux_musl="sccache musl-gcc"
-          else
-            export CC_x86_64_unknown_linux_musl="musl-gcc"
-          fi
           # jemalloc fixes its page size when it is compiled, and a binary
           # built for a smaller page than the kernel it runs on will not work.
           # Pinned per target so the artifact never inherits a runner's page size.
           export JEMALLOC_SYS_WITH_LG_PAGE=12
           entropy_headers="$(bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
           export AWS_LC_SYS_CFLAGS="${CFLAGS_x86_64_unknown_linux_musl} -idirafter ${entropy_headers}"
-          mold -run cargo build -p weaver --release --locked --target x86_64-unknown-linux-musl
+          # Cross-language LTO: clang compiles aws-lc's C to bitcode and lld
+          # links it with Rust's bitcode as one module; the other C libraries
+          # stay machine code.
+          . "$RUNNER_TEMP/cross-lto-env.sh"
+          if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+            export CC_x86_64_unknown_linux_musl="sccache ${CC_x86_64_unknown_linux_musl}"
+          fi
+          cargo build -p weaver --release --locked --target x86_64-unknown-linux-musl
       - name: Verify native libraries are statically bundled
         run: |
           BINARY="target/x86_64-unknown-linux-musl/release/weaver"
@@ -1091,6 +1101,247 @@ jobs:
         with:
           name: weaver-linux-x86_64-portable-${{ github.run_id }}
           path: weaver-linux-x86_64-portable.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+      - name: Show trusted tag sccache stats
+        if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        run: sccache --show-stats || true
+
+  # 32-bit Linux binaries: release assets, and the container's linux/arm/v7 and
+  # linux/386 layers. Same static musl shape as the 64-bit portable jobs,
+  # cross-built, since no hosted runner is 32-bit.
+  rust-package-linux-armv7-portable:
+    name: rust-package-linux-armv7-portable
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    needs: [changes, verify-release-tag, web-build]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    env:
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      AWS_LC_SYS_STATIC: "1"
+      AWS_LC_SYS_SMALL: "0"
+      AWS_LC_SYS_CMAKE_BUILDER: "0"
+      WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'rc' || 'release' }}
+      CFLAGS_armv7_unknown_linux_musleabihf: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      CXXFLAGS_armv7_unknown_linux_musleabihf: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      AR_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-ar
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: arm-linux-musleabihf-link
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_CACHE_SIZE: 10G
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install target
+        run: rustup target add armv7-unknown-linux-musleabihf
+      - name: Install musl toolchain
+        run: |
+          sudo dpkg --add-architecture armhf
+          # The runner's mirror lacks some armhf indexes: its own sources
+          # stay arm64, and armhf comes from the ports archive.
+          if ! grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources; then
+            sudo sed -i '/^Types:/a Architectures: arm64' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s %s-updates %s-security\nComponents: main universe\nArchitectures: armhf\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/ports-armhf.sources > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y mold gcc-arm-linux-gnueabihf musl-dev:armhf linux-libc-dev:armhf
+          # musl-gcc for armhf: the cross gcc with the armhf musl specs.
+          printf '#!/bin/sh\nexec arm-linux-gnueabihf-gcc "$@" -specs /usr/lib/arm-linux-musleabihf/musl-gcc.specs\n' |
+            sudo tee /usr/local/bin/arm-linux-musleabihf-gcc > /dev/null
+          sudo chmod 0755 /usr/local/bin/arm-linux-musleabihf-gcc
+          # The linker: jemalloc's ffsll is a libgcc call (__ffsdi2) on 32-bit
+          # targets, and the self-contained musl link does not take libgcc.
+          # Only that one libgcc object: the rest of libgcc clashes with
+          # Rust's compiler builtins (__aeabi_uidiv and others).
+          sudo mkdir -p /usr/local/lib/arm-linux-musleabihf
+          (cd /usr/local/lib/arm-linux-musleabihf && sudo ar x "$(arm-linux-gnueabihf-gcc -print-libgcc-file-name)" _ffsdi2.o)
+          printf '#!/bin/sh\nexec arm-linux-gnueabihf-gcc "$@" /usr/local/lib/arm-linux-musleabihf/_ffsdi2.o\n' |
+            sudo tee /usr/local/bin/arm-linux-musleabihf-link > /dev/null
+          sudo chmod 0755 /usr/local/bin/arm-linux-musleabihf-link
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v0-rust-ubuntu-26.04
+          cache-bin: false
+          cache-on-failure: false
+          key: package-linux-armv7-portable
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Configure trusted tag sccache
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/armv7-unknown-linux-musleabihf/
+      - name: Download embedded web artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.WEB_ARTIFACT_NAME }}
+          path: apps/weaver-web/dist
+      # No target CPU flags step: the portable lane adds none for 32-bit targets.
+      # The machine outliner off, as on arm64: with it the fat-LTO final
+      # compile peaks above 22 GB; without it near 10.5 GB.
+      - name: Build release binary
+        run: |
+          export RUSTFLAGS="-C llvm-args=-enable-machine-outliner=never"
+          if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+            export CC_armv7_unknown_linux_musleabihf="sccache arm-linux-musleabihf-gcc"
+          else
+            export CC_armv7_unknown_linux_musleabihf="arm-linux-musleabihf-gcc"
+          fi
+          # 32-bit ARM runs on 4 KiB pages: 32-bit kernels have no other size,
+          # and arm64 kernels run 32-bit programs only with 4 KiB pages.
+          export JEMALLOC_SYS_WITH_LG_PAGE=12
+          entropy_headers="$(MUSL_CC=arm-linux-musleabihf-gcc bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
+          export AWS_LC_SYS_CFLAGS="${CFLAGS_armv7_unknown_linux_musleabihf} -idirafter ${entropy_headers}"
+          mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target armv7-unknown-linux-musleabihf
+      - name: Verify native libraries are statically bundled
+        run: |
+          BINARY="target/armv7-unknown-linux-musleabihf/${WEAVER_CARGO_PROFILE}/weaver"
+          readelf -d "$BINARY" | tee weaver-linux-armv7-portable-native-linkage.txt
+          if grep -q '(NEEDED)' weaver-linux-armv7-portable-native-linkage.txt; then
+            echo "release binary has dynamic native dependencies" >&2
+            exit 1
+          fi
+      - name: Package tarball
+        run: |
+          mkdir -p dist/package
+          cp "target/armv7-unknown-linux-musleabihf/${WEAVER_CARGO_PROFILE}/weaver" dist/package/weaver
+          # Name the binary rather than packing `.`: installed builds refuse the
+          # `./` root entry that `.` adds, and the upgrade manifest step fails on it.
+          tar -czf weaver-linux-armv7-portable.tar.gz -C dist/package weaver
+          test -f weaver-linux-armv7-portable.tar.gz
+      - name: Upload release package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaver-linux-armv7-portable-${{ github.run_id }}
+          path: weaver-linux-armv7-portable.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+      - name: Show trusted tag sccache stats
+        if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        run: sccache --show-stats || true
+
+  rust-package-linux-i686-portable:
+    name: rust-package-linux-i686-portable
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    needs: [changes, verify-release-tag, web-build]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    env:
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      AWS_LC_SYS_STATIC: "1"
+      AWS_LC_SYS_SMALL: "0"
+      AWS_LC_SYS_CMAKE_BUILDER: "0"
+      WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'rc' || 'release' }}
+      CFLAGS_i686_unknown_linux_musl: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      CXXFLAGS_i686_unknown_linux_musl: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      AR_i686_unknown_linux_musl: i686-linux-gnu-ar
+      CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_LINKER: i686-linux-musl-link
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_CACHE_SIZE: 10G
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install target
+        run: rustup target add i686-unknown-linux-musl
+      - name: Install musl toolchain
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          sudo apt-get install -y mold dpkg-dev gcc-i686-linux-gnu linux-libc-dev:i386
+          # The distribution ships no i386 musl, so build it from the
+          # distribution's own musl source package.
+          mkdir -p "$RUNNER_TEMP/musl-src"
+          cd "$RUNNER_TEMP/musl-src"
+          apt-get source musl
+          cd musl-*/
+          ./configure --target=i386-linux-musl CROSS_COMPILE=i686-linux-gnu- --prefix=/opt/musl-i386 --disable-shared
+          make -j"$(nproc)"
+          sudo make install
+          printf '#!/bin/sh\nREALGCC=i686-linux-gnu-gcc exec /opt/musl-i386/bin/musl-gcc "$@"\n' |
+            sudo tee /usr/local/bin/i686-linux-musl-gcc > /dev/null
+          sudo chmod 0755 /usr/local/bin/i686-linux-musl-gcc
+          # The linker: jemalloc's ffsll is a libgcc call (__ffsdi2) on 32-bit
+          # targets, and the self-contained musl link does not take libgcc.
+          # Only that one libgcc object: the rest of libgcc clashes with
+          # Rust's compiler builtins.
+          sudo mkdir -p /usr/local/lib/i686-linux-musl
+          (cd /usr/local/lib/i686-linux-musl && sudo ar x "$(i686-linux-gnu-gcc -print-libgcc-file-name)" _ffsdi2.o)
+          printf '#!/bin/sh\nexec i686-linux-gnu-gcc "$@" /usr/local/lib/i686-linux-musl/_ffsdi2.o\n' |
+            sudo tee /usr/local/bin/i686-linux-musl-link > /dev/null
+          sudo chmod 0755 /usr/local/bin/i686-linux-musl-link
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v0-rust-ubuntu-26.04
+          cache-bin: false
+          cache-on-failure: false
+          key: package-linux-i686-portable
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Configure trusted tag sccache
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/i686-unknown-linux-musl/
+      - name: Download embedded web artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.WEB_ARTIFACT_NAME }}
+          path: apps/weaver-web/dist
+      # No target CPU flags step: the portable lane adds none for 32-bit targets.
+      - name: Build release binary
+        run: |
+          if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+            export CC_i686_unknown_linux_musl="sccache i686-linux-musl-gcc"
+          else
+            export CC_i686_unknown_linux_musl="i686-linux-musl-gcc"
+          fi
+          export JEMALLOC_SYS_WITH_LG_PAGE=12
+          entropy_headers="$(MUSL_CC=i686-linux-musl-gcc bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
+          export AWS_LC_SYS_CFLAGS="${CFLAGS_i686_unknown_linux_musl} -idirafter ${entropy_headers}"
+          mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target i686-unknown-linux-musl
+      - name: Verify native libraries are statically bundled
+        run: |
+          BINARY="target/i686-unknown-linux-musl/${WEAVER_CARGO_PROFILE}/weaver"
+          readelf -d "$BINARY" | tee weaver-linux-i686-portable-native-linkage.txt
+          if grep -q '(NEEDED)' weaver-linux-i686-portable-native-linkage.txt; then
+            echo "release binary has dynamic native dependencies" >&2
+            exit 1
+          fi
+      - name: Package tarball
+        run: |
+          mkdir -p dist/package
+          cp "target/i686-unknown-linux-musl/${WEAVER_CARGO_PROFILE}/weaver" dist/package/weaver
+          # Name the binary rather than packing `.`: installed builds refuse the
+          # `./` root entry that `.` adds, and the upgrade manifest step fails on it.
+          tar -czf weaver-linux-i686-portable.tar.gz -C dist/package weaver
+          test -f weaver-linux-i686-portable.tar.gz
+      - name: Upload release package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaver-linux-i686-portable-${{ github.run_id }}
+          path: weaver-linux-i686-portable.tar.gz
           if-no-files-found: error
           retention-days: 14
       - name: Show trusted tag sccache stats
@@ -1133,6 +1384,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools mold
+      - name: Install LLVM matching rustc
+        if: ${{ env.WEAVER_CARGO_PROFILE == 'release' }}
+        run: bash .github/scripts/install-llvm-for-rustc.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: v0-rust-ubuntu-26.04
@@ -1158,6 +1412,7 @@ jobs:
           path: apps/weaver-web/dist
       - name: Set target CPU flags
         run: |
+          cargo run -p xtask --locked -- cross-lto-env --target "aarch64-unknown-linux-musl" --profile "${WEAVER_CARGO_PROFILE}" > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "aarch64-unknown-linux-musl" --lane portable)" >> "$GITHUB_ENV"
       - name: Build release binary
         run: |
@@ -1178,7 +1433,18 @@ jobs:
           # keeps every compiled function in memory until the end of the module,
           # which roughly doubles the peak of a fat-LTO final compile.
           export RUSTFLAGS="${RUSTFLAGS} -C llvm-args=-enable-machine-outliner=never"
-          mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target aarch64-unknown-linux-musl
+          if [ -s "$RUNNER_TEMP/cross-lto-env.sh" ]; then
+            # Release: cross-language LTO. clang compiles aws-lc's C to
+            # bitcode and lld links it with Rust's bitcode as one module; the
+            # other C libraries stay machine code.
+            . "$RUNNER_TEMP/cross-lto-env.sh"
+            if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+              export CC_aarch64_unknown_linux_musl="sccache ${CC_aarch64_unknown_linux_musl}"
+            fi
+            cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target aarch64-unknown-linux-musl
+          else
+            mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target aarch64-unknown-linux-musl
+          fi
       - name: Verify native libraries are statically bundled
         run: |
           BINARY="target/aarch64-unknown-linux-musl/${WEAVER_CARGO_PROFILE}/weaver"
@@ -1205,6 +1471,173 @@ jobs:
       - name: Show trusted tag sccache stats
         if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         run: sccache --show-stats || true
+
+  # The server for each kind of Android device, on its own machine: a release
+  # build is one long whole-program compile, so the two never wait in line.
+  rust-build-android:
+    name: rust-build-android-${{ matrix.abi }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    needs: [changes, verify-release-tag, web-build]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_CACHE_SIZE: 10G
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install target
+        run: rustup target add ${{ matrix.target }}
+      - name: Install Android build tools
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          printf 'JAVA_HOME=%s\n' "${JAVA_HOME_21_X64:?JDK 21 is not on this runner}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v0-rust-ubuntu-26.04
+          cache-bin: false
+          cache-on-failure: false
+          workspaces: . -> target/android-cargo
+          key: package-android-${{ matrix.abi }}
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Configure trusted tag sccache
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/${{ matrix.target }}/
+      - name: Download embedded web artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.WEB_ARTIFACT_NAME }}
+          path: apps/weaver-web/dist
+      - name: Build server
+        run: packaging/android/build.sh ${{ github.event_name != 'pull_request' && '--release' || '' }} --skip-web --server-only --abi ${{ matrix.abi }}
+      # Outside the weaver-* pattern the release collects its assets by.
+      - name: Upload server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-server-${{ matrix.abi }}-${{ github.run_id }}
+          path: target/android/server/${{ matrix.abi }}/libweaver.so
+          if-no-files-found: error
+          retention-days: 3
+
+  # The Android app people install by hand: one APK for 64-bit and 32-bit
+  # devices, signed on a release with the app's own key. Android only updates
+  # an app from the key it was first installed with, so that key never changes.
+  # A run started by hand builds a beta signed with that same key, so testers
+  # can install it and update to the release. Pull requests build the same
+  # package with a throwaway key.
+  rust-package-android:
+    name: rust-package-android
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    needs: [rust-build-android]
+    if: ${{ always() && needs.rust-build-android.result == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Android build tools
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          printf 'JAVA_HOME=%s\n' "${JAVA_HOME_21_X64:?JDK 21 is not on this runner}" >> "$GITHUB_ENV"
+      - name: Download 64-bit server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-server-arm64-v8a-${{ github.run_id }}
+          path: target/android/server/arm64-v8a
+      - name: Download 32-bit server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-server-armeabi-v7a-${{ github.run_id }}
+          path: target/android/server/armeabi-v7a
+      - name: Build app for a pull request
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          packaging/android/build.sh --prebuilt target/android/server --bundle
+          mv target/android/weaver-debug-universal.apk weaver-android.apk
+      - name: Build signed app
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          BETA: ${{ github.event_name == 'workflow_dispatch' && github.run_number || '' }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE }}
+          WEAVER_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          WEAVER_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          WEAVER_ANDROID_KEY_ALIAS: weaver
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "ANDROID_SIGNING_KEYSTORE is not set; release and beta APKs are signed with the app's own key" >&2
+            exit 1
+          fi
+          export WEAVER_ANDROID_KEYSTORE="$RUNNER_TEMP/weaver-android.p12"
+          trap 'rm -f "$WEAVER_ANDROID_KEYSTORE"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$WEAVER_ANDROID_KEYSTORE")
+          unset KEYSTORE_BASE64
+          if [ -n "$BETA" ]; then
+            packaging/android/build.sh --release --prebuilt target/android/server --beta "$BETA"
+          else
+            packaging/android/build.sh --release --prebuilt target/android/server --bundle
+            mv target/android/weaver-release.aab weaver-android.aab
+          fi
+          mv target/android/weaver-release-universal.apk weaver-android.apk
+      - name: Show package signer
+        run: '"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs weaver-android.apk'
+      # The certificate registered for media.scryer.weaver. A package signed
+      # with any other neither updates an installed app nor installs as a
+      # verified one.
+      - name: Check package signer
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          SIGNER_SHA256: 19a4491ca2700345112d36957e451c600391d4edaf80af624a8b547878b6da4f
+        run: |
+          set -euo pipefail
+          found=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs weaver-android.apk \
+            | sed -n 's/^.*certificate SHA-256 digest: //p' | sort -u)
+          if [ "$found" != "$SIGNER_SHA256" ]; then
+            echo "weaver-android.apk is signed with ${found:-no certificate}, not the app's own key" >&2
+            exit 1
+          fi
+      - name: Upload release package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaver-android-${{ github.run_id }}
+          path: weaver-android.apk
+          if-no-files-found: error
+          retention-days: 14
+      # For the Play Console only; no device installs a bundle. Its name stays
+      # outside the weaver-* pattern the release collects its assets by.
+      - name: Upload Google Play bundle
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: google-play-bundle-${{ github.run_id }}
+          path: weaver-android.aab
+          if-no-files-found: error
+          retention-days: 90
 
   rust-package-darwin-x86_64-portable:
     name: rust-package-darwin-x86_64-portable
@@ -1261,9 +1694,7 @@ jobs:
         with:
           name: ${{ env.WEB_ARTIFACT_NAME }}
           path: apps/weaver-web/dist
-      - name: Set target CPU flags
-        run: |
-          printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "x86_64-apple-darwin" --lane portable)" >> "$GITHUB_ENV"
+      # Intel portable uses rustc's default CPU. The xtask portable lane is ARM-only on macOS.
       - name: Build release binary
         run: |
           export CMAKE_C_COMPILER="clang"
@@ -1306,33 +1737,15 @@ jobs:
             --weaver target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver \
             --tray target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver-tray \
             --output dist/app
-      - name: Codesign binary
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+      - name: Sign and notarize macOS artifacts
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v')
         env:
-          CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
-        run: |
-          KEYCHAIN="build.keychain-db"
-          KEYCHAIN_PASS="ci-ephemeral"
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security set-keychain-settings -lut 900 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          echo -n "$CERT_P12" | base64 --decode > /tmp/cert.p12
-          security import /tmp/cert.p12 -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --force target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver
-          codesign --verify --verbose target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver
-          # The bundle carries its own copies, made before the signature above,
-          # so each executable is signed where it will actually be shipped and
-          # the bundle is sealed around them last. Hardened runtime and a secure
-          # timestamp are preconditions for notarization; they cost nothing when
-          # the image ships unnotarized.
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app/Contents/MacOS/weaver
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app/Contents/MacOS/weaver-tray
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app
-          codesign --verify --deep --verbose dist/app/Weaver.app
-          rm /tmp/cert.p12
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: python3 packaging/macos/sign-macos.py target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver weaver-darwin-x86_64.dmg
       - name: Package tarball
         run: |
           mkdir -p dist/package
@@ -1378,54 +1791,9 @@ jobs:
           trap 'rm -rf "$staging"' EXIT
           tar -xzf weaver-darwin-x86_64.app.tar.gz -C "$staging"
           codesign --verify --deep --strict "$staging/Weaver.app"
-      # Built from dist/app as it stands, so on a tag build the image wraps the
-      # already-signed bundle. Re-signing anything after this point would break
-      # the seal the image carries.
-      - name: Build disk image
-        run: |
-          set -euo pipefail
-          packaging/macos/build-dmg.sh \
-            --app dist/app/Weaver.app \
-            --output weaver-darwin-x86_64.dmg
-      - name: Codesign disk image
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        run: |
-          set -euo pipefail
-          security unlock-keychain -p "ci-ephemeral" build.keychain-db
-          codesign --sign "Scryer Media Signing" --timestamp --force weaver-darwin-x86_64.dmg
-          codesign --verify --verbose weaver-darwin-x86_64.dmg
-      # Optional lane. It needs an App Store Connect API key published as
-      # APPLE_NOTARY_KEY (base64 of the .p8), APPLE_NOTARY_KEY_ID and
-      # APPLE_NOTARY_ISSUER. Without them the release still ships a signed but
-      # unnotarized image, which Gatekeeper opens after a one-time
-      # right-click -> Open.
-      - name: Notarize disk image
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        env:
-          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
-        run: |
-          set -euo pipefail
-          # The secrets context is not readable from a step `if:`, so the
-          # absent-secret no-op has to be decided here.
-          if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
-            echo "notary key not configured; shipping the image unnotarized"
-            exit 0
-          fi
-          key_file="$(mktemp)"
-          trap 'rm -f "$key_file"' EXIT
-          printf '%s' "$NOTARY_KEY" | base64 --decode > "$key_file"
-          xcrun notarytool submit weaver-darwin-x86_64.dmg \
-            --key "$key_file" \
-            --key-id "$NOTARY_KEY_ID" \
-            --issuer "$NOTARY_ISSUER" \
-            --wait
-          xcrun stapler staple weaver-darwin-x86_64.dmg
-          xcrun stapler validate weaver-darwin-x86_64.dmg
-      - name: Remove signing keychain
-        if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        run: security delete-keychain build.keychain-db || true
+      - name: Build disk image without Apple credentials
+        if: github.event_name != 'push'
+        run: packaging/macos/build-dmg.sh --app dist/app/Weaver.app --output weaver-darwin-x86_64.dmg
       # Mounting is the only check that sees what a user sees: the layout is
       # baked into a .DS_Store the build wrote, not into any file list. The
       # bundle inside is x86_64, so nothing here executes it.
@@ -1496,6 +1864,13 @@ jobs:
       CXXFLAGS_aarch64_apple_darwin: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
       # Thin LTO, as on the Intel package.
       CARGO_PROFILE_RELEASE_LTO: thin
+      # Release builds link aws-lc's C and Rust with cross-language ThinLTO,
+      # using the LLVM release that matches rustc's LLVM. The archive is pinned to the
+      # release's published size and SHA-256 digest.
+      LLVM_RELEASE_VERSION: "23.1.5"
+      LLVM_RELEASE_ARCHIVE: LLVM-23.1.5-macOS-ARM64.tar.zst
+      LLVM_RELEASE_SHA256: 503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
+      LLVM_RELEASE_SIZE: "870686518"
       # Pull requests only prove the tree compiles and links, so they build
       # the fast ci-throwaway profile, as Scryer does. Tags build release.
       WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-throwaway' || 'release' }}
@@ -1511,6 +1886,11 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
         run: rustup target add aarch64-apple-darwin
+      - name: Install LLVM matching rustc
+        if: ${{ env.WEAVER_CARGO_PROFILE == 'release' }}
+        run: |
+          llvm_bin="$(bash .github/scripts/install-llvm-release.sh "$LLVM_RELEASE_VERSION" "$LLVM_RELEASE_ARCHIVE" "$LLVM_RELEASE_SHA256" "$LLVM_RELEASE_SIZE" "$RUNNER_TEMP/llvm")"
+          printf 'WEAVER_LLVM_BIN=%s\n' "$llvm_bin" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
@@ -1535,6 +1915,7 @@ jobs:
           path: apps/weaver-web/dist
       - name: Set target CPU flags
         run: |
+          cargo run -p xtask --locked -- cross-lto-env --target "aarch64-apple-darwin" --profile "${WEAVER_CARGO_PROFILE}" ${WEAVER_LLVM_BIN:+--llvm-bin "$WEAVER_LLVM_BIN"} --wrapper-dir "$RUNNER_TEMP/cross-lto" > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "aarch64-apple-darwin" --lane portable)" >> "$GITHUB_ENV"
       - name: Build release binary
         run: |
@@ -1552,6 +1933,15 @@ jobs:
           # jemalloc fixes its page size when it is compiled; Apple Silicon is
           # 16 KiB. Pinned so the artifact never inherits a runner's page size.
           export JEMALLOC_SYS_WITH_LG_PAGE=14
+          if [ -s "$RUNNER_TEMP/cross-lto-env.sh" ]; then
+            # Release: cross-language ThinLTO. clang compiles aws-lc's C to
+            # bitcode and ld64.lld links it with Rust's bitcode; the other C
+            # libraries stay machine code.
+            . "$RUNNER_TEMP/cross-lto-env.sh"
+            if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+              export CC_aarch64_apple_darwin="sccache ${CC_aarch64_apple_darwin}"
+            fi
+          fi
           cargo build -p weaver --bins --profile ${{ env.WEAVER_CARGO_PROFILE }} --locked --target aarch64-apple-darwin
       - name: Verify native libraries are statically bundled
         run: |
@@ -1580,33 +1970,15 @@ jobs:
             --weaver target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver \
             --tray target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver-tray \
             --output dist/app
-      - name: Codesign binary
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+      - name: Sign and notarize macOS artifacts
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v')
         env:
-          CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
-        run: |
-          KEYCHAIN="build.keychain-db"
-          KEYCHAIN_PASS="ci-ephemeral"
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security set-keychain-settings -lut 900 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
-          echo -n "$CERT_P12" | base64 --decode > /tmp/cert.p12
-          security import /tmp/cert.p12 -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --force target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver
-          codesign --verify --verbose target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver
-          # The bundle carries its own copies, made before the signature above,
-          # so each executable is signed where it will actually be shipped and
-          # the bundle is sealed around them last. Hardened runtime and a secure
-          # timestamp are preconditions for notarization; they cost nothing when
-          # the image ships unnotarized.
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app/Contents/MacOS/weaver
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app/Contents/MacOS/weaver-tray
-          codesign --sign "Scryer Media Signing" --identifier media.weaver.app --options runtime --timestamp --force dist/app/Weaver.app
-          codesign --verify --deep --verbose dist/app/Weaver.app
-          rm /tmp/cert.p12
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: python3 packaging/macos/sign-macos.py target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver weaver-darwin-arm64.dmg
       - name: Package tarball
         run: |
           mkdir -p dist/package
@@ -1652,54 +2024,9 @@ jobs:
           trap 'rm -rf "$staging"' EXIT
           tar -xzf weaver-darwin-arm64.app.tar.gz -C "$staging"
           codesign --verify --deep --strict "$staging/Weaver.app"
-      # Built from dist/app as it stands, so on a tag build the image wraps the
-      # already-signed bundle. Re-signing anything after this point would break
-      # the seal the image carries.
-      - name: Build disk image
-        run: |
-          set -euo pipefail
-          packaging/macos/build-dmg.sh \
-            --app dist/app/Weaver.app \
-            --output weaver-darwin-arm64.dmg
-      - name: Codesign disk image
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        run: |
-          set -euo pipefail
-          security unlock-keychain -p "ci-ephemeral" build.keychain-db
-          codesign --sign "Scryer Media Signing" --timestamp --force weaver-darwin-arm64.dmg
-          codesign --verify --verbose weaver-darwin-arm64.dmg
-      # Optional lane. It needs an App Store Connect API key published as
-      # APPLE_NOTARY_KEY (base64 of the .p8), APPLE_NOTARY_KEY_ID and
-      # APPLE_NOTARY_ISSUER. Without them the release still ships a signed but
-      # unnotarized image, which Gatekeeper opens after a one-time
-      # right-click -> Open.
-      - name: Notarize disk image
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        env:
-          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
-        run: |
-          set -euo pipefail
-          # The secrets context is not readable from a step `if:`, so the
-          # absent-secret no-op has to be decided here.
-          if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
-            echo "notary key not configured; shipping the image unnotarized"
-            exit 0
-          fi
-          key_file="$(mktemp)"
-          trap 'rm -f "$key_file"' EXIT
-          printf '%s' "$NOTARY_KEY" | base64 --decode > "$key_file"
-          xcrun notarytool submit weaver-darwin-arm64.dmg \
-            --key "$key_file" \
-            --key-id "$NOTARY_KEY_ID" \
-            --issuer "$NOTARY_ISSUER" \
-            --wait
-          xcrun stapler staple weaver-darwin-arm64.dmg
-          xcrun stapler validate weaver-darwin-arm64.dmg
-      - name: Remove signing keychain
-        if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-        run: security delete-keychain build.keychain-db || true
+      - name: Build disk image without Apple credentials
+        if: github.event_name != 'push'
+        run: packaging/macos/build-dmg.sh --app dist/app/Weaver.app --output weaver-darwin-arm64.dmg
       # Mounting is the only check that sees what a user sees: the layout is
       # baked into a .DS_Store the build wrote, not into any file list.
       - name: Validate disk image
@@ -1790,12 +2117,6 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
         run: rustup target add x86_64-pc-windows-msvc
-      - name: Install WiX v4
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          dotnet tool install --tool-path .wix wix --version 4.0.5
-          (Resolve-Path .wix) | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: Restore sccache directory
         id: windows-x86_64-sccache-restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -2083,44 +2404,47 @@ jobs:
             if (Test-Path $log) { Get-Content $log }
             throw "weaver-tray --webview-smoke failed with exit code $LASTEXITCODE"
           }
-      - name: Package unsigned ZIP and MSI
+      - name: Collect release executables
+        if: github.event_name == 'push' && needs.verify-release-tag.result == 'success'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $stage = "weaver-windows-x86_64-stage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target\x86_64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver.exe, target\x86_64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver-tray.exe, LICENSE -Destination $stage -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath weaver-windows-x86_64.zip
-          if (-not (Test-Path weaver-windows-x86_64.zip)) { throw "missing weaver-windows-x86_64.zip" }
-          Copy-Item server\app\weaver\resources\windows\weaver.ico -Destination $stage -Force
-          $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
-          $version = ($metadata.packages | Where-Object { $_.name -eq "weaver" } | Select-Object -First 1).version
-          .\packaging\windows\build-msi.ps1 `
-            -Architecture x64 `
-            -StageDir $stage `
-            -Version $version `
-            -OutputPath weaver-windows-x86_64.msi
-      # The ZIP is what a person downloads; the upgrade reads a tarball, because
-      # one extractor (and one member-list format) serves every platform. Both
-      # carry the same three files from the same stage directory, named
-      # explicitly so nothing the MSI step adds later can drift into it.
-      - name: Package portable tarball
-        shell: bash
-        run: |
-          set -euo pipefail
-          tar -czf weaver-windows-x86_64-portable.tar.gz \
-            -C weaver-windows-x86_64-stage weaver.exe weaver-tray.exe LICENSE
-          test -s weaver-windows-x86_64-portable.tar.gz
-      - name: Validate packaged Windows artifact
+          $bin = "target\x86_64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE"
+          New-Item -ItemType Directory -Path windows-input | Out-Null
+          Copy-Item -LiteralPath "$bin\weaver.exe", "$bin\weaver-tray.exe" -Destination windows-input
+      - name: Pass unsigned executables to signing
+        if: github.event_name == 'push' && needs.verify-release-tag.result == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-input-x86_64-${{ github.run_id }}
+          path: |
+            windows-input/weaver.exe
+            windows-input/weaver-tray.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Install WiX v4
+        if: github.event_name != 'push'
         shell: pwsh
         run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP "wix"
+          dotnet tool install --tool-path $toolPath wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw "WiX installation failed" }
+          $toolPath | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Package and validate unsigned CI build
+        if: github.event_name != 'push'
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq "weaver" | Select-Object -First 1).version
+          ./.github/scripts/package-windows.ps1 -Architecture x86_64 `
+            -BinaryDir "target\x86_64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE" -Version $version
           .\.github\scripts\validate-windows-package.ps1 `
             -Architecture x86_64 `
-            -ZipPath weaver-windows-x86_64.zip `
-            -MsiPath weaver-windows-x86_64.msi `
-            -MsiMetadataPath weaver-windows-x86_64.msi.json `
-            -BuiltExePath target\x86_64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver.exe `
-            -BuiltTrayPath target\x86_64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver-tray.exe
+            -ZipPath "weaver-windows-x86_64.zip" `
+            -TarballPath "weaver-windows-x86_64-portable.tar.gz" `
+            -MsiPath "weaver-windows-x86_64.msi" `
+            -MsiMetadataPath "weaver-windows-x86_64.msi.json" `
+            -BuiltExePath "target\x86_64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE\weaver.exe" `
+            -BuiltTrayPath "target\x86_64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE\weaver-tray.exe"
       - name: Show sccache stats
         if: always()
         shell: pwsh
@@ -2131,8 +2455,8 @@ jobs:
           } else {
             "sccache not installed; skipping stats" | Tee-Object -FilePath weaver-windows-x86_64-sccache-stats.txt
           }
-      - name: Upload release package
-        if: always()
+      - name: Upload unsigned CI package
+        if: github.event_name != 'push' && success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: weaver-windows-x86_64-${{ github.run_id }}
@@ -2141,6 +2465,14 @@ jobs:
             weaver-windows-x86_64-portable.tar.gz
             weaver-windows-x86_64.msi
             weaver-windows-x86_64.msi.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: build-diagnostics-weaver-windows-x86_64-${{ github.run_id }}
+          path: |
             weaver-windows-x86_64-build.log
             weaver-windows-x86_64-dependencies.txt
             weaver-windows-x86_64-startup.log
@@ -2178,6 +2510,16 @@ jobs:
       # cfg(not(windows)) dependency and is never compiled here.
       CC_aarch64_pc_windows_msvc: clang-cl
       CXX_aarch64_pc_windows_msvc: clang-cl
+      # Thin LTO, as on the macOS packages.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      # Release builds link aws-lc's C and Rust with cross-language ThinLTO,
+      # using the LLVM release that matches rustc's LLVM, once its archive is
+      # pinned to the release's published size and SHA-256 digest. Until then
+      # aws-lc stays machine code and only Rust is link-time optimised.
+      LLVM_RELEASE_VERSION: "23.1.5"
+      LLVM_RELEASE_ARCHIVE: ""
+      LLVM_RELEASE_SHA256: ""
+      LLVM_RELEASE_SIZE: ""
       # Pull requests only prove the tree compiles and links, so they build
       # the fast ci-throwaway profile, as Scryer does. Tags build release.
       WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-throwaway' || 'release' }}
@@ -2193,12 +2535,12 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
         run: rustup target add aarch64-pc-windows-msvc
-      - name: Install WiX v4
-        shell: pwsh
+      - name: Install LLVM matching rustc
+        if: ${{ env.WEAVER_CARGO_PROFILE == 'release' && env.LLVM_RELEASE_SHA256 != '' }}
+        shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
-          dotnet tool install --tool-path .wix wix --version 4.0.5
-          (Resolve-Path .wix) | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          llvm_bin="$(bash .github/scripts/install-llvm-release.sh "$LLVM_RELEASE_VERSION" "$LLVM_RELEASE_ARCHIVE" "$LLVM_RELEASE_SHA256" "$LLVM_RELEASE_SIZE" "$RUNNER_TEMP/llvm")"
+          printf 'WEAVER_LLVM_BIN=%s\n' "$(cygpath -w "$llvm_bin")" >> "$GITHUB_ENV"
       - name: Restore sccache directory
         id: windows-arm64-sccache-restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -2252,8 +2594,22 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          if ($env:WEAVER_LLVM_BIN) {
+            # Release: cross-language ThinLTO. clang-cl compiles aws-lc's C to
+            # bitcode and rust-lld links it with Rust's bitcode; the other C
+            # libraries stay machine code. The values already extend this
+            # step's CFLAGS and RUSTFLAGS.
+            $crossLto = cargo run -p xtask --locked -- cross-lto-env --target "aarch64-pc-windows-msvc" --profile "$env:WEAVER_CARGO_PROFILE" --llvm-bin "$env:WEAVER_LLVM_BIN" --format github-env
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+            foreach ($line in $crossLto) {
+              $name, $value = $line -split '=', 2
+              Set-Item -Path "env:$name" -Value $value
+            }
+          }
           if ($env:WEAVER_SCCACHE_ENABLED -eq "true") {
-            $env:CC_aarch64_pc_windows_msvc = "sccache clang-cl"
+            $env:CC_aarch64_pc_windows_msvc = "sccache $env:CC_aarch64_pc_windows_msvc"
             $env:CXX_aarch64_pc_windows_msvc = "sccache clang-cl"
           }
           cargo build -p weaver --bins --profile ${{ env.WEAVER_CARGO_PROFILE }} --locked --target aarch64-pc-windows-msvc 2>&1 | Tee-Object -FilePath weaver-windows-arm64-build.log
@@ -2447,44 +2803,47 @@ jobs:
             if (Test-Path $log) { Get-Content $log }
             throw "weaver-tray --webview-smoke failed with exit code $LASTEXITCODE"
           }
-      - name: Package unsigned ZIP and MSI
+      - name: Collect release executables
+        if: github.event_name == 'push' && needs.verify-release-tag.result == 'success'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $stage = "weaver-windows-arm64-stage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target\aarch64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver.exe, target\aarch64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver-tray.exe, LICENSE -Destination $stage -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath weaver-windows-arm64.zip
-          if (-not (Test-Path weaver-windows-arm64.zip)) { throw "missing weaver-windows-arm64.zip" }
-          Copy-Item server\app\weaver\resources\windows\weaver.ico -Destination $stage -Force
-          $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
-          $version = ($metadata.packages | Where-Object { $_.name -eq "weaver" } | Select-Object -First 1).version
-          .\packaging\windows\build-msi.ps1 `
-            -Architecture arm64 `
-            -StageDir $stage `
-            -Version $version `
-            -OutputPath weaver-windows-arm64.msi
-      # The ZIP is what a person downloads; the upgrade reads a tarball, because
-      # one extractor (and one member-list format) serves every platform. Both
-      # carry the same three files from the same stage directory, named
-      # explicitly so nothing the MSI step adds later can drift into it.
-      - name: Package portable tarball
-        shell: bash
-        run: |
-          set -euo pipefail
-          tar -czf weaver-windows-arm64-portable.tar.gz \
-            -C weaver-windows-arm64-stage weaver.exe weaver-tray.exe LICENSE
-          test -s weaver-windows-arm64-portable.tar.gz
-      - name: Validate packaged Windows artifact
+          $bin = "target\aarch64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE"
+          New-Item -ItemType Directory -Path windows-input | Out-Null
+          Copy-Item -LiteralPath "$bin\weaver.exe", "$bin\weaver-tray.exe" -Destination windows-input
+      - name: Pass unsigned executables to signing
+        if: github.event_name == 'push' && needs.verify-release-tag.result == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-input-arm64-${{ github.run_id }}
+          path: |
+            windows-input/weaver.exe
+            windows-input/weaver-tray.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Install WiX v4
+        if: github.event_name != 'push'
         shell: pwsh
         run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP "wix"
+          dotnet tool install --tool-path $toolPath wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw "WiX installation failed" }
+          $toolPath | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Package and validate unsigned CI build
+        if: github.event_name != 'push'
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq "weaver" | Select-Object -First 1).version
+          ./.github/scripts/package-windows.ps1 -Architecture arm64 `
+            -BinaryDir "target\aarch64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE" -Version $version
           .\.github\scripts\validate-windows-package.ps1 `
             -Architecture arm64 `
-            -ZipPath weaver-windows-arm64.zip `
-            -MsiPath weaver-windows-arm64.msi `
-            -MsiMetadataPath weaver-windows-arm64.msi.json `
-            -BuiltExePath target\aarch64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver.exe `
-            -BuiltTrayPath target\aarch64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver-tray.exe
+            -ZipPath "weaver-windows-arm64.zip" `
+            -TarballPath "weaver-windows-arm64-portable.tar.gz" `
+            -MsiPath "weaver-windows-arm64.msi" `
+            -MsiMetadataPath "weaver-windows-arm64.msi.json" `
+            -BuiltExePath "target\aarch64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE\weaver.exe" `
+            -BuiltTrayPath "target\aarch64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE\weaver-tray.exe"
       - name: Show sccache stats
         if: always()
         shell: pwsh
@@ -2495,8 +2854,8 @@ jobs:
           } else {
             "sccache not installed; skipping stats" | Tee-Object -FilePath weaver-windows-arm64-sccache-stats.txt
           }
-      - name: Upload release package
-        if: always()
+      - name: Upload unsigned CI package
+        if: github.event_name != 'push' && success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: weaver-windows-arm64-${{ github.run_id }}
@@ -2505,6 +2864,14 @@ jobs:
             weaver-windows-arm64-portable.tar.gz
             weaver-windows-arm64.msi
             weaver-windows-arm64.msi.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: build-diagnostics-weaver-windows-arm64-${{ github.run_id }}
+          path: |
             weaver-windows-arm64-build.log
             weaver-windows-arm64-dependencies.txt
             weaver-windows-arm64-startup.log
@@ -2523,6 +2890,246 @@ jobs:
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ steps.windows-arm64-sccache-restore.outputs.cache-primary-key }}
+
+  # Only these two isolated x64 jobs can sign. Neither checks out source,
+  # builds software or runs downloaded binaries. Intermediate artifact names
+  # stay outside the release and WinGet download patterns.
+  windows-sign-exes:
+    needs: [verify-release-tag, rust-package-windows-x86_64, rust-package-windows-arm64]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: windows-release
+    permissions:
+      contents: read
+      id-token: write # Exchange this trusted tag job's identity for Azure CLI access.
+    env:
+      AZURE_CORE_OUTPUT: none
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-input-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Check signing configuration
+        if: >-
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net' &&
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net/' ||
+          vars.SIGNING_ACCOUNT != 'scryermediasigning' ||
+          !vars.SIGNING_PROFILE || !vars.AZURE_CLIENT_ID ||
+          !vars.AZURE_TENANT_ID || !vars.AZURE_SUBSCRIPTION_ID
+        shell: pwsh
+        run: throw 'Missing or unexpected signing configuration'
+
+      - name: Log in through GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          audience: api://AzureADTokenExchange
+
+      - name: Sign release executables
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |-
+            ${{ github.workspace }}\payload\weaver.exe
+            ${{ github.workspace }}\payload\weaver-tray.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          trace: false
+
+      - name: Pass signed executables to packaging
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            payload/weaver.exe
+            payload/weaver-tray.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-package:
+    needs: [verify-release-tag, windows-sign-exes]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Install WiX v4
+        shell: pwsh
+        run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP "wix"
+          dotnet tool install --tool-path $toolPath wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw "WiX installation failed" }
+          $toolPath | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Package verified executables
+        shell: pwsh
+        run: |
+          foreach ($file in @("payload/weaver.exe", "payload/weaver-tray.exe")) {
+            & ./.github/scripts/verify-windows-signature.ps1 -Path $file -RequireSignature
+          }
+          ./.github/scripts/package-windows.ps1 -Architecture ${{ matrix.arch }} -BinaryDir payload `
+            -Version ($env:GITHUB_REF_NAME -replace "^weaver-v", "")
+      - name: Pass packages to installer signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-packages-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            weaver-windows-${{ matrix.arch }}.zip
+            weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            weaver-windows-${{ matrix.arch }}.msi
+            weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-sign-msis:
+    needs: [verify-release-tag, windows-package]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: windows-release
+    permissions:
+      contents: read
+      id-token: write # Exchange this trusted tag job's identity for Azure CLI access.
+    env:
+      AZURE_CORE_OUTPUT: none
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-packages-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Check signing configuration
+        if: >-
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net' &&
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net/' ||
+          vars.SIGNING_ACCOUNT != 'scryermediasigning' ||
+          !vars.SIGNING_PROFILE || !vars.AZURE_CLIENT_ID ||
+          !vars.AZURE_TENANT_ID || !vars.AZURE_SUBSCRIPTION_ID
+        shell: pwsh
+        run: throw 'Missing or unexpected signing configuration'
+
+      - name: Log in through GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          audience: api://AzureADTokenExchange
+
+      - name: Sign release installers
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |-
+            ${{ github.workspace }}\payload\weaver-windows-${{ matrix.arch }}.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          trace: false
+
+      - name: Pass signed packages to native validation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-signed-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            payload/weaver-windows-${{ matrix.arch }}.zip
+            payload/weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            payload/weaver-windows-${{ matrix.arch }}.msi
+            payload/weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-release-validation:
+    needs: [verify-release-tag, windows-sign-msis]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-2025-vs2026
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-signed-${{ matrix.arch }}-${{ github.run_id }}
+          path: .
+      - name: Validate signed Windows packages on the target architecture
+        shell: pwsh
+        run: |
+          .\.github\scripts\validate-windows-package.ps1 `
+            -Architecture ${{ matrix.arch }} `
+            -ZipPath "weaver-windows-${{ matrix.arch }}.zip" `
+            -TarballPath "weaver-windows-${{ matrix.arch }}-portable.tar.gz" `
+            -MsiPath "weaver-windows-${{ matrix.arch }}.msi" `
+            -MsiMetadataPath "weaver-windows-${{ matrix.arch }}.msi.json" `
+            -BuiltExePath "payload\weaver.exe" `
+            -BuiltTrayPath "payload\weaver-tray.exe" `
+            -RequireSignature
+      - name: Upload validated Windows release package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaver-windows-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            weaver-windows-${{ matrix.arch }}.zip
+            weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            weaver-windows-${{ matrix.arch }}.msi
+            weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload native validation diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-validation-logs-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            weaver-windows-${{ matrix.arch }}-*.log
+          if-no-files-found: warn
+          retention-days: 14
 
   docker-prepare-pr-rc:
     name: docker-prepare-pr-rc
@@ -2574,6 +3181,8 @@ jobs:
       - rust-yenc-simd-targets
       - rust-package-linux-x86_64-portable
       - rust-package-linux-arm64-portable
+      - rust-package-linux-armv7-portable
+      - rust-package-linux-i686-portable
     permissions:
       contents: read
       packages: write
@@ -2594,8 +3203,18 @@ jobs:
         with:
           name: weaver-linux-arm64-portable-${{ github.run_id }}
           path: artifacts
+      - name: Download linux armv7 portable artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: weaver-linux-armv7-portable-${{ github.run_id }}
+          path: artifacts
+      - name: Download linux i686 portable artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: weaver-linux-i686-portable-${{ github.run_id }}
+          path: artifacts
       - name: Prepare build context
-        run: sh docker/prepare-build-context.sh artifacts docker-ctx
+        run: sh docker/prepare-build-context.sh artifacts docker-ctx arm 386
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
@@ -2632,7 +3251,7 @@ jobs:
         with:
           context: docker-ctx
           file: docker/weaver.Dockerfile
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/386
           push: true
           tags: ${{ steps.tags.outputs.base }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -2703,13 +3322,13 @@ jobs:
           test -s /tmp/cosign-signature.json
           test -s /tmp/slsa-provenance.json
           index="$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST")"
-          for platform in linux/amd64 linux/arm64; do
-            os="${platform%/*}"
-            architecture="${platform#*/}"
+          for platform in linux/amd64 linux/arm64 linux/arm/v7 linux/386; do
+            IFS=/ read -r os architecture variant <<< "$platform"
             subject_digest="$(jq -r \
               --arg os "$os" \
               --arg architecture "$architecture" \
-              '.manifests[] | select(.platform.os == $os and .platform.architecture == $architecture) | .digest' \
+              --arg variant "${variant:-}" \
+              '.manifests[] | select(.platform.os == $os and .platform.architecture == $architecture and ($variant == "" or .platform.variant == $variant)) | .digest' \
               <<< "$index")"
             test -n "$subject_digest" && test "$subject_digest" != null
             attestation_digest="$(jq -r \
@@ -2739,10 +3358,14 @@ jobs:
       - rust-yenc-simd-targets
       - rust-package-linux-x86_64-portable
       - rust-package-linux-arm64-portable
+      - rust-package-linux-armv7-portable
+      - rust-package-linux-i686-portable
       - rust-package-darwin-x86_64-portable
       - rust-package-darwin-arm64-portable
       - rust-package-windows-x86_64
       - rust-package-windows-arm64
+      - windows-release-validation
+      - rust-package-android
       - prepare-release-provenance
       - generate-release-provenance
       - verify-container-release
@@ -2800,10 +3423,10 @@ jobs:
           RELEASE_TAG: ${{ needs.verify-release-tag.outputs.release_tag }}
         run: |
           set -euo pipefail
-          # 11 archives + 2 msi + 2 dmg + 13 SBOMs.
-          mapfile -t release_assets < <(find artifacts -maxdepth 1 -type f \( -name 'weaver-*.tar.gz' -o -name 'weaver-*.zip' -o -name 'weaver-*.msi' -o -name 'weaver-*.dmg' -o -name 'weaver-*.spdx.json' \) -printf '%f\n' | sort)
-          if [ "${#release_assets[@]}" -ne 28 ]; then
-            echo "expected 28 release assets under artifacts/, found ${#release_assets[@]}:" >&2
+          # 13 archives + 2 msi + 2 dmg + 1 apk + 15 SBOMs.
+          mapfile -t release_assets < <(find artifacts -maxdepth 1 -type f \( -name 'weaver-*.tar.gz' -o -name 'weaver-*.zip' -o -name 'weaver-*.msi' -o -name 'weaver-*.dmg' -o -name 'weaver-*.apk' -o -name 'weaver-*.spdx.json' \) -printf '%f\n' | sort)
+          if [ "${#release_assets[@]}" -ne 33 ]; then
+            echo "expected 33 release assets under artifacts/, found ${#release_assets[@]}:" >&2
             printf '  %s\n' "${release_assets[@]}" >&2
             exit 1
           fi
@@ -2838,6 +3461,7 @@ jobs:
             artifacts/weaver-windows-*.zip
             artifacts/weaver-windows-*.msi
             artifacts/weaver-darwin-*.dmg
+            artifacts/weaver-android.apk
       # The upgrade manifests are generated from the assets this release actually
       # carries — every size, hash and archive member is read out of the files
       # above — so a manifest can never describe a build that was not published.
@@ -2894,6 +3518,7 @@ jobs:
             artifacts/weaver-*.msi \
             artifacts/weaver-*.msi.json \
             artifacts/weaver-*.dmg \
+            artifacts/weaver-*.apk \
             artifacts/weaver-*.spdx.json \
             artifacts/weaver-upgrade-manifest.json \
             artifacts/weaver-upgrade-manifest.json.sigstore.json \
@@ -3277,7 +3902,7 @@ jobs:
     name: winget-prep
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    needs: [verify-release-tag, rust-package-windows-x86_64, rust-package-windows-arm64]
+    needs: [verify-release-tag, rust-package-windows-x86_64, rust-package-windows-arm64, windows-release-validation]
     permissions:
       contents: read
     if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'weaver-v') }}
@@ -3337,10 +3962,14 @@ jobs:
       - verify-release-tag
       - rust-package-linux-x86_64-portable
       - rust-package-linux-arm64-portable
+      - rust-package-linux-armv7-portable
+      - rust-package-linux-i686-portable
       - rust-package-darwin-x86_64-portable
       - rust-package-darwin-arm64-portable
       - rust-package-windows-x86_64
       - rust-package-windows-arm64
+      - windows-release-validation
+      - rust-package-android
       - winget-prep
     permissions:
       actions: read
@@ -3369,11 +3998,12 @@ jobs:
           set -euo pipefail
           mkdir -p release-inputs
           mapfile -t archives < <(find artifacts -maxdepth 1 -type f \( -name 'weaver-*.tar.gz' -o -name 'weaver-*.zip' \) -printf '%f\n' | sort)
-          # 4 portable tarballs (linux, darwin), 2 windows portable tarballs,
+          # 6 portable tarballs (linux, darwin), 2 windows portable tarballs,
           # 2 macOS bundle tarballs, 2 windows ZIPs and the winget manifests.
-          test "${#archives[@]}" -eq 11
+          test "${#archives[@]}" -eq 13
           mapfile -t msi_packages < <(find artifacts -maxdepth 1 -type f -name 'weaver-*.msi' -printf '%f\n' | sort)
           test "${#msi_packages[@]}" -eq 2
+          test -s artifacts/weaver-android.apk
           # The disk images arrive finished: syft cannot read a UDZO image
           # without mounting it, and this runner is Linux. The darwin jobs ship
           # the matching bundle SBOMs alongside them instead. They are subjects
@@ -3398,6 +4028,7 @@ jobs:
             for image in "${disk_images[@]}"; do
               sha256sum "artifacts/${image}"
             done
+            sha256sum artifacts/weaver-android.apk
             for sbom in "${bundle_sboms[@]}"; do
               sha256sum "artifacts/${sbom}"
             done
@@ -3405,8 +4036,8 @@ jobs:
               sha256sum "release-inputs/${asset}"
             done
           } | sed -e 's#artifacts/##' -e 's#release-inputs/##' > slsa-subjects.txt
-          # 11 archives + 2 msi + 2 dmg + 2 darwin bundle SBOMs + 11 archive SBOMs.
-          test "$(wc -l < slsa-subjects.txt)" -eq 28
+          # 13 archives + 2 msi + 2 dmg + 1 apk + 2 darwin bundle SBOMs + 13 archive SBOMs.
+          test "$(wc -l < slsa-subjects.txt)" -eq 33
           cp slsa-subjects.txt release-inputs/
       # Upload a single directory so the artifact root is flat, like every
       # other release artifact: a multi-path upload keys off the workspace

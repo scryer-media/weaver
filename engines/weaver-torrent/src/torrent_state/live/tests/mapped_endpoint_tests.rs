@@ -29,7 +29,7 @@ async fn an_ipv4_blocked_peer_is_refused_in_both_address_representations_before_
         MemoryStorageFactory::default().clone_box(),
     )
     .await;
-    let ipv4 = (Ipv4Addr::LOCALHOST, 6881).into();
+    let ipv4: std::net::SocketAddr = (Ipv4Addr::LOCALHOST, 6881).into();
     let mapped = (Ipv4Addr::LOCALHOST.to_ipv6_mapped(), 6881).into();
     for address in [ipv4, mapped] {
         harness.add_peer(address, PeerSourceFlag::Tracker);

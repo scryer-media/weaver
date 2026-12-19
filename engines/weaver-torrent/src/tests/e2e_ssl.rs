@@ -124,20 +124,25 @@ impl SslTestTorrent {
     async fn new(name: &str, ca: &Ca) -> anyhow::Result<Self> {
         let dir = create_default_random_dir_with_torrents(1, FILE_SIZE, Some(name));
         let created = create_torrent(
+            crate::SourceReads::AtOnce,
             dir.path(),
             CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
+                meta: crate::TorrentMeta {
+                    ssl_cert: Some(ca.pem.as_bytes().to_vec()),
+                    ..Default::default()
+                },
                 piece_length: Some(PIECE_LENGTH),
-                ssl_cert: Some(ca.pem.as_bytes()),
                 ..Default::default()
             },
             &BlockingSpawner::new(1),
         )
         .await?;
         let info_hashes = InfoHashes {
-            v1: Some(created.info_hash()),
+            v1: Some(created.info_hashes().v1.unwrap()),
             v2: None,
         };
-        let torrent = created.as_bytes()?;
+        let torrent = created.torrent_bytes();
         let content = std::fs::read(dir.path().join("0.data"))?;
         let name = dir
             .path()
@@ -576,5 +581,280 @@ async fn test_ssl_torrent_https_tracker_sees_identity_and_ssl_port() -> anyhow::
         .find_map(|kv| kv.strip_prefix("port="))
         .context("no port")?;
     assert_eq!(port, ssl_port.to_string());
+    Ok(())
+}
+
+/// A session that announces to trackers on loopback: its plain port told as
+/// 1, its SSL listener's as it is.
+async fn announcing_session(out: &TempDir) -> anyhow::Result<Arc<Session>> {
+    let mut opts = listening_opts(ListenerMode::TcpOnly);
+    if let Some(listen) = opts.listen.as_mut() {
+        listen.announce_port = Some(1);
+    }
+    Session::new_with_opts(
+        out.path().into(),
+        SessionOptions {
+            disable_trackers: false,
+            http_client: Some(crate::test_support::loopback()),
+            ..opts
+        },
+    )
+    .await
+}
+
+/// Adds `t` by its magnet, its tracker at `tracker`, the metadata hook
+/// answering `after`; the tracker's `started` is answered with a peer that
+/// serves the metadata. Returns the torrent and the `started` query.
+async fn add_ssl_magnet(
+    session: &Arc<Session>,
+    t: &SslTestTorrent,
+    tracker: &TcpListener,
+    after: crate::AfterMetadata,
+) -> anyhow::Result<(ManagedTorrentHandle, String)> {
+    use super::e2e_tracker_announces::{
+        answer_with_peer, magnet_of, named, read_announce_query, respond_bytes, serve_metadata,
+    };
+    let (_server, source) = serve_metadata(&t.torrent).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let add = session.add_torrent(
+        AddTorrent::from_url(magnet_of(&t.torrent)?),
+        Some(AddTorrentOptions {
+            tracker_tiers: Some(named(vec![vec![url]])),
+            metadata_hook: Some(crate::test_support::answering_hook(after)),
+            ..Default::default()
+        }),
+    );
+    let tracker = async {
+        let (conn, query) = read_announce_query(tracker).await?;
+        respond_bytes(conn, &answer_with_peer(source)?).await?;
+        anyhow::Ok(query)
+    };
+    let (added, started) = tokio::join!(add, tracker);
+    let started = started?;
+    let handle = added?.into_handle().context("expected a handle")?;
+    Ok((handle, started))
+}
+
+// An SSL magnet is one torrent to its tracker, from its fetch through its
+// run, as libtorrent's is: the fetch's `started`, then the run's
+// `completed`, with no `stopped` and no second `started` between. The fetch
+// announced the plain port; the SSL torrent announces its SSL listener's.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_ssl_magnet_is_one_torrent_to_its_tracker() -> anyhow::Result<()> {
+    use super::e2e_tracker_announces::{live_run, param, read_announce_query, respond};
+    setup_test_logging();
+    let ca = Ca::new("test_ssl_ca")?;
+    let t = SslTestTorrent::new("test_ssl_magnet_tracker", &ca).await?;
+    let seeder = seed(&t, ca.peer("seeder", &t)?).await?;
+    let ssl_seeder = seeder.ssl_listen_addr().context("no SSL listener")?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let out = TempDir::with_prefix("test_ssl_magnet_tracker_out")?;
+    let session = announcing_session(&out).await?;
+    let ssl_port = session.ssl_listen_addr().context("no SSL listener")?.port();
+
+    let (handle, started) = add_ssl_magnet(
+        &session,
+        &t,
+        &tracker,
+        crate::AfterMetadata {
+            ssl_identity: Some(ca.peer("downloader", &t)?),
+            storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(param(&started, "event"), Some("started"));
+    assert_eq!(param(&started, "port"), Some("1"));
+
+    // The seeder is named to the run alone: the fetch never dialled it.
+    live_run(&handle)
+        .await
+        .add_peer(ssl_seeder, crate::type_aliases::PeerSourceFlag::Tracker);
+    handle.wait_until_completed().await?;
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), Some("completed"));
+    assert_eq!(param(&query, "port"), Some(ssl_port.to_string().as_str()));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    assert!(handle.is_ssl());
+    // A tracker whose announce waits for its answer is not sent `stopped`:
+    // the pause comes once the answer is in.
+    handle
+        .tracker_status()
+        .context("the run's table")?
+        .subscribe()
+        .wait_for(|a| !a[0].in_flight && a[0].last.is_some())
+        .await?;
+
+    // Paused: one `stopped`, from the same task.
+    session.pause(&handle).await?;
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    Ok(())
+}
+
+// An SSL magnet with no identity of ours asks no tracker once its metadata
+// is in: the fetch's `started` is followed by its `stopped`, then nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_ssl_magnet_without_identity_stops_at_its_tracker() -> anyhow::Result<()> {
+    use super::e2e_tracker_announces::{param, read_announce_query, respond};
+    use futures::FutureExt;
+    setup_test_logging();
+    let ca = Ca::new("test_ssl_ca")?;
+    let t = SslTestTorrent::new("test_ssl_magnet_no_identity", &ca).await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let out = TempDir::with_prefix("test_ssl_magnet_no_identity_out")?;
+    let session = announcing_session(&out).await?;
+
+    let (handle, started) = add_ssl_magnet(
+        &session,
+        &t,
+        &tracker,
+        crate::AfterMetadata {
+            storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(param(&started, "event"), Some("started"));
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+
+    // Checked, it waits for an identity; the session's stop waits for every
+    // announce it makes, and it made none.
+    handle.wait_until_initialized().await?;
+    assert!(handle.needs_certificate());
+    session.stop().await;
+    assert!(tracker.accept().now_or_never().is_none());
+    Ok(())
+}
+
+// An SSL magnet its hook adds paused lets go of the fetch's task at its
+// add: `started`, then `stopped`.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_ssl_magnet_added_paused_stops_at_its_tracker() -> anyhow::Result<()> {
+    use super::e2e_tracker_announces::{param, read_announce_query, respond};
+    setup_test_logging();
+    let ca = Ca::new("test_ssl_ca")?;
+    let t = SslTestTorrent::new("test_ssl_magnet_paused", &ca).await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let out = TempDir::with_prefix("test_ssl_magnet_paused_out")?;
+    let session = announcing_session(&out).await?;
+
+    let (_handle, started) = add_ssl_magnet(
+        &session,
+        &t,
+        &tracker,
+        crate::AfterMetadata {
+            ssl_identity: Some(ca.peer("downloader", &t)?),
+            storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+            paused: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(param(&started, "event"), Some("started"));
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    Ok(())
+}
+
+// A peer an SSL magnet's fetch was still dialling plain when the metadata
+// came is dialled under TLS at once: the plain attempt is let go, as an SSL
+// torrent takes no plain connection, so no wait to reconnect guards it.
+#[tokio::test(start_paused = true)]
+async fn test_an_ssl_magnet_dials_at_once_a_peer_its_fetch_was_opening_plain() -> anyhow::Result<()>
+{
+    use crate::peer_info_reader::tests::{Dialed, MockPeer};
+    setup_test_logging();
+    let ca = Ca::new("test_ssl_ca")?;
+    let t = SslTestTorrent::new("test_ssl_magnet_opening", &ca).await?;
+    let info = Bytes::from(
+        crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?
+            .info
+            .raw_bytes
+            .as_ref()
+            .to_vec(),
+    );
+    let (tx, mut dials) = tokio::sync::mpsc::unbounded_channel();
+    let out = TempDir::with_prefix("test_ssl_magnet_opening_out")?;
+    let session = Session::new_with_opts(
+        out.path().into(),
+        SessionOptions {
+            socket_factory: Arc::new(Dialed(tx)),
+            encryption: crate::mse::EncryptionPolicy::Disabled,
+            connect: Some(crate::ConnectionOptions {
+                enable_tcp: true,
+                enable_utp: None,
+                utp_on_demand: false,
+                peer_opts: None,
+            }),
+            ..isolated_session_opts(false)
+        },
+    )
+    .await?;
+    let source: SocketAddr = "127.0.0.1:6881".parse()?;
+    let opening: SocketAddr = "127.0.0.2:6881".parse()?;
+    let magnet = format!(
+        "{}&x.pe={source}&x.pe={opening}",
+        super::e2e_tracker_announces::magnet_of(&t.torrent)?
+    );
+    let start = tokio::time::Instant::now();
+    let add = session.add_torrent(
+        AddTorrent::from_url(magnet),
+        Some(AddTorrentOptions {
+            metadata_hook: Some(crate::test_support::answering_hook(crate::AfterMetadata {
+                ssl_identity: Some(ca.peer("downloader", &t)?),
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+    );
+    // The source serves the metadata; the other peer takes the plain dial
+    // and never answers it, so it is still opening as the metadata comes.
+    let peers = async {
+        let mut plain = Vec::new();
+        let mut served = None;
+        while served.is_none() {
+            let (addr, stream) = dials.recv().await.context("no dial")?;
+            if addr == source {
+                let mut peer = MockPeer::greet(stream, t.info_hashes).await;
+                peer.send_extended_handshake(u32::try_from(info.len())?)
+                    .await;
+                let (_, piece) = peer.read_until_metadata_request().await;
+                peer.send_piece(&info, piece.context("no metadata request")?)
+                    .await;
+                served = Some(peer);
+            } else {
+                assert_eq!(addr, opening);
+                plain.push(stream);
+            }
+        }
+        anyhow::Ok((plain, served))
+    };
+    let (added, peers) = tokio::join!(add, peers);
+    let _handle = added?.into_handle().context("expected a handle")?;
+    let (plain, _served) = peers?;
+    assert_eq!(plain.len(), 1, "the fetch dialled the other peer plain");
+
+    // The next dial to it carries a ClientHello naming the torrent.
+    let stream = loop {
+        let (addr, stream) = dials.recv().await.context("no dial")?;
+        if addr == opening {
+            break stream;
+        }
+    };
+    let hello =
+        tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream).await?;
+    let sni = hello
+        .client_hello()
+        .server_name()
+        .context("no server name")?
+        .to_owned();
+    assert_eq!(SslTorrent::hash_named(&sni), Some(t.info_hash()));
+    assert_eq!(tokio::time::Instant::now(), start, "the clock advanced");
     Ok(())
 }

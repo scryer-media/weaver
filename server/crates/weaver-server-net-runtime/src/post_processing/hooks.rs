@@ -147,12 +147,7 @@ pub fn mark_history<D: PostprocDatabase>(
             context.cwd = path.into();
         }
     }
-    context.facts.parameters = history
-        .metadata
-        .map(|value| serde_json::from_str(&value))
-        .transpose()
-        .map_err(|error| StateError::Database(error.to_string()))?
-        .unwrap_or_default();
+    context.facts.parameters = history.metadata.to_vec();
     if db
         .enqueue_script_event(&context, chrono::Utc::now().timestamp_millis())?
         .is_some()

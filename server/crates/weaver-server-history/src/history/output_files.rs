@@ -5,7 +5,8 @@
 //! name, ASCII case-insensitive, then by the path relative to the folder.
 //! A walk keeps only the first files of that order, however large the
 //! folder, and counts every file and byte. Weaver's own ownership markers
-//! are not output and are left out.
+//! and the scratch folders at the top of a working folder are not output
+//! and are left out.
 
 use std::collections::BinaryHeap;
 use std::io;
@@ -149,6 +150,12 @@ pub(crate) fn is_ownership_marker(name: &str) -> bool {
         || name == weaver_server_jobs::jobs::dir_markers::OUTPUT_DIR_MARKER
 }
 
+// The scratch folders a job keeps at the top of its working folder while it
+// runs: its own files, not output, so never listed, counted or walked.
+pub(crate) fn is_scratch_dir(name: &str) -> bool {
+    weaver_server_jobs::jobs::dir_markers::SCRATCH_DIRS.contains(&name)
+}
+
 fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
     for entry in std::fs::read_dir(dir)?.flatten() {
         let path = entry.path();
@@ -158,13 +165,16 @@ fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
         if meta.file_type().is_symlink() {
             continue;
         }
-        if meta.is_dir() {
-            walk(root, &path, selection)?;
-            continue;
-        }
         let name = path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
+        if meta.is_dir() {
+            if dir == root && is_scratch_dir(&name) {
+                continue;
+            }
+            walk(root, &path, selection)?;
+            continue;
+        }
         if is_ownership_marker(&name) {
             continue;
         }
@@ -195,6 +205,28 @@ mod tests {
             .iter()
             .map(|file| file.rel_path.as_str())
             .collect()
+    }
+
+    // A running job's working folder holds its scratch beside its files.
+    // The scratch folders at the top are not listed or counted; a folder of
+    // the same name further down is the release's own.
+    #[test]
+    fn scratch_folders_at_the_top_are_not_output() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "movie.mkv", 10);
+        write(dir.path(), ".weaver-chunks/graph-envelope-2-0", 100);
+        write(dir.path(), ".weaver-cache/run/block", 100);
+        write(dir.path(), "extras/.weaver-chunks/kept.bin", 5);
+
+        let listing = list_output_files(dir.path(), 10).unwrap();
+        let listed: Vec<&str> = listing
+            .files
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect();
+        assert_eq!(listed, ["kept.bin", "movie.mkv"]);
+        assert_eq!(listing.total_count, 2);
+        assert_eq!(listing.total_bytes, 15);
     }
 
     // Files sort by name, ignoring ASCII case, then by path; the totals

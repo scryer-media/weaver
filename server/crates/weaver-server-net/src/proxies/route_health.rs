@@ -50,6 +50,7 @@ pub enum RouteKind {
     Socks5,
     Ssh,
     WireGuard,
+    I2p,
     Pool,
 }
 impl RouteKind {
@@ -62,6 +63,7 @@ impl RouteKind {
             Self::Socks5 => "socks5",
             Self::Ssh => "ssh",
             Self::WireGuard => "wireguard",
+            Self::I2p => "i2p",
             Self::Pool => "pool",
         }
     }
@@ -72,6 +74,7 @@ impl RouteKind {
             ProxyKind::Socks5 => Self::Socks5,
             ProxyKind::Ssh => Self::Ssh,
             ProxyKind::WireGuard => Self::WireGuard,
+            ProxyKind::I2p => Self::I2p,
         }
     }
 }

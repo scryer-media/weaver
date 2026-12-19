@@ -474,6 +474,8 @@ pub enum TorrentStateReasonGql {
     HeldScheduled,
     /// Held in the queue while a speed test runs.
     HeldSpeedTest,
+    /// Held in the queue while the device is off Wi-Fi.
+    HeldWifi,
     /// Fetching its metadata from its trackers.
     FetchTrackers,
     /// Fetching its metadata from its trackers, the DHT and local discovery.
@@ -492,6 +494,7 @@ impl From<Stated> for TorrentStateReasonGql {
             Stated::Held(HoldOrigin::Manual) => Self::HeldManual,
             Stated::Held(HoldOrigin::Scheduled) => Self::HeldScheduled,
             Stated::Held(HoldOrigin::SpeedTest) => Self::HeldSpeedTest,
+            Stated::Held(HoldOrigin::Wifi) => Self::HeldWifi,
             Stated::Fetching(FetchPhase::Trackers) => Self::FetchTrackers,
             Stated::Fetching(FetchPhase::Discovery) => Self::FetchDiscovery,
             Stated::Fetching(FetchPhase::Waiting) => Self::FetchWaiting,
@@ -676,7 +679,7 @@ pub struct TorrentFileGql {
 }
 
 /// One tracker of a torrent, with how announcing to it went.
-#[derive(Clone, Debug, SimpleObject)]
+#[derive(Clone, SimpleObject)]
 #[graphql(name = "TorrentTracker", complex)]
 pub struct TorrentTrackerGql {
     /// Its tier: trackers of a lower tier are tried first.
@@ -709,6 +712,12 @@ pub struct TorrentTrackerGql {
     pub min_announce_at: Option<DateTime<Utc>>,
     /// Who resolves its host; none for an address.
     pub resolved_by: Option<ResolvedBy>,
+}
+
+impl std::fmt::Debug for TorrentTrackerGql {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&redacted_tracker_url(&self.url))
+    }
 }
 
 impl From<TorrentTracker> for TorrentTrackerGql {
@@ -766,13 +775,19 @@ impl From<NamedBy> for TrackerSourceGql {
 }
 
 /// A tracker in a torrent's list, by tier.
-#[derive(Clone, Debug, InputObject)]
+#[derive(Clone, InputObject)]
 #[graphql(name = "TorrentTrackerInput")]
 pub struct TorrentTrackerInput {
     /// Its tier: trackers of a lower tier are tried first.
     pub tier: u32,
     /// Its announce URL.
     pub url: String,
+}
+
+impl std::fmt::Debug for TorrentTrackerInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&redacted_tracker_url(&self.url))
+    }
 }
 
 /// How a torrent's unpacking came out.
@@ -1169,15 +1184,50 @@ pub struct TorrentGql {
     pub sequential: bool,
     /// Whether each file's first and last pieces are fetched first.
     pub first_last_piece_first: bool,
+    /// Whether it is set to super-seed: it tells each peer of a few pieces
+    /// at a time, and does so only while it holds every piece.
+    pub super_seeding: bool,
     /// Its trackers, each with how announcing to it went: read only when
     /// selected.
     pub trackers: Vec<TorrentTrackerGql>,
     #[graphql(skip)]
     pub unpack_end: Option<UnpackEnd>,
+    #[graphql(skip)]
+    pub magnets: super::MagnetShare,
 }
 
 #[ComplexObject]
 impl TorrentGql {
+    /// Its magnet link, as qBittorrent's Copy > Magnet link writes it: its
+    /// hashes, its name, its size once its metadata is known, each tracker
+    /// by tier and each BEP 19 web seed. Tracker URLs are written for an
+    /// Admin or Control key, web seeds for an Admin key only; a URL the
+    /// caller may not read whole is left out, never written redacted. A
+    /// private torrent's link, and one whose metadata is not known yet,
+    /// names no tracker for any caller. Read only when selected; the
+    /// torrents of one list share one load. Refused under
+    /// `torrentRowUpdates`.
+    async fn magnet_link(&self, ctx: &Context<'_>) -> Result<String> {
+        self.magnets.link(ctx, self.id).await
+    }
+
+    /// Its BEP 19 web seeds: those its metainfo named, those its magnet
+    /// link named and the operator's, each once. Whole to an Admin key,
+    /// without user names, passwords, queries and fragments to any other.
+    /// A seed its session banned for bad data is still listed. Read only
+    /// when selected; the torrents of one list share one load. Refused
+    /// under `torrentRowUpdates`.
+    async fn web_seeds(&self, ctx: &Context<'_>) -> Result<Vec<String>> {
+        let urls = self.magnets.web_seeds(ctx, self.id).await?;
+        if ctx.data::<CallerScope>()?.is_admin() {
+            return Ok(urls);
+        }
+        Ok(urls
+            .iter()
+            .filter_map(|url| weaver_server_core::torrents::web_seed_without_secrets(url))
+            .collect())
+    }
+
     /// The seeding goal still to meet; absent once it is met and for a
     /// torrent with no goal.
     async fn seeding_goal_left(&self) -> Option<&str> {
@@ -1366,8 +1416,10 @@ impl TorrentGql {
             route_consumer: weaver_server_core::proxies::Consumer::Torrent(view.scope).key(),
             sequential: view.sequential,
             first_last_piece_first: view.first_last_piece_first,
+            super_seeding: view.super_seeding,
             trackers: view.trackers.into_iter().map(Into::into).collect(),
             unpack_end: view.unpack_end,
+            magnets: Default::default(),
         }
     }
 }
@@ -1380,6 +1432,11 @@ pub enum PeerConnectionGql {
     Tcp,
     /// uTP.
     Utp,
+    /// A stream of the I2P router's session.
+    #[graphql(name = "I2P")]
+    I2p,
+    /// A WebRTC data channel.
+    Rtc,
 }
 
 impl From<ConnectionKind> for PeerConnectionGql {
@@ -1387,6 +1444,8 @@ impl From<ConnectionKind> for PeerConnectionGql {
         match kind {
             ConnectionKind::Tcp => Self::Tcp,
             ConnectionKind::Utp => Self::Utp,
+            ConnectionKind::I2p => Self::I2p,
+            ConnectionKind::Rtc => Self::Rtc,
         }
     }
 }
@@ -1465,7 +1524,8 @@ pub struct TorrentPeerFlagsGql {
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "TorrentPeer")]
 pub struct TorrentPeerGql {
-    /// The peer's address and port.
+    /// The peer's address and port; for a peer on I2P, the `.b32.i2p`
+    /// name of its destination.
     pub address: String,
     /// The client the peer says it is.
     pub client: String,
@@ -1612,6 +1672,35 @@ pub struct SubmitTorrentResultGql {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tracker_privacy_debug_omits_graphql_secrets() {
+        let input = TorrentTrackerInput {
+            tier: 1,
+            url: "wss://tracker.example/private?key=token".into(),
+        };
+        let row = TorrentTrackerGql::from(TorrentTracker {
+            tier: input.tier,
+            url: input.url.clone(),
+            named_by: NamedBy::Torrent,
+            status: TrackerStatus::TrackerError,
+            updating: false,
+            last_announce_ms: None,
+            next_announce_ms: None,
+            min_announce_ms: None,
+            message: Some("private refusal".into()),
+            seeders: None,
+            leechers: None,
+            downloaded: None,
+            peers: None,
+            fails: 1,
+            resolved_by: None,
+        });
+        for shown in [format!("{input:?}"), format!("{row:#?}")] {
+            assert!(shown.contains("wss://tracker.example:443/…"));
+            assert!(!shown.contains("private") && !shown.contains("token"));
+        }
+    }
+
     // A torrent held for its files missing reads as FILES_MISSING.
     #[test]
     fn a_torrent_missing_its_files_reads_as_files_missing() {
@@ -1669,10 +1758,10 @@ mod tests {
     }
 
     // Each connection kind reads in GraphQL as its key in the kinds' name
-    // table, upper case: TCP, UTP.
+    // table, upper case: TCP, UTP, I2P, RTC.
     #[test]
     fn a_connection_kind_reads_as_its_key_upper_case() {
-        for &kind in ConnectionKind::ALL {
+        for kind in ConnectionKind::EVERY {
             assert_eq!(
                 async_graphql::InputType::to_value(&PeerConnectionGql::from(kind)),
                 async_graphql::Value::Enum(async_graphql::Name::new(
@@ -1703,6 +1792,7 @@ mod tests {
                 "HELD_MANUAL",
                 "HELD_SCHEDULED",
                 "HELD_SPEED_TEST",
+                "HELD_WIFI",
                 "FETCH_TRACKERS",
                 "FETCH_DISCOVERY",
                 "FETCH_WAITING",

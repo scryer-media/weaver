@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn decode_kernel_sse2(
     input: &[u8],
@@ -77,7 +77,7 @@ pub(super) unsafe fn decode_kernel_sse2(
     x86_fold_head(outcome, head_src, head_dst)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 pub(super) unsafe fn decode_kernel_ssse3(
     input: &[u8],
@@ -146,7 +146,7 @@ pub(super) unsafe fn decode_kernel_ssse3(
     x86_fold_head(outcome, head_src, head_dst)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse4.1,ssse3")]
 pub(super) unsafe fn decode_kernel_sse41(
     input: &[u8],
@@ -215,7 +215,7 @@ pub(super) unsafe fn decode_kernel_sse41(
     x86_fold_head(outcome, head_src, head_dst)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx,popcnt,sse4.1,ssse3")]
 pub(super) unsafe fn decode_kernel_avx(
     input: &[u8],
@@ -284,7 +284,7 @@ pub(super) unsafe fn decode_kernel_avx(
     x86_fold_head(outcome, head_src, head_dst)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn try_decode_sse2_block(
     input: &[u8],
@@ -295,7 +295,7 @@ pub(super) unsafe fn try_decode_sse2_block(
     dot_unstuffing: bool,
     search_end: bool,
 ) -> Result<Option<usize>, YencError> {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     if input.len().saturating_sub(src) < 64 || output.len().saturating_sub(*dst) < 64 {
         return Ok(None);
@@ -447,7 +447,7 @@ pub(super) unsafe fn try_decode_sse2_block(
     Ok(Some(64))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 pub(super) unsafe fn try_decode_ssse3_block(
     input: &[u8],
@@ -458,7 +458,7 @@ pub(super) unsafe fn try_decode_ssse3_block(
     dot_unstuffing: bool,
     search_end: bool,
 ) -> Result<Option<usize>, YencError> {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     if input.len().saturating_sub(src) < 64 || output.len().saturating_sub(*dst) < 64 {
         return Ok(None);
@@ -642,7 +642,7 @@ pub(super) unsafe fn try_decode_ssse3_block(
     Ok(Some(64))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse4.1,ssse3")]
 pub(super) unsafe fn try_decode_sse41_block(
     input: &[u8],
@@ -653,7 +653,7 @@ pub(super) unsafe fn try_decode_sse41_block(
     dot_unstuffing: bool,
     search_end: bool,
 ) -> Result<Option<usize>, YencError> {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     if input.len().saturating_sub(src) < 64 || output.len().saturating_sub(*dst) < 64 {
         return Ok(None);
@@ -837,7 +837,7 @@ pub(super) unsafe fn try_decode_sse41_block(
     Ok(Some(64))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx,popcnt,sse4.1,ssse3")]
 pub(super) unsafe fn try_decode_avx_block(
     input: &[u8],
@@ -853,11 +853,11 @@ pub(super) unsafe fn try_decode_avx_block(
     unsafe { try_decode_sse41_block(input, src, output, dst, state, dot_unstuffing, search_end) }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse2")]
 #[inline]
-pub(super) unsafe fn sse2_special_mask64(vectors: [std::arch::x86_64::__m128i; 4]) -> u64 {
-    use std::arch::x86_64::*;
+pub(super) unsafe fn sse2_special_mask64(vectors: [crate::x86_arch::__m128i; 4]) -> u64 {
+    use crate::x86_arch::*;
 
     let eq = _mm_set1_epi8(b'=' as i8);
     let cr = _mm_set1_epi8(b'\r' as i8);
@@ -875,11 +875,11 @@ pub(super) unsafe fn sse2_special_mask64(vectors: [std::arch::x86_64::__m128i; 4
         | (mask(vectors[3]) << 48)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 #[inline]
-pub(super) unsafe fn ssse3_special_mask64(vectors: [std::arch::x86_64::__m128i; 4]) -> u64 {
-    use std::arch::x86_64::*;
+pub(super) unsafe fn ssse3_special_mask64(vectors: [crate::x86_arch::__m128i; 4]) -> u64 {
+    use crate::x86_arch::*;
 
     let table = _mm_set_epi8(
         -1,
@@ -911,11 +911,11 @@ pub(super) unsafe fn ssse3_special_mask64(vectors: [std::arch::x86_64::__m128i; 
         | (mask(vectors[3]) << 48)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse2")]
 #[inline]
-pub(super) unsafe fn sse2_mask64(vectors: [std::arch::x86_64::__m128i; 4], byte: u8) -> u64 {
-    use std::arch::x86_64::*;
+pub(super) unsafe fn sse2_mask64(vectors: [crate::x86_arch::__m128i; 4], byte: u8) -> u64 {
+    use crate::x86_arch::*;
 
     let needle = _mm_set1_epi8(byte as i8);
     let a = _mm_movemask_epi8(_mm_cmpeq_epi8(vectors[0], needle)) as u16 as u64;
@@ -929,13 +929,13 @@ pub(super) unsafe fn sse2_mask64(vectors: [std::arch::x86_64::__m128i; 4], byte:
 // they reduce to. Keeping the compare vectors alive is what lets the escape
 // offsets be selected straight off them ([`sse_decode_isolated_escapes`])
 // instead of rebuilding a byte mask from `escaped` through memory.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn sse_eq_compares(
-    vectors: [std::arch::x86_64::__m128i; 4],
-) -> ([std::arch::x86_64::__m128i; 4], u64) {
-    use std::arch::x86_64::*;
+    vectors: [crate::x86_arch::__m128i; 4],
+) -> ([crate::x86_arch::__m128i; 4], u64) {
+    use crate::x86_arch::*;
 
     let needle = _mm_set1_epi8(b'=' as i8);
     let cmp = [
@@ -961,15 +961,15 @@ unsafe fn sse_eq_compares(
 // `BLEND_ADD` picks the SSE4.1 `pblendvb` offset select; the SSSE3 tier adds
 // the `-64` marker onto `-42` instead. Both need SSSE3 (`palignr`) for the
 // lane-to-lane escape carry, so this is never instantiated for plain SSE2.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn sse_decode_isolated_escapes<const BLEND_ADD: bool>(
-    vectors: [std::arch::x86_64::__m128i; 4],
-    eq_cmp: [std::arch::x86_64::__m128i; 4],
+    vectors: [crate::x86_arch::__m128i; 4],
+    eq_cmp: [crate::x86_arch::__m128i; 4],
     esc_first: bool,
-) -> [std::arch::x86_64::__m128i; 4] {
-    use std::arch::x86_64::*;
+) -> [crate::x86_arch::__m128i; 4] {
+    use crate::x86_arch::*;
 
     let sub42 = _mm_set1_epi8(42i8.wrapping_neg());
     let sub106 = _mm_set1_epi8(106i8.wrapping_neg());
@@ -1010,7 +1010,7 @@ unsafe fn sse_decode_isolated_escapes<const BLEND_ADD: bool>(
 // binary: consult the caller's line-length hint, try the fast whole-line
 // path first, and fall back to the generic 64-byte block decode. Mirrors the
 // AVX-512/VBMI2 line-aware kernel structure with SSSE3-width vectors.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 pub(super) unsafe fn decode_kernel_simd64_ssse3_line_aware(
     input: &[u8],
@@ -1096,7 +1096,7 @@ pub(super) unsafe fn decode_kernel_simd64_ssse3_line_aware(
 // to the block path on escapes at boundaries, stuffed dots, or short input.
 // Same guards and bail conditions as `try_decode_avx512_vbmi2_line`, with
 // 4x16-byte vectors instead of one 512-bit vector.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn try_decode_ssse3_line(
@@ -1109,7 +1109,7 @@ pub(super) unsafe fn try_decode_ssse3_line(
     search_end: bool,
     simd_limit: usize,
 ) -> Result<Option<usize>, YencError> {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     const WIDTH: usize = 64;
     const MAX_LINE_CHUNKS: usize = 16;
@@ -1226,16 +1226,16 @@ pub(super) unsafe fn try_decode_ssse3_line(
     Ok(Some(line_length + 2))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 pub(super) unsafe fn compact_store_16_ssse3(
-    decoded: std::arch::x86_64::__m128i,
+    decoded: crate::x86_arch::__m128i,
     skip_mask: u16,
     table: &[[u8; 16]; 32768],
     output: &mut [u8],
     dst: &mut usize,
 ) {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     // The caller guarantees 64 spare output bytes per block, so each of the
     // four stores can write a full 16-byte vector; bytes past `keep` are
@@ -1253,7 +1253,7 @@ pub(super) unsafe fn compact_store_16_ssse3(
 }
 
 // SSE2 implementation: process 16 bytes at a time.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn decode_normal_run_sse2(
     input: &[u8],
@@ -1261,7 +1261,7 @@ pub(super) unsafe fn decode_normal_run_sse2(
     output: &mut [u8],
     dst_start: usize,
 ) -> (usize, usize) {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     let mut src = start;
     let mut dst = dst_start;
@@ -1305,7 +1305,7 @@ pub(super) unsafe fn decode_normal_run_sse2(
     (src - start + extra_src, dst - dst_start + extra_dst)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 pub(super) unsafe fn decode_normal_run_ssse3(
     input: &[u8],
@@ -1316,7 +1316,7 @@ pub(super) unsafe fn decode_normal_run_ssse3(
     unsafe { decode_normal_run_sse2(input, start, output, dst_start) }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx")]
 pub(super) unsafe fn decode_normal_run_avx(
     input: &[u8],
@@ -1330,14 +1330,14 @@ pub(super) unsafe fn decode_normal_run_avx(
 // Escaped-byte offset application for the general kernels' collision path:
 // `-42` on ordinary bytes and `-106` (= -42-64) on escaped bytes. `escaped`
 // bit 0 already carries the pending inter-window escape.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn sse_escape_decode(
-    block: std::arch::x86_64::__m128i,
+    block: crate::x86_arch::__m128i,
     escaped: u16,
-) -> std::arch::x86_64::__m128i {
-    use std::arch::x86_64::*;
+) -> crate::x86_arch::__m128i {
+    use crate::x86_arch::*;
 
     let mut offsets = [42u8.wrapping_neg(); 16];
     for (lane, offset) in offsets.iter_mut().enumerate() {
@@ -1385,7 +1385,7 @@ unsafe fn sse_escape_decode(
 // The oracle's lookup tables (`decoder_sse_init`, decoder_sse2.cc:7-26), in
 // one static as the oracle keeps them in one `SSELookups` block, so the loop
 // addresses all of them from one base register.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[repr(C, align(16))]
 struct SseLookups {
     // `eqAdd`: for each 8-bit escape mask, `-64` (0xc0) in every byte whose
@@ -1399,7 +1399,7 @@ struct SseLookups {
     bits_set_inv: [u8; 256],
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 static SSE_LOOKUPS: SseLookups = SseLookups {
     eq_add: {
         let mut table = [0u64; 256];
@@ -1446,14 +1446,14 @@ static SSE_LOOKUPS: SseLookups = SseLookups {
 // raw loops read its rows with aligned loads (folded into `pshufb` like the
 // oracle's `_mm_load_si128` of `compact`). The allocator aligns it in
 // practice; an unaligned table keeps the general kernel.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 fn sse_compact_table_aligned() -> bool {
     compact_table_16().as_ptr() as usize & 15 == 0
 }
 
 // `fix_eqMask` (decoder_common.h:209-226) at the window's 32-bit width.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn sse_fix_eq_mask(mask: u32, mask_shift1: u32) -> u32 {
     let start = mask & !mask_shift1;
@@ -1464,11 +1464,11 @@ fn sse_fix_eq_mask(mask: u32, mask_shift1: u32) -> u32 {
 
 // `LOAD_HALVES(eqAdd + lo, eqAdd + hi)` (decoder_sse_base.h:187-190): two
 // `eqAdd` rows as the low and high halves of one vector (`movq` + `movhpd`).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn)]
-unsafe fn sse_eq_add_halves(lo: u32, hi: u32) -> std::arch::x86_64::__m128i {
-    use std::arch::x86_64::*;
+unsafe fn sse_eq_add_halves(lo: u32, hi: u32) -> crate::x86_arch::__m128i {
+    use crate::x86_arch::*;
     let rows = SSE_LOOKUPS.eq_add.as_ptr();
     _mm_castpd_si128(_mm_loadh_pd(
         _mm_castsi128_pd(_mm_loadl_epi64(rows.add(lo as usize) as *const __m128i)),
@@ -1481,10 +1481,10 @@ unsafe fn sse_eq_add_halves(lo: u32, hi: u32) -> std::arch::x86_64::__m128i {
 // of bits and byte-reverses it through the stack in every window (90
 // single-byte stack moves at the x86-64 baseline, 1.7x the oracle's
 // instructions). The instruction emitted is the same.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn)]
-unsafe fn sse2_movemask_opaque(v: std::arch::x86_64::__m128i) -> u32 {
+unsafe fn sse2_movemask_opaque(v: crate::x86_arch::__m128i) -> u32 {
     let r: u32;
     std::arch::asm!(
         "pmovmskb {r:e}, {v}",
@@ -1498,13 +1498,13 @@ unsafe fn sse2_movemask_opaque(v: std::arch::x86_64::__m128i) -> u32 {
 // `sse2_compact_vect` (decoder_sse_base.h:73-95), the BSR arm: delete the
 // bytes flagged in `mask` (bits 0..16), highest first, so deleting a higher
 // byte never moves a lower one.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn sse2_compact_vect(
     mask: u32,
-    mut data: std::arch::x86_64::__m128i,
-) -> std::arch::x86_64::__m128i {
+    mut data: crate::x86_arch::__m128i,
+) -> crate::x86_arch::__m128i {
     // In asm so the carried vector stays in one register: compiled, LLVM
     // shifts it in place and copies the merge result back each turn, a
     // fourth step on the per-byte dependency chain.
@@ -1536,14 +1536,14 @@ unsafe fn sse2_compact_vect(
 
 // Per tier, whether every window decodes and compacts with no branch on its
 // special mask.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const SSE_FULL_WIDTH: [bool; 4] = [true, true, true, true];
 
 // The window loop (decoder_sse_base.h:138-694) over `span` bytes from the
 // aligned `sp`, writing from `p`. Out of line per tier, so the loop is
 // register-allocated alone, as the oracle's kernel is, without the head,
 // tail and exit-state values live across it.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 struct SseLoopExit {
     // Bytes of the span consumed.
     consumed: usize,
@@ -1554,7 +1554,7 @@ struct SseLoopExit {
     broke: Option<u32>,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn, clippy::too_many_lines)]
 unsafe fn sse_raw_loop<
@@ -1569,7 +1569,7 @@ unsafe fn sse_raw_loop<
     mut esc_first: u32,
     entry_next_mask: u16,
 ) -> SseLoopExit {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
     const WIDTH: usize = 32;
     let mut broke: Option<u32> = None;
 
@@ -2090,7 +2090,7 @@ unsafe fn sse_raw_loop<
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse2")]
 #[inline(never)]
 unsafe fn sse_raw_loop_sse2<const SEARCH_END: bool>(
@@ -2105,7 +2105,7 @@ unsafe fn sse_raw_loop_sse2<const SEARCH_END: bool>(
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 #[inline(never)]
 unsafe fn sse_raw_loop_ssse3<const SEARCH_END: bool>(
@@ -2120,7 +2120,7 @@ unsafe fn sse_raw_loop_ssse3<const SEARCH_END: bool>(
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse4.1,ssse3")]
 #[inline(never)]
 unsafe fn sse_raw_loop_sse41<const SEARCH_END: bool>(
@@ -2135,7 +2135,7 @@ unsafe fn sse_raw_loop_sse41<const SEARCH_END: bool>(
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx,popcnt,sse4.1,ssse3")]
 #[inline(never)]
 unsafe fn sse_raw_loop_avx<const SEARCH_END: bool>(
@@ -2154,7 +2154,7 @@ unsafe fn sse_raw_loop_avx<const SEARCH_END: bool>(
 // `decode_scalar_step` decides them. Everything else (a line-start dot, a
 // line-start `=` under the end search, an escape cut by the end of input, a
 // full output, the dot and end states) takes one `decode_scalar_step`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn sse_scalar_tail(
     input: &[u8],
@@ -2244,7 +2244,7 @@ fn sse_scalar_tail(
 
 // The generic body. Inline-only, so each tier wrapper compiles it at its own
 // feature level and the switches fold away.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn, clippy::too_many_lines)]
 unsafe fn sse_raw_body<
@@ -2354,7 +2354,7 @@ unsafe fn sse_raw_body<
     })
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse2")]
 unsafe fn decode_kernel_sse2_raw<const SEARCH_END: bool>(
     input: &[u8],
@@ -2365,7 +2365,7 @@ unsafe fn decode_kernel_sse2_raw<const SEARCH_END: bool>(
     unsafe { sse_raw_body::<false, false, false, SEARCH_END>(input, output, state, mode) }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 unsafe fn decode_kernel_ssse3_raw<const SEARCH_END: bool>(
     input: &[u8],
@@ -2376,7 +2376,7 @@ unsafe fn decode_kernel_ssse3_raw<const SEARCH_END: bool>(
     unsafe { sse_raw_body::<true, false, false, SEARCH_END>(input, output, state, mode) }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse4.1,ssse3")]
 unsafe fn decode_kernel_sse41_raw<const SEARCH_END: bool>(
     input: &[u8],
@@ -2389,7 +2389,7 @@ unsafe fn decode_kernel_sse41_raw<const SEARCH_END: bool>(
 
 // rapidyenc's AVX kernel: the SSE4.1 body with POPCNT, VEX-encoded
 // (decoder_avx.cc, built `-mavx -mpopcnt`, ISA_LEVEL_SSE4_POPCNT).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx,popcnt,sse4.1,ssse3")]
 unsafe fn decode_kernel_avx_raw<const SEARCH_END: bool>(
     input: &[u8],
@@ -2404,7 +2404,7 @@ unsafe fn decode_kernel_avx_raw<const SEARCH_END: bool>(
 // a special byte or sequence at every position of a buffer, at every head
 // alignment, from every entry state the port takes, with and without the
 // end search.
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
 mod window_boundary_tests {
     use super::*;
 

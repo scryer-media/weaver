@@ -293,6 +293,9 @@ pub enum SeedingAction {
     Stop,
     Remove,
     RemoveWithData,
+    // Seeds on, super-seeding once it is a whole seed (qBittorrent
+    // `ShareLimitAction::EnableSuperSeeding`).
+    SuperSeed,
 }
 
 impl SeedingAction {
@@ -301,6 +304,7 @@ impl SeedingAction {
             Self::Stop => "stop",
             Self::Remove => "remove",
             Self::RemoveWithData => "remove_with_data",
+            Self::SuperSeed => "super_seed",
         }
     }
 
@@ -309,6 +313,7 @@ impl SeedingAction {
             "stop" => Some(Self::Stop),
             "remove" => Some(Self::Remove),
             "remove_with_data" => Some(Self::RemoveWithData),
+            "super_seed" => Some(Self::SuperSeed),
             _ => None,
         }
     }
@@ -344,6 +349,8 @@ pub struct TrackerRule {
     // say. All three `Some(false)` holds the torrents to their trackers as
     // a private torrent is held.
     pub dht: Option<bool>,
+    // A rule may exclude WebSocket trackers but cannot enable them globally.
+    pub webrtc: Option<bool>,
     pub pex: Option<bool>,
     pub lsd: Option<bool>,
     // The encryption its torrents' connections are made under, over the
@@ -580,7 +587,8 @@ impl TrackerRule {
     // international name in punycode). An error when it names no host, when
     // it is an IPv6 address, or when it puts `*.` before an address, a
     // single label or a public suffix, which would cover hosts of many
-    // owners.
+    // owners. `*.i2p` is a pattern: it names the network, whose torrents one
+    // route carries.
     pub fn pattern(pattern: &str) -> Result<String, String> {
         let typed = pattern.trim();
         let refused = || format!("{typed} is not a host, nor *. and a domain");
@@ -625,7 +633,7 @@ impl TrackerRule {
         if !named || host.len() > Self::MAX_PATTERN_BYTES {
             return Err(refused());
         }
-        if wildcard && shared_suffix(&host) {
+        if wildcard && host != "i2p" && shared_suffix(&host) {
             return Err(format!(
                 "{typed} covers every site under {host}; name the tracker's own domain"
             ));
@@ -709,6 +717,19 @@ impl TrackerRules {
         &self,
         trackers: impl IntoIterator<Item = &'t str>,
     ) -> Option<RuleMatch<'_>> {
+        self.match_normalized(trackers.into_iter().filter_map(tracker_host))
+    }
+
+    /// Support reports retain the host but never a tracker's credentials.
+    pub fn rule_for_hosts<'t>(
+        &self,
+        hosts: impl IntoIterator<Item = &'t str>,
+    ) -> Option<&TrackerRule> {
+        self.match_normalized(hosts.into_iter().filter_map(normalize_tracker_host))
+            .map(|found| found.rule)
+    }
+
+    fn match_normalized(&self, hosts: impl Iterator<Item = String>) -> Option<RuleMatch<'_>> {
         // The closest pattern yet: its closeness, its rule's id and place.
         type Best<'s> = Option<(usize, u32, usize, &'s str)>;
         fn offer<'s>(
@@ -727,7 +748,7 @@ impl TrackerRules {
         }
         let mut best: Best<'_> = None;
         let mut wildcard = String::new();
-        for host in trackers.into_iter().filter_map(tracker_host) {
+        for host in hosts {
             if let Some((pattern, &place)) = self.by_pattern.get_key_value(host.as_str()) {
                 offer(&mut best, usize::MAX, self.list[place].id, place, pattern);
             }
@@ -779,9 +800,36 @@ impl std::ops::Deref for TrackerRules {
 // without a trailing dot. A udp URL's host is otherwise kept as written.
 pub fn tracker_host(url: &str) -> Option<String> {
     let url = url::Url::parse(url.trim()).ok()?;
-    let host = url::Url::parse(&format!("http://{}/", url.host_str()?)).ok()?;
+    normalize_tracker_host(url.host_str()?)
+}
+
+fn normalize_tracker_host(host: &str) -> Option<String> {
+    let host = url::Url::parse(&format!("http://{host}/")).ok()?;
     let host = host.host_str()?.trim_end_matches('.');
     (!host.is_empty()).then(|| host.to_owned())
+}
+
+// Whether this build uploads: posts to Usenet and makes torrents. The Android
+// app does neither. It reads only its own folder, and a phone may sleep
+// through a post, which stays public half sent.
+pub const UPLOADS_AVAILABLE: bool = !cfg!(target_os = "android");
+
+// Usenet posting (`[posting]`). Off until the operator turns it on; while it
+// is off nothing of posting runs, whatever is saved for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PostingConfig {
+    pub enabled: bool,
+}
+
+impl PostingConfig {
+    // Posting as saved, off in a build that has no uploads: a backup from
+    // one that has them may say on.
+    pub fn saved(enabled: bool) -> Self {
+        Self {
+            enabled: enabled && UPLOADS_AVAILABLE,
+        }
+    }
 }
 
 // The torrent client (`[torrent]`).
@@ -828,6 +876,9 @@ pub struct TorrentConfig {
     // The DHT's bootstrap nodes, `host:port` separated by commas, as
     // libtorrent's `dht_bootstrap_nodes` reads them.
     pub dht_bootstrap_nodes: String,
+    pub webrtc: bool,
+    // Empty disables STUN, even when WebRTC is enabled.
+    pub stun_server: String,
     // Whether the sessions run a DHT node, local service discovery and
     // peer exchange at all (qBittorrent `DHTEnabled`, `LSDEnabled`,
     // `PeXEnabled`). Off, no session runs it and no tracker rule turns it
@@ -924,6 +975,9 @@ impl TorrentConfig {
         if let Err(error) = self.transports.checked() {
             errors.push(error);
         }
+        if !self.stun_server.is_empty() && !valid_stun_server(&self.stun_server) {
+            errors.push("torrent.stun_server must be empty or one host:port".to_owned());
+        }
         for node in self.dht_bootstrap_nodes() {
             let port = node
                 .rsplit_once(':')
@@ -950,6 +1004,29 @@ impl TorrentConfig {
     }
 }
 
+// Validate without resolving the host or accepting a URL, user info or path.
+fn valid_stun_server(server: &str) -> bool {
+    let Some((host, port)) = server.rsplit_once(':') else {
+        return false;
+    };
+    if !port.bytes().all(|b| b.is_ascii_digit()) || !matches!(port.parse::<u16>(), Ok(1..)) {
+        return false;
+    }
+    if let Some(ip) = host.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')) {
+        return ip.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 impl Default for TorrentConfig {
     fn default() -> Self {
         Self {
@@ -958,7 +1035,7 @@ impl Default for TorrentConfig {
             base_port_pinned: false,
             announce_port: None,
             upnp: true,
-            encryption: TorrentEncryption::Prefer,
+            encryption: TorrentEncryption::Allowed,
             max_active_downloads: 3,
             max_peers_total: 100,
             session_dir: None,
@@ -970,6 +1047,8 @@ impl Default for TorrentConfig {
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
             dht_bootstrap_nodes: weaver_torrent::dht::DHT_BOOTSTRAP.join(","),
+            webrtc: false,
+            stun_server: "stun.l.google.com:19302".to_owned(),
             dht: true,
             lsd: true,
             pex: true,
@@ -1282,16 +1361,27 @@ impl TransportRule {
     }
 }
 
-// Peer connection encryption, as qBittorrent's three modes set libtorrent:
-// prefer is `pe_enabled` (each peer tried with the handshake it last
-// completed, plain first), require is `pe_forced` (encrypted only, a plain
-// handshake refused either way) and disabled is `pe_disabled` (plain only;
-// a new peer PEX says was reached encrypted is not dialled).
+// Peer connection encryption:
+// - allowed is libtorrent `pe_enabled`: each peer tried with the handshake
+//   it last completed, plain first, and plaintext after an encrypted
+//   handshake wherever both sides allow it;
+// - preferred is the same, except that a peer with no handshake completed
+//   is tried encrypted first, the plain one following at once, and RC4 is
+//   kept after an encrypted handshake wherever the peer allows it
+//   (`prefer_rc4`); announces say what they say under allowed;
+// - require is `pe_forced`: encrypted only, a plain handshake refused
+//   either way;
+// - disabled is `pe_disabled`: plain only; a new peer PEX says was reached
+//   encrypted is not dialled.
+// The text `prefer`, stored before preferred existed, reads as allowed and
+// is never written.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TorrentEncryption {
     #[default]
-    Prefer,
+    #[serde(alias = "prefer")]
+    Allowed,
+    Preferred,
     Require,
     Disabled,
 }
@@ -1299,7 +1389,8 @@ pub enum TorrentEncryption {
 impl TorrentEncryption {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Prefer => "prefer",
+            Self::Allowed => "allowed",
+            Self::Preferred => "preferred",
             Self::Require => "require",
             Self::Disabled => "disabled",
         }
@@ -1307,7 +1398,8 @@ impl TorrentEncryption {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "prefer" => Some(Self::Prefer),
+            "allowed" | "prefer" => Some(Self::Allowed),
+            "preferred" => Some(Self::Preferred),
             "require" => Some(Self::Require),
             "disabled" => Some(Self::Disabled),
             _ => None,

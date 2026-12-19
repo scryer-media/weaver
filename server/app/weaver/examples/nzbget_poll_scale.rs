@@ -94,7 +94,8 @@ fn job(id: u64) -> JobInfo {
             ("drone".to_string(), format!("{id:032x}")),
             ("priority".to_string(), "NORMAL".to_string()),
             ("nzbget.dupe_key".to_string(), format!("tvdb-{id}")),
-        ],
+        ]
+        .into(),
         output_dir: Some(format!("/data/complete/tv/Silver.Horizon.S05E{id:05}")),
         disk_need_bytes: None,
         disk_free_bytes: None,

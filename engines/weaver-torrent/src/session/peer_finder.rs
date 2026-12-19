@@ -16,7 +16,7 @@ use crate::core::hash_id::InfoHashes;
 use crate::core::net::TorrentNaming;
 use crate::ssl::SslTorrent;
 use crate::tracker::{ToldPorts, Tracker, TrackerStatus, TrackerTask};
-use crate::type_aliases::{PeerSourceFlag, PeerStream};
+use crate::type_aliases::{PeerHandle, PeerSourceFlag, PeerStream};
 
 /// What a torrent asks its finders for peers with.
 pub(super) struct PeerAsk<'a> {
@@ -37,6 +37,9 @@ pub(super) struct PeerAsk<'a> {
     pub initial_peers: Vec<SocketAddr>,
     /// What its trackers are asked with.
     pub trackers: TrackerAsk<'a>,
+    /// Its I2P mark, for a torrent that may be put on I2P while it runs:
+    /// the DHT and local discovery end once it is set.
+    pub i2p: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl<'a> PeerAsk<'a> {
@@ -56,12 +59,14 @@ impl<'a> PeerAsk<'a> {
             announce: false,
             dht_announce,
             initial_peers: Vec::new(),
+            i2p: None,
             trackers: TrackerAsk {
                 identity,
                 naming: session.naming(),
                 tiers: Vec::new(),
                 force_interval: None,
-                private: true,
+                peer_limit: None,
+                networks: super::Networks::PRIVATE,
                 running: None,
             },
         }
@@ -75,9 +80,12 @@ pub(super) struct TrackerAsk<'a> {
     pub naming: TorrentNaming,
     pub tiers: Vec<Vec<Tracker>>,
     pub force_interval: Option<Duration>,
-    /// It is private, or taken to be (a magnet until its metadata says),
-    /// and announces to no tracker of the session's.
-    pub private: bool,
+    /// The add's cap before the torrent is registered in the session.
+    pub peer_limit: Option<usize>,
+    /// The networks it is on: which of its trackers, and whether the
+    /// session's, it announces to. A magnet is taken to be private until
+    /// its metadata says.
+    pub networks: super::Networks,
     /// A tracker task already running for the torrent, taken over in place
     /// of starting its own.
     pub running: Option<TrackerTask>,
@@ -86,12 +94,12 @@ pub(super) struct TrackerAsk<'a> {
 /// What a finder found: the peers it names, and the announce table of the
 /// trackers it asks, when it asks any.
 pub(super) struct Found {
-    pub peers: BoxStream<'static, SocketAddr>,
+    pub peers: BoxStream<'static, PeerHandle>,
     pub trackers: Option<TrackerStatus>,
 }
 
 impl Found {
-    fn peers(peers: BoxStream<'static, SocketAddr>) -> Self {
+    fn peers(peers: BoxStream<'static, PeerHandle>) -> Self {
         Self {
             peers,
             trackers: None,
@@ -241,7 +249,8 @@ impl PeerFinder for OwnList {
 
     fn peers(&self, _: &Arc<Session>, ask: &mut PeerAsk<'_>) -> Option<Found> {
         let peers = std::mem::take(&mut ask.initial_peers);
-        (!peers.is_empty()).then(|| Found::peers(futures::stream::iter(peers).boxed()))
+        (!peers.is_empty())
+            .then(|| Found::peers(futures::stream::iter(peers).map(PeerHandle::from).boxed()))
     }
 }
 
@@ -259,7 +268,7 @@ impl PeerFinder for DhtFinder {
 
     fn peers(&self, session: &Arc<Session>, ask: &mut PeerAsk<'_>) -> Option<Found> {
         let dht = session.dht.as_ref()?;
-        Some(Found::peers(
+        Some(Found::peers(off_i2p(
             futures::stream::select_all(ask.info_hashes.ids20().map(|info_hash| {
                 dht_peers(
                     dht.clone(),
@@ -272,8 +281,25 @@ impl PeerFinder for DhtFinder {
                     ask.dht_announce.clone(),
                 )
             }))
+            .map(PeerHandle::from)
             .boxed(),
-        ))
+            ask.i2p.clone(),
+        )))
+    }
+}
+
+/// `peers`, a source a torrent on I2P never uses, until `mark` is set: the
+/// stream then ends, and dropped with it, its announces stop (a torrent a
+/// tracker put on I2P goes on as one added on I2P, which never began them).
+fn off_i2p(
+    peers: BoxStream<'static, PeerHandle>,
+    mark: Option<tokio::sync::watch::Receiver<bool>>,
+) -> BoxStream<'static, PeerHandle> {
+    match mark {
+        Some(mark) => peers
+            .take_until(crate::torrent_state::i2p_mark::set(mark))
+            .boxed(),
+        None => peers,
     }
 }
 
@@ -308,7 +334,7 @@ impl PeerFinder for LsdFinder {
             let port: crate::lsd::AnnouncedPort = Arc::new(move || port.external(false));
             port
         });
-        Some(Found::peers(
+        Some(Found::peers(off_i2p(
             futures::stream::select_all(ask.info_hashes.ids20().map(|info_hash| {
                 let lsd = lsd.clone();
                 let port = port.clone();
@@ -316,8 +342,10 @@ impl PeerFinder for LsdFinder {
                     .flatten()
                     .boxed()
             }))
+            .map(PeerHandle::from)
             .boxed(),
-        ))
+            ask.i2p.clone(),
+        )))
     }
 }
 
@@ -326,7 +354,7 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::{Arc, Mutex};
 
-    use futures::StreamExt;
+    use futures::{FutureExt, StreamExt};
 
     use super::{AFTER_TRACKERS, FINDERS, Found, PeerAsk, PeerFinder, run_over};
     use crate::session::{AddTorrentOptions, Discovery, Session};
@@ -383,7 +411,9 @@ mod tests {
 
         fn peers(&self, _: &Arc<Session>, ask: &mut PeerAsk<'_>) -> Option<Found> {
             self.started.lock().unwrap().push(ask.announce);
-            Some(Found::peers(futures::stream::iter([self.peer]).boxed()))
+            Some(Found::peers(
+                futures::stream::iter([crate::peer_handle::PeerHandle::from(self.peer)]).boxed(),
+            ))
         }
     }
 
@@ -438,7 +468,12 @@ mod tests {
             Asked::AfterTrackers(sources) => run_over(&as_dyn, session, &mut ask, sources).0,
         };
         let mut named = match peers {
-            Some(peers) => peers.collect::<Vec<_>>().await,
+            Some(peers) => {
+                peers
+                    .map(|(peer, source)| (peer.addr().unwrap(), source))
+                    .collect::<Vec<_>>()
+                    .await
+            }
             None => Vec::new(),
         };
         named.sort_by_key(|(addr, _)| *addr);
@@ -470,7 +505,7 @@ mod tests {
         let (started, named) = run(
             &session,
             &finders,
-            Asked::Run(Discovery::of(false, false, false)),
+            Asked::Run(crate::session::Networks::of(false, false).discovery(false, false)),
         )
         .await;
         assert_eq!(started, vec![(PeerSourceFlag::Pex, true)]);
@@ -501,14 +536,14 @@ mod tests {
                 ..Default::default()
             };
             // Private: its trackers and own list.
-            let discovery = Discovery::added(true, &opts);
+            let discovery = Discovery::added(crate::session::Networks::PRIVATE, &opts);
             let finders = stand_ins();
             let (started, named) = run(&session, &finders, Asked::Run(discovery)).await;
             assert_eq!(own(&started), vec![Tracker, ResumeData], "{discovery:?}");
             assert_eq!(named, vec![(addr(1), Tracker), (addr(2), ResumeData)]);
             // Public: every finder its options leave on.
             let finders = stand_ins();
-            let discovery = Discovery::added(false, &opts);
+            let discovery = Discovery::added(crate::session::Networks::PUBLIC, &opts);
             let (started, _) = run(&session, &finders, Asked::Run(discovery)).await;
             let mut want = vec![Tracker, ResumeData];
             want.extend((!disable_dht).then_some(Dht));
@@ -539,7 +574,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(sources, vec![Dht, Lsd]);
         // And each of them is one a torrent taken to be private never asks.
-        let private = Discovery::of(true, false, false);
+        let private = crate::session::Networks::of(true, false).discovery(false, false);
         assert!(AFTER_TRACKERS.iter().all(|f| !f.allowed(private)));
     }
 
@@ -557,20 +592,46 @@ mod tests {
         };
         use PeerSourceFlag::{Dht, Lsd, ResumeData, Tracker};
         assert_eq!(
-            rules(Discovery::of(true, false, false)),
+            rules(crate::session::Networks::of(true, false).discovery(false, false)),
             vec![Tracker, ResumeData]
         );
         assert_eq!(
-            rules(Discovery::of(false, false, false)),
+            rules(crate::session::Networks::of(false, false).discovery(false, false)),
             vec![Tracker, ResumeData, Dht, Lsd]
         );
         assert_eq!(
-            rules(Discovery::of(false, true, false)),
+            rules(crate::session::Networks::of(false, false).discovery(true, false)),
             vec![Tracker, ResumeData, Lsd]
         );
         assert_eq!(
-            rules(Discovery::of(false, false, true)),
+            rules(crate::session::Networks::of(false, false).discovery(false, true)),
             vec![Tracker, ResumeData, Dht]
         );
+    }
+
+    // A torrent a tracker puts on I2P while it runs ends its DHT and local
+    // discovery there (libtorrent 2.0.15 src/torrent.cpp:2810 and 2952: a
+    // torrent on I2P announces on neither). The source ends once the mark
+    // is set, and is dropped with its announces; one asked with no mark to
+    // watch runs on.
+    #[tokio::test]
+    async fn a_source_off_i2p_ends_once_the_torrent_is_on_i2p() {
+        let mark = crate::torrent_state::i2p_mark::I2pMark::new(false);
+        let peer = crate::peer_handle::PeerHandle::from(addr(1));
+        let source = || {
+            futures::stream::iter([peer])
+                .chain(futures::stream::pending())
+                .boxed()
+        };
+        let mut watched = super::off_i2p(source(), Some(mark.subscribe()));
+        let mut unwatched = super::off_i2p(source(), None);
+        assert_eq!(watched.next().await, Some(peer));
+        assert_eq!(unwatched.next().await, Some(peer));
+        assert!(mark.set());
+        assert_eq!(watched.next().await, None);
+        assert!(unwatched.next().now_or_never().is_none());
+        // Set already: nothing is found at all.
+        let mut late = super::off_i2p(source(), Some(mark.subscribe()));
+        assert_eq!(late.next().await, None);
     }
 }

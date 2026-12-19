@@ -178,6 +178,7 @@ async fn a_torrent_url_is_asked_for_as_the_client_its_rule_names() {
             client: Some(Client::QBittorrent),
             torrent_route: false,
             dht: None,
+            webrtc: None,
             pex: None,
             lsd: None,
             encryption: None,
@@ -542,6 +543,7 @@ async fn url_route(category: Option<&str>, matched: bool) {
                 client: None,
                 torrent_route: true,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -872,6 +874,14 @@ async fn a_new_listen_port_reaches_the_route_without_waiting_for_the_tick() {
     let before = session_of(&rig.service, job_id).await;
     assert_eq!(before.listen_addr().map(|listen| listen.port()), Some(6881));
 
+    // The clock stands still until the turn is seen: a task on the blocking
+    // pool keeps the paused clock from moving on its own while the turn
+    // waits on its sockets, so the tick's interval cannot come due, and a
+    // turn that runs was woken.
+    let (release, still) = std::sync::mpsc::channel::<()>();
+    let clock_held = tokio::task::spawn_blocking(move || {
+        let _ = still.recv();
+    });
     let changed = tokio::time::Instant::now();
     let base = *ticks.borrow_and_update();
     let mut settings = rig.service.settings();
@@ -879,6 +889,8 @@ async fn a_new_listen_port_reaches_the_route_without_waiting_for_the_tick() {
     rig.service.set_settings(settings).await;
     ticks.wait_for(|ticks| *ticks > base).await.unwrap();
     assert!(tokio::time::Instant::now() < changed + TICK);
+    release.send(()).unwrap();
+    clock_held.await.unwrap();
     let after = session_of(&rig.service, job_id).await;
     assert!(!Arc::ptr_eq(&before, &after));
     assert_eq!(
@@ -1720,6 +1732,7 @@ async fn a_tracker_rules_route_carries_its_torrents_ahead_of_their_categorys() {
                 client: None,
                 torrent_route: true,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -1766,6 +1779,7 @@ async fn a_tracker_rules_route_carries_its_torrents_ahead_of_their_categorys() {
             &TrackerRule {
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -1791,6 +1805,31 @@ async fn add_plain(service: &TorrentService, name: &str, seed: u8) -> JobId {
         .add_opened(request(AddSource::Metainfo(plain(name, seed))))
         .await
         .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pool_move_releases_the_live_list_before_writing_pins() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let jobs = [
+        add_plain(&rig.service, "first", 1).await,
+        add_plain(&rig.service, "second", 2).await,
+    ];
+    rig.routes.route_pool(TorrentScope::Default, POOL, &[2, 1]);
+    let (reached, at) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.route_pins.set(reached, released);
+    let service = rig.service.clone();
+    let pass = tokio::spawn(async move { service.follow_routes().await });
+    at.await.unwrap();
+    assert!(
+        rig.service.inner.live.try_lock().is_ok(),
+        "pin persistence holds the live list"
+    );
+    go_on.send(()).unwrap();
+    pass.await.unwrap();
+    assert_eq!(pins(&rig.service, &rig.db, &jobs).await, [Some(1), Some(2)]);
+    rig.service.stop().await;
 }
 
 // Torrents on a pool route go to the member with the fewest, the lowest id
@@ -2296,4 +2335,79 @@ async fn stored_pins(service: &TorrentService, db: &Database, jobs: &[JobId]) ->
             pin
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_route_write_keeps_i2p_and_retries_the_mark() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job = add_plain(&rig.service, "pinned", 7).await;
+    let first = handle_of(&rig.service, job).await;
+    first.replace_trackers(vec![vec![weaver_torrent::tracker::Tracker::operator(
+        weaver_torrent::Url::parse("http://tracker.i2p/announce").unwrap(),
+    )]]);
+    first.replace_trackers(Vec::new());
+    assert!(first.is_i2p());
+
+    let execute = |sql: &'static str| {
+        let store = rig.db.datastore();
+        rig.db
+            .run_sql_blocking(async move {
+                SqlRuntime::execute(store.write_exec(), sql, &[]).await?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    execute(
+        "CREATE TRIGGER reject_mark BEFORE UPDATE OF i2p ON torrents BEGIN SELECT RAISE(ABORT, 'retry'); END",
+    );
+    rig.routes.route(TorrentScope::Default, 9);
+    rig.service.follow_routes().await;
+    let moved = handle_of(&rig.service, job).await;
+    assert!(!Arc::ptr_eq(&first, &moved));
+    assert!(moved.is_i2p());
+    assert!(!rig.db.get_torrent(job).unwrap().unwrap().i2p);
+
+    execute("DROP TRIGGER reject_mark");
+    rig.service.follow_routes().await;
+    assert!(rig.db.get_torrent(job).unwrap().unwrap().i2p);
+    assert!(Arc::ptr_eq(&moved, &handle_of(&rig.service, job).await));
+    rig.service.stop().await;
+}
+
+// A torrent on I2P moved to another route stays on I2P there, with the
+// tracker that put it there gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_category_move_keeps_a_torrent_on_i2p() {
+    let hidden = "http://tracker.i2p/announce";
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("moved", 1))))
+        .await
+        .unwrap();
+    rig.service
+        .add_trackers(job_id, vec![vec![hidden.into()]])
+        .await
+        .unwrap();
+    rig.service
+        .remove_trackers(job_id, &[hidden.into()])
+        .await
+        .unwrap();
+    let first = handle_of(&rig.service, job_id).await;
+    assert!(first.is_i2p());
+
+    rig.routes.route(TorrentScope::Category(1), 9);
+    rig.service
+        .set_category(job_id, Some("tv".into()))
+        .await
+        .unwrap();
+    rig.service.opened(job_id).await;
+    let moved = handle_of(&rig.service, job_id).await;
+    assert!(!Arc::ptr_eq(&first, &moved));
+    assert!(moved.is_i2p());
+    assert!(rig.db.get_torrent(job_id).unwrap().unwrap().i2p);
+    rig.service.stop().await;
 }

@@ -87,7 +87,7 @@ pub async fn seed_job(pipeline: &mut Pipeline, job: crate::JobInfo) {
     let path = pipeline.nzb_dir.join(format!("{}.nzb", job.job_id.0));
     let nzb = crate::ingest::parse_persisted_nzb_bytes(&bytes).unwrap();
     let mut spec =
-        crate::ingest::nzb_to_spec(&nzb, &path, job.category.clone(), job.metadata.clone());
+        crate::ingest::nzb_to_spec(&nzb, &path, job.category.clone(), job.metadata.to_vec());
     spec.name = job.name.clone();
     spec.password = job.password.clone();
     spec.total_bytes = job.total_bytes;
@@ -253,6 +253,7 @@ pub fn admission_resources(
             bandwidth: Default::default(),
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             upload_cap: None,
             watch_folder: Default::default(),
             duplicate_policy: Default::default(),

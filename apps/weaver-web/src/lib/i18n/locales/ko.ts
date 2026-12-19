@@ -2,10 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { LocaleDictionary } from "../types";
-import { duplicateLocaleEntries } from "../duplicate-locales";
-import { nextKo } from "@/next/i18n/ko";
+import { nextKo } from "../../../next/i18n/ko.ts";
 
 const ko: LocaleDictionary = {
+  "settings.networking": "네트워크",
+  "settings.networkOverview": "개요",
+  "settings.networkEgress": "송신",
+  "settings.networkRoutes": "경로",
+  "settings.proxies": "프록시",
+
   // Navigation
   "nav.settings": "설정",
   "nav.sponsor": "후원하기",
@@ -34,6 +39,9 @@ const ko: LocaleDictionary = {
     "업데이트를 마치려면 이 컴퓨터를 다시 시작하세요.",
   "update.newVersionAria": "GitHub에서 Weaver v{{version}}을 새 탭으로 열기",
 
+  // System information
+  "systemInfo.diagnosticsFailed": "진단 패키지를 만들 수 없습니다.",
+
   // Status labels
   "status.queued": "대기 중",
   "status.downloading": "다운로드 중",
@@ -41,15 +49,19 @@ const ko: LocaleDictionary = {
   "status.checkingFiles": "파일 확인 중",
   "status.seeding": "시딩 중",
   "status.stalled": "정체됨",
+  "status.propagating": "전파 중",
   "status.fetchingRepairData": "복구 데이터 가져오는 중",
   "status.verifying": "검증 중",
   "status.repairing": "복구 중",
   "status.extracting": "추출 중",
   "status.postProcessing": "후처리 중",
+  "status.awaitingQueueScripts": "대기열 스크립트 대기 중",
   "status.moving": "이동 중",
   "status.complete": "완료",
   "status.failed": "실패",
   "status.paused": "일시정지",
+  "status.finalizing": "마무리 중",
+  "status.cancelled": "취소됨",
   "phase.downloading": "다운로드 중",
   "phase.repairing": "복구 중",
   "phase.extracting": "추출 중",
@@ -59,17 +71,9 @@ const ko: LocaleDictionary = {
   "action.pause": "일시정지",
   "action.resume": "재개",
   "action.cancel": "취소",
-  "action.pauseAll": "모두 일시정지",
-  "action.resumeAll": "모두 재개",
   "action.apply": "적용",
-  "action.submit": "제출",
-  "action.uploading": "업로드 중...",
-  "action.backToJobs": "대기열로 돌아가기",
   "action.delete": "삭제",
-  "action.reprocess": "재처리",
-  "action.rerunPostProcessing": "Re-run scripts",
   "action.refresh": "새로고침",
-  "action.clearFilters": "필터 초기화",
   "action.previous": "이전",
   "action.next": "다음",
 
@@ -77,15 +81,8 @@ const ko: LocaleDictionary = {
   "confirm.cancelSelectedMessage":
     "이 다운로드들이 중단되며 재개할 수 없습니다.",
   "bulk.selected": "{{count}}개 선택됨",
-  "bulk.editSelected": "선택 항목 편집",
-  "bulk.pauseSelected": "선택 항목 일시정지",
-  "bulk.cancelSelected": "선택 항목 취소",
-  "bulk.editTitle": "선택한 작업 편집",
-  "bulk.noChange": "— 변경 없음 —",
-  "action.deleteAll": "모두 삭제",
 
   // Upload page
-  "upload.invalidFiles": ".nzb 또는 .nzb.xz 파일만 선택해 주세요.",
   "upload.noCategory": "카테고리 없음",
   "upload.priorityLow": "낮음",
   "upload.priorityNormal": "보통",
@@ -100,6 +97,7 @@ const ko: LocaleDictionary = {
   "jobs.serverQuotaBadge": "서버 할당량",
   "jobs.serverQuotaEta": "서버 할당량 대기 중",
   "jobs.speedTestBadge": "측정중",
+  "jobs.wifiBadge": "Wi-Fi 없음",
 
   // Table headers
   "table.name": "이름",
@@ -153,17 +151,48 @@ const ko: LocaleDictionary = {
   "metrics.extractActive": "추출 활성",
   "metrics.segmentsRetried": "재시도된 세그먼트",
   "metrics.failedPermanent": "영구 실패",
+  "metrics.serverBodyDepth": "BODY 깊이",
+  "metrics.serverBodyDepthSequential": "순차",
+  "metrics.serverLatencyBand.good": "양호",
+  "metrics.serverLatencyBand.moderate": "보통",
+  "metrics.serverLatencyBand.slow": "느림",
+  "metrics.range10m": "10분",
+  "metrics.range1h": "1시간",
+  "metrics.range6h": "6시간",
+  "metrics.range24h": "24시간",
+  "metrics.range7d": "7일",
+  "metrics.range30d": "30일",
+  "metrics.downloadThroughputChart": "다운로드 처리량",
+  "metrics.downloadThroughputDesc":
+    "저장된 다운로드, 디코딩, 기록 카운터에서 계산한 초당 바이트 흐름입니다.",
+  "metrics.segmentsChart": "세그먼트",
+  "metrics.segmentsDesc":
+    "파이프라인이 세그먼트를 다운로드, 디코딩, 기록, 재시도, 실패 처리하는 속도입니다.",
+  "metrics.errorsChart": "오류",
+  "metrics.errorsDesc":
+    "카운터에서 계산한 실패율로, 누락된 기사, 디코딩 실패, CRC 문제를 보여 줍니다.",
+  "metrics.downloadSpeedChart": "다운로드 속도",
+  "metrics.downloadSpeedDesc":
+    "파이프라인의 실시간 메트릭 내보내기가 보고하는, 가공하지 않은 다운로드 속도 샘플입니다.",
+  "metrics.queueDepthsChart": "대기열 깊이",
+  "metrics.queueDepthsDesc":
+    "다운로드, 디코딩, 기록, 복구 단계에 쌓이는 작업량의 증가입니다.",
+  "metrics.activeWorkersChart": "활성 워커",
+  "metrics.activeWorkersDesc":
+    "검증, 복구, 압축 해제 단계의 현재 워커 부하입니다.",
+  "metrics.writeBufferChart": "쓰기 버퍼",
+  "metrics.writeBufferDesc":
+    "디스크에 기록되기를 기다리는 버퍼의 바이트 수와 세그먼트 수입니다.",
+  "metrics.throughputRatesChart": "처리 속도",
+  "metrics.throughputRatesDesc":
+    "현재 초당 기사 수와 디코딩 처리량을 나란히 보여 주어 진행 속도를 빠르게 확인할 수 있습니다.",
 
   // API Keys
-  "action.edit": "편집",
   "action.save": "저장",
 
+  // Duplicate handling
   "upload.forceDesc":
     "의미 및 아티클 지문 중복 정책에도 이 제출을 수락합니다. 멱등성 충돌은 계속 적용됩니다.",
-
-  // System info
-  "systemInfo.diagnosticsFailed": "진단 패키지를 만들 수 없습니다.",
-  ...duplicateLocaleEntries.kor,
   ...nextKo,
 };
 

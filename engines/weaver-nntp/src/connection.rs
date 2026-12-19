@@ -93,7 +93,7 @@ pub enum PipeliningCapability {
 }
 
 // Configuration for connecting to a single NNTP server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerConfig {
     // The route every connection to this server dials through.
     pub dialer: Arc<crate::route_dialer::RouteDialer>,
@@ -133,6 +133,39 @@ pub struct ServerConfig {
     pub tls_cipher_preference: crate::tls::TlsCipherPreference,
 }
 
+// The password prints only as present or absent.
+impl std::fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("dialer", &self.dialer)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls", &self.tls)
+            .field("starttls", &self.starttls)
+            .field("username", &self.username)
+            .field(
+                "password",
+                &if self.password.is_some() {
+                    "present"
+                } else {
+                    "absent"
+                },
+            )
+            .field("connect_timeout", &self.connect_timeout)
+            .field("command_timeout", &self.command_timeout)
+            .field("buffer_profile", &self.buffer_profile)
+            .field("tls_ca_cert", &self.tls_ca_cert)
+            .field(
+                "tls_name_mismatch_certificate_der",
+                &self.tls_name_mismatch_certificate_der,
+            )
+            .field("pipelining", &self.pipelining)
+            .field("pipelining_depth", &self.pipelining_depth)
+            .field("tls_cipher_preference", &self.tls_cipher_preference)
+            .finish()
+    }
+}
+
 // Tests build their configs from this. A product build has no default: a
 // config always carries the route it dials through.
 #[cfg(any(test, feature = "test-support"))]
@@ -155,7 +188,7 @@ impl ServerConfig {
             username: None,
             password: None,
             connect_timeout: Duration::from_secs(30),
-            command_timeout: Duration::from_mins(1),
+            command_timeout: crate::plan_timing::timing().command_timeout,
             buffer_profile: NntpBufferProfile::default(),
             tls_ca_cert: None,
             tls_name_mismatch_certificate_der: None,
@@ -179,5 +212,22 @@ mod tests {
         assert!(cfg.username.is_none());
         assert!(cfg.password.is_none());
         assert_eq!(cfg.pipelining, PipeliningCapability::Probe);
+    }
+
+    #[test]
+    fn debug_shows_only_whether_a_password_is_set() {
+        let mut cfg = ServerConfig {
+            username: Some("reader".into()),
+            password: Some("hunter2-secret".into()),
+            ..ServerConfig::default()
+        };
+        let text = format!("{cfg:?}");
+        assert!(!text.contains("hunter2-secret"), "{text}");
+        assert!(text.contains("password: \"present\""), "{text}");
+        assert!(text.contains("reader"), "{text}");
+
+        cfg.password = None;
+        let text = format!("{cfg:#?}");
+        assert!(text.contains("password: \"absent\""), "{text}");
     }
 }

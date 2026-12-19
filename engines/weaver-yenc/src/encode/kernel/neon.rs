@@ -11,40 +11,11 @@
 
 use std::arch::aarch64::*;
 
-use super::scalar;
-use super::tables::ESCAPED;
+use super::scalar::{self, scalar_step};
+use super::tables::{END_ENC, ESCAPED, SHUF_LUT, START_ENC};
 
-// rapidyenc `shufLUT` (src/encoder_neon.cc:528-546): for an 8-bit escape
-// mask, the `tbx` indices that expand 8 bytes, '=' (61, out of range so `tbx`
-// keeps it) before each escaped one. Unused tail entries are `8+p+0x80`.
-static SHUF_LUT: [[u8; 16]; 256] = build_shuf_lut();
 // rapidyenc `expandLUT`: bit set at each output position holding an '='.
 static EXPAND_LUT: [u16; 256] = build_expand_lut();
-
-const fn build_shuf_lut() -> [[u8; 16]; 256] {
-    let mut lut = [[0u8; 16]; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut k = i;
-        let mut p = 0;
-        let mut j = 0;
-        while j < 8 {
-            if k & 1 != 0 {
-                lut[i][j + p] = b'=';
-                p += 1;
-            }
-            lut[i][j + p] = j as u8;
-            k >>= 1;
-            j += 1;
-        }
-        while p < 8 {
-            lut[i][8 + p] = (8 + p + 0x80) as u8;
-            p += 1;
-        }
-        i += 1;
-    }
-    lut
-}
 
 const fn build_expand_lut() -> [u16; 256] {
     let mut lut = [0u16; 256];
@@ -526,30 +497,6 @@ unsafe fn port_main_loop(
 //   on random data it goes either way about 40% of the time, and on
 //   Neoverse V2 its misses cost more than the blend.
 
-// End-of-line encoding of a source byte (rapidyenc escapes TAB, SPACE and
-// the always-critical bytes there, not '.'): low 16 bits the bytes in output
-// order, bits 16.. the length.
-static END_ENC: [u32; 256] = build_edge_enc(false);
-// Start-of-line encoding: as `END_ENC`, '.' escaped too.
-static START_ENC: [u32; 256] = build_edge_enc(true);
-
-const fn build_edge_enc(start: bool) -> [u32; 256] {
-    let mut t = [0u32; 256];
-    let mut n = 0;
-    while n < 256 {
-        let b = n as u8;
-        let e = ESCAPED[n];
-        let esc = e[0] != 0 && (start || b != super::tables::DOT);
-        t[n] = if esc {
-            (e[0] as u32) | ((e[1] as u32) << 8) | (2 << 16)
-        } else {
-            (b.wrapping_add(42) as u32) | (1 << 16)
-        };
-        n += 1;
-    }
-    t
-}
-
 // Constants of the hot loop, built once per call.
 #[derive(Clone, Copy)]
 struct K {
@@ -696,42 +643,6 @@ unsafe fn blend32(
             vbslq_u8(esc_a, vdupq_n_u8(b'='), t_a),
             vbslq_u8(esc_b, vdupq_n_u8(b'='), t_b),
         )
-    }
-}
-
-// One step of rapidyenc's scalar tail (src/encoder_common.h:50-87) at a
-// state that is not column 0: consumes one byte, or two at a line end.
-#[inline(always)]
-unsafe fn scalar_step(ls: isize, c: &mut isize, src: *const u8, i: &mut usize, p: &mut *mut u8) {
-    unsafe {
-        let mut b = *src.add(*i);
-        *i += 1;
-        if *c < ls - 1 {
-            let e = super::tables::ESCAPE[b as usize];
-            if e == 0 {
-                p.cast::<[u8; 2]>()
-                    .write_unaligned([b'=', b.wrapping_add(42 + 64)]);
-                *p = p.add(2);
-                *c += 2;
-            } else {
-                **p = e;
-                *p = p.add(1);
-                *c += 1;
-            }
-        } else {
-            if *c < ls {
-                let e = END_ENC[b as usize];
-                p.cast::<u16>().write_unaligned(e as u16);
-                *p = p.add((e >> 16) as usize);
-                b = *src.add(*i);
-                *i += 1;
-            }
-            let e = START_ENC[b as usize];
-            p.cast::<u32>()
-                .write_unaligned(0x0a0d | ((e & 0xffff) << 16));
-            *p = p.add(2 + (e >> 16) as usize);
-            *c = (e >> 16) as isize;
-        }
     }
 }
 

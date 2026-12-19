@@ -2122,3 +2122,445 @@ kind = "sql"
 file = "migrations/0144_vpn_provider_accounts/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 145
+description = "allow posting per server"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0145_server_posting_allowed/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0145_server_posting_allowed/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 146
+description = "upload jobs, their state and posting profiles"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0146_posting_jobs/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0146_posting_jobs/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 147
+description = "drop the unused graph_recovery table"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0147_drop_graph_recovery/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0147_drop_graph_recovery/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 148
+description = "whether a torrent super-seeds"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0148_torrent_super_seeding/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0148_torrent_super_seeding/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 149
+description = "torrent upload jobs"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0149_torrent_upload/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0149_torrent_upload/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 150
+description = "upload jobs keep the distinct articles accepted"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0150_upload_job_accepted_articles/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0150_upload_job_accepted_articles/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 151
+description = "upload jobs keep the servers they chose"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0151_upload_job_servers/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0151_upload_job_servers/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 152
+description = "failed upload jobs keep the reason and their last try"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0152_upload_job_failure/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0152_upload_job_failure/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 153
+description = "web seeds a magnet holds before its metainfo"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0153_torrent_pending_web_seeds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0153_torrent_pending_web_seeds/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 154
+description = "peer encryption prefer is named allowed"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0154_torrent_encryption_allowed/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0154_torrent_encryption_allowed/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 155
+description = "web seeds the operator named for a torrent with its metainfo"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0155_torrent_operator_web_seeds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0155_torrent_operator_web_seeds/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 156
+description = "a torrent's saved peers and bans leave its ledger row for tables of their own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0156_torrent_saved_peers/sqlite_tables.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0156_torrent_saved_peers/postgres_tables.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "move_torrent_saved_peers_v156"
+scope = "upgrade_only"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0156_torrent_saved_peers/sqlite_drop.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0156_torrent_saved_peers/postgres_drop.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 157
+description = "a queued job's and a torrent's attributes leave their rows for rows of their own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0157_job_attributes/sqlite_tables.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0157_job_attributes/postgres_tables.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "move_job_attributes_v157"
+scope = "upgrade_only"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0157_job_attributes/sqlite_drop.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0157_job_attributes/postgres_drop.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 158
+description = "a feed's and a rule's attributes leave their rows for rows of their own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0158_rss_attributes/sqlite_tables.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0158_rss_attributes/postgres_tables.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "move_rss_attributes_v158"
+scope = "upgrade_only"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0158_rss_attributes/sqlite_drop.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0158_rss_attributes/postgres_drop.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 159
+description = "a finished job's attributes leave its row for rows of their own, every pair in order"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0159_history_attributes/sqlite_tables.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0159_history_attributes/postgres_tables.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "move_history_attributes_v159"
+scope = "upgrade_only"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0159_history_attributes/sqlite_drop.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0159_history_attributes/postgres_drop.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 160
+description = "a duplicate candidate's attributes leave its row for rows of their own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0160_candidate_attributes/sqlite_tables.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0160_candidate_attributes/postgres_tables.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "move_candidate_attributes_v160"
+scope = "upgrade_only"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0160_candidate_attributes/sqlite_drop.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0160_candidate_attributes/postgres_drop.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 161
+description = "index the duplicate reservations still running"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0161_duplicate_reservation_index/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0161_duplicate_reservation_index/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 162
+description = "index the upload jobs that started"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0162_started_upload_index/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0162_started_upload_index/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 163
+description = "index the upload jobs that never started"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0163_new_upload_queue_index/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0163_new_upload_queue_index/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 164
+description = "whether a torrent is on I2P"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0164_torrent_i2p/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0164_torrent_i2p/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 165
+description = "WebRTC permission per tracker rule"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0165_tracker_rule_webrtc/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0165_tracker_rule_webrtc/postgres.sql"
+engine = "postgres"
+scope = "all"

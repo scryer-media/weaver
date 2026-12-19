@@ -19,6 +19,7 @@ async fn an_ipv4_only_connector_dials_a_mapped_peer_as_ipv4() -> anyhow::Result<
         ipv4_only: true,
         socket_factory: Arc::new(Dialed(sent)),
         encryption: EncryptionPolicy::Disabled,
+        i2p: None,
     })
     .await?;
     let ipv4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 6881));
@@ -55,6 +56,7 @@ async fn a_true_ipv6_dial_preserves_its_scope_and_flow_information() -> anyhow::
         ipv4_only: false,
         socket_factory: Arc::new(Dialed(sent)),
         encryption: EncryptionPolicy::Disabled,
+        i2p: None,
     })
     .await?;
     let address = SocketAddr::V6(SocketAddrV6::new("fe80::1234".parse()?, 6881, 17, 9));

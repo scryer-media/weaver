@@ -41,6 +41,7 @@ async fn answer_nntp(
             retry_count,
             exclude_servers,
             release_connection_slot: true,
+            place: None,
         })
         .await;
 }
@@ -109,6 +110,7 @@ impl DispatchFixture {
             pressure_clear: true,
             repeated: None,
             works: vec![work],
+            hashing: None,
         };
         pipeline.active_download_connections = 1;
         pipeline

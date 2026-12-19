@@ -1,0 +1,8 @@
+[package]
+name = "weaver-i2p-proto"
+description = "I2P wire formats and cryptography, with no I/O, clock or runtime"
+publish = false
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true

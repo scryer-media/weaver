@@ -5,6 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+pub mod i2p_mark;
 pub mod initializing;
 pub mod live;
 pub mod paused;
@@ -42,7 +43,6 @@ use parking_lot::RwLock;
 
 use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
-use tokio::time::timeout;
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -66,7 +66,6 @@ use crate::stream_connect::StreamConnector;
 use crate::torrent_state::stats::LiveStats;
 use crate::type_aliases::BF;
 use crate::type_aliases::FileInfos;
-use crate::type_aliases::PeerSource;
 use crate::type_aliases::PeerStream;
 
 use initializing::TorrentStateInitializing;
@@ -140,6 +139,16 @@ pub(crate) struct ManagedTorrentLocked {
     pub(crate) trackers: Option<crate::tracker::TrackerStatus>,
 }
 
+// The live run that just ended stops announcing before the torrent's lock
+// is let go, so no later start of the torrent announces ahead of its
+// `stopped` (see `TrackerStatus::stop`). Called after the run's pause, which
+// names what the `stopped` waits for before it reads the counters.
+fn stop_announcing(g: &ManagedTorrentLocked) {
+    if let Some(trackers) = &g.trackers {
+        trackers.stop();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ManagedTorrentOptions {
     pub force_tracker_interval: Option<Duration>,
@@ -156,17 +165,24 @@ pub(crate) struct ManagedTorrentOptions {
     /// [`AddTorrentOptions::disable_v1_hashes`](crate::AddTorrentOptions::disable_v1_hashes).
     pub disable_v1_hashes: bool,
     /// [`AddTorrentOptions::super_seeding`](crate::AddTorrentOptions::super_seeding).
-    pub super_seeding: bool,
+    /// Every live run reads this one flag, so a change reaches the running
+    /// peers and outlives pause/unpause.
+    pub super_seeding: AtomicBool,
     /// [`AddTorrentOptions::sequential`](crate::AddTorrentOptions::sequential).
     /// Every live run picks through this one flag, so a change reaches the
     /// running peers and outlives pause/unpause.
     pub sequential: AtomicBool,
     /// [`AddTorrentOptions::disable_dht`](crate::AddTorrentOptions::disable_dht).
     pub disable_dht: bool,
+    pub disable_webrtc: bool,
     /// [`AddTorrentOptions::disable_lsd`](crate::AddTorrentOptions::disable_lsd).
     pub disable_lsd: bool,
     /// [`AddTorrentOptions::disable_pex`](crate::AddTorrentOptions::disable_pex).
     pub disable_pex: bool,
+    /// Whether the torrent is on I2P: its row of the networks table holds
+    /// I2P peers alone. Set once any of its trackers is on I2P, and never
+    /// cleared ([`i2p_mark::I2pMark`]).
+    pub i2p: i2p_mark::I2pMark,
     /// [`AddTorrentOptions::owner_wakes_full_disk`](crate::AddTorrentOptions::owner_wakes_full_disk).
     pub owner_wakes_full_disk: bool,
     /// [`AddTorrentOptions::seed_mode`](crate::AddTorrentOptions::seed_mode),
@@ -193,6 +209,8 @@ pub struct TorrentMetadata {
     /// The hashes of `info_bytes`: v1, v2 or both.
     pub info_hashes: InfoHashes,
     pub file_infos: FileInfos,
+    /// The pad bytes at the end of each piece, which no peer is asked for.
+    pub(crate) pads: Arc<crate::piece_pads::PadTails>,
     /// The v2 hashes of a v2 or hybrid torrent.
     pub(crate) v2: Option<V2Hashes>,
     /// The web seeds the torrent file names; none for a magnet link, whose
@@ -222,9 +240,15 @@ impl TorrentMetadata {
                 })
             })
             .collect::<anyhow::Result<Vec<FileInfo>>>()?;
+        let pads = Arc::new(crate::piece_pads::PadTails::new(
+            &file_infos,
+            info.lengths(),
+            info.version() == TorrentVersion::V2,
+        ));
 
         Ok(Self {
             info_hashes: info.info().check_info_bytes(&info_bytes)?,
+            pads,
             v2: V2Hashes::new(&info, layers),
             info,
             torrent_file: torrent_bytes,
@@ -427,6 +451,28 @@ pub struct ManagedTorrentShared {
 
     /// The gauges of the torrent's running run; none between runs.
     pub(crate) run: ArcSwapOption<RunGauges>,
+
+    /// The connections its metadata fetch handed over, taken by its first
+    /// live run; closed when the torrent does not go live once checked.
+    pub(crate) fetch_connections: crate::peer_info_reader::KeptWhileChecking,
+
+    /// The tracker task of a torrent added to run (a magnet's, from its
+    /// metadata fetch), held while its files are checked until it first
+    /// goes live and takes it over (see
+    /// `Session::peer_source_managed_torrent`). Dropped, which sends
+    /// `stopped` at once, when the torrent is removed or paused while it
+    /// checks, or does not go live once checked (libtorrent `torrent::abort`
+    /// calls `stop_announcing`, src/torrent.cpp:5022, v2.0.15).
+    pub(crate) held_trackers: parking_lot::Mutex<Option<crate::tracker::TrackerTask>>,
+}
+
+/// `totals` with `unasked` bytes of blocks received and not used: payload
+/// received, and redundant (libtorrent `peer_connection::incoming_piece`,
+/// src/peer_connection.cpp:2904-2930, v2.0.15).
+fn with_unasked(mut totals: TorrentTotals, unasked: u64) -> TorrentTotals {
+    totals.fetched_bytes += unasked;
+    totals.redundant_bytes += unasked;
+    totals
 }
 
 /// What one live run of a torrent left as it ended, as its tracker
@@ -439,6 +485,66 @@ pub(crate) struct RunCounters {
 }
 
 impl ManagedTorrentShared {
+    /// The check of `files` is past what was saved and reads them back.
+    /// When any of them is there, nothing saved vouching for it, that is
+    /// a full check to libtorrent, which stops announcing before it
+    /// (`torrent::on_resume_data_checked`, src/torrent.cpp:2367-2375;
+    /// `do_check_fastresume`, src/mmap_disk_io.cpp:1240-1248, v2.0.15):
+    /// the tracker task held for the first run stops here, which
+    /// sends `stopped` to each tracker that answered its `started`, and
+    /// the run starts a new presence once checked. A route move's task
+    /// goes on: a move is not a start.
+    fn full_check_begins(&self, files: &crate::type_aliases::FileStorage, file_count: usize) {
+        if self.held_trackers.lock().is_none() || self.handed_over.load(Ordering::Relaxed) {
+            return;
+        }
+        // libtorrent `has_any_file`, src/storage_utils.cpp:642-669: a file
+        // of any length but zero.
+        let any_file = self.spawner.block_in_place(|| {
+            (0..file_count).any(|file| {
+                files
+                    .stamp(file)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|stamp| stamp.len > 0)
+            })
+        });
+        if any_file {
+            let held = self.held_trackers.lock().take();
+            drop(held);
+        }
+    }
+
+    /// The torrent does not go live from its check: the connections its
+    /// fetch kept close, and the tracker task it holds stops.
+    pub(crate) fn not_going_live(&self) {
+        self.fetch_connections.clear();
+        self.take_unasked();
+        drop(self.held_trackers.lock().take());
+    }
+
+    /// What the torrent moved before its running run, the blocks its kept
+    /// connections received while it checked and that no run took yet
+    /// among them.
+    fn moved_before_run(&self) -> TorrentTotals {
+        let moved = self.moved.lock();
+        with_unasked(*moved, self.fetch_connections.unasked_bytes())
+    }
+
+    /// The blocks the connections kept while the torrent checked received
+    /// are from now in what it moved before its running run: they count in
+    /// the announces of the presence they arrived in, and in no later one.
+    fn take_unasked(&self) {
+        let mut moved = self.moved.lock();
+        *moved = with_unasked(*moved, self.fetch_connections.take_unasked_bytes());
+    }
+
+    /// The most peers the torrent connects with at once (libtorrent
+    /// `torrent::max_connections`).
+    pub(crate) fn peer_limit(&self) -> usize {
+        self.options.peer_limit.unwrap_or(128)
+    }
+
     pub(crate) fn client_name_and_version(&self) -> &str {
         &self.client_name_and_version
     }
@@ -504,26 +610,38 @@ impl ManagedTorrent {
             .unwrap_or(false)
     }
 
-    /// Where the torrent looks for peers beside its trackers: none when it
-    /// is private, else the DHT and the local network unless it was added
-    /// without either.
+    /// The torrent's row of the networks table: what kinds of peer it may
+    /// hold, and where it may look for them.
+    pub(crate) fn networks(&self) -> crate::session::Networks {
+        crate::session::Networks::of(self.is_private(), self.shared.options.i2p.is_set()).with_rtc(
+            !self.shared.options.disable_webrtc
+                && self.shared.ssl.is_none()
+                && self
+                    .shared
+                    .session
+                    .upgrade()
+                    .is_some_and(|s| s.rtc.is_some()),
+        )
+    }
+
+    /// Where the torrent looks for peers beside its trackers: where its
+    /// row allows, unless it was added without the DHT or the local
+    /// network.
     pub fn discovery(&self) -> crate::session::Discovery {
-        crate::session::Discovery::of(
-            self.is_private(),
+        self.networks().discovery(
             self.shared.options.disable_dht,
             self.shared.options.disable_lsd,
         )
     }
 
-    /// Whether the torrent speaks peer exchange: its session runs it, it
-    /// was not added without it, and it is not private.
+    /// Whether the torrent speaks peer exchange: its row allows it, its
+    /// session runs it, and it was not added without it.
     pub fn speaks_pex(&self) -> bool {
-        crate::session::speaks_pex(
+        self.networks().speaks_pex(
             self.shared
                 .session
                 .upgrade()
                 .is_some_and(|session| !session.disable_pex),
-            self.is_private(),
             self.shared.options.disable_pex,
         )
     }
@@ -675,6 +793,28 @@ impl ManagedTorrent {
     /// their next pick.
     pub fn set_sequential(&self, on: bool) {
         self.shared.options.sequential.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the torrent is set to super-seed; see
+    /// [`Self::set_super_seeding`]. A check that ended short of a seed
+    /// turned it off.
+    pub fn super_seeding(&self) -> bool {
+        self.shared.options.super_seeding.load(Ordering::Relaxed)
+    }
+
+    /// Super-seed, or stop (libtorrent `torrent::set_super_seeding`). It
+    /// acts only while the torrent holds every piece. Turned on, it tells
+    /// the connected peers nothing; turned off, each peer that was handed a
+    /// piece is told every piece we have.
+    pub fn set_super_seeding(&self, on: bool) {
+        match self.live() {
+            Some(live) => live.set_super_seeding(on),
+            None => self
+                .shared
+                .options
+                .super_seeding
+                .store(on, Ordering::Relaxed),
+        }
     }
 
     // The one path a change to the files takes: `change` edits the levels
@@ -830,25 +970,57 @@ impl ManagedTorrent {
     /// across a pause and a restart (libtorrent `torrent::ban_peer`).
     /// Returns the peers and bans its next start begins with, to be saved;
     /// None while the torrent is stopped by an error and holds no list.
-    pub fn ban_peers(&self, ips: &[std::net::IpAddr]) -> Option<live::peers::ResumePeers> {
+    /// Refused whole, with nothing banned, when the torrent would hold more
+    /// than [`live::peers::MAX_OPERATOR_BANS`] addresses the operator banned.
+    pub fn try_ban_peers(
+        &self,
+        ips: &[std::net::IpAddr],
+    ) -> Result<Option<live::peers::ResumePeers>, live::peers::TooManyBans> {
         // Under the state lock, so a pause or start moves the list with the
-        // bans in it.
+        // bans in it, and no other ban of the operator's comes between the
+        // check and the bans.
         let mut g = self.locked.write();
-        match &mut g.state {
+        Ok(match &mut g.state {
             ManagedTorrentState::Initializing(init) => {
+                init.operator_room(ips)?;
                 ips.iter().for_each(|ip| init.ban_peer(*ip));
                 Some(init.resume_peers())
             }
             ManagedTorrentState::Paused(paused) => {
+                paused.peers.operator_room(ips)?;
                 ips.iter().for_each(|ip| paused.peers.ban(*ip));
                 Some(paused.peers.resume_peers())
             }
             ManagedTorrentState::Live(live) => {
+                live.operator_room(ips)?;
                 ips.iter().for_each(|ip| live.ban_peer(*ip));
                 Some(live.resume_peers())
             }
             ManagedTorrentState::Error(_) | ManagedTorrentState::None => None,
-        }
+        })
+    }
+
+    /// Whether the torrent's list has room for the operator to ban each of
+    /// `ips`, as [`ManagedTorrent::try_ban_peers`] checks it, banning
+    /// nothing; None while the torrent is stopped by an error and holds no
+    /// list.
+    pub fn operator_room(
+        &self,
+        ips: &[std::net::IpAddr],
+    ) -> Option<Result<(), live::peers::TooManyBans>> {
+        self.with_state(|s| match s {
+            ManagedTorrentState::Initializing(init) => Some(init.operator_room(ips)),
+            ManagedTorrentState::Paused(paused) => Some(paused.peers.operator_room(ips)),
+            ManagedTorrentState::Live(live) => Some(live.operator_room(ips)),
+            ManagedTorrentState::Error(_) | ManagedTorrentState::None => None,
+        })
+    }
+
+    /// [`ManagedTorrent::try_ban_peers`] within the bound, for tests.
+    #[cfg(test)]
+    pub(crate) fn ban_peers(&self, ips: &[std::net::IpAddr]) -> Option<live::peers::ResumePeers> {
+        self.try_ban_peers(ips)
+            .expect("within the operator's bound")
     }
 
     /// Get the live state if the torrent is live.
@@ -856,6 +1028,12 @@ impl ManagedTorrent {
     /// while it does not run.
     pub fn gauges(&self) -> Option<Arc<RunGauges>> {
         self.shared.run.load_full()
+    }
+
+    /// The running run, read without the torrent's lock. It is still given
+    /// while a pause is ending the run, until the run holds nothing.
+    pub(crate) fn running(&self) -> Option<Arc<TorrentStateLive>> {
+        self.shared.run.load().as_ref()?.live.upgrade()
     }
 
     /// The torrent's files moved while it runs: its reads take the turns of
@@ -867,24 +1045,60 @@ impl ManagedTorrent {
         }
     }
 
+    /// Keeps `kept`, a connection of its metadata fetch's that finished
+    /// opening after the torrent was built, while the torrent checks its
+    /// files, under the torrent's connection limit and one connection to an
+    /// address (its port too when `many_per_ip`). Once a pause is asked it
+    /// keeps none: libtorrent closes every connection of a torrent paused
+    /// while it checks (`torrent::do_pause`, `disconnect_all`).
+    pub(crate) fn keep_while_checking(
+        &self,
+        kept: crate::peer_info_reader::KeptConnection,
+        many_per_ip: bool,
+    ) -> Result<(), crate::peer_info_reader::NotKept> {
+        // Held across the keep, so a pause clears what it keeps.
+        let g = self.locked.read();
+        let pausing = g.paused
+            || matches!(&g.state, ManagedTorrentState::Initializing(init) if init.is_pause_requested());
+        // Nor does a torrent keep a peer of a kind its row of the networks
+        // table does not hold: one a tracker put on I2P keeps no IP peer.
+        let off_network = kept
+            .handed
+            .checked
+            .peer
+            .network()
+            .is_some_and(|network| !self.networks().holds(network));
+        if pausing || off_network {
+            return Err(crate::peer_info_reader::NotKept::NotChecking(Box::new(
+                kept,
+            )));
+        }
+        self.shared.fetch_connections.keep(
+            kept,
+            &self.shared.options.peer_opts,
+            self.shared.peer_limit(),
+            many_per_ip,
+        )
+    }
+
+    /// Whether its files are being checked, or wait their turn to be, with
+    /// no pause asked; or, added to run, its check is still to start.
+    #[cfg(test)]
+    pub(crate) fn is_checking(&self) -> bool {
+        let g = self.locked.read();
+        matches!(
+            &g.state,
+            ManagedTorrentState::Initializing(init)
+                if (init.is_checking() || !g.paused) && !init.is_pause_requested()
+        )
+    }
+
     pub fn live(&self) -> Option<Arc<TorrentStateLive>> {
         let g = self.locked.read();
         match &g.state {
             ManagedTorrentState::Live(live) => Some(live.clone()),
             _ => None,
         }
-    }
-
-    // Get live torrent but wait a bit until it's initialized if it is
-    pub(crate) async fn live_wait_initializing(
-        &self,
-        duration: Duration,
-    ) -> Option<Arc<TorrentStateLive>> {
-        timeout(duration, self.wait_until_initialized())
-            .await
-            .ok()?
-            .ok()?;
-        self.live()
     }
 
     fn stop_with_error(&self, error: anyhow::Error) {
@@ -895,22 +1109,20 @@ impl ManagedTorrent {
                 if let Err(err) = live.pause() {
                     warn!(
                         id = self.shared.id,
-                        info_hash = ?self.shared.info_hash,
                         "error pausing live torrent during fatal error handling: {err:#}",
                     );
                 }
+                stop_announcing(&g);
             }
             ManagedTorrentState::Error(e) => {
                 warn!(
                     id = self.shared.id,
-                    info_hash = ?self.shared.info_hash,
                     "bug: torrent already was in error state when trying to stop it. Previous error was: {e:#}",
                 );
             }
             ManagedTorrentState::None => {
                 warn!(
                     id = self.shared.id,
-                    info_hash = ?self.shared.info_hash,
                     "bug: torrent encountered in None state during fatal error handling"
                 )
             }
@@ -922,16 +1134,12 @@ impl ManagedTorrent {
         g.state = ManagedTorrentState::Error(error)
     }
 
-    /// peer_rx: the peer stream. If start_paused=false, must be set.
-    /// start_paused: if set, the torrent will initialize (check file integrity), but will not start
-    pub(crate) fn start(
-        self: &Arc<Self>,
-        peer_rx: Option<PeerSource>,
-        start_paused: bool,
-    ) -> anyhow::Result<()> {
+    /// start_paused: if set, the torrent will initialize (check file integrity), but will not start.
+    /// It finds its peers as it goes live, from the session, which takes
+    /// over the tracker task it holds (see `held_trackers`).
+    pub(crate) fn start(self: &Arc<Self>, start_paused: bool) -> anyhow::Result<()> {
         fn _start<'a>(
             t: &'a Arc<ManagedTorrent>,
-            peer_rx: Option<PeerSource>,
             start_paused: bool,
             session: Arc<Session>,
             g: Option<parking_lot::RwLockWriteGuard<'a, ManagedTorrentLocked>>,
@@ -949,6 +1157,12 @@ impl ManagedTorrent {
                     if !init.try_start_check() {
                         return Ok(());
                     }
+                    // The connections the torrent has, its fetch's, are
+                    // kept for the run while the files are checked
+                    // (libtorrent keeps a checking torrent's connections,
+                    // `torrent::files_checked`); a peer that connects anew
+                    // is refused until it is live (`torrent::attach_peer`).
+                    t.shared.fetch_connections.open();
 
                     let t = t.clone();
                     let span = t.shared().span.clone();
@@ -965,17 +1179,30 @@ impl ManagedTorrent {
                             // beside the others.
                             // Readers of the state see it move to checking
                             // the files as the check waits its turn.
-                            let check_result =
-                                init.check(&|| t.state_change_notify.notify_waiters()).await;
+                            let check_result = init
+                                .check(&|| {
+                                    t.shared.full_check_begins(
+                                        &init.files,
+                                        init.metadata.file_infos.len(),
+                                    );
+                                    t.state_change_notify.notify_waiters()
+                                })
+                                .await;
 
                             match check_result {
                                 Ok(mut paused) => {
+                                    // The connections the fetch kept stop
+                                    // being kept alive, a write under way
+                                    // done, before the live torrent takes
+                                    // them.
+                                    t.shared.fetch_connections.stop().await;
                                     let mut g = t.locked.write();
                                     let ManagedTorrentState::Initializing(checked) = &g.state
                                     else {
                                         debug!(
                                             "no need to start torrent anymore, as it switched state from initializing"
                                         );
+                                        drop(t.shared.held_trackers.lock().take());
                                         return Ok(());
                                     };
 
@@ -983,10 +1210,17 @@ impl ManagedTorrent {
                                     // The levels as they are now: they may
                                     // have changed since the check began.
                                     paused.prioritize(&g.files, &g.piece_priorities);
-                                    t.shared.completion.checked(
-                                        paused.chunk_tracker.bytes_left() == 0,
-                                        checked.is_full_check(),
-                                    );
+                                    let seed = paused.chunk_tracker.bytes_left() == 0;
+                                    t.shared.completion.checked(seed, checked.is_full_check());
+                                    // A check that ends short of a seed
+                                    // turns super-seeding off (libtorrent
+                                    // `torrent::files_checked`).
+                                    if !seed {
+                                        t.shared
+                                            .options
+                                            .super_seeding
+                                            .store(false, Ordering::Relaxed);
+                                    }
                                     g.state = ManagedTorrentState::Paused(Box::new(paused));
                                     t.state_change_notify.notify_waiters();
                                     // The checked torrent goes live only if it
@@ -1005,7 +1239,7 @@ impl ManagedTorrent {
                                     // for the one that asked, and says
                                     // nothing to a tracker or a peer.
                                     let start_paused = g.paused || init.is_pause_requested();
-                                    _start(&t, peer_rx, start_paused, session, Some(g), token)
+                                    _start(&t, start_paused, session, Some(g), token)
                                 }
                                 Err(err) => {
                                     if init.is_pause_requested() {
@@ -1016,6 +1250,7 @@ impl ManagedTorrent {
                                         // torrent it read for, so no
                                         // reader sees it end early.
                                         init.finish_check();
+                                        t.shared.not_going_live();
                                         debug!("initial check paused");
                                         t.state_change_notify.notify_waiters();
                                         return Ok(());
@@ -1046,12 +1281,14 @@ impl ManagedTorrent {
                                             };
                                         }
                                         drop(g);
+                                        t.shared.not_going_live();
                                         debug!("check ended: the files were shut under it");
                                         t.state_change_notify.notify_waiters();
                                         return Ok(());
                                     }
 
                                     let result = anyhow::anyhow!("{:?}", err);
+                                    t.shared.not_going_live();
                                     t.locked.write().state = ManagedTorrentState::Error(err);
                                     t.state_change_notify.notify_waiters();
                                     Err(result)
@@ -1062,19 +1299,34 @@ impl ManagedTorrent {
                     Ok(())
                 }
                 ManagedTorrentState::Paused(_) => {
+                    // The connections the metadata fetch kept go live with
+                    // the torrent, or close.
                     if start_paused {
+                        t.shared.not_going_live();
                         return Ok(());
                     }
                     // An SSL torrent goes live only with an identity to
                     // present; until it has one it waits here, asking no
                     // peer and no tracker.
                     if t.needs_certificate() {
+                        t.shared.not_going_live();
                         return Ok(());
                     }
-                    // A run handed no peer source takes the one the session
-                    // makes for it now, as it starts.
-                    let peer_rx = peer_rx.or_else(|| session.peer_source_managed_torrent(t, true));
+                    // The run takes the peer source the session makes for
+                    // it now, as it starts, over the tracker task the
+                    // torrent held, if it held one.
+                    let goes_on = t.shared.held_trackers.lock().is_some();
+                    let peer_rx = session.peer_source_managed_torrent(t, true);
                     let paused = g.state.take().assert_paused();
+                    // What the connections kept while it checked received
+                    // counts in what the torrent moved. A run that starts a
+                    // new presence at its trackers announces none of it:
+                    // libtorrent clears the stats as it starts announcing
+                    // (`torrent::start_announcing`, src/torrent.cpp:10351-10353,
+                    // v2.0.15).
+                    if !goes_on {
+                        t.shared.take_unasked();
+                    }
                     // The run's announces count from here, unless it is the
                     // first after a route move handed them over: those go on.
                     if !t
@@ -1085,6 +1337,12 @@ impl ManagedTorrent {
                         *t.shared.announced_from.lock() = *t.shared.moved.lock();
                         t.shared.announcing.forget();
                     }
+                    // One that goes on with the presence its fetch began
+                    // announces it: libtorrent counts it on arrival, in the
+                    // stats a magnet's announces carry on with as it goes
+                    // live (`torrent::start_announcing` returns early while
+                    // announcing, src/torrent.cpp:10330, v2.0.15).
+                    t.shared.take_unasked();
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     let live = TorrentStateLive::new(paused, tx, token.clone())?;
                     g.state = ManagedTorrentState::Live(live.clone());
@@ -1113,7 +1371,7 @@ impl ManagedTorrent {
                         // (torrent.cpp:6004, :8884, :10346, v2.0.15).
                         if let Some(trackers) = &g.trackers {
                             trackers.catch_up(
-                                session.announce_tiers(t.shared.tracker_tiers(), t.is_private()),
+                                session.announce_tiers(t.shared.tracker_tiers(), t.networks()),
                             );
                         }
                     }
@@ -1126,7 +1384,7 @@ impl ManagedTorrent {
                     t.state_change_notify.notify_waiters();
 
                     // Recurse.
-                    _start(t, peer_rx, start_paused, session, Some(g), token)
+                    _start(t, start_paused, session, Some(g), token)
                 }
                 ManagedTorrentState::None => bail!("bug: torrent is in empty state"),
             }
@@ -1141,14 +1399,7 @@ impl ManagedTorrent {
         g.paused = start_paused;
         let cancellation_token = session.cancellation_token().child_token();
 
-        _start(
-            self,
-            peer_rx,
-            start_paused,
-            session,
-            Some(g),
-            cancellation_token,
-        )
+        _start(self, start_paused, session, Some(g), cancellation_token)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -1169,11 +1420,57 @@ impl ManagedTorrent {
     pub fn replace_trackers(&self, tiers: Vec<Vec<crate::tracker::Tracker>>) {
         let tiers = crate::tracker::tidy_tiers(tiers);
         *self.shared.tracker_tiers.write() = tiers.clone();
+        // A tracker on I2P puts the torrent on I2P before any tracker is
+        // announced to: the table below is its I2P row's.
+        if crate::AddTorrentOptions::on_i2p(&tiers) {
+            self.mark_i2p();
+        }
         let (Some(status), Some(session)) = (self.tracker_status(), self.shared.session.upgrade())
         else {
             return;
         };
-        status.replace(session.announce_tiers(tiers, self.is_private()));
+        status.replace(session.announce_tiers(tiers, self.networks()));
+    }
+
+    /// Whether the torrent is on I2P: one of its trackers is, or was since
+    /// it was added. A restore keeps it with
+    /// [`AddTorrentOptions::i2p`](crate::AddTorrentOptions::i2p).
+    pub fn is_i2p(&self) -> bool {
+        self.shared.options.i2p.is_set()
+    }
+
+    /// Puts the torrent on I2P for good, its row of the networks table the
+    /// I2P one from now. A torrent that was not ends there what it may do
+    /// only off I2P, as it would never have begun it added on I2P: its
+    /// connections held while it checks close, a held tracker task keeps
+    /// only its trackers on I2P, and a live run moves onto the row
+    /// ([`TorrentStateLive::moved_to_i2p`]). Its DHT and local discovery
+    /// end with the mark ([`crate::session::Session`]'s finders watch it).
+    pub(crate) fn mark_i2p(&self) {
+        if !self.shared.options.i2p.set() {
+            return;
+        }
+        debug!("a tracker on I2P put the torrent on I2P");
+        if let Some(status) = self.tracker_status() {
+            status.end_rtc_for_i2p();
+        }
+        if let Some(session) = self.shared.session.upgrade() {
+            session.end_rtc(self.shared.info_hashes);
+        }
+        self.shared.fetch_connections.clear();
+        let held = self
+            .shared
+            .held_trackers
+            .lock()
+            .as_ref()
+            .map(|task| task.status.clone());
+        if let (Some(session), Some(status)) = (self.shared.session.upgrade(), held) {
+            status.end_rtc_for_i2p();
+            status.replace(session.announce_tiers(self.shared.tracker_tiers(), self.networks()));
+        }
+        if let Some(live) = self.live() {
+            live.moved_to_i2p();
+        }
     }
 
     /// Adds `tiers` after the torrent's last tier, a tracker it has already
@@ -1256,19 +1553,17 @@ impl ManagedTorrent {
     }
 
     /// A route move is about to take the torrent out of this session to add
-    /// it to another under its identity. A move is not a start: its
-    /// announcing trackers are sent no `stopped` as it leaves, and the
-    /// session it is added to goes on from where its announces stand, its
+    /// it to another under its identity. Only WebSocket trackers hear
+    /// `stopped` on the old route. The new session continues with its
     /// counters running on and no `started` sent again to a tracker that
     /// answered one. A torrent not announcing hands nothing over: its next
     /// run is a start. Call it just before removing the torrent from this
     /// session.
     pub fn hand_over(&self) {
+        // WebSocket stops read the torrent's counters. Release the state
+        // lock first so those reads cannot block behind a waiting writer.
         let started = self
-            .locked
-            .read()
-            .trackers
-            .as_ref()
+            .tracker_status()
             .and_then(|trackers| trackers.hand_over());
         match started {
             Some(started) => {
@@ -1336,7 +1631,11 @@ impl ManagedTorrent {
     fn forget(&self, g: &mut ManagedTorrentLocked) -> anyhow::Result<()> {
         let peers = match &g.state {
             ManagedTorrentState::Initializing(init) => init.take_peers(),
-            ManagedTorrentState::Live(live) => live.pause()?.peers,
+            ManagedTorrentState::Live(live) => {
+                let peers = live.pause()?.peers;
+                stop_announcing(g);
+                peers
+            }
             ManagedTorrentState::Paused(_) => g.state.take().assert_paused().peers,
             ManagedTorrentState::Error(_) => Default::default(),
             ManagedTorrentState::None => bail!("bug: torrent is in empty state"),
@@ -1532,6 +1831,7 @@ impl ManagedTorrent {
         let mut g = self.locked.write();
         if let ManagedTorrentState::Live(live) = &g.state {
             let paused = live.pause()?;
+            stop_announcing(&g);
             g.state = ManagedTorrentState::Paused(Box::new(paused));
             self.state_change_notify.notify_waiters();
         }
@@ -1551,6 +1851,7 @@ impl ManagedTorrent {
         match &g.state {
             ManagedTorrentState::Live(live) => {
                 let paused = live.pause()?;
+                stop_announcing(&g);
                 g.state = ManagedTorrentState::Paused(Box::new(paused));
                 g.paused = true;
                 self.state_change_notify.notify_waiters();
@@ -1560,6 +1861,11 @@ impl ManagedTorrent {
                 let init = init.clone();
                 g.paused = true;
                 init.request_pause();
+                // The connections kept for the run close now, and a held
+                // tracker task stops, as libtorrent closes every connection
+                // of a torrent paused while it checks (`torrent::do_pause`,
+                // `disconnect_all`).
+                self.shared.not_going_live();
                 self.state_change_notify.notify_waiters();
                 Ok(())
             }
@@ -1577,7 +1883,7 @@ impl ManagedTorrent {
     /// and the one running.
     pub fn totals(&self) -> TorrentTotals {
         let g = self.locked.read();
-        let moved = *self.shared.moved.lock();
+        let moved = self.shared.moved_before_run();
         match &g.state {
             ManagedTorrentState::Live(live) => moved + TorrentTotals::from(&live.stats_snapshot()),
             _ => moved,
@@ -1759,7 +2065,6 @@ fn spawn_fatal_errors_receiver(
 ) {
     let span = state.shared.span.clone();
     let id = state.shared.id;
-    let info_hash = state.shared.info_hash;
     let state = Arc::downgrade(state);
     spawn_with_cancel::<&'static str>(
         debug_span!(parent: span, "fatal_errors_receiver"),
@@ -1775,7 +2080,6 @@ fn spawn_fatal_errors_receiver(
             } else {
                 warn!(
                     ?id,
-                    ?info_hash,
                     "tried to stop the torrent with error, but couldn't upgrade the arc"
                 );
             }

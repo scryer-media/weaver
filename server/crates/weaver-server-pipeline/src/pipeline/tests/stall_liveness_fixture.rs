@@ -108,6 +108,7 @@ pub async fn reject_probe(pipeline: &mut Pipeline, work: DownloadWork, kind: Pro
             retry_count,
             exclude_servers,
             release_connection_slot: true,
+            place: None,
         })
         .await;
 }

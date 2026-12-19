@@ -820,6 +820,13 @@ thread_local! {
     pub static LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+// The advice call with offsets of 64 bits: 32-bit Android's `off_t` is 32
+// bits, and a file past 2 GiB must still be advised.
+#[cfg(target_os = "linux")]
+use libc::{off_t as advice_off_t, posix_fadvise};
+#[cfg(target_os = "android")]
+use libc::{off64_t as advice_off_t, posix_fadvise64 as posix_fadvise};
+
 // The system is told the file's `len` bytes from `offset` are about to be
 // read, and starts reading them. Advice only: a refusal changes nothing.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -833,15 +840,14 @@ fn advise_will_need(file: &File, offset: u64, len: u64) {
     let end = offset.saturating_add(len);
     while at < end {
         let (Ok(from), Ok(step)) = (
-            libc::off_t::try_from(at),
-            libc::off_t::try_from(STEP.min(end - at)),
+            advice_off_t::try_from(at),
+            advice_off_t::try_from(STEP.min(end - at)),
         ) else {
             return;
         };
         // SAFETY: the descriptor is open for as long as `file` is
         // borrowed, and the call only advises the system about its cache.
-        let _ =
-            unsafe { libc::posix_fadvise(file.as_raw_fd(), from, step, libc::POSIX_FADV_WILLNEED) };
+        let _ = unsafe { posix_fadvise(file.as_raw_fd(), from, step, libc::POSIX_FADV_WILLNEED) };
         at += STEP;
     }
 }

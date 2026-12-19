@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 use crate::jobs::class::{ByProtocol, JobClasses, PipelineClass};
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 
 use crate::jobs::error::SchedulerError;
 use crate::jobs::model::{HeldClass, JobSpec, JobStatus, JobUpdate, Protocol};
@@ -56,6 +57,10 @@ pub struct SharedPipelineState {
     server_transfer_policy:
         Arc<RwLock<Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>>>,
     nntp_pool: Arc<RwLock<Option<Arc<weaver_nntp::pool::NntpPool>>>>,
+    // The NNTP client in use, set with its pool, for the posting service's
+    // lanes; the count moves each time a client is put in use.
+    nntp_client: Arc<RwLock<Option<Arc<weaver_nntp::client::NntpClient>>>>,
+    nntp_clients: tokio::sync::watch::Sender<u64>,
     // Per-server BODY transport state from the download lanes, indexed by
     // pool server index. Published on the tuning tick, not per response.
     download_transport: Arc<RwLock<Vec<ServerTransportHealth>>>,
@@ -120,6 +125,8 @@ impl SharedPipelineState {
             proxy_runtime: Arc::new(RwLock::new(None)),
             server_transfer_policy: Arc::new(RwLock::new(None)),
             nntp_pool: Arc::new(RwLock::new(None)),
+            nntp_client: Arc::new(RwLock::new(None)),
+            nntp_clients: tokio::sync::watch::channel(0).0,
             download_transport: Arc::new(RwLock::new(Vec::new())),
             server_probe_latency: Arc::new(RwLock::new(HashMap::new())),
             sevenz_decode_memory_bytes: Arc::new(AtomicU64::new(u64::MAX)),
@@ -320,13 +327,7 @@ impl SharedPipelineState {
                 .job(job_id)
                 .map(|row| row.info(&inner.globals))
                 .or_else(|| inner.owned_job(job_id).cloned())
-                .or_else(|| {
-                    self.queue
-                        .history()
-                        .iter()
-                        .find(|job| job.job_id == job_id)
-                        .cloned()
-                })
+                .or_else(|| self.queue.history().get(job_id).cloned())
         })
     }
 
@@ -383,6 +384,34 @@ impl SharedPipelineState {
         self.queue
             .read(|inner| inner.metrics.clone())
             .unwrap_or_else(|| self.metrics.raw_snapshot())
+    }
+
+    // How many queued jobs are in a phase (downloading or processing), and
+    // the download rate the queue last published: one read of the queue,
+    // with a walk of the rows in a phase at most.
+    //
+    // A download the device's Wi-Fi hold stopped part-way is in its phase
+    // still, but it is not counted: nothing of it moves until Android says
+    // Wi-Fi is back, so nothing needs the device kept awake. Other holds may
+    // end on this process's own clock, which a sleeping device stops.
+    pub fn activity_summary(&self) -> (usize, u64) {
+        let off_wifi = self
+            .holds
+            .borrow()
+            .held_by(HoldOrigin::Wifi, HoldOwner::All);
+        self.queue.read(|inner| {
+            (
+                if off_wifi {
+                    inner.moving_job_count()
+                } else {
+                    inner.phased_job_count()
+                },
+                inner
+                    .metrics
+                    .as_ref()
+                    .map_or(0, |metrics| metrics.current_download_speed),
+            )
+        })
     }
 
     pub fn raw_metrics_snapshot(&self) -> MetricsSnapshot {
@@ -499,14 +528,14 @@ impl SharedPipelineState {
                 .map(crate::pipeline::queue::JobRow::new)
                 .collect();
             inner.reindex_jobs();
-            self.queue.replace_history(inner, Arc::from(Vec::new()));
+            self.queue.set_history(inner, Vec::new());
             crate::pipeline::queue::Change::changed(())
         });
     }
 
     pub fn load_history(&self, history: Vec<JobInfo>) {
         self.queue.write(|inner| {
-            self.queue.replace_history(inner, history.into());
+            self.queue.set_history(inner, history);
             Change::changed(())
         });
     }
@@ -785,6 +814,23 @@ impl SharedPipelineState {
 
     pub fn nntp_pool(&self) -> Option<Arc<weaver_nntp::pool::NntpPool>> {
         self.nntp_pool.read().unwrap().clone()
+    }
+
+    // The client now in use; its pool is set with it.
+    pub fn set_nntp_client(&self, client: Arc<weaver_nntp::client::NntpClient>) {
+        let pool = Arc::clone(client.pool());
+        *self.nntp_client.write().unwrap() = Some(client);
+        self.set_nntp_pool(pool);
+        self.nntp_clients.send_modify(|count| *count += 1);
+    }
+
+    pub fn nntp_client(&self) -> Option<Arc<weaver_nntp::client::NntpClient>> {
+        self.nntp_client.read().unwrap().clone()
+    }
+
+    // Moves each time a client is put in use.
+    pub fn subscribe_nntp_clients(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.nntp_clients.subscribe()
     }
 
     // The samplers of the pipeline that runs over this state. The disk owner
@@ -1277,15 +1323,7 @@ impl SchedulerHandle {
             let job_id = info.job_id;
             let protocol = inner.class_of(job_id);
             inner.owned_mut(protocol).remove(job_id);
-            let mut history: Vec<_> = queue
-                .history()
-                .iter()
-                .filter(|job| job.job_id != job_id)
-                .cloned()
-                .collect();
-            history.insert(0, info);
-            history.truncate(FINISHED_JOBS_RUNTIME_CAP);
-            queue.replace_history(inner, history.into());
+            queue.add_history(inner, info);
             if let Some(event) = ended {
                 let _ = self.event_tx.send(event);
             }
@@ -1374,17 +1412,34 @@ impl SchedulerHandle {
     }
 
     // Delete a batch of completed/failed/cancelled jobs from history in one
-    // pipeline command. Callers holding more than `HISTORY_DELETE_BATCH_SIZE`
-    // ids send them in batches of that size.
+    // pipeline command, as an operator does: their duplicate identity is
+    // forgotten. Callers holding more than `HISTORY_DELETE_BATCH_SIZE` ids
+    // send them in batches of that size.
     pub async fn delete_history_batch(
         &self,
         job_ids: BTreeSet<JobId>,
         delete_files: bool,
     ) -> Result<HistoryDeleteBatchOutcome, SchedulerError> {
+        self.delete_history_batch_with_identity(
+            job_ids,
+            delete_files,
+            DuplicateIdentityOnDelete::Forget,
+        )
+        .await
+    }
+
+    // `delete_history_batch`, saying what becomes of the jobs' duplicate
+    // identity: the history delete worker passes what its operation stored.
+    pub async fn delete_history_batch_with_identity(
+        &self,
+        job_ids: BTreeSet<JobId>,
+        delete_files: bool,
+        duplicate_identity: DuplicateIdentityOnDelete,
+    ) -> Result<HistoryDeleteBatchOutcome, SchedulerError> {
         self.state
             .queue
             .clone()
-            .delete_history(job_ids, delete_files)
+            .delete_history(job_ids, delete_files, duplicate_identity)
             .await
     }
 
@@ -1473,7 +1528,7 @@ impl SchedulerHandle {
     }
 
     // The finished jobs the queue publishes, shared rather than copied.
-    pub fn diagnostic_history_rows(&self) -> std::sync::Arc<[JobInfo]> {
+    pub fn diagnostic_history_rows(&self) -> crate::pipeline::queue::HistoryList {
         self.state.history_rows()
     }
 
@@ -1785,6 +1840,9 @@ impl SchedulerHandle {
         config: &crate::settings::SharedConfig,
         download_bps: Option<u64>,
     ) -> Result<crate::proxies::Bandwidth, SchedulerError> {
+        let _guard = crate::settings::service::SETTINGS_MUTATION_GUARD
+            .lock()
+            .await;
         let bandwidth = crate::proxies::Bandwidth {
             download_bps,
             ..config.read().await.bandwidth
@@ -1970,6 +2028,22 @@ impl SchedulerHandle {
         Ok(())
     }
 
+    // Record the saved WebRTC setting for the pipeline, which re-applies the
+    // tuning on its own turn. Work already running keeps its limits. The
+    // setting it already holds posts nothing.
+    pub fn set_webrtc(&self, webrtc: bool) {
+        if self.state.queue.read(|inner| inner.globals.webrtc) == webrtc {
+            return;
+        }
+        self.state.queue.write_intent(|inner| {
+            if inner.globals.webrtc == webrtc {
+                return Change::unchanged(());
+            }
+            inner.globals.webrtc = webrtc;
+            Change::changed(())
+        });
+    }
+
     // Put the schedule's hardware profile in force, or with `None` return to
     // the operator's choice (called by the schedule evaluator).
     pub async fn set_scheduled_hardware_profile(
@@ -2039,6 +2113,14 @@ impl SchedulerHandle {
 
     pub fn nntp_pool(&self) -> Option<Arc<weaver_nntp::pool::NntpPool>> {
         self.state.nntp_pool()
+    }
+
+    pub fn nntp_client(&self) -> Option<Arc<weaver_nntp::client::NntpClient>> {
+        self.state.nntp_client()
+    }
+
+    pub fn subscribe_nntp_clients(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.state.subscribe_nntp_clients()
     }
 
     pub fn nntp_runtime_activation(&self) -> Option<NntpRuntimeActivation> {

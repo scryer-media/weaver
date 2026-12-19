@@ -583,7 +583,7 @@ fn history(db: &Database, job_id: u64, name: &str) {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })

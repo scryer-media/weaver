@@ -565,11 +565,7 @@ impl PostProcessingMutation {
             .ok_or_else(|| {
                 rerun_refused("post-processing reruns require a terminal history job")
             })?;
-        let metadata = history
-            .metadata
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Vec<(String, String)>>(raw).ok())
-            .unwrap_or_default();
+        let metadata = history.metadata.to_vec();
         let admission = executor
             .admit_job_scripts(history.category.as_deref())
             .map_err(state_error)?

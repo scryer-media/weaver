@@ -110,6 +110,40 @@
     },
     {
       "platform": "linux",
+      "arch": "armv7",
+      "channel": "portable",
+      "asset_name": "weaver-linux-armv7-portable.tar.gz",
+      "url": "https://github.com/scryer-media/weaver/releases/download/weaver-v9.8.7/weaver-linux-armv7-portable.tar.gz",
+      "size": 122,
+      "blake3": "261593f5e3726648c0b5f0297cf94483bd82467c4aa028a317f1b8f621fac1b7",
+      "archive": "tar.gz",
+      "members": [
+        {
+          "path": "weaver",
+          "size": 53,
+          "executable": true
+        }
+      ]
+    },
+    {
+      "platform": "linux",
+      "arch": "i686",
+      "channel": "portable",
+      "asset_name": "weaver-linux-i686-portable.tar.gz",
+      "url": "https://github.com/scryer-media/weaver/releases/download/weaver-v9.8.7/weaver-linux-i686-portable.tar.gz",
+      "size": 123,
+      "blake3": "27692abb3d343aca4511454c797b52f3f3eaa88afaaf05e41d1e217b5eaf887d",
+      "archive": "tar.gz",
+      "members": [
+        {
+          "path": "weaver",
+          "size": 52,
+          "executable": true
+        }
+      ]
+    },
+    {
+      "platform": "linux",
       "arch": "x86_64",
       "channel": "portable",
       "asset_name": "weaver-linux-x86_64-portable.tar.gz",

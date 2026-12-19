@@ -21,6 +21,14 @@ pub const HOOK_ID: &str = "fill_history_release_names_v87";
 // Three binds a row in the update, well under either engine's bind limit.
 pub const PAGE_ROWS: i64 = 1_000;
 
+// A history row's attributes as the JSON list it kept until migration 159;
+// a list that does not read is none.
+pub fn stored_attributes(metadata: Option<&str>) -> Vec<(String, String)> {
+    metadata
+        .and_then(|value| serde_json::from_str::<Vec<(String, String)>>(value).ok())
+        .unwrap_or_default()
+}
+
 // Run the step on a connection that is already inside the transaction it
 // belongs to. Rows whose stored name is already right are not written.
 pub async fn fill_history_release_names(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
@@ -44,8 +52,10 @@ pub async fn fill_history_release_names(conn: &mut SqlConn<'_>) -> Result<(), St
 
         let mut changed = Vec::new();
         for row in rows {
-            let release_name =
-                history_release_name(&row.text("name")?, row.opt_text("metadata")?.as_deref());
+            let release_name = history_release_name(
+                &row.text("name")?,
+                &stored_attributes(row.opt_text("metadata")?.as_deref()),
+            );
             if row.text("release_name")? != release_name {
                 changed.push((row.i64("job_id")?, release_name));
             }

@@ -12,7 +12,7 @@ use crate::servers::ServerDownloadQuotaPeriod;
 use crate::servers::record::{parse_quota_weekday, quota_weekday_str};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx};
 use weaver_server_net::bandwidth::limits::BandwidthSplit;
 
 // A storage fault: a row that cannot be read back, or an id that cannot be
@@ -251,7 +251,21 @@ pub(super) async fn validate_stored_network(
         .map(pool_row)
         .map(|r| r.map(|pool| (pool.id, pool)))
         .collect::<Result<HashMap<_, _>, _>>()?;
-    let egresses = tx
+    let routes = checked_routes(&mut tx.conn(), &profiles, &pools).await?;
+    super::validate_instance_budget(&routes, &profiles, &pools, super::max_wireguard_instances())?;
+    super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await
+}
+
+// Every stored route, each checked as its save checks it, and the WireGuard
+// paths they take together. A restore checks its routes here too. The
+// WireGuard instance budget is left to the caller: it follows this host's
+// memory, not the network's settings.
+pub(super) async fn checked_routes(
+    conn: &mut SqlConn<'_>,
+    profiles: &HashMap<u32, ProxyProfile>,
+    pools: &HashMap<u32, ProxyPool>,
+) -> Result<Vec<Route>, StateError> {
+    let egresses = conn
         .fetch_all(select_egresses!(), &[])
         .await?
         .into_iter()
@@ -265,11 +279,17 @@ pub(super) async fn validate_stored_network(
         })
         .collect::<Result<HashMap<_, _>, _>>()?;
     let mut routes = Vec::new();
-    for row in tx
+    for row in conn
         .fetch_all("SELECT consumer, policy FROM proxy_routes", &[])
         .await?
     {
         let route = stored_route(&row.text("policy")?)?;
+        // A pool or proxy edit may bring an I2P proxy into a route that is no
+        // torrent route, or beside a clearnet exit.
+        let key = row.text("consumer")?;
+        if let Some(holder) = Consumer::from_key(&key) {
+            holder.validate_route_proxies(&route, profiles, pools)?;
+        }
         // Missing restored egresses remain disabled in the runtime. Validate the other
         // references against placeholders without changing their persisted identity.
         let mut restored_egresses = egresses.clone();
@@ -289,13 +309,32 @@ pub(super) async fn validate_stored_network(
                 });
         }
         if route.legacy_policy().is_none() {
-            route.validate_references(&restored_egresses, &profiles, &pools)?;
+            route.validate_references(&restored_egresses, profiles, pools)?;
         }
         routes.push(route);
     }
-    super::validate_wireguard_paths(&routes, &profiles, &pools)?;
-    super::validate_instance_budget(&routes, &profiles, &pools, super::max_wireguard_instances())?;
-    super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await
+    super::validate_wireguard_paths(&routes, profiles, pools)?;
+    Ok(routes)
+}
+
+pub(crate) async fn write_bandwidth(
+    tx: &mut SqlTx<'_>,
+    bandwidth: Bandwidth,
+) -> Result<(), StateError> {
+    tx.execute(
+        "INSERT INTO network_bandwidth (id, download_bps, upload_bps, usenet_split_pct)
+                 VALUES (1, {}, {}, {})
+                 ON CONFLICT(id) DO UPDATE SET download_bps = excluded.download_bps,
+                     upload_bps = excluded.upload_bps,
+                     usenet_split_pct = excluded.usenet_split_pct",
+        &[
+            opt_arg(bandwidth.download_bps),
+            opt_arg(bandwidth.upload_bps),
+            opt_arg(bandwidth.split.map(|split| u64::from(split.usenet_pct))),
+        ],
+    )
+    .await?;
+    Ok(())
 }
 
 pub trait ProxiesNetworkPersistenceQueries {
@@ -347,21 +386,10 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
         let bandwidth = *bandwidth;
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::execute(
-                store.write_exec(),
-                "INSERT INTO network_bandwidth (id, download_bps, upload_bps, usenet_split_pct)
-                 VALUES (1, {}, {}, {})
-                 ON CONFLICT(id) DO UPDATE SET download_bps = excluded.download_bps,
-                     upload_bps = excluded.upload_bps,
-                     usenet_split_pct = excluded.usenet_split_pct",
-                &[
-                    opt_arg(bandwidth.download_bps),
-                    opt_arg(bandwidth.upload_bps),
-                    opt_arg(bandwidth.split.map(|split| u64::from(split.usenet_pct))),
-                ],
-            )
-            .await?;
-            Ok(())
+            SqlRuntime::run_in_transaction(&store, "set_network_bandwidth", |tx| {
+                Box::pin(write_bandwidth(tx, bandwidth))
+            })
+            .await
         })
     }
 

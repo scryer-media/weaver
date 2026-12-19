@@ -266,6 +266,7 @@ fn write_inputs(dir: &Path, files: &[(&str, &[u8])]) -> Vec<std::path::PathBuf> 
         .iter()
         .map(|(name, bytes)| {
             let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, bytes).unwrap();
             path
         })
@@ -342,6 +343,8 @@ pub(crate) struct Store {
     pub(crate) will_write: u64,
     // Members the namespace has no room to rebuild.
     pub(crate) withheld: BTreeSet<MemberId>,
+    // Members another set ruled clean as they stand.
+    pub(crate) vouched: BTreeSet<MemberId>,
     // Reads made, and bytes read, through the handles `shared` gave out.
     pub(crate) shared: Arc<(AtomicUsize, AtomicU64)>,
     // The ranges repairs said they proved bad and could not rebuild.
@@ -418,6 +421,10 @@ impl MemberAccess for Store {
 
     fn withheld(&self, member: MemberId) -> bool {
         self.withheld.contains(&member)
+    }
+
+    fn vouched(&self, member: MemberId) -> bool {
+        self.vouched.contains(&member)
     }
 
     fn read(&mut self, member: MemberId, range: ByteRange, into: &mut Vec<u8>) -> bool {
@@ -636,5 +643,188 @@ impl<O: Object> Job<O> {
             let piece = &bytes[range.start as usize..range.end as usize];
             self.deliver(volume, range.start, piece, out);
         }
+    }
+}
+
+// A plain ustar archive of `files`, each a regular file.
+fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in files {
+        let mut header = vec![0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0001750\0");
+        header[116..124].copy_from_slice(b"0001750\0");
+        header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        header[136..148].copy_from_slice(b"14712345670\0");
+        header[156] = b'0';
+        header[257..265].copy_from_slice(b"ustar\x0000");
+        header[148..156].fill(b' ');
+        let sum: u64 = header.iter().map(|&byte| u64::from(byte)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(data);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+// Recovery volumes posted at the root beside the file they describe and a
+// tar holding another file of that name: the tree, the set's node, the
+// root's file, the tar's member at the root, the tar's namespace and its
+// file there.
+pub(crate) struct Moving {
+    pub(crate) tree: weaver_graph::Tree,
+    pub(crate) set: weaver_graph::NodeId,
+    pub(crate) posted: MemberId,
+    pub(crate) tar: MemberId,
+    pub(crate) store: weaver_graph::NodeId,
+    pub(crate) moved: MemberId,
+}
+
+// `volumes` and `name` posted at the root, then a tar holding `fillers`
+// small files ahead of its own `name`: each filler takes a member id in the
+// tar's namespace, so its `name` can be given the id of the root's.
+pub(crate) fn set_beside_tar(
+    volumes: &[(String, Vec<u8>)],
+    name: &str,
+    payload: &[u8],
+    fillers: usize,
+) -> Moving {
+    let mut tree = weaver_graph::Tree::new();
+    let mut set = None;
+    for (volume, bytes) in volumes {
+        let member = post(&mut tree, volume, bytes);
+        set = Some(
+            tree.child_of(weaver_graph::NodeId::ROOT, member)
+                .expect("a set volume")
+                .0,
+        );
+    }
+    let set = set.expect("a set");
+    let posted = post(&mut tree, name, payload);
+    let names: Vec<String> = (0..fillers).map(|at| format!("filler{at}.txt")).collect();
+    let mut files: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|filler| (filler.as_str(), &b"filler"[..]))
+        .collect();
+    files.push((name, payload));
+    let tar = post(&mut tree, "files.tar", &tar_of(&files));
+    let store = tree
+        .child_of(weaver_graph::NodeId::ROOT, tar)
+        .expect("a tar store")
+        .0;
+    let moved = tree
+        .namespace(store)
+        .expect("the tar's namespace")
+        .members()
+        .find(|member| member.name == name)
+        .expect("the tar's member")
+        .id;
+    Moving {
+        tree,
+        set,
+        posted,
+        tar,
+        store,
+        moved,
+    }
+}
+
+// A whole file posted at the root, handed over to what it founded, and
+// closed.
+fn post(tree: &mut weaver_graph::Tree, name: &str, bytes: &[u8]) -> MemberId {
+    use weaver_graph::{NodeId, Posted};
+    let mut effects = Vec::new();
+    let member = tree.announce_root(name, Some(bytes.len() as u64), &mut effects);
+    tree.deliver(
+        NodeId::ROOT,
+        member,
+        Posted {
+            offset: 0,
+            bytes: bytes::Bytes::copy_from_slice(bytes).into(),
+            provenance: Provenance::Fresh,
+        },
+        &mut crate::Objects::default(),
+        &mut effects,
+    );
+    tree.handed_over(
+        NodeId::ROOT,
+        member,
+        &mut crate::Objects::default(),
+        &mut effects,
+    );
+    tree.close(
+        NodeId::ROOT,
+        member,
+        &mut crate::Objects::default(),
+        &mut effects,
+    );
+    member
+}
+
+impl Moving {
+    // Bind the set where it is homed, that namespace first raised to the
+    // generation `at` by marking `mark`, when it is short of it: the
+    // generation the bind began at.
+    pub(crate) fn bind_at(&mut self, at: u64, mark: MemberId) -> u64 {
+        self.tree
+            .with_recovery(self.set, |recovery, namespace| {
+                while namespace.generation() < at {
+                    namespace.mark(mark);
+                }
+                let seen = namespace.generation();
+                recovery.bind(namespace, &mut Vec::new());
+                seen
+            })
+            .expect("bound")
+    }
+
+    pub(crate) fn covered(&self) -> Vec<MemberId> {
+        let mut covered = Vec::new();
+        self.tree
+            .recovery(self.set)
+            .expect("a recovery object")
+            .covered_members(&mut covered);
+        covered
+    }
+
+    // The set binds at the root, at the generation the tar's namespace is
+    // at, then moves into the tar's namespace, out on loan when `lent`, and
+    // binds there at the generation the root was at as its bind began.
+    pub(crate) fn bind_then_move(&mut self, lent: bool) {
+        let at = self
+            .tree
+            .namespace(self.store)
+            .expect("the tar's namespace")
+            .generation();
+        let seen = self.bind_at(at, self.posted);
+        assert_eq!(self.covered(), vec![self.posted], "bound at the root");
+        let object = lent.then(|| self.tree.lend(self.set).expect("lent"));
+        self.tree.move_recovery(self.set, self.store);
+        assert_eq!(self.tree.home(self.set), Some(self.store));
+        if let Some(object) = object {
+            self.tree.take_back(
+                self.set,
+                object,
+                &mut crate::Objects::default(),
+                &mut Vec::new(),
+            );
+        }
+        let moved = self.moved;
+        assert_eq!(self.bind_at(seen, moved), seen, "the generations meet");
+    }
+
+    // The tar starts over at the root: its namespace goes, and the set is
+    // homed at the root again.
+    pub(crate) fn retract_tar(&mut self) {
+        self.tree.emitted(
+            weaver_graph::NodeId::ROOT,
+            vec![Emit::Retract(self.tar)],
+            &mut crate::Objects::default(),
+            &mut Vec::new(),
+        );
+        assert_eq!(self.tree.home(self.set), Some(weaver_graph::NodeId::ROOT));
     }
 }

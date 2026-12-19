@@ -9,6 +9,7 @@ use super::*;
 // measured 1.5-5% faster on Sapphire Rapids. AMD keeps rapidyenc's
 // `vpblendvb`, one uop on Zen 2 to Zen 4; the and-add form measured 1-2%
 // slower on Zen 4.
+#[cfg(target_arch = "x86_64")]
 fn avx2_and_add_select() -> bool {
     #[cfg(any(fuzzing, test))]
     if let Some(on) = super::fuzzing::and_add_select_override() {
@@ -20,7 +21,9 @@ fn avx2_and_add_select() -> bool {
 
 // The window loop prefetches this far ahead of the cursor, on spans of at
 // least PREFETCH_MIN_SPAN bytes.
+#[cfg(target_arch = "x86_64")]
 const PREFETCH_AHEAD: usize = 2048;
+#[cfg(target_arch = "x86_64")]
 const PREFETCH_MIN_SPAN: usize = 16 * PREFETCH_AHEAD;
 
 // Maintenance contract: this Rust kernel and the intrinsic path selected by
@@ -41,7 +44,7 @@ const PREFETCH_MIN_SPAN: usize = 16 * PREFETCH_AHEAD;
 // per-window decode math (escape unescape, 2-lane LUT compaction, `fix_eq_mask`)
 // reuses weaver's existing byte-exact helpers (already identical to the oracle).
 // This removes the ~47 µops/window of weaver-specific scaffolding.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn decode_kernel_avx2_raw<const SEARCH_END: bool>(
@@ -50,13 +53,14 @@ unsafe fn decode_kernel_avx2_raw<const SEARCH_END: bool>(
     state: &mut KernelState,
     mode: DecodeStepMode,
 ) -> Result<KernelOutcome, YencError> {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
     const WIDTH: usize = 64;
 
     // Both instantiations run the oracle-model asm kernel (aligned
     // single-cursor loop transliterated from rapidyenc's own emission on the
     // measurement host — see avx2_raw_kernel_oracle); the body below is the
-    // `WEAVER_YENC_RAW_ASM=0` build's kernel.
+    // `WEAVER_YENC_RAW_ASM=0` build's kernel, and the only one on 32-bit x86.
+    #[cfg(target_arch = "x86_64")]
     if avx2_raw_asm() {
         return if avx2_and_add_select() {
             avx2_raw_kernel_oracle::<SEARCH_END, true>(input, output, state, mode, input.len())
@@ -480,7 +484,7 @@ unsafe fn decode_kernel_avx2_raw<const SEARCH_END: bool>(
 // that byte and state, and none of them but `=` reads past its byte, so they
 // run up to the last input byte. Every other case, and a full output, goes
 // to `decode_scalar_step`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn avx2_tail_step(
     input: &[u8],
@@ -550,7 +554,7 @@ fn avx2_tail_step(
 // `Cr` after a CR (an escaped CR also arms it), `CrLf` after CR LF, else
 // `None`. Whatever byte follows: a later call may stop at a line-start `=y`.
 // Needs `2 <= at`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 fn avx2_exit_state(input: &[u8], at: usize, esc_out: bool) -> DecoderState {
     if esc_out {
@@ -592,7 +596,7 @@ fn avx2_exit_state(input: &[u8], at: usize, esc_out: bool) -> DecoderState {
 // shapes `x86_search_end_head` resolves), or an entry at a line start, is
 // left to the scalar machine: the function returns `None` and writes
 // nothing. Needs `w + 66 <= input.len()` and `dst <= w + o`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 // Inlined into its AVX2 callers (no `target_feature` of its own, so it may
 // be `inline(always)`); called only from AVX2 code.
 #[inline(always)]
@@ -607,7 +611,7 @@ unsafe fn avx2_edge_window(
     output: &mut [u8],
     dst: usize,
 ) -> Option<(usize, bool)> {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
     debug_assert!(o < e && e <= 64 && w + 66 <= input.len() && dst <= w + o as usize);
     debug_assert!(matches!(
         entry,
@@ -672,7 +676,7 @@ unsafe fn avx2_edge_window(
 
 // The head up to the first 64-byte boundary `to` as one edge window, when
 // the state and the range allow it. Returns whether it ran.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
 #[inline]
 #[allow(unsafe_op_in_unsafe_fn, clippy::manual_range_contains)]
@@ -720,7 +724,7 @@ unsafe fn avx2_head_window(
 // `input.len()`: the bytes to the span's reserve as one edge window, then
 // the rest through the scalar kernel's main loop; a bounded call (`limit`
 // short of the end) keeps the stepwise tail, which stops at `limit`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
 #[inline]
 #[allow(unsafe_op_in_unsafe_fn)]
@@ -816,7 +820,7 @@ unsafe fn avx2_tail(
 // `fix_eq_mask` + `avx2_decode_with_escape_mask`. The rare dot-stuffing
 // (`\r\n.`) and end-marker (`=y`) cases fall back to the scalar decoder for
 // that one window.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
 #[allow(unsafe_op_in_unsafe_fn)]
 pub(super) unsafe fn decode_kernel_avx2(
@@ -827,7 +831,7 @@ pub(super) unsafe fn decode_kernel_avx2(
     preserve_pending: bool,
     search_end: bool,
 ) -> Result<KernelOutcome, YencError> {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
     const WIDTH: usize = 64;
 
     let mode = DecodeStepMode {
@@ -1258,17 +1262,17 @@ pub(super) unsafe fn decode_raw_bounded_avx2(
 // `out + 64 - popcount(skip)`.
 // Inlined into its AVX2 callers (no `target_feature` of its own, so it may
 // be `inline(always)`); called only from AVX2 code.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn)]
 pub(super) unsafe fn avx2_compact_store64(
-    decoded_a: std::arch::x86_64::__m256i,
-    decoded_b: std::arch::x86_64::__m256i,
+    decoded_a: crate::x86_arch::__m256i,
+    decoded_b: crate::x86_arch::__m256i,
     skip: u64,
     table: *const u8,
     out: *mut u8,
 ) -> *mut u8 {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     // `wrapping_*`: the cursor legitimately steps backwards past `out` between
     // lane stores (the oracle's `p -= popcnt(...)` then `store [p + 16]`); every
@@ -1404,7 +1408,7 @@ unsafe fn avx2_raw_kernel_oracle<const SEARCH_END: bool, const AND_ADD: bool>(
     mode: DecodeStepMode,
     limit: usize,
 ) -> Result<KernelOutcome, YencError> {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
     const WIDTH: usize = 64;
 
     let mut src = 0usize;
@@ -2009,14 +2013,14 @@ unsafe fn avx2_raw_kernel_oracle<const SEARCH_END: bool, const AND_ADD: bool>(
     avx2_tail(input, output, state, mode, src, dst, limit)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
 #[inline]
 pub(super) unsafe fn avx2_special_mask64(
-    a: std::arch::x86_64::__m256i,
-    b: std::arch::x86_64::__m256i,
+    a: crate::x86_arch::__m256i,
+    b: crate::x86_arch::__m256i,
 ) -> u64 {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     let table = _mm256_set_epi8(
         -1,
@@ -2064,15 +2068,15 @@ pub(super) unsafe fn avx2_special_mask64(
     mask_a | (mask_b << 32)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
 #[inline]
 pub(super) unsafe fn avx2_mask64(
-    a: std::arch::x86_64::__m256i,
-    b: std::arch::x86_64::__m256i,
+    a: crate::x86_arch::__m256i,
+    b: crate::x86_arch::__m256i,
     byte: u8,
 ) -> u64 {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     let needle = _mm256_set1_epi8(byte as i8);
     let mask_a = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, needle)) as u32 as u64;
@@ -2080,17 +2084,21 @@ pub(super) unsafe fn avx2_mask64(
     mask_a | (mask_b << 32)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
 // AVX2 escaped-byte offset path (mask expanded to a vector select).
 pub(super) unsafe fn avx2_decode_with_escape_mask(
-    a: std::arch::x86_64::__m256i,
-    b: std::arch::x86_64::__m256i,
+    a: crate::x86_arch::__m256i,
+    b: crate::x86_arch::__m256i,
     escaped: u64,
-) -> (std::arch::x86_64::__m256i, std::arch::x86_64::__m256i) {
-    use std::arch::x86_64::*;
+) -> (crate::x86_arch::__m256i, crate::x86_arch::__m256i) {
+    use crate::x86_arch::*;
 
+    #[cfg(target_arch = "x86_64")]
     let mask_bits = _mm256_broadcastq_epi64(_mm_cvtsi64_si128(escaped as i64));
+    // 32-bit x86 has no 64-bit general register to move from.
+    #[cfg(target_arch = "x86")]
+    let mask_bits = _mm256_set1_epi64x(escaped as i64);
     let bit_lanes = _mm256_set1_epi64x(0x8040_2010_0804_0201u64 as i64);
 
     let mask_a = _mm256_shuffle_epi8(
@@ -2130,7 +2138,7 @@ pub(super) unsafe fn avx2_decode_with_escape_mask(
 }
 
 // AVX2 implementation: process 32 bytes at a time.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
 pub(super) unsafe fn decode_normal_run_avx2(
     input: &[u8],
@@ -2138,7 +2146,7 @@ pub(super) unsafe fn decode_normal_run_avx2(
     output: &mut [u8],
     dst_start: usize,
 ) -> (usize, usize) {
-    use std::arch::x86_64::*;
+    use crate::x86_arch::*;
 
     let mut src = start;
     let mut dst = dst_start;
@@ -2278,7 +2286,7 @@ mod span_end_tests {
                         };
                         check("kernel", &got, got_state, got_outcome);
                         // Both escape selects, whichever this CPU picks.
-                        #[cfg(weaver_yenc_raw_asm)]
+                        #[cfg(all(weaver_yenc_raw_asm, target_arch = "x86_64"))]
                         for and_add in [false, true] {
                             let mode = DecodeStepMode {
                                 dot_unstuffing: true,
@@ -2393,7 +2401,7 @@ mod span_end_tests {
             )
         };
         check("kernel", &got, got_state, got_outcome);
-        #[cfg(weaver_yenc_raw_asm)]
+        #[cfg(all(weaver_yenc_raw_asm, target_arch = "x86_64"))]
         if mode.dot_unstuffing
             && matches!(
                 entry,

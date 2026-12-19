@@ -106,17 +106,16 @@ impl Pipeline {
             .as_ref()
             .map(|(stage, _)| *stage)
             .or_else(|| state.status.shortfall_stage());
-        let (status_str, error_message) = match &state.status {
-            JobStatus::Complete => ("complete".to_string(), None),
-            JobStatus::Partial => (
-                "partial".to_string(),
-                graph_shortfall.and_then(|(_, message)| message),
-            ),
-            JobStatus::Failed { error } => ("failed".to_string(), Some(error.clone())),
-            _ => {
-                return;
-            }
+        // A job that has not finished is not written to history.
+        let Some(history_status) = state.status.history_status() else {
+            return;
         };
+        let error_message = match &state.status {
+            JobStatus::Partial => graph_shortfall.and_then(|(_, message)| message),
+            JobStatus::Failed { error } => Some(error.clone()),
+            _ => None,
+        };
+        let status_str = history_status.as_str().to_string();
         let completed = matches!(state.status, JobStatus::Complete | JobStatus::Partial);
         // What a delivered graph job left in its output that is not whole,
         // under the names the final move gave it: every other file there is
@@ -190,11 +189,7 @@ impl Pipeline {
             nzb_path: None,
             created_at,
             completed_at: now,
-            metadata: if state.spec.metadata.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&state.spec.metadata).ok()
-            },
+            metadata: std::sync::Arc::clone(&state.spec.metadata),
             server_attribution: state.server_attribution.to_storage_json(),
             archived_at: None,
         };
@@ -361,15 +356,7 @@ impl Pipeline {
             queue.write(|inner| {
                 inner.remove_job(job_id);
                 if let Some(job) = finished {
-                    let mut history: Vec<_> = queue
-                        .history()
-                        .iter()
-                        .filter(|job| job.job_id != job_id)
-                        .cloned()
-                        .collect();
-                    history.insert(0, job);
-                    history.truncate(crate::jobs::FINISHED_JOBS_RUNTIME_CAP);
-                    queue.replace_history(inner, history.into());
+                    queue.add_history(inner, job);
                 }
                 if let Some(event) = terminal_event {
                     let _ = event_tx.send(event);

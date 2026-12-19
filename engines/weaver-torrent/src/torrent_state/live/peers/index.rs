@@ -15,10 +15,14 @@
 //!   order;
 //! - the hosts with a connection, open or opening;
 //! - every peer with no connection, web seeds aside, in the order the list
-//!   forgets them.
+//!   forgets them;
+//! - every peer that connected to us and said where it listens, by that
+//!   address, so a source that names it there finds it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+
+use crate::peer_handle::PeerHandle;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use tokio::time::Instant;
@@ -26,17 +30,11 @@ use tokio::time::Instant;
 use super::connect_order::{ConnectRank, ConnectRanking};
 use super::{Displace, EraseRank, NextCandidate};
 
-// The lowest and highest addresses there are, so a range of the candidates
-// keyed by `(host, address)` takes every address at one host.
-const LOWEST_ADDR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
-const HIGHEST_ADDR: SocketAddr = SocketAddr::V6(SocketAddrV6::new(
-    Ipv6Addr::new(
-        0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
-    ),
-    u16::MAX,
-    u32::MAX,
-    u32::MAX,
-));
+// The lowest and highest handles there are, so a range of the candidates
+// keyed by `(host, handle)` takes every peer at one host.
+const LOWEST: PeerHandle =
+    PeerHandle::Addr(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)));
+const HIGHEST: PeerHandle = PeerHandle::Rtc(crate::peer_handle::RtcAddr::MAX);
 
 /// What every peer's rank and place in the sets was worked out against:
 /// the order's endpoints and start, whether we were finished, and whether
@@ -64,6 +62,8 @@ pub(super) struct ConnectKey {
 pub(crate) struct Indexed {
     pub(super) candidate: bool,
     pub(super) erase: Option<EraseRank>,
+    // Where the peer said it listens, when that is not where it is listed.
+    pub(super) listen: Option<SocketAddr>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,10 +78,10 @@ struct Slot {
 struct Free {
     // Those due by `watermark`, a peer with no due time among them, in the
     // order they are connected to.
-    ready: BTreeSet<(ConnectRank, SocketAddr)>,
+    ready: BTreeSet<(ConnectRank, PeerHandle)>,
     // Every one with a due time, by it, with its rank: those due by
     // `watermark` are in `ready` too.
-    waiting: BTreeMap<(Instant, SocketAddr), ConnectRank>,
+    waiting: BTreeMap<(Instant, PeerHandle), ConnectRank>,
     // How many of `waiting` are in `ready`.
     promoted: usize,
     // The time `ready` was brought to; None before any.
@@ -89,7 +89,7 @@ struct Free {
 }
 
 impl Free {
-    fn place(&mut self, addr: SocketAddr, key: ConnectKey) {
+    fn place(&mut self, addr: PeerHandle, key: ConnectKey) {
         match key.due {
             None => {
                 self.ready.insert((key.rank, addr));
@@ -104,7 +104,7 @@ impl Free {
         }
     }
 
-    fn displace(&mut self, addr: SocketAddr, key: ConnectKey) {
+    fn displace(&mut self, addr: PeerHandle, key: ConnectKey) {
         match key.due {
             None => {
                 self.ready.remove(&(key.rank, addr));
@@ -135,15 +135,15 @@ impl Free {
             Some(w) if now == w => return,
             Some(w) if now < w => {
                 for (&(_, addr), &rank) in
-                    waiting.range((Excluded((now, HIGHEST_ADDR)), Included((w, HIGHEST_ADDR))))
+                    waiting.range((Excluded((now, HIGHEST)), Included((w, HIGHEST))))
                 {
                     ready.remove(&(rank, addr));
                     *promoted -= 1;
                 }
             }
             from => {
-                let low = from.map_or(Unbounded, |w| Excluded((w, HIGHEST_ADDR)));
-                for (&(_, addr), &rank) in waiting.range((low, Included((now, HIGHEST_ADDR)))) {
+                let low = from.map_or(Unbounded, |w| Excluded((w, HIGHEST)));
+                for (&(_, addr), &rank) in waiting.range((low, Included((now, HIGHEST)))) {
                     ready.insert((rank, addr));
                     *promoted += 1;
                 }
@@ -174,23 +174,26 @@ impl Free {
 #[derive(Debug)]
 pub(super) struct PeerIndex {
     pub(super) basis: Basis,
-    candidates: BTreeMap<(IpAddr, SocketAddr), Slot>,
+    candidates: BTreeMap<(Option<IpAddr>, PeerHandle), Slot>,
     free: Free,
     // The peers on the list with a connection, open or opening, web seeds
-    // aside, by host.
-    connected: HashMap<IpAddr, Vec<SocketAddr>>,
-    erase: BTreeSet<(EraseRank, SocketAddr)>,
+    // aside, by host. A peer with no host of its own holds back no other.
+    connected: HashMap<IpAddr, Vec<PeerHandle>>,
+    erase: BTreeSet<(EraseRank, PeerHandle)>,
+    // Each peer listed at one address that listens at another, by where it
+    // listens: (listen address, listed peer).
+    listening: BTreeSet<(SocketAddr, PeerHandle)>,
 }
 
 // The candidates at `ip` are held back by a connection there, or not when
 // `free`.
 fn set_free_at(
-    candidates: &mut BTreeMap<(IpAddr, SocketAddr), Slot>,
+    candidates: &mut BTreeMap<(Option<IpAddr>, PeerHandle), Slot>,
     sets: &mut Free,
     ip: IpAddr,
     free: bool,
 ) {
-    for (&(_, addr), slot) in candidates.range_mut((ip, LOWEST_ADDR)..=(ip, HIGHEST_ADDR)) {
+    for (&(_, addr), slot) in candidates.range_mut((Some(ip), LOWEST)..=(Some(ip), HIGHEST)) {
         if slot.free != free {
             slot.free = free;
             if free {
@@ -210,17 +213,19 @@ impl PeerIndex {
             free: Free::default(),
             connected: HashMap::new(),
             erase: BTreeSet::new(),
+            listening: BTreeSet::new(),
         }
     }
 
-    // Whether a connection at `ip` holds back the candidates there.
-    fn blocked(&self, ip: IpAddr) -> bool {
-        !self.basis.allow_multiple && self.connected.contains_key(&ip)
+    // Whether a connection at `ip` holds back the candidates there. One
+    // with no host is held back by none.
+    fn blocked(&self, ip: Option<IpAddr>) -> bool {
+        ip.is_some_and(|ip| !self.basis.allow_multiple && self.connected.contains_key(&ip))
     }
 
-    /// Files the peer at `addr` as a connect candidate under `key`, or as
+    /// Files the peer `addr` as a connect candidate under `key`, or as
     /// none.
-    pub(super) fn file(&mut self, addr: SocketAddr, key: Option<ConnectKey>) {
+    pub(super) fn file(&mut self, addr: PeerHandle, key: Option<ConnectKey>) {
         let at = (addr.ip(), addr);
         let free = !self.blocked(addr.ip());
         if let (Some(slot), Some(key)) = (self.candidates.get(&at), key)
@@ -246,7 +251,7 @@ impl PeerIndex {
     /// `old`.
     pub(super) fn file_erase(
         &mut self,
-        addr: SocketAddr,
+        addr: PeerHandle,
         old: Option<EraseRank>,
         new: Option<EraseRank>,
     ) {
@@ -258,10 +263,35 @@ impl PeerIndex {
         }
     }
 
+    /// Files the peer at `addr` as listening at `new`, out of `old`.
+    pub(super) fn file_listen(
+        &mut self,
+        addr: PeerHandle,
+        old: Option<SocketAddr>,
+        new: Option<SocketAddr>,
+    ) {
+        if let Some(old) = old {
+            self.listening.remove(&(old, addr));
+        }
+        if let Some(new) = new {
+            self.listening.insert((new, addr));
+        }
+    }
+
+    /// Where a peer listed elsewhere that listens at `listen` is listed.
+    pub(super) fn listed_listening_at(&self, listen: SocketAddr) -> Option<PeerHandle> {
+        self.listening
+            .range((listen, LOWEST)..=(listen, HIGHEST))
+            .next()
+            .map(|(_, addr)| *addr)
+    }
+
     /// A connection to the peer at `addr` opened, or began to: the first at
     /// its host holds back the candidates there.
-    pub(super) fn connection_opened(&mut self, addr: SocketAddr) {
-        let ip = addr.ip();
+    pub(super) fn connection_opened(&mut self, addr: PeerHandle) {
+        let Some(ip) = addr.ip() else {
+            return;
+        };
         let at = self.connected.entry(ip).or_default();
         at.push(addr);
         if at.len() == 1 && !self.basis.allow_multiple {
@@ -271,8 +301,10 @@ impl PeerIndex {
 
     /// The connection to the peer at `addr` is gone: the last at its host
     /// holds back the candidates there no longer.
-    pub(super) fn connection_closed(&mut self, addr: SocketAddr) {
-        let ip = addr.ip();
+    pub(super) fn connection_closed(&mut self, addr: PeerHandle) {
+        let Some(ip) = addr.ip() else {
+            return;
+        };
         let std::collections::hash_map::Entry::Occupied(mut at) = self.connected.entry(ip) else {
             return;
         };
@@ -301,13 +333,13 @@ impl PeerIndex {
     }
 
     /// The peers with a connection at `ip`.
-    pub(super) fn connected_at(&self, ip: IpAddr) -> &[SocketAddr] {
+    pub(super) fn connected_at(&self, ip: IpAddr) -> &[PeerHandle] {
         self.connected.get(&ip).map_or(&[], Vec::as_slice)
     }
 
     /// The candidate that ranks first of those due at `now`, at a host no
     /// connection holds back.
-    pub(super) fn first_due(&mut self, now: Instant) -> Option<SocketAddr> {
+    pub(super) fn first_due(&mut self, now: Instant) -> Option<PeerHandle> {
         self.free.advance(now);
         self.free.ready.first().map(|(_, addr)| *addr)
     }
@@ -327,7 +359,7 @@ impl PeerIndex {
 
     /// The `n` peers the list forgets first of those `displace` allows.
     /// Those it allows come first in the order, so they are its head.
-    pub(super) fn erase_victims(&self, displace: Displace, n: usize) -> Vec<SocketAddr> {
+    pub(super) fn erase_victims(&self, displace: Displace, n: usize) -> Vec<PeerHandle> {
         self.erase
             .iter()
             .take_while(|(rank, _)| displace.allows(rank))
@@ -349,6 +381,7 @@ impl PeerIndex {
             && self.free.promoted == 0
             && self.connected.is_empty()
             && self.erase.is_empty()
+            && self.listening.is_empty()
     }
 
     // The memory one entry of each set takes, its key and value side by
@@ -359,14 +392,14 @@ impl PeerIndex {
         [
             (
                 "candidates",
-                size_of::<(IpAddr, SocketAddr)>() + size_of::<Slot>(),
+                size_of::<(Option<IpAddr>, PeerHandle)>() + size_of::<Slot>(),
             ),
-            ("ready", size_of::<(ConnectRank, SocketAddr)>()),
+            ("ready", size_of::<(ConnectRank, PeerHandle)>()),
             (
                 "waiting",
-                size_of::<(Instant, SocketAddr)>() + size_of::<ConnectRank>(),
+                size_of::<(Instant, PeerHandle)>() + size_of::<ConnectRank>(),
             ),
-            ("erase", size_of::<(EraseRank, SocketAddr)>()),
+            ("erase", size_of::<(EraseRank, PeerHandle)>()),
         ]
     }
 }

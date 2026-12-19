@@ -167,9 +167,30 @@ pub(crate) fn watch_folder_error(
 }
 
 // A pipeline refusal or failure worded as it stands, under the codes the job
-// mutations give it.
+// mutations give it. A refusal of the caller's input is reported as itself.
 pub(crate) fn scheduler_error(error: weaver_server_core::SchedulerError) -> Error {
-    graphql_error(scheduler_code(&error), error.to_string())
+    match error {
+        weaver_server_core::SchedulerError::State(StateError::Refused(refusal)) => {
+            reasoned_refusal_error(refusal)
+        }
+        error => graphql_error(scheduler_code(&error), error.to_string()),
+    }
+}
+
+// A refusal as `refusal_error` gives it; one that names its reason, as an
+// attribute bound does, also gives it under `reason`, as a submission's
+// refusal does.
+pub(crate) fn reasoned_refusal_error(refusal: Refusal) -> Error {
+    let reason = refusal
+        .params
+        .get("reason")
+        .and_then(|reason| reason.as_str())
+        .map(str::to_owned);
+    let error = refusal_error(refusal);
+    match reason {
+        Some(reason) => error.extend_with(|_, extensions| extensions.set("reason", reason)),
+        None => error,
+    }
 }
 
 // The code a pipeline refusal or failure answers with.

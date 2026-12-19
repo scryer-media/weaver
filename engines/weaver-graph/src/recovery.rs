@@ -6,7 +6,9 @@
 // beside it; it verifies them from evidence the namespace hands it as bytes
 // pass, and repairs them by asking up for its recovery data.
 
+use std::any::Any;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::engine::Budget;
 use crate::member::{MemberId, Namespace};
@@ -23,6 +25,45 @@ pub struct Segment {
     // Whether the bytes passed an independent checksum upstream. Only
     // verified segments are evidence; a damaged one marks its slices.
     pub verified: bool,
+}
+
+// A recovery object's hasher for one member's fresh bytes: run where an
+// article is decoded, off the owner's thread, on bytes that sit at `offset`
+// of the member. What it returns is the object's own and opaque to everyone
+// else; it reaches the object through `Recovery::hashed` only when the same
+// bytes are placed fresh at that offset.
+pub trait Hashing: Send + Sync {
+    fn hash(&self, offset: u64, bytes: &[u8]) -> Hashed;
+}
+
+// What a `Hashing` made of some bytes, for its object alone, or nothing
+// when the hasher had nothing to do for them.
+pub struct Hashed(Option<Box<dyn Any + Send + Sync>>);
+
+impl Hashed {
+    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
+        Self(Some(Box::new(value)))
+    }
+
+    // Nothing made: the hasher was asked while it was off.
+    pub fn empty() -> Self {
+        Self(None)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    // The value, when there is one of the type the object made it as.
+    pub fn take<T: Any>(self) -> Option<T> {
+        self.0?.downcast().ok().map(|value| *value)
+    }
+}
+
+impl std::fmt::Debug for Hashed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Hashed")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +214,11 @@ pub trait MemberAccess {
     fn withheld(&self, _member: MemberId) -> bool {
         false
     }
+    // Whether another set over the member ruled it clean as it stands now:
+    // a set that can say no more of it need not read it back to agree.
+    fn vouched(&self, _member: MemberId) -> bool {
+        false
+    }
     // The runs of `range` of the member that arrived, in offset order, each
     // of which reads; the bytes between them never came.
     fn arrived(&self, _member: MemberId, range: ByteRange, out: &mut Vec<ByteRange>) {
@@ -262,6 +308,13 @@ pub trait Recovery {
     // its members when it was made has nothing to match.
     fn bind(&mut self, _namespace: &mut Namespace, _renamed: &mut Vec<MemberId>) {}
 
+    // The object is bound in another namespace from now on: it moved into
+    // one below, or the one it moved into went. The new namespace counts
+    // its own generations and numbers its own members, so nothing the
+    // object kept of the old one's says anything of the new one's: it
+    // drops all of it, and its next `bind` reads the new one whole.
+    fn rehomed(&mut self) {}
+
     // The members the last `bind` came to cover that it did not cover as it
     // began, each with the name it had then, each once, taken: read right
     // after `bind`. Each `bind` begins its report afresh, so a report not
@@ -347,6 +400,28 @@ pub trait Recovery {
     // it read. Forgetting input says nothing to a set.
     fn feed(&mut self, member: MemberId, segments: &[Segment]);
 
+    // The hasher for fresh bytes of a covered member, when the object wants
+    // them hashed as they are decoded. `None` when it does not, which is
+    // most objects and most members.
+    fn hashing(&self, _member: MemberId) -> Option<Arc<dyn Hashing>> {
+        None
+    }
+
+    // A value that changes whenever `hashing` may answer otherwise for some
+    // member: the object bound, or what vouches for its sets changed. A
+    // member's hasher turned off and on again leaves it where it is: the
+    // hasher answers `Hashed::empty` while off. An object that never hashes
+    // keeps 0.
+    fn hashing_version(&self) -> u64 {
+        0
+    }
+
+    // What `hashing` made of the fresh bytes `range` of the member, handed
+    // over right after `feed` was told of those same bytes. A hasher the
+    // object has since dropped or replaced may still answer: the object
+    // ignores what it no longer waits for.
+    fn hashed(&mut self, _member: MemberId, _range: ByteRange, _hashed: Hashed) {}
+
     // Evidence published while acknowledging this object's own repair.
     // It establishes the ruling's new input rather than invalidating it.
     fn feed_proven(&mut self, member: MemberId, segments: &[Segment]) {
@@ -406,6 +481,14 @@ pub trait Recovery {
     // any other object answers with its own outcome.
     fn ruling_of(&self, _member: MemberId) -> Option<RepairOutcome> {
         self.outcome()
+    }
+
+    // Whether a set of the object ruled `member` clean as it stands now,
+    // having checked every byte of it: another set over the member may rule
+    // the same on its word, without reading it back. Only an object whose
+    // clean ruling is proof of the whole member says so.
+    fn vouches(&self, _member: MemberId) -> bool {
+        false
     }
 
     // The bytes of a covered member, `length` long, that a clean or repaired

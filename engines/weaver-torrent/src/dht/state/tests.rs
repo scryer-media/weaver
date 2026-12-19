@@ -42,30 +42,32 @@ async fn assert_answers_ping(dht: &Dht) {
         .await
         .unwrap();
     let mut buf = [0u8; 1024];
-    let len = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match client.recv_from(&mut buf).await {
-                Ok((len, addr)) if addr == dht.listen_addr() => return len,
-                _ => continue,
-            }
+    // The answer, with no deadline: the test runner bounds the test.
+    let len = loop {
+        match client.recv_from(&mut buf).await {
+            Ok((len, addr)) if addr == dht.listen_addr() => break len,
+            _ => continue,
         }
-    })
-    .await
-    .expect("the DHT stopped answering");
+    };
     let response = bprotocol::deserialize_message::<ByteBufOwned>(&buf[..len]).unwrap();
     assert!(matches!(response.kind, MessageKind::Response(_)));
 }
 
-// On Windows, an ICMP port unreachable that comes back for an earlier send_to makes the next
-// recv_from on the same UDP socket fail with WSAECONNRESET (os error 10054).
+// The DHT answers a ping after its bootstrap query went to a port nothing
+// listens on. Where the platform reports the ICMP port unreachable that
+// comes back on the socket (Windows: the next recv_from fails with
+// WSAECONNRESET, os error 10054), the receive loop outlives it.
 #[tokio::test]
 async fn test_dht_answers_after_icmp_port_unreachable() {
     // Nothing listens on this port once the socket is dropped.
     let closed = crate::test_support::loopback_udp().await.bind_addr();
     let dht = start_dht(closed).await;
 
-    // Let the bootstrap query reach the closed port and the ICMP error come back.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The socket has taken the bootstrap query to the closed port.
+    dht.sent_to()
+        .wait_for(|sent| sent.contains_key(&closed))
+        .await
+        .unwrap();
     assert_answers_ping(&dht).await;
 }
 
@@ -1326,6 +1328,51 @@ async fn test_a_source_over_the_query_limit_is_ignored_until_its_block_lapses() 
     assert!(ping(flooder));
 }
 
+#[tokio::test(start_paused = true)]
+async fn only_matching_bep42_replies_from_three_networks_confirm_a_socket() {
+    let (dht, _sent) = fixture_dht();
+    let addresses = crate::webtorrent::addresses::RouteAddresses::new(
+        "0.0.0.0:9000".parse().unwrap(),
+        None,
+        None,
+        None,
+        Some(&dht),
+        None,
+    );
+    let reply = |node: &str, id: u8, port: u16, expected: bool| {
+        let from = node.parse().unwrap();
+        let mut buf = Vec::new();
+        bprotocol::serialize_message(
+            &mut buf,
+            ByteBufOwned::from(vec![0, 3]),
+            None,
+            Some(([8, 8, 4, 4], port).into()),
+            MessageKind::Response(bprotocol::Response {
+                id: super::Id20::new([id; 20]),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let _request = expected.then(|| super::Outstanding::register(&dht, (3, from)));
+        let packet = dht.read_datagram(&buf, from).unwrap();
+        assert_eq!(dht.on_received_message(packet, from).is_ok(), expected);
+    };
+    reply("9.9.1.1:1", 1, 5555, true);
+    reply("9.9.2.1:1", 2, 5555, true);
+    reply("9.9.2.2:1", 3, 5555, true);
+    reply("9.9.3.1:1", 4, 5555, false);
+    reply("9.9.4.1:1", 5, 5556, true);
+    assert!(addresses.candidates().is_empty());
+    reply("9.9.3.1:1", 4, 5555, true);
+    assert_eq!(
+        addresses.candidates()[0].addr(),
+        ([8, 8, 4, 4], 5555).into()
+    );
+    assert_eq!(addresses.source_counts(), [0, 0, 1, 0]);
+    tokio::time::advance(Duration::from_secs(15 * 60)).await;
+    assert!(addresses.candidates().is_empty());
+}
+
 const PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
 
 // An answer to `request`, as the bytes a node sends.
@@ -1971,26 +2018,8 @@ async fn a_dht_whose_socket_closes_ends_without_an_error() {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Lines {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let lines = Lines::default();
-    let written = lines.clone();
-    let _capture = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::new("weaver_torrent=error"))
-            .with_ansi(false)
-            .with_writer(move || written.clone())
-            .finish(),
-    );
+    let lines = crate::tests::test_util::LogLines::default();
+    let _capture = lines.capture_at("weaver_torrent=error");
 
     let socket = Arc::new(Closing {
         closed: tokio::sync::Notify::new(),
@@ -2009,8 +2038,7 @@ async fn a_dht_whose_socket_closes_ends_without_an_error() {
     tasks.wait().await;
 
     assert!(!dht.cancellation_token().is_cancelled());
-    let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
-    assert_eq!(logged, "");
+    assert_eq!(lines.text(), "");
 }
 
 // Reply to `request` as the node `id`, naming `nodes` and `values`.
@@ -2059,4 +2087,131 @@ pub(super) fn refuse(dht: &std::sync::Arc<DhtState>, request: &super::WorkerSend
         request.addr,
     )
     .unwrap();
+}
+
+// A DHT whose IP filter blocks 4.0.0.0/8 while the flag is set.
+fn filtered_dht() -> (
+    Arc<DhtState>,
+    tokio::sync::mpsc::UnboundedReceiver<super::WorkerSendRequest>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let (mut state, sent) = fixture_state();
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    state.blocked = Some({
+        let on = on.clone();
+        Arc::new(move |ip| {
+            on.load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(ip, std::net::IpAddr::V4(ip) if ip.octets()[0] == 4)
+        })
+    });
+    (Arc::new(state), sent, on)
+}
+
+// Nothing a blocked address sends is read: a query gets no answer and its
+// node is not heard of, and a reply ends no query of ours. The filter is
+// read at each datagram (libtorrent v2.1.2 dht_tracker.cpp:513-521, and its
+// test `dht_tracker_ip_filter`).
+#[tokio::test(start_paused = true)]
+async fn a_datagram_from_a_blocked_address_is_not_read() {
+    use crate::session_stats::dht::DhtIgnored;
+
+    const PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
+    let (dht, mut sent, on) = filtered_dht();
+    let blocked = SocketAddr::from(([4, 4, 4, 4], 6881));
+    let ignored = |dht: &DhtState| dht.counted().ignored[DhtIgnored::Filtered as usize];
+
+    assert!(dht.read_datagram(PING, blocked).is_none());
+    assert_eq!(ignored(&dht), 1);
+    assert!(
+        dht.read_datagram(PING, SocketAddr::from(([5, 5, 5, 5], 6881)))
+            .is_some()
+    );
+    assert_eq!(ignored(&dht), 1);
+
+    // A reply to a query sent before its address was blocked.
+    on.store(false, std::sync::atomic::Ordering::Relaxed);
+    let ask = tokio::spawn({
+        let dht = dht.clone();
+        async move { dht.request(super::Request::Ping, blocked).await }
+    });
+    let query = sent.recv().await.unwrap();
+    on.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        dht.read_datagram(&answer_datagram(&query), blocked)
+            .is_none()
+    );
+    assert_eq!(ignored(&dht), 2);
+    assert!(matches!(
+        ask.await.unwrap(),
+        Err(crate::dht::Error::ResponseTimeout(_))
+    ));
+
+    // Unblocked, it is read again.
+    on.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(dht.read_datagram(PING, blocked).is_some());
+    assert_eq!(ignored(&dht), 2);
+}
+
+// A search neither asks nor hears of a node an answer names at a blocked
+// address (libtorrent v2.1.2 traversal_algorithm.cpp:291), and still asks a
+// blocked router (583-585).
+#[tokio::test(start_paused = true)]
+async fn a_search_asks_no_blocked_node_an_answer_names_but_asks_a_blocked_router() {
+    use crate::core::hash_id::Id20;
+    use std::{collections::HashSet, net::SocketAddrV4, task::Poll};
+
+    let (dht, mut sent, _on) = filtered_dht();
+    let router = SocketAddr::from(([4, 1, 1, 1], 6881));
+    let first = SocketAddr::from(([5, 5, 5, 5], 6881));
+    let blocked = SocketAddrV4::new(Ipv4Addr::new(4, 4, 4, 4), 6881);
+    let open = SocketAddrV4::new(Ipv4Addr::new(6, 6, 6, 6), 6881);
+    dht.routers.write().insert(router);
+    let named = [
+        (Id20::new([0x40; 20]), blocked),
+        (Id20::new([0x41; 20]), open),
+    ];
+
+    let req = get_peers_search(&dht);
+    let mut search =
+        std::pin::pin!(req.search(true, [(Some(Id20::new([0x30; 20])), first)].into_iter()));
+    let mut asked = HashSet::new();
+    loop {
+        if let Poll::Ready(outcome) = futures::poll!(search.as_mut()) {
+            outcome.unwrap();
+            break;
+        }
+        while let Ok(request) = sent.try_recv() {
+            asked.insert(request.addr);
+            let nodes: &[_] = if request.addr == first { &named } else { &[] };
+            answer(&dht, &request, Id20::new([0x50; 20]), None, nodes);
+        }
+    }
+    assert_eq!(asked, HashSet::from([router, first, open.into()]));
+
+    // Nor does the table hold it among the nodes to ask.
+    let mut table = dht.routing_table_v4.write();
+    let mut refreshed = HashSet::new();
+    while let Some(next) = table.next_refresh(super::now()) {
+        table.mark_outgoing_request(&next.id, super::now());
+        if !refreshed.insert(next.addr) {
+            break;
+        }
+    }
+    assert!(!refreshed.is_empty());
+    assert!(!refreshed.contains(&blocked.into()), "{refreshed:?}");
+}
+
+// A node a peer names (BEP 5 PORT) at a blocked address is not pinged
+// (libtorrent v2.1.2 node.cpp:410-415, and its test
+// `dht_node_add_node_ip_filter`).
+#[tokio::test(start_paused = true)]
+async fn a_blocked_node_a_peer_names_is_not_pinged() {
+    let (dht, mut sent, _on) = filtered_dht();
+    let open = SocketAddr::from(([5, 5, 5, 5], 6881));
+    dht.add_node(SocketAddr::from(([4, 4, 4, 4], 6881)));
+    // The same address written as IPv6.
+    dht.add_node("[::ffff:4.4.4.4]:6881".parse().unwrap());
+    dht.add_node(open);
+    assert_eq!(sent.recv().await.unwrap().addr, open);
+    assert!(sent.try_recv().is_err());
 }

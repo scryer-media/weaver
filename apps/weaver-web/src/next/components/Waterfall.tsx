@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { blockFill, blockPeriod } from "./chrome";
 import { Icon } from "./icons";
+import { usePhone } from "./use-phone";
 import { COLS_CLASS, columnStyle } from "./columns";
 import { WV } from "../data/palette";
 
@@ -52,12 +53,15 @@ export interface WaterfallStage {
 
 const TICK_POSITIONS = [0, 25, 50, 75, 100] as const;
 const TICK_SHIFTS = ["0%", "-50%", "-50%", "-50%", "-100%"] as const;
-// The stage label truncates rather than wrapping, so a narrow screen keeps a
-// readable track for the spans themselves.
+// Past a phone the stage label truncates rather than wrapping, so a narrow
+// window keeps a readable track for the spans themselves.
 const COLUMNS = {
   base: "64px minmax(0, 1fr)",
   sm: "minmax(84px, 140px) minmax(0, 1fr)",
 };
+// A phone's labels have room for "Waiting to start", and a longer one takes
+// a second line rather than being cut.
+const PHONE_COLUMNS = "minmax(0, 7.5rem) minmax(0, 1fr)";
 /** The gridlines are the track: one hairline every quarter, under every row. */
 const GRIDLINES = `repeating-linear-gradient(90deg, ${WV.gridline} 0 1px, transparent 1px 25%)`;
 /**
@@ -85,19 +89,28 @@ export function Waterfall({
 }) {
   const t = useTranslate();
   const [membersOpen, setMembersOpen] = useState(false);
+  const axis = useRef<HTMLDivElement>(null);
+  const phone = usePhone();
+  const crowded = useTicksThatFit(axis, ticks, phone);
+  const fits = phone ? crowded : ticks.map(() => true);
+  const columns = phone ? PHONE_COLUMNS : COLUMNS;
 
   return (
     <div className="flex min-w-0 flex-col">
       <div
         className={cn(COLS_CLASS, "grid items-end gap-[14px] pb-[5px]")}
-        style={columnStyle(COLUMNS)}
+        style={columnStyle(columns)}
       >
         <span />
-        <div className="relative h-[13px] min-w-0">
+        <div ref={axis} className="relative h-[13px] min-w-0">
           {ticks.map((tick, index) => (
             <span
               key={TICK_POSITIONS[index]}
-              className="absolute top-0 font-wv-mono text-[10px] whitespace-nowrap text-wv-disabled"
+              aria-hidden={fits[index] ? undefined : true}
+              className={cn(
+                "absolute top-0 font-wv-mono text-[10px] whitespace-nowrap text-wv-disabled",
+                !fits[index] && "invisible",
+              )}
               style={{
                 left: `${TICK_POSITIONS[index]}%`,
                 transform: `translateX(${TICK_SHIFTS[index]})`,
@@ -110,7 +123,7 @@ export function Waterfall({
       </div>
 
       {stages.map((stage) => (
-        <StageRow key={stage.id} stage={stage} />
+        <StageRow key={stage.id} stage={stage} phone={phone} />
       ))}
 
       {members.length === 0 ? null : (
@@ -133,7 +146,12 @@ export function Waterfall({
           </button>
           {membersOpen
             ? members.map((member) => (
-                <StageRow key={member.id} stage={member} tone="member" />
+                <StageRow
+                  key={member.id}
+                  stage={member}
+                  tone="member"
+                  phone={phone}
+                />
               ))
             : null}
         </>
@@ -142,15 +160,17 @@ export function Waterfall({
       <div
         className={cn(
           COLS_CLASS,
-          "grid h-[30px] items-center gap-[14px] border-t border-wv-axis",
+          "grid items-center gap-[14px] border-t border-wv-axis",
+          phone ? "min-h-[30px] py-[7px]" : "h-[30px]",
         )}
-        style={columnStyle(COLUMNS)}
+        style={columnStyle(columns)}
       >
         <span className="font-wv-mono text-[10.5px] tracking-[0.08em] text-wv-disabled uppercase">
           {t("timeline.totalDuration")}
         </span>
         <div className="flex min-w-0 items-baseline gap-[10px] font-wv-mono text-[10.5px] text-wv-faint">
-          <span className="truncate">{window}</span>
+          {/* On a phone the start time wraps under itself rather than being cut. */}
+          <span className={phone ? "min-w-0" : "truncate"}>{window}</span>
           <span className="ml-auto flex-none whitespace-nowrap text-wv-muted">
             {total}
           </span>
@@ -163,9 +183,11 @@ export function Waterfall({
 function StageRow({
   stage,
   tone = "stage",
+  phone = false,
 }: {
   stage: WaterfallStage;
   tone?: "stage" | "member";
+  phone?: boolean;
 }) {
   const start = Math.max(0, Math.min(100, stage.start));
   const end = Math.max(start, Math.min(100, stage.end));
@@ -197,7 +219,7 @@ function StageRow({
         "grid items-stretch gap-[14px] border-t border-wv-hairline",
         member ? "h-7" : "h-8",
       )}
-      style={columnStyle(COLUMNS)}
+      style={columnStyle(phone ? PHONE_COLUMNS : COLUMNS)}
       title={stage.title}
     >
       <div
@@ -210,8 +232,8 @@ function StageRow({
         />
         <span
           className={cn(
-            "truncate",
             member ? "font-wv-mono text-[11px]" : "text-[12.5px]",
+            member || !phone ? "truncate" : "line-clamp-2 leading-[14px]",
             stage.pending
               ? "text-wv-disabled"
               : member
@@ -277,4 +299,56 @@ function StageRow({
       </div>
     </div>
   );
+}
+
+/** The room kept between two axis labels. */
+const TICK_GAP_PX = 8;
+/** Which labels are kept when they crowd: the ends, then the middle, then the quarters. */
+const TICK_ORDER = [0, 4, 2, 1, 3];
+
+/**
+ * Which axis labels are drawn at phone width: the ones that would run into a
+ * label already kept are dropped.
+ */
+function useTicksThatFit(
+  axis: RefObject<HTMLDivElement | null>,
+  ticks: readonly string[],
+  active: boolean,
+): boolean[] {
+  const [fits, setFits] = useState<boolean[]>(() => ticks.map(() => true));
+  const key = ticks.join("\u0000");
+  useLayoutEffect(() => {
+    const element = axis.current;
+    if (element === null || !active) return;
+    const measure = () => {
+      const labels = Array.from(element.children) as HTMLElement[];
+      const boxes = labels.map((label) => label.getBoundingClientRect());
+      const kept: DOMRect[] = [];
+      const next = labels.map(() => false);
+      for (const index of TICK_ORDER) {
+        const box = boxes[index];
+        if (box === undefined) continue;
+        const clear = kept.every(
+          (other) =>
+            box.right + TICK_GAP_PX <= other.left ||
+            other.right + TICK_GAP_PX <= box.left,
+        );
+        if (clear) {
+          kept.push(box);
+          next[index] = true;
+        }
+      }
+      setFits((previous) =>
+        previous.length === next.length &&
+        previous.every((value, index) => value === next[index])
+          ? previous
+          : next,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [axis, key, active]);
+  return fits;
 }

@@ -688,7 +688,7 @@ impl V2File {
 /// The most pieces a torrent is loaded with (libtorrent
 /// `load_torrent_limits::max_pieces`, the default of
 /// `settings_pack::max_piece_count`).
-const MAX_PIECE_COUNT: u32 = 0x200000;
+pub(crate) const MAX_PIECE_COUNT: u32 = 0x200000;
 /// The largest file a torrent indexes (libtorrent
 /// `file_storage::max_file_size`).
 const MAX_FILE_SIZE: u64 = {

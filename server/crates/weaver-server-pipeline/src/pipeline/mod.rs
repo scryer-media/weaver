@@ -14,6 +14,7 @@ pub mod completion;
 pub use completion::finalize::claim_complete_destination_path;
 mod db_reply;
 mod decode;
+pub use decode::hashing::{ArticleHashes, FileHashers, HashingSnapshot, hash_decoded};
 pub mod diagnostics;
 pub mod disk_vote;
 pub mod download;
@@ -257,6 +258,7 @@ pub fn read_job_password_candidates(
 ) -> Result<(Vec<ArchivePasswordCandidate>, bool), crate::LoadError> {
     Ok(match db.load_active_job_password_sources(job_id)? {
         Some(((nzb_path, Some(nzb_zstd)), supplied)) => {
+            db.nzb_parsed();
             match persisted_nzb_password_candidates(&nzb_path, &nzb_zstd) {
                 Ok(nzb) => (job_carried_password_candidates(&supplied, nzb), true),
                 Err(error) => {
@@ -362,11 +364,13 @@ impl Pipeline {
         let Some(state) = self.jobs.get_mut(&job_id) else {
             return;
         };
-        if !crate::ingest::record_file_renames(&mut state.spec.metadata, renames) {
+        let mut metadata = state.spec.metadata.to_vec();
+        if !crate::ingest::record_file_renames(&mut metadata, renames) {
             return;
         }
+        state.spec.metadata = metadata.as_slice().into();
         let update = crate::jobs::JobUpdate {
-            metadata: crate::jobs::FieldUpdate::Set(state.spec.metadata.clone()),
+            metadata: crate::jobs::FieldUpdate::Set(metadata),
             ..Default::default()
         };
         if self.db.update_active_job(job_id, &update).is_err() {
@@ -443,6 +447,9 @@ pub struct DownloadBatchLease {
     // leased. Each response carries its file's snapshot through durable
     // commit so grids admitted later cannot reinterpret old decoder output.
     pub checkpoint_plans: CheckpointPlans,
+    // The recovery sets' hashers of the files in the batch, as the job held
+    // them when the lease was cut. `None` when no set hashes any of them.
+    pub hashing: Option<HashingSnapshot>,
     // Byte pressure at lease time. Carried onto every observation this lease
     // produces so the depth explorer can discard distorted samples.
     pub pressure_clear: bool,
@@ -465,12 +472,27 @@ pub struct DownloadLaneRefillRequest {
     // `download_lanes_active{mode="sequential"}`. Lanes therefore carry the
     // booked mode forward and update it from each granted lease.
     pub(super) current_mode: DownloadLaneMode,
+    // On the ask a lane makes once its pipe is dry, after a park for want of
+    // work that ended an idle hold: when that hold began. The ask is held
+    // only for what is left of the same window, so a lane out of work is
+    // held for `DOWNLOAD_REFILL_IDLE_HOLD` in all, not once per ask.
+    pub(super) idle_since: Option<Instant>,
     pub response_tx: oneshot::Sender<DownloadLaneRefillResponse>,
+}
+
+impl DownloadLaneRefillRequest {
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn idle_since(&self) -> Option<Instant> {
+        self.idle_since
+    }
 }
 
 pub struct DownloadLaneRefillResponse {
     pub lease: Option<DownloadBatchLease>,
     pub park_reason: LaneParkReason,
+    // Set on a park for want of work that ended an idle hold: when the hold
+    // began. The lane hands it back on its next ask.
+    pub idle_since: Option<Instant>,
 }
 
 pub struct DownloadLaneParked {
@@ -552,6 +574,8 @@ pub struct DownloadResult {
     pub retry_count: u32,
     // Servers intentionally excluded for this fetch attempt.
     pub exclude_servers: weaver_nntp::ServerSet,
+    // Where the work sat in its queue, so a refused article goes back there.
+    pub(super) place: Option<crate::pipeline::download::queue::QueuePlace>,
     // Whether this result releases one NNTP connection dispatch slot.
     pub(super) release_connection_slot: bool,
 }
@@ -705,6 +729,9 @@ impl DownloadFailureKind {
 // The wait an article refused for the login records for its one-second retry.
 pub const AUTH_WAIT_REASON: &str = "NNTP authentication blocked";
 
+// The wait of a job every server of which posting has filled.
+pub const CONNECTIONS_POSTING_WAIT_REASON: &str = "connections_posting";
+
 // What a refusal for want of a selected group (412) says about the article.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GroupRefusal {
@@ -799,7 +826,8 @@ impl DownloadFailure {
             NntpError::AuthenticationFailed
             | NntpError::AuthenticationRejected
             | NntpError::AuthenticationRequired
-            | NntpError::AccessDenied => Some(DownloadFailureKind::Auth),
+            | NntpError::AccessDenied
+            | NntpError::GreetingAccessDenied => Some(DownloadFailureKind::Auth),
             // Incomplete transport framing is not evidence of corrupt article
             // content. Server health and parked retries bound repeated faults.
             NntpError::ServiceUnavailable
@@ -1373,6 +1401,10 @@ pub struct DecodeResult {
     // recovery set's block size was known to the decoder. [`Self::part_crc`] is
     // their fold, so they add evidence without changing any verdict.
     pub segments: Vec<weaver_yenc::Segment>,
+    // What the recovery sets over the file made of the bytes as decoded,
+    // when any made anything of them (`hash_decoded`). Boxed, and `None`
+    // with no allocation for an article nothing hashed.
+    pub hashed: Option<Box<ArticleHashes>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1738,6 +1770,9 @@ pub struct Pipeline {
     // the schedule asked for it. It governs only while this machine can
     // honour it.
     pub(super) scheduled_hardware_profile: Option<crate::runtime::HardwareProfile>,
+    // Whether the saved WebRTC setting is on, so the tuning counts WebRTC's
+    // memory.
+    pub webrtc: bool,
     // Shared atomic metrics.
     pub metrics: Arc<PipelineMetrics>,
     // Per-job state.
@@ -2228,12 +2263,30 @@ pub struct Pipeline {
     // `DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL`, so the passes right after an
     // add or a restart, before the job's volume is sized, say nothing.
     pub(super) download_dispatch_liveness_since: Option<Instant>,
+    // The last pass that found queued work with nothing in flight explained:
+    // held back by a gate (the rate limit, byte pressure), every server
+    // filled by posting, or a wait found when a stall clock came due. The
+    // liveness line, the kick and the release each wait for a whole window
+    // of their own after it, so an explained wait that ends between two
+    // due points does not count toward the window it ended in.
+    pub(super) download_dispatch_explained_at: Option<Instant>,
     // The dispatch stall the watchdog is timing toward a kick or a release.
     pub(super) download_dispatch_stall: Option<download::DispatchStallWatch>,
     // The available fill servers of the dispatch attempt running now, in
     // its order; `None` outside one. Read by the rotation hint, which keeps
     // an article off its hinted server only while one of these could take it.
     pub(super) download_pass_fill_servers: Option<weaver_nntp::ServerSet>,
+    // The servers the last dispatch pass found filled by posting: no free
+    // permit, no idle download lane, and a posting lane holding a permit.
+    // Read once per pass; a job's wait and the stall watchdog test their
+    // own servers against it until the next pass.
+    pub(super) download_pass_posting_filled: weaver_nntp::ServerSet,
+    // Download lanes told to yield their connection to a post waiting for a
+    // permit of their server, by lane, with that server. A lane here is given
+    // no work at its refills and parks once its pipe is dry; it leaves when
+    // its park is heard or the post no longer needs it. At most one per
+    // connection, and empty while no post waits.
+    pub(super) download_lanes_yielding_to_posts: HashMap<u64, usize>,
     // The provider policy sampled once at the top of the dispatch pass running
     // now, read by every candidate of the pass; `None` outside one.
     pub(super) download_pass_provider_policy:
@@ -2256,6 +2309,9 @@ pub struct Pipeline {
     // warning. Every dispatch wake re-visits every job, so this one fires as
     // fast as the actor is woken until the job leaves the phase it is in.
     pub(super) dispatch_ineligible_log_throttle: download::JobLogThrottle,
+    // Rate limiter, per job, for the line naming a job the admission walk
+    // keeps from starting for the disk.
+    pub(super) disk_unadmitted_log_throttle: download::JobLogThrottle,
     // Rate limiter for the one warning about jobs waiting for a slot while
     // no job holding one downloads.
     pub(super) dispatch_slot_wait_log_throttle: weaver_log_throttle::KeyedThrottle<()>,

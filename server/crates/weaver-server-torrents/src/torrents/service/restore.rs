@@ -2,15 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::disk_room::{PlaceBatch, StartHold};
-use super::intake::{Fetched, Parsed, parse};
+use super::intake::{Parsed, Resolving, parse};
 use super::live::Live;
 use super::retire::{held_key, held_of, held_tops};
 use super::settings::TorrentSettings;
 use super::tick::Leveling;
 use super::{
     Asked, Load, PeerTerms, RESTORES_AT_ONCE, Restores, Signal, TorrentService, certificate_of,
-    fetch_levels, files_dir, held_by, identity_of, ignored_of, in_table_order, locked, placed,
-    queued, ratelimits_of, ssl_identity, state_error, tracker_tiers,
+    fetch_levels, files_dir, files_dir_of, held_by, identity_of, ignored_of, in_table_order,
+    locked, placed, queued, ratelimits_of, ssl_identity, state_error, tracker_tiers,
 };
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -35,13 +35,17 @@ use crate::settings::model::{TrackerCertificate, TrackerRule};
 use crate::torrents::files::Files;
 use crate::torrents::intake::{Holds, Intake, Room};
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::naming::TorrentNames;
 use crate::torrents::queries::RestoredTorrent;
-use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan};
+use crate::torrents::saved_peers::PeersSaved;
+use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan, TrackerAddress};
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::storage::{PieceStorageFactory, Pieces};
 use crate::torrents::store::{Kept, Replayed, TorrentStore};
 use crate::torrents::tee::{Parts, Plan, Reading, Tee};
-use crate::torrents::{FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TrackerEntry};
+use crate::torrents::{
+    FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TorrentRecord, TrackerEntry,
+};
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
@@ -99,6 +103,18 @@ pub struct Attached {
     pub(super) scope: TorrentScope,
 }
 
+impl Attached {
+    pub(super) async fn leave(self, moving: bool) {
+        if moving {
+            self.handle.hand_over();
+        }
+        let id = TorrentIdOrHash::Id(self.handle.id());
+        if let Err(error) = self.session.delete(id, false).await {
+            tracing::debug!(error = %error, "a torrent was already gone from its session");
+        }
+    }
+}
+
 // The leg of a scope's route a session runs on.
 pub(super) struct OnLeg {
     pub(super) network: Arc<NetworkRuntime>,
@@ -147,8 +163,8 @@ impl LegTenant for LegTorrent {
 
 // What a torrent joins its route's session with, read before the session is
 // asked for, and the plan of that route.
-struct Joining {
-    plan: RoutePlan,
+pub(super) struct Joining {
+    pub(super) plan: RoutePlan,
     scope: TorrentScope,
     bytes: Bytes,
     layout: Arc<PieceLayout>,
@@ -157,14 +173,35 @@ struct Joining {
     paused: bool,
     ratelimits: LimitsConfig,
     have: (Option<Checkpoint>, bool, Arc<TorrentStore>),
-    identity: Identity,
+    pub(super) identity: Identity,
     totals: TorrentTotals,
-    terms: PeerTerms,
+    pub(super) terms: PeerTerms,
     ssl: Option<TrackerCertificate>,
-    picking: (Vec<FilePriority>, bool, bool),
+    // Its file levels, sequential, first and last pieces first,
+    // super-seeding, and whether it is on I2P.
+    picking: (Vec<FilePriority>, bool, bool, bool, bool),
     saved: ResumePeers,
     listed: Arc<[TrackerEntry]>,
     verified: Option<Option<Vec<u8>>>,
+    // The web seeds of its metainfo the operator named, as a web seed edit
+    // leaves them under the same lock as `bytes`.
+    operator_web_seeds: Arc<[String]>,
+}
+
+// What the step after a torrent's add needs of it (`joined`): the session
+// that has it, and what the add was given.
+pub(super) struct Join {
+    plan: RoutePlan,
+    scope: TorrentScope,
+    pub(super) session: Arc<Session>,
+    names: Arc<TorrentNames>,
+    address: Option<TrackerAddress>,
+    pub(super) terms: PeerTerms,
+    ssl: Option<TrackerCertificate>,
+    store: Arc<TorrentStore>,
+    seed_mode: bool,
+    pub(super) saved: ResumePeers,
+    listed: Arc<[TrackerEntry]>,
 }
 
 impl TorrentService {
@@ -517,17 +554,37 @@ impl TorrentService {
 
     // What a torrent's store is made from, read under the torrent's lock.
     fn making(&self, torrent: &Live, global: &[ArchivePasswordCandidate]) -> Option<Making> {
+        self.making_of(
+            &torrent.record,
+            torrent.rule_id,
+            torrent.layout.as_ref(),
+            &torrent.levels,
+            &torrent.renamed,
+            global,
+        )
+    }
+
+    // `making` of a torrent with these parts.
+    fn making_of(
+        &self,
+        record: &TorrentRecord,
+        rule_id: Option<u32>,
+        layout: Option<&Arc<PieceLayout>>,
+        levels: &[FilePriority],
+        renamed: &Arc<crate::torrents::model::Renamed>,
+        global: &[ArchivePasswordCandidate],
+    ) -> Option<Making> {
         Some(Making {
-            files: files_dir(torrent),
-            layout: Arc::clone(torrent.layout.as_ref()?),
-            tee: torrent.unpacking() && !torrent.complete(),
-            passwords: self.archive_passwords(torrent, global),
-            seeded: torrent.record.seed_mode,
-            side: self.side_store(torrent.record.job_id),
-            ignored: ignored_of(&torrent.levels),
+            files: files_dir_of(record),
+            layout: Arc::clone(layout?),
+            tee: super::live::unpacking(record) && !super::live::complete(record),
+            passwords: torrent_archive_passwords(self.rules().of(rule_id), global),
+            seeded: record.seed_mode,
+            side: self.side_store(record.job_id),
+            ignored: ignored_of(levels),
             kept: None,
             stamps: None,
-            renamed: Arc::clone(&torrent.renamed),
+            renamed: Arc::clone(renamed),
         })
     }
 
@@ -609,7 +666,30 @@ impl TorrentService {
         parsed: &Parsed,
         left_out: &[usize],
     ) -> Result<bool, String> {
-        let job_id = torrent.record.job_id;
+        let made = self
+            .metainfo_made(
+                &torrent.record,
+                torrent.rule_id,
+                &torrent.renamed,
+                parsed,
+                left_out,
+            )
+            .await;
+        self.give_made(torrent, made)
+    }
+
+    // `give_metainfo` short of the torrent: what its metainfo makes of a
+    // torrent with `record`, `rule_id` and `renamed`, its rows written and
+    // its store made, for `give_made` to give it.
+    pub(super) async fn metainfo_made(
+        &self,
+        record: &TorrentRecord,
+        rule_id: Option<u32>,
+        renamed: &Arc<crate::torrents::model::Renamed>,
+        parsed: &Parsed,
+        left_out: &[usize],
+    ) -> MetainfoMade {
+        let job_id = record.job_id;
         let mut stored = self
             .db(move |db| db.torrent_file_priorities(job_id))
             .await
@@ -632,11 +712,18 @@ impl TorrentService {
                 }
             }
             let levels = stored.clone();
-            self.db(move |db| db.set_torrent_file_priorities(job_id, &levels))
+            if let Err(error) = self
+                .db(move |db| db.set_torrent_file_priorities(job_id, &levels))
                 .await
-                .map_err(state_error)?;
+            {
+                return MetainfoMade {
+                    described: None,
+                    store: Err(state_error(error)),
+                };
+            }
         }
-        if let Some(unpack) = self.describe(torrent, parsed, stored)
+        let described = self.described(record, rule_id, parsed, stored);
+        if let Some(unpack) = described.fixed
             && let Err(error) = self
                 .db(move |db| db.set_torrent_unpack_in_force(job_id, unpack))
                 .await
@@ -644,9 +731,50 @@ impl TorrentService {
             tracing::warn!(job_id = job_id.0, error = %error, "could not record whether a torrent unpacks");
         }
         let global = self.global_passwords().await;
-        let Some(made) = self.making(torrent, &global) else {
+        let mut record = record.clone();
+        if let Some(unpack) = described.fixed {
+            record.unpack_in_force = Some(unpack);
+        }
+        let made = self.making_of(
+            &record,
+            rule_id,
+            Some(&described.layout),
+            &described.levels,
+            renamed,
+            &global,
+        );
+        let store = match made {
+            Some(made) => self.store_made(job_id, made, &described.levels).await,
+            None => Ok(None),
+        };
+        MetainfoMade {
+            described: Some(described),
+            store,
+        }
+    }
+
+    // The torrent of `give_metainfo` given what `metainfo_made` made of
+    // it: true when its store holds every file it wants.
+    pub(super) fn give_made(&self, torrent: &mut Live, made: MetainfoMade) -> Result<bool, String> {
+        if let Some(described) = made.described {
+            described.give(torrent);
+        }
+        let Some((store, missing, whole)) = made.store? else {
             return Ok(false);
         };
+        torrent.files_missing = missing;
+        self.give_store(torrent, store);
+        Ok(whole)
+    }
+
+    // The store `made` makes, whether its files are missing, and whether
+    // it holds every file `levels` wants.
+    async fn store_made(
+        &self,
+        job_id: JobId,
+        made: Making,
+        levels: &[FilePriority],
+    ) -> Result<Option<(TorrentStore, bool, bool)>, String> {
         // Off the runtime, as a restore makes it: it reads the database and
         // the files. One that panics fails the torrent.
         let making = {
@@ -673,18 +801,9 @@ impl TorrentService {
         for note in &notes {
             note.say(job_id);
         }
-        torrent.files_missing = Note::absent(&notes);
-        let wanted = |file: usize| {
-            torrent
-                .levels
-                .get(file)
-                .copied()
-                .unwrap_or_default()
-                .wanted()
-        };
+        let wanted = |file: usize| levels.get(file).copied().unwrap_or_default().wanted();
         let whole = store.has_files(wanted);
-        self.give_store(torrent, store);
-        Ok(whole)
+        Ok(Some((store, Note::absent(&notes), whole)))
     }
 
     // What the metainfo says of the torrent, without its job. Whether it
@@ -697,27 +816,39 @@ impl TorrentService {
         parsed: &Parsed,
         stored: Vec<FilePriority>,
     ) -> Option<bool> {
-        let fixed = torrent.record.unpack_in_force.is_none().then(|| {
-            let unpack = self
-                .settings()
-                .unpack(&torrent.record, torrent.rule(&self.rules()));
-            torrent.record.unpack_in_force = Some(unpack);
-            unpack
-        });
-        torrent.names = parsed.manifest.paths.clone();
-        torrent.total = parsed.total;
-        torrent.layout = Some(Arc::clone(&parsed.layout));
-        torrent.levels = parsed
-            .layout
-            .files()
-            .enumerate()
-            .map(|(index, file)| {
-                let level = stored.get(index).copied().unwrap_or_default();
-                level.held_by(file.padding)
-            })
-            .collect();
-        torrent.about = parsed.about.clone();
-        fixed
+        self.described(&torrent.record, torrent.rule_id, parsed, stored)
+            .give(torrent)
+    }
+
+    // `describe` of a torrent with `record` and `rule_id`, for `give` to
+    // set on it.
+    fn described(
+        &self,
+        record: &TorrentRecord,
+        rule_id: Option<u32>,
+        parsed: &Parsed,
+        stored: Vec<FilePriority>,
+    ) -> Described {
+        let fixed = record
+            .unpack_in_force
+            .is_none()
+            .then(|| self.settings().unpack(record, self.rules().of(rule_id)));
+        Described {
+            fixed,
+            names: parsed.manifest.paths.clone(),
+            total: parsed.total,
+            layout: Arc::clone(&parsed.layout),
+            levels: parsed
+                .layout
+                .files()
+                .enumerate()
+                .map(|(index, file)| {
+                    let level = stored.get(index).copied().unwrap_or_default();
+                    level.held_by(file.padding)
+                })
+                .collect(),
+            about: parsed.about.clone(),
+        }
     }
 
     // `restore_jobs` as a pass of its own, begun off the caller's path: the
@@ -821,7 +952,7 @@ impl TorrentService {
             let looks = Arc::clone(&looks);
             restoring.spawn(async move {
                 if service.restore_job_with(job_id, global, Some(&looks)).await {
-                    service.attach(job_id, None).await;
+                    service.attach(job_id).await;
                 }
             });
         }
@@ -923,6 +1054,11 @@ impl TorrentService {
         let Ok((_restoring, store)) = restoring.await else {
             return false;
         };
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let mut held = self.inner.load_seam.made_held.subscribe();
+            let _ = held.wait_for(|held| !held).await;
+        }
         let (store, missing) = match store {
             Ok((store, notes)) => {
                 for note in &notes {
@@ -977,8 +1113,10 @@ impl TorrentService {
             }
             None => {
                 // Never handed to a session: it has nothing queued, and the
-                // wait is none.
-                store.forget().await;
+                // wait is none. Its tee took the pieces it had again and
+                // started its runs, so it may have queued a checkpoint: it
+                // is let go of as a leaving torrent's is.
+                self.let_go_of(job_id, &store).await;
                 (false, None)
             }
         };
@@ -1056,18 +1194,10 @@ impl TorrentService {
 
     // Put a torrent in its route's session, or hold it while the route is
     // down. It runs under its own identity, and counts on from what it had
-    // moved in the session it ran in before. A torrent whose metadata was
-    // just `fetched` takes over the fetch's trackers when it starts running
-    // now, on the fetch's session under the identity the fetch announced, so
-    // they hear one torrent; otherwise the fetch's trackers are let go,
-    // which sends them `stopped`, and the run starts its own.
+    // moved in the session it ran in before.
     // Returns the route whose session did not open for it, and why.
-    pub async fn attach(
-        &self,
-        job_id: JobId,
-        fetched: Option<Fetched>,
-    ) -> Option<(RouteKey, Held)> {
-        let joining = self.joining(job_id).await?;
+    pub async fn attach(&self, job_id: JobId) -> Option<(RouteKey, Held)> {
+        let joining = self.joining(job_id, false).await?;
         let session = match self.open_session(&joining.plan, &joining.identity).await {
             Ok(session) => session,
             Err(error) => {
@@ -1077,7 +1207,7 @@ impl TorrentService {
                 return Some((joining.plan.key, held));
             }
         };
-        self.join(job_id, joining, session, fetched).await;
+        self.join(job_id, joining, session).await;
         None
     }
 
@@ -1108,16 +1238,16 @@ impl TorrentService {
             return;
         }
         if let Some(session) = self.inner.sessions.running_session(&plan).await {
-            self.read_sessions().await;
-            if let Some(joining) = self.joining(job_id).await {
-                self.join(job_id, joining, session, None).await;
+            self.inner.sessions.read_attached(&plan.key).await;
+            if let Some(joining) = self.joining(job_id, false).await {
+                self.join(job_id, joining, session).await;
             }
             return;
         }
         // A route its plan holds down builds nothing, so it says why at
         // once.
         if plan.down.is_some() {
-            self.attach(job_id, None).await;
+            self.attach(job_id).await;
             return;
         }
         let service = self.clone();
@@ -1140,11 +1270,11 @@ impl TorrentService {
                         break;
                     }
                 };
-                let Some(joining) = service.joining(job_id).await else {
+                let Some(joining) = service.joining(job_id, false).await else {
                     break;
                 };
                 if joining.plan.key == plan.key {
-                    service.join(job_id, joining, session, None).await;
+                    service.join(job_id, joining, session).await;
                     break;
                 }
                 // Its route changed while that one opened: it waits for the
@@ -1176,6 +1306,7 @@ impl TorrentService {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id)?;
             if torrent.attached.is_some()
+                || matches!(torrent.resolving, Some(Resolving::Adding))
                 || torrent.files_missing
                 || torrent.record.metainfo.is_none()
                 || torrent.layout.is_none()
@@ -1245,9 +1376,11 @@ impl TorrentService {
 
     // What a torrent joins its route's session with, read as it stands, and
     // the plan of the route it joins: none when it is gone, in a session
-    // already, has no metainfo yet, or its files are missing. From here it
-    // reads as its route does while it waits for the route's session.
-    async fn joining(&self, job_id: JobId) -> Option<Joining> {
+    // already, has no metainfo yet, or its files are missing, and, but for
+    // the add itself (`by_add`), while a magnet's add puts it in its
+    // session. From here it reads as its route does while it waits for the
+    // route's session.
+    pub(super) async fn joining(&self, job_id: JobId, by_add: bool) -> Option<Joining> {
         let settings = self.settings();
         let rules = self.rules();
         let now = self.inner.clock.unix_ms();
@@ -1268,12 +1401,16 @@ impl TorrentService {
             saved,
             listed,
             verified,
+            operator_web_seeds,
         ) = {
             let mut live = self.inner.live.lock().await;
             let torrent = live.get_mut(&job_id)?;
             // One whose files are missing joins no session: it would claim
             // pieces it cannot read and write where its files are not.
-            if torrent.attached.is_some() || torrent.files_missing {
+            if torrent.attached.is_some()
+                || torrent.files_missing
+                || (!by_add && matches!(torrent.resolving, Some(Resolving::Adding)))
+            {
                 return None;
             }
             let (Some(bytes), Some(layout), Some(intake), Some(store)) = (
@@ -1308,6 +1445,8 @@ impl TorrentService {
                     fetch_levels(torrent),
                     torrent.record.sequential,
                     torrent.record.first_last_piece_first,
+                    torrent.record.super_seeding,
+                    torrent.record.i2p,
                 ),
                 // libtorrent `torrent::read_resume_data`: the saved peers
                 // are known from the start and the saved bans hold.
@@ -1317,6 +1456,7 @@ impl TorrentService {
                 // for its metainfo's.
                 torrent.trackers.clone(),
                 torrent.verified_at_boot.take(),
+                Arc::clone(&torrent.operator_web_seeds),
             )
         };
         let plan = self.planned(job_id, scope).await;
@@ -1338,37 +1478,13 @@ impl TorrentService {
             saved,
             listed,
             verified,
+            operator_web_seeds,
         })
     }
 
     // Put a torrent in `session`, its route's, with what `joining` read of
     // it.
-    async fn join(
-        &self,
-        job_id: JobId,
-        joining: Joining,
-        session: Arc<Session>,
-        fetched: Option<Fetched>,
-    ) {
-        let Joining {
-            plan,
-            scope,
-            bytes,
-            layout,
-            intake,
-            dir,
-            paused,
-            ratelimits,
-            have,
-            identity,
-            totals,
-            terms,
-            ssl,
-            picking,
-            saved,
-            listed,
-            verified,
-        } = joining;
+    async fn join(&self, job_id: JobId, joining: Joining, session: Arc<Session>) {
         // The session takes it only while it is still here: a remove made
         // while the route's session opened has deleted its files, and the
         // session would make them again. A remove made from here on waits
@@ -1398,15 +1514,73 @@ impl TorrentService {
         {
             return;
         }
-        let (identity, tracker_handover) = match fetched {
-            Some(fetched)
-                if !paused
-                    && Arc::ptr_eq(&fetched.session, &session)
-                    && fetched.identity == identity =>
-            {
-                (fetched.identity, Some(fetched.trackers))
-            }
-            _ => (identity, None),
+        // Its trackers and web seeds name by its route's profile, and follow
+        // it to another route on the same session.
+        let names = self
+            .inner
+            .sessions
+            .torrent_names(&joining.plan, &session)
+            .await;
+        let (bytes, mut options, join) = self.add_options(job_id, joining, session, names).await;
+        options.initial_peers = (!join.saved.peers.is_empty()).then(|| join.saved.peers.clone());
+        options.banned_peers = join.saved.banned.clone();
+        options.found_peers = join.saved.found.clone();
+        let added = join
+            .session
+            .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
+            .await;
+        self.joined(job_id, added, join).await;
+    }
+
+    // What `joining` gives a torrent's add in `session`, and what the step
+    // after the add needs (see `joined`). The peers it begins with are the
+    // caller's: a join's are its saved ones, a magnet's add has its fetch's.
+    pub(super) async fn add_options(
+        &self,
+        job_id: JobId,
+        joining: Joining,
+        session: Arc<Session>,
+        names: Arc<TorrentNames>,
+    ) -> (Bytes, AddTorrentOptions, Join) {
+        let Joining {
+            plan,
+            scope,
+            bytes,
+            layout,
+            intake,
+            dir,
+            paused,
+            ratelimits,
+            have,
+            identity,
+            totals,
+            terms,
+            ssl,
+            picking,
+            saved,
+            listed,
+            verified,
+            operator_web_seeds,
+        } = joining;
+        // The operator's web seeds are handed to its session as theirs, and
+        // taken out of the metainfo it reads, where they read as the
+        // torrent's: each seed is in its session once, named by whoever
+        // named it. The rewrite runs off the runtime.
+        let (bytes, web_seeds) = if operator_web_seeds.is_empty() {
+            (bytes, Vec::new())
+        } else {
+            let removed = operator_web_seeds.to_vec();
+            let stripped = bytes.clone();
+            let bytes = tokio::task::spawn_blocking(move || {
+                weaver_server_torrent_store::torrents::metainfo::with_web_seeds_edited(
+                    stripped,
+                    &removed,
+                    &[],
+                )
+            })
+            .await
+            .unwrap_or(bytes);
+            (bytes, super::trackers::operator_seeds(&operator_web_seeds))
         };
         let pieces = intake as Arc<dyn Pieces>;
         let factory = PieceStorageFactory::new(
@@ -1414,9 +1588,6 @@ impl TorrentService {
             Arc::clone(&pieces),
             self.resident(job_id),
         );
-        // Its trackers and web seeds name by its route's profile, and follow
-        // it to another route on the same session.
-        let names = self.inner.sessions.torrent_names(&plan, &session).await;
         let address = self.inner.sessions.tracker_address(&plan, &session).await;
         let mut options = AddTorrentOptions {
             naming: Some(names.naming()),
@@ -1431,13 +1602,13 @@ impl TorrentService {
             identity: Some(identity),
             totals,
             tracker_tiers: Some(tracker_tiers(&listed)),
-            initial_peers: (!saved.peers.is_empty()).then(|| saved.peers.clone()),
-            banned_peers: saved.banned.clone(),
-            found_peers: saved.found.clone(),
             file_priorities: Some(picking.0),
             sequential: picking.1,
             first_last_piece_first: picking.2,
-            tracker_handover,
+            super_seeding: picking.3,
+            // On I2P as it was saved, whatever trackers it lists now.
+            i2p: picking.4,
+            web_seeds,
             ..Default::default()
         };
         terms.apply(&mut options);
@@ -1463,9 +1634,45 @@ impl TorrentService {
                 }
             };
         }
-        let added = session
-            .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
-            .await;
+        let join = Join {
+            plan,
+            scope,
+            session,
+            names,
+            address,
+            terms,
+            ssl,
+            store,
+            seed_mode,
+            saved,
+            listed,
+        };
+        (bytes, options, join)
+    }
+
+    // The step after a torrent's add to its session: it is the torrent's
+    // run from here, unless it was removed meanwhile, which takes it out.
+    // `join.saved` is what the add began with: a ban or a tracker edit made
+    // since reaches the run here.
+    pub(super) async fn joined(
+        &self,
+        job_id: JobId,
+        added: anyhow::Result<AddTorrentResponse>,
+        join: Join,
+    ) {
+        let Join {
+            plan,
+            scope,
+            session,
+            names,
+            address,
+            terms,
+            ssl,
+            store,
+            seed_mode,
+            saved,
+            listed,
+        } = join;
         let handle = match added.map(AddTorrentResponse::into_handle) {
             Ok(Some(handle)) => handle,
             Ok(None) => {
@@ -1502,17 +1709,26 @@ impl TorrentService {
         match live.get_mut(&job_id) {
             Some(torrent) => {
                 // A ban made while the session took the torrent holds in
-                // it too.
-                let had: std::collections::HashSet<&IpAddr> = saved.banned.iter().collect();
+                // it too. Only the operator's are taken over; the rest are
+                // the session's own.
+                let had: std::collections::HashSet<&weaver_torrent::Ban> =
+                    saved.banned.iter().collect();
                 let since: Vec<IpAddr> = torrent
                     .resume
                     .banned
                     .iter()
-                    .filter(|ip| !had.contains(ip))
-                    .copied()
+                    .filter(|ban| !had.contains(ban))
+                    .filter_map(|ban| match ban {
+                        weaver_torrent::Ban::Operator(ip) => Some(*ip),
+                        weaver_torrent::Ban::Address(_) | weaver_torrent::Ban::Endpoint(_) => None,
+                    })
                     .collect();
-                if !since.is_empty() {
-                    handle.ban_peers(&since);
+                // Each was taken within the bound of the torrent's saved
+                // bans, which hold the session's, so none is refused here.
+                if !since.is_empty()
+                    && let Err(error) = handle.try_ban_peers(&since)
+                {
+                    tracing::warn!(job_id = job_id.0, %error, "bans made during a restore were refused");
                 }
                 // A tracker edit made while the session took the torrent,
                 // which found it in no session, reaches it too.
@@ -1637,7 +1853,7 @@ impl TorrentService {
     // its pin written as it changes. It counts on a member at once, so the
     // next torrent placed sees it there.
     pub(super) async fn pinned(&self, job_id: JobId, plan: RoutePlan) -> RoutePlan {
-        let mut live = self.inner.live.lock().await;
+        let mut live = self.live_for_edit(&[job_id]).await;
         let Some(torrent) = live.get_mut(&job_id) else {
             return plan;
         };
@@ -1649,7 +1865,6 @@ impl TorrentService {
                 .of(key)
                 .saturating_sub(usize::from(own == Some(key)))
         });
-        self.pin(torrent, pin).await;
         // On a pool member it counts there at once. A pin kept while the
         // torrent runs on an exit with no pool counts nothing.
         if plan.member.is_some() {
@@ -1657,21 +1872,45 @@ impl TorrentService {
                 .route
                 .set(Some(plan.key.clone()), &self.inner.route_loads);
         }
+        if torrent.record.pool_member != pin {
+            let _step = torrent.unlocked.begin();
+            drop(live);
+            self.save_route_pins(vec![(job_id, pin)], Vec::new()).await;
+        }
         plan
     }
 
-    // `torrent` is pinned to pool member `pin` from here, or to none.
-    pub(super) async fn pin(&self, torrent: &mut Live, pin: Option<u32>) {
-        if torrent.record.pool_member == pin {
+    // The caller holds the affected jobs' turns, never the live list.
+    // Publish pins only after commit so a failed write can be retried.
+    pub(super) async fn save_route_pins(&self, pins: Vec<(JobId, Option<u32>)>, i2p: Vec<JobId>) {
+        if pins.is_empty() && i2p.is_empty() {
             return;
         }
-        torrent.record.pool_member = pin;
-        let job_id = torrent.record.job_id;
-        if let Err(error) = self
-            .db(move |db| db.set_torrent_pool_member(job_id, pin))
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.route_pins.wait().await;
+        match self
+            .db(move |db| {
+                db.set_torrent_route_pins(&pins, &i2p)?;
+                Ok((pins, i2p))
+            })
             .await
         {
-            tracing::warn!(job_id = torrent.record.job_id.0, error = %error, "could not record the pool member a torrent is pinned to");
+            Ok((pins, i2p)) => {
+                let mut live = self.inner.live.lock().await;
+                for job_id in i2p {
+                    if let Some(torrent) = live.get_mut(&job_id) {
+                        torrent.i2p_pending = false;
+                    }
+                }
+                for (job_id, pin) in pins {
+                    if let Some(torrent) = live.get_mut(&job_id) {
+                        torrent.record.pool_member = pin;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "could not record torrent pool members and I2P marks")
+            }
         }
     }
 
@@ -1689,39 +1928,62 @@ impl TorrentService {
     // it is behind the job, and what changed in its ledger and peers taken
     // before the session lets it go. Its tee stays with it, and writes its
     // own checkpoint when that is due, as it does in a session.
+    // Its saves are left out while its job's graph checkpoint is held or
+    // waits to retry, and due at the next tick.
     pub async fn detach(&self, torrent: &mut Live) {
-        self.leave(torrent, false).await;
+        self.leave(torrent, false, false).await;
+    }
+
+    // `detach` for a torrent leaving for good: its saves wait on its lane
+    // behind every write of its job, so they land before its removal.
+    pub(super) async fn detach_for_good(&self, torrent: &mut Live) {
+        self.leave(torrent, false, true).await;
     }
 
     // `detach` for a route move: the torrent goes on in another session, so
     // its trackers hear no `stopped`, and the session it joins goes on from
     // where its announces stand.
     pub(super) async fn move_out(&self, torrent: &mut Live) {
-        self.leave(torrent, true).await;
+        self.leave(torrent, true, false).await;
     }
 
-    async fn leave(&self, torrent: &mut Live, moving: bool) {
+    async fn leave(&self, torrent: &mut Live, moving: bool, for_good: bool) {
         let job_id = torrent.record.job_id;
         let now = self.inner.clock.unix_ms();
-        if self.inner.signal.take_unsaved_one(job_id)
-            && let Some(save) = self.queue_checkpoint(torrent, now)
-        {
-            self.checkpoint_landed(save).await;
+        if self.inner.signal.take_unsaved_one(job_id) {
+            let save = if for_good {
+                self.queue_checkpoint_behind(torrent, now)
+            } else {
+                self.queue_checkpoint(torrent, now)
+            };
+            if let Some(save) = save {
+                self.checkpoint_landed(save).await;
+            }
         }
         torrent.settle(now);
-        let landing = torrent
-            .attached
-            .is_some()
-            .then(|| self.queue_resume(torrent, now, true))
-            .flatten();
+        let landing = match (torrent.attached.is_some(), for_good) {
+            (false, _) => None,
+            (true, true) => self.queue_resume_behind(torrent, now),
+            (true, false) => self.queue_resume(torrent, now, true),
+        };
+        // A move takes its I2P mark with it: the session it joins reads the
+        // mark from its row, saved here if its session marked it since.
+        if moving
+            && !torrent.record.i2p
+            && torrent
+                .attached
+                .as_ref()
+                .is_some_and(|attached| attached.handle.is_i2p())
+        {
+            match self.db(move |db| db.mark_torrents_i2p(&[job_id])).await {
+                Ok(()) => torrent.record.i2p = true,
+                Err(error) => {
+                    tracing::warn!(error = %error, "a torrent's I2P mark was not saved");
+                }
+            }
+        }
         if let Some(attached) = torrent.attached.take() {
-            if moving {
-                attached.handle.hand_over();
-            }
-            let id = TorrentIdOrHash::Id(attached.handle.id());
-            if let Err(error) = attached.session.delete(id, false).await {
-                tracing::debug!(error = %error, "a torrent was already gone from its session");
-            }
+            attached.leave(moving).await;
         }
         let _ = self.landed(landing).await;
         torrent.engine = Engine::Absent;
@@ -2178,7 +2440,9 @@ impl TorrentService {
     fn read_torrent(&self, row: RestoredTorrent, now: i64) -> Read {
         let record = row.record;
         let job_id = record.job_id;
-        let (ledger, resume, kept, stamps) = match row.counters {
+        // Saved peers that did not read leave what the database holds of
+        // them not known: the next save writes all of them.
+        let (ledger, (resume, saved), kept, stamps) = match row.counters {
             Some(stored) => (
                 stored.counters.unwrap_or_else(|error| {
                     tracing::warn!(job_id = job_id.0, error = %error, "could not read a torrent's ledger");
@@ -2186,7 +2450,7 @@ impl TorrentService {
                 }),
                 stored.peers.unwrap_or_else(|error| {
                     tracing::warn!(job_id = job_id.0, error = %error, "could not read a torrent's saved peers");
-                    ResumePeers::default()
+                    (ResumePeers::default(), PeersSaved::unknown())
                 }),
                 stored.kept.map_err(|error| {
                     tracing::warn!(job_id = job_id.0, error = %error, "could not read a torrent's pieces");
@@ -2195,7 +2459,7 @@ impl TorrentService {
             ),
             None => (
                 TorrentCounters::default(),
-                ResumePeers::default(),
+                (ResumePeers::default(), PeersSaved::unknown()),
                 Some(None),
                 Vec::new(),
             ),
@@ -2203,6 +2467,7 @@ impl TorrentService {
         // The rule is the one its trackers match now (libtorrent keeps
         // the trackers, not what was made of them).
         let mut torrent = Live::new(record, ledger, resume, now);
+        torrent.peers_saved_as(saved);
         torrent.renamed = Arc::new(row.renamed);
         torrent.restored_unjudged = true;
         let (listed, unopened) = match row.trackers {
@@ -2211,6 +2476,16 @@ impl TorrentService {
         };
         torrent.trackers = in_table_order(listed);
         torrent.rule_id = self.rule_id(torrent.trackers.iter());
+        // A magnet's web seeds until its metainfo is in: a URL that does
+        // not decrypt holds it as a tracker URL does.
+        let unopened = match row.pending_web_seeds {
+            Ok(pending) => {
+                torrent.pending_web_seeds = pending;
+                unopened
+            }
+            Err(error) => unopened.or(Some(format!("a web seed URL: {error}"))),
+        };
+        torrent.operator_web_seeds = Arc::from(row.operator_web_seeds);
         // A torrent whose stored secrets do not decrypt with the
         // instance key is held with why, as it was kept: never restored
         // from what it lacks, nor fetched again, nor failed.
@@ -2763,4 +3038,40 @@ struct Making {
     stamps: Option<Vec<(u32, i64)>>,
     // The names its renamed files go by.
     renamed: Arc<crate::torrents::model::Renamed>,
+}
+
+// What a torrent's metainfo says of it, for `give` to set on it at once.
+pub(super) struct Described {
+    // Whether it unpacks, when its record did not fix that before.
+    fixed: Option<bool>,
+    names: Vec<String>,
+    total: u64,
+    layout: Arc<PieceLayout>,
+    levels: Vec<FilePriority>,
+    about: super::intake::About,
+}
+
+impl Described {
+    // Sets it on `torrent`; gives back whether it unpacks when that was
+    // fixed here.
+    fn give(self, torrent: &mut Live) -> Option<bool> {
+        if let Some(unpack) = self.fixed {
+            torrent.record.unpack_in_force = Some(unpack);
+        }
+        torrent.names = self.names;
+        torrent.total = self.total;
+        torrent.layout = Some(self.layout);
+        torrent.levels = self.levels;
+        torrent.about = self.about;
+        self.fixed
+    }
+}
+
+// What `metainfo_made` made: what the metainfo says of the torrent, none
+// when its file levels could not be written, and its store, with whether
+// its files are missing and whether it holds every file it wants; none
+// when it has no store to make.
+pub(super) struct MetainfoMade {
+    described: Option<Described>,
+    store: Result<Option<(TorrentStore, bool, bool)>, String>,
 }

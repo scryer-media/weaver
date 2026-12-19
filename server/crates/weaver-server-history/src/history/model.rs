@@ -78,6 +78,9 @@ pub struct HistoryFilter {
     // NZBGet keeps such a row as a hidden duplicate, and Weaver's history
     // shows it like any other row.
     pub nzbget_shown_only: bool,
+    // Fill each listed row's attributes, one read for the page. A reader
+    // that does not use them leaves this off and gets rows without them.
+    pub attributes: bool,
     pub order: HistoryOrder,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
@@ -99,6 +102,6 @@ pub struct HistoryOutput {
 pub struct HistoryEditFields {
     pub name: String,
     pub category: Option<String>,
-    pub metadata: Option<String>,
+    pub metadata: Vec<(String, String)>,
     pub archived_at: Option<i64>,
 }

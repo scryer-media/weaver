@@ -215,7 +215,7 @@ export function Hint({
   return (
     <p
       className={cn(
-        "border-b border-wv-hairline px-4 py-3 text-[12.5px] leading-[1.5] text-pretty text-wv-muted sm:px-6",
+        "border-b border-wv-hairline px-4 py-3 text-[12.5px] leading-[1.5] text-pretty text-wv-muted wv-touch:hidden sm:px-6",
         className,
       )}
     >
@@ -273,7 +273,7 @@ export function IconButton({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "flex size-8 flex-none items-center justify-center border border-wv-control bg-wv-button",
+        "flex size-8 flex-none items-center justify-center border border-wv-control bg-wv-button wv-touch:size-11 wv-touch:rounded-wv-control",
         disabled
           ? "cursor-default text-wv-disabled"
           : icon === "remove"
@@ -316,6 +316,8 @@ export function CheckRow({
         label={label}
         disabled={disabled}
         testId={testId}
+        // A finger's reach around the box, the box itself where it was.
+        className="wv-touch:-mx-[10px] wv-touch:size-11 wv-touch:flex-none wv-touch:justify-center"
       />
       <span className="min-w-0 truncate">{label}</span>
       {detail === undefined ? null : (

@@ -1642,6 +1642,11 @@ name = "series"
 // natively launched server gets: 6 GiB.
 const managedWeaverExtractionMemoryBytes = "6442450944"
 
+// gateWeaverLog is the log filter of every Weaver a gate runs: debug for
+// Weaver's own crates, info for everything else. It matches the weaver
+// service in docker-compose.yml.
+const gateWeaverLog = "info,weaver=debug"
+
 func managedWeaverEnv(base []string, runRoot, rustLog string) []string {
 	if strings.TrimSpace(runRoot) == "" {
 		runRoot = localRunDir()

@@ -36,12 +36,15 @@ use crate::{
         lengths::{Lengths, ValidPieceIndex},
         magnet::Escaped,
         net::{
-            ClientShape, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_idna, is_public,
+            ClientShape, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_i2p_name,
+            is_idna, is_public,
         },
         torrent_metainfo::{WebSeed, WebSeedKind, escape_path},
     },
     peer_connection::{PeerConnectionHandler, WriterRequest},
+    peer_protocol::PartialBlock,
     peer_protocol::{Handshake, Message, Piece, Request},
+    session::Hosts,
     session_stats::web_seed::{WebSeedResult, WebSeedStats},
     stream_connect::ConnectionKind,
     torrent_state::TorrentMetadata,
@@ -105,6 +108,112 @@ struct Inner {
     // lookup, not a pass over them.
     known: HashSet<(String, WebSeedKind)>,
     next_id: u32,
+    // The seeds holding a kept block, by the block's piece.
+    saved: HashMap<u32, Vec<u32>>,
+}
+
+impl Inner {
+    // Keeps `saved` for seed `id`: the block it kept before, or `saved`
+    // itself when the seed is gone, disabled or banned, for the caller to
+    // drop once the lock is let go.
+    fn put_saved(&mut self, id: u32, saved: SavedBlock) -> Option<SavedBlock> {
+        let piece = saved.request.index;
+        let Some(entry) = self
+            .seeds
+            .iter_mut()
+            .find(|e| e.id == id && !e.disabled && !e.banned)
+        else {
+            return Some(saved);
+        };
+        let old = entry.saved.replace(saved);
+        if let Some(old) = &old {
+            unindex(&mut self.saved, old.request.index, id);
+        }
+        self.saved.entry(piece).or_default().push(id);
+        old
+    }
+
+    // Seed `id`'s kept block, taken, when it is the block `r` asks for.
+    fn take_saved(&mut self, id: u32, r: &Request) -> Option<SavedBlock> {
+        let at = self.seeds.iter().position(|e| e.id == id)?;
+        let kept = self.seeds[at].saved.as_ref()?;
+        if !same_request(&kept.request, r) {
+            return None;
+        }
+        self.take_saved_at(at)
+    }
+
+    fn take_saved_at(&mut self, at: usize) -> Option<SavedBlock> {
+        let entry = &mut self.seeds[at];
+        let saved = entry.saved.take()?;
+        unindex(&mut self.saved, saved.request.index, entry.id);
+        Some(saved)
+    }
+}
+
+// Seed `id` holds no kept block of `piece`.
+fn unindex(saved: &mut HashMap<u32, Vec<u32>>, piece: u32, id: u32) {
+    if let Some(ids) = saved.get_mut(&piece) {
+        ids.retain(|i| *i != id);
+        if ids.is_empty() {
+            saved.remove(&piece);
+        }
+    }
+}
+
+fn same_request(a: &Request, b: &Request) -> bool {
+    (a.index, a.begin, a.length) == (b.index, b.begin, b.length)
+}
+
+/// What counts the bytes of a kept block that came over HTTP as received
+/// and not used, when the block is dropped unused.
+pub(crate) type Waste = Box<dyn FnOnce(PartialBlock) + Send>;
+
+/// A block part read when a connection to a BEP 19 seed ended, kept for
+/// the seed's next connection, which asks the server only for the rest of
+/// it (libtorrent `web_seed_t::restart_request` and `restart_piece`, kept
+/// by `web_peer_connection::disconnect`, used by `write_request`). Its bytes
+/// are the start of the block; the zeros of a pad file made here may be
+/// among them, and count as nothing received. Dropped unused, the bytes
+/// that came over HTTP count as received and not used, as a block cut
+/// short does.
+pub(crate) struct SavedBlock {
+    request: Request,
+    data: Bytes,
+    // How many of `data` came over HTTP.
+    moved: u32,
+    waste: Option<Waste>,
+}
+
+impl Drop for SavedBlock {
+    // A kept block dropped unused (its piece finished elsewhere, a pause,
+    // the seed disabled) counts its HTTP bytes as redundant, so `downloaded`
+    // leaves them out. libtorrent counts them in `downloaded` when they
+    // arrive and never takes them back out. Weaver does not follow it here
+    // on purpose: it never reports a discarded byte as downloaded. Ruled to
+    // stay so by the operator, 2026-12-15.
+    fn drop(&mut self) {
+        if let Some(waste) = self.waste.take()
+            && self.moved > 0
+        {
+            waste(PartialBlock {
+                index: self.request.index,
+                begin: self.request.begin,
+                len: self.request.length,
+                received: self.moved,
+            });
+        }
+    }
+}
+
+impl std::fmt::Debug for SavedBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedBlock")
+            .field("request", &self.request)
+            .field("held", &self.data.len())
+            .field("moved", &self.moved)
+            .finish()
+    }
 }
 
 struct Entry {
@@ -122,6 +231,8 @@ struct Entry {
     redirects: HashMap<usize, Redirect>,
     // Ends the open connection to the seed.
     connection: Option<CancellationToken>,
+    // The block part read when the last connection ended, at most one.
+    saved: Option<SavedBlock>,
 }
 
 /// What a seed does not serve, kept across its connections: the files the
@@ -209,6 +320,7 @@ impl WebSeeds {
             lacks: Lacks::default(),
             redirects: HashMap::new(),
             connection: None,
+            saved: None,
         });
         drop(g);
         self.changed.notify_one();
@@ -225,8 +337,51 @@ impl WebSeeds {
         let Some(at) = g.seeds.iter().position(|e| same_seed(&e.seed, seed)) else {
             return false;
         };
-        remove_at(&mut g, at);
+        let saved = remove_at(&mut g, at);
+        drop(g);
+        drop(saved);
         true
+    }
+
+    /// Drops every block kept of `piece`, which was had or failed: none of
+    /// them is used.
+    pub fn drop_saved_of(&self, piece: u32) {
+        let dropped: Vec<SavedBlock> = {
+            let mut g = self.inner.lock();
+            let g = &mut *g;
+            let Some(ids) = g.saved.remove(&piece) else {
+                return;
+            };
+            ids.into_iter()
+                .filter_map(|id| g.seeds.iter_mut().find(|e| e.id == id)?.saved.take())
+                .collect()
+        };
+        drop(dropped);
+    }
+
+    /// Drops every block kept: the torrent's run ends, and the next begins
+    /// with none.
+    pub fn drop_all_saved(&self) {
+        let dropped: Vec<SavedBlock> = {
+            let mut g = self.inner.lock();
+            if g.saved.is_empty() {
+                return;
+            }
+            g.saved.clear();
+            g.seeds.iter_mut().filter_map(|e| e.saved.take()).collect()
+        };
+        drop(dropped);
+    }
+
+    /// How many seeds keep a block.
+    #[cfg(test)]
+    pub fn saved_count(&self) -> usize {
+        self.inner
+            .lock()
+            .seeds
+            .iter()
+            .filter(|e| e.saved.is_some())
+            .count()
     }
 
     /// Ends every connection to a seed (libtorrent `torrent::finished`
@@ -239,9 +394,29 @@ impl WebSeeds {
         }
     }
 
-    /// Whether the torrent has no web seed.
-    pub fn is_empty(&self) -> bool {
-        self.inner.lock().seeds.is_empty()
+    /// Whether the torrent has no web seed on a host `hosts` reaches, none
+    /// at all among them.
+    pub fn none_reached(&self, hosts: Hosts) -> bool {
+        !self
+            .inner
+            .lock()
+            .seeds
+            .iter()
+            .any(|e| reached(hosts, &e.seed.url))
+    }
+
+    /// The torrent reaches only `hosts` from now: every connection open to
+    /// a seed on another host ends at once, and the connect loop is woken
+    /// to fill their places. What they delivered stays.
+    pub fn reach_only(&self, hosts: Hosts) {
+        for entry in self.inner.lock().seeds.iter() {
+            if let Some(c) = &entry.connection
+                && !reached(hosts, &entry.seed.url)
+            {
+                c.cancel();
+            }
+        }
+        self.changed.notify_one();
     }
 
     /// Returns once a seed may have become due.
@@ -252,7 +427,9 @@ impl WebSeeds {
     /// The seeds to connect to at `now`. At most MAX_WEB_SEED_CONNECTIONS
     /// seeds count, connected ones among them: those not disabled, not
     /// waiting to retry and with a piece to give, which `interesting` tells
-    /// from what a seed lacks. Of those, a seed whose URL can never be
+    /// from what a seed lacks. A seed on a host the torrent does not reach
+    /// (`hosts`, its row of the networks table) is passed over: it is not
+    /// disabled, counts no place, and stays listed. Of those, a seed whose URL can never be
     /// fetched is removed or disabled, as is one banned for bad data
     /// ([`Self::ban`]) (libtorrent
     /// `torrent::maybe_connect_web_seeds`, `connect_to_url_seed`,
@@ -262,16 +439,23 @@ impl WebSeeds {
         now: Instant,
         interesting: impl Fn(&Lacks) -> bool,
         allow_idna: bool,
+        hosts: Hosts,
     ) -> Vec<Due> {
         let mut g = self.inner.lock();
         let mut limit = MAX_WEB_SEED_CONNECTIONS;
         let mut due = Vec::new();
         // The seeds removed, in order, taken out in one pass at the end.
         let mut removed = Vec::new();
+        // The blocks kept by seeds disabled or removed, dropped once the
+        // lock is let go.
+        let mut dropped = Vec::new();
         let mut at = 0;
         while at < g.seeds.len() && limit > 0 {
             let entry = &mut g.seeds[at];
-            if entry.disabled || entry.retry.is_some_and(|r| r > now) || !interesting(&entry.lacks)
+            if entry.disabled
+                || entry.retry.is_some_and(|r| r > now)
+                || !reached(hosts, &entry.seed.url)
+                || !interesting(&entry.lacks)
             {
                 at += 1;
                 continue;
@@ -297,6 +481,7 @@ impl WebSeeds {
                         why, "web seed disabled"
                     );
                     entry.disabled = true;
+                    dropped.extend(g.take_saved_at(at));
                     at += 1;
                 }
                 Err(Refused::Removed(why)) => {
@@ -309,7 +494,9 @@ impl WebSeeds {
                 }
             }
         }
-        remove_each(&mut g, &removed);
+        dropped.extend(remove_each(&mut g, &removed));
+        drop(g);
+        drop(dropped);
         due
     }
 
@@ -362,17 +549,22 @@ impl WebSeeds {
     /// that was not banned before.
     pub fn ban(&self, handle: PeerHandle) -> bool {
         let mut g = self.inner.lock();
-        let Some(entry) = g
+        let Some(at) = g
             .seeds
-            .iter_mut()
-            .find(|e| PeerHandle::WebSeed(e.id) == handle)
+            .iter()
+            .position(|e| PeerHandle::WebSeed(e.id) == handle)
         else {
             return false;
         };
+        let saved = g.take_saved_at(at);
+        let entry = &mut g.seeds[at];
         if let Some(c) = &entry.connection {
             c.cancel();
         }
-        !std::mem::replace(&mut entry.banned, true)
+        let banned = !std::mem::replace(&mut entry.banned, true);
+        drop(g);
+        drop(saved);
+        banned
     }
 
     /// Seed `handle` is banned for sending bad data.
@@ -395,6 +587,12 @@ impl WebSeeds {
     }
 }
 
+// Whether a seed at `url` is on a host `hosts` reaches. A URL that does
+// not parse is left to `check_url`, which removes it.
+fn reached(hosts: Hosts, url: &str) -> bool {
+    Url::parse(url).map_or(true, |url| hosts.reaches(&url))
+}
+
 // A seed is its URL and kind, whoever named it.
 fn same_seed(a: &WebSeed, b: &WebSeed) -> bool {
     (&a.url, a.kind) == (&b.url, b.kind)
@@ -405,21 +603,31 @@ fn seed_key(seed: &WebSeed) -> (String, WebSeedKind) {
     (seed.url.clone(), seed.kind)
 }
 
-fn remove_at(g: &mut Inner, at: usize) {
+// Removes the seed at `at`; the block it kept, for the caller to drop once
+// the lock is let go.
+fn remove_at(g: &mut Inner, at: usize) -> Option<SavedBlock> {
+    let saved = g.take_saved_at(at);
     let entry = g.seeds.remove(at);
     g.known.remove(&seed_key(&entry.seed));
     if let Some(c) = entry.connection {
         c.cancel();
     }
+    saved
 }
 
 // `remove_at` of each seed at `at`, in ascending order, in one pass: the
 // seeds left keep their order.
-fn remove_each(g: &mut Inner, at: &[usize]) {
+fn remove_each(g: &mut Inner, at: &[usize]) -> Vec<SavedBlock> {
+    let mut dropped = Vec::new();
     if at.is_empty() {
-        return;
+        return dropped;
     }
-    let Inner { seeds, known, .. } = g;
+    let Inner {
+        seeds,
+        known,
+        saved,
+        ..
+    } = g;
     let mut gone = at.iter().copied().peekable();
     let mut index = 0;
     seeds.retain_mut(|entry| {
@@ -430,9 +638,14 @@ fn remove_each(g: &mut Inner, at: &[usize]) {
             if let Some(c) = entry.connection.take() {
                 c.cancel();
             }
+            if let Some(kept) = entry.saved.take() {
+                unindex(saved, kept.request.index, entry.id);
+                dropped.push(kept);
+            }
         }
         !removed
     });
+    dropped
 }
 
 enum Refused {
@@ -556,14 +769,43 @@ impl SeedLink {
     }
 
     fn disable(&self) {
-        self.seeds.with_entry(self.id, |e| e.disabled = true);
+        let mut g = self.seeds.inner.lock();
+        let Some(at) = g.seeds.iter().position(|e| e.id == self.id) else {
+            return;
+        };
+        g.seeds[at].disabled = true;
+        let saved = g.take_saved_at(at);
+        drop(g);
+        drop(saved);
     }
 
     fn remove(&self) {
         let mut g = self.seeds.inner.lock();
-        if let Some(at) = g.seeds.iter().position(|e| e.id == self.id) {
-            remove_at(&mut g, at);
-        }
+        let saved = g
+            .seeds
+            .iter()
+            .position(|e| e.id == self.id)
+            .and_then(|at| remove_at(&mut g, at));
+        drop(g);
+        drop(saved);
+    }
+
+    // The block the seed kept, by its request.
+    fn saved_request(&self) -> Option<Request> {
+        let g = self.seeds.inner.lock();
+        let entry = g.seeds.iter().find(|e| e.id == self.id)?;
+        entry.saved.as_ref().map(|s| s.request)
+    }
+
+    // The block the seed kept, taken, when it is the one `r` asks for.
+    fn take_saved(&self, r: &Request) -> Option<SavedBlock> {
+        self.seeds.inner.lock().take_saved(self.id, r)
+    }
+
+    // Keeps `saved` for the seed's next connection; the block kept before,
+    // or `saved` when the seed keeps none, for the caller to drop.
+    fn save(&self, saved: SavedBlock) -> Option<SavedBlock> {
+        self.seeds.inner.lock().put_saved(self.id, saved)
     }
 
     fn file_missing(&self, file: usize) {
@@ -714,6 +956,8 @@ struct Run {
     offset: u64,
     len: u64,
     requests: VecDeque<Request>,
+    // The first block's part read on a connection before.
+    saved: Option<SavedBlock>,
 }
 
 /// Where one request goes, and what the hosts it may be asked of are held
@@ -738,6 +982,132 @@ struct Reached {
     client: reqwest::Client,
 }
 
+/// What a web seed's connection tells the torrent beyond what a peer's
+/// connection does.
+pub(crate) trait WebSeedHandler: PeerConnectionHandler {
+    /// A block the seed sent, `moved` of its bytes over HTTP, the rest the
+    /// zeros of a pad file made here, which count as nothing received
+    /// (libtorrent `web_peer_connection::incoming_zeroes`).
+    async fn on_web_seed_block(&self, piece: Piece<ByteBuf<'_>>, moved: u32) -> anyhow::Result<()> {
+        let _ = moved;
+        self.on_received_message(Message::Piece(piece)).await
+    }
+
+    /// What counts a block part read and kept for the seed's next
+    /// connection, if it is dropped unused; none when no block is kept, as
+    /// when the torrent's run is ending.
+    fn keeps_cut(&self) -> Option<Waste> {
+        None
+    }
+
+    /// Whether a block of `piece` kept now stays kept: the run goes on, and
+    /// the piece is not had.
+    fn still_kept(&self, piece: u32) -> bool {
+        let _ = piece;
+        false
+    }
+}
+
+/// A block read whole: its request, its bytes, and how many of them came
+/// over HTTP.
+struct Fetched {
+    request: Request,
+    data: Bytes,
+    moved: u32,
+}
+
+/// A block part read when its fetch ended: the block, and the bytes of it
+/// read.
+struct Cut {
+    block: PartialBlock,
+    data: Bytes,
+}
+
+/// What a connection hands back to the torrent as it ends: the bytes it
+/// read and never delivered, each block's as a block cut short, which the
+/// torrent counts as received and not used (libtorrent counts a web seed's
+/// body as it arrives, `web_peer_connection::incoming_payload`, and what is
+/// dropped as redundant, `torrent::add_redundant_bytes`). A BEP 19 seed
+/// keeps one block part read for its next connection instead
+/// (`web_peer_connection::disconnect`); a BEP 17 seed keeps none, as
+/// libtorrent's `http_seed_connection::disconnect` keeps none.
+struct Undelivered<'a, H: WebSeedHandler> {
+    handler: &'a H,
+    // The blocks read whole and not yet delivered.
+    rx: mpsc::Receiver<Fetched>,
+    // The blocks part read when their fetch ended.
+    cut: &'a Mutex<Vec<Cut>>,
+    // The seed, when it keeps a block part read.
+    keep: Option<&'a SeedLink>,
+    // The block the seed kept, while this connection has not asked for it.
+    unused: Option<Request>,
+}
+
+impl<H: WebSeedHandler> Drop for Undelivered<'_, H> {
+    fn drop(&mut self) {
+        while let Ok(f) = self.rx.try_recv() {
+            if f.moved == 0 {
+                continue;
+            }
+            self.handler.on_partial_block(PartialBlock {
+                index: f.request.index,
+                begin: f.request.begin,
+                len: f.request.length,
+                received: f.moved,
+            });
+        }
+        let mut cuts = std::mem::take(&mut *self.cut.lock());
+        let Some(link) = self.keep else {
+            for cut in cuts {
+                self.handler.on_partial_block(cut.block);
+            }
+            return;
+        };
+        // A kept block the connection never asked for is not used.
+        if let Some(r) = self.unused.take() {
+            drop(link.take_saved(&r));
+        }
+        // The one with the most bytes over HTTP is kept: libtorrent's
+        // connection reads one block at a time and keeps that one; this one
+        // reads several at once.
+        let kept = cuts
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.block.received > 0 && c.data.len() < c.block.len as usize)
+            .max_by_key(|(_, c)| c.block.received)
+            .map(|(at, _)| at)
+            .map(|at| cuts.swap_remove(at));
+        for cut in cuts {
+            self.handler.on_partial_block(cut.block);
+        }
+        let Some(cut) = kept else {
+            return;
+        };
+        let Some(waste) = self.handler.keeps_cut() else {
+            self.handler.on_partial_block(cut.block);
+            return;
+        };
+        let request = Request {
+            index: cut.block.index,
+            begin: cut.block.begin,
+            length: cut.block.len,
+        };
+        // A block kept before is replaced, and not used: its bytes count
+        // as redundant (libtorrent `web_peer_connection::disconnect`).
+        drop(link.save(SavedBlock {
+            request,
+            data: cut.data,
+            moved: cut.block.received,
+            waste: Some(waste),
+        }));
+        // Looked at once it is kept: the run's end and the piece had each
+        // drop the blocks kept, and one kept after that drops itself here.
+        if !self.handler.still_kept(request.index) {
+            drop(link.take_saved(&request));
+        }
+    }
+}
+
 /// A connection to one web seed.
 pub(crate) struct WebSeedConnection<'a> {
     // Builds a client for each address a request is checked at.
@@ -753,6 +1123,9 @@ pub(crate) struct WebSeedConnection<'a> {
     user_agent: &'a str,
     // Whether a host with an internationalized label may be asked.
     allow_idna: bool,
+    // The hosts the torrent reaches now, read on every hop: its row of the
+    // networks table moves onto I2P when the torrent is put there.
+    hosts: &'a (dyn Fn() -> Hosts + Send + Sync),
     // The session's web seed counts.
     counts: Arc<WebSeedStats>,
     // The clients built for this connection, by host, port and address, so
@@ -761,6 +1134,11 @@ pub(crate) struct WebSeedConnection<'a> {
 }
 
 type PinnedClients = HashMap<(String, u16, Option<IpAddr>), reqwest::Client>;
+
+// The hosts of a torrent not on I2P.
+fn off_i2p() -> Hosts {
+    Hosts::Ip
+}
 
 impl<'a> WebSeedConnection<'a> {
     pub fn new(
@@ -779,6 +1157,7 @@ impl<'a> WebSeedConnection<'a> {
             link,
             user_agent,
             allow_idna: false,
+            hosts: &off_i2p,
             counts: Arc::default(),
             pinned: Mutex::default(),
         }
@@ -787,6 +1166,13 @@ impl<'a> WebSeedConnection<'a> {
     /// Counts the connection's requests in `counts`.
     pub fn counting(mut self, counts: Arc<WebSeedStats>) -> Self {
         self.counts = counts;
+        self
+    }
+
+    /// Reaches only the hosts `hosts` names at each hop; hosts off I2P
+    /// until it is given.
+    pub fn reaching(mut self, hosts: &'a (dyn Fn() -> Hosts + Send + Sync)) -> Self {
+        self.hosts = hosts;
         self
     }
 
@@ -801,11 +1187,7 @@ impl<'a> WebSeedConnection<'a> {
     /// files it serves and does not choke, then fetches what `rx` asks for
     /// and hands each block back as a PIECE, until the torrent closes the
     /// connection or the seed fails.
-    pub async fn run<H: PeerConnectionHandler>(
-        &self,
-        handler: H,
-        mut rx: PeerRx,
-    ) -> crate::Result<()> {
+    pub async fn run<H: WebSeedHandler>(&self, handler: H, mut rx: PeerRx) -> crate::Result<()> {
         let anyhow = crate::Error::Anyhow;
         // A seed banned once its connection was opening is told nothing.
         if self.link.cancel.is_cancelled() {
@@ -824,31 +1206,53 @@ impl<'a> WebSeedConnection<'a> {
             .on_received_message(Message::Bitfield(ByteBuf(have.as_raw_slice())))
             .await
             .map_err(anyhow)?;
+        let keep = (self.link.seed.kind == WebSeedKind::Url).then_some(self.link);
+        let saved = keep.and_then(SeedLink::saved_request);
+        if let Some(r) = saved {
+            // The piece of the block kept is suggested, so it is likely
+            // asked for first, and finished (libtorrent
+            // `web_peer_connection::on_connected`).
+            handler
+                .on_received_message(Message::Suggest(r.index))
+                .await
+                .map_err(anyhow)?;
+        }
         handler
             .on_received_message(Message::Unchoke)
             .await
             .map_err(anyhow)?;
 
-        let (blocks_tx, mut blocks_rx) = mpsc::channel::<(Request, Bytes)>(BLOCKS_BUFFERED);
+        let (blocks_tx, blocks_rx) = mpsc::channel::<Fetched>(BLOCKS_BUFFERED);
+        // Declared before the fetches, so it is dropped after them, and
+        // hands back what each one read and did not deliver.
+        let cut = Mutex::new(Vec::new());
+        let mut undelivered = Undelivered {
+            handler: &handler,
+            rx: blocks_rx,
+            cut: &cut,
+            keep,
+            unused: saved,
+        };
         let mut queue: VecDeque<Request> = VecDeque::new();
         let mut fetches = FuturesUnordered::new();
-        let deliver = async |(r, data): (Request, Bytes)| {
+        let deliver = async |f: Fetched| {
+            let r = f.request;
             handler
-                .on_received_message(Message::Piece(Piece::from_data(r.index, r.begin, &data)))
+                .on_web_seed_block(Piece::from_data(r.index, r.begin, &f.data), f.moved)
                 .await
                 .map_err(anyhow)
         };
         loop {
             while fetches.len() < URLSEED_PIPELINE_SIZE {
-                let Some(run) = self.take_run(&mut queue) else {
+                let Some(run) = self.take_run(&mut queue, &mut undelivered.unused) else {
                     break;
                 };
-                fetches.push(self.fetch(run, blocks_tx.clone()));
+                fetches.push(self.fetch(run, blocks_tx.clone(), &cut, &handler));
             }
             tokio::select! {
                 biased;
                 _ = self.link.cancel.cancelled() => return Ok(()),
-                Some(block) = blocks_rx.recv() => deliver(block).await?,
+                Some(block) = undelivered.rx.recv() => deliver(block).await?,
                 msg = rx.recv() => {
                     // Every message queued, so the requests that follow
                     // each other are fetched together.
@@ -870,7 +1274,7 @@ impl<'a> WebSeedConnection<'a> {
                 Some(fetched) = fetches.next(), if !fetches.is_empty() => {
                     if let Err(e) = fetched {
                         // The blocks read before the failure are good.
-                        while let Ok(block) = blocks_rx.try_recv() {
+                        while let Ok(block) = undelivered.rx.try_recv() {
                             deliver(block).await?;
                         }
                         return Err(anyhow(e));
@@ -884,17 +1288,28 @@ impl<'a> WebSeedConnection<'a> {
     // that follow each other in the torrent, up to URLSEED_MAX_REQUEST_BYTES,
     // in one piece for a BEP 17 seed, which is asked by piece (libtorrent
     // `request_large_blocks`, `merge_block_requests`).
-    fn take_run(&self, queue: &mut VecDeque<Request>) -> Option<Run> {
+    // A run begins at the block the seed kept, `unused` until it is asked
+    // for, and takes it.
+    fn take_run(&self, queue: &mut VecDeque<Request>, unused: &mut Option<Request>) -> Option<Run> {
         let first = queue.pop_front()?;
+        let saved = match unused {
+            Some(r) if same_request(r, &first) => {
+                *unused = None;
+                self.link.take_saved(&first)
+            }
+            _ => None,
+        };
         let mut run = Run {
             offset: self.layout.offset_of(&first),
             len: u64::from(first.length),
             requests: VecDeque::from([first]),
+            saved,
         };
         while let Some(next) = queue.front() {
             let follows = self.layout.offset_of(next) == run.offset + run.len
                 && run.len + u64::from(next.length) <= URLSEED_MAX_REQUEST_BYTES
-                && (self.link.seed.kind == WebSeedKind::Url || next.index == first.index);
+                && (self.link.seed.kind == WebSeedKind::Url || next.index == first.index)
+                && !unused.as_ref().is_some_and(|r| same_request(r, next));
             if !follows {
                 break;
             }
@@ -904,27 +1319,90 @@ impl<'a> WebSeedConnection<'a> {
         Some(run)
     }
 
-    async fn fetch(&self, run: Run, out: mpsc::Sender<(Request, Bytes)>) -> anyhow::Result<()> {
+    async fn fetch<H: WebSeedHandler>(
+        &self,
+        mut run: Run,
+        out: mpsc::Sender<Fetched>,
+        cut: &Mutex<Vec<Cut>>,
+        handler: &H,
+    ) -> anyhow::Result<()> {
         let first = *run.requests.front().context("bug: an empty run")?;
+        let saved = run.saved.take();
         let mut blocks = Blocks {
             requests: run.requests,
             buf: BytesMut::new(),
+            made: Vec::new(),
             out,
+            cut,
+            handler,
         };
         match self.link.seed.kind {
             WebSeedKind::Url => {
-                for slice in self.layout.slices(run.offset, run.len) {
-                    if self.layout.files[slice.file].pad {
-                        #[allow(clippy::cast_possible_truncation)]
-                        blocks.push(&vec![0; slice.len as usize]).await?;
-                    } else {
-                        self.fetch_slice(&slice, &mut blocks).await?;
+                if let Some(saved) = saved {
+                    let held = saved.data.len() as u64;
+                    let rest = (run.offset + held, run.len - held);
+                    if self.fetch_rest(saved, rest, &mut blocks).await? {
+                        return Ok(());
                     }
                 }
+                let slices = self.layout.slices(run.offset, run.len);
+                self.fetch_slices(slices, &mut blocks).await?;
             }
             WebSeedKind::Http => self.fetch_piece(first, run.len, &mut blocks).await?,
         }
         Ok(())
+    }
+
+    // The bytes of each slice in turn.
+    async fn fetch_slices<H: WebSeedHandler>(
+        &self,
+        slices: Vec<Slice>,
+        blocks: &mut Blocks<'_, H>,
+    ) -> anyhow::Result<()> {
+        for slice in slices {
+            if self.layout.files[slice.file].pad {
+                // A pad file's zeros are made here, not asked of the seed
+                // (libtorrent `web_peer_connection::handle_padfile`).
+                #[allow(clippy::cast_possible_truncation)]
+                blocks.push_made(slice.len as usize).await?;
+            } else {
+                self.fetch_slice(&slice, blocks).await?;
+            }
+        }
+        Ok(())
+    }
+
+    // The rest of a run whose first block is `saved` in part: `rest`, the
+    // offset of its first missing byte and its length. The server is asked
+    // for the rest alone, and the saved bytes go before what it sends
+    // (libtorrent `web_peer_connection::write_request`). Returns false, the
+    // saved bytes dropped unused and nothing read, when the server answers
+    // the first range asked with anything but a 206 of exactly it: the run
+    // is then fetched whole.
+    async fn fetch_rest<H: WebSeedHandler>(
+        &self,
+        saved: SavedBlock,
+        (offset, len): (u64, u64),
+        blocks: &mut Blocks<'_, H>,
+    ) -> anyhow::Result<bool> {
+        let mut slices = self.layout.slices(offset, len);
+        if slices.is_empty() {
+            return Ok(false);
+        }
+        let first = slices.remove(0);
+        if self.layout.files[first.file].pad {
+            blocks.resume(saved);
+            #[allow(clippy::cast_possible_truncation)]
+            blocks.push_made(first.len as usize).await?;
+        } else {
+            let Some(response) = self.ask_slice(&first, true).await? else {
+                return Ok(false);
+            };
+            blocks.resume(saved);
+            self.read_body(response, first.len, blocks).await?;
+        }
+        self.fetch_slices(slices, blocks).await?;
+        Ok(true)
     }
 
     // The URL of `file` (libtorrent `web_peer_connection::write_request`):
@@ -970,8 +1448,17 @@ impl<'a> WebSeedConnection<'a> {
     // client hands the name on.
     async fn reach(&self, target: &Target) -> anyhow::Result<Reached> {
         let url = &target.url;
-        // Checked on every hop, before the name is looked up: a seed's
-        // first URL is checked when it is due, a redirect only here.
+        // Checked on every hop, before the name is looked up: a host the
+        // torrent does not reach is never looked up, dialled or sent a
+        // byte. A redirect on or off I2P, one saved before the torrent was
+        // put on I2P among them, loses the seed the file it moved; the seed
+        // itself, left off when it is due, is only let go.
+        if !(self.hosts)().reaches(url) {
+            if let Some(file) = target.moved {
+                self.link.file_missing(file);
+            }
+            return Err(anyhow!("{}: a host the torrent does not reach", shown(url)));
+        }
         if !self.allow_idna && url.host_str().is_some_and(is_idna) {
             match target.moved {
                 Some(file) => self.link.file_missing(file),
@@ -983,25 +1470,29 @@ impl<'a> WebSeedConnection<'a> {
         let (host, addrs) = match url.host() {
             Some(url::Host::Ipv4(ip)) => (ip.to_string(), Some(vec![IpAddr::V4(ip)])),
             Some(url::Host::Ipv6(ip)) => (ip.to_string(), Some(vec![IpAddr::V6(ip)])),
+            // A name on I2P is given to no resolver: the client hands it
+            // to the route's I2P, as a tracker's is (see
+            // `tracker_comms_http::addresses`).
+            Some(url::Host::Domain(name)) if is_i2p_name(name) => (name.to_owned(), None),
             Some(url::Host::Domain(name)) => {
-                let found =
-                    tokio::time::timeout(URLSEED_TIMEOUT, self.resolver.resolve(name, port))
-                        .await
-                        .map_err(|_| anyhow!("{}: the name lookup timed out", shown(url)))
-                        .and_then(|r| {
-                            r.with_context(|| format!("{}: the name lookup failed", shown(url)))
-                        })
-                        .and_then(|resolved| match resolved {
-                            Resolved::Addresses(found) => {
-                                anyhow::ensure!(
-                                    !found.is_empty(),
-                                    "{}: the name has no address",
-                                    shown(url)
-                                );
-                                Ok(Some(found.iter().map(SocketAddr::ip).collect()))
-                            }
-                            Resolved::AtExit => Ok(None),
-                        });
+                let found = tokio::time::timeout(
+                    URLSEED_TIMEOUT,
+                    crate::core::net::look_up(&*self.resolver, name, port),
+                )
+                .await
+                .map_err(|_| anyhow!("{}: the name lookup timed out", shown(url)))
+                .and_then(|r| r.with_context(|| format!("{}: the name lookup failed", shown(url))))
+                .and_then(|resolved| match resolved {
+                    Resolved::Addresses(found) => {
+                        anyhow::ensure!(
+                            !found.is_empty(),
+                            "{}: the name has no address",
+                            shown(url)
+                        );
+                        Ok(Some(found.iter().map(SocketAddr::ip).collect()))
+                    }
+                    Resolved::AtExit => Ok(None),
+                });
                 match found {
                     Ok(found) => (name.to_owned(), found),
                     Err(e) => {
@@ -1130,7 +1621,25 @@ impl<'a> WebSeedConnection<'a> {
 
     // BEP 19: the slice's bytes of its file, by range (libtorrent
     // `web_peer_connection::write_request`, `on_receive`).
-    async fn fetch_slice(&self, slice: &Slice, blocks: &mut Blocks) -> anyhow::Result<()> {
+    async fn fetch_slice<H: WebSeedHandler>(
+        &self,
+        slice: &Slice,
+        blocks: &mut Blocks<'_, H>,
+    ) -> anyhow::Result<()> {
+        let response = self
+            .ask_slice(slice, false)
+            .await?
+            .context("bug: an answer refused unasked")?;
+        self.read_body(response, slice.len, blocks).await
+    }
+
+    // Asks for the slice's bytes: the answer whose body is them. With
+    // `exact`, none when the answer is not a 206 naming the slice's range.
+    async fn ask_slice(
+        &self,
+        slice: &Slice,
+        exact: bool,
+    ) -> anyhow::Result<Option<reqwest::Response>> {
         let asked = self.file_target(slice.file)?;
         let first_url = asked.url.clone();
         let last = slice.offset + slice.len - 1;
@@ -1156,6 +1665,18 @@ impl<'a> WebSeedConnection<'a> {
                 },
             );
         }
+        let asked_range = (slice.offset, slice.offset + slice.len);
+        if exact
+            && (status != StatusCode::PARTIAL_CONTENT
+                || content_range(&response) != Some(asked_range))
+        {
+            debug!(
+                url = shown(&url),
+                %status,
+                "the rest of a block part read is not answered as asked: the block is fetched whole"
+            );
+            return Ok(None);
+        }
         let range = if status == StatusCode::PARTIAL_CONTENT {
             content_range(&response)
         } else {
@@ -1165,7 +1686,7 @@ impl<'a> WebSeedConnection<'a> {
             self.link.disable();
             return Err(anyhow!("{}: {status} names no range", shown(&url)));
         };
-        if (start, end) != (slice.offset, slice.offset + slice.len) {
+        if (start, end) != asked_range {
             return Err(anyhow!(
                 "{}: range {start}..{end} answers {}..{}",
                 shown(&url),
@@ -1173,17 +1694,17 @@ impl<'a> WebSeedConnection<'a> {
                 slice.offset + slice.len
             ));
         }
-        self.read_body(response, slice.len, blocks).await
+        Ok(Some(response))
     }
 
     // BEP 17: the run's bytes of its piece, by `piece` and `ranges`. A
     // moved seed is held to what a moved file is; the seed itself is what
     // is lost.
-    async fn fetch_piece(
+    async fn fetch_piece<H: WebSeedHandler>(
         &self,
         first: Request,
         len: u64,
-        blocks: &mut Blocks,
+        blocks: &mut Blocks<'_, H>,
     ) -> anyhow::Result<()> {
         let piece = self
             .layout
@@ -1239,11 +1760,11 @@ impl<'a> WebSeedConnection<'a> {
     }
 
     // Reads exactly `len` bytes of body into `blocks`.
-    async fn read_body(
+    async fn read_body<H: WebSeedHandler>(
         &self,
         mut response: reqwest::Response,
         len: u64,
-        blocks: &mut Blocks,
+        blocks: &mut Blocks<'_, H>,
     ) -> anyhow::Result<()> {
         let url = response.url().clone();
         let mut left = len;
@@ -1264,6 +1785,7 @@ impl<'a> WebSeedConnection<'a> {
             }
             left -= chunk.len() as u64;
             self.counts.received(chunk.len());
+            blocks.charge(chunk.len() as u64).await;
             blocks.push(&chunk).await?;
         }
         if left > 0 {
@@ -1365,27 +1887,139 @@ fn content_length(response: &reqwest::Response) -> Option<u64> {
         .ok()
 }
 
-/// Cuts the bytes of a run into its requests' blocks as they arrive.
-struct Blocks {
+/// Cuts the bytes of a run into its requests' blocks as they arrive. A
+/// block part read when the fetch ends is handed back as cut short, with
+/// the bytes of it that came over HTTP.
+struct Blocks<'a, H> {
     requests: VecDeque<Request>,
     buf: BytesMut,
-    out: mpsc::Sender<(Request, Bytes)>,
+    // The runs of `buf` made here, as pad files' zeros, by their offsets in
+    // it: a run holds one per pad file it spans.
+    made: Vec<(usize, usize)>,
+    out: mpsc::Sender<Fetched>,
+    cut: &'a Mutex<Vec<Cut>>,
+    // What the bytes read are charged to: the torrent's download limit and
+    // the session's.
+    handler: &'a H,
 }
 
-impl Blocks {
+impl<H: WebSeedHandler> Blocks<'_, H> {
+    // `bytes` of body read off the connection are paid for with the
+    // download limits, the torrent's and the session's, before the next
+    // read: a web seed is held to them as a peer is (libtorrent
+    // `web_peer_connection` is a `peer_connection`, whose
+    // `setup_receive` reads within the quota it asks for). Pad files'
+    // zeros, made here, cross nothing and are charged nothing. Only the
+    // body is charged: the HTTP status line and headers are not, where
+    // libtorrent charges every byte off the socket. Ruled to stay so by the
+    // operator, 2026-12-15.
+    async fn charge(&self, bytes: u64) {
+        let mut owed = bytes;
+        while owed > 0 {
+            let granted = self
+                .handler
+                .request_bandwidth(crate::limits::Channel::Download, owed)
+                .await;
+            if granted == 0 {
+                return;
+            }
+            owed = owed.saturating_sub(granted);
+        }
+    }
+}
+
+impl<H> Blocks<'_, H> {
+    // The first block begins with `saved`, its part read on a connection
+    // before: those bytes are the block's now, and count as moved once,
+    // when it is delivered (libtorrent `write_request` hands them on with
+    // `incoming_piece_fragment`).
+    fn resume(&mut self, mut saved: SavedBlock) {
+        saved.waste = None;
+        let start = self.buf.len();
+        let made = saved.data.len() - saved.moved as usize;
+        self.buf.extend_from_slice(&saved.data);
+        if made > 0 {
+            self.made.push((start, start + made));
+        }
+    }
+
+    // Bytes that came over HTTP.
     async fn push(&mut self, data: &[u8]) -> anyhow::Result<()> {
         self.buf.extend_from_slice(data);
+        self.deliver().await
+    }
+
+    // `len` zeros of a pad file, made here.
+    async fn push_made(&mut self, len: usize) -> anyhow::Result<()> {
+        let start = self.buf.len();
+        self.buf.resize(start + len, 0);
+        self.made.push((start, start + len));
+        self.deliver().await
+    }
+
+    async fn deliver(&mut self) -> anyhow::Result<()> {
         while let Some(r) = self.requests.front()
             && self.buf.len() >= r.length as usize
         {
-            let block = self.buf.split_to(r.length as usize).freeze();
-            let r = self.requests.pop_front().context("bug: no request")?;
-            self.out
-                .send((r, block))
+            // Room first, so a block is never held outside `buf` while the
+            // fetch waits.
+            let permit = self
+                .out
+                .reserve()
                 .await
                 .map_err(|_| anyhow!("the connection closed"))?;
+            let len = r.length as usize;
+            let made = take_made(&mut self.made, len);
+            let data = self.buf.split_to(len).freeze();
+            let request = self.requests.pop_front().context("bug: no request")?;
+            #[allow(clippy::cast_possible_truncation)]
+            let moved = (len - made) as u32;
+            permit.send(Fetched {
+                request,
+                data,
+                moved,
+            });
         }
         Ok(())
+    }
+}
+
+// How many of the first `n` bytes of a buffer whose runs `made` were made
+// here are such bytes; those are taken out of `made`, which then counts
+// from the `n`th byte.
+fn take_made(made: &mut Vec<(usize, usize)>, n: usize) -> usize {
+    let mut count = 0;
+    made.retain_mut(|(start, end)| {
+        count += (*end).min(n).saturating_sub(*start);
+        *start = start.saturating_sub(n);
+        *end = end.saturating_sub(n);
+        end > start
+    });
+    count
+}
+
+impl<H> Drop for Blocks<'_, H> {
+    fn drop(&mut self) {
+        let Some(r) = self.requests.front().copied() else {
+            return;
+        };
+        // Less than the block: whole blocks are taken as they fill.
+        let held = self.buf.len().min(r.length as usize);
+        let made = take_made(&mut self.made, held);
+        #[allow(clippy::cast_possible_truncation)]
+        let received = (held - made) as u32;
+        if received > 0 {
+            let data = self.buf.split_to(held).freeze();
+            self.cut.lock().push(Cut {
+                block: PartialBlock {
+                    index: r.index,
+                    begin: r.begin,
+                    len: r.length,
+                    received,
+                },
+                data,
+            });
+        }
     }
 }
 

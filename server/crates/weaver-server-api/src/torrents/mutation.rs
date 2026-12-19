@@ -23,7 +23,8 @@ use crate::auth::{CallerScope, ControlGuard, graphql_error, invalid_input, not_f
 use crate::jobs::batch::MAX_QUEUE_BATCH_IDS;
 use crate::jobs::staging::{classify_upload, upload_refusal};
 use crate::jobs::types::{
-    CLIENT_REQUEST_ID_ATTRIBUTE_KEY, QueueBatchRefusal, QueueBatchResult, submit_metadata,
+    CLIENT_REQUEST_ID_ATTRIBUTE_KEY, QueueBatchRefusal, QueueBatchResult, SubmitMetadataError,
+    submit_metadata,
 };
 use crate::settings::types::SeedingPolicyInput;
 
@@ -49,9 +50,20 @@ fn action_refusal(error: &ActionError) -> (&'static str, String) {
             return (crate::observability::state_code(&error), error.to_string());
         }
         ActionError::Forbidden(_) => "FORBIDDEN",
+        ActionError::Conflict(_) => "CONFLICT",
         ActionError::Rename(refusal) => rename_code(refusal.code),
     };
     (code, error.to_string())
+}
+
+// Each of `urls` as a web seed URL (`web_seed_url`), or the first refusal.
+fn web_seed_urls(urls: &[String]) -> Result<Vec<String>> {
+    urls.iter()
+        .map(|url| {
+            weaver_server_core::torrents::service::trackers::web_seed_url(url)
+                .map_err(|refusal| graphql_error("INVALID_INPUT", refusal))
+        })
+        .collect()
 }
 
 // The code a refused rename answers with.
@@ -120,7 +132,7 @@ impl TorrentsMutation {
             .map(SeedingPolicyInput::into_policy)
             .transpose()?;
         let metadata = submit_metadata(input.attributes, input.client_request_id.clone())
-            .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+            .map_err(SubmitMetadataError::into_graphql)?;
         let request = AddRequest {
             source,
             category: input.category,
@@ -338,6 +350,22 @@ impl TorrentsMutation {
         changed_torrent(ctx, id).await
     }
 
+    /// Super-seed the torrent, or not. It super-seeds only while it holds
+    /// every piece, and a check that ends short of that turns it off.
+    #[graphql(guard = "ControlGuard")]
+    async fn set_torrent_super_seeding(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        super_seeding: bool,
+    ) -> Result<TorrentGql> {
+        service(ctx)?
+            .set_super_seeding(JobId(id), super_seeding)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
     /// Ban a peer's address from the torrent: an IP, or an IP and port
     /// whose port is ignored.
     #[graphql(guard = "ControlGuard")]
@@ -431,6 +459,61 @@ impl TorrentsMutation {
         changed_torrent(ctx, id).await
     }
 
+    /// Add `urls` to the torrent's web seeds; the ones it lists already are
+    /// left out. Each is percent-decoded and must parse with an http,
+    /// https or ftp scheme, else nothing is added (INVALID_INPUT).
+    #[graphql(guard = "ControlGuard")]
+    async fn add_torrent_web_seeds(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        urls: Vec<String>,
+    ) -> Result<TorrentGql> {
+        let urls = web_seed_urls(&urls)?;
+        service(ctx)?
+            .add_web_seeds(JobId(id), urls)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// Take `urls` out of the torrent's web seeds, read as
+    /// `addTorrentWebSeeds` reads them; one it does not list is let be.
+    #[graphql(guard = "ControlGuard")]
+    async fn remove_torrent_web_seeds(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        urls: Vec<String>,
+    ) -> Result<TorrentGql> {
+        let urls = web_seed_urls(&urls)?;
+        service(ctx)?
+            .remove_web_seeds(JobId(id), urls)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// List `newUrl` as a web seed in place of `origUrl`, both read as
+    /// `addTorrentWebSeeds` reads them. CONFLICT when they differ and the
+    /// torrent does not list `origUrl`.
+    #[graphql(guard = "ControlGuard")]
+    async fn edit_torrent_web_seed(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        orig_url: String,
+        new_url: String,
+    ) -> Result<TorrentGql> {
+        let [orig, new] = <[String; 2]>::try_from(web_seed_urls(&[orig_url, new_url])?)
+            .map_err(|_| graphql_error("INVALID_INPUT", "two web seed URLs are needed"))?;
+        service(ctx)?
+            .edit_web_seed(JobId(id), orig, new)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
     /// Announce now, to every tracker or to `tracker` alone.
     #[graphql(guard = "ControlGuard")]
     async fn reannounce_torrent(
@@ -494,6 +577,18 @@ impl TorrentsMutation {
         forced: bool,
     ) -> Result<QueueBatchResult> {
         set_torrents(ctx, &ids, TorrentSetting::Forced(forced)).await
+    }
+
+    /// Super-seed each torrent named, or not, as `setTorrentSuperSeeding`
+    /// sets one torrent's, as one unit.
+    #[graphql(guard = "ControlGuard")]
+    async fn set_torrents_super_seeding(
+        &self,
+        ctx: &Context<'_>,
+        ids: Vec<u64>,
+        super_seeding: bool,
+    ) -> Result<QueueBatchResult> {
+        set_torrents(ctx, &ids, TorrentSetting::SuperSeeding(super_seeding)).await
     }
 
     /// Set both of each named torrent's own limits in bytes per second, as
@@ -634,6 +729,7 @@ fn torrent_batch_result(
                 id: id.0,
                 code: code.to_owned(),
                 message,
+                reason: None,
             })
         })
         .collect();

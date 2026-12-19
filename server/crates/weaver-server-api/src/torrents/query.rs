@@ -95,6 +95,7 @@ async fn read_page(
         files: false,
         trackers: field.field("trackers").exists(),
         tags: field.field("tags").exists(),
+        attributes: false,
     };
     let pick = Pick {
         category: category.as_deref().map(CategoryPick::Named),
@@ -102,20 +103,25 @@ async fn read_page(
     };
     // The save path is read from the files: without them, from their
     // totals, which say whether it is one file with no folder.
-    if field.field("savePath").exists() {
-        return Ok(service(ctx)?
+    let mut items: Vec<TorrentGql> = if field.field("savePath").exists() {
+        service(ctx)?
             .picked_rows(pick, page(offset, limit), shown)
             .await
             .map_err(super::list_error)?
             .into_iter()
             .map(|(view, totals)| TorrentGql::of(view, totals.one_file))
-            .collect());
+            .collect()
+    } else {
+        service(ctx)?
+            .picked(pick, page(offset, limit), shown)
+            .await
+            .map_err(super::list_error)?
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    };
+    if field.field("magnetLink").exists() || field.field("webSeeds").exists() {
+        super::MagnetShare::share(&mut items);
     }
-    Ok(service(ctx)?
-        .picked(pick, page(offset, limit), shown)
-        .await
-        .map_err(super::list_error)?
-        .into_iter()
-        .map(Into::into)
-        .collect())
+    Ok(items)
 }

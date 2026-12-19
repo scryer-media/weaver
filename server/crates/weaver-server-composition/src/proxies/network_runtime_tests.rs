@@ -26,6 +26,8 @@ fn proxy() -> ProxyProfile {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: Default::default(),
     }
@@ -1261,6 +1263,192 @@ async fn a_route_seen_up_and_then_down_raises_route_down_once() {
     runtime.shutdown().await;
 }
 
+// A route through proxy `id` alone, with no direct fallback.
+fn via_proxy(id: u32) -> RoutingPolicy {
+    RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Proxy { id }],
+                direct_fallback: false,
+            },
+        }],
+        ..Default::default()
+    }
+}
+
+// An HTTP CONNECT proxy profile on a loopback port.
+fn connect_proxy(id: u32, port: u16) -> ProxyProfile {
+    ProxyProfile {
+        id,
+        name: format!("proxy-{id}"),
+        kind: ProxyKind::HttpConnect,
+        host: "127.0.0.1".into(),
+        port,
+        timeout_seconds: 30,
+        ..proxy()
+    }
+}
+
+// A loopback listener that is never served: a connection made to it waits
+// in its backlog, where `nothing_waits` finds it.
+fn idle_listener() -> std::net::TcpListener {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    listener
+}
+
+fn nothing_waits(listener: &std::net::TcpListener) -> bool {
+    matches!(
+        listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    )
+}
+
+fn loopback_target(listener: &std::net::TcpListener) -> Target {
+    Target {
+        host: "127.0.0.1".into(),
+        port: listener.local_addr().unwrap().port(),
+        purpose: Purpose::Probe,
+        addresses: Vec::new(),
+    }
+}
+
+// Without a saved posting route a server has no post dialer, and posts on
+// its download route; once one is saved it has one, on the posting route,
+// whose connections upload. Cleared, the route is revoked with it.
+#[tokio::test]
+async fn a_server_has_a_post_dialer_only_while_a_posting_route_is_saved() {
+    let runtime = NetworkRuntime::new(
+        Database::open_in_memory().unwrap(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let mut config = runtime.configuration.read().unwrap().clone();
+    config.consumers.insert(Consumer::Server(1).key());
+    config.profiles.insert(2, connect_proxy(2, 9));
+    runtime.apply_configuration(config.clone()).unwrap();
+    let timeout = Duration::from_secs(1);
+    assert!(runtime.nntp_post_dialer(1, 5, timeout).unwrap().is_none());
+    assert!(runtime.route(Consumer::Post(1), 5, timeout).is_err());
+    let download = runtime.nntp_dialer(1, 5, timeout).unwrap();
+    assert_eq!(
+        download.direction,
+        weaver_tunnel::pipe::NntpDirection::Download
+    );
+
+    let mut saved = config.clone();
+    saved.consumers.insert(Consumer::Post(1).key());
+    saved.policies.insert(Consumer::Post(1).key(), via_proxy(2));
+    runtime.apply_configuration(saved).unwrap();
+    let post = runtime.nntp_post_dialer(1, 5, timeout).unwrap().unwrap();
+    assert_eq!(post.direction, weaver_tunnel::pipe::NntpDirection::Upload);
+    assert_eq!(post.server, 1);
+    let route = runtime.route(Consumer::Post(1), 5, timeout).unwrap();
+    assert_eq!(
+        Arc::as_ptr(&post.inner) as *const (),
+        Arc::as_ptr(&route.weighted) as *const ()
+    );
+    assert_ne!(
+        Arc::as_ptr(&post.inner) as *const (),
+        Arc::as_ptr(&download.inner) as *const ()
+    );
+
+    runtime.apply_configuration(config).unwrap();
+    assert!(runtime.nntp_post_dialer(1, 5, timeout).unwrap().is_none());
+    assert!(runtime.route(Consumer::Post(1), 5, timeout).is_err());
+    runtime.shutdown().await;
+}
+
+// The download route goes by proxy A and the posting route by proxy B: a
+// post's connection leaves by B, and A is never dialled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_post_leaves_by_the_posting_route_and_not_the_download_route() {
+    let runtime = NetworkRuntime::new(
+        Database::open_in_memory().unwrap(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let origin = idle_listener();
+    let download_proxy = idle_listener();
+    let (posting_port, posting_proxy) = one_connect_proxy().await;
+    let mut config = runtime.configuration.read().unwrap().clone();
+    config.consumers.insert(Consumer::Server(1).key());
+    config.consumers.insert(Consumer::Post(1).key());
+    config.profiles.insert(
+        1,
+        connect_proxy(1, download_proxy.local_addr().unwrap().port()),
+    );
+    config.profiles.insert(2, connect_proxy(2, posting_port));
+    config
+        .policies
+        .insert(Consumer::Server(1).key(), via_proxy(1));
+    config
+        .policies
+        .insert(Consumer::Post(1).key(), via_proxy(2));
+    runtime.apply_configuration(config).unwrap();
+
+    let post = runtime
+        .nntp_post_dialer(1, 5, Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    let dialed = post.inner.dial(&loopback_target(&origin)).await.unwrap();
+    // The proxy reached the origin before it answered the CONNECT.
+    let (peer, _) = origin.accept().unwrap();
+    assert!(nothing_waits(&download_proxy), "the download route's proxy");
+    drop(peer);
+    drop(dialed);
+    posting_proxy.await.unwrap();
+    runtime.shutdown().await;
+}
+
+// Every leg of the posting route down and no direct fallback: the post
+// fails, and nothing reaches the server directly or by the download route,
+// which would allow it. The posting route's proxy is told down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_posting_route_that_is_down_fails_closed_and_is_told_down() {
+    use crate::proxies::{RouteChange, RouteKind};
+
+    let runtime = NetworkRuntime::new(
+        Database::open_in_memory().unwrap(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let mut events = runtime.route_health().unwrap().subscribe();
+    let origin = idle_listener();
+    let (posting_port, posting_proxy) = one_connect_proxy().await;
+    let mut config = runtime.configuration.read().unwrap().clone();
+    config.consumers.insert(Consumer::Server(1).key());
+    config.consumers.insert(Consumer::Post(1).key());
+    config.profiles.insert(2, connect_proxy(2, posting_port));
+    config
+        .policies
+        .insert(Consumer::Post(1).key(), via_proxy(2));
+    runtime.apply_configuration(config).unwrap();
+    let post = runtime
+        .nntp_post_dialer(1, 5, Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    let target = loopback_target(&origin);
+
+    // Seen up once; then the proxy is gone.
+    let dialed = post.inner.dial(&target).await.unwrap();
+    let (peer, _) = origin.accept().unwrap();
+    drop(peer);
+    drop(dialed);
+    posting_proxy.await.unwrap();
+
+    assert!(post.inner.dial(&target).await.is_err());
+    assert!(nothing_waits(&origin), "no post went another way");
+    let event = events.recv().await.unwrap();
+    assert_eq!(event.change, RouteChange::Down);
+    assert_eq!(event.kind, RouteKind::HttpConnect);
+    assert_eq!(event.name, "proxy-2");
+    assert_eq!(event.egress_id, SYSTEM_EGRESS_ID);
+    runtime.shutdown().await;
+}
+
 // A download quota that turns work away stops torrent downloads on its
 // egress and says so, though the bytes used stay short of the budget, as
 // reservations are taken at their estimate. A larger allowance lets them
@@ -1780,6 +1968,7 @@ async fn a_wireguard_chain_downloads_four_concurrent_bulk_streams() {
                         server: 1,
                         leg: 0,
                         probing: false,
+                        direction: weaver_tunnel::pipe::NntpDirection::Download,
                     },
                     addresses: Vec::new(),
                 })
@@ -2061,6 +2250,9 @@ fn a_held_share_on_an_out_of_quota_leg_leaves_no_leg_in_quota() {
 #[path = "network_test_via_tests.rs"]
 mod via;
 
+#[path = "network_i2p_tests.rs"]
+mod i2p;
+
 // Torrent scopes whose routes resolve to one leg share its session, so they
 // share its stage: it outlives the removal of one scope and goes with the
 // last. Servers on one leg each keep their own.
@@ -2204,6 +2396,19 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
     };
     assert_eq!(warning(&runtime, torrent), None);
 
+    let kept = || {
+        let map = runtime.session_sockets.lock().unwrap();
+        let (_, sockets, _) = map.values().next().unwrap();
+        sockets.budget().unwrap().torrent_kept
+    };
+    let base = kept();
+    runtime.reserve_webrtc_ports(true);
+    assert_eq!(kept(), base + 4 * datagram_bytes(1420));
+    runtime.apply_configuration(config.clone()).unwrap();
+    assert_eq!(kept(), base + 4 * datagram_bytes(1420));
+    runtime.reserve_webrtc_ports(false);
+    assert_eq!(kept(), base);
+
     budget(&mut config, 2000);
     runtime.apply_configuration(config).unwrap();
     let over = "Usenet servers ask 2001 connections of WireGuard proxy 1 on egress 0, 258 MiB, and the tunnel keeps 328 MiB for itself, over the 516 MiB it holds; usenet is held to 1461.";
@@ -2212,6 +2417,12 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
         warning(&runtime, Consumer::Server(1)).as_deref(),
         Some(over)
     );
+    runtime.reserve_webrtc_ports(true);
+    let adjusted = warning(&runtime, torrent).unwrap();
+    assert_ne!(adjusted, over);
+    assert_eq!(adjusted.matches("Usenet servers ask").count(), 1);
+    runtime.reserve_webrtc_ports(false);
+    assert_eq!(warning(&runtime, torrent).as_deref(), Some(over));
     runtime.shutdown().await;
 }
 

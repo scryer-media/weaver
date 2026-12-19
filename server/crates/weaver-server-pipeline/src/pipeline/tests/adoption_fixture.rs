@@ -127,7 +127,8 @@ fn spec_for_posts(posts: &[Post], existing_dir: &Path) -> JobSpec {
         metadata: vec![(
             EXISTING_DIR_ATTRIBUTE_KEY.to_string(),
             canonical.to_str().unwrap().to_owned(),
-        )],
+        )]
+        .into(),
     }
 }
 
@@ -156,7 +157,7 @@ async fn insert_queued_job(
             output_dir: working_dir.clone(),
             created_at: 0,
             category: spec.category.clone(),
-            metadata: spec.metadata.clone(),
+            metadata: spec.metadata.to_vec(),
             status: "downloading",
             download_state: "downloading",
             post_state: "idle",
@@ -196,6 +197,7 @@ async fn insert_queued_job(
             delivered: None,
             delivery_left_behind: Vec::new(),
             delivery_source: None,
+            delivery_recovery_named: None,
             working_dir: working_dir.clone(),
             downloaded_bytes: 0,
             checkpointed_download_bytes: 0,
@@ -251,6 +253,7 @@ fn decode_result_for(posts: &[Post], segment_id: SegmentId) -> DecodeResult {
         yenc_name: post.name.clone(),
         checkpoint_plan: weaver_yenc::CheckpointPlan::None,
         segments: vec![segment],
+        hashed: Default::default(),
     }
 }
 

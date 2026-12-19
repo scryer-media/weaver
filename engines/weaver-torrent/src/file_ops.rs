@@ -19,6 +19,7 @@ use crate::core::{
     merkle::BLOCK_SIZE,
     torrent_metainfo::ValidatedTorrentMetaV1Info,
 };
+use crate::create::MadeHashes;
 use crate::peer_protocol::{DoubleBufHelper, Piece};
 use crate::session_stats::check::CHECK_STATS;
 use crate::sha1w::{ISha1, ISha256, Sha1, Sha256};
@@ -68,7 +69,7 @@ pub(crate) fn inconsistent_hashes(piece: ValidPieceIndex) -> anyhow::Error {
 /// its v1 hash, and SHA-256 over each 16 KiB block of its file's share,
 /// the padding after the file left out, for its v2 hash (libtorrent
 /// `disk_io_thread` `hash` job).
-struct PieceDigest {
+pub(crate) struct PieceDigest {
     v1: Option<Sha1>,
     v2: Option<BlockDigest>,
 }
@@ -82,7 +83,24 @@ struct BlockDigest {
 }
 
 impl PieceDigest {
-    fn update(&mut self, buf: &[u8]) {
+    /// A digest with a v1 hash when `v1`, and a v2 hash over the first
+    /// `v2_share` bytes when given, its block hashes pushed onto `blocks`
+    /// (emptied first), so that a caller hashing piece after piece reuses
+    /// one vector.
+    pub(crate) fn new(v1: bool, v2_share: Option<u64>, mut blocks: Vec<Id32>) -> Self {
+        blocks.clear();
+        Self {
+            v1: v1.then(Sha1::new),
+            v2: v2_share.map(|share| BlockDigest {
+                share,
+                block: Sha256::new(),
+                in_block: 0,
+                blocks,
+            }),
+        }
+    }
+
+    pub(crate) fn update(&mut self, buf: &[u8]) {
         if let Some(v1) = &mut self.v1 {
             v1.update(buf);
         }
@@ -109,7 +127,7 @@ impl PieceDigest {
         }
     }
 
-    fn finish(self) -> (Option<[u8; 20]>, Option<Vec<Id32>>) {
+    pub(crate) fn finish(self) -> (Option<[u8; 20]>, Option<Vec<Id32>>) {
         let v2 = self.v2.map(|mut v2| {
             if v2.in_block > 0 {
                 v2.blocks.push(Id32::new(v2.block.finish()));
@@ -243,8 +261,8 @@ impl<'o, 'a> PieceReader<'o, 'a> {
     /// on is needed. Any other miss fails that piece alone (libtorrent
     /// `torrent::on_piece_hashed` skips the rest of a file only on eof, a
     /// missing file or a file too short), but for a read refused because
-    /// the files are shut ([`FilesShut`]), which is an error: it ends the
-    /// check.
+    /// the files are shut ([`FilesShut`]) or a wait for a turn that was
+    /// stopped, which are errors: either ends the check.
     pub(crate) fn read(
         &mut self,
         piece: ValidPieceIndex,
@@ -252,7 +270,7 @@ impl<'o, 'a> PieceReader<'o, 'a> {
         into: &mut [u8],
     ) -> anyhow::Result<bool> {
         self.tell(piece, from);
-        let _turn = self.turns.map(ReadTurns::wait_here);
+        let _turn = self.turns.map(ReadTurns::wait_here).transpose()?;
         let mut filled = 0;
         for span in self.ops.piece_spans(piece, from, into.len()) {
             if span.at >= self.broken[span.file] {
@@ -263,8 +281,10 @@ impl<'o, 'a> PieceReader<'o, 'a> {
                 .context("broken torrent metadata")?;
             if let Err(err) = self.ops.read_span(&span, share, self.ends[span.file]) {
                 debug!(
-                    "error reading from file {} ({:?}) at {}: {err:#}",
-                    span.file, span.info.relative_filename, span.at
+                    file = span.file,
+                    offset = span.at,
+                    kind = ?err.downcast_ref::<std::io::Error>().map(std::io::Error::kind),
+                    "error reading from file"
                 );
                 // Files shut to reads say nothing of the piece: the check
                 // ends here, and finds no piece missing on a read it was
@@ -448,6 +468,16 @@ impl HeldPiece {
 ///
 /// The check of a single piece (a seed-mode piece a peer asks for, a
 /// resumed torrent's pieces) holds one buffer of at most `slice`.
+///
+/// Making a new torrent on a volume that does not read whole pieces has
+/// no reader and no line: each of its threads claims a run of pieces, of
+/// at least `slice` bytes, reads it into a buffer of its own and hashes
+/// it there ([`crate::create::hash()`]). Each thread holds one buffer of
+/// `slice` bytes and the block hashes of one piece, 32 bytes for each
+/// 16 KiB of a piece, so making holds `threads × (slice + piece / 512)`
+/// bytes while it reads (2.3 MiB on 9 threads at 1 MiB pieces, 4.5 MiB at
+/// 128 MiB pieces), beside the hashes it makes: 20 bytes a piece for
+/// v1, 32 for v2.
 #[derive(Clone, Copy)]
 pub(crate) struct CheckMemory {
     pub(crate) slice: usize,
@@ -652,6 +682,9 @@ pub(crate) struct FileOps<'a> {
     files: &'a dyn TorrentStorage,
     file_infos: &'a FileInfos,
     disable_v1_hashes: bool,
+    /// Set when the check makes the torrent's hashes rather than checks
+    /// against them.
+    made: Option<&'a MadeHashes>,
 }
 
 impl<'a> FileOps<'a> {
@@ -676,6 +709,21 @@ impl<'a> FileOps<'a> {
             files,
             file_infos: &metadata.file_infos,
             disable_v1_hashes,
+            made: None,
+        }
+    }
+
+    /// Ops whose check makes the hashes of the torrent `metadata` lays out
+    /// into `made`, whatever hashes `metadata` holds: every piece read
+    /// whole counts as had.
+    pub(crate) fn making(
+        metadata: &'a TorrentMetadata,
+        files: &'a dyn TorrentStorage,
+        made: &'a MadeHashes,
+    ) -> Self {
+        Self {
+            made: Some(made),
+            ..Self::new(metadata, files, false)
         }
     }
 
@@ -685,7 +733,9 @@ impl<'a> FileOps<'a> {
     /// and `torrent::start_checking`, `disable_v1_hashes`).
     fn digest(&self, piece: ValidPieceIndex) -> PieceDigest {
         let v2 = self.metadata.v2.as_ref().and_then(|v2| {
-            v2.expected(piece.get())?;
+            if self.made.is_none() {
+                v2.expected(piece.get())?;
+            }
             Some(BlockDigest {
                 share: v2.share(piece.get())?,
                 block: Sha256::new(),
@@ -1125,6 +1175,17 @@ impl<'a> FileOps<'a> {
     /// Whether the piece `digest` hashed is the torrent's, for a check of
     /// what is on disk.
     fn had(&self, piece: ValidPieceIndex, digest: PieceDigest) -> anyhow::Result<bool> {
+        if let Some(made) = self.made {
+            let (v1, blocks) = digest.finish();
+            let v2 = blocks.and_then(|blocks| {
+                self.metadata
+                    .v2
+                    .as_ref()?
+                    .piece_root_of(piece.get(), &blocks)
+            });
+            made.record(&[(piece.get(), v1, v2)]);
+            return Ok(true);
+        }
         // A piece whose v1 hash fails is not checked against v2: its data
         // is most likely missing (libtorrent `torrent::on_piece_hashed`).
         let (v1, v2) = self.hashes_match(piece, digest);

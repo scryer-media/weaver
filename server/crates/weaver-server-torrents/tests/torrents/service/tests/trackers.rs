@@ -7,6 +7,16 @@ use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::saved_peers::{PeersDelta, PeersSaved};
+
+// The save of `peers` as all of `job_id`'s, as one over nothing known
+// writes it.
+fn whole(job_id: JobId, peers: &ResumePeers) -> PeersDelta {
+    PeersSaved::unknown()
+        .delta(i64::try_from(job_id.0).unwrap(), peers)
+        .unwrap()
+        .0
+}
 
 // The list of torrents carries each torrent's trackers, the same rows its
 // own view does, and no other torrent's.
@@ -186,6 +196,7 @@ async fn a_tracker_rules_client_names_its_torrents() {
                 client: Some(Client::QBittorrent),
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -279,10 +290,14 @@ async fn a_torrents_saved_peers_and_bans_outlive_a_restart() {
     );
     let saved = ResumePeers {
         peers: vec!["127.0.0.2:6881".parse().unwrap()],
-        banned: vec!["127.0.0.3".parse().unwrap()],
+        banned: vec![weaver_torrent::Ban::Address("127.0.0.3".parse().unwrap())],
         found: Vec::new(),
     };
-    assert!(rig.db.save_torrent_peers(job_id, &saved).unwrap());
+    assert!(
+        rig.db
+            .save_torrent_peers(job_id, &whole(job_id, &saved))
+            .unwrap()
+    );
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
     reopen(&again).await;
@@ -351,8 +366,11 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
         .await
         .resume_peers()
         .unwrap();
-    assert_eq!(held.banned, [in_session]);
-    assert_eq!(rig.db.torrent_peers(job_id).unwrap().banned, [in_session]);
+    assert_eq!(held.banned, [weaver_torrent::Ban::Operator(in_session)]);
+    assert_eq!(
+        rig.db.torrent_peers(job_id).unwrap().banned,
+        [weaver_torrent::Ban::Operator(in_session)]
+    );
     rig.service.stop().await;
     // Two peers it knows of when it next starts, beside the ban written.
     let mut known = rig.db.torrent_peers(job_id).unwrap();
@@ -360,7 +378,11 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
         "127.0.0.4:6881".parse().unwrap(),
         "127.0.0.5:6881".parse().unwrap(),
     ];
-    assert!(rig.db.save_torrent_peers(job_id, &known).unwrap());
+    assert!(
+        rig.db
+            .save_torrent_peers(job_id, &whole(job_id, &known))
+            .unwrap()
+    );
 
     // The ban made in the session holds in the next one.
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
@@ -371,7 +393,7 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
             .resume_peers()
             .unwrap()
             .banned,
-        [in_session]
+        [weaver_torrent::Ban::Operator(in_session)]
     );
 
     // In no session: torrents are off.
@@ -383,7 +405,10 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
     again.ban_peers(job_id, &[off]).await.unwrap();
     let saved = ResumePeers {
         peers: vec!["127.0.0.5:6881".parse().unwrap()],
-        banned: vec![in_session, off],
+        banned: vec![
+            weaver_torrent::Ban::Operator(in_session),
+            weaver_torrent::Ban::Operator(off),
+        ],
         found: Vec::new(),
     };
     assert_eq!(rig.db.torrent_peers(job_id).unwrap(), saved);
@@ -419,17 +444,148 @@ async fn a_ban_made_in_no_session_holds_once_the_torrent_is_in_one() {
         .unwrap();
     let early: IpAddr = "127.0.0.6".parse().unwrap();
     rig.service.ban_peers(job_id, &[early]).await.unwrap();
-    assert_eq!(rig.db.torrent_peers(job_id).unwrap().banned, [early]);
+    assert_eq!(
+        rig.db.torrent_peers(job_id).unwrap().banned,
+        [weaver_torrent::Ban::Operator(early)]
+    );
     rig.routes.set_down(None);
     on_loopback(&rig.routes);
-    rig.service.attach(job_id, None).await;
+    rig.service.attach(job_id).await;
     assert_eq!(
         handle_of(&rig.service, job_id)
             .await
             .resume_peers()
             .unwrap()
             .banned,
-        [early]
+        [weaver_torrent::Ban::Operator(early)]
+    );
+    rig.service.stop().await;
+}
+
+// The operator holds at most MAX_OPERATOR_BANS addresses banned on a
+// torrent. A ban of one torrent, or of many, that would pass it on any of
+// them is refused as invalid input naming the bound, and nothing of it is
+// banned or written on any torrent; in a session or in none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_operators_bans_past_the_bound_are_refused_whole() {
+    use std::net::IpAddr;
+    use weaver_torrent::MAX_OPERATOR_BANS;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let mut jobs = Vec::new();
+    for (name, n) in [("set", 1), ("other", 2)] {
+        jobs.push(
+            rig.service
+                .add_opened(AddRequest {
+                    paused: true,
+                    ..request(AddSource::Metainfo(plain(name, n)))
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    let (full, other) = (jobs[0], jobs[1]);
+    let ip = |n: usize| -> IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let first: Vec<IpAddr> = (0..MAX_OPERATOR_BANS - 1).map(ip).collect();
+    rig.service.ban_peers(full, &first).await.unwrap();
+    let held = rig.db.torrent_peers(full).unwrap();
+    assert_eq!(held.banned.len(), MAX_OPERATOR_BANS - 1);
+    let refused = |result: Result<(), ActionError>| match result {
+        Err(ActionError::Invalid(why)) => assert!(why.contains(&MAX_OPERATOR_BANS.to_string())),
+        other => panic!("not refused: {other:?}"),
+    };
+
+    let two = [ip(MAX_OPERATOR_BANS), ip(MAX_OPERATOR_BANS + 1)];
+    refused(rig.service.ban_peers(full, &two).await);
+    refused(rig.service.ban_peers_many(&jobs, &two).await);
+    for (job_id, banned) in [(full, held.banned.len()), (other, 0)] {
+        let handle = handle_of(&rig.service, job_id).await;
+        assert_eq!(handle.resume_peers().unwrap().banned.len(), banned);
+        assert_eq!(rig.db.torrent_peers(job_id).unwrap().banned.len(), banned);
+    }
+    // Within the bound, every torrent named is banned.
+    rig.service.ban_peers_many(&jobs, &two[..1]).await.unwrap();
+    assert_eq!(
+        rig.db.torrent_peers(full).unwrap().banned.len(),
+        MAX_OPERATOR_BANS
+    );
+    assert_eq!(
+        rig.db.torrent_peers(other).unwrap().banned,
+        [weaver_torrent::Ban::Operator(two[0])]
+    );
+
+    // In no session the saved list is held to the same bound.
+    let mut settings = rig.service.settings();
+    settings.torrent.enabled = false;
+    rig.service.set_settings(settings).await;
+    refused(rig.service.ban_peers(full, &two[1..]).await);
+    assert_eq!(
+        rig.db.torrent_peers(full).unwrap().banned.len(),
+        MAX_OPERATOR_BANS
+    );
+    rig.service.ban_peers(full, &two[..1]).await.unwrap();
+    rig.service.stop().await;
+}
+
+// A ban of many torrents counts each one's bans as its session holds them:
+// with a ban the session holds and the service has not taken from it, a
+// ban past the bound is refused with nothing banned on any torrent, the
+// one checked first included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_of_many_counts_the_sessions_bans() {
+    use std::net::IpAddr;
+    use weaver_torrent::MAX_OPERATOR_BANS;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let mut jobs = Vec::new();
+    for (name, n) in [("other", 2), ("set", 1)] {
+        jobs.push(
+            rig.service
+                .add_opened(AddRequest {
+                    paused: true,
+                    ..request(AddSource::Metainfo(plain(name, n)))
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    let (other, full) = (jobs[0], jobs[1]);
+    let ip = |n: usize| -> IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let first: Vec<IpAddr> = (0..MAX_OPERATOR_BANS - 1).map(ip).collect();
+    rig.service.ban_peers(full, &first).await.unwrap();
+    // One more made on the session alone: it holds the bound.
+    handle_of(&rig.service, full)
+        .await
+        .try_ban_peers(&[ip(MAX_OPERATOR_BANS)])
+        .unwrap();
+
+    let result = rig
+        .service
+        .ban_peers_many(&jobs, &[ip(MAX_OPERATOR_BANS + 1)])
+        .await;
+    assert!(
+        matches!(&result, Err(ActionError::Invalid(why)) if why.contains(&MAX_OPERATOR_BANS.to_string())),
+        "{result:?}"
+    );
+    for (job_id, banned) in [(other, 0), (full, MAX_OPERATOR_BANS)] {
+        let held = handle_of(&rig.service, job_id)
+            .await
+            .resume_peers()
+            .unwrap();
+        assert_eq!(held.banned.len(), banned);
+    }
+    assert!(rig.db.torrent_peers(other).unwrap().banned.is_empty());
+    assert_eq!(
+        rig.db.torrent_peers(full).unwrap().banned.len(),
+        MAX_OPERATOR_BANS - 1
     );
     rig.service.stop().await;
 }
@@ -514,13 +670,16 @@ async fn a_tracker_a_torrent_names_twice_is_held_as_it_is_stored() {
 // Each torrent's trackers are held with it, and a boot reads the last
 // torrent's key, then, once a page of torrents, the bytes each takes and
 // each torrent table a restore and an attach read: the torrents' rows,
-// their metainfo, their trackers', their counters', their files' times and their history's. A boot of no torrent reads the key alone. From then on
+// their attributes and file names, their metainfo, the web seeds the
+// operator named, their trackers', their counters', their files' times and
+// their history's. A boot of no torrent
+// reads the key alone. From then on
 // publishing, listing, viewing and matching the tracker rules again read
 // none, whether one torrent is live or fifty.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn torrents_list_their_trackers_from_memory_after_one_boot_read() {
     // Fewer torrents than a page holds, so one page.
-    const BOOT_READS: usize = 9;
+    const BOOT_READS: usize = 12;
     let a = "http://a.invalid/announce";
     let reads = |db: &Database| db.torrent_reads.load(std::sync::atomic::Ordering::Relaxed);
     for count in [1, 50] {
@@ -563,7 +722,7 @@ async fn torrents_list_their_trackers_from_memory_after_one_boot_read() {
             .await
             .unwrap();
         rig.service
-            .resolved(magnet, Bytes::from(bytes), &[], None)
+            .resolved(magnet, Bytes::from(bytes), &[], Default::default())
             .await
             .unwrap();
         jobs.push(magnet);
@@ -857,6 +1016,7 @@ async fn the_rule_a_tracker_edit_picks_is_the_one_a_restart_reads() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -924,7 +1084,7 @@ async fn a_tracker_edit_racing_an_attach_reaches_the_session() {
     rig.service.drop_idle_sessions().await;
     rig.routes.unanswered.send_replace(true);
 
-    let mut attach = std::pin::pin!(rig.service.attach(job_id, None));
+    let mut attach = std::pin::pin!(rig.service.attach(job_id));
     let first = std::future::poll_fn(|cx| Poll::Ready(attach.as_mut().poll(cx))).await;
     assert!(first.is_pending(), "the session took the torrent at once");
     assert!(
@@ -1163,7 +1323,7 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
     std::fs::create_dir_all(&free).unwrap();
     {
         let (at, theirs) = (free.join("a.bin"), strangers(&data));
-        *locked(&crate::torrents::service::MOVE_BEGIN_MEETS) =
+        *locked(&rig.service.inner.holds.seams.move_begin_meets) =
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
     let held = move_held_before_its_check(&rig, job_id, &free).await;
@@ -1193,23 +1353,6 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
         after.extend(heard.event);
     }
     assert_eq!(after, ["stopped"], "only the shutdown's");
-}
-
-// Once no announce of the torrent's session waits for its answer and a
-// tracker has answered one. Asked after an announce was heard, it says that
-// announce's answer is taken: a tracker is sent no `stopped` while its last
-// announce waits (see `TrackerList::stop`).
-async fn announces_answered(service: &TorrentService, job_id: JobId) {
-    trackers_once(service, job_id, |announces| {
-        announces.iter().all(|announce| !announce.in_flight)
-            && announces.iter().any(|announce| {
-                announce
-                    .last
-                    .as_ref()
-                    .is_some_and(|last| last.result.is_ok())
-            })
-    })
-    .await;
 }
 
 // The next announce heard that carries an event.
@@ -1280,7 +1423,8 @@ async fn a_rule_saved_later_renames_a_running_torrent() {
     let started = next_event(&mut announces).await;
     assert_eq!(started.event.as_deref(), Some("started"));
     assert!(started.peer_id.starts_with("-WV"), "{started:?}");
-    started_accepted(&rig.service, job_id).await;
+    // No announce waits for its answer, so the stop below owes `stopped`.
+    announces_answered(&rig.service, job_id).await;
 
     let rule = rig
         .db
@@ -1298,6 +1442,7 @@ async fn a_rule_saved_later_renames_a_running_torrent() {
                 client: Some(Client::QBittorrent),
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -1785,6 +1930,63 @@ async fn a_torrent_that_wants_nothing_completes_without_completed_and_completes_
             .len(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_replacement_preserves_the_run_during_a_resume_write() {
+    let (url, mut announces) = heard_tracker(&[]).await;
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("active", 3)))
+        })
+        .await
+        .unwrap();
+    tracked(&rig.service, job, &url).await;
+    rig.service.resume(job).await.unwrap();
+    let started = next_event(&mut announces).await;
+    assert_eq!(started.event.as_deref(), Some("started"));
+    announces_answered(&rig.service, job).await;
+
+    let mut settings = rig.service.settings();
+    settings.torrent.webrtc = true;
+    settings.torrent.stun_server.clear();
+    rig.service.set_settings(settings).await;
+    rig.service.inner.sessions.settled().await;
+    let key = rig.routes.plan(TorrentScope::Default).key;
+    assert!(rig.service.inner.sessions.outdated().await.contains(&key));
+
+    let (reached, at) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.intents.set(reached, released);
+    let service = rig.service.clone();
+    let resume = tokio::spawn(async move {
+        service
+            .act_many(vec![(job, crate::jobs::handle::QueueAction::Resume)])
+            .await
+    });
+    at.await.unwrap();
+    rig.service.follow_routes().await;
+    assert!(
+        rig.service
+            .inner
+            .sessions
+            .running()
+            .await
+            .contains_key(&key),
+        "the old session closed before the running torrent could hand over"
+    );
+    go_on.send(()).unwrap();
+    assert!(matches!(resume.await.unwrap().get(&job), Some(Ok(()))));
+    rig.service.follow_routes().await;
+    let next = announces.recv().await.unwrap();
+    assert_eq!(next.event, None);
+    assert_eq!(next.identity(), started.identity());
+    rig.service.stop().await;
 }
 
 // A torrent whose route changes while its old leg stands goes on over the
@@ -2319,4 +2521,142 @@ async fn a_torrent_whose_secrets_do_not_decrypt_is_held_with_why() {
     );
     assert_eq!(rig.db.list_torrent_trackers(job_id).unwrap(), kept);
     again.stop().await;
+}
+
+// Each change of a torrent's I2P mark in its row, counted by a trigger: a
+// statement that changes no row's mark counts none.
+fn count_i2p_writes(db: &Database) {
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "CREATE TABLE i2p_writes (job_id INTEGER NOT NULL)",
+            &[],
+        )
+        .await?;
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "CREATE TRIGGER count_i2p_writes AFTER UPDATE OF i2p ON torrents \
+             BEGIN INSERT INTO i2p_writes (job_id) VALUES (NEW.job_id); END",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn i2p_writes(db: &Database) -> i64 {
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        let row = SqlRuntime::fetch_optional(
+            datastore.read_exec(),
+            "SELECT COUNT(*) AS n FROM i2p_writes",
+            &[],
+        )
+        .await?
+        .expect("a count");
+        row.i64("n")
+    })
+    .unwrap()
+}
+
+// A tracker on I2P an edit adds puts the torrent on I2P in its row, once;
+// an edit that leaves the mark as it is writes nothing. Restarted after
+// that tracker is removed, it joins its session on I2P all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_put_on_i2p_by_a_tracker_edit_stays_on_it_across_a_restart() {
+    let a = "http://a.invalid/announce";
+    let b = "http://b.invalid/announce";
+    let hidden = "http://tracker.i2p/announce";
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(announcing(&plain("marked", 3), a)))
+        })
+        .await
+        .unwrap();
+    count_i2p_writes(&rig.db);
+    let marked = || rig.db.get_torrent(job_id).unwrap().unwrap().i2p;
+    assert!(!marked());
+
+    // A tracker off I2P leaves it off.
+    rig.service
+        .add_trackers(job_id, vec![vec![b.into()]])
+        .await
+        .unwrap();
+    assert!(!handle_of(&rig.service, job_id).await.is_i2p());
+    assert!(!marked());
+    assert_eq!(i2p_writes(&rig.db), 0);
+
+    rig.service
+        .add_trackers(job_id, vec![vec![hidden.into()]])
+        .await
+        .unwrap();
+    assert!(handle_of(&rig.service, job_id).await.is_i2p());
+    assert!(marked());
+    assert_eq!(i2p_writes(&rig.db), 1);
+
+    // Marked already, neither edit writes it again.
+    rig.service
+        .remove_trackers(job_id, &[hidden.into()])
+        .await
+        .unwrap();
+    rig.service
+        .add_trackers_many(&[job_id], &[vec!["http://other.i2p/announce".into()]])
+        .await;
+    rig.service
+        .remove_trackers_many(&[job_id], &["http://other.i2p/announce".into()])
+        .await;
+    assert!(marked());
+    assert_eq!(i2p_writes(&rig.db), 1);
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    let listed: Vec<String> = listed_trackers(&again, job_id)
+        .await
+        .into_iter()
+        .map(|(_, url, _)| url)
+        .collect();
+    assert_eq!(listed, [a, b]);
+    assert!(handle_of(&again, job_id).await.is_i2p());
+    again.stop().await;
+}
+
+// Edits of many torrents put on I2P only those a tracker on I2P reached,
+// in one write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tracker_edit_of_many_marks_only_the_torrents_it_puts_on_i2p() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let mut job_ids = Vec::new();
+    for seed in [4, 5] {
+        job_ids.push(
+            rig.service
+                .add_opened(AddRequest {
+                    paused: true,
+                    ..request(AddSource::Metainfo(plain(&format!("many{seed}"), seed)))
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    count_i2p_writes(&rig.db);
+    let outcome = rig
+        .service
+        .add_trackers_many(&job_ids[..1], &[vec!["http://tracker.i2p/announce".into()]])
+        .await;
+    assert_eq!(outcome.get(&job_ids[0]), Some(&Ok(())));
+    assert!(rig.db.get_torrent(job_ids[0]).unwrap().unwrap().i2p);
+    assert!(!rig.db.get_torrent(job_ids[1]).unwrap().unwrap().i2p);
+    assert_eq!(i2p_writes(&rig.db), 1);
+    rig.service.stop().await;
 }

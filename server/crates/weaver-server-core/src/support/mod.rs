@@ -119,9 +119,20 @@ pub fn analyze_torrent_bytes(
     environment: &ReportEnvironment,
     now_epoch_secs: u64,
 ) -> Result<SupportReport, SupportReportError> {
+    analyze_torrent_bytes_with_service(bytes, environment, now_epoch_secs, None)
+}
+
+pub fn analyze_torrent_bytes_with_service(
+    bytes: &[u8],
+    environment: &ReportEnvironment,
+    now_epoch_secs: u64,
+    service: Option<&TorrentService>,
+) -> Result<SupportReport, SupportReportError> {
     let report = weaver_torrent::analysis::analyze_metainfo(bytes, now_epoch_secs)
         .map_err(torrent::analysis_error)?
         .with_weaver_version(environment.weaver_version);
+    let enabled = service.is_some_and(|s| s.analysis_webrtc(&report));
+    let report = report.with_webrtc(enabled);
     Ok(torrent::render(&report, None, environment))
 }
 
@@ -131,9 +142,20 @@ pub fn analyze_magnet(
     environment: &ReportEnvironment,
     now_epoch_secs: u64,
 ) -> Result<SupportReport, SupportReportError> {
+    analyze_magnet_with_service(link, environment, now_epoch_secs, None)
+}
+
+pub fn analyze_magnet_with_service(
+    link: &str,
+    environment: &ReportEnvironment,
+    now_epoch_secs: u64,
+    service: Option<&TorrentService>,
+) -> Result<SupportReport, SupportReportError> {
     let report = weaver_torrent::analysis::analyze_magnet_link(link, now_epoch_secs)
         .map_err(torrent::analysis_error)?
         .with_weaver_version(environment.weaver_version);
+    let enabled = service.is_some_and(|s| s.analysis_webrtc(&report));
+    let report = report.with_webrtc(enabled);
     Ok(torrent::render(&report, None, environment))
 }
 

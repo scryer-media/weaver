@@ -11,11 +11,17 @@ use url::Url;
 use crate::core::net::NamedBy;
 
 /// A tracker a torrent announces to, and who named it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Tracker {
     pub url: Url,
     #[serde(default)]
     pub named_by: NamedBy,
+}
+
+impl std::fmt::Debug for Tracker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&super::redacted_tracker_url(self.url.as_str()))
+    }
 }
 
 impl Tracker {

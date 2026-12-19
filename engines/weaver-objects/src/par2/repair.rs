@@ -30,6 +30,7 @@ use weaver_graph::recovery::{MemberAccess, RepairOutcome, SharedRead};
 use weaver_graph::{ByteRange, MemberId, SliceVerdict, Storage};
 
 use super::evidence::Evidence;
+use super::hashing::{Hashers, Ruled};
 use super::sets::{Length, Location, SetState};
 use crate::elimination::by_elimination;
 use crate::grid::Grid;
@@ -108,6 +109,8 @@ thread_local! {
     pub(super) static SIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // The workers the last check on this thread spread over.
     pub(super) static WORKERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Slices read back and checked by their MD5 on this thread.
+    pub(super) static MD5_SLICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 // Whether a test asked for whole-slice repair only.
@@ -121,8 +124,47 @@ fn whole_only() -> bool {
     false
 }
 
+// What the members' articles ruled of their slices as they were decoded,
+// for the set `key`.
+#[derive(Clone, Copy)]
+pub(super) struct Decoded<'a> {
+    hashers: &'a Hashers,
+    key: [u8; 16],
+}
+
+impl<'a> Decoded<'a> {
+    pub(super) fn of(hashers: &'a Hashers, key: [u8; 16]) -> Self {
+        Self { hashers, key }
+    }
+
+    fn ruled(self, member: MemberId) -> Option<&'a Ruled> {
+        self.hashers.ruled(&self.key, member)
+    }
+}
+
+// The slice verdicts of `file`, bound to `member`: the checksums', with what
+// decoding ruled over them, and whether that proves every slice intact.
+fn verdicts_of(
+    evidence: &Evidence,
+    decoded: Option<Decoded<'_>>,
+    member: MemberId,
+) -> (Vec<SliceVerdict>, bool) {
+    let mut verdicts: Vec<SliceVerdict> = evidence.vetoed().collect();
+    match decoded.and_then(|decoded| decoded.ruled(member)) {
+        Some(ruled) => {
+            ruled.over(&mut verdicts);
+            let proven = evidence.exact
+                && verdicts
+                    .iter()
+                    .all(|verdict| *verdict == SliceVerdict::Intact);
+            (verdicts, proven)
+        }
+        None => (verdicts, evidence.is_proven()),
+    }
+}
+
 pub(super) fn repair_set(
-    state: &mut SetState,
+    (state, decoded): (&mut SetState, Option<Decoded<'_>>),
     grid: &Grid,
     coming: u64,
     memory_limit: usize,
@@ -155,7 +197,7 @@ pub(super) fn repair_set(
     let began = std::time::Instant::now();
     let mut side_by_side = check_side_by_side(
         index,
-        state,
+        (state, decoded),
         grid,
         (storage, checking),
         access,
@@ -175,6 +217,8 @@ pub(super) fn repair_set(
                 checking,
                 checked: &mut side_by_side,
                 narrow,
+                decoded,
+                blake3: state.blake3().map(|index| &**index),
             };
             (
                 *file,
@@ -603,6 +647,8 @@ fn slice_validity(
         checking,
         checked,
         narrow,
+        decoded,
+        blake3,
     } = reading;
     let count = index.file_description(&file).map_or(0, |description| {
         index.slice_count_for_file(description.length)
@@ -629,10 +675,10 @@ fn slice_validity(
         member,
         access.length(member),
     );
-    if evidence.is_proven() {
+    let (verdicts, intact) = verdicts_of(&evidence, *decoded, member);
+    if intact {
         return vec![true; count];
     }
-    let verdicts: Vec<SliceVerdict> = evidence.vetoed().collect();
     let checked = if let Some(found) = checked.remove(&file) {
         found
     } else if index
@@ -641,7 +687,7 @@ fn slice_validity(
     {
         check_slices(
             index,
-            file,
+            (file, *blake3),
             member,
             &verdicts,
             (*storage, *checking, narrow),
@@ -651,7 +697,7 @@ fn slice_validity(
     } else {
         // A file short of a checksum for every slice is read a slice at a
         // time: those without one cannot be proven either way.
-        one_slice_at_a_time(index, file, member, &verdicts, *access, kept)
+        one_slice_at_a_time(index, (file, *blake3), member, &verdicts, *access, kept)
     };
     if (0..count).any(|slice| {
         !matches!(
@@ -693,9 +739,10 @@ fn known_by_slices(
     let mut known = Vec::new();
     for file in &index.recovery_file_ids {
         if !state.members().contains_key(file)
-            && let Some(at) = unnamed
-                .iter()
-                .position(|&candidate| holds_slice_of(index, *file, candidate, access, read))
+            && let Some(at) = unnamed.iter().position(|&candidate| {
+                let blake3 = state.blake3().map(|index| &**index);
+                holds_slice_of((index, blake3), *file, candidate, access, read)
+            })
         {
             known.push((*file, unnamed.swap_remove(at).0));
         }
@@ -718,7 +765,7 @@ fn known_by_slices(
 // Whether the member, as long as the described file, holds one of its
 // slices: read back in order until one checks, so `read` says one was.
 fn holds_slice_of(
-    index: &Par2FileSet,
+    (index, blake3): (&Par2FileSet, Option<&par2_rs::Blake3Index>),
     file: FileId,
     (member, length): (MemberId, Length),
     access: &mut dyn MemberAccess,
@@ -731,7 +778,7 @@ fn holds_slice_of(
         .is_some_and(|description| {
             (0..index.slice_count_for_file(description.length) as usize).any(|slice| {
                 *read = true;
-                read_slice(index, file, member, slice, access, &mut buffer) == Some(true)
+                read_slice((index, blake3), file, member, slice, access, &mut buffer) == Some(true)
             })
         })
 }
@@ -816,6 +863,11 @@ struct Reading<'a> {
     checked: &'a mut BTreeMap<FileId, Vec<Option<bool>>>,
     // The job's pool for checks narrower than the pool the repair runs in.
     narrow: &'a crate::verify_pool::Narrow,
+    // What decoding ruled of the members' slices.
+    decoded: Option<Decoded<'a>>,
+    // The set's authenticated BLAKE3 index, which checks a slice read back
+    // in place of its MD5.
+    blake3: Option<&'a par2_rs::Blake3Index>,
 }
 
 // The slices the verification read back and proved good, by file and
@@ -876,10 +928,11 @@ impl Kept {
     }
 }
 
-// Read one slice back and check it against both of its checksums: `None`
+// Read one slice back and check it: against the set's authenticated BLAKE3
+// index when it has one, otherwise against both of its checksums. `None`
 // when it could not be read, so nothing is proven of it.
 fn read_slice(
-    index: &Par2FileSet,
+    (index, blake3): (&Par2FileSet, Option<&par2_rs::Blake3Index>),
     file: FileId,
     member: MemberId,
     slice: usize,
@@ -902,6 +955,13 @@ fn read_slice(
     {
         return None;
     }
+    // A BLAKE3 match proves the slice. A mismatch is no verdict by itself:
+    // the slice checksums rule it.
+    if blake3.is_some_and(|blake3| blake3.slice_matches(&file, slice, buffer)) {
+        return Some(true);
+    }
+    #[cfg(test)]
+    MD5_SLICES.with(|count| count.set(count.get() + 1));
     let mut state = SliceChecksumState::new();
     state.update(buffer);
     let (crc32, md5) = state.finalize(Some(block));
@@ -962,7 +1022,7 @@ fn check_shape(room: usize, width: usize, attested: bool) -> Shape {
 // it.
 fn one_slice_at_a_time(
     index: &Par2FileSet,
-    file: FileId,
+    (file, blake3): (FileId, Option<&par2_rs::Blake3Index>),
     member: MemberId,
     verdicts: &[SliceVerdict],
     access: &mut dyn MemberAccess,
@@ -977,7 +1037,7 @@ fn one_slice_at_a_time(
             Some(SliceVerdict::Intact) => Some(true),
             Some(SliceVerdict::Damaged) => Some(false),
             _ => {
-                let good = read_slice(index, file, member, slice, access, &mut buffer);
+                let good = read_slice((index, blake3), file, member, slice, access, &mut buffer);
                 if good == Some(true) {
                     kept.keep(file, slice as u64, std::mem::take(&mut buffer));
                 }
@@ -1147,7 +1207,7 @@ fn read_strategy(storage: Storage) -> ReadStrategy {
 // worker's does not, a slice at a time (`check_shape`).
 fn check_slices(
     index: &Par2FileSet,
-    file: FileId,
+    (file, blake3): (FileId, Option<&par2_rs::Blake3Index>),
     member: MemberId,
     verdicts: &[SliceVerdict],
     (storage, room, narrow): (Storage, usize, &crate::verify_pool::Narrow),
@@ -1179,7 +1239,7 @@ fn check_slices(
         Shape::SideBySide { capture, workers } => (capture, workers),
         Shape::InOrder { capture } => (capture, 1),
         Shape::SliceAtATime => {
-            return one_slice_at_a_time(index, file, member, verdicts, access, kept);
+            return one_slice_at_a_time(index, (file, blake3), member, verdicts, access, kept);
         }
     };
     let mut options = VerifyOptions::default();
@@ -1237,7 +1297,7 @@ fn check_slices(
 // own as before. Every member's open slices are read once either way.
 fn check_side_by_side(
     index: &Par2FileSet,
-    state: &SetState,
+    (state, decoded): (&SetState, Option<Decoded<'_>>),
     grid: &Grid,
     (storage, room): (Storage, usize),
     access: &mut dyn MemberAccess,
@@ -1271,10 +1331,10 @@ fn check_side_by_side(
             member,
             access.length(member),
         );
-        if evidence.is_proven() {
+        let (verdicts, intact) = verdicts_of(&evidence, decoded, member);
+        if intact {
             continue;
         }
-        let verdicts: Vec<SliceVerdict> = evidence.vetoed().collect();
         if let Some(open) = Open::of(index, file, member, &verdicts)
             && !open.runs.is_empty()
         {
@@ -2462,6 +2522,8 @@ mod tests {
                 checking: usize::MAX,
                 checked: &mut BTreeMap::new(),
                 narrow: &crate::verify_pool::Narrow::default(),
+                decoded: None,
+                blake3: None,
             };
             let valid = slice_validity(&index, state, &job.object.grid, file, &mut reading);
             assert_eq!(valid, [true, false, false]);
@@ -2868,6 +2930,8 @@ mod tests {
                     checking: limit,
                     checked: &mut BTreeMap::new(),
                     narrow: &crate::verify_pool::Narrow::default(),
+                    decoded: None,
+                    blake3: None,
                 };
                 let valid =
                     slice_validity(&index, state, &post.job.object.grid, *file, &mut reading);
@@ -3398,7 +3462,7 @@ mod tests {
             let mut access = Watched::over(std::mem::take(&mut job.store));
             access.refused = payloads[..lost as usize].to_vec();
             let result = repair_set(
-                state,
+                (state, None),
                 &job.object.grid,
                 0,
                 1 << 20,
@@ -3445,7 +3509,7 @@ mod tests {
             let mut access = Watched::over(std::mem::take(&mut job.store));
             access.refused = vec![payload_of(state, 0)];
             let result = repair_set(
-                state,
+                (state, None),
                 &job.object.grid,
                 coming,
                 1 << 20,
@@ -3472,7 +3536,7 @@ mod tests {
         spoil(state, &mut job.store);
         let mut access = Watched::over(std::mem::take(&mut job.store));
         let result = repair_set(
-            state,
+            (state, None),
             &job.object.grid,
             0,
             1 << 20,
@@ -3642,6 +3706,40 @@ mod tests {
         assert_eq!(spent_past_a_rehashed_first_block(&mut job), [0]);
     }
 
+    // A slice read back from a set whose BLAKE3 index authenticated passes
+    // by the index with no MD5. The changed one, which the index does not
+    // match, is ruled by its checksums. Without the index both check by
+    // MD5, alike.
+    #[test]
+    fn a_slice_read_back_checks_by_the_blake3_index_and_its_checksums_rule_a_mismatch() {
+        let (mut job, member, _) = indexed_job(true, &|_| {});
+        let state = job.object.sets.values().next().unwrap();
+        let index = state.usable().unwrap().clone();
+        let blake3 = state.blake3().expect("the index authenticated").clone();
+        let file = index.recovery_file_ids[0];
+        let mut buffer = Vec::new();
+        let mut read = |blake3: Option<&par2_rs::Blake3Index>, slice| {
+            read_slice(
+                (&index, blake3),
+                file,
+                member,
+                slice,
+                &mut job.store,
+                &mut buffer,
+            )
+        };
+        MD5_SLICES.with(|count| count.set(0));
+        let intact = read(Some(&blake3), 2);
+        assert_eq!(MD5_SLICES.with(std::cell::Cell::get), 0);
+        // A slice the index does not match is checked by its checksums.
+        let damaged = read(Some(&blake3), 3);
+        assert_eq!(MD5_SLICES.with(std::cell::Cell::get), 1);
+        assert_eq!([intact, damaged], [Some(true), Some(false)]);
+        let by_md5 = [read(None, 2), read(None, 3)];
+        assert_eq!(MD5_SLICES.with(std::cell::Cell::get), 3);
+        assert_eq!(by_md5, [intact, damaged]);
+    }
+
     // An extension that does not authenticate against the set's packets
     // (its metadata digest changed, the packet hash made to pass), and one
     // whose packet fails its hash, leave the set checking by its packet
@@ -3674,7 +3772,7 @@ mod tests {
             let (mut job, member, data) = indexed_job(indexed, spoil);
             let state = job.object.sets.values_mut().next().unwrap();
             let result = repair_set(
-                state,
+                (state, None),
                 &job.object.grid,
                 0,
                 1 << 20,
@@ -3716,7 +3814,7 @@ mod tests {
             let state = job.object.sets.values_mut().next().unwrap();
             let mut access = Watched::over(std::mem::take(&mut job.store));
             let result = repair_set(
-                state,
+                (state, None),
                 &job.object.grid,
                 0,
                 limit as usize,
@@ -3910,8 +4008,14 @@ mod tests {
                     Intact => Some(true),
                     Damaged => Some(false),
                     Unknown => {
-                        let good =
-                            read_slice(&index, file, member, slice, &mut before, &mut buffer);
+                        let good = read_slice(
+                            (&index, None),
+                            file,
+                            member,
+                            slice,
+                            &mut before,
+                            &mut buffer,
+                        );
                         if good == Some(true) {
                             kept_before.keep(file, slice as u64, std::mem::take(&mut buffer));
                         }
@@ -3937,7 +4041,7 @@ mod tests {
                 let new = pool.install(|| {
                     check_slices(
                         &index,
-                        file,
+                        (file, None),
                         member,
                         &verdicts,
                         (storage, usize::MAX, &crate::verify_pool::Narrow::default()),
@@ -3977,7 +4081,7 @@ mod tests {
                 let new = pool.install(|| {
                     check_slices(
                         &index,
-                        file,
+                        (file, None),
                         member,
                         &verdicts,
                         (Storage::Flash, room, &crate::verify_pool::Narrow::default()),
@@ -4084,7 +4188,7 @@ mod tests {
             let state = job.object.sets.values_mut().next().unwrap();
             HANDED.with(|handed| handed.set(None));
             let result = repair_set(
-                state,
+                (state, None),
                 &job.object.grid,
                 0,
                 limit,

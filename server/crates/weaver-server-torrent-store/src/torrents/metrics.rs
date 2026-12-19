@@ -26,6 +26,7 @@ pub use weaver_torrent::session_stats::snapshot::{UtpCloseReason, UtpStatsSnapsh
 pub use weaver_torrent::session_stats::swarm;
 pub use weaver_torrent::session_stats::tracker;
 pub use weaver_torrent::session_stats::web_seed;
+pub use weaver_torrent::session_stats::webrtc::{WebRtcFamily, WebRtcMetric, WebRtcPool};
 
 pub use super::files::{FileCallsSnapshot, FileStatsSnapshot};
 
@@ -490,6 +491,9 @@ pub struct SessionSeries {
     /// What its DHT node has counted since it started; all zero while it
     /// runs none.
     pub dht_counts: dht::DhtSnapshot,
+    /// Fixed engine labels and counts only. No signalling data or addresses.
+    pub webrtc: Vec<(WebRtcMetric, u64)>,
+    pub webrtc_pools: Vec<WebRtcPool>,
     /// How the connections peers opened to it ended their way in, counted
     /// since it opened.
     pub incoming: incoming::IncomingSnapshot,
@@ -506,8 +510,7 @@ pub struct SessionSeries {
     pub limiter: network::LimiterSnapshot,
     /// What it asked of its trackers, counted since it opened.
     pub trackers: tracker::TrackerSnapshot,
-    /// Its connected peers over TCP, then over uTP, and how many of them
-    /// are seeds.
+    /// Its connected peers by transport and how many are seeds.
     pub connected: ConnectedPeers,
     /// Pieces its connections took from slower peers.
     pub piece_steals: u64,
@@ -526,6 +529,8 @@ pub struct SessionSeries {
 pub struct ConnectedPeers {
     pub tcp: u32,
     pub utp: u32,
+    pub i2p: u32,
+    pub rtc: u32,
     pub seeders: u32,
 }
 
@@ -549,6 +554,23 @@ impl SessionSeries {
         let connections = &stats.connections;
         let connects = connects(&stats);
         let external_ips = session.external_ips();
+        let mut webrtc = session.webrtc_snapshot();
+        if !webrtc.is_empty() {
+            webrtc.extend(tracker::WebSocketEvent::ALL.iter().map(|event| {
+                (
+                    WebRtcMetric::Event(event.as_str()),
+                    stats.trackers.websocket[*event as usize],
+                )
+            }));
+            webrtc.push((
+                WebRtcMetric::Event("unreadable_messages"),
+                stats.trackers.unreadable_messages,
+            ));
+            webrtc.push((
+                WebRtcMetric::Event("unassigned_refusals"),
+                stats.trackers.unassigned_refusals,
+            ));
+        }
         Self {
             route: route.to_owned(),
             open: true,
@@ -586,6 +608,8 @@ impl SessionSeries {
             connected: ConnectedPeers {
                 tcp: peers.live_tcp,
                 utp: peers.live_utp,
+                i2p: peers.live_i2p,
+                rtc: peers.live_rtc,
                 seeders: peers.live_seeders,
             },
             piece_steals: peers.steals.into(),
@@ -608,13 +632,16 @@ impl SessionSeries {
             lsd: stats.lsd,
             limiter: stats.limiter,
             unchoke_slots_held: stats.unchoke_slots_held as u64,
+            webrtc,
+            webrtc_pools: session.webrtc_pools(),
             dht_counts: session.get_dht().map_or_default(|dht| dht.counted()),
         }
     }
 }
 
-/// A session's outgoing connects, one row per transport and family, as
-/// `SessionSeries::connects` holds them.
+/// A session's outgoing connects, one row per transport over IP and family,
+/// as `SessionSeries::connects` holds them: a link of another kind has no
+/// family, and is not counted there.
 fn connects(stats: &SessionStatsSnapshot) -> Vec<(&'static str, &'static str, [u64; 6])> {
     let connections = &stats.connections;
     macro_rules! family {
@@ -632,6 +659,7 @@ fn connects(stats: &SessionStatsSnapshot) -> Vec<(&'static str, &'static str, [u
     connections
         .kinds
         .iter()
+        .filter(|(kind, _)| kind.capabilities().over_ip)
         .flat_map(|(kind, by_family)| {
             [
                 (kind.as_str(), "v4", family!(by_family.v4)),

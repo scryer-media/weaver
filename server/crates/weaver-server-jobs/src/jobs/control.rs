@@ -54,19 +54,21 @@ pub enum DownloadBlockKind {
     Scheduled,
     EgressQuota,
     ServerQuota,
+    Wifi,
 }
 
 impl DownloadBlockKind {
     // Every variant, in gate-reason label order. The Prometheus exporter
     // renders one series per variant; deriving the label set from `ALL` keeps
     // a new gate reason from silently vanishing off `/metrics`.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::None,
         Self::ManualPause,
         Self::SpeedTest,
         Self::Scheduled,
         Self::EgressQuota,
         Self::ServerQuota,
+        Self::Wifi,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -77,6 +79,7 @@ impl DownloadBlockKind {
             Self::Scheduled => "scheduled",
             Self::EgressQuota => "egress_quota",
             Self::ServerQuota => "server_quota",
+            Self::Wifi => "wifi",
         }
     }
 }
@@ -107,16 +110,20 @@ pub enum HoldOrigin {
     Manual,
     Scheduled,
     SpeedTest,
+    // The device is off Wi-Fi and its owner lets Weaver run on Wi-Fi only.
+    Wifi,
 }
 
 impl HoldOrigin {
     // Whether a pause or resume from this origin replaces or lifts a hold
     // from `other`. The operator and the schedule share one pause, each
-    // overriding the other's; a speed test's hold is its own.
+    // overriding the other's; a speed test's hold is its own, and so is the
+    // device's.
     const fn shares(self, other: Self) -> bool {
         matches!(
             (self, other),
             (Self::SpeedTest, Self::SpeedTest)
+                | (Self::Wifi, Self::Wifi)
                 | (
                     Self::Manual | Self::Scheduled,
                     Self::Manual | Self::Scheduled
@@ -130,6 +137,7 @@ impl HoldOrigin {
             Self::Manual => "paused",
             Self::Scheduled => "scheduled",
             Self::SpeedTest => "speed test",
+            Self::Wifi => "wifi",
         }
     }
 }
@@ -175,6 +183,15 @@ impl Hold {
                 HoldOwner::Class(class) => class.hold().scope,
             },
             owner,
+        }
+    }
+
+    // The device's hold while it is off Wi-Fi: nothing moves either way.
+    pub const fn wifi() -> Self {
+        Self {
+            origin: HoldOrigin::Wifi,
+            scope: HoldScope::Everything,
+            owner: HoldOwner::All,
         }
     }
 
@@ -453,6 +470,9 @@ pub struct HardwareProfileInForce {
     // `None` when no rule does, or when the rule's profile is one this
     // machine cannot honour and the choice stands instead.
     pub scheduled: Option<weaver_server_base::runtime::hardware_profile::HardwareProfile>,
+    // Whether the saved WebRTC setting is on, so the tuning in force counts
+    // WebRTC's memory.
+    pub webrtc: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,8 +693,10 @@ pub struct JobInfo {
     pub password: Option<String>,
     // Optional category (e.g. "tv", "movies").
     pub category: Option<String>,
-    // Arbitrary key-value metadata from the submitting client.
-    pub metadata: Vec<(String, String)>,
+    // Arbitrary key-value metadata from the submitting client, shared with
+    // the job it describes: a copy of the job copies a pointer, and an edit
+    // builds a new list.
+    pub metadata: std::sync::Arc<[(String, String)]>,
     // Output directory where extracted files land.
     pub output_dir: Option<String>,
     // Which servers served this job's articles, and how much each carried.

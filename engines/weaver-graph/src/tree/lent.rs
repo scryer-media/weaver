@@ -113,6 +113,9 @@ pub(super) enum Told {
     },
     // A password the job offered while the object was out.
     Password(String),
+    // The object was moved to be bound in another namespace while it was
+    // out (`Recovery::rehomed`).
+    Rehomed,
 }
 
 impl Lent {
@@ -290,6 +293,19 @@ impl Tree {
             .is_some_and(|lent| lent.covers.contains(&member))
     }
 
+    // The members the recovery object at `node` covers
+    // (`Recovery::covered_members`), as it left when it is lent out.
+    pub fn covered_members(&self, node: NodeId, out: &mut Vec<MemberId>) {
+        match self.recovery(node) {
+            Some(recovery) => recovery.covered_members(out),
+            None => {
+                if let Some(lent) = self.nodes.get(&node).and_then(|found| found.lent.as_ref()) {
+                    out.extend(lent.covers.iter().copied());
+                }
+            }
+        }
+    }
+
     // Whether the object lent from `node` covered any member when it left.
     pub fn lent_covers_any(&self, node: NodeId) -> bool {
         self.nodes
@@ -327,7 +343,7 @@ impl Tree {
     }
 
     // The set's `Recovery::precedence`, as it left when it is out.
-    fn precedence(&self, set: NodeId) -> u8 {
+    pub fn precedence(&self, set: NodeId) -> u8 {
         match self.recovery(set) {
             Some(recovery) => recovery.precedence(),
             None => self
@@ -451,6 +467,36 @@ impl Tree {
                 }
             });
         }
+    }
+
+    // What the hasher of the recovery object at `set` made of fresh bytes
+    // of a member it covers, right after they were fed. An object on loan
+    // hears its feeds again at take-back, not as fresh bytes, so what it
+    // hashed is dropped.
+    pub fn hashed(
+        &mut self,
+        set: NodeId,
+        member: MemberId,
+        range: ByteRange,
+        hashed: crate::recovery::Hashed,
+    ) {
+        self.with_recovery(set, |recovery, _| recovery.hashed(member, range, hashed));
+    }
+
+    // The hasher the recovery object at `set` wants for fresh bytes of the
+    // member, and the version its answers hold for (`Recovery::hashing`).
+    // None, 0 for an object on loan or one that recovers nothing.
+    pub fn hashing(
+        &self,
+        set: NodeId,
+        member: MemberId,
+    ) -> Option<std::sync::Arc<dyn crate::recovery::Hashing>> {
+        self.recovery(set)?.hashing(member)
+    }
+
+    pub fn hashing_version(&self, set: NodeId) -> Option<u64> {
+        self.recovery(set)
+            .map(|recovery| recovery.hashing_version())
     }
 
     // A range of a member the recovery object at `set` covers will never
@@ -605,6 +651,11 @@ impl Tree {
                 Told::Refused { member, range } => {
                     if let Some(recovery) = object.recovery_mut() {
                         recovery.refused(member, range);
+                    }
+                }
+                Told::Rehomed => {
+                    if let Some(recovery) = object.recovery_mut() {
+                        recovery.rehomed();
                     }
                 }
                 // Heard as an offer, above.

@@ -18,7 +18,7 @@ use weaver_server_core::torrents::metrics::network::{HolepunchEvent, PortMapResu
 use weaver_server_core::torrents::metrics::swarm::Transport;
 use weaver_server_core::torrents::metrics::tracker::{AnnounceEvent, TrackerKind, TrackerResult};
 use weaver_server_core::torrents::metrics::web_seed::WebSeedResult;
-use weaver_server_core::torrents::metrics::{CheckSeries, SessionSeries};
+use weaver_server_core::torrents::metrics::{CheckSeries, SessionSeries, WebRtcFamily};
 
 use super::catalog as f;
 use super::encode::Encoder;
@@ -64,6 +64,53 @@ pub(super) fn render(out: &mut Encoder, routes: &[SessionSeries]) {
                 &[("route", session.route.as_str()), ("kind", kind.as_str())],
                 session.trackers.peers[*kind as usize],
             );
+        }
+    }
+    for session in open() {
+        for &(metric, count) in &session.webrtc {
+            let (name, series) = metric.descriptor();
+            let (family, label) = match series {
+                WebRtcFamily::Connection(state) => {
+                    (&f::TORRENT_WEBRTC_CONNECTIONS, ("state", state))
+                }
+                WebRtcFamily::Candidate(source) => {
+                    (&f::TORRENT_WEBRTC_CANDIDATES, ("source", source))
+                }
+                WebRtcFamily::Resource => (&f::TORRENT_WEBRTC_RESOURCES, ("resource", name)),
+                WebRtcFamily::Datagrams(d) => (&f::TORRENT_WEBRTC_DATAGRAMS, ("direction", d)),
+                WebRtcFamily::UdpBytes(d) => (&f::TORRENT_WEBRTC_UDP_BYTES, ("direction", d)),
+                WebRtcFamily::StreamBytes(d) => (&f::TORRENT_WEBRTC_STREAM_BYTES, ("direction", d)),
+                WebRtcFamily::SetupNanos(role) => {
+                    out.sample_f64(
+                        &f::TORRENT_WEBRTC_SETUP_SECONDS,
+                        &[("route", session.route.as_str()), ("role", role)],
+                        seconds(count),
+                    );
+                    continue;
+                }
+                WebRtcFamily::Event => (&f::TORRENT_WEBRTC_EVENTS, ("event", name)),
+            };
+            out.sample(family, &[("route", session.route.as_str()), label], count);
+        }
+    }
+    // Every WebRTC route uses the same fitted process budget.
+    if let Some(session) = open().find(|s| !s.webrtc_pools.is_empty()) {
+        for pool in &session.webrtc_pools {
+            let labels = [("pool", pool.name)];
+            let (used, limit) = if pool.in_slots {
+                (
+                    &f::TORRENT_WEBRTC_BUDGET_SLOTS,
+                    &f::TORRENT_WEBRTC_BUDGET_LIMIT_SLOTS,
+                )
+            } else {
+                (
+                    &f::TORRENT_WEBRTC_BUDGET_BYTES,
+                    &f::TORRENT_WEBRTC_BUDGET_LIMIT_BYTES,
+                )
+            };
+            out.sample(used, &labels, pool.used);
+            out.sample(limit, &labels, pool.limit);
+            out.sample(&f::TORRENT_WEBRTC_BUDGET_DENIALS, &labels, pool.denials);
         }
     }
     dht(out, routes);

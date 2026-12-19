@@ -370,6 +370,7 @@ impl Pipeline {
                     completion_critical: self.segment_is_completion_critical(segment_id),
                     exclude_servers: exclude,
                     avoid_server: None,
+                    place: None,
                 };
                 self.metrics
                     .segments_retried
@@ -541,6 +542,7 @@ impl Pipeline {
                 yenc_name: String::new(),
                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                 segments: Vec::new(),
+                hashed: Default::default(),
             };
             self.handle_decode_success_inner(released, source).await;
         }
@@ -571,6 +573,7 @@ impl Pipeline {
             yenc_name,
             checkpoint_plan,
             segments,
+            hashed,
         } = result;
 
         let job_id = segment_id.file_id.job_id;
@@ -748,6 +751,10 @@ impl Pipeline {
                                 yenc_name,
                                 checkpoint_plan,
                                 segments,
+                                // Bytes held for the part before them are
+                                // placed later, not fresh: nothing they
+                                // were hashed as goes with them.
+                                hashed: None,
                             },
                             source,
                         );
@@ -929,6 +936,13 @@ impl Pipeline {
                 declared_part_end(expected_layout, yenc_layout),
                 segments,
                 &yenc_name,
+                // What was hashed of the bytes goes with them only when they
+                // are placed, intact, where they were hashed.
+                hashed.filter(|hashed| {
+                    !retain_damage
+                        && hashed.offset == file_offset
+                        && hashed.len == decoded_len as u64
+                }),
             );
             // The write of it found the disk full: the job is held, and the
             // article is fetched and counted once the job runs on.

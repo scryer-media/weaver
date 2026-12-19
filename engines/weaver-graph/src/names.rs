@@ -1096,10 +1096,15 @@ const RESERVED: [&str; 5] = [
 // start at the root. A NUL, which no file system takes in a name, becomes
 // `_`. A part spelled like a drive (`C:`) is an ordinary directory where
 // paths have no drives; on Windows, where a colon in any part names a drive
-// (`C:`, `C:foo`) or a file's stream, every colon becomes `_`. A path that
-// starts at a reserved name starts at that name's first suffixed form
-// instead. A trailing separator, which names a directory, is kept.
+// (`C:`, `C:foo`) or a file's stream, every colon becomes `_`, as does every
+// character Windows refuses in a name. A path that starts at a reserved name
+// starts at that name's first suffixed form instead. A trailing separator,
+// which names a directory, is kept.
 fn confined(wanted: &str) -> String {
+    confined_for(wanted, cfg!(windows))
+}
+
+fn confined_for(wanted: &str, windows: bool) -> String {
     let mut name = String::with_capacity(wanted.len() + 1);
     for part in wanted
         .split(['/', '\\'])
@@ -1109,7 +1114,19 @@ fn confined(wanted: &str) -> String {
         if !first {
             name.push('/');
         }
-        name.extend(part.chars().map(confined_char));
+        let start = name.len();
+        let ordinary = if windows {
+            part.trim_end_matches(['.', ' '])
+        } else {
+            part
+        };
+        name.extend(ordinary.chars().map(|c| confined_char(c, windows)));
+        name.extend(std::iter::repeat_n('_', part.len() - ordinary.len()));
+        // A trailing dot already became an underscore. Check the device
+        // stem of the name that will actually reach the filesystem.
+        if windows && windows_device_name(&name[start..]) {
+            name.insert(start, '_');
+        }
         if first
             && let Some(reserved) = RESERVED
                 .into_iter()
@@ -1127,11 +1144,38 @@ fn confined(wanted: &str) -> String {
     name
 }
 
-// One character of a part of a confined name, as the file system takes it.
-fn confined_char(c: char) -> char {
+// Win32 recognizes device stems even with an extension or a space before
+// the extension. Only the ASCII letters fold. The three superscripts are
+// also device numbers on Windows.
+fn windows_device_name(part: &str) -> bool {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    let Some((prefix, number)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+        && matches!(
+            number,
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+}
+
+// One character of a part of a confined name, as the file system takes it:
+// Windows refuses the control characters and `?*<>|"` in a name, and reads a
+// colon as a drive or a stream.
+fn confined_char(c: char, windows: bool) -> char {
     match c {
         '\0' => '_',
-        ':' if cfg!(windows) => '_',
+        ..' ' | ':' | '?' | '*' | '<' | '>' | '|' | '"' if windows => '_',
         c => c,
     }
 }
@@ -1231,6 +1275,50 @@ fn split_extension(name: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_device_stems_are_distinct_from_ordinary_names() {
+        for name in [
+            "Con",
+            "prn.txt",
+            "AUX .log",
+            "nul",
+            "ConIn$",
+            "conout$.txt",
+            "com1",
+            "COM0",
+            "lPt0.txt",
+            "LPT9.dat",
+            "Com²",
+            "lpt³",
+        ] {
+            assert!(windows_device_name(name), "{name}");
+        }
+        for name in ["console", "x.aux", "COM10", "lpt", "éé", "日本語", "file."] {
+            assert!(!windows_device_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn windows_corrections_precede_name_assignment() {
+        let name = "dir/aux/part. /file:1";
+        assert_eq!(
+            confined_for("dir/aux./COM0/Lpt0.txt/aux.txt.", true),
+            "dir/aux_/_COM0/_Lpt0.txt/_aux.txt_"
+        );
+        let safe = "dir/_aux/part__/file_1";
+        assert_eq!(confined_for(name, true), safe);
+        assert_eq!(confined_for(safe, true), safe);
+        assert_eq!(confined_for(name, false), name);
+    }
+
+    #[test]
+    fn characters_windows_refuses_become_underscores_there_alone() {
+        let name = "Who? <1|2>/a*b\"c\u{1}d\u{1f}.mkv";
+        assert_eq!(confined_for(name, true), "Who_ _1_2_/a_b_c_d_.mkv");
+        assert_eq!(confined_for(name, false), name);
+        let plain = "Show (1) [x] & 'y' ~\u{7f}é.mkv";
+        assert_eq!(confined_for(plain, true), plain);
+    }
 
     // One part of a path is numbered as the ledger numbers a name: the same
     // form for every file name, and a folder's number after its whole name.

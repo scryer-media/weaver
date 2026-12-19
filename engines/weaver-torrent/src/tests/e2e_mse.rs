@@ -141,9 +141,9 @@ async fn assert_downloads_encrypted(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_require_downloader_from_prefer_seeder_is_encrypted() -> anyhow::Result<()> {
+async fn test_require_downloader_from_allow_seeder_is_encrypted() -> anyhow::Result<()> {
     setup_test_logging();
-    assert_downloads_encrypted(EncryptionPolicy::Require, EncryptionPolicy::Prefer).await
+    assert_downloads_encrypted(EncryptionPolicy::Require, EncryptionPolicy::Allow).await
 }
 
 // libtorrent `torrent_peer::pe_support` starts false, so under `pe_enabled`
@@ -152,12 +152,12 @@ async fn test_require_downloader_from_prefer_seeder_is_encrypted() -> anyhow::Re
 // encryption refuses. The encrypted retry that follows, a reconnect wait
 // later, is shown in `session::incoming_tests` over a paused clock.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_prefer_downloader_tries_a_require_seeder_plain_first() -> anyhow::Result<()> {
+async fn test_allow_downloader_tries_a_require_seeder_plain_first() -> anyhow::Result<()> {
     use crate::session_stats::incoming::{EncryptionEnd, IncomingEnd};
     setup_test_logging();
     let t = TestTorrent::new("test_mse_prefer_vs_require", FILE_SIZE, PIECE_LENGTH).await?;
     let (seeder, seeder_addr) = seed(&t, EncryptionPolicy::Require).await?;
-    let d = download_from(&t, seeder_addr, EncryptionPolicy::Prefer).await?;
+    let d = download_from(&t, seeder_addr, EncryptionPolicy::Allow).await?;
     let refused = || {
         seeder
             .stats
@@ -196,6 +196,172 @@ async fn test_prefer_downloader_tries_a_require_seeder_plain_first() -> anyhow::
     Ok(())
 }
 
+/// How many connections `seeder` refused for their encryption.
+fn refused_for_encryption(seeder: &Session) -> u64 {
+    use crate::session_stats::incoming::IncomingEnd;
+    seeder
+        .stats
+        .incoming
+        .snapshot()
+        .ends
+        .iter()
+        .map(|ends| ends[IncomingEnd::Encryption as usize])
+        .sum()
+}
+
+// Under Prefer the first connection to a new peer sends the encrypted
+// handshake, so a seeder that requires encryption is reached at once and
+// refuses nothing; both ends prefer RC4, so the payload runs RC4.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_prefer_downloader_reaches_a_require_seeder_on_the_first_dial() -> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_mse_prefer_vs_require_first", FILE_SIZE, PIECE_LENGTH).await?;
+    let (seeder, seeder_addr) = seed(&t, EncryptionPolicy::Require).await?;
+    let d = download_from(&t, seeder_addr, EncryptionPolicy::Prefer).await?;
+    d.handle.wait_until_completed().await?;
+    assert!(
+        d.storage.log.file_contents(0) == t.content,
+        "content differs"
+    );
+    let stats = encryption_stats(&d.session);
+    assert!(stats.rc4 >= 1, "{stats:?}");
+    assert_eq!(stats.failures, 0, "{stats:?}");
+    assert_eq!(stats.plaintext, 0, "{stats:?}");
+    assert_eq!(refused_for_encryption(&seeder), 0);
+    Ok(())
+}
+
+// A torrent set to Prefer in a session set to Allow is dialled as under
+// Prefer: encrypted first.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_prefer_torrent_in_allow_session_dials_encrypted_first() -> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_mse_torrent_prefer", FILE_SIZE, PIECE_LENGTH).await?;
+    let (seeder, seeder_addr) = seed(&t, EncryptionPolicy::Require).await?;
+    let d = download_under(
+        &t,
+        seeder_addr,
+        EncryptionPolicy::Allow,
+        Some(EncryptionPolicy::Prefer),
+    )
+    .await?;
+    d.handle.wait_until_completed().await?;
+    let stats = encryption_stats(&d.session);
+    assert!(stats.rc4 >= 1, "{stats:?}");
+    assert_eq!(stats.plaintext, 0, "{stats:?}");
+    assert_eq!(refused_for_encryption(&seeder), 0);
+    Ok(())
+}
+
+// Under Prefer a seeder that speaks only plaintext drops the encrypted
+// handshake; the plain one follows at once on a new connection and the
+// download completes over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_prefer_downloader_falls_back_to_plaintext_for_a_disabled_seeder() -> anyhow::Result<()>
+{
+    setup_test_logging();
+    let t = TestTorrent::new("test_mse_prefer_vs_disabled", FILE_SIZE, PIECE_LENGTH).await?;
+    let (_seeder, seeder_addr) = seed(&t, EncryptionPolicy::Disabled).await?;
+    let d = download_from(&t, seeder_addr, EncryptionPolicy::Prefer).await?;
+    d.handle.wait_until_completed().await?;
+    assert!(
+        d.storage.log.file_contents(0) == t.content,
+        "content differs"
+    );
+    let stats = encryption_stats(&d.session);
+    assert!(stats.attempts >= 1, "{stats:?}");
+    assert!(stats.failures >= 1, "{stats:?}");
+    assert!(stats.plaintext >= 1, "{stats:?}");
+    assert_eq!(stats.rc4 + stats.header_only, 0, "{stats:?}");
+    Ok(())
+}
+
+// The payload after an encrypted handshake: RC4 when the seeder prefers it
+// too, plaintext (header only) when the seeder allows plaintext and does
+// not prefer RC4.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_prefer_downloader_payload_follows_the_seeders_pick() -> anyhow::Result<()> {
+    setup_test_logging();
+    for (seeder_policy, rc4) in [
+        (EncryptionPolicy::Prefer, true),
+        (EncryptionPolicy::Allow, false),
+    ] {
+        let t = TestTorrent::new("test_mse_prefer_payload", FILE_SIZE, PIECE_LENGTH).await?;
+        let (_seeder, seeder_addr) = seed(&t, seeder_policy).await?;
+        let d = download_from(&t, seeder_addr, EncryptionPolicy::Prefer).await?;
+        d.handle.wait_until_completed().await?;
+        let stats = encryption_stats(&d.session);
+        if rc4 {
+            assert!(stats.rc4 >= 1, "{seeder_policy:?}: {stats:?}");
+            assert_eq!(stats.header_only, 0, "{seeder_policy:?}: {stats:?}");
+        } else {
+            assert!(stats.header_only >= 1, "{seeder_policy:?}: {stats:?}");
+            assert_eq!(stats.rc4, 0, "{seeder_policy:?}: {stats:?}");
+        }
+        assert_eq!(stats.plaintext, 0, "{seeder_policy:?}: {stats:?}");
+    }
+    Ok(())
+}
+
+// Weaver as responder: under Prefer a peer that offers both methods is
+// selected RC4 and one that offers plaintext alone gets plaintext, kept;
+// under Allow both get plaintext after the handshake. The peers listing
+// shows the method each connection runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_seeders_policy_picks_the_payload_method_its_listing_shows() -> anyhow::Result<()> {
+    use crate::mse::{CRYPTO_PLAINTEXT, CRYPTO_RC4, Encryption};
+    use tokio::io::AsyncReadExt;
+    setup_test_logging();
+    let both = CRYPTO_RC4 | CRYPTO_PLAINTEXT;
+    for (policy, offer, expected) in [
+        (EncryptionPolicy::Prefer, both, Encryption::Rc4),
+        (
+            EncryptionPolicy::Prefer,
+            CRYPTO_PLAINTEXT,
+            Encryption::HeaderOnly,
+        ),
+        (EncryptionPolicy::Allow, both, Encryption::HeaderOnly),
+        (
+            EncryptionPolicy::Allow,
+            CRYPTO_PLAINTEXT,
+            Encryption::HeaderOnly,
+        ),
+    ] {
+        let t = TestTorrent::new("test_mse_responder_pick", FILE_SIZE, PIECE_LENGTH).await?;
+        let (seeder, seeder_addr) = seed(&t, policy).await?;
+        let handle = seeder
+            .with_torrents(|torrents| torrents.next().map(|(_, handle)| handle.clone()))
+            .context("the seeder holds the torrent")?;
+        let info_hash = handle.info_hash();
+        let (read, write) = crate::test_support::tcp(seeder_addr).await?;
+        let mut hs = [0u8; 68];
+        let len = Handshake::new(info_hash, Id20::new([7; 20])).serialize_unchecked_len(&mut hs);
+        let mut established =
+            crate::mse::initiate(read, write, &info_hash, offer, false, &hs[..len]).await?;
+        assert_eq!(established.encryption, expected, "{policy:?} {offer}");
+        let mut answer = Vec::new();
+        (&mut established.reader)
+            .take(68)
+            .read_to_end(&mut answer)
+            .await?;
+        assert_eq!(answer.len(), 68, "{policy:?} {offer}: the seeder hung up");
+        while handle
+            .peers()
+            .iter()
+            .all(|peer| peer.encryption == Encryption::None)
+        {
+            tokio::task::yield_now().await;
+        }
+        let [peer] = <[_; 1]>::try_from(handle.peers())
+            .ok()
+            .context("one peer")?;
+        assert_eq!(peer.encryption, expected, "{policy:?} {offer}");
+        drop(established);
+        seeder.stop().await;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_require_downloader_against_disabled_seeder_is_refused() -> anyhow::Result<()> {
     setup_test_logging();
@@ -225,7 +391,7 @@ async fn test_require_downloader_against_disabled_seeder_is_refused() -> anyhow:
             Guard::Mse(d.session.connector.encryption()),
             &info_hash,
             &hs[..len],
-            || unreachable!("encryption is required, so nothing is asked"),
+            |_, _| unreachable!("encryption is required, so nothing is asked"),
             Duration::MAX,
             Duration::MAX,
         )
@@ -244,11 +410,11 @@ async fn test_require_downloader_against_disabled_seeder_is_refused() -> anyhow:
 // that completes keeps it so: a seeder that speaks only plaintext is never
 // sent an encrypted handshake.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_prefer_downloader_sends_plaintext_first_to_disabled_seeder() -> anyhow::Result<()> {
+async fn test_allow_downloader_sends_plaintext_first_to_disabled_seeder() -> anyhow::Result<()> {
     setup_test_logging();
     let t = TestTorrent::new("test_mse_prefer_vs_disabled", FILE_SIZE, PIECE_LENGTH).await?;
     let (_seeder, seeder_addr) = seed(&t, EncryptionPolicy::Disabled).await?;
-    let d = download_from(&t, seeder_addr, EncryptionPolicy::Prefer).await?;
+    let d = download_from(&t, seeder_addr, EncryptionPolicy::Allow).await?;
     d.handle.wait_until_completed().await?;
     assert!(
         d.storage.log.file_contents(0) == t.content,
@@ -268,7 +434,7 @@ async fn test_prefer_downloader_sends_plaintext_first_to_disabled_seeder() -> an
 async fn test_require_torrent_in_disabled_session_downloads_encrypted() -> anyhow::Result<()> {
     setup_test_logging();
     let t = TestTorrent::new("test_mse_torrent_require", FILE_SIZE, PIECE_LENGTH).await?;
-    let (_seeder, seeder_addr) = seed(&t, EncryptionPolicy::Prefer).await?;
+    let (_seeder, seeder_addr) = seed(&t, EncryptionPolicy::Allow).await?;
     let d = download_under(
         &t,
         seeder_addr,

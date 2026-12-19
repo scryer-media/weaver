@@ -89,7 +89,8 @@ const STATUS_TONE: Record<string, { color: string; text: string }> = {
 /** A run that was skipped or cancelled did nothing worth a colour. */
 const QUIET_TONE = { color: WV.idle, text: "text-wv-muted" };
 
-const QUIET_ACTION = "cursor-pointer text-wv-dim hover:text-wv-fg";
+const QUIET_ACTION =
+  "cursor-pointer text-wv-dim hover:text-wv-fg wv-touch:flex wv-touch:min-h-11 wv-touch:items-center wv-touch:text-[13px]";
 
 /** How a run ended: a square and the status beside it. */
 export function ScriptStatusMark({ status }: { status: string }) {
@@ -224,7 +225,7 @@ function EventRuns({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex h-8 cursor-pointer items-center gap-2 text-left font-wv-mono text-[11px] text-wv-muted hover:text-wv-fg"
+        className="flex h-8 cursor-pointer items-center gap-2 text-left font-wv-mono text-[11px] text-wv-muted hover:text-wv-fg wv-touch:h-11 wv-touch:text-[13px]"
       >
         <Icon
           name="expand"

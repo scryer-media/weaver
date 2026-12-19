@@ -274,11 +274,13 @@ pub(super) fn stored_magnets(db: &Database, count: u64) -> Vec<JobId> {
                 unpack_over: false,
                 unpack_end: None,
                 download_ends: 0,
-                metadata: Vec::new(),
+                metadata: Default::default(),
                 upload_limit: None,
                 download_limit: None,
                 sequential: false,
                 first_last_piece_first: false,
+                super_seeding: false,
+                i2p: false,
                 save_path: None,
                 content_layout: None,
                 files_dir: None,
@@ -386,7 +388,7 @@ fn heap_of(view: &TorrentView) -> usize {
         + view.files.capacity() * std::mem::size_of::<TorrentFile>()
         + view.file_have.capacity() * std::mem::size_of::<u64>()
         + view.trackers.capacity() * std::mem::size_of::<TorrentTracker>()
-        + view.metadata.capacity() * std::mem::size_of::<(String, String)>()
+        + view.metadata.len() * std::mem::size_of::<(String, String)>()
         + view
             .metadata
             .iter()
@@ -1613,11 +1615,13 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
             unpack_over: false,
             unpack_end: None,
             download_ends: 0,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             upload_limit: None,
             download_limit: None,
             sequential: false,
             first_last_piece_first: false,
+            super_seeding: false,
+            i2p: false,
             save_path: None,
             content_layout: None,
             files_dir: None,

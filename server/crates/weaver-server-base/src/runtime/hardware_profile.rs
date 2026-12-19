@@ -258,11 +258,24 @@ impl HardwareProfile {
     // The profiles this machine can honour, least demanding first. Efficient
     // has no requirements, so this is never empty.
     pub fn available(probe: &SystemProfile) -> Vec<Self> {
+        Self::available_on(probe, cfg!(target_os = "android"))
+    }
+
+    // A saved or scheduled profile must obey the same policy as the picker.
+    fn allowed_on(self, android: bool) -> bool {
+        !android || self == Self::Efficient
+    }
+
+    fn available_on(probe: &SystemProfile, android: bool) -> Vec<Self> {
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
         TABLE
             .iter()
-            .filter(|row| memory >= row.min_memory_bytes && cores >= row.min_cores)
+            .filter(|row| {
+                row.profile.allowed_on(android)
+                    && memory >= row.min_memory_bytes
+                    && cores >= row.min_cores
+            })
             .map(|row| row.profile)
             .collect()
     }
@@ -278,6 +291,13 @@ impl HardwareProfile {
     // Why this machine cannot offer a profile, phrased for an operator who
     // asked for it anyway. `None` when the profile is available.
     pub fn unmet_requirement(self, probe: &SystemProfile) -> Option<String> {
+        self.requirement_on(probe, cfg!(target_os = "android"))
+    }
+
+    fn requirement_on(self, probe: &SystemProfile, android: bool) -> Option<String> {
+        if !self.allowed_on(android) {
+            return Some("Android always uses the Efficient hardware profile".into());
+        }
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
@@ -311,7 +331,19 @@ impl HardwareProfile {
     // help here: the decoder narrows itself to a couple of workers on that
     // shape whatever it is offered, so the wider counts below are spent only
     // on the archives that can use them.
-    pub fn tuning(self, probe: &SystemProfile) -> ProfileTuning {
+    //
+    // `webrtc` is whether the saved WebRTC setting is on: its memory is
+    // counted only then, and otherwise left to the other budgets.
+    pub fn tuning(self, probe: &SystemProfile, webrtc: bool) -> ProfileTuning {
+        let profile = if self.allowed_on(cfg!(target_os = "android")) {
+            self
+        } else {
+            Self::Efficient
+        };
+        profile.tuning_for_machine(probe, webrtc)
+    }
+
+    fn tuning_for_machine(self, probe: &SystemProfile, webrtc: bool) -> ProfileTuning {
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
@@ -329,6 +361,7 @@ impl HardwareProfile {
                 repair_slots: row.max_concurrent_extractions,
                 holds_cap_bytes: row.direct_store_resident_default_cap_bytes,
             },
+            webrtc,
         );
         ProfileTuning {
             sevenz_decode_memory_bytes: memory_plan.archive_bytes,

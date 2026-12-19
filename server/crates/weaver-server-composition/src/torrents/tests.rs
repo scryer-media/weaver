@@ -7,6 +7,7 @@ use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::persistence::Database;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::{Leaf, SeedingAction, SeedingGoalMode, SeedingPolicy};
+use crate::torrents::persistence::TorrentSettingRows;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
@@ -15,7 +16,7 @@ use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::{
     FilePriority, Infohash, KeptIntent, NamedBy, TorrentCounters, TorrentInsert, TorrentIntent,
-    TorrentSource, TrackerEntry,
+    TorrentRecord, TorrentSource, TrackerEntry,
 };
 use weaver_server_base::jobs::ids::JobId;
 
@@ -57,6 +58,13 @@ fn a_torrent_round_trips_with_its_files_trackers_and_ledger() {
     record.unpack_in_force = Some(true);
     record.upload_limit = Some(0);
     record.download_limit = Some(5_000_000_000);
+    // Attributes in their order, one key twice.
+    record.metadata = vec![
+        ("tier".to_owned(), "1".to_owned()),
+        ("rss.feed_name".to_owned(), "feed".to_owned()),
+        ("tier".to_owned(), "2".to_owned()),
+    ]
+    .into();
 
     assert_eq!(
         db.insert_torrent(&record, &trackers()).unwrap(),
@@ -64,6 +72,17 @@ fn a_torrent_round_trips_with_its_files_trackers_and_ledger() {
     );
 
     assert_eq!(db.get_torrent(JobId(7)).unwrap(), Some(record.clone()));
+    assert_eq!(
+        db.torrent_metadata(JobId(7)).unwrap(),
+        record.metadata.to_vec()
+    );
+    assert_eq!(db.list_torrents().unwrap(), vec![record.clone()]);
+    assert_eq!(
+        db.restored_torrents(&[JobId(7)]).unwrap()[0]
+            .record
+            .metadata,
+        record.metadata
+    );
     assert_eq!(
         db.torrent_job_by_infohash(&[Infohash::V1([1; 20])])
             .unwrap(),
@@ -94,8 +113,15 @@ fn what_was_on_disk_before_a_torrent_is_kept_with_it() {
         files: vec!["kept/a.bin".to_owned()],
         dirs: vec![String::new(), "kept".to_owned()],
     };
-    db.insert_placed_torrent(&torrent(5, Some([5; 20]), None), &[], &found, None)
-        .unwrap();
+    db.insert_placed_torrent(
+        &torrent(5, Some([5; 20]), None),
+        &[],
+        &found,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
     assert_eq!(db.torrent_adopted(JobId(5)).unwrap(), Some(found));
 
     db.insert_torrent(&torrent(6, Some([6; 20]), None), &[])
@@ -197,7 +223,7 @@ fn intent_and_counters_update_in_place() {
         found: Vec::new(),
     };
     assert!(
-        db.save_torrent_resume(JobId(3), None, Some(&peers))
+        db.save_torrent_resume(JobId(3), None, Some(&whole(3, &peers)))
             .unwrap()
     );
     assert_eq!(db.get_torrent_counters(JobId(3)).unwrap(), Some(counters));
@@ -316,7 +342,9 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             None,
             &more,
             &[],
-            &crate::torrents::model::Adopted::default()
+            &crate::torrents::model::Adopted::default(),
+            None,
+            &[],
         )
         .unwrap()
     );
@@ -360,7 +388,9 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             None,
             &[],
             &[],
-            &crate::torrents::model::Adopted::default()
+            &crate::torrents::model::Adopted::default(),
+            None,
+            &[],
         )
         .unwrap()
     );
@@ -374,6 +404,7 @@ fn deleting_a_torrent_removes_its_rows() {
     let db = Database::open_in_memory().unwrap();
     let mut record = torrent(5, Some([5; 20]), None);
     record.metainfo = Some(bytes::Bytes::from_static(b"d4:infodee"));
+    record.metadata = vec![("tier".to_owned(), "1".to_owned())].into();
     db.insert_torrent(&record, &trackers()).unwrap();
     assert!(
         db.set_torrent_made(JobId(5), &["a.mkv".to_owned()], None, false)
@@ -381,6 +412,7 @@ fn deleting_a_torrent_removes_its_rows() {
     );
     assert_eq!(rows_of(&db, "torrent_metainfo", 5), 1);
     assert_eq!(rows_of(&db, "torrent_outputs", 5), 1);
+    assert_eq!(rows_of(&db, "job_attributes", 5), 1);
 
     assert!(db.delete_torrent(JobId(5)).unwrap());
     assert_eq!(db.get_torrent(JobId(5)).unwrap(), None);
@@ -388,6 +420,7 @@ fn deleting_a_torrent_removes_its_rows() {
     assert_eq!(db.get_torrent_counters(JobId(5)).unwrap(), None);
     assert_eq!(rows_of(&db, "torrent_metainfo", 5), 0);
     assert_eq!(rows_of(&db, "torrent_outputs", 5), 0);
+    assert_eq!(rows_of(&db, "job_attributes", 5), 0);
     assert!(!db.delete_torrent(JobId(5)).unwrap());
 
     // The hash is free again once the job is gone.
@@ -504,6 +537,116 @@ fn rows_of(db: &Database, table: &str, job_id: i64) -> i64 {
     .unwrap()
 }
 
+// A magnet's web seeds before its metainfo are written with it, sealed,
+// read back in their order at a boot, edited as one list within their
+// bounds, and gone once its metainfo is stored or it is deleted.
+#[test]
+fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
+    use crate::torrents::model::{
+        Adopted, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
+    };
+    let db = Database::open_in_memory().unwrap();
+    let seed = |url: &str, named_by| PendingWebSeed {
+        url: url.to_owned(),
+        named_by,
+    };
+    let seeds = vec![
+        seed("https://seed.invalid/a/", NamedBy::Torrent),
+        seed("https://seed.invalid/b?token=s3cr3t", NamedBy::Operator),
+    ];
+    db.insert_placed_torrent(
+        &torrent(5, Some([5; 20]), None),
+        &[],
+        &Adopted::default(),
+        None,
+        None,
+        &seeds,
+    )
+    .unwrap();
+    assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), seeds);
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 2);
+    // Sealed at rest: no stored URL is the URL.
+    {
+        use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+        let datastore = db.datastore();
+        let stored = db
+            .run_sql_blocking_read(async move {
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    "SELECT url FROM torrent_pending_web_seeds WHERE job_id = {}",
+                    &[SqlArg::I64(5)],
+                )
+                .await?;
+                rows.iter()
+                    .map(|row| row.text("url"))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap();
+        assert!(stored.iter().all(|url| !url.contains("seed.invalid")));
+    }
+    let restored = db.restored_torrents(&[JobId(5)]).unwrap();
+    assert_eq!(restored[0].pending_web_seeds.as_ref().unwrap(), &seeds);
+
+    let edited = vec![
+        seeds[1].clone(),
+        seed("https://seed.invalid/c", NamedBy::Operator),
+    ];
+    assert!(db.set_torrent_pending_web_seeds(JobId(5), &edited).unwrap());
+    assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), edited);
+    // Past either bound nothing is written.
+    let many = (0..=MAX_ADDED_WEB_SEEDS)
+        .map(|n| seed(&format!("https://seed.invalid/{n}"), NamedBy::Operator))
+        .collect::<Vec<_>>();
+    assert!(db.set_torrent_pending_web_seeds(JobId(5), &many).is_err());
+    let long = format!(
+        "https://seed.invalid/{}",
+        "a".repeat(MAX_ADDED_WEB_SEED_URL_BYTES)
+    );
+    assert!(
+        db.set_torrent_pending_web_seeds(JobId(5), &[seed(&long, NamedBy::Operator)])
+            .is_err()
+    );
+    assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), edited);
+    assert!(!db.set_torrent_pending_web_seeds(JobId(9), &edited).unwrap());
+
+    // The metainfo's transaction deletes them, and none is written after.
+    assert!(
+        db.set_torrent_metainfo(
+            JobId(5),
+            Some([5; 20]),
+            None,
+            "torrent 5",
+            b"d4:infodee",
+            false,
+            "/data/t5",
+            None,
+            &[],
+            &[],
+            &Adopted::default(),
+            None,
+            &[],
+        )
+        .unwrap()
+    );
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 0);
+    assert!(!db.set_torrent_pending_web_seeds(JobId(5), &edited).unwrap());
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 0);
+
+    // A deleted magnet's go with its row.
+    db.insert_placed_torrent(
+        &torrent(6, Some([6; 20]), None),
+        &[],
+        &Adopted::default(),
+        None,
+        None,
+        &seeds,
+    )
+    .unwrap();
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 6), 2);
+    assert!(db.delete_torrent(JobId(6)).unwrap());
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 6), 0);
+}
+
 // Each option is its own write: one leaves the others as they are.
 #[test]
 fn each_option_writes_its_own_column() {
@@ -560,61 +703,865 @@ fn a_torrents_peers_and_bans_round_trip() {
             "10.0.0.1:6881".parse().unwrap(),
             "[2001:db8::1]:51413".parse().unwrap(),
         ],
-        banned: vec!["10.0.0.9".parse().unwrap(), "2001:db8::9".parse().unwrap()],
+        banned: vec![
+            weaver_torrent::Ban::Operator("10.0.0.9".parse().unwrap()),
+            weaver_torrent::Ban::Operator("2001:db8::9".parse().unwrap()),
+        ],
         found: vec!["[2001:db8::1]:51413".parse().unwrap()],
     };
-    assert!(db.save_torrent_peers(JobId(1), &saved).unwrap());
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &saved)).unwrap());
     assert_eq!(db.torrent_peers(JobId(1)).unwrap(), saved);
 
     let unbanned = ResumePeers {
         banned: Vec::new(),
         ..saved.clone()
     };
-    assert!(db.save_torrent_peers(JobId(1), &unbanned).unwrap());
+    assert!(
+        db.save_torrent_peers(JobId(1), &whole(1, &unbanned))
+            .unwrap()
+    );
     assert_eq!(db.torrent_peers(JobId(1)).unwrap(), unbanned);
 
-    assert!(!db.save_torrent_peers(JobId(2), &saved).unwrap());
+    assert!(!db.save_torrent_peers(JobId(2), &whole(2, &saved)).unwrap());
     assert_eq!(db.torrent_peers(JobId(2)).unwrap(), ResumePeers::default());
 }
 
-// A saved peer mark that does not read costs the marks alone: the
-// torrent's peers and bans still restore, on its own read and the boot's.
+// The save of `peers` as all of torrent `job_id`'s, as one over nothing
+// known writes it.
+fn whole(
+    job_id: i64,
+    peers: &weaver_torrent::ResumePeers,
+) -> weaver_server_torrent_store::torrents::saved_peers::PeersDelta {
+    use weaver_server_torrent_store::torrents::saved_peers::PeersSaved;
+    PeersSaved::unknown().delta(job_id, peers).unwrap().0
+}
+
+// `sql` run on `db` with `args`, outside any save.
+fn run_sql(db: &Database, sql: &'static str, args: Vec<crate::persistence::sql_runtime::SqlArg>) {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(datastore.write_exec(), sql, &args).await?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn count_of(db: &Database, sql: &'static str) -> i64 {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let datastore = db.datastore();
+    db.run_sql_blocking_read(async move {
+        let rows = SqlRuntime::fetch_all(datastore.read_exec(), sql, &[]).await?;
+        rows[0].i64_at(0)
+    })
+    .unwrap()
+}
+
+// `deltas` written in one transaction, as a save writes them, and what
+// that wrote.
+fn write_deltas(
+    db: &Database,
+    deltas: Vec<weaver_server_torrent_store::torrents::saved_peers::PeersDelta>,
+) -> weaver_server_torrent_store::torrents::saved_peers::PeersWrite {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    use weaver_server_torrent_store::torrents::saved_peers::write_peers;
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&datastore, "write_peers", |tx| {
+            let deltas = deltas.clone();
+            Box::pin(async move { write_peers(&mut tx.conn(), &deltas).await })
+        })
+        .await
+    })
+    .unwrap()
+}
+
+// `peers` written as job 1's from what `saved` says the database holds,
+// as a save writes them, and what that wrote; `saved` moves to what it
+// wrote.
+fn write_peers_of(
+    db: &Database,
+    saved: &mut weaver_server_torrent_store::torrents::saved_peers::PeersSaved,
+    peers: &weaver_torrent::ResumePeers,
+) -> weaver_server_torrent_store::torrents::saved_peers::PeersWrite {
+    let (delta, after) = saved.delta(1, peers).unwrap();
+    let written = write_deltas(db, vec![delta]);
+    *saved = after;
+    written
+}
+
+// Each kind of ban is saved as what it is and reads back so, on the
+// torrent's own read and the boot's.
 #[test]
-fn a_mark_that_does_not_read_keeps_the_peers_and_bans() {
-    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
-    use weaver_torrent::ResumePeers;
+fn each_kind_of_ban_round_trips() {
+    use weaver_torrent::{Ban, ResumePeers};
 
     let db = Database::open_in_memory().unwrap();
     db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
         .unwrap();
     let saved = ResumePeers {
         peers: vec!["10.0.0.1:6881".parse().unwrap()],
-        banned: vec!["10.0.0.9".parse().unwrap()],
-        found: vec!["10.0.0.1:6881".parse().unwrap()],
-    };
-    assert!(db.save_torrent_peers(JobId(1), &saved).unwrap());
-    let datastore = db.datastore();
-    db.run_sql_blocking(async move {
-        SqlRuntime::execute(
-            datastore.write_exec(),
-            "UPDATE torrent_counters SET found_peers = {} WHERE job_id = {}",
-            &[SqlArg::Text("not a list".to_owned()), SqlArg::I64(1)],
-        )
-        .await?;
-        Ok(())
-    })
-    .unwrap();
-
-    let unmarked = ResumePeers {
+        banned: vec![
+            Ban::Address("10.0.0.9".parse().unwrap()),
+            Ban::Operator("10.0.0.8".parse().unwrap()),
+            Ban::Endpoint("10.0.0.1:6882".parse().unwrap()),
+            Ban::Endpoint("[2001:db8::9]:51413".parse().unwrap()),
+            Ban::Operator("2001:db8::8".parse().unwrap()),
+        ],
         found: Vec::new(),
-        ..saved
     };
-    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), unmarked);
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &saved)).unwrap());
+    // In the order made, which is the order listed.
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), saved);
     let boot = db.restored_torrents(&[JobId(1)]).unwrap();
     assert_eq!(
-        boot[0].counters.as_ref().unwrap().peers.as_ref().unwrap(),
-        &unmarked
+        boot[0].counters.as_ref().unwrap().peers.as_ref().unwrap().0,
+        saved
     );
+}
+
+// A save writes only the bans and peers that changed since the last, by
+// key and reckoned in memory, and nothing when none did. A ban whose owner
+// changed is written again, as the newest made.
+#[test]
+fn a_save_writes_only_what_changed() {
+    use weaver_server_torrent_store::torrents::saved_peers::{PeersSaved, PeersWrite};
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let saved = &mut PeersSaved::default();
+    let first = ResumePeers {
+        peers: vec![
+            "10.0.0.1:6881".parse().unwrap(),
+            "10.0.0.2:6881".parse().unwrap(),
+        ],
+        banned: vec![
+            Ban::Address("10.0.0.9".parse().unwrap()),
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+        ],
+        found: vec!["10.0.0.2:6881".parse().unwrap()],
+    };
+    assert_eq!(
+        write_peers_of(&db, saved, &first),
+        PeersWrite {
+            bans_deleted: 0,
+            bans_written: 2,
+            peers_written: 1,
+            statements: 2,
+        }
+    );
+    // What memory holds is what a restore reads.
+    assert_eq!(
+        db.torrent_saved_peers(JobId(1)).unwrap(),
+        (first.clone(), saved.clone())
+    );
+    assert_eq!(write_peers_of(&db, saved, &first), PeersWrite::default());
+    // The same peers in another order are the same peers.
+    let reordered = ResumePeers {
+        peers: first.peers.iter().rev().copied().collect(),
+        ..first.clone()
+    };
+    assert_eq!(
+        write_peers_of(&db, saved, &reordered),
+        PeersWrite::default()
+    );
+
+    let next = ResumePeers {
+        banned: vec![
+            Ban::Operator("10.0.0.9".parse().unwrap()),
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+            Ban::Address("10.0.0.6".parse().unwrap()),
+        ],
+        ..first.clone()
+    };
+    assert_eq!(
+        write_peers_of(&db, saved, &next),
+        PeersWrite {
+            bans_deleted: 0,
+            bans_written: 2,
+            peers_written: 0,
+            statements: 1,
+        }
+    );
+    // The bans kept keep their place; those new follow, in the order
+    // listed.
+    let made = ResumePeers {
+        banned: vec![
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+            Ban::Operator("10.0.0.9".parse().unwrap()),
+            Ban::Address("10.0.0.6".parse().unwrap()),
+        ],
+        ..next.clone()
+    };
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), made);
+    assert_eq!(db.torrent_saved_peers(JobId(1)).unwrap().1, *saved);
+
+    let fewer = ResumePeers {
+        peers: vec!["10.0.0.1:6881".parse().unwrap()],
+        banned: vec![Ban::Endpoint("10.0.0.7:1".parse().unwrap())],
+        found: Vec::new(),
+    };
+    assert_eq!(
+        write_peers_of(&db, saved, &fewer),
+        PeersWrite {
+            bans_deleted: 2,
+            bans_written: 0,
+            peers_written: 1,
+            statements: 2,
+        }
+    );
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), fewer);
+
+    assert_eq!(
+        write_peers_of(&db, saved, &ResumePeers::default()),
+        PeersWrite {
+            bans_deleted: 1,
+            bans_written: 0,
+            peers_written: 1,
+            statements: 2,
+        }
+    );
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_bans"), 0);
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_saved_peers"), 0);
+}
+
+// The saves of many torrents written together take one statement of each
+// kind for every chunk the bind limit allows across all of them, never one
+// a torrent or a ban.
+#[test]
+fn the_saves_of_many_torrents_are_written_in_chunks() {
+    use crate::persistence::sql_runtime::{SqlEngine, max_rows_for_engine};
+    use weaver_server_torrent_store::torrents::saved_peers::{PeersSaved, PeersWrite};
+    use weaver_torrent::{Ban, MAX_OWN_BANS, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    let torrents = 3u64;
+    for id in 1..=torrents {
+        db.insert_torrent(&torrent(id, Some([id as u8; 20]), None), &[])
+            .unwrap();
+    }
+    let endpoint = |id: u64, n: usize| -> std::net::SocketAddr {
+        std::net::SocketAddr::new(
+            std::net::Ipv4Addr::from(((id as u32) << 24) + n as u32).into(),
+            6881,
+        )
+    };
+    let full = |id: u64| ResumePeers {
+        peers: vec![endpoint(id, 0)],
+        banned: (0..MAX_OWN_BANS)
+            .map(|n| Ban::Endpoint(endpoint(id, n)))
+            .collect(),
+        found: Vec::new(),
+    };
+    // All of each, as over nothing known: their bans go by torrent in one
+    // statement, then are put in chunks.
+    let mut saved: Vec<PeersSaved> = Vec::new();
+    let mut deltas = Vec::new();
+    for id in 1..=torrents {
+        let (delta, after) = PeersSaved::unknown().delta(id as i64, &full(id)).unwrap();
+        deltas.push(delta);
+        saved.push(after);
+    }
+    let bans = torrents as usize * MAX_OWN_BANS;
+    let put_statements = bans.div_ceil(max_rows_for_engine(SqlEngine::Sqlite, 5)) as u64;
+    assert!(put_statements > 1);
+    assert_eq!(
+        write_deltas(&db, deltas),
+        PeersWrite {
+            bans_deleted: 0,
+            bans_written: bans as u64,
+            peers_written: torrents,
+            statements: 1 + put_statements + 1,
+        }
+    );
+    for id in 1..=torrents {
+        assert_eq!(db.torrent_peers(JobId(id)).unwrap(), full(id));
+    }
+
+    // Then the difference of each: a ban gone and one new on the first,
+    // the second's peers gone, other peers on the third.
+    let mut first = full(1);
+    first.banned.remove(0);
+    first.banned.push(Ban::Address("10.9.9.9".parse().unwrap()));
+    let second = ResumePeers {
+        peers: Vec::new(),
+        ..full(2)
+    };
+    let third = ResumePeers {
+        peers: vec![endpoint(3, 1)],
+        ..full(3)
+    };
+    let next = [first, second, third];
+    let deltas = saved
+        .iter()
+        .zip(&next)
+        .zip(1..)
+        .map(|((saved, peers), id)| saved.delta(id, peers).unwrap().0)
+        .collect();
+    assert_eq!(
+        write_deltas(&db, deltas),
+        PeersWrite {
+            bans_deleted: 1,
+            bans_written: 1,
+            peers_written: 2,
+            statements: 4,
+        }
+    );
+    for (id, peers) in (1..).zip(&next) {
+        assert_eq!(db.torrent_peers(JobId(id)).unwrap(), *peers);
+    }
+}
+
+// The checkpoints of many torrents are written together: each part is one
+// statement for every chunk its binds allow across all of them, never one
+// a torrent, and each torrent reads back what its own checkpoint gave. A
+// torrent gone meanwhile takes no row.
+#[test]
+fn the_checkpoints_of_many_torrents_are_written_together() {
+    use crate::persistence::sql_runtime::{SqlEngine, max_rows_for_engine};
+    use crate::torrents::{UnpackEnd, UnpackResult};
+    use weaver_server_torrent_store::torrents::persistence::TorrentCheckpoint;
+    use weaver_server_torrent_store::torrents::pieces::Kept;
+    use weaver_torrent::ResumePeers;
+
+    let db = Database::open_in_memory().unwrap();
+    // Past one statement's binds for the stamps (three a row, two a file).
+    let torrents = 1000u64;
+    let files = 3u32;
+    for id in 1..=torrents {
+        db.insert_torrent(&torrent(id, Some(infohash(id)), None), &[])
+            .unwrap();
+    }
+    let counters = |id: u64| TorrentCounters {
+        uploaded_bytes: id * 10,
+        downloaded_bytes: id * 20,
+        active_duration_s: id,
+        last_seen_complete_ms: Some(id as i64),
+        finished_duration_s: id + 1,
+        last_activity_ms: None,
+        consecutive_seeding_s: id + 2,
+        failed_bytes: id + 3,
+        redundant_bytes: id + 4,
+    };
+    let peers = |id: u64| ResumePeers {
+        peers: vec![std::net::SocketAddr::new(
+            std::net::Ipv4Addr::from(id as u32).into(),
+            6881,
+        )],
+        banned: Vec::new(),
+        found: Vec::new(),
+    };
+    let end = UnpackEnd {
+        result: UnpackResult::Whole,
+        why: None,
+        cause: None,
+    };
+    // Each torrent its own pieces, ledger, peers and owed row; one past
+    // the last is gone; the stamps of every file timed but the last.
+    let checkpoint = |id: u64| TorrentCheckpoint {
+        job_id: JobId(id),
+        pieces: Some(Kept {
+            bits: vec![id as u8; 4],
+            checking: id.is_multiple_of(2),
+        }),
+        stamps: (0..files)
+            .map(|file| {
+                (
+                    file,
+                    (file + 1 < files).then_some(id as i64 * 100 + i64::from(file)),
+                )
+            })
+            .collect(),
+        counters: Some(counters(id)),
+        peers: Some(whole(id as i64, &peers(id))),
+        row: Some((id, true, id.is_multiple_of(2).then(|| end.clone()))),
+    };
+    let first: Vec<TorrentCheckpoint> = (1..=torrents + 1).map(checkpoint).collect();
+    let rows = |binds: usize| max_rows_for_engine(SqlEngine::Sqlite, binds);
+    let all = torrents as usize + 1;
+    let timed = all * (files as usize - 1);
+    let half = all / 2;
+    // Each row of an update binds its id twice and each value's binds.
+    let expected = all.div_ceil(rows(5)) // pieces and their checking
+        + timed.div_ceil(rows(3)) // stamps with a time
+        + all.div_ceil(rows(2)) // stamps without one
+        + all.div_ceil(rows(19)) // the ledger
+        + all.div_ceil(rows(1)) + all.div_ceil(rows(2)) // bans gone by torrent, peers' values
+        + all.div_ceil(rows(4)) // ends
+        + half.div_ceil(rows(9)) // unpacking over, with how
+        + (all - half).div_ceil(rows(3)); // unpacking over, how unknown
+    assert!(timed > rows(3));
+    assert_eq!(db.save_torrent_checkpoints(first).unwrap(), expected as u64);
+    assert!(expected * 10 < all);
+
+    for id in 1..=torrents {
+        let job = JobId(id);
+        let kept = db.torrent_pieces(job).unwrap().unwrap();
+        assert_eq!((kept.bits, kept.checking), (vec![id as u8; 4], id % 2 == 0));
+        let stamps = db.torrent_file_stamps(job).unwrap();
+        assert_eq!(stamps.len(), files as usize - 1);
+        assert_eq!(stamps[&0], id as i64 * 100);
+        assert_eq!(db.get_torrent_counters(job).unwrap(), Some(counters(id)));
+        assert_eq!(db.torrent_peers(job).unwrap(), peers(id));
+        let record = db.get_torrent(job).unwrap().unwrap();
+        assert_eq!(record.download_ends, id);
+        assert!(record.unpack_over);
+        assert_eq!(record.unpack_end, (id % 2 == 0).then(|| end.clone()));
+    }
+    assert_eq!(rows_of(&db, "torrent_counters", torrents as i64 + 1), 0);
+    assert_eq!(rows_of(&db, "torrent_file_stamps", torrents as i64 + 1), 0);
+    assert_eq!(rows_of(&db, "torrent_saved_peers", torrents as i64 + 1), 0);
+
+    // A file with no time loses its row; ends never go back; nothing given
+    // writes nothing.
+    let second = vec![
+        TorrentCheckpoint {
+            job_id: JobId(1),
+            pieces: None,
+            stamps: vec![(0, None)],
+            counters: None,
+            peers: None,
+            row: Some((0, false, None)),
+        },
+        TorrentCheckpoint {
+            job_id: JobId(2),
+            pieces: None,
+            stamps: Vec::new(),
+            counters: None,
+            peers: None,
+            row: None,
+        },
+    ];
+    assert_eq!(db.save_torrent_checkpoints(second).unwrap(), 2);
+    assert_eq!(
+        db.torrent_file_stamps(JobId(1)).unwrap(),
+        std::collections::HashMap::from([(1, 101)])
+    );
+    assert_eq!(db.get_torrent(JobId(1)).unwrap().unwrap().download_ends, 1);
+    assert_eq!(db.torrent_file_stamps(JobId(2)).unwrap().len(), 2);
+    assert_eq!(db.save_torrent_checkpoints(Vec::new()).unwrap(), 0);
+}
+
+// A distinct v1 infohash for torrent `id`.
+fn infohash(id: u64) -> [u8; 20] {
+    let mut hash = [0; 20];
+    hash[..8].copy_from_slice(&id.to_be_bytes());
+    hash
+}
+
+// A save whose transaction failed writes nothing, and the save after it,
+// over nothing known, writes all of it: the rows end as that save says,
+// whatever the failed one would have changed.
+#[test]
+fn a_failed_save_leaves_nothing_and_the_whole_save_after_it_lands() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    use weaver_server_torrent_store::torrents::saved_peers::{PeersSaved, write_peers};
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let first = ResumePeers {
+        peers: vec!["10.0.0.1:6881".parse().unwrap()],
+        banned: vec![
+            Ban::Operator("10.0.0.9".parse().unwrap()),
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+        ],
+        found: Vec::new(),
+    };
+    let saved = &mut PeersSaved::default();
+    write_peers_of(&db, saved, &first);
+
+    let next = ResumePeers {
+        peers: vec!["10.0.0.2:6881".parse().unwrap()],
+        banned: vec![
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+            Ban::Address("10.0.0.6".parse().unwrap()),
+        ],
+        found: Vec::new(),
+    };
+    let (delta, _) = saved.delta(1, &next).unwrap();
+    let datastore = db.datastore();
+    let failed: Result<(), _> = db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&datastore, "write_peers", |tx| {
+            let delta = delta.clone();
+            Box::pin(async move {
+                write_peers(&mut tx.conn(), std::slice::from_ref(&delta)).await?;
+                Err(crate::StateError::Database("failed".into()))
+            })
+        })
+        .await
+    });
+    assert!(failed.is_err());
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), first);
+
+    let saved = &mut PeersSaved::unknown();
+    write_peers_of(&db, saved, &next);
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), next);
+    assert_eq!(db.torrent_saved_peers(JobId(1)).unwrap().1, *saved);
+}
+
+// A restore's read of a page of torrents' bans searches the table by
+// torrent; it never scans it.
+#[test]
+fn the_restore_read_of_bans_searches_by_torrent() {
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use weaver_server_torrent_store::torrents::saved_peers::{BANS_AMONG, MAX_BAN_ROWS};
+
+    let db = Database::open_in_memory().unwrap();
+    // As `peers_among` runs it: its page of torrents, and the bound.
+    let sql = format!(
+        "EXPLAIN QUERY PLAN {}",
+        BANS_AMONG
+            .replace("{among}", "{}, {}")
+            .replace("{limit}", "{}")
+    );
+    let datastore = db.datastore();
+    let plan: Vec<String> = db
+        .run_sql_blocking_read(async move {
+            let args = [
+                SqlArg::I64(1),
+                SqlArg::I64(2),
+                SqlArg::I64(MAX_BAN_ROWS as i64),
+            ];
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+            rows.iter().map(|row| row.text("detail")).collect()
+        })
+        .unwrap();
+    println!("plan: {plan:#?}");
+    let reads: Vec<&String> = plan
+        .iter()
+        .filter(|line| line.contains("torrent_bans"))
+        .collect();
+    assert!(!reads.is_empty(), "{plan:#?}");
+    assert!(
+        reads.iter().all(|line| line.as_str()
+            == "SEARCH torrent_bans USING INDEX idx_torrent_bans_job_made (job_id=?)"),
+        "{plan:#?}"
+    );
+    // The window reads the index's order and sorts nothing; one sort
+    // stays, the outer ORDER BY's over the bounded result, as the last
+    // line of the plan.
+    let sorts: Vec<usize> = plan
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("TEMP B-TREE"))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(sorts, [plan.len() - 1], "{plan:#?}");
+}
+
+// The restore read of a page of torrents' bans returns each torrent's
+// newest up to the bound, in the order made, with how many it holds: over
+// torrents under the bound, past it, with one ban and with none.
+#[test]
+fn the_restore_read_of_bans_keeps_the_newest_in_the_order_made() {
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use weaver_server_torrent_store::torrents::saved_peers::{BANS_AMONG, MAX_BAN_ROWS};
+
+    let db = Database::open_in_memory().unwrap();
+    for id in 1..=4u64 {
+        db.insert_torrent(&torrent(id, Some([id as u8; 20]), None), &[])
+            .unwrap();
+    }
+    // Made in an order other than the keys', so the read must sort by made.
+    for (job_id, count) in [(1, 3), (2, MAX_BAN_ROWS + 5), (4, 1)] {
+        run_sql(
+            &db,
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {})
+             INSERT INTO torrent_bans (job_id, addr, port, operator, made)
+             SELECT {}, CAST(printf('%08d', i) AS BLOB), i % 3, i % 2, (i * 7919) % {} FROM n",
+            vec![
+                SqlArg::I64(count as i64),
+                SqlArg::I64(job_id),
+                SqlArg::I64(count as i64 + 1),
+            ],
+        );
+    }
+    let read = |statement: &'static str| {
+        let datastore = db.datastore();
+        db.run_sql_blocking_read(async move {
+            let sql = statement
+                .replace("{among}", "{}, {}, {}, {}")
+                .replace("{limit}", "{}");
+            let args: Vec<SqlArg> = (1..=4)
+                .map(SqlArg::I64)
+                .chain([SqlArg::I64(MAX_BAN_ROWS as i64)])
+                .collect();
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+            rows.iter()
+                .map(|row| {
+                    Ok((
+                        row.i64("job_id")?,
+                        row.bytes("addr")?,
+                        row.i64("port")?,
+                        row.i64("operator")?,
+                        row.i64("made")?,
+                        row.i64("held")?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, crate::StateError>>()
+        })
+        .unwrap()
+    };
+    let read = read(BANS_AMONG);
+    let per_job = |job_id: i64| read.iter().filter(|row| row.0 == job_id).count();
+    assert_eq!(
+        (per_job(1), per_job(2), per_job(3), per_job(4)),
+        (3, MAX_BAN_ROWS, 0, 1)
+    );
+    // In the order of torrent and made, each torrent's count of all it holds.
+    assert!(
+        read.windows(2)
+            .all(|pair| (pair[0].0, pair[0].4) < (pair[1].0, pair[1].4))
+    );
+    let held: Vec<(i64, i64)> = read.iter().map(|row| (row.0, row.5)).collect();
+    assert!(held.iter().all(|&(job_id, held)| held
+        == match job_id {
+            1 => 3,
+            2 => (MAX_BAN_ROWS + 5) as i64,
+            _ => 1,
+        }));
+    // Past the bound, the newest made.
+    let count = (MAX_BAN_ROWS + 5) as i64;
+    let mut made: Vec<i64> = (0..count).map(|i| (i * 7919) % (count + 1)).collect();
+    made.sort_unstable();
+    let newest = &made[made.len() - MAX_BAN_ROWS..];
+    let read_made: Vec<i64> = read
+        .iter()
+        .filter(|row| row.0 == 2)
+        .map(|row| row.4)
+        .collect();
+    assert_eq!(read_made, newest);
+}
+
+// Past the bound a save keeps the newest bans and refuses more peers than
+// a torrent saves; a restore reads no more bans than the bound.
+#[test]
+fn the_bans_and_peers_are_bounded_at_write_and_read() {
+    use crate::persistence::sql_runtime::SqlArg;
+    use weaver_server_torrent_store::torrents::saved_peers::{MAX_BAN_ROWS, MAX_SAVED_PEERS};
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let endpoint = |n: usize| -> std::net::SocketAddr {
+        std::net::SocketAddr::new(
+            std::net::Ipv4Addr::from(0x0a00_0000 + n as u32).into(),
+            6881,
+        )
+    };
+    let banned: Vec<Ban> = (0..MAX_BAN_ROWS + 3)
+        .map(|n| Ban::Endpoint(endpoint(n)))
+        .collect();
+    let many = ResumePeers {
+        banned: banned.clone(),
+        ..ResumePeers::default()
+    };
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &many)).unwrap());
+    let read = db.torrent_peers(JobId(1)).unwrap();
+    assert_eq!(read.banned.len(), MAX_BAN_ROWS);
+    assert!(!read.banned.contains(&banned[2]));
+    assert!(read.banned.contains(&banned[3]));
+
+    // Refused before anything is written, from what memory holds as from
+    // nothing known.
+    let crowded = ResumePeers {
+        peers: (0..=MAX_SAVED_PEERS).map(endpoint).collect(),
+        ..ResumePeers::default()
+    };
+    let (_, held) = db.torrent_saved_peers(JobId(1)).unwrap();
+    assert!(held.delta(1, &crowded).is_err());
+    assert!(
+        weaver_server_torrent_store::torrents::saved_peers::PeersSaved::unknown()
+            .delta(1, &crowded)
+            .is_err()
+    );
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), read);
+
+    // Rows past the bound, as no save writes them, read to the bound: the
+    // newest made, in the order made, and no other torrent's go for them.
+    run_sql(
+        &db,
+        "INSERT INTO torrent_bans (job_id, addr, port, operator, made)
+         SELECT job_id, addr, port + 1, operator, made + {} FROM torrent_bans WHERE port = {}",
+        vec![SqlArg::I64(MAX_BAN_ROWS as i64), SqlArg::I32(6881)],
+    );
+    assert_eq!(
+        count_of(&db, "SELECT COUNT(*) FROM torrent_bans"),
+        2 * MAX_BAN_ROWS as i64
+    );
+    db.insert_torrent(&torrent(2, Some([2; 20]), None), &[])
+        .unwrap();
+    let other = ResumePeers {
+        banned: vec![Ban::Endpoint(endpoint(0))],
+        ..ResumePeers::default()
+    };
+    assert!(db.save_torrent_peers(JobId(2), &whole(2, &other)).unwrap());
+    let newest: Vec<Ban> = read
+        .banned
+        .iter()
+        .map(|ban| match ban {
+            Ban::Endpoint(addr) => Ban::Endpoint(std::net::SocketAddr::new(addr.ip(), 6882)),
+            ban => *ban,
+        })
+        .collect();
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap().banned, newest);
+    let boot = db.restored_torrents(&[JobId(1), JobId(2)]).unwrap();
+    let banned_of = |job_id: u64| {
+        boot.iter()
+            .find(|torrent| torrent.record.job_id == JobId(job_id))
+            .unwrap()
+            .counters
+            .as_ref()
+            .unwrap()
+            .peers
+            .as_ref()
+            .unwrap()
+            .0
+            .banned
+            .clone()
+    };
+    assert_eq!(banned_of(1), newest);
+    assert_eq!(banned_of(2), other.banned);
+}
+
+// The torrent's own bans come back in the order they were made, not in the
+// order of their keys, so past its bound the session forgets the oldest
+// made first, across a save, a restore and a save of the difference.
+#[test]
+fn bans_restore_in_the_order_made_and_the_oldest_goes_first() {
+    use weaver_torrent::{Ban, MAX_OWN_BANS, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    // Made from the highest address down, the reverse of the key order.
+    let endpoint = |n: usize| -> std::net::SocketAddr {
+        std::net::SocketAddr::new(
+            std::net::Ipv4Addr::from(0x0aff_ffff - n as u32).into(),
+            6881,
+        )
+    };
+    let held = ResumePeers {
+        banned: (0..MAX_OWN_BANS)
+            .map(|n| Ban::Endpoint(endpoint(n)))
+            .collect(),
+        ..ResumePeers::default()
+    };
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &held)).unwrap());
+
+    // The save of the difference reckons from what the restore read.
+    let (mut restored, saved) = db.torrent_saved_peers(JobId(1)).unwrap();
+    assert_eq!(restored, held);
+    restored.ban(Ban::Endpoint(endpoint(MAX_OWN_BANS)));
+    assert!(!restored.banned.contains(&Ban::Endpoint(endpoint(0))));
+    assert!(restored.banned.contains(&Ban::Endpoint(endpoint(1))));
+    let (difference, _) = saved.delta(1, &restored).unwrap();
+    assert!(db.save_torrent_peers(JobId(1), &difference).unwrap());
+
+    let mut again = db.restored_torrents(&[JobId(1)]).unwrap()[0]
+        .counters
+        .as_ref()
+        .unwrap()
+        .peers
+        .as_ref()
+        .unwrap()
+        .0
+        .clone();
+    assert_eq!(again, restored);
+    again.ban(Ban::Endpoint(endpoint(MAX_OWN_BANS + 1)));
+    assert!(!again.banned.contains(&Ban::Endpoint(endpoint(1))));
+    assert!(again.banned.contains(&Ban::Endpoint(endpoint(2))));
+    assert_eq!(
+        again.banned.last(),
+        Some(&Ban::Endpoint(endpoint(MAX_OWN_BANS + 1)))
+    );
+}
+
+// Saved peers that do not read cost the peers alone, and a ban row that is
+// no ban costs itself alone: the torrent starts with its bans and no
+// saved peers, on its own read and the boot's.
+#[test]
+fn a_value_that_does_not_read_costs_only_itself() {
+    use crate::persistence::sql_runtime::SqlArg;
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let saved = ResumePeers {
+        peers: vec!["10.0.0.1:6881".parse().unwrap()],
+        banned: vec![Ban::Operator("10.0.0.9".parse().unwrap())],
+        found: vec!["10.0.0.1:6881".parse().unwrap()],
+    };
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &saved)).unwrap());
+    run_sql(
+        &db,
+        "UPDATE torrent_saved_peers SET peers = {} WHERE job_id = 1",
+        vec![SqlArg::Bytes(vec![9, 1, 2, 3])],
+    );
+    run_sql(
+        &db,
+        "INSERT INTO torrent_bans (job_id, addr, port, operator, made) VALUES (1, {}, 0, 1, 7)",
+        vec![SqlArg::Bytes(vec![1, 2, 3])],
+    );
+    let banned_only = ResumePeers {
+        banned: saved.banned.clone(),
+        ..ResumePeers::default()
+    };
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), banned_only);
+    let boot = db.restored_torrents(&[JobId(1)]).unwrap();
+    assert_eq!(
+        boot[0].counters.as_ref().unwrap().peers.as_ref().unwrap().0,
+        banned_only
+    );
+    // What did not read is not known, so the next save writes all of it
+    // and the row that is no ban goes.
+    let (_, held) = db.torrent_saved_peers(JobId(1)).unwrap();
+    let (next, _) = held.delta(1, &banned_only).unwrap();
+    assert_eq!(next, whole(1, &banned_only));
+    assert!(db.save_torrent_peers(JobId(1), &next).unwrap());
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_bans"), 1);
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_saved_peers"), 0);
+}
+
+// Deleting a torrent deletes its bans and saved peers.
+#[test]
+fn deleting_a_torrent_deletes_its_bans_and_peers() {
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    for id in [1, 2] {
+        db.insert_torrent(&torrent(id, Some([id as u8; 20]), None), &[])
+            .unwrap();
+        let saved = ResumePeers {
+            peers: vec!["10.0.0.1:6881".parse().unwrap()],
+            banned: vec![Ban::Operator("10.0.0.9".parse().unwrap())],
+            found: Vec::new(),
+        };
+        assert!(
+            db.save_torrent_peers(JobId(id), &whole(id as i64, &saved))
+                .unwrap()
+        );
+    }
+    assert!(db.delete_torrent(JobId(1)).unwrap());
+    assert_eq!(
+        count_of(&db, "SELECT COUNT(*) FROM torrent_bans WHERE job_id = 1"),
+        0
+    );
+    assert_eq!(
+        count_of(
+            &db,
+            "SELECT COUNT(*) FROM torrent_saved_peers WHERE job_id = 1"
+        ),
+        0
+    );
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_bans"), 1);
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_saved_peers"), 1);
 }
 
 #[test]
@@ -661,6 +1608,113 @@ fn file_levels_and_picking_toggles_are_stored() {
         !db.set_torrent_first_last_piece_first(JobId(2), true)
             .unwrap()
     );
+}
+
+// Super-seeding is the operator's to set, off for a torrent added without
+// it, kept as inserted, and written alone or in a batch of settings.
+#[test]
+fn a_torrent_keeps_whether_it_super_seeds() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    db.insert_torrent(
+        &TorrentRecord {
+            super_seeding: true,
+            ..torrent(2, Some([2; 20]), None)
+        },
+        &[],
+    )
+    .unwrap();
+    let super_seeding = |job_id| {
+        db.get_torrent(JobId(job_id))
+            .unwrap()
+            .unwrap()
+            .super_seeding
+    };
+    assert!(!super_seeding(1));
+    assert!(super_seeding(2));
+
+    assert!(db.set_torrent_super_seeding(JobId(1), true).unwrap());
+    assert!(super_seeding(1));
+    assert!(!db.set_torrent_super_seeding(JobId(3), true).unwrap());
+
+    db.set_torrent_settings(&TorrentSettingRows {
+        super_seeding: vec![(JobId(1), false)],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(!super_seeding(1));
+    assert!(super_seeding(2));
+}
+
+#[test]
+fn route_pins_and_i2p_marks_commit_together() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    db.insert_torrent(&torrent(2, Some([2; 20]), None), &[])
+        .unwrap();
+    let before = db.datastore_takes();
+    db.set_torrent_route_pins(&[], &[]).unwrap();
+    assert_eq!(db.datastore_takes(), before);
+    db.set_torrent_route_pins(&[(JobId(1), Some(4)), (JobId(2), Some(8))], &[JobId(1)])
+        .unwrap();
+    let read = |id| {
+        let row = db.get_torrent(JobId(id)).unwrap().unwrap();
+        (row.pool_member, row.i2p)
+    };
+    assert_eq!(read(1), (Some(4), true));
+    assert_eq!(read(2), (Some(8), false));
+    let store = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            store.write_exec(),
+            "CREATE TRIGGER reject_mark BEFORE UPDATE OF i2p ON torrents
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        db.set_torrent_route_pins(&[(JobId(2), None)], &[JobId(2)])
+            .is_err()
+    );
+    assert_eq!(read(2), (Some(8), false));
+    db.set_torrent_route_pins(&[(JobId(1), None)], &[]).unwrap();
+    assert_eq!(read(1), (None, true));
+}
+
+// The I2P mark is kept as inserted and only ever set: marking a torrent
+// already marked, or none, leaves every row as it was.
+#[test]
+fn a_torrent_keeps_whether_it_is_on_i2p() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    db.insert_torrent(
+        &TorrentRecord {
+            i2p: true,
+            ..torrent(2, Some([2; 20]), None)
+        },
+        &[],
+    )
+    .unwrap();
+    let i2p = |job_id| db.get_torrent(JobId(job_id)).unwrap().unwrap().i2p;
+    assert!(!i2p(1));
+    assert!(i2p(2));
+
+    db.mark_torrents_i2p(&[]).unwrap();
+    assert!(!i2p(1));
+    db.mark_torrents_i2p(&[JobId(1), JobId(2), JobId(3)])
+        .unwrap();
+    assert!(i2p(1));
+    assert!(i2p(2));
+    let all = db.list_torrents().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|torrent| torrent.i2p));
 }
 
 // The intents of more torrents than one statement can bind are written in
@@ -971,7 +2025,9 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             None,
             &second_trackers,
             &[],
-            &crate::torrents::model::Adopted::default()
+            &crate::torrents::model::Adopted::default(),
+            None,
+            &[],
         )
         .unwrap()
     );
@@ -1164,7 +2220,7 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
     const REMOVED: u64 = 150;
     let db = Database::open_in_memory().unwrap();
     let kept = |job_id: u64| {
-        serde_json::to_string(&[
+        [
             ("rss.feed_name", "feed".to_owned()),
             ("rss.item_id", format!("guid-{job_id}")),
             (
@@ -1172,10 +2228,11 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
                 format!("https://tracker.example/dl/{job_id}?passkey=0123abcd"),
             ),
             ("label", "kept".to_owned()),
-        ])
-        .unwrap()
+        ]
+        .map(|(key, value)| (key.to_owned(), value))
+        .to_vec()
     };
-    let row = |job_id: u64, protocol, metadata: Option<String>| crate::JobHistoryRow {
+    let row = |job_id: u64, protocol, metadata: Vec<(String, String)>| crate::JobHistoryRow {
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
@@ -1192,61 +2249,36 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata,
+        metadata: metadata.into(),
         server_attribution: None,
         protocol,
         archived_at: None,
     };
     // More than two pages of removed torrents, none with a torrent row.
     for job_id in 1..=REMOVED {
-        db.insert_job_history(&row(
-            job_id,
-            crate::jobs::Protocol::Torrent,
-            Some(kept(job_id)),
-        ))
-        .unwrap();
+        db.insert_job_history(&row(job_id, crate::jobs::Protocol::Torrent, kept(job_id)))
+            .unwrap();
     }
     let usenet = REMOVED + 1;
-    db.insert_job_history(&row(usenet, crate::jobs::Protocol::Nzb, Some(kept(usenet))))
+    db.insert_job_history(&row(usenet, crate::jobs::Protocol::Nzb, kept(usenet)))
         .unwrap();
     let plain = REMOVED + 2;
-    let none = serde_json::to_string(&[("label", "kept")]).unwrap();
-    db.insert_job_history(&row(
-        plain,
-        crate::jobs::Protocol::Torrent,
-        Some(none.clone()),
-    ))
-    .unwrap();
+    let none = vec![("label".to_owned(), "kept".to_owned())];
+    db.insert_job_history(&row(plain, crate::jobs::Protocol::Torrent, none.clone()))
+        .unwrap();
 
     db.seal_stored_secrets().unwrap();
-    let after: std::collections::HashMap<u64, Option<String>> = {
-        use crate::persistence::sql_runtime::SqlRuntime;
-        let datastore = db.datastore();
-        db.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(
-                datastore.read_exec(),
-                "SELECT job_id, metadata FROM job_history",
-                &[],
-            )
-            .await?
-            .iter()
-            .map(|row| Ok((row.i64("job_id")? as u64, row.opt_text("metadata")?)))
-            .collect::<Result<_, crate::StateError>>()
-        })
-        .unwrap()
-    };
+    let after: std::collections::HashMap<u64, Vec<(String, String)>> =
+        job_metadata(&db, "job_history").into_iter().collect();
     let stored = |job_id: u64| after[&job_id].clone();
-    let stripped = serde_json::to_string(&[("rss.feed_name", "feed"), ("label", "kept")]).unwrap();
+    let stripped = [("rss.feed_name", "feed"), ("label", "kept")]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .to_vec();
     for job_id in 1..=REMOVED {
-        assert_eq!(
-            stored(job_id).as_deref(),
-            Some(stripped.as_str()),
-            "{job_id}"
-        );
+        assert_eq!(stored(job_id), stripped, "{job_id}");
     }
-    let usenet_pairs: Vec<(String, String)> =
-        serde_json::from_str(stored(usenet).as_deref().unwrap()).unwrap();
-    let kept_pairs: Vec<(String, String)> = serde_json::from_str(&kept(usenet)).unwrap();
+    let usenet_pairs = stored(usenet);
+    let kept_pairs = kept(usenet);
     assert_eq!(usenet_pairs.len(), kept_pairs.len());
     for ((key, value), (kept_key, kept_value)) in usenet_pairs.iter().zip(&kept_pairs) {
         assert_eq!(key, kept_key);
@@ -1256,7 +2288,7 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
             assert_eq!(value, kept_value);
         }
     }
-    assert_eq!(stored(plain), Some(none));
+    assert_eq!(stored(plain), none);
 }
 
 // The stored metadata of every usenet job, queued or in history: what is
@@ -1265,33 +2297,64 @@ fn job_metadata(db: &Database, table: &'static str) -> Vec<(u64, Vec<(String, St
     use crate::persistence::sql_runtime::SqlRuntime;
     let datastore = db.datastore();
     db.run_sql_blocking_read(async move {
-        SqlRuntime::fetch_all(
+        if table == "active_jobs" {
+            let ids = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT job_id FROM active_jobs ORDER BY job_id",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|row| row.i64("job_id"))
+            .collect::<Result<Vec<_>, _>>()?;
+            let mut lists = weaver_server_jobs::jobs::attribute_store::load_lists(
+                weaver_server_db::persistence::attribute_rows::AttributeReader::Store(&datastore),
+                &ids,
+            )
+            .await?;
+            return Ok(ids
+                .into_iter()
+                .map(|id| (id as u64, lists.remove(&id).unwrap_or_default()))
+                .collect());
+        }
+        let ids = SqlRuntime::fetch_all(
             datastore.read_exec(),
-            &format!("SELECT job_id, metadata FROM {table} ORDER BY job_id"),
+            &format!("SELECT job_id FROM {table} ORDER BY job_id"),
             &[],
         )
         .await?
         .iter()
-        .map(|row| {
-            Ok((
-                row.i64("job_id")? as u64,
-                crate::history::parse_history_metadata(row.opt_text("metadata")?.as_deref()),
-            ))
-        })
-        .collect::<Result<_, crate::StateError>>()
+        .map(|row| row.i64("job_id"))
+        .collect::<Result<Vec<_>, _>>()?;
+        let mut lists = weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
+            .load(
+                weaver_server_db::persistence::attribute_rows::AttributeReader::Store(&datastore),
+                &ids,
+            )
+            .await?;
+        Ok(ids
+            .into_iter()
+            .map(|id| {
+                let rows = lists.remove(&id).unwrap_or_default();
+                (
+                    id as u64,
+                    weaver_server_db::persistence::attribute_rows::list_of(rows),
+                )
+            })
+            .collect())
     })
     .unwrap()
 }
 
 // A usenet RSS job stored before links were sealed: its item's link and id
 // are sealed by the one pass, queued and in history, a page at a time, and
-// every other pair stays as it was. The history's attribute rows lose them.
+// every other pair stays as it was. No history filter finds them.
 // An admin reads them back; any other caller, and a start under another
 // key, reads none, and they never make a start need the key.
 #[test]
 fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
     use crate::persistence::encryption::{EncryptionKey, is_encrypted};
-    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use crate::persistence::sql_runtime::SqlRuntime;
     use weaver_server_auth::auth::CallerScope;
 
     const JOBS: u64 = 70;
@@ -1357,7 +2420,7 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: Some(serde_json::to_string(&pairs(job_id)).unwrap()),
+        metadata: pairs(job_id).into(),
         server_attribution: None,
         protocol: crate::jobs::Protocol::Nzb,
         archived_at: None,
@@ -1366,33 +2429,6 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
     for job_id in done.clone() {
         db.insert_job_history(&history(job_id)).unwrap();
     }
-    // The attribute rows an older start listed the link and id under.
-    let datastore = db.datastore();
-    db.run_sql_blocking(async move {
-        let mut args = Vec::new();
-        for job_id in 1000..1000 + JOBS {
-            for key in ["rss.item_id", "rss.item_url"] {
-                args.extend([
-                    SqlArg::I64(job_id as i64),
-                    SqlArg::Text(key.to_owned()),
-                    SqlArg::Text(format!(
-                        "https://tracker.example/dl/{job_id}?passkey={PASSKEY}"
-                    )),
-                ]);
-            }
-        }
-        SqlRuntime::execute(
-            datastore.write_exec(),
-            &format!(
-                "INSERT INTO job_history_attributes (job_id, key, value, completed_at) VALUES {}",
-                vec!["({}, {}, {}, 2)"; args.len() / 3].join(", ")
-            ),
-            &args,
-        )
-        .await?;
-        Ok(())
-    })
-    .unwrap();
 
     db.seal_stored_secrets().unwrap();
 
@@ -1453,7 +2489,7 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT COUNT(*) AS n FROM job_history_attributes \
-                  WHERE key IN ('rss.item_id', 'rss.item_url')",
+                  WHERE public = 1 AND key IN ('rss.item_id', 'rss.item_url')",
                 &[],
             )
             .await?[0]
@@ -1661,12 +2697,13 @@ fn setting_what_many_torrents_hold_replaces_each_torrents_paths() {
 #[test]
 fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
     use crate::history::record::JobHistoryRow;
+    use crate::jobs::model::CopiedHistoryStatus;
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
-    use crate::torrents::persistence::{HistoryFile, write_history_files_tx};
+    use crate::torrents::persistence::{HistoryFile, RetiringHistory, write_history_files_tx};
     use weaver_server_torrent_store::torrents::persistence::delete_torrent_tx;
 
     const COUNT: u64 = 1_600;
-    fn seeded() -> Database {
+    fn seeded(stored: &[JobHistoryRow]) -> Database {
         let db = Database::open_in_memory().unwrap();
         for n in 1..=COUNT + 1 {
             let mut v1 = [0u8; 20];
@@ -1713,11 +2750,17 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
             .await
         })
         .unwrap();
+        // The history rows the jobs already have, as a database holds them.
+        for row in stored {
+            db.insert_stored_job_history(row).unwrap();
+        }
         db
     }
 
+    // "queued" is a word no writer uses: the history row a job already has
+    // stores it, and the row written for its retiring torrent keeps it.
     let statuses = ["complete", "failed", "cancelled", "partial", "queued"];
-    let rows: Vec<(JobId, JobHistoryRow, Vec<HistoryFile>)> = (1..=COUNT)
+    let rows: Vec<RetiringHistory> = (1..=COUNT)
         .map(|n| {
             let entry = JobHistoryRow {
                 job_id: n,
@@ -1738,10 +2781,12 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
                 nzb_path: None,
                 created_at: n as i64,
                 completed_at: 1_000 + n as i64,
-                metadata: Some(format!(
-                    r#"[["show","s{n}"],["show","s{n}"],["season","{}"]]"#,
-                    n % 9
-                )),
+                metadata: [
+                    ("show".to_owned(), format!("s{n}")),
+                    ("show".to_owned(), format!("s{n}")),
+                    ("season".to_owned(), format!("{}", n % 9)),
+                ]
+                .into(),
                 server_attribution: None,
                 protocol: crate::jobs::model::Protocol::Torrent,
                 archived_at: n.is_multiple_of(7).then_some(9),
@@ -1760,12 +2805,23 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
                     whole: true,
                 },
             ];
-            (JobId(n), entry, files)
+            let status = CopiedHistoryStatus::of_stored(entry.status.clone());
+            (JobId(n), entry, status, files)
         })
         .collect();
+    let stored: Vec<JobHistoryRow> = rows
+        .iter()
+        .filter(|(_, _, status, _)| matches!(status, CopiedHistoryStatus::Kept(_)))
+        .map(|(_, entry, ..)| JobHistoryRow {
+            completed_at: 1,
+            metadata: Vec::new().into(),
+            ..entry.clone()
+        })
+        .collect();
+    assert_eq!(stored.len(), (COUNT / 5) as usize);
 
     // As each torrent was written before: its own statements, in turn.
-    let one_at_a_time = seeded();
+    let one_at_a_time = seeded(&stored);
     let datastore = one_at_a_time.datastore();
     let each = rows.clone();
     one_at_a_time
@@ -1773,8 +2829,11 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
             SqlRuntime::run_in_transaction(&datastore, "old_archive_retiring", |tx| {
                 let each = each.clone();
                 Box::pin(async move {
-                    for (job_id, entry, files) in &each {
-                        crate::history::persistence::insert_job_history_tx(tx, entry).await?;
+                    for (job_id, entry, status, files) in &each {
+                        crate::history::persistence::insert_copied_job_history_tx(
+                            tx, entry, status,
+                        )
+                        .await?;
                         write_history_files_tx(tx, job_id.0 as i64, files).await?;
                         delete_torrent_tx(tx, job_id.0 as i64).await?;
                     }
@@ -1784,7 +2843,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
             .await
         })
         .unwrap();
-    let at_once = seeded();
+    let at_once = seeded(&stored);
     let archived = at_once.archive_retiring_torrents(rows);
     assert_eq!(archived.written.len(), COUNT as usize);
 
@@ -1795,11 +2854,11 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
             for (sql, columns) in [
                 (
                     "SELECT job_id, name, status, error_message, total_bytes, health, category, \
-                     completed_at, metadata, release_name, search_key, archived_at \
+                     completed_at, release_name, search_key, archived_at \
                      FROM job_history ORDER BY job_id",
-                    &["job_id", "name", "status", "error_message", "total_bytes", "health", "category", "completed_at", "metadata", "release_name", "search_key", "archived_at"][..],
+                    &["job_id", "name", "status", "error_message", "total_bytes", "health", "category", "completed_at", "release_name", "search_key", "archived_at"][..],
                 ),
-                ("SELECT job_id, key, value, completed_at FROM job_history_attributes ORDER BY job_id, key, value", &["job_id", "key", "value", "completed_at"][..]),
+                ("SELECT job_id, position, key, value, public, completed_at FROM job_history_attributes ORDER BY job_id, position", &["job_id", "position", "key", "value", "public", "completed_at"][..]),
                 ("SELECT job_id, path, whole FROM job_history_files ORDER BY job_id, path", &["job_id", "path", "whole"][..]),
                 ("SELECT job_id, lifecycle, updated_at, reservation_expires_at FROM duplicate_job_snapshots ORDER BY job_id", &["job_id", "lifecycle", "updated_at", "reservation_expires_at"][..]),
                 ("SELECT job_id, candidate_state, terminal_cause, promotion_state, promotion_claimed_at, updated_at FROM semantic_duplicate_candidates ORDER BY job_id", &["job_id", "candidate_state", "terminal_cause", "promotion_state", "promotion_claimed_at", "updated_at"][..]),
@@ -1847,8 +2906,95 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
         new.iter()
             .any(|line| line.starts_with(r#"Some(1)|Some("nonblocking")|"#))
     );
+    // Job 5 ended complete: its identity succeeded.
     assert!(
         new.iter()
             .any(|line| line.starts_with(r#"Some(5)|Some("succeeded")|Some(1005)|None|"#))
     );
+    // A torrent whose job's row stored "queued" retired: its row keeps the
+    // word, its torrent is gone, and its duplicate identity is as it was.
+    assert!(
+        new.iter()
+            .any(|line| line.starts_with(r#"Some(4)|Some("torrent 4")|Some("queued")|"#))
+    );
+    assert!(!new.iter().any(|line| line == "Some(4)|"));
+    assert!(
+        new.iter()
+            .any(|line| line == r#"Some(4)|Some("active")|Some(0)|Some(5)|"#)
+    );
+}
+
+// A torrent a removal left retiring whose job's history row stores a word
+// none of the four retires at a start, its row written back with the word,
+// and its duplicate identity left as it was.
+#[test]
+fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
+    use crate::history::record::JobHistoryRow;
+    use crate::jobs::model::CopiedHistoryStatus;
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(7, Some([7; 20]), None), &[])
+        .unwrap();
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "INSERT INTO duplicate_job_snapshots \
+             (job_id, lifecycle, normalized_name, admission_action, origin, created_at, updated_at) \
+             VALUES ({}, 'active', 'name', 'admit', 'test', 0, 0)",
+            &[SqlArg::I64(7)],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+    db.insert_stored_job_history(&JobHistoryRow {
+        job_id: 7,
+        job_hash: None,
+        name: "torrent 7".to_owned(),
+        status: "queued".to_owned(),
+        error_message: None,
+        total_bytes: 10,
+        downloaded_bytes: 5,
+        optional_recovery_bytes: 0,
+        optional_recovery_downloaded_bytes: 0,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_dir: None,
+        nzb_path: None,
+        created_at: 1,
+        completed_at: 2,
+        metadata: Vec::new().into(),
+        server_attribution: None,
+        protocol: crate::jobs::Protocol::Torrent,
+        archived_at: None,
+    })
+    .unwrap();
+    db.mark_torrent_retiring(JobId(7), false).unwrap();
+
+    let work = tempfile::tempdir().unwrap();
+    let rows = crate::torrents::service::finish_retiring(&db, work.path()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(rows[0].2, CopiedHistoryStatus::Kept(_)));
+    let archived = db.archive_retiring_torrents(rows);
+    assert_eq!(archived.written, [JobId(7)]);
+    assert!(db.retiring_torrents().unwrap().is_empty());
+    assert_eq!(db.get_torrent(JobId(7)).unwrap(), None);
+    let datastore = db.datastore();
+    let (status, lifecycle) = db
+        .run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT h.status, s.lifecycle FROM job_history h \
+                 JOIN duplicate_job_snapshots s ON s.job_id = h.job_id WHERE h.job_id = 7",
+                &[],
+            )
+            .await?
+            .expect("the row");
+            Ok((row.text("status")?, row.text("lifecycle")?))
+        })
+        .unwrap();
+    assert_eq!((status.as_str(), lifecycle.as_str()), ("queued", "active"));
 }

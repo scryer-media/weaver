@@ -23,7 +23,9 @@ pub use error::{Error, Result};
 
 pub use crate::core::hash_id::Id20;
 pub use crate::dht::state::DhtStats;
-pub use crate::dht::state::{DhtConfig, DhtState, Ipv6Phase, RequestPeersStream};
+#[cfg(test)]
+pub(crate) use crate::dht::state::SearchEnds;
+pub use crate::dht::state::{Blocked, DhtConfig, DhtState, Ipv6Phase, RequestPeersStream};
 pub use persistence::{DhtPersistenceConfig, PersistentDht, dht_listen_addr};
 
 pub type Dht = Arc<DhtState>;

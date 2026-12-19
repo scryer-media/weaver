@@ -7,7 +7,7 @@
 
 use super::disk_room::DiskHeld;
 use super::intake::Resolving;
-use super::retire::{Shown, mark_hold};
+use super::retire::Shown;
 use super::scripts::{Ending, StoppedSeeding};
 use super::{ActionError, Asked, TorrentService, locked, state_error};
 use crate::StateError;
@@ -23,8 +23,6 @@ use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternal
 use crate::torrents::{KeptIntent, TorrentIntent};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
-use std::sync::PoisonError;
-use std::sync::atomic::Ordering;
 use weaver_server_settings::categories::model::resolve_category_config;
 
 pub(super) type Outcome = BTreeMap<JobId, Result<(), ActionError>>;
@@ -48,6 +46,8 @@ pub enum TorrentSetting {
     Sequential(bool),
     /// As [`TorrentService::set_first_last_piece_first`].
     FirstLastPieceFirst(bool),
+    /// As [`TorrentService::set_super_seeding`].
+    SuperSeeding(bool),
     /// As [`TorrentService::set_rate_limits`].
     RateLimits {
         upload: Option<Option<u64>>,
@@ -82,7 +82,10 @@ impl TorrentSetting {
                 }
                 Ok(Self::Policy(SeedingPolicy::kept(policy)))
             }
-            Self::Forced(_) | Self::Sequential(_) | Self::FirstLastPieceFirst(_) => Ok(self),
+            Self::Forced(_)
+            | Self::Sequential(_)
+            | Self::FirstLastPieceFirst(_)
+            | Self::SuperSeeding(_) => Ok(self),
         }
     }
 }
@@ -179,7 +182,7 @@ impl TorrentService {
         self.ensure(&ids).await;
         let (mut queue, mut limits, mut picking) = (false, false, false);
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&ids).await;
             checked.retain(|(job_id, _)| {
                 let here = live.contains_key(job_id);
                 if !here {
@@ -198,6 +201,7 @@ impl TorrentService {
                     TorrentSetting::FirstLastPieceFirst(on) => {
                         rows.first_last_piece_first.push((job_id, on));
                     }
+                    TorrentSetting::SuperSeeding(on) => rows.super_seeding.push((job_id, on)),
                     TorrentSetting::RateLimits { upload, download } => {
                         rows.upload_limit
                             .extend(upload.map(|limit| (job_id, limit)));
@@ -217,6 +221,9 @@ impl TorrentService {
                 let Some(torrent) = live.get_mut(&job_id) else {
                     continue;
                 };
+                if let TorrentSetting::SuperSeeding(on) = change {
+                    torrent.set_super_seeding(on);
+                }
                 let record = &mut torrent.record;
                 match change {
                     TorrentSetting::Forced(on) => {
@@ -231,6 +238,9 @@ impl TorrentService {
                         record.first_last_piece_first = on;
                         picking = true;
                     }
+                    // Set above, with its session, before the record is
+                    // borrowed.
+                    TorrentSetting::SuperSeeding(_) => {}
                     TorrentSetting::RateLimits { upload, download } => {
                         if let Some(upload) = upload {
                             record.upload_limit = upload;
@@ -263,33 +273,57 @@ impl TorrentService {
         outcome
     }
 
-    // One write of `intent` for `job_ids`, off the runtime. The caller
-    // keeps the list held, so no other change of these torrents lands
-    // between it and theirs.
+    // The torrents of `job_ids` that are here, each claimed for a step that
+    // writes with the list unlocked: an edit of one of them waits for the
+    // step, in the order the edits came, and every other torrent goes on.
+    // `job_ids` are answered as `present_among` answers them.
+    async fn claim_for_intents(
+        &self,
+        job_ids: &[JobId],
+        outcome: &mut Outcome,
+    ) -> (Vec<JobId>, Vec<super::live::UnlockedStep>) {
+        let mut live = self.live_for_edit(job_ids).await;
+        let present = present_among(&live, job_ids, outcome);
+        let steps = present
+            .iter()
+            .filter_map(|job_id| live.get_mut(job_id).map(|torrent| torrent.unlocked.begin()))
+            .collect();
+        (present, steps)
+    }
+
+    // One write of `intent` for `job_ids`, off the runtime, with the list
+    // unlocked. The caller holds the torrents' claims, so no other change
+    // of these torrents lands between it and theirs.
     async fn write_intents(&self, intent: KeptIntent, job_ids: &[JobId]) -> Result<(), StateError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.intents.wait().await;
         let job_ids = job_ids.to_vec();
         self.db(move |db| db.update_torrent_intents(&[(intent, job_ids.as_slice())]))
             .await
     }
 
     // `pause` for each torrent: one write of their intents, then one pass
-    // of the queue and one publish.
+    // of the queue and one publish. The torrents are claimed while the
+    // write runs, the list unlocked, and all set paused at once after it.
     pub(super) async fn pause_many(&self, job_ids: &[JobId]) -> Outcome {
         self.ensure(job_ids).await;
         let now = self.inner.clock.unix_ms();
         let mut outcome = Outcome::new();
         let mut stopped = Vec::new();
         let mut landings = Vec::new();
+        let (present, steps) = self.claim_for_intents(job_ids, &mut outcome).await;
+        if present.is_empty() {
+            return outcome;
+        }
+        let written = self
+            .write_intents(KeptIntent::Intent(TorrentIntent::Paused), &present)
+            .await;
         {
             let mut live = self.inner.live.lock().await;
-            let present = present_among(&live, job_ids, &mut outcome);
-            if present.is_empty() {
-                return outcome;
-            }
-            if let Err(error) = self
-                .write_intents(KeptIntent::Intent(TorrentIntent::Paused), &present)
-                .await
-            {
+            // The claims end under the lock: the edits that waited go on
+            // once these torrents are set, and `intend` takes their ledgers.
+            drop(steps);
+            if let Err(error) = written {
                 return failed(outcome, &present, &error);
             }
             for &job_id in &present {
@@ -326,43 +360,28 @@ impl TorrentService {
         self.ensure(job_ids).await;
         let now = self.inner.clock.unix_ms();
         let mut outcome = Outcome::new();
-        // A resume is the go-ahead to restore a torrent that crashed the
-        // daemon. Its marker goes first, so a panic in the restore leaves a
-        // fresh one.
-        let marked: BTreeSet<JobId> = {
-            let mut marks = self
-                .inner
-                .crash_marks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            job_ids
-                .iter()
-                .filter_map(|&job_id| marks.take(job_id).map(|mark| (job_id, mark)))
-                .map(|(job_id, mark)| {
-                    mark.consume();
-                    job_id
-                })
-                .collect()
-        };
         let mut landings = Vec::new();
         let mut refetch = Vec::new();
+        let (present, steps) = self.claim_for_intents(job_ids, &mut outcome).await;
+        if present.is_empty() {
+            return outcome;
+        }
+        let written = self
+            .write_intents(KeptIntent::Intent(TorrentIntent::Resumed), &present)
+            .await;
         {
             let mut live = self.inner.live.lock().await;
-            let present = present_among(&live, job_ids, &mut outcome);
-            if present.is_empty() {
-                return outcome;
-            }
-            for job_id in present.iter().filter(|job_id| marked.contains(job_id)) {
+            // The claims end under the lock: the edits that waited go on
+            // once these torrents are set, and `intend` takes their ledgers.
+            drop(steps);
+            // A torrent that crashed the daemon is let go to restore whether
+            // or not the write lands.
+            for job_id in &present {
                 if let Some(torrent) = live.get_mut(job_id) {
-                    torrent.restore_held = None;
-                    // Its job is restored at the next tick.
-                    self.inner.restore_wanted.store(true, Ordering::Release);
+                    self.let_crashed_go(*job_id, torrent);
                 }
             }
-            if let Err(error) = self
-                .write_intents(KeptIntent::Intent(TorrentIntent::Resumed), &present)
-                .await
-            {
+            if let Err(error) = written {
                 return failed(outcome, &present, &error);
             }
             for &job_id in &present {
@@ -484,7 +503,8 @@ impl TorrentService {
         let mut moved = Vec::new();
         let any_forced;
         {
-            let mut live = self.inner.live.lock().await;
+            let ids: Vec<JobId> = asked.iter().map(|(job_id, _, _)| *job_id).collect();
+            let mut live = self.live_for_edit(&ids).await;
             asked.retain(|(job_id, _, _)| {
                 let here = live.contains_key(job_id);
                 if !here {
@@ -632,7 +652,8 @@ impl TorrentService {
         let mut outcome = Outcome::new();
         let mut begun = Vec::new();
         {
-            let mut live = self.inner.live.lock().await;
+            let ids: Vec<JobId> = gated.iter().map(|(job_id, _, _)| *job_id).collect();
+            let mut live = self.live_for_edit(&ids).await;
             for (job_id, delete_files, _) in &gated {
                 let Some(torrent) = live.get_mut(job_id) else {
                     outcome.insert(*job_id, Err(ActionError::NotFound(*job_id)));
@@ -647,7 +668,7 @@ impl TorrentService {
             }
         }
         // Their rows are marked retiring, as one removal's is, in one write.
-        mark_hold().await;
+        self.mark_hold().await;
         let marks = begun.clone();
         let marked = self.db(move |db| db.mark_torrents_retiring(&marks)).await;
         match marked {

@@ -549,7 +549,7 @@ async fn restarted_long_queue_with(temp: &tempfile::TempDir, unoutlined: bool) -
         .set_max_concurrent_nzbs(std::num::NonZeroU32::new(2).unwrap())
         .await
         .unwrap();
-    let parses = nzb_parses();
+    let parses = nzb_parses(&pipeline);
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
@@ -557,7 +557,7 @@ async fn restarted_long_queue_with(temp: &tempfile::TempDir, unoutlined: bool) -
     )
     .await
     .unwrap();
-    let recovery_parses = nzb_parses() - parses;
+    let recovery_parses = nzb_parses(&pipeline) - parses;
     assert_eq!(recovered.to_restore.len(), QUEUED as usize);
     // Recovery holds each job's files, never its article lists.
     for candidate in &recovered.to_restore {
@@ -602,7 +602,7 @@ async fn a_restart_restores_a_long_queue_a_batch_a_turn_holding_no_article_lists
     // Each turn installs one batch: the jobs holding a slot first, wherever
     // they stand, then the rest in queue order. It says more wait.
     let writes = runtime_writes();
-    let parses = nzb_parses();
+    let parses = nzb_parses(&pipeline);
     apply_intents(&mut pipeline).await;
     assert_eq!(installed_count(&pipeline), RESTORE_BATCH);
     assert!(restore_waiting(&pipeline));
@@ -638,7 +638,7 @@ async fn a_restart_restores_a_long_queue_a_batch_a_turn_holding_no_article_lists
     // No job here ever started, so each waits its turn holding the
     // summaries its lists gave, and the install parses no NZB: a job's
     // lists are read when it is handed work.
-    assert_eq!(nzb_parses(), parses);
+    assert_eq!(nzb_parses(&pipeline), parses);
     for id in installed(&pipeline) {
         match queued_summaries(&pipeline, id) {
             Some(summaries) => assert_eq!(summaries, expected[&id], "job {}", id.0),
@@ -870,11 +870,11 @@ async fn the_jobs_next_up_hold_their_lists_read_ahead() {
     // A job holding a slot activates on the lists read ahead.
     let job_id = JobId(1);
     let fresh = stored_spec(&pipeline, job_id);
-    let parses = nzb_parses();
+    let parses = nzb_parses(&pipeline);
     request_activation(&mut pipeline, job_id);
     let done = ActivationReply::receive(&mut pipeline).await;
     done.deliver(&mut pipeline);
-    assert_eq!(nzb_parses(), parses);
+    assert_eq!(nzb_parses(&pipeline), parses);
     assert!(articles_active(&pipeline, job_id));
     let lists = |spec: &JobSpec| -> Vec<Vec<(u32, u32, u32, MessageIds)>> {
         spec.files
@@ -918,10 +918,10 @@ async fn a_restart_fills_the_outlines_of_jobs_stored_without_one() {
         recovery_parses,
     } = restarted_long_queue_with(&temp, true).await;
     assert_eq!(recovery_parses, 0);
-    let parses = nzb_parses();
+    let parses = nzb_parses(&pipeline);
     let outline_only = outline_only_reads();
     settle_window(&mut pipeline).await;
-    assert_eq!(nzb_parses() - parses, QUEUED);
+    assert_eq!(nzb_parses(&pipeline) - parses, QUEUED);
     assert_eq!(installed_count(&pipeline), QUEUE_WINDOW + 1);
     // Only the window and the late slot holder were installed.
     assert_eq!(
@@ -1024,7 +1024,7 @@ async fn a_restart_fails_the_jobs_stored_without_an_outline_whose_nzb_cannot_be_
     .await;
     let handle = queue_handle(&pipeline);
     handle.set_max_concurrent_nzbs(slots).await.unwrap();
-    let parses = nzb_parses();
+    let parses = nzb_parses(&pipeline);
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
@@ -1032,7 +1032,7 @@ async fn a_restart_fails_the_jobs_stored_without_an_outline_whose_nzb_cannot_be_
     )
     .await
     .unwrap();
-    assert_eq!(nzb_parses(), parses);
+    assert_eq!(nzb_parses(&pipeline), parses);
     assert_eq!(recovered.to_restore.len(), 3);
     for candidate in recovered.to_restore {
         handle.restore_job(candidate.request).await.unwrap();

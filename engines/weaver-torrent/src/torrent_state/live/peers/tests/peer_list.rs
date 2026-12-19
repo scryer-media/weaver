@@ -41,8 +41,8 @@ fn the_connected_addresses_kept_empty_once_every_connection_closes() {
             match r % 9 {
                 0 | 1 => peers.add_peer(a, PeerSourceFlag::Tracker),
                 2 => {
-                    if let Some((handle, rx, tx)) = peers.connect_next(at) {
-                        keep.push((handle.into(), rx, tx));
+                    if let Some((handle, rx, tx, _)) = peers.connect_next(at) {
+                        keep.push((handle, rx, tx));
                     }
                 }
                 3 => {
@@ -224,7 +224,7 @@ fn index_run(seed: u64) {
                 } else {
                     ConnectionKind::Utp
                 };
-                peers.add_refused_incoming(a, kind);
+                peers.add_refused_incoming(crate::peer_handle::PeerHandle::from(a), kind);
             }
             3 => {
                 let flags = u8::try_from((r >> 8) & 0xff).unwrap()
@@ -236,9 +236,9 @@ fn index_run(seed: u64) {
             }
             5 | 6 => {
                 let q = query_times(at)[usize::try_from((r >> 8) % 4).unwrap()];
-                if let Some((addr, rx, tx)) = peers.connect_next(q) {
+                if let Some((addr, rx, tx, _)) = peers.connect_next(q) {
                     picked += 1;
-                    conns.push((addr.into(), rx, tx));
+                    conns.push((addr, rx, tx));
                 }
             }
             7 => {
@@ -262,7 +262,7 @@ fn index_run(seed: u64) {
                             // complete: the retry is due at once.
                             2 => {
                                 peer.outgoing_method_worked(true);
-                                assert!(peer.encrypt_outgoing());
+                                assert!(peer.encrypt_outgoing(false, false));
                                 peers.connection_closed(peer, at, failed, false);
                             }
                             // A seed we no longer need, as we are done.
@@ -521,7 +521,12 @@ fn a_failed_peer_waits_failcount_plus_one_reconnect_times() {
         assert!(peers.connect_next(due - Duration::from_millis(1)).is_none());
         failed = due;
     }
-    assert_eq!(peers.connect_next(failed).map(|(addr, ..)| addr), Some(a));
+    assert_eq!(
+        peers
+            .connect_next(failed)
+            .and_then(|(addr, ..)| addr.addr()),
+        Some(a)
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -573,7 +578,10 @@ fn name_by_every_other_source(peers: &PeerStates, addr: SocketAddr) {
     ] {
         peers.add_peer(addr, source);
     }
-    peers.add_refused_incoming(addr, ConnectionKind::Utp);
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(addr),
+        ConnectionKind::Utp,
+    );
 }
 
 // libtorrent `peer_list::update_peer`: "only trust this if it comes from
@@ -639,7 +647,13 @@ fn a_dropped_peer_is_revived_when_it_connects_to_us() {
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     peers
-        .add_incoming(a, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(a),
+            Id20::default(),
+            tx,
+            ConnectionKind::Tcp,
+            OUR_PORT,
+        )
         .unwrap();
     assert_eq!(state_of(&peers, a), Some("live"));
 }
@@ -707,7 +721,10 @@ fn a_seed_we_let_go_is_due_at_once_when_wanted_again() {
     assert_eq!(peers.next_candidate(t0), NextCandidate::None);
 
     peers.requeue_not_needed();
-    assert_eq!(peers.connect_next(t0).map(|(addr, ..)| addr), Some(let_go));
+    assert_eq!(
+        peers.connect_next(t0).and_then(|(addr, ..)| addr.addr()),
+        Some(let_go)
+    );
     assert!(peers.connect_next(t0).is_none());
     assert_eq!(
         peers.next_candidate(t0),
@@ -965,7 +982,10 @@ fn seeded_list(
                     peers.connection_closed(peer, t0, r & 16 != 0, false);
                 });
             }
-            _ => peers.add_refused_incoming(addr, ConnectionKind::Tcp),
+            _ => peers.add_refused_incoming(
+                crate::peer_handle::PeerHandle::from(addr),
+                ConnectionKind::Tcp,
+            ),
         }
         peers.with_peer_mut(addr.into(), "test", |peer| {
             if r & 32 != 0 {
@@ -1018,4 +1038,107 @@ async fn weeding_forgets_the_peers_a_full_sort_would() {
         }
     }
     assert!(checked > 0, "no run forgot a peer");
+}
+
+// A later list of the same torrent's peers joins by address: a peer on both
+// is one entry, which a save marks found elsewhere only when both said so;
+// a peer at an address banned here stays off; a new peer joins while the
+// list holds fewer than its bound, and not once it is full.
+#[test]
+fn a_later_list_joins_by_address_within_bans_and_the_bound() {
+    let named: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let found: SocketAddr = "10.0.0.2:6881".parse().unwrap();
+    let banned: SocketAddr = "10.0.0.3:6881".parse().unwrap();
+    let new: SocketAddr = "10.0.0.4:6881".parse().unwrap();
+    let mut list = PeerList::resumed([named, found], &[found], [crate::Ban::Address(banned.ip())]);
+    list.join(PeerList::resumed(
+        [named, found, banned, new],
+        &[named, found],
+        [],
+    ));
+    assert_eq!(list.addrs(), vec![named, found, new]);
+    let saved = list.resume_peers();
+    assert_eq!(saved.found, vec![found]);
+    assert_eq!(saved.banned, vec![crate::Ban::Address(banned.ip())]);
+
+    let full = |i: usize| {
+        SocketAddr::from((
+            [
+                10,
+                1,
+                u8::try_from(i / 256).unwrap(),
+                u8::try_from(i % 256).unwrap(),
+            ],
+            6881,
+        ))
+    };
+    let mut list = PeerList::resumed((0..MAX_PAUSED_PEERLIST_SIZE).map(full), &[], []);
+    list.join(PeerList::resumed([full(0), new], &[], []));
+    let addrs = list.addrs();
+    assert_eq!(addrs.len(), MAX_PAUSED_PEERLIST_SIZE);
+    assert!(!addrs.contains(&new));
+}
+
+// The bans of a later list join the list: a peer listed at an address banned
+// there leaves it, and the ban is saved.
+#[test]
+fn a_later_lists_bans_join_and_take_their_peers_off() {
+    let kept: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let banned: SocketAddr = "10.0.0.2:6881".parse().unwrap();
+    let mut list = PeerList::resumed([kept, banned], &[], []);
+    list.join(PeerList::resumed(
+        [kept, banned],
+        &[],
+        [crate::Ban::Address(banned.ip())],
+    ));
+    assert_eq!(list.addrs(), vec![kept]);
+    let saved = list.resume_peers();
+    assert_eq!(saved.peers, vec![kept]);
+    assert_eq!(saved.banned, vec![crate::Ban::Address(banned.ip())]);
+}
+
+// A list that owes its untracked peers owes none once it takes its trackers
+// alone: they have left.
+#[test]
+fn taking_trackers_alone_clears_what_is_owed() {
+    let named: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let found: SocketAddr = "10.0.0.2:6881".parse().unwrap();
+    let owing = PeerList::resumed([named, found], &[found], []).taking_trackers_alone(false);
+    assert!(owing.owes_untracked());
+    let taken = owing.taking_trackers_alone(true);
+    assert_eq!(taken.addrs(), vec![named]);
+    assert!(!taken.owes_untracked());
+}
+
+// A peer that connected to us is listed where it connected from. When a
+// later list has the same entry with where it listens, the list holds it
+// once, and a save names it once, where it listens.
+#[test]
+fn a_later_entry_gives_a_listed_peer_where_it_listens() {
+    let from: SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let incoming = || {
+        Peer::new_live_for_incoming_connection(
+            crate::peer_handle::PeerHandle::from(from),
+            None,
+            crate::core::hash_id::Id20::new([1; 20]),
+            tokio::sync::mpsc::unbounded_channel().0,
+            crate::stream_connect::ConnectionKind::Tcp,
+            Default::default(),
+        )
+        .idle()
+    };
+    let mut list = PeerList {
+        peers: vec![incoming()],
+        ..Default::default()
+    };
+    assert!(list.resume_peers().peers.is_empty());
+    let mut later = incoming();
+    later.outgoing_address = Some(listen);
+    list.join(PeerList {
+        peers: vec![later],
+        ..Default::default()
+    });
+    assert_eq!(list.addrs(), vec![from]);
+    assert_eq!(list.resume_peers().peers, vec![listen]);
 }

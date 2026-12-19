@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver -->
+<paths>
+    <!-- Only the redacted log copy made for sharing. -->
+    <cache-path name="shared" path="shared/" />
+    <!-- Downloads a person opens in another app, one file at a time: every
+         mounted volume, and the app's own media folder when there is none.
+         OpenFile hands out only files inside the app's media folders. -->
+    <root-path name="volumes" path="storage/" />
+    <files-path name="media" path="media/" />
+</paths>

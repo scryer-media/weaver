@@ -15,7 +15,9 @@ use crate::buffers::ByteBuf;
 use crate::core::{lengths::ChunkInfo, spawn_utils::spawn_with_cancel};
 use crate::peer_protocol::{
     Handshake, MY_EXTENDED_UT_HOLEPUNCH, Message, PartialBlock,
-    extended::{ExtendedMessage, handshake::ExtendedHandshake, ut_metadata::UtMetadata},
+    extended::{
+        ExtendedMessage, MY_EXTENDED_I2P_PEX, handshake::ExtendedHandshake, ut_metadata::UtMetadata,
+    },
 };
 use anyhow::Context;
 use futures::FutureExt;
@@ -44,8 +46,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             .fetch_add(connection_time.as_millis() as u64, Ordering::Relaxed);
     }
 
-    fn encrypt_outgoing(&self) -> bool {
-        self.state.peers.encrypt_outgoing(self.addr)
+    fn encrypt_outgoing(&self, untried: bool, plain_first: bool) -> bool {
+        self.state
+            .peers
+            .encrypt_outgoing(self.addr, untried, plain_first)
     }
 
     fn seeding(&self) -> bool {
@@ -79,11 +83,17 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         self.state.peers.handshake_encryption(self.addr, encryption);
     }
 
+    fn on_resumed_encryption(&self, encryption: crate::mse::Encryption) {
+        self.state.peers.handshake_encryption(self.addr, encryption);
+    }
+
     async fn on_received_block(&self, block: Block) -> anyhow::Result<()> {
         // As a Piece message first (see `on_received_message`).
         if !self.first_message_received.swap(true, Ordering::Relaxed) {
             self.state.peers.connection_delivered(self.addr);
             self.on_have_all_or_none(0).context("on_have_none")?;
+            // Its pieces are known: none.
+            self.super_seed();
         }
         self.queue_block(block).await.context("on_received_piece")
     }
@@ -155,7 +165,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                 self.on_hash_request(request).context("on_hash_request")?
             }
             Message::NotInterested => {
-                if let Some(session) = self.state.shared.session.upgrade() {
+                // A link another replaced leaves the choker to the other.
+                if self.live(|_| ()).is_some()
+                    && let Some(session) = self.state.shared.session.upgrade()
+                {
                     session.choker.peer_not_interested(&self.state, self.addr);
                 }
             }
@@ -177,8 +190,20 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             Message::Extended(ExtendedMessage::NotAdvertised(id)) => {
                 trace!(id, "ignoring an extended message we did not advertise");
             }
+            // Read only on a connection we advertised it on: an I2P one of
+            // a torrent that speaks it.
+            Message::Extended(ExtendedMessage::I2pPex(pex)) => {
+                if self.state.i2p_pex.get().is_some() {
+                    self.on_i2p_pex_message(&pex)?;
+                } else {
+                    trace!(
+                        "ignoring an I2P PEX message from {}: we did not advertise it",
+                        self.addr
+                    );
+                }
+            }
             Message::Extended(ExtendedMessage::UtPex(pex)) => {
-                if self.state.pex {
+                if self.state.pex.load(Ordering::Relaxed) {
                     self.on_pex_message(pex)?;
                 } else {
                     trace!(
@@ -196,11 +221,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // has not may only say it is a seed (libtorrent
         // `peer_connection::incoming_have` and `on_receive_data`).
         if self.counters.fetched_bytes.load(Ordering::Relaxed) > 0
-            && self
-                .state
-                .peers
-                .with_live(self.addr, |live| live.seeder)
-                .unwrap_or(false)
+            && self.live(|live| live.seeder).unwrap_or(false)
         {
             self.state.seen_complete(tokio::time::Instant::now());
         }
@@ -216,22 +237,21 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     /// None when we show none, a bitfield otherwise. With upload off, or
     /// while we super-seed, we show no piece.
     fn serialize_bitfield_message_to_buf(&self, buf: &mut [u8]) -> anyhow::Result<usize> {
-        let fast = self.speaks_fast();
-        let total_pieces = self.state.lengths.total_pieces() as usize;
-        let upload = !self.state.torrent().options.disable_upload();
-        let g = self.state.lock_read("serialize_bitfield_message_to_buf");
-        let have = g.get_chunks()?.get_have_pieces();
-        let pieces = &have.as_slice()[..total_pieces];
-        let msg = if fast && (!upload || pieces.not_any() || self.state.super_seeding) {
-            Message::HaveNone
-        } else if fast && pieces.all() {
-            Message::HaveAll
-        } else {
-            Message::Bitfield(ByteBuf(have.as_bytes()))
-        };
-        let len = msg.serialize(buf, &Default::default)?;
-        trace!("sending: {:?}, length={}", &msg, len);
-        Ok(len)
+        self.bitfield_to_buf(buf, self.state.super_seeding())
+    }
+
+    /// The bitfield a connection opens with. Whether it shows the
+    /// super-seed view is decided once, and a peer shown it is owed every
+    /// piece when super-seeding ends before its first two are handed.
+    fn serialize_first_bitfield(&self, buf: &mut [u8]) -> anyhow::Result<Option<usize>> {
+        let super_seed = self
+            .state
+            .peers
+            .first_bitfield(self.addr, || self.state.super_seeding());
+        if !self.shows_bitfield(super_seed) {
+            return Ok(None);
+        }
+        self.bitfield_to_buf(buf, super_seed).map(Some)
     }
 
     fn on_handshake(
@@ -246,10 +266,14 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // failure (libtorrent disconnects with `duplicate_peer_id` at normal
         // severity).
         let supports_dht = handshake.supports_dht();
-        if !self
-            .state
-            .set_peer_live(self.addr, handshake, ckind, &self.upload, &self.requests)
-        {
+        if !self.state.set_peer_live(
+            self.addr,
+            self.connection,
+            handshake,
+            ckind,
+            &self.upload,
+            &self.requests,
+        ) {
             return Err(crate::Error::Disconnect.into());
         }
         if supports_dht {
@@ -267,11 +291,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // request and piece timeouts (libtorrent `peer_connection::second_tick`
         // snubs and times out only a peer it reads, `bw_network`).
         let gate = |waiting: bool| {
-            self.state
-                .peers
-                .with_live_mut(self.addr, "download quota", |live| {
-                    live.set_waiting_for_download_quota(waiting)
-                })
+            self.live_mut("download quota", |live| {
+                live.set_waiting_for_download_quota(waiting)
+            })
         };
         if channel == Channel::Download {
             gate(true);
@@ -325,22 +347,11 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
     /// The part of a block of the torrent that arrived is not used.
     fn on_partial_block(&self, block: PartialBlock) {
-        let lengths = &self.state.lengths;
-        let names_a_block = lengths
-            .validate_piece_index(block.index)
-            .and_then(|index| lengths.chunk_info_from_received_data(index, block.begin, block.len))
-            .is_some();
-        if names_a_block {
-            self.state
-                .add_closing_redundant_bytes(block.received.into());
-        }
+        self.state.add_cut_block(block);
     }
 
     fn download_wanted(&self) -> u64 {
-        self.state
-            .peers
-            .with_live(self.addr, LivePeerState::download_wanted)
-            .unwrap_or(0)
+        self.live(LivePeerState::download_wanted).unwrap_or(0)
     }
 
     fn on_uploaded_bytes(&self, bytes: u32) {
@@ -446,32 +457,28 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         }))
     }
 
-    // Only a swarm peer, at an address, speaks the extension protocol: a
-    // web seed sends no extended handshake, so the address-bound steps
-    // below never meet one.
+    // Only a swarm peer speaks the extension protocol: a web seed sends no
+    // extended handshake. The address-bound steps below skip a swarm peer
+    // with no address of its own.
     fn on_extended_handshake(&self, hs: &ExtendedHandshake<ByteBuf>) -> anyhow::Result<()> {
-        // Only a swarm peer, at an address, speaks the extension protocol.
+        // Only a swarm peer speaks the extension protocol.
         debug_assert!(
-            self.addr.addr().is_some(),
+            self.addr.network().is_some(),
             "a web seed sent an extended handshake"
         );
         if let Some(client_name) = hs.v.as_ref().and_then(format_peer_client_name) {
-            self.state
-                .peers
-                .with_live_mut(self.addr, "update peer client name", |live| {
-                    live.client_name = Some(client_name);
-                });
-        }
-        self.state
-            .peers
-            .with_live_mut(self.addr, "update peer holepunch support", |live| {
-                let holepunch = hs.m.ut_holepunch.is_some();
-                if live.supports_holepunch != holepunch {
-                    live.supports_holepunch = holepunch;
-                    self.state.peers.pex_changed();
-                }
-                live.supports_upload_only = hs.m.upload_only.is_some();
+            self.live_mut("update peer client name", |live| {
+                live.client_name = Some(client_name);
             });
+        }
+        self.live_mut("update peer holepunch support", |live| {
+            let holepunch = self.addr.dial_addr().is_some() && hs.m.ut_holepunch.is_some();
+            if live.supports_holepunch != holepunch {
+                live.supports_holepunch = holepunch;
+                self.state.peers.pex_changed();
+            }
+            live.supports_upload_only = hs.m.upload_only.is_some();
+        });
         // A nonzero `upload_only` says the peer only uploads; zero or none
         // says nothing (libtorrent `bt_peer_connection::on_extended_handshake`).
         if hs.upload_only.is_some_and(|upload_only| upload_only != 0) {
@@ -485,11 +492,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         if let Some(ago) = hs.complete_ago.and_then(|ago| u64::try_from(ago).ok())
             && let Some(at) = tokio::time::Instant::now().checked_sub(Duration::from_secs(ago))
         {
-            self.state
-                .peers
-                .with_live_mut(self.addr, "complete_ago", |live| {
-                    live.last_seen_complete = Some(at)
-                });
+            self.live_mut("complete_ago", |live| live.last_seen_complete = Some(at));
         }
 
         // The peer holds at most its `reqq` requests (libtorrent
@@ -513,7 +516,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // A later handshake that names ut_pex again starts no second sender;
         // once one names it 0, the writer drops what the sender queues
         // (libtorrent `ut_pex_peer_plugin`, one per connection).
-        if self.state.pex
+        if self.state.pex.load(Ordering::Relaxed)
             && hs.m.ut_pex.is_some()
             && let Some(at) = self.addr.addr()
             && !self.pex_started.swap(true, Ordering::Relaxed)
@@ -532,6 +535,30 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                 self.state
                     .clone()
                     .task_send_pex_to_peer(at, self.tx.clone()),
+            );
+        }
+        // The same for i2p_pex, which only an I2P link names to the peer
+        // (libtorrent v2.1.2 src/i2p_pex.cpp:182-193: a peer that names no id is
+        // sent none).
+        if self.state.i2p_pex.get().is_some()
+            && hs.m.i2p_pex.is_some()
+            && self.addr.network() == Some(crate::peer_handle::Network::I2p)
+            && !self.pex_started.swap(true, Ordering::Relaxed)
+        {
+            spawn_with_cancel(
+                debug_span!(
+                    parent: self.state.shared.span.clone(),
+                    "sending_i2p_pex_to_peer",
+                    peer = ?self.addr,
+                ),
+                format!(
+                    "[{}][addr={}]sending_i2p_pex_to_peer",
+                    self.state.shared.id, self.addr
+                ),
+                self.cancel_token.clone(),
+                self.state
+                    .clone()
+                    .task_send_i2p_pex_to_peer(self.tx.clone()),
             );
         }
         // `yourip`, our address as the peer sees it, is the peer's vote on
@@ -553,16 +580,26 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // (`ipv4`, `ipv6`) is never taken (libtorrent
         // `bt_peer_connection::on_extended_handshake`, which reads only `p`,
         // into `peer_list::update_peer_port`).
-        if self.incoming
-            && let Some(port) = hs.port().filter(|&port| port != 0)
-            && let Some(ip) = self.addr.ip()
-        {
-            let listen = SocketAddr::new(ip, port);
+        // A peer with no host of its own is dialled where it is listed once
+        // it says it accepts connections (libtorrent `torrent_peer::connectable`).
+        if self.addr.is_redialable() && hs.port().is_some_and(|port| port != 0) {
             self.state
                 .peers
-                .with_peer_mut(self.addr, "update outgoing addr", |peer| {
-                    peer.listens_at(listen, &self.state.peers)
-                });
+                .told_listen_port(self.addr, self.connection);
+        }
+        if self.incoming
+            && self.addr.is_redialable()
+            && let Some(port) = hs.port().filter(|&port| port != 0)
+        {
+            match self.addr.ip() {
+                Some(ip) => {
+                    let listen = SocketAddr::new(ip, port);
+                    if let Some((from, to)) = self.state.peers.listens_at(self.addr, listen) {
+                        self.state.peer_moved(from, to);
+                    }
+                }
+                None => self.state.peers.listens_at_its_handle(self.addr),
+            }
         }
 
         Ok(())
@@ -572,16 +609,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     /// only when we show a piece (libtorrent
     /// `bt_peer_connection::write_bitfield`).
     fn should_send_bitfield(&self) -> bool {
-        if self.speaks_fast() {
-            return true;
-        }
-        if self.state.torrent().options.disable_upload() {
-            return false;
-        }
-
-        // A super-seed tells of no piece but those it hands out
-        // (libtorrent `bt_peer_connection::write_bitfield`).
-        !self.state.super_seeding && self.state.get_approx_have_bytes() > 0
+        self.shows_bitfield(self.state.super_seeding())
     }
 
     fn update_my_extended_handshake(
@@ -593,13 +621,21 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         let shared = self.shared_metadata();
         handshake.metadata_size = shared.and_then(|info| info.len().try_into().ok());
         handshake.m.ut_metadata = handshake.m.ut_metadata.filter(|_| shared.is_some());
-        handshake.m.ut_pex = handshake.m.ut_pex.filter(|_| self.state.pex);
+        handshake.m.ut_pex = handshake
+            .m
+            .ut_pex
+            .filter(|_| self.state.pex.load(Ordering::Relaxed));
+        // I2P peer exchange on an I2P link alone, of a torrent that speaks
+        // it (libtorrent v2.1.2 src/i2p_pex.cpp:176-180, 413-422).
+        handshake.m.i2p_pex = (self.state.i2p_pex.get().is_some()
+            && self.addr.network() == Some(crate::peer_handle::Network::I2p))
+        .then_some(MY_EXTENDED_I2P_PEX);
         // The most blocks the peer may have asked us for and not been sent
         // (libtorrent `bt_peer_connection::write_extensions`).
         handshake.reqq = Some(MAX_ALLOWED_IN_REQUEST_QUEUE);
-        // Every connection speaks it; we act on `connect` only over uTP
-        // (libtorrent `bt_peer_connection::write_extensions`).
-        handshake.m.ut_holepunch = Some(MY_EXTENDED_UT_HOLEPUNCH);
+        // A data channel can neither introduce a peer nor be introduced.
+        handshake.m.ut_holepunch = (self.addr.network() != Some(crate::peer_handle::Network::Rtc))
+            .then_some(MY_EXTENDED_UT_HOLEPUNCH);
         // We only upload (libtorrent `bt_peer_connection::write_extensions`).
         handshake.upload_only = self.state.is_upload_only().then_some(1);
         // Seconds since we last saw a complete copy, -1 for never
@@ -642,5 +678,44 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
     fn answers(&self) -> Option<&AnswerBacklog> {
         Some(&self.answers)
+    }
+}
+
+impl PeerHandler {
+    /// Whether what we have is written to the peer, `super_seed` saying
+    /// whether we super-seed: a fast connection always (BEP 6), a plain one
+    /// only when we show a piece (libtorrent
+    /// `bt_peer_connection::write_bitfield`).
+    fn shows_bitfield(&self, super_seed: bool) -> bool {
+        if self.speaks_fast() {
+            return true;
+        }
+        if self.state.torrent().options.disable_upload() {
+            return false;
+        }
+
+        // A super-seed tells of no piece but those it hands out
+        // (libtorrent `bt_peer_connection::write_bitfield`).
+        !super_seed && self.state.get_approx_have_bytes() > 0
+    }
+
+    /// What we have, in `buf`, `super_seed` saying whether we super-seed.
+    fn bitfield_to_buf(&self, buf: &mut [u8], super_seed: bool) -> anyhow::Result<usize> {
+        let fast = self.speaks_fast();
+        let total_pieces = self.state.lengths.total_pieces() as usize;
+        let upload = !self.state.torrent().options.disable_upload();
+        let g = self.state.lock_read("serialize_bitfield_message_to_buf");
+        let have = g.get_chunks()?.get_have_pieces();
+        let pieces = &have.as_slice()[..total_pieces];
+        let msg = if fast && (!upload || pieces.not_any() || super_seed) {
+            Message::HaveNone
+        } else if fast && pieces.all() {
+            Message::HaveAll
+        } else {
+            Message::Bitfield(ByteBuf(have.as_bytes()))
+        };
+        let len = msg.serialize(buf, &Default::default)?;
+        trace!("sending: {:?}, length={}", &msg, len);
+        Ok(len)
     }
 }

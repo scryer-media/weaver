@@ -23,7 +23,7 @@ fn priority_of(id: u64) -> &'static str {
 
 async fn enqueue(pipeline: &mut Pipeline, id: u64) {
     let mut spec = segmented_job_spec(&format!("Order NZB {id}"), "payload.bin", &[512; 4]);
-    spec.metadata = vec![("priority".to_string(), priority_of(id).to_string())];
+    spec.metadata = vec![("priority".to_string(), priority_of(id).to_string())].into();
     let nzb_zstd = nzb_zstd_for(&spec);
     pipeline
         .add_job(

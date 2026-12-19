@@ -63,6 +63,70 @@ async fn the_queue_orders_torrents_and_jobs_by_when_they_were_added() {
     assert_eq!(finished.1, 1);
 }
 
+// A torrent's attributes go with its job in the queue, and with a view that
+// asks for them; a list or a view that does not ask carries none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrents_attributes_go_only_where_they_are_asked_for() {
+    use crate::torrents::service::listing::{Pick, Shown, Window};
+    let rig = rig(set_clock());
+    let queue = queue();
+    let state = queue.state().clone();
+    rig.service.publish_to(queue);
+    rig.service.open().await.unwrap();
+    let attributes = vec![
+        ("tier".to_owned(), "1".to_owned()),
+        ("drone".to_owned(), "x".to_owned()),
+        ("tier".to_owned(), "2".to_owned()),
+    ];
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            metadata: attributes.clone(),
+            ..request(AddSource::Metainfo(plain("set", 1)))
+        })
+        .await
+        .unwrap();
+
+    let first = state.get_job(job_id).unwrap().metadata;
+    assert_eq!(*first, *attributes);
+    // Published again from a list of every torrent, it keeps them, and the
+    // job holds the very list the first publish gave it: a publish copies a
+    // pointer, not the attributes.
+    rig.service.publish().await;
+    let again = state.get_job(job_id).unwrap().metadata;
+    assert_eq!(*again, *attributes);
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let view = rig.service.torrent(job_id).await.unwrap().metadata;
+    assert_eq!(*view, *attributes);
+    assert!(std::sync::Arc::ptr_eq(&first, &view));
+    let bare = rig
+        .service
+        .torrent_shown(job_id, Shown::BARE)
+        .await
+        .unwrap();
+    assert!(bare.metadata.is_empty());
+    let listed = rig
+        .service
+        .picked(Pick::default(), Window::Every, Shown::LISTED)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].metadata.is_empty());
+    let asked = rig
+        .service
+        .picked(
+            Pick::default(),
+            Window::Every,
+            Shown {
+                attributes: true,
+                ..Shown::LISTED
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(*asked[0].metadata, *attributes);
+}
+
 // Each queue action by job id reaches the torrent through the queue's handle.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_queues_actions_reach_a_torrent() {
@@ -251,9 +315,10 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         files: Vec::new(),
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         trackers: Vec::new(),
         file_have: Vec::new(),
-        metadata: Vec::new(),
+        metadata: Default::default(),
         tags: Vec::new(),
         clock: Default::default(),
         seeding_override: None,
@@ -294,6 +359,8 @@ async fn pause_resume_and_force_are_kept() {
         .add_opened(request(AddSource::Metainfo(plain("set", 1))))
         .await
         .unwrap();
+    // A torrent still checking what was saved of it says so, paused or not.
+    super::listing::settled(&rig.service, 1).await;
     rig.service.pause(job_id).await.unwrap();
     assert_eq!(
         rig.service.torrent(job_id).await.unwrap().state,
@@ -455,6 +522,12 @@ async fn the_global_pause_reaches_the_torrents() {
         scope,
         owner,
     };
+    // The paused torrent shows its resume data being checked until its
+    // engine has it in hand; once paused there it stays so.
+    view_once(&rig.service, kept, |view| {
+        (view.state, view.stated) == (TorrentState::Paused, None)
+    })
+    .await;
     for (holds, stopped) in [
         (vec![Hold::manual(HoldOwner::All)], (true, false)),
         (
@@ -527,6 +600,7 @@ async fn a_never_pause_rule_keeps_its_torrents_seeding_through_the_schedule() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,

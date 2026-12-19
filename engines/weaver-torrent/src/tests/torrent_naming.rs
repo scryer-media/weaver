@@ -38,8 +38,10 @@ async fn a_torrents_web_seed_is_looked_up_by_the_torrents_own_resolver() {
     let file = dir.path().join("source.data");
     std::fs::write(&file, vec![3u8; 4096]).unwrap();
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         &file,
         CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(1024),
             ..Default::default()
         },
@@ -47,8 +49,7 @@ async fn a_torrents_web_seed_is_looked_up_by_the_torrents_own_resolver() {
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let out = dir.path().join("out");
     std::fs::create_dir(&out).unwrap();
 

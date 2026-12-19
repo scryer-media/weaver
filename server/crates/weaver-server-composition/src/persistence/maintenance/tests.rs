@@ -401,7 +401,7 @@ fn recorded_job_ids_among_matches_the_full_read() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_001_000,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
         protocol: crate::jobs::Protocol::Nzb,

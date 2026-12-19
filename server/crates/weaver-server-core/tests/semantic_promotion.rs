@@ -59,6 +59,7 @@ impl Harness {
             upload_cap: None,
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: data_dir.display().to_string(),
             hardware_profile: None,
             intermediate_dir: Some(intermediate_dir.display().to_string()),
@@ -183,13 +184,27 @@ fn source_nzb_zstd() -> Vec<u8> {
     .unwrap()
 }
 
+// A source's attributes: a key twice, case apart, out of key order.
+fn source_metadata() -> Vec<(String, String)> {
+    [
+        ("test", "semantic-promotion"),
+        ("b", "2"),
+        ("a", "1"),
+        ("test", "semantic-promotion"),
+        ("A", "1"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), value.to_string()))
+    .collect()
+}
+
 fn score_spec(name: &str, message_id: &str) -> JobSpec {
     JobSpec {
         name: name.to_string(),
         password: None,
         total_bytes: 10,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: format!("{name}.bin"),
             role: FileRole::Standalone,
@@ -215,7 +230,7 @@ fn score_request(spec: &JobSpec, raw_hash_byte: u8, score: i64) -> DuplicateAdmi
             filename: Some("fallback-source.nzb".to_string()),
             password: None,
             category: None,
-            metadata: vec![("test".to_string(), "semantic-promotion".to_string())],
+            metadata: source_metadata(),
         }),
         origin: SubmissionOrigin::Api,
         idempotency: None,
@@ -285,6 +300,7 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
         Some("fallback-source.nzb")
     );
     assert_eq!(stale_owner.source.nzb_zstd, source_nzb_zstd());
+    assert_eq!(stale_owner.source.metadata, source_metadata());
     harness
         .expire_promotion_lease(fallback_job, stale_owner.generation)
         .await;
@@ -299,6 +315,7 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
         Some("fallback-source.nzb")
     );
     assert_eq!(current_owner.source.nzb_zstd, source_nzb_zstd());
+    assert_eq!(current_owner.source.metadata, source_metadata());
 
     let work_dir = compute_working_dir(
         &harness.temp_dir.path().join("intermediate"),

@@ -17,7 +17,7 @@ pub use maintenance::spawn_maintenance_worker;
 pub mod logs;
 pub use health::{
     BrowseDirectoryError, CreateDirectoryError, DirectoryBrowseEntry, DirectoryBrowseListing,
-    browse_directories, create_directory,
+    HostVolume, browse_directories, create_directory, set_host_volumes,
 };
 pub use logs::snapshot_service_logs;
 pub mod usage_history;

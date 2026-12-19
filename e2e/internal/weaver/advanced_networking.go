@@ -664,7 +664,9 @@ func restartWeaverForStage(spec weaverReleaseFlowSpec) error {
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	if slices.Contains(spec.Services, "capture") {
 		if err := dockerComposeRestart("capture"); err != nil {
 			return fmt.Errorf("restart capture sidecar: %w", err)

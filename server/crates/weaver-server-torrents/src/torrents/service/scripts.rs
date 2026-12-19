@@ -52,7 +52,7 @@ pub(crate) fn torrent_event(
             par_status: 0,
             unpack_status: 0,
             compatibility: CompatibilityFacts {
-                parameters: view.metadata.clone(),
+                parameters: view.metadata.to_vec(),
                 total_bytes: view.wanted_bytes,
                 downloaded_bytes: view.wanted_have_bytes,
                 data_dir: dirs.data.clone(),
@@ -185,6 +185,16 @@ impl TorrentService {
     // TORRENT_DOWNLOADED and its JOB_ twin for the `occurrence`th end of
     // `torrent`'s download, counted from 0.
     pub(super) fn raise_download_end(&self, torrent: &Live, occurrence: u64) {
+        if self.inner.finished.receiver_count() > 0 {
+            let _ = self.inner.finished.send(super::FinishedTorrent {
+                job_id: torrent.record.job_id,
+                name: torrent
+                    .record
+                    .custom_name
+                    .clone()
+                    .unwrap_or_else(|| torrent.record.name.clone()),
+            });
+        }
         if let Some(context) = self.script_event(torrent, QueueEvent::TorrentDownloaded, &[]) {
             drop(self.inner.db.admit_download_end(context, occurrence));
         }

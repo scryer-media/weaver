@@ -37,7 +37,12 @@ mod tests {
                 _ => Some("not json".to_string()),
             };
             let name = format!("Short {job_id}");
-            let expected = history_search_columns(&name, metadata.as_deref());
+            let expected = history_search_columns(
+                &name,
+                &weaver_server_migrations::schema_migrations::history_release_name_v87::stored_attributes(
+                    metadata.as_deref(),
+                ),
+            );
             rows.push((job_id, name, metadata, expected));
         }
         for (job_id, name, metadata, _) in &rows {

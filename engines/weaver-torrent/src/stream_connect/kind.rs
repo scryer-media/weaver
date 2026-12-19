@@ -6,6 +6,7 @@
 //! qBittorrent facade read instead of a match of their own.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use serde::{Serialize, Serializer};
 use tracing::debug_span;
@@ -15,6 +16,10 @@ use tracing::debug_span;
 pub enum ConnectionKind {
     Tcp,
     Utp,
+    /// A stream of the I2P router's session, to an I2P destination.
+    I2p,
+    /// A WebRTC data channel.
+    Rtc,
 }
 
 /// Every name a connection kind goes by.
@@ -40,7 +45,7 @@ pub struct Names {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     /// A new connection to the peer can be opened from its address alone.
-    /// Read from phase 3 of plan 185, by the peer index.
+    /// The peer index is the intended reader; nothing reads it yet.
     pub dialable: bool,
     /// A peer connected to us from the port it listens on: uTP runs over the
     /// peer's listening UDP socket, while TCP connects from an ephemeral
@@ -48,11 +53,38 @@ pub struct Capabilities {
     pub source_port_is_listen_port: bool,
     /// The transport already encrypts and authenticates the bytes, so an
     /// outgoing connection puts no MSE guard over them; the incoming guard
-    /// reads it from phase 3 of plan 185.
+    /// does not read it yet.
     pub encrypted: bool,
     /// The PEX flag (BEP 11) our messages give a peer connected over it; 0
     /// when it has none.
     pub pex_flag: u8,
+    /// It runs over IP, between two addresses: its peer has an address, a
+    /// family the connect counts are kept by, and may be reached over uTP.
+    pub over_ip: bool,
+    /// The read timeout of a connection over it is the configured one times
+    /// this (libtorrent 2.0 `peer_connection::timeout` quadruples it for an
+    /// I2P peer, src/peer_connection.cpp:261-264).
+    pub timeout_factor: u32,
+    /// The handshake timeout of a connection over it is the configured one
+    /// times this (libtorrent 2.0 `peer_connection::second_tick` and
+    /// `session_impl::on_tick`, src/peer_connection.cpp:4978-4979 and
+    /// src/session_impl.cpp:3613, quadruple it on an I2P socket).
+    pub handshake_factor: u32,
+    /// What an outgoing connect over it may take beyond the configured
+    /// connect timeout (libtorrent 2.0 adds 20 seconds on an I2P socket,
+    /// src/peer_connection.cpp:4936-4938).
+    pub connect_extra: Duration,
+    /// Our extension handshake tells the peer the address we see it at
+    /// (`yourip`); libtorrent 2.0 sends none on an I2P socket
+    /// (src/bt_peer_connection.cpp:2455-2459).
+    pub sends_yourip: bool,
+    /// Where the encryption policy lets either handshake go first, an
+    /// outgoing connection over it tries the plain one first, and the
+    /// encrypted one only after a plain one failed. libtorrent 2.0 tries
+    /// either by `torrent_peer::pe_support` over every socket but SSL
+    /// (src/bt_peer_connection.cpp:217-222); Weaver tries plain first over
+    /// a transport that already encrypts end to end and hides the peer.
+    pub plain_first: bool,
 }
 
 /// One `T` for each connection kind, indexed by kind: a kind added to the
@@ -60,8 +92,27 @@ pub struct Capabilities {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ByKind<T>([T; ConnectionKind::COUNT]);
 
+impl Capabilities {
+    /// The read timeout of a connection over it, `configured` being the
+    /// session's.
+    pub fn peer_timeout(&self, configured: Duration) -> Duration {
+        configured * self.timeout_factor
+    }
+
+    /// Its handshake timeout, `configured` being the session's.
+    pub fn handshake_timeout(&self, configured: Duration) -> Duration {
+        configured * self.handshake_factor
+    }
+
+    /// Its connect timeout, `configured` being the session's.
+    pub fn connect_timeout(&self, configured: Duration) -> Duration {
+        configured + self.connect_extra
+    }
+}
+
 impl<T> ByKind<T> {
-    /// Each kind with its entry, in the table's order.
+    /// Each kind of [`ConnectionKind::ALL`] with its entry, in the table's
+    /// order.
     pub fn iter(&self) -> impl Iterator<Item = (ConnectionKind, &T)> {
         ConnectionKind::ALL.iter().copied().zip(&self.0)
     }
@@ -107,12 +158,7 @@ const TCP: Row = Row {
         qbit_flag: None,
         dial_error: "TCP",
     },
-    capabilities: Capabilities {
-        dialable: true,
-        source_port_is_listen_port: false,
-        encrypted: false,
-        pex_flag: 0,
-    },
+    capabilities: IP,
     listen_task: "tcp_listen",
     listen_span: |parent, addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "tcp_listen", ?addr, tls),
 };
@@ -126,24 +172,97 @@ const UTP: Row = Row {
         dial_error: "uTP",
     },
     capabilities: Capabilities {
-        dialable: true,
         source_port_is_listen_port: true,
-        encrypted: false,
         pex_flag: crate::peer_protocol::extended::ut_pex::PEX_UTP,
+        ..IP
     },
     listen_task: "utp_listen",
     listen_span: |parent, addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "utp_listen", ?addr, tls),
 };
 
+// What a link over IP is: TCP's, and uTP's but for its own.
+const IP: Capabilities = Capabilities {
+    dialable: true,
+    source_port_is_listen_port: false,
+    encrypted: false,
+    pex_flag: 0,
+    over_ip: true,
+    timeout_factor: 1,
+    handshake_factor: 1,
+    connect_extra: Duration::ZERO,
+    sends_yourip: true,
+    plain_first: false,
+};
+
+// An I2P stream is reached by destination, not address. The encryption
+// policy applies to it as to TCP: libtorrent 2.0 turns MSE off only for SSL
+// sockets (src/bt_peer_connection.cpp:217-222). Where the policy leaves the
+// choice open, the plain handshake goes first.
+const I2P: Row = Row {
+    names: Names {
+        key: "i2p",
+        display: "I2P",
+        qbit_connection: "BT",
+        qbit_flag: None,
+        dial_error: "I2P",
+    },
+    capabilities: Capabilities {
+        dialable: false,
+        source_port_is_listen_port: false,
+        encrypted: false,
+        pex_flag: 0,
+        over_ip: false,
+        timeout_factor: 4,
+        handshake_factor: 4,
+        connect_extra: Duration::from_secs(20),
+        sends_yourip: false,
+        plain_first: true,
+    },
+    listen_task: "i2p_listen",
+    listen_span: |parent, _addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "i2p_listen", tls),
+};
+
+// A data channel is encrypted by DTLS, so it takes no MSE.
+const RTC: Row = Row {
+    names: Names {
+        key: "rtc",
+        display: "WebRTC",
+        qbit_connection: "BT",
+        qbit_flag: None,
+        dial_error: "WebRTC",
+    },
+    capabilities: Capabilities {
+        dialable: false,
+        source_port_is_listen_port: false,
+        encrypted: true,
+        pex_flag: 0,
+        over_ip: false,
+        timeout_factor: 1,
+        handshake_factor: 1,
+        connect_extra: Duration::ZERO,
+        sends_yourip: true,
+        plain_first: false,
+    },
+    listen_task: "rtc_listen",
+    listen_span: |parent, addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "rtc_listen", ?addr, tls),
+};
+
 impl ConnectionKind {
-    /// Every one, in the order their counts are indexed.
-    pub const ALL: &'static [Self] = &[Self::Tcp, Self::Utp];
-    pub const COUNT: usize = Self::ALL.len();
+    /// Every one a link can be of, in the order their counts are indexed:
+    /// what counts, metrics and listings name.
+    pub const ALL: &'static [Self] = &Self::EVERY;
+    /// How many there are, [`Self::Rtc`] too: the length of a table indexed
+    /// by kind, so that indexing by any kind is in bounds.
+    pub const COUNT: usize = Self::Rtc as usize + 1;
+    /// Every one, by index: `kind as usize` reads back as `kind`.
+    pub const EVERY: [Self; Self::COUNT] = [Self::Tcp, Self::Utp, Self::I2p, Self::Rtc];
 
     const fn row(self) -> &'static Row {
         match self {
             Self::Tcp => &TCP,
             Self::Utp => &UTP,
+            Self::I2p => &I2P,
+            Self::Rtc => &RTC,
         }
     }
 
@@ -223,9 +342,22 @@ mod tests {
                     "μTP",
                     Some('P')
                 ),
+                (2, "I2P".to_owned(), "\"i2p\"".to_owned(), "i2p", "BT", None),
+                (
+                    3,
+                    "WebRTC".to_owned(),
+                    "\"rtc\"".to_owned(),
+                    "rtc",
+                    "BT",
+                    None
+                ),
             ]
         );
-        assert_eq!(ConnectionKind::COUNT, 2);
+        assert_eq!(ConnectionKind::COUNT, 4);
+        assert_eq!(ConnectionKind::ALL.len(), 4);
+        let mut by_kind = ByKind::<u8>::default();
+        by_kind[ConnectionKind::Rtc] = 1;
+        assert_eq!(by_kind.iter().map(|(_, n)| *n).sum::<u8>(), 1);
         assert_eq!(
             serde_json::to_string(&Some(ConnectionKind::Utp)).unwrap(),
             "\"utp\""
@@ -237,55 +369,89 @@ mod tests {
     // as `error connecting: TCP=… uTP=…` did.
     #[test]
     fn listen_spans_keep_the_sessions_target_and_dial_errors_their_labels() {
-        let subscriber = tracing_subscriber::registry();
-        tracing::subscriber::with_default(subscriber, || {
-            let spans: Vec<_> = ConnectionKind::ALL
-                .iter()
-                .map(|kind| {
-                    let span = kind.listen_span(None, ([127, 0, 0, 1], 6881).into(), false);
-                    let meta = span.metadata().unwrap();
-                    (meta.name(), meta.target())
-                })
-                .collect();
-            assert_eq!(
-                spans,
-                [
-                    ("tcp_listen", "weaver_torrent::session"),
-                    ("utp_listen", "weaver_torrent::session"),
-                ]
-            );
-        });
+        let capture = crate::tests::test_util::LogLines::default().capture();
+        let spans: Vec<_> = ConnectionKind::ALL
+            .iter()
+            .map(|kind| {
+                let span = kind.listen_span(None, ([127, 0, 0, 1], 6881).into(), false);
+                let meta = span.metadata().unwrap();
+                (meta.name(), meta.target())
+            })
+            .collect();
+        drop(capture);
+        assert_eq!(
+            spans,
+            [
+                ("tcp_listen", "weaver_torrent::session"),
+                ("utp_listen", "weaver_torrent::session"),
+                ("i2p_listen", "weaver_torrent::session"),
+                ("rtc_listen", "weaver_torrent::session"),
+            ]
+        );
         let labels: Vec<_> = ConnectionKind::ALL
             .iter()
             .map(|kind| kind.names().dial_error)
             .collect();
-        assert_eq!(labels, ["TCP", "uTP"]);
+        assert_eq!(labels, ["TCP", "uTP", "I2P", "WebRTC"]);
     }
 
-    // Each kind may be dialed from an address alone and is encrypted by no
-    // transport of its own; only uTP connects from its listening port and
-    // earns the uTP PEX flag.
+    // TCP and uTP may be dialed from an address alone, run over IP, and are
+    // encrypted by no transport of their own; only uTP connects from its
+    // listening port and earns the uTP PEX flag. An I2P link has no address,
+    // takes the encryption policy as TCP does but tries the plain handshake
+    // first where the policy leaves the choice open, and is given four times
+    // the time and 20 more seconds to connect; a WebRTC link is encrypted by
+    // its transport.
     #[test]
     fn each_kinds_capabilities() {
-        let caps: Vec<_> = ConnectionKind::ALL
-            .iter()
-            .map(|kind| *kind.capabilities())
-            .collect();
+        let caps: Vec<_> = [
+            ConnectionKind::Tcp,
+            ConnectionKind::Utp,
+            ConnectionKind::I2p,
+            ConnectionKind::Rtc,
+        ]
+        .iter()
+        .map(|kind| *kind.capabilities())
+        .collect();
         let pex_utp = crate::peer_protocol::extended::ut_pex::PEX_UTP;
+        let ip = Capabilities {
+            dialable: true,
+            source_port_is_listen_port: false,
+            encrypted: false,
+            pex_flag: 0,
+            over_ip: true,
+            timeout_factor: 1,
+            handshake_factor: 1,
+            connect_extra: Duration::ZERO,
+            sends_yourip: true,
+            plain_first: false,
+        };
+        let hostless = Capabilities {
+            dialable: false,
+            over_ip: false,
+            sends_yourip: false,
+            ..ip
+        };
         assert_eq!(
             caps,
             [
+                ip,
                 Capabilities {
-                    dialable: true,
-                    source_port_is_listen_port: false,
-                    encrypted: false,
-                    pex_flag: 0,
+                    source_port_is_listen_port: true,
+                    pex_flag: pex_utp,
+                    ..ip
                 },
                 Capabilities {
-                    dialable: true,
-                    source_port_is_listen_port: true,
-                    encrypted: false,
-                    pex_flag: pex_utp,
+                    timeout_factor: 4,
+                    handshake_factor: 4,
+                    connect_extra: Duration::from_secs(20),
+                    plain_first: true,
+                    ..hostless
+                },
+                Capabilities {
+                    encrypted: true,
+                    sends_yourip: true,
+                    ..hostless
                 },
             ]
         );

@@ -128,7 +128,7 @@ fn detect_physical_cores() -> Option<usize> {
         s.trim().parse().ok()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // Count unique physical core IDs across all processors.
         let contents = std::fs::read_to_string("/proc/cpuinfo").ok()?;
@@ -165,7 +165,7 @@ fn detect_physical_cores() -> Option<usize> {
         }
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
     {
         None
     }
@@ -173,29 +173,47 @@ fn detect_physical_cores() -> Option<usize> {
 
 fn detect_simd() -> SimdSupport {
     SimdSupport {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         sse42: std::arch::is_x86_feature_detected!("sse4.2"),
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         sse42: false,
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         avx2: std::arch::is_x86_feature_detected!("avx2"),
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         avx2: false,
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         avx512: std::arch::is_x86_feature_detected!("avx512f"),
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         avx512: false,
 
         #[cfg(target_arch = "aarch64")]
         neon: true, // NEON is mandatory on AArch64.
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "arm")]
+        neon: arm_neon(),
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
         neon: false,
     }
 }
 
-// Read cgroup v2 CPU quota if running in a container.
+// NEON on 32-bit ARM is optional: AT_HWCAP bit 12 on Linux and Android.
+#[cfg(target_arch = "arm")]
+fn arm_neon() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        const HWCAP_NEON: libc::c_ulong = 1 << 12;
+        // SAFETY: `getauxval` takes a plain number and reads no caller memory.
+        unsafe { libc::getauxval(libc::AT_HWCAP) & HWCAP_NEON != 0 }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        false
+    }
+}
+
+// Read cgroup v2 CPU quota if running in a container. Not on Android, whose
+// app sandbox may not read the cgroup files.
 fn detect_cgroup_cpu_limit() -> Option<f64> {
     #[cfg(target_os = "linux")]
     {
@@ -250,6 +268,24 @@ fn process_memory_facts() -> &'static ProcessMemoryFacts {
     )
 }
 
+// The most memory a 32-bit process can address, about 3 GiB of user space.
+// A 32-bit build on a machine with more memory sizes its budgets from this,
+// not from what the machine has.
+#[cfg(target_pointer_width = "32")]
+const ADDRESS_SPACE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+
+// `bytes` of memory, no more than the process can address.
+fn within_address_space(bytes: u64) -> u64 {
+    #[cfg(target_pointer_width = "32")]
+    {
+        bytes.min(ADDRESS_SPACE_BYTES)
+    }
+    #[cfg(not(target_pointer_width = "32"))]
+    {
+        bytes
+    }
+}
+
 fn memory_profile_from_facts(facts: &ProcessMemoryFacts) -> MemoryProfile {
     let (total, available) = facts.memory_bytes.unwrap_or((
         16 * 1024 * 1024 * 1024, // 16 GiB default
@@ -257,9 +293,9 @@ fn memory_profile_from_facts(facts: &ProcessMemoryFacts) -> MemoryProfile {
     ));
 
     MemoryProfile {
-        total_bytes: total,
-        available_bytes: available,
-        cgroup_limit: facts.cgroup_limit,
+        total_bytes: within_address_space(total),
+        available_bytes: within_address_space(available),
+        cgroup_limit: facts.cgroup_limit.map(within_address_space),
         guessed: facts.memory_bytes.is_none(),
     }
 }
@@ -275,20 +311,20 @@ pub fn detect_memory() -> MemoryProfile {
 pub fn detect_total_memory_bytes() -> Option<u64> {
     let facts = process_memory_facts();
     let total = facts.memory_bytes.map(|(total, _)| total)?;
-    Some(match facts.cgroup_limit {
+    Some(within_address_space(match facts.cgroup_limit {
         Some(limit) => total.min(limit),
         None => total,
-    })
+    }))
 }
 
 // The physical memory the system has free to hand out now, where reading
 // it is one cheap call: Windows and Linux. `None` elsewhere.
 pub fn available_memory_bytes() -> Option<u64> {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     {
-        detect_memory_bytes().map(|(_, available)| available)
+        detect_memory_bytes().map(|(_, available)| within_address_space(available))
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     {
         None
     }
@@ -315,7 +351,7 @@ fn detect_memory_bytes() -> Option<(u64, u64)> {
         Some((total, available))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
         let mut total: Option<u64> = None;
@@ -340,7 +376,12 @@ fn detect_memory_bytes() -> Option<(u64, u64)> {
         windows_memory_bytes()
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        windows
+    )))]
     {
         None
     }
@@ -372,7 +413,7 @@ fn windows_memory_bytes() -> Option<(u64, u64)> {
 }
 
 // Parse a `/proc/meminfo` value like `"  16384000 kB"` into bytes.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn parse_meminfo_kb(s: &str) -> Option<u64> {
     let kb: u64 = s.split_whitespace().next()?.parse().ok()?;
     Some(kb * 1024)
@@ -424,7 +465,8 @@ fn extract_vm_stat_pages(line: &str, prefix: &str) -> Option<u64> {
 
 // Read the process's cgroup memory limit, including nested cgroup v2 and v1
 // hierarchies. `/sys/fs/cgroup/memory.max` alone is only the namespace root;
-// a systemd service can be constrained farther down that tree.
+// a systemd service can be constrained farther down that tree. Not on
+// Android, whose app sandbox may not read the cgroup files.
 fn detect_cgroup_memory_limit() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -921,7 +963,7 @@ fn measure_random_read(path: &Path, file_len: u64) -> Option<f64> {
     let file = std::fs::File::open(path).ok()?;
     let raw_fd = file.as_raw_fd();
     // SAFETY: `raw_fd` is an open descriptor owned by `file` for this call.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let _ = unsafe { libc::posix_fadvise(raw_fd, 0, 0, libc::POSIX_FADV_DONTNEED) };
     // SAFETY: as above; F_NOCACHE only changes caching for this descriptor.
     #[cfg(target_os = "macos")]
@@ -930,17 +972,10 @@ fn measure_random_read(path: &Path, file_len: u64) -> Option<f64> {
     let mut read_buf = [0u8; PROBE_READ_SIZE];
 
     timed_reads(offsets, |offset| {
-        // SAFETY: `read_buf` is a live, writable buffer of PROBE_READ_SIZE
-        // bytes and `raw_fd` stays open for the loop.
-        let read = unsafe {
-            libc::pread(
-                raw_fd,
-                read_buf.as_mut_ptr() as *mut libc::c_void,
-                PROBE_READ_SIZE,
-                offset as libc::off_t,
-            )
-        };
-        read == PROBE_READ_SIZE as isize
+        // `read_at` takes the offset as 64 bits on every target, where
+        // `off_t` is 32 bits on 32-bit Android.
+        use std::os::unix::fs::FileExt;
+        file.read_at(&mut read_buf, offset).ok() == Some(PROBE_READ_SIZE)
     })
 }
 
@@ -1148,7 +1183,7 @@ fn detect_disk_info(output_dir: &Path) -> (StorageClass, FilesystemType) {
     #[cfg(target_os = "macos")]
     let filesystem = macos_filesystem(output_dir);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let filesystem = {
         let target = std::fs::canonicalize(output_dir)
             .or_else(|_| std::fs::canonicalize(output_dir.parent().unwrap_or(Path::new("/"))))
@@ -1159,7 +1194,12 @@ fn detect_disk_info(output_dir: &Path) -> (StorageClass, FilesystemType) {
     #[cfg(windows)]
     let filesystem = windows_filesystem(output_dir);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        windows
+    )))]
     let filesystem = FilesystemType::Unknown(String::new());
 
     (storage_class, filesystem)
@@ -1241,7 +1281,7 @@ fn macos_filesystem(output_dir: &Path) -> FilesystemType {
 }
 
 // Detect filesystem type on Linux from /proc/mounts.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn linux_filesystem_type(path: &Path) -> FilesystemType {
     let mounts = match std::fs::read_to_string("/proc/mounts") {
         Ok(m) => m,
@@ -1272,7 +1312,12 @@ fn linux_filesystem_type(path: &Path) -> FilesystemType {
 }
 
 // Map a filesystem name string to our enum.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+))]
 fn parse_filesystem_type(s: &str) -> FilesystemType {
     let lower = s.to_lowercase();
     if lower.contains("apfs") {

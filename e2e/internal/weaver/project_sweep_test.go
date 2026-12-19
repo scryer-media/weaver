@@ -55,6 +55,30 @@ func TestSweepTakesOnlyDeadOwnersProjectsInEngineOrder(t *testing.T) {
 	}
 }
 
+func TestSweepRemovesTrackerRigSidecarsBeforeTheirNamespaceParents(t *testing.T) {
+	listing := []byte(`[` +
+		`{"Id":"proxy","Labels":{"com.docker.compose.project":"weaver-e2e-1-x","com.docker.compose.service":"unit3d-proxy"}},` +
+		`{"Id":"sniffer","Labels":{"com.docker.compose.project":"weaver-e2e-1-x","media.scryer.weaver.e2e.rig-sidecar":"true"}}]`)
+	containers, err := parseEngineListing(engineContainer, listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 2 || containers[0].Sidecar || !containers[1].Sidecar {
+		t.Fatalf("containers = %+v", containers)
+	}
+	resources := append(containers, engineResource{Kind: engineNetwork, Name: "weaver-e2e-1-x_default", Project: "weaver-e2e-1-x"})
+	owners := map[string]harnessOwner{"weaver-e2e-1-x": {Project: "weaver-e2e-1-x", PID: 20}}
+	doomed, _ := selectDeadHarnessResources(resources, owners, func(int) bool { return false }, time.Now())
+	var got []string
+	for _, pass := range sweepRemovalPasses(doomed) {
+		got = append(got, pass.kind.String()+":"+strings.Join(pass.names, ","))
+	}
+	want := []string{"container:sniffer", "container:proxy", "network:weaver-e2e-1-x_default"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("passes = %v, want %v", got, want)
+	}
+}
+
 func TestEngineListingsReadPodmanAndDocker(t *testing.T) {
 	podman := []byte(`[{"Id":"abc","Created":1790340356,"Labels":{"com.docker.compose.project":"weaver-e2e-1-x","com.docker.compose.project.working_dir":"/w/weaver/e2e"}}]`)
 	got, err := parseEngineListing(engineContainer, podman)

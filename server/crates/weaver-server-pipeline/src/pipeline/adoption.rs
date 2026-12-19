@@ -728,7 +728,7 @@ fn collect_par2_metadata_packets(bytes: &[u8], out: &mut Vec<Par2Packet>) {
             pos += 1;
             continue;
         };
-        let pkt_len = header.length as usize;
+        let pkt_len = usize::try_from(header.length).unwrap_or(usize::MAX);
         if pkt_len < HEADER_SIZE || pos.saturating_add(pkt_len) > bytes.len() {
             pos += 1;
             continue;
@@ -801,7 +801,9 @@ fn read_whole(
     let mut buf = vec![0u8; HASH_BUFFER_BYTES];
     let mut remaining = expected_len;
     while remaining > 0 {
-        let want = (remaining as usize).min(buf.len());
+        let want = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
         let read = file.read(&mut buf[..want])?;
         if read == 0 {
             return Err(std::io::Error::new(
@@ -822,7 +824,9 @@ fn read_whole(
 }
 
 fn hash_md5_16k(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<[u8; 16]> {
-    let want = (expected_len as usize).min(PAR2_PREFIX_BYTES);
+    let want = usize::try_from(expected_len)
+        .unwrap_or(usize::MAX)
+        .min(PAR2_PREFIX_BYTES);
     let mut buf = vec![0u8; want];
     file.read_exact(&mut buf)?;
     Ok(par2_rs::checksum::md5(&buf))
@@ -2160,6 +2164,7 @@ impl Pipeline {
             Some(declared_end),
             vec![segment],
             &filename,
+            None,
         );
         if self.held_for_full_disk(job_id) {
             return;

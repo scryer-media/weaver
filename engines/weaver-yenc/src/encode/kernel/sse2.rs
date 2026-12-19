@@ -14,11 +14,16 @@
 // block is written again one table entry per byte. A block without escapes finds
 // its line end by a branch, as rapidyenc's SSE2 path prefers branching.
 
-use std::arch::x86_64::*;
+use super::x86_arch::*;
 
 use super::scalar::encode_simd_frame;
+#[cfg(target_arch = "x86_64")]
 use super::tables::ESCAPED;
-use super::x86_common::{Block, EOL, FIRST, enter, first_only_bit, popcnt_table};
+use super::x86_common::{Block, popcnt_table};
+#[cfg(target_arch = "x86")]
+use super::x86_common::{Dense, out_eq32};
+#[cfg(target_arch = "x86_64")]
+use super::x86_common::{EOL, FIRST, enter, first_only_bit};
 
 pub(super) struct Sse2;
 
@@ -156,6 +161,7 @@ unsafe fn dense(s: *const u8, m: u64, p: *mut u8) -> usize {
 // `x86_common::step`'s line end, without the next-vector bookkeeping.
 //
 // SAFETY: `k + 2` bytes readable at `s`; 4 bytes writable at `p + r`.
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 unsafe fn line_end(
     s: *const u8,
@@ -179,6 +185,7 @@ unsafe fn line_end(
 // re-enters it. Rules and output are those of `x86_common::main_loop`.
 //
 // SAFETY: as `x86_common::main_loop`.
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 unsafe fn main_loop(
     ls: usize,
@@ -552,6 +559,46 @@ unsafe fn main_loop(
         let s = es.offset(i);
         *column = last - room as usize;
         (s as usize - src as usize, p as usize - dst as usize)
+    }
+}
+
+// The line loop on 32-bit x86, which has eight vector and six general
+// registers, too few for the asm loop above: the shared line loop on the
+// same block.
+//
+// SAFETY: as `x86_common::main_loop`.
+#[cfg(target_arch = "x86")]
+#[inline(always)]
+unsafe fn main_loop(
+    ls: usize,
+    column: &mut usize,
+    src: *const u8,
+    len: usize,
+    dst: *mut u8,
+) -> (usize, usize) {
+    unsafe { super::x86_common::main_loop::<Sse2>(ls, column, src, len, dst) }
+}
+
+// The shared line loop's dense store, for its grid arms; the SSE2 block
+// keeps no grid, so its line ends never take them. The block's bytes are
+// rewritten one table entry per byte, as `dense` does.
+#[cfg(target_arch = "x86")]
+impl Dense for Sse2 {
+    type D = u64;
+
+    #[inline(always)]
+    unsafe fn store_dense(v: Self::V, m: u64, p: *mut u8) -> (usize, u64) {
+        unsafe {
+            let mut b = [0u8; 32];
+            _mm_storeu_si128(b.as_mut_ptr().cast(), v.0);
+            _mm_storeu_si128(b.as_mut_ptr().add(16).cast(), v.1);
+            (dense(b.as_ptr(), m, p), m)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn dense_eq(d: u64) -> u64 {
+        out_eq32(d)
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::completion::Placing;
+use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::intake::Resolving;
 use super::{ActionError, PeerTerms, TICK, TorrentService, ignored_of, load_of, state_error};
 use crate::jobs::JobId;
@@ -10,7 +10,7 @@ use crate::settings::SeedingPolicy;
 use crate::torrents::metrics::FetchOutcome;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::sessions::{
-    OPENING, RouteFailure, RouteKey, RoutePlan, SessionError, SessionView,
+    OPENING, Placements, RouteFailure, RouteKey, RoutePlan, SessionError, SessionView,
 };
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::store::TorrentStore;
@@ -20,6 +20,78 @@ use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Identity, Session};
+
+// The steps of torrents' unpacking ending the settle loop has out, one a
+// torrent at most: each a write queued on its torrent's lane, which a held
+// graph checkpoint of its job can stand before. Only torrents whose
+// unpacking is ending are here, and each for one write.
+// Each with whether a settle passed its torrent by while it was out. Every
+// step's write answers on one channel these own (`landings`), so a step
+// that lands is one receive and one removal.
+pub(super) struct UnpackSteps {
+    out: HashMap<JobId, (UnpackStep, bool)>,
+    to: Landings,
+    answers: tokio::sync::mpsc::UnboundedReceiver<Landing>,
+}
+
+impl Default for UnpackSteps {
+    fn default() -> Self {
+        let (to, answers) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            out: HashMap::new(),
+            to,
+            answers,
+        }
+    }
+}
+
+impl UnpackSteps {
+    pub(super) fn is_empty(&self) -> bool {
+        self.out.is_empty()
+    }
+
+    // Where a step queued for these answers.
+    pub(super) fn landings(&self) -> Landings {
+        self.to.clone()
+    }
+
+    pub(super) fn hold(&mut self, step: UnpackStep) {
+        self.hold_again(step, false);
+    }
+
+    // The next step of a torrent whose last one answered.
+    fn hold_again(&mut self, step: UnpackStep, passed_by: bool) {
+        let previous = self.out.insert(step.job_id, (step, passed_by));
+        debug_assert!(previous.is_none(), "a torrent has one step out at most");
+    }
+
+    // Whether a settle passes `job_id` by: a step of it is out. What it was
+    // marked for stays with it, and it is looked at once the step is over.
+    fn passes_by(&mut self, job_id: JobId) -> bool {
+        match self.out.get_mut(&job_id) {
+            Some((_, passed_by)) => {
+                *passed_by = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    // The next step whose write answered, taken out, with whether its
+    // torrent was passed by and the answer.
+    // An answer for no step out is not one of these, and is passed over.
+    pub(super) async fn landed(&mut self) -> (UnpackStep, bool, Recorded) {
+        loop {
+            // These hold a sender, so the channel never closes under them.
+            let Some(Landing { job_id, recorded }) = self.answers.recv().await else {
+                return std::future::pending().await;
+            };
+            if let Some((step, passed_by)) = self.out.remove(&job_id) {
+                return (step, passed_by, recorded);
+            }
+        }
+    }
+}
 
 /// A torrent route as it stands: the scopes that run on it, with their
 /// names, and its session, open or held, once one was asked for.
@@ -36,13 +108,9 @@ pub struct TorrentRoute {
 
 impl TorrentService {
     // Each route's session as it stands, for the exporter: read by the tick,
-    // wherever sessions open or close outside it, and as a torrent is given
-    // its session.
+    // and whenever sessions open or close outside it.
     pub(super) async fn read_sessions(&self) {
-        self.inner
-            .sessions
-            .read_into(&self.inner.sessions_read)
-            .await;
+        self.inner.sessions.refresh_series().await;
     }
 
     // `plan`'s route's open session, opened for `opener` when it is not, and
@@ -54,7 +122,7 @@ impl TorrentService {
         opener: &Identity,
     ) -> Result<Arc<Session>, SessionError> {
         let session = self.inner.sessions.session(plan, opener).await?;
-        self.read_sessions().await;
+        self.inner.sessions.read_attached(&plan.key).await;
         Ok(session)
     }
 
@@ -142,14 +210,94 @@ impl TorrentService {
         }));
     }
 
+    // The settle loop. It waits in place on no write of a torrent's
+    // unpacking ending, which its job's held or retrying graph checkpoint
+    // can stand before: it holds each such write it queued in `steps`, and
+    // runs what follows one on its own turn once that write answers, the
+    // only place a step runs, so one torrent's steps keep their order.
     pub(super) fn spawn_settle(&self) {
         let service = self.clone();
         self.keep(tokio::spawn(async move {
+            let mut steps = UnpackSteps::default();
             loop {
-                service.inner.signal.wake.notified().await;
-                service.settle().await;
+                tokio::select! {
+                    biased;
+                    (step, passed_by, recorded) = steps.landed(), if !steps.is_empty() => {
+                        service.settling(true);
+                        let job_id = step.job_id;
+                        let to = steps.landings();
+                        match service.step_landed(job_id, step.into_stage(), recorded, &to).await {
+                            Some(next) => steps.hold_again(next, passed_by),
+                            None => {
+                                // Its unpacking's end is kept: what the settle
+                                // that queued the step did after it, done now.
+                                service.settle_over(&BTreeSet::from([job_id])).await;
+                                // One that a settle passed by while the step
+                                // was out is looked at once, now.
+                                if passed_by {
+                                    service.inner.signal.look(job_id);
+                                }
+                            }
+                        }
+                    }
+                    () = service.inner.signal.wake.notified() => {
+                        service.settling(true);
+                        service.settle_with(&mut steps).await;
+                    }
+                }
+                service.settled(!steps.is_empty());
             }
         }));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn settling(&self, settling: bool) {
+        self.inner
+            .settling
+            .store(settling, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn settling(&self, _: bool) {}
+
+    // A turn of the settle loop is over: it is still settling while a step
+    // of it is out.
+    #[cfg(any(test, feature = "test-support"))]
+    fn settled(&self, out: bool) {
+        self.settling(out);
+        self.inner.settled.send_modify(|settled| *settled += 1);
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn settled(&self, _: bool) {}
+
+    /// A settle run on its own, as the settle loop runs one, with each step
+    /// of a torrent's unpacking ending it queues waited on in place.
+    pub async fn settle(&self) {
+        self.settling(true);
+        let mut steps = UnpackSteps::default();
+        self.settle_with(&mut steps).await;
+        self.run_steps(&mut steps, true).await;
+        self.settled(false);
+    }
+
+    // The steps out in `steps` waited on in place, each torrent's to its
+    // last write, as a settle run on its own does, and what its settle did
+    // after them done then when `settle_over`.
+    pub(super) async fn run_steps(&self, steps: &mut UnpackSteps, settle_over: bool) {
+        while !steps.is_empty() {
+            let (step, _, recorded) = steps.landed().await;
+            let job_id = step.job_id;
+            let to = steps.landings();
+            match self
+                .step_landed(job_id, step.into_stage(), recorded, &to)
+                .await
+            {
+                Some(next) => steps.hold(next),
+                None if settle_over => self.settle_over(&BTreeSet::from([job_id])).await,
+                None => {}
+            }
+        }
     }
 
     // What the torrents that spoke did: a write the store could not make
@@ -158,13 +306,15 @@ impl TorrentService {
     // unpacked when it has a tee, completes.
     // A tee whose moves wait on a checkpoint has it written, and a torrent
     // whose pieces fell [`CHECKPOINT_PIECES`] behind has them written.
-    pub async fn settle(&self) {
-        #[cfg(any(test, feature = "test-support"))]
-        self.inner
-            .settling
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+    // A torrent with a step of its unpacking ending out in `steps` is
+    // passed by, and looked at once that step is over; a step queued here
+    // goes into `steps`.
+    async fn settle_with(&self, steps: &mut UnpackSteps) {
         let dirty = self.inner.signal.take();
         for &job_id in &dirty {
+            if steps.passes_by(job_id) {
+                continue;
+            }
             let made_whole = self.inner.signal.take_whole(job_id);
             let found = {
                 let live = self.inner.live.lock().await;
@@ -227,9 +377,11 @@ impl TorrentService {
                 // Its unpacking is over, refused; the torrent goes on as
                 // one with nothing to unpack: done downloading with every
                 // file it wants, downloading on otherwise.
-                self.unpack_ended(job_id, UnpackEnd::refused(error)).await;
-                if whole {
-                    self.completed(job_id).await;
+                if let Some(step) = self
+                    .unpack_ended(job_id, UnpackEnd::refused(error), whole, &steps.landings())
+                    .await
+                {
+                    steps.hold(step);
                 }
                 continue;
             }
@@ -238,12 +390,21 @@ impl TorrentService {
             }
             if whole && tee.done() {
                 let delivered = tee.delivery(wanted);
-                if let Placing::Ended(end) = self.unpacked(job_id, &store, &tee, delivered).await {
-                    self.unpack_ended(job_id, end).await;
-                    self.completed(job_id).await;
+                if let Placing::Recording(step) = self
+                    .unpacked(job_id, &store, &tee, delivered, true, &steps.landings())
+                    .await
+                {
+                    steps.hold(*step);
                 }
             }
         }
+        self.settle_over(&dirty).await;
+    }
+
+    // The end of a settle of `dirty`, and of a step of a torrent's
+    // unpacking ending that answered: the checkpoints due are written, and
+    // the torrents picked and shown.
+    async fn settle_over(&self, dirty: &BTreeSet<JobId>) {
         let due = self.inner.signal.take_due();
         self.save_checkpoints(due.jobs().clone()).await;
         due.queued();
@@ -255,17 +416,10 @@ impl TorrentService {
             self.apply_queue_and_picking().await;
             self.publish().await;
         } else {
-            self.pick(Some(&dirty)).await;
-            for &job_id in &dirty {
+            self.pick(Some(dirty)).await;
+            for &job_id in dirty {
                 self.publish_job(job_id).await;
             }
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.inner
-                .settling
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            self.inner.settled.send_modify(|settled| *settled += 1);
         }
     }
 
@@ -294,7 +448,7 @@ impl TorrentService {
         }
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_rate_limits(job_id, upload, download))
                 .await
@@ -323,7 +477,7 @@ impl TorrentService {
         let policy = SeedingPolicy::kept(policy);
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_policy_override(job_id, policy))
                 .await
@@ -355,7 +509,7 @@ impl TorrentService {
         let rules = self.rules();
         self.ensure(&[job_id]).await;
         let moved = {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             let rule = torrent.rule(&rules);
             let before = settings.scope(torrent.record.category_id, rule);
@@ -440,44 +594,87 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         let settings = self.settings();
         let rules = self.rules();
-        let outdated = self.inner.sessions.outdated().await;
+        let mut outdated = self.inner.sessions.outdated().await;
         let running = self.inner.sessions.running().await;
         let mut reattach = Vec::new();
         let mut down = BTreeMap::new();
+        let mut cancelled_fetches = Vec::new();
         let mut unresolved = Vec::new();
         // Torrents left on their session whose scope changed: they name as
         // their new scope from here.
         let mut renamed = Vec::new();
         // One plan per scope a pass: the torrents of a scope share it.
         let mut plans: HashMap<TorrentScope, RoutePlan> = HashMap::new();
-        {
+        let mut pins = Vec::new();
+        let mut i2p = Vec::new();
+        let mut leaving = Vec::new();
+        let mut checkpoints = Vec::new();
+        let mut claims = Vec::new();
+        let saves = {
             let mut live = self.inner.live.lock().await;
+            // A settings change may replace a session only once every
+            // attached torrent can hand over. Otherwise shutdown would
+            // send a spurious stopped for one still writing its intent.
+            // Revoked legs were already silenced by `outdated`.
+            if !outdated.is_empty() {
+                for torrent in live.values() {
+                    if torrent.attached.is_some()
+                        && let Some(key) = torrent.route.key()
+                        && torrent.unlocked.before_an_edit().is_some()
+                    {
+                        outdated.remove(key);
+                    }
+                }
+            }
             // A torrent placed on a pool member this pass counts there for
             // the next one placed.
-            let mut load = load_of(live.values());
+            let mut placements = Placements::new(load_of(live.values()));
             for torrent in live.values_mut() {
+                // An intent in flight delays a move, but a magnet must
+                // still release its hash before we retire the session.
+                // Its replacement waits for the intent in `pinned`.
+                let busy = torrent.unlocked.before_an_edit().is_some();
+                if (busy && torrent.layout.is_some())
+                    || matches!(torrent.resolving, Some(Resolving::Adding))
+                {
+                    continue;
+                }
+                let job_id = torrent.record.job_id;
                 let rule = torrent.rule(&rules);
                 let scope = settings.scope(torrent.record.category_id, rule);
-                let (plan, pin) = plans
+                let route = plans
                     .entry(scope)
-                    .or_insert_with(|| self.inner.sessions.routes().plan(scope))
-                    .place(torrent.route.key(), torrent.record.pool_member, |key| {
-                        load.get(key).copied().unwrap_or(0)
-                    });
-                self.pin(torrent, pin).await;
-                if torrent.route.key() != Some(&plan.key) {
-                    if let Some(count) = torrent.route.key().and_then(|key| load.get_mut(key)) {
-                        *count = count.saturating_sub(1);
+                    .or_insert_with(|| self.inner.sessions.routes().plan(scope));
+                let (plan, pin) =
+                    placements.place(route, torrent.route.key(), torrent.record.pool_member);
+                if !busy {
+                    if torrent.record.pool_member != pin {
+                        pins.push((job_id, pin));
                     }
-                    *load.entry(plan.key.clone()).or_default() += 1;
+                    // Keep the engine's I2P decision even on a failed
+                    // transaction, a route outage or a cancelled pass.
+                    if !torrent.record.i2p
+                        && torrent.attached.as_ref().is_some_and(|a| a.handle.is_i2p())
+                    {
+                        torrent.record.i2p = true;
+                        torrent.i2p_pending = true;
+                    }
+                    if torrent.i2p_pending {
+                        i2p.push(job_id);
+                    }
                 }
                 if torrent.layout.is_none() {
-                    let moved = matches!(torrent.resolving, Some(Resolving::Fetching(_)))
-                        && (plan.down.is_some()
-                            || torrent.route.key() != Some(&plan.key)
-                            || outdated.contains(&plan.key));
+                    let moved = matches!(
+                        &torrent.resolving,
+                        Some(Resolving::Fetching(fetch))
+                            if plan.down.is_some()
+                                || torrent.route.key() != Some(&plan.key)
+                                || outdated.contains(&plan.key)
+                                || fetch.terms != PeerTerms::of(&settings, rule)
+                    );
                     if moved && let Some(Resolving::Fetching(fetch)) = torrent.resolving.take() {
                         fetch.abort();
+                        cancelled_fetches.push(fetch.done);
                         self.inner.counters.fetch(FetchOutcome::Cancelled);
                         torrent.fetching = None;
                     }
@@ -520,11 +717,24 @@ impl TorrentService {
                         .attached
                         .as_ref()
                         .is_some_and(|attached| attached.terms.client != terms.client);
-                    if new_client {
-                        self.detach(torrent).await;
-                    } else {
-                        self.move_out(torrent).await;
+                    if self.inner.signal.take_unsaved_one(job_id)
+                        && let Some(taken) = super::checkpoints::take_checkpoint(torrent, now)
+                    {
+                        checkpoints.push(taken);
                     }
+                    torrent.settle(now);
+                    if torrent.attached.is_some()
+                        && let Some(resume) = torrent.take_resume(now, true)
+                    {
+                        checkpoints
+                            .push(super::checkpoints::CheckpointTaken::ledger(job_id, resume));
+                    }
+                    if let Some(attached) = torrent.attached.take() {
+                        leaving.push((attached, !new_client));
+                    }
+                    torrent.engine = Engine::Absent;
+                    torrent.run_error = None;
+                    self.end_disk_room(torrent);
                     // A torrent placed on another route reads as that route
                     // from here, opening, while the torrents before it take
                     // their turn. One whose route's session could not be
@@ -547,6 +757,33 @@ impl TorrentService {
                     renamed.push((torrent.record.job_id, plan, Arc::clone(&attached.session)));
                 }
             }
+            // Take the turns after the last ledger snapshot. A job may
+            // be both moving and changing its pin.
+            for id in reattach
+                .iter()
+                .chain(&i2p)
+                .chain(pins.iter().map(|(id, _)| id))
+            {
+                if let Some(torrent) = live.get_mut(id)
+                    && !torrent.unlocked.held()
+                {
+                    claims.push(torrent.unlocked.begin());
+                }
+            }
+            self.queue_taken_checkpoints(checkpoints)
+        };
+        for (attached, moving) in leaving {
+            attached.leave(moving).await;
+        }
+        self.save_route_pins(pins, i2p).await;
+        for save in saves {
+            self.checkpoint_landed(save).await;
+        }
+        drop(claims);
+        // Cancellation is asynchronous. Let each old fetch release its hash
+        // outside the live lock before a new fetch uses the same session.
+        for done in cancelled_fetches {
+            let _ = done.await;
         }
         for (job_id, plan, session) in renamed {
             let naming = self.inner.sessions.scope_naming(&plan, &session).await;
@@ -581,7 +818,7 @@ impl TorrentService {
                     continue;
                 }
             }
-            if let Some((key, held)) = self.attach(job_id, None).await {
+            if let Some((key, held)) = self.attach(job_id).await {
                 failed.insert(key, held);
             }
         }
@@ -621,7 +858,7 @@ impl TorrentService {
         priorities: &[(u32, FilePriority)],
     ) -> Result<Option<(Arc<TorrentStore>, Vec<FilePriority>)>, ActionError> {
         self.ensure(&[job_id]).await;
-        let mut live = self.inner.live.lock().await;
+        let mut live = self.live_for_edit(&[job_id]).await;
         let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
         // A change asked while a copy is out builds on the one
         // already waiting for it, or on the one under way.
@@ -1033,7 +1270,7 @@ impl TorrentService {
     pub async fn set_sequential(&self, job_id: JobId, on: bool) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_sequential(job_id, on))
                 .await
@@ -1053,7 +1290,7 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_first_last_piece_first(job_id, on))
                 .await
@@ -1061,6 +1298,23 @@ impl TorrentService {
             torrent.record.first_last_piece_first = on;
         }
         self.apply_picking().await;
+        self.publish().await;
+        Ok(())
+    }
+
+    /// Whether the torrent super-seeds while it holds every piece. Its
+    /// session is told under `live`, as the record is changed, so a pass
+    /// never finds the two apart.
+    pub async fn set_super_seeding(&self, job_id: JobId, on: bool) -> Result<(), ActionError> {
+        {
+            self.ensure(&[job_id]).await;
+            let mut live = self.live_for_edit(&[job_id]).await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            self.db(move |db| db.set_torrent_super_seeding(job_id, on))
+                .await
+                .map_err(|error| ActionError::State(state_error(error)))?;
+            torrent.set_super_seeding(on);
+        }
         self.publish().await;
         Ok(())
     }

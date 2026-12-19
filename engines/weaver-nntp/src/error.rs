@@ -129,6 +129,13 @@ pub enum NntpError {
     #[error("access denied (502)")]
     AccessDenied,
 
+    // The same refusal as `AccessDenied`, answered as the greeting, before
+    // any command was sent. A download dial books it as `AccessDenied`; a
+    // posting dial books it as a failed dial (see
+    // `Self::is_posting_greeting_refusal`).
+    #[error("access denied at the greeting (502)")]
+    GreetingAccessDenied,
+
     // A fresh connect was skipped because this server recently answered one
     // with "too many connections". Nothing was sent, so the server is not
     // implicated: the caller waits and retries after the deadline.
@@ -138,6 +145,17 @@ pub enum NntpError {
     // The server requires TLS before proceeding (483).
     #[error("TLS required (483)")]
     TlsRequired,
+
+    // --- Posting errors ---
+    // The server does not take posts from this session (440). An answer
+    // about the server, not the article or the connection.
+    #[error("posting not permitted (440)")]
+    PostingNotPermitted,
+
+    // The server refused one article (441). The reply text is kept as the
+    // server sent it.
+    #[error("posting failed (441): {message}")]
+    PostingFailed { message: String },
 
     // --- Pool errors (defined here for completeness; used later) ---
     // No connections are available in the pool.
@@ -236,7 +254,22 @@ impl NntpError {
                 | NntpError::AuthenticationRejected
                 | NntpError::AuthenticationRequired
                 | NntpError::AccessDenied
+                | NntpError::GreetingAccessDenied
         )
+    }
+
+    // Whether this refusal, met by a dial for `posting`, is the server
+    // declining the connection rather than the account: a 502 greeting that
+    // names no connection limit, on a posting dial. It is a failed dial: it
+    // neither latches the login admission nor quarantines the server.
+    pub fn is_posting_greeting_refusal(&self, posting: bool) -> bool {
+        posting && matches!(self, NntpError::GreetingAccessDenied)
+    }
+
+    // Whether this is a credentials refusal as a dial for `posting` books
+    // it: see `Self::is_posting_greeting_refusal`.
+    pub fn is_credentials_refusal_for(&self, posting: bool) -> bool {
+        self.is_credentials_refusal() && !self.is_posting_greeting_refusal(posting)
     }
 
     // Whether this is an answer the client has no class for: a code it does
@@ -358,6 +391,12 @@ impl NntpError {
             481 => NntpError::AuthenticationFailed,
             482 => NntpError::AuthenticationRejected,
             483 => NntpError::TlsRequired,
+            // The answers to POST (RFC 3977 6.3.1). 441 keeps its text
+            // verbatim: providers word an article refusal in their own ways.
+            440 if phase == ReplyPhase::Session => NntpError::PostingNotPermitted,
+            441 if phase == ReplyPhase::Session => NntpError::PostingFailed {
+                message: message.to_string(),
+            },
             500 if phase == ReplyPhase::Login && names_login(&text) => {
                 NntpError::AuthenticationFailed
             }
@@ -696,6 +735,43 @@ mod tests {
             NntpError::from_login_status(sc(503), "maintenance"),
             NntpError::UnexpectedResponse { .. }
         ));
+    }
+
+    // The two refusals of a post take their own classes once the session is
+    // up. Neither is a connection fault, a transient trouble or a refusal of
+    // the account; 441 keeps the server's words as they were sent.
+    #[test]
+    fn posting_refusals_take_their_classes() {
+        let sc = |raw| StatusCode::new(raw);
+        let error = NntpError::from_status(sc(440), "posting not permitted");
+        assert!(matches!(error, NntpError::PostingNotPermitted), "{error:?}");
+        assert!(!error.is_credentials_refusal());
+        assert!(!error.is_unclassed_setup_answer());
+        assert!(!error.is_article_not_found());
+
+        // Text that would read as a connection limit or a login elsewhere is
+        // still a refused article on a 441.
+        for message in [
+            "Posting failed",
+            "  Too Many Connections: duplicate Message-ID  ",
+            "",
+        ] {
+            let error = NntpError::from_status(sc(441), message);
+            match &error {
+                NntpError::PostingFailed { message: kept } => assert_eq!(kept, message),
+                other => panic!("{message:?} gave {other:?}"),
+            }
+            assert!(!error.is_credentials_refusal());
+            assert!(!error.is_unclassed_setup_answer());
+        }
+
+        // 240 and 340 are the post going well, not an error class.
+        for code in [240, 340] {
+            assert!(matches!(
+                NntpError::from_status(sc(code), ""),
+                NntpError::UnexpectedResponse { .. }
+            ));
+        }
     }
 
     // What a dial reads before its lane opens and has no class for is the

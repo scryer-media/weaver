@@ -217,6 +217,12 @@ impl Capabilities {
     pub fn supports_pipelining(&self) -> bool {
         self.has("PIPELINING")
     }
+
+    // Whether the listing has a `POST` line (RFC 3977 3.3.2). Advisory: the
+    // server's answer to `POST` is what counts.
+    pub fn supports_post(&self) -> bool {
+        self.has("POST")
+    }
 }
 
 #[cfg(test)]
@@ -275,6 +281,14 @@ mod tests {
         let caps = Capabilities::parse(data);
         assert!(caps.supports_starttls());
         assert!(caps.supports_authinfo());
+    }
+
+    #[test]
+    fn capabilities_post_line() {
+        let caps = Capabilities::parse(b"VERSION 2\r\nREADER\r\npost\r\n");
+        assert!(caps.supports_post());
+        let caps = Capabilities::parse(b"VERSION 2\r\nREADER\r\nPOSTING-ONLY-NOT\r\n");
+        assert!(!caps.supports_post());
     }
 
     #[test]

@@ -89,6 +89,11 @@ pub struct JobState {
     // The working directory the final move delivers from: set when the move
     // begins, or read back from the row of a move a restart interrupted.
     pub delivery_source: Option<PathBuf>,
+    // The delivered path of the largest file a PAR2 or PAR3 set with
+    // readable names describes, whose name the rename pass keeps: set from
+    // the graph when the move begins, or read back from the row of a move a
+    // restart interrupted.
+    pub delivery_recovery_named: Option<String>,
     // Per-job working directory (subdirectory under intermediate_dir).
     // All download/decode/verify/repair/extract I/O happens here.
     pub working_dir: PathBuf,

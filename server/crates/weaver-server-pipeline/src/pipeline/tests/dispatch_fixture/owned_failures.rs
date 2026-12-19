@@ -20,6 +20,7 @@ impl FailedFetch {
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         })
     }
     pub fn missing(segment: SegmentId, message: &str) -> Self {

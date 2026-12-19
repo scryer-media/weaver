@@ -6,10 +6,10 @@ import { useLocation, useNavigate } from "react-router";
 import { SAVE_ROUTE } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
+  closedPath,
   isTorrentConsumer,
   routeInput,
   routeProblem,
-  type ConsumerKind,
   type NetworkFlow,
   type NetworkRoute,
 } from "@/lib/networking";
@@ -32,32 +32,13 @@ import {
   type NetworkingData,
 } from "./data";
 import { useRouteDnsProfiles } from "./dns-choices";
+import { consumerState, consumerType, TYPE_KEYS } from "./flow-facts";
 import { RouteEditor } from "./RouteEditor";
-import { stateLabel, StatusMark } from "./presentation";
+import { stateColor, stateLabel, StatusMark } from "./presentation";
+import { RecordStatus } from "../../components/cards";
+import { PhoneSortChip } from "../../components/phone-chips";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { TestViaDialog } from "./TestViaDialog";
-
-/** What a consumer carries: HTTP (Default outbound, the feeds), Usenet (the servers) or torrents. */
-export type ConsumerType = "HTTP" | "USENET" | "TORRENT";
-
-export function consumerType(kind: ConsumerKind): ConsumerType {
-  switch (kind) {
-    case "SERVER":
-      return "USENET";
-    case "RSS":
-    case "OUTBOUND":
-      return "HTTP";
-    case "TORRENT_DEFAULT":
-    case "TORRENT_CATEGORY":
-    case "TORRENT_TRACKER":
-      return "TORRENT";
-  }
-}
-
-const TYPE_KEYS: Record<ConsumerType, string> = {
-  HTTP: "next.networking.routes.typeHttp",
-  USENET: "next.networking.routes.typeUsenet",
-  TORRENT: "next.networking.routes.typeTorrent",
-};
 
 type SortColumn = "name" | "type";
 type Sort = { column: SortColumn; descending: boolean };
@@ -95,21 +76,6 @@ function SortHeader({
   );
 }
 
-/** The state a consumer's legs add up to: carrying, broken, or waiting. */
-function consumerState(flow: NetworkFlow, consumer: Consumer): string {
-  const legs = flow.legs.filter((leg) => leg.consumer === consumer.key);
-  if (legs.some((leg) => leg.open > 0)) {
-    return "ACTIVE";
-  }
-  if (
-    legs.length > 0 &&
-    legs.every((leg) => leg.state === "DOWN" || leg.state === "BLOCKED")
-  ) {
-    return "DOWN";
-  }
-  return "IDLE";
-}
-
 export function RoutesPage({
   data,
   consumers,
@@ -131,6 +97,39 @@ export function RoutesPage({
     consumers.find((consumer) => consumer.key === requested) ?? null;
   const [editing, setEditing] = useState<Consumer | null>(preselected);
   const [sort, setSort] = useState<Sort>({ column: "name", descending: false });
+  const touch = useTouchLayout();
+  const [sortOpen, setSortOpen] = useState(false);
+  const proxyName = (id: number | null) =>
+    data.proxyProfiles.find((profile) => profile.id === id)?.name ??
+    t("next.networking.proxyNumber", { id: id ?? 0 });
+  const poolName = (id: number | null) =>
+    data.proxyPools.find((pool) => pool.id === id)?.name ??
+    t("next.networking.flow.pool");
+  /** How a route's legs go out first: direct, through their first rung, or held by the kill switch. */
+  const via = (route: NetworkRoute | null) =>
+    (route ?? defaultRoute()).legs
+      .map((leg) => {
+        if (closedPath(leg.path)) return t("next.networking.killSwitch");
+        const rung = leg.path.kind === "DIRECT" ? undefined : leg.path.rungs[0];
+        if (!rung) return t("next.networking.route.direct");
+        return rung.kind === "CHAIN"
+          ? rung.chainIds.map(proxyName).join(" → ")
+          : rung.kind === "POOL"
+            ? poolName(rung.poolId)
+            : proxyName(rung.proxyId);
+      })
+      .join(" + ");
+  const sortOptions = (["name", "type"] as const).flatMap((column) =>
+    [false, true].map((descending) => ({
+      value: `${column}:${descending ? "desc" : "asc"}`,
+      label: `${t(
+        column === "name"
+          ? "next.networking.routes.consumer"
+          : "next.networking.routes.type",
+      )} ${descending ? "↓" : "↑"}`,
+    })),
+  );
+  const sortValue = `${sort.column}:${sort.descending ? "desc" : "asc"}`;
   const typeLabel = (consumer: Pick<Consumer, "kind">) =>
     t(TYPE_KEYS[consumerType(consumer.kind)]);
   const sorted = useMemo(() => {
@@ -153,6 +152,8 @@ export function RoutesPage({
       kind: "table",
       id: "routes",
       title: t("next.networking.routes.title"),
+      touchCards: true,
+      noteIsHelp: true,
       note: t("next.networking.routes.note"),
       columns: "minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 1fr) 208px",
       headers: [
@@ -187,6 +188,33 @@ export function RoutesPage({
         return {
           id: consumer.key,
           searchText: `${consumer.name} ${typeLabel(consumer)}`,
+          touch: {
+            name: consumer.name,
+            status: consumer.sameAsDownload ? (
+              t("next.networking.routes.sameAsDownload")
+            ) : (
+              <RecordStatus color={stateColor(state)}>
+                {stateLabel(t, state)}
+                {consumer.kind === "SERVER" ||
+                consumer.kind === "SERVER_POSTING"
+                  ? ` · ${openCount} / ${consumer.cap}`
+                  : ""}
+              </RecordStatus>
+            ),
+            lines: [
+              consumer.sameAsDownload
+                ? typeLabel(consumer)
+                : `${typeLabel(consumer)} · ${via(consumer.route)}`,
+            ],
+            actions: (
+              <SecondaryButton
+                icon="speedTest"
+                onClick={() => void navigate(speedPage(consumer.key))}
+              >
+                {t("next.networking.speed.title")}
+              </SecondaryButton>
+            ),
+          },
           cells: [
             <Cell key="name" title={consumer.name}>
               {consumer.name}
@@ -194,16 +222,24 @@ export function RoutesPage({
             <Cell key="type" mono className="text-wv-secondary">
               {typeLabel(consumer)}
             </Cell>,
-            <StatusMark
-              key="live"
-              state={state}
-              label={stateLabel(t, state)}
-              detail={
-                consumer.kind === "SERVER"
-                  ? `${openCount} / ${consumer.cap}`
-                  : undefined
-              }
-            />,
+            // A posting route never saved is its server's download route.
+            consumer.sameAsDownload ? (
+              <Cell key="live" className="text-wv-secondary">
+                {t("next.networking.routes.sameAsDownload")}
+              </Cell>
+            ) : (
+              <StatusMark
+                key="live"
+                state={state}
+                label={stateLabel(t, state)}
+                detail={
+                  consumer.kind === "SERVER" ||
+                  consumer.kind === "SERVER_POSTING"
+                    ? `${openCount} / ${consumer.cap}`
+                    : undefined
+                }
+              />
+            ),
             <span
               key="edit"
               className="ml-auto flex gap-2"
@@ -232,6 +268,28 @@ export function RoutesPage({
 
   return (
     <>
+      {touch ? (
+        <div className="flex justify-end px-3 pt-2">
+          <PhoneSortChip
+            open={sortOpen}
+            onOpen={setSortOpen}
+            label={
+              sortOptions.find((option) => option.value === sortValue)!.label
+            }
+            menuLabel={t("next.networking.routes.title")}
+            options={sortOptions}
+            selected={sortValue}
+            onSelect={(value) => {
+              const [column, order] = value.split(":");
+              setSort({
+                column: column as SortColumn,
+                descending: order === "desc",
+              });
+              setSortOpen(false);
+            }}
+          />
+        </div>
+      ) : null}
       <SettingsBlocks blocks={blocks} />
       {editing ? (
         <RouteDialog
@@ -269,8 +327,13 @@ export function RouteDialog({
   onClose: () => void;
 }) {
   const t = useTranslate();
+  // A posting route never saved starts from the download route it follows.
   const [route, setRoute] = useState<NetworkRoute>(
-    consumer.route ?? defaultRoute(),
+    consumer.route ??
+      (consumer.sameAsDownload
+        ? data.servers.find((server) => server.id === consumer.id)?.routing
+        : null) ??
+      defaultRoute(),
   );
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);

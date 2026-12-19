@@ -1,0 +1,21 @@
+# Gazelle's Postgres for the private-tracker rig (profile private-tracker-ocelot):
+# Gazelle's misc/pg.Dockerfile with its base pinned.
+#
+# Build context: the Gazelle clone at commit 58e3b9e73031ff1082f3909123f52f57263970cc
+# (PTR_VENDOR_DIR/Gazelle); ptr-rig refuses to build from a checkout that is
+# not exactly that commit.
+# Fetches: deb.debian.org and apt.postgresql.org (apt: mysql_fdw, pgvector).
+#
+# Base image pinned by multi-arch index digest (resolved 2026-10-27).
+FROM docker.io/library/postgres:18@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    default-libmysqlclient-dev \
+    postgresql-18-mysql-fdw \
+    postgresql-18-pgvector \
+  && apt-get autoremove \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+COPY ./misc/docker/pg/init/ /docker-entrypoint-initdb.d/

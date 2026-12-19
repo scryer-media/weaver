@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { androidApp } from "@/lib/android-bridge";
 import {
   useLayoutEffect,
   useRef,
@@ -27,6 +28,7 @@ import {
 } from "@/lib/setup-flow";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "../components/chrome";
+import { useTouchLayout } from "../components/use-touch-layout";
 import {
   DangerButton,
   PrimaryButton,
@@ -49,6 +51,7 @@ export default function SetupPage({
   environment?: SetupEnvironment | null;
 }) {
   const form = useSetupForm(environment);
+  const touch = useTouchLayout();
 
   if (form.restart) {
     return (
@@ -70,14 +73,14 @@ export default function SetupPage({
       <SetupHeading
         title="Set up Weaver"
         body={
-          form.authenticatedAccess
+          form.authenticatedAccess || touch
             ? undefined
             : "Two decisions, changeable later in Settings → Security."
         }
       />
 
       {!form.authenticatedAccess ? (
-        <fieldset className="flex flex-col gap-2">
+        <fieldset role="radiogroup" className="flex flex-col gap-2">
           <legend className="mb-2.5">
             <Eyebrow tone="rail">Who can open Weaver?</Eyebrow>
           </legend>
@@ -137,7 +140,7 @@ export default function SetupPage({
         </div>
       ) : null}
 
-      {form.codeRequired ? (
+      {form.codeFieldShown ? (
         <FormField
           label="One-time setup code"
           htmlFor="setup-code"
@@ -152,13 +155,13 @@ export default function SetupPage({
             spellCheck={false}
             maxLength={SETUP_CODE_DISPLAY_LENGTH}
             placeholder={SETUP_CODE_PLACEHOLDER}
-            className="h-[42px] w-[220px] border !border-wv-control bg-wv-input px-3 font-wv-mono text-[18px] tracking-[0.35em] text-wv-strong uppercase outline-none placeholder:text-wv-faint focus:!border-wv-control-focus"
+            className="h-[42px] w-[220px] border !border-wv-control wv-touch:h-11 wv-touch:rounded-wv-control bg-wv-input px-3 font-wv-mono text-[18px] tracking-[0.35em] text-wv-strong uppercase outline-none placeholder:text-wv-faint focus:!border-wv-control-focus"
           />
         </FormField>
       ) : null}
 
       {form.bindQuestionApplies ? (
-        <fieldset className="flex flex-col gap-2">
+        <fieldset role="radiogroup" className="flex flex-col gap-2">
           <legend className="mb-2.5">
             <Eyebrow tone="rail">How can I access Weaver?</Eyebrow>
           </legend>
@@ -178,7 +181,8 @@ export default function SetupPage({
             </p>
           ) : null}
         </fieldset>
-      ) : (
+      ) : androidApp() !== null ? null : (
+        // The Android app sets the address itself; there is nothing to say.
         <p className="text-[12px] leading-[1.5] text-wv-muted">
           {form.containerized ? CONTAINER_BIND_NOTE : ENV_PINNED_BIND_NOTE}
         </p>
@@ -256,7 +260,7 @@ export function SetupFrame({
         <div ref={lockupRef} className="h-[26px] self-center">
           <BrandLockup className="block h-full w-auto text-wv-strong" />
         </div>
-        <main className="wv-setup-intro-form flex flex-col gap-6 border !border-wv-control bg-wv-chrome px-5 py-6 shadow-wv-menu sm:px-7">
+        <main className="wv-setup-intro-form flex flex-col gap-6 border !border-wv-control bg-wv-chrome px-5 py-6 shadow-wv-menu sm:px-7 wv-touch:rounded-wv-card wv-touch:!border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none">
           {children}
         </main>
       </div>
@@ -365,7 +369,7 @@ export function Choice({
   return (
     <label
       className={cn(
-        "flex items-start gap-3 border px-3.5 py-3 has-[:focus-visible]:!border-wv-control-focus",
+        "flex items-start gap-3 border px-3.5 py-3 has-[:focus-visible]:!border-wv-control-focus wv-touch:min-h-12 wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3.5",
         disabled
           ? "cursor-not-allowed !border-wv-control opacity-60"
           : checked
@@ -385,10 +389,14 @@ export function Choice({
         aria-hidden="true"
         className={cn(
           "mt-[3px] flex size-3.5 flex-none items-center justify-center border",
+          // On a touch screen a single choice has the round mark of a radio.
+          "wv-touch:mt-0 wv-touch:size-5 wv-touch:rounded-full wv-touch:border-2",
           checked ? "!border-wv-accent" : "!border-wv-faint",
         )}
       >
-        {checked ? <span className="size-1.5 bg-wv-accent" /> : null}
+        {checked ? (
+          <span className="size-1.5 bg-wv-accent wv-touch:size-2.5 wv-touch:rounded-full" />
+        ) : null}
       </span>
       <span className="flex min-w-0 flex-col gap-1">
         <span className="text-[13px] font-medium text-wv-fg">{title}</span>

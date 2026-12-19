@@ -859,7 +859,8 @@ impl Volumes for Sparse {
 
     fn read_at(&self, volume: VolumeIndex, offset: u64, into: &mut [u8]) -> io::Result<usize> {
         let (len, pieces) = &self.volumes[volume.0 as usize];
-        let read = into.len().min(len.saturating_sub(offset) as usize);
+        let read = usize::try_from(len.saturating_sub(offset))
+            .map_or(into.len(), |rest| rest.min(into.len()));
         let into = &mut into[..read];
         into.fill(0);
         let wanted = offset..offset + read as u64;

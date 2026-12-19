@@ -7,7 +7,7 @@ import {
 } from "@/next/features/updates/use-application-upgrade";
 import { upgradeFailureKey } from "@/next/features/updates/application-upgrade";
 import { useTranslate } from "@/lib/context/translate-context";
-import { SectionHeader } from "../components/chrome";
+import { SectionGroup } from "../components/section-group";
 import { PrimaryButton } from "../components/controls";
 
 /** The in-application upgrade on the System Info page, drawn in the page's rows. */
@@ -21,8 +21,7 @@ export function ApplicationUpgradeSection() {
 
   const row = "border-b border-wv-hairline px-4 sm:px-6 py-[11px] text-[13px]";
   return (
-    <>
-      <SectionHeader label={t("applicationUpgrade.title")} />
+    <SectionGroup label={t("applicationUpgrade.title")}>
       <div
         className={`${row} flex flex-wrap items-center gap-x-6 gap-y-2 text-wv-muted`}
       >
@@ -81,6 +80,6 @@ export function ApplicationUpgradeSection() {
           {startError}
         </div>
       ) : null}
-    </>
+    </SectionGroup>
   );
 }

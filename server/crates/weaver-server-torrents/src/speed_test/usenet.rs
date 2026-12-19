@@ -120,6 +120,7 @@ pub(crate) async fn run(
             egress_controls: Arc::new(ServerTransferRegistry::with_scope(TransferScope::Egress)),
             runtime: runtime.clone(),
             server: server.id,
+            direction: Default::default(),
         });
         let client = Arc::new(NntpClient::new(NntpClientConfig::single(
             server_config(&server, dialer, plan.buffer_profile),
@@ -513,6 +514,7 @@ mod dial_error_tests {
             egress_controls: Arc::new(ServerTransferRegistry::with_scope(TransferScope::Egress)),
             runtime: runtime.handle().clone(),
             server: 0,
+            direction: Default::default(),
         });
         let client = Arc::new(NntpClient::new(NntpClientConfig::single(
             weaver_nntp::ServerConfig {

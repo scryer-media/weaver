@@ -59,15 +59,21 @@ async fn a_plain_only_torrent_never_takes_a_peer_pex_flags_encrypted() {
     h.live
         .shared
         .connector
-        .set_encryption(crate::EncryptionPolicy::Prefer);
+        .set_encryption(crate::EncryptionPolicy::Allow);
     let (peer, _rx) = h.peer("198.51.100.1:6881");
     peer.send_pex(&named("203.0.113.1:6881", "203.0.113.2:6881"))
         .await
         .unwrap();
     assert!(h.knows("203.0.113.1:6881"));
     assert!(h.knows("203.0.113.2:6881"));
-    assert!(h.peers.encrypt_outgoing(sock("203.0.113.1:6881").into()));
-    assert!(!h.peers.encrypt_outgoing(sock("203.0.113.2:6881").into()));
+    assert!(
+        h.peers
+            .encrypt_outgoing(sock("203.0.113.1:6881").into(), false, false)
+    );
+    assert!(
+        !h.peers
+            .encrypt_outgoing(sock("203.0.113.2:6881").into(), false, false)
+    );
     assert_eq!(skipped(&h), 0);
 }
 
@@ -294,6 +300,7 @@ async fn a_private_torrent_added_with_every_discovery_on_does_none() {
     let add = AddTorrentOptions {
         storage_factory: Some(MemoryStorageFactory::default().clone_box()),
         disable_dht: false,
+        disable_webrtc: false,
         disable_lsd: false,
         disable_pex: false,
         ..Default::default()
@@ -940,7 +947,13 @@ async fn our_pex_message_lists_each_connected_peer_where_it_listens_flagged_for_
     let utp = |addr: &str| {
         let (tx, rx) = unbounded_channel();
         h.peers
-            .add_incoming(sock(addr), Id20::default(), tx, ConnectionKind::Utp, 6881)
+            .add_incoming(
+                crate::peer_handle::PeerHandle::from(sock(addr)),
+                Id20::default(),
+                tx,
+                ConnectionKind::Utp,
+                6881,
+            )
             .unwrap();
         rx
     };

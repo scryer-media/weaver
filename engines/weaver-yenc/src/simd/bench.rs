@@ -26,7 +26,7 @@ pub const TIERS: [Tier; 8] = [
 
 // Whether this CPU has every feature the tier's kernel is compiled with.
 pub fn runs(tier: Tier) -> bool {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         use std::arch::is_x86_feature_detected as has;
         match tier {
@@ -39,21 +39,34 @@ pub fn runs(tier: Tier) -> bool {
             Tier::Avx2 => {
                 has!("avx2") && has!("bmi1") && has!("bmi2") && has!("popcnt") && has!("lzcnt")
             }
+            #[cfg(target_arch = "x86_64")]
             Tier::Avx512Vbmi2 => vbmi2_tier_available(),
+            // The AVX-512 tier is built for x86-64 only.
+            #[cfg(target_arch = "x86")]
+            Tier::Avx512Vbmi2 => false,
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         matches!(tier, Tier::Scalar | Tier::Neon)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        tier == Tier::Scalar || (tier == Tier::Neon && arm::neon_available())
+    }
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         tier == Tier::Scalar
     }
 }
 
 // One decode call, resolved per tier before timing: `decode(src, dst,
-// search_end)` returns `(written, consumed | end << 62)` in two registers,
+// search_end)` returns `(written, consumed | end << END_SHIFT)` in two registers,
 // with end 0 none, 1 control, 2 article, as rapidyenc's YencDecoderEnd, and
 // `(usize::MAX, usize::MAX)` for an error. The call does no feature check and no
 // bounds check, and reads the kernel's outcome field by field.
@@ -62,12 +75,19 @@ pub fn runs(tier: Tier) -> bool {
 // `dst` holds at least `src.len()` bytes.
 pub type DecodeFn = unsafe fn(&[u8], &mut [u8], bool) -> (usize, usize);
 
+// The end tag sits in the top two bits of the consumed word.
+const END_SHIFT: u32 = usize::BITS - 2;
+
 // Splits a `DecodeFn` answer into (consumed, written, end).
 pub fn unpack(out: (usize, usize)) -> (usize, usize, i32) {
     if out == (usize::MAX, usize::MAX) {
         return (usize::MAX, usize::MAX, -1);
     }
-    (out.1 & (usize::MAX >> 2), out.0, (out.1 >> 62) as i32)
+    (
+        out.1 & (usize::MAX >> 2),
+        out.0,
+        (out.1 >> END_SHIFT) as i32,
+    )
 }
 
 // The tier's `DecodeFn`, or None when this CPU lacks a feature it needs.
@@ -76,19 +96,19 @@ pub fn resolve(tier: Tier) -> Option<DecodeFn> {
         return None;
     }
     Some(match tier {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Sse2 => sse2,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Ssse3 => ssse3,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Sse41 => sse41,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Avx => avx,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Avx2 => avx2,
         #[cfg(target_arch = "x86_64")]
         Tier::Avx512Vbmi2 => avx512_vbmi2,
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
         Tier::Neon => neon,
         _ => scalar,
     })
@@ -103,7 +123,7 @@ fn pack(out: Result<KernelOutcome, YencError>) -> (usize, usize) {
                 RapidyencDecodeEnd::Control => 1,
                 RapidyencDecodeEnd::Article => 2,
             };
-            (o.written, o.consumed | end << 62)
+            (o.written, o.consumed | end << END_SHIFT)
         }
         Err(_) => (usize::MAX, usize::MAX),
     }
@@ -145,19 +165,19 @@ pub fn resolve_chunk(tier: Tier) -> Option<ChunkFn> {
         return None;
     }
     Some(match tier {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Sse2 => chunk_sse2,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Ssse3 => chunk_ssse3,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Sse41 => chunk_sse41,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Avx => chunk_avx,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Tier::Avx2 => chunk_avx2,
         #[cfg(target_arch = "x86_64")]
         Tier::Avx512Vbmi2 => chunk_avx512_vbmi2,
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
         Tier::Neon => chunk_neon,
         _ => chunk_scalar,
     })
@@ -174,34 +194,34 @@ macro_rules! chunk_fn {
     };
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 chunk_fn!(chunk_sse2, decode_kernel_sse2);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 chunk_fn!(chunk_ssse3, decode_kernel_ssse3);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 chunk_fn!(chunk_sse41, decode_kernel_sse41);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 chunk_fn!(chunk_avx, decode_kernel_avx);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 chunk_fn!(chunk_avx2, decode_kernel_avx2);
 #[cfg(target_arch = "x86_64")]
 chunk_fn!(chunk_avx512_vbmi2, decode_kernel_avx512_vbmi2);
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 chunk_fn!(chunk_neon, decode_kernel_neon);
 chunk_fn!(chunk_scalar, decode_kernel_scalar);
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 tier_fn!(sse2, decode_kernel_sse2);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 tier_fn!(ssse3, decode_kernel_ssse3);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 tier_fn!(sse41, decode_kernel_sse41);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 tier_fn!(avx, decode_kernel_avx);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 tier_fn!(avx2, decode_kernel_avx2);
 #[cfg(target_arch = "x86_64")]
 tier_fn!(avx512_vbmi2, decode_kernel_avx512_vbmi2);
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 tier_fn!(neon, decode_kernel_neon);
 tier_fn!(scalar, decode_kernel_scalar);

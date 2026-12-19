@@ -167,12 +167,13 @@ export type PoolFlow = {
   members: PoolMemberFlow[];
 };
 /**
- * What owns a route: a server, a feed, Default outbound, which carries every
- * other fetch, or torrent traffic: the default route, or one category's or
- * one tracker rule's own.
+ * What owns a route: a server, a server's posting, a feed, Default outbound,
+ * which carries every other fetch, or torrent traffic: the default route, or
+ * one category's or one tracker rule's own.
  */
 export type ConsumerKind =
   | "SERVER"
+  | "SERVER_POSTING"
   | "RSS"
   | "OUTBOUND"
   | "TORRENT_DEFAULT"

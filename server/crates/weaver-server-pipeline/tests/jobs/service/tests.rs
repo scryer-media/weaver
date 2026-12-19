@@ -202,7 +202,7 @@ fn sparse_segment_job_spec() -> JobSpec {
         password: None,
         total_bytes: 60,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: "episode.bin".to_string(),
             role: FileRole::Standalone,

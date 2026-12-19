@@ -476,8 +476,12 @@ async fn test_a_torrent_whose_files_changed_serves_none_of_them_unchecked() -> a
 // (torrent.cpp:10384), and `files_checked` calls `start_announcing`
 // (torrent.cpp:8884), which resets every tracker's `start_sent`
 // (torrent.cpp:10346) and the session's counters (torrent.cpp:10351-10353,
-// v2.0.15). Neither waits for the other, there or here: the tracker may
-// read the two in either order, so each is told apart by its event.
+// v2.0.15). The `started` waits for the `stopped`, there and here: the
+// `stopped` sets the tracker's `updating` as it is queued
+// (torrent.cpp:3381), `reset` leaves it set (announce_entry.cpp:231-236),
+// and `can_announce` refuses while it is (announce_entry.cpp:263-266,
+// asked at torrent.cpp:3308). So the tracker hears `stopped`, then
+// `started`.
 #[tokio::test(start_paused = true)]
 async fn test_a_recheck_says_stopped_with_the_runs_counters_then_started_from_zero()
 -> anyhow::Result<()> {
@@ -529,23 +533,16 @@ async fn test_a_recheck_says_stopped_with_the_runs_counters_then_started_from_ze
     peer.next_block().await.context("the seed sent no block")?;
 
     session.force_recheck(&torrent).await?;
-    let mut events = [next(&mut heard).await?, next(&mut heard).await?];
-    events.sort();
+    let events = [next(&mut heard).await?, next(&mut heard).await?];
     assert_eq!(
         events,
-        [announce(Some("started")), announce(Some("stopped"))]
+        [announce(Some("stopped")), announce(Some("started"))]
     );
     let queries = tracker.queries.lock().clone();
     assert_eq!(queries.len(), 3, "{queries:?}");
-    let of = |event: &str| {
-        queries[1..]
-            .iter()
-            .find(|query| param(query, "event") == Some(event))
-            .context("no such announce")
-    };
-    let stopped = of("stopped")?;
+    let stopped = &queries[1];
     assert_eq!(param(stopped, "uploaded"), Some("1024"), "{stopped}");
-    let started = of("started")?;
+    let started = &queries[2];
     assert_eq!(param(started, "uploaded"), Some("0"), "{started}");
     assert_eq!(param(started, "downloaded"), Some("0"), "{started}");
     assert_eq!(param(started, "left"), Some("0"), "{started}");

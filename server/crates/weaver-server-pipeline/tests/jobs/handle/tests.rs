@@ -107,7 +107,7 @@ fn make_spec(name: &str) -> JobSpec {
         }],
         total_bytes: 10,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
     }
 }
 
@@ -365,7 +365,7 @@ async fn update_job_applies_explicit_patch() {
     let info = handle.get_job(JobId(1)).unwrap();
     assert_eq!(info.category.as_deref(), Some("movies"));
     assert_eq!(
-        info.metadata,
+        info.metadata.to_vec(),
         vec![("priority".to_string(), "high".to_string())]
     );
 
@@ -586,7 +586,7 @@ fn job_download_rates_report_only_transferring_download_phases() {
             wanted_bytes: 0,
             password: None,
             category: None,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             output_dir: None,
             error: None,
             download_wait_reason: None,
@@ -698,7 +698,7 @@ fn owned_job(job_id: JobId, created_at_epoch_ms: f64) -> JobInfo {
         remaining_par_files: 0,
         password: None,
         category: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -1044,6 +1044,10 @@ fn a_hold_stops_what_it_covers_and_names_who_stops_it() {
             vec![Hold::manual(TORRENTS), hold(Scheduled, Downloads, All)],
             [Some(Scheduled), Some(Manual), Some(Manual)],
         ),
+        (
+            vec![Hold::wifi(), Hold::manual(All)],
+            [Some(Manual), Some(Manual), Some(HoldOrigin::Wifi)],
+        ),
     ] {
         let set = hold_set(&holds);
         let reasons = items.map(|(owner, complete)| set.reason(owner, complete));
@@ -1078,6 +1082,15 @@ fn a_hold_origin_releases_what_it_shares_and_nothing_else() {
     set.release(SpeedTest, All);
     assert_eq!(set, hold_set(&[hold(Scheduled, Downloads, All)]));
 
+    // Nor the device's hold while it is off Wi-Fi, which only it lifts.
+    let mut set = hold_set(&[Hold::wifi(), Hold::manual(All), speed_test]);
+    set.release(Manual, All);
+    set.release(SpeedTest, All);
+    assert_eq!(set, hold_set(&[Hold::wifi()]));
+    set.hold(Hold::manual(All));
+    set.release(HoldOrigin::Wifi, All);
+    assert_eq!(set, hold_set(&[Hold::manual(All)]));
+
     // A hold over the torrents stands apart from the queue's.
     let mut set = hold_set(&[Hold::manual(TORRENTS), Hold::manual(All)]);
     set.release(Manual, All);
@@ -1086,6 +1099,47 @@ fn a_hold_origin_releases_what_it_shares_and_nothing_else() {
     assert!(!set.held_by(Manual, All));
     set.release(Scheduled, TORRENTS);
     assert_eq!(set, HoldSet::default());
+}
+
+// Off Wi-Fi, a download stopped part-way keeps its phase and counts as no
+// work; one still landing articles, or unpacking, does.
+#[test]
+fn a_download_waiting_for_wifi_is_not_active() {
+    use crate::jobs::phase_progress::JobPhase;
+    let downloading = |id, state| {
+        let mut job = owned_job(JobId(id), 0.0);
+        job.download_state = state;
+        job
+    };
+    let state = SharedPipelineState::new(
+        PipelineMetrics::new(),
+        vec![
+            downloading(1, crate::DownloadState::Queued),
+            downloading(2, crate::DownloadState::Downloading),
+            downloading(3, crate::DownloadState::Queued),
+            downloading(4, crate::DownloadState::Queued),
+        ],
+    );
+    for id in 1..=3 {
+        let phase = JobPhase::Downloading;
+        state
+            .queue
+            .begin_phase(JobId(id), phase, Arc::default(), 0.0);
+    }
+    state
+        .queue
+        .begin_phase(JobId(3), JobPhase::Extracting, Arc::default(), 0.0);
+    assert_eq!(state.activity_summary().0, 3);
+
+    // A pause may end on this process's own clock, so it changes nothing.
+    state.hold(Hold::manual(HoldOwner::All));
+    assert_eq!(state.activity_summary().0, 3);
+
+    state.hold(Hold::wifi());
+    assert_eq!(state.activity_summary().0, 2);
+
+    state.release(HoldOrigin::Wifi, HoldOwner::All);
+    assert_eq!(state.activity_summary().0, 3);
 }
 
 #[test]
@@ -1148,7 +1202,8 @@ fn a_job_s_debug_text_never_shows_its_password() {
                 SECRET.into(),
             ),
             ("source".into(), "rss".into()),
-        ],
+        ]
+        .into(),
         output_dir: None,
         error: None,
         download_wait_reason: None,

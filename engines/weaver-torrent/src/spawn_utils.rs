@@ -295,7 +295,7 @@ impl<T: Send + 'static> Drop for DropOffShard<T> {
     fn drop(&mut self) {
         // SAFETY: `value` is taken once, here, and never used after.
         let value = unsafe { std::mem::ManuallyDrop::take(&mut self.value) };
-        if weaver_utp::on_shard_thread() {
+        if on_transport_thread() {
             // A runtime shut down drops the closure where it is.
             drop(self.handle.spawn_blocking(move || drop(value)));
         } else {
@@ -304,14 +304,52 @@ impl<T: Send + 'static> Drop for DropOffShard<T> {
     }
 }
 
-/// Checks, in debug builds and tests, that the calling thread may block: a
-/// uTP thread may not, as every stream on it would wait.
+/// Whether a connection's stream runs on a runtime other than the one the
+/// connect ran on, so the connection moves there. A session has more than
+/// one uTP thread: being on one of them is not being on the stream's.
+pub(crate) fn runs_elsewhere(home: Option<&tokio::runtime::Handle>) -> bool {
+    home.is_some_and(|home| {
+        !tokio::runtime::Handle::try_current().is_ok_and(|here| here.id() == home.id())
+    })
+}
+
+/// Runs `fut` on `home`, the thread a connection's stream runs on, when
+/// that is another thread ([`runs_elsewhere`]), and here otherwise. The
+/// task ends when the returned future is dropped, wherever it runs. Err
+/// only when the task on `home` panicked or its runtime ended.
+pub(crate) async fn on_home_thread<T: Send + 'static>(
+    home: Option<&tokio::runtime::Handle>,
+    fut: impl Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    match home.filter(|home| runs_elsewhere(Some(home))) {
+        Some(home) => {
+            let mut task = AbortOnDrop(home.spawn(fut));
+            (&mut task.0).await
+        }
+        None => Ok(fut.await),
+    }
+}
+
+/// A task that ends when its handle is dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(crate) fn on_transport_thread() -> bool {
+    weaver_utp::on_shard_thread() || crate::webtorrent::on_driver_thread()
+}
+
+/// Blocking either transport's driver would stall every stream on it.
 #[track_caller]
 pub(crate) fn no_block_on_utp_thread() {
     if cfg!(any(test, debug_assertions)) {
         assert!(
-            !weaver_utp::on_shard_thread(),
-            "a blocking call on a uTP thread"
+            !on_transport_thread(),
+            "a blocking call on a transport thread"
         );
     }
 }

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver -->
+<!--
+  Cleartext is refused everywhere except the one loopback address the
+  app's own server binds (Origins.HOST). The web screen also refuses any
+  request that is not to that server's exact origin.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.87.86.1</domain>
+    </domain-config>
+</network-security-config>

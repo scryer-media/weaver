@@ -1,0 +1,328 @@
+name: Windows Signing Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Native Windows architecture
+        type: choice
+        options: [x86_64, arm64, both]
+        default: x86_64
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/feature/windows-signing-check' && github.actor_id == '133935777' && github.triggering_actor == github.actor
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Confirm test environment
+        run: Write-Host "Checking Windows signing settings before compilation"
+      - name: Check signing configuration
+        if: >-
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net' &&
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net/' ||
+          vars.SIGNING_ACCOUNT != 'scryermediasigning' ||
+          !vars.SIGNING_PROFILE ||
+          !vars.AZURE_TENANT_ID || !vars.AZURE_SUBSCRIPTION_ID
+        shell: pwsh
+        run: throw 'Missing or unexpected signing configuration'
+
+  build:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["x86_64","arm64"]' || inputs.arch == 'arm64' && '["arm64"]' || '["x86_64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2025-vs2026' }}
+    timeout-minutes: 150
+    env:
+      TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      AWS_LC_SYS_STATIC: "1"
+      AWS_LC_SYS_SMALL: "0"
+      AWS_LC_SYS_CMAKE_BUILDER: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 26
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ env.TARGET }}
+      - name: Build web assets
+        shell: pwsh
+        working-directory: apps/weaver-web
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Install NASM
+        if: matrix.arch == 'x86_64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $url = "https://www.nasm.us/pub/nasm/releasebuilds/3.01/win64/nasm-3.01-win64.zip"
+          $expectedSha256 = "e0ba5157007abc7b1a65118a96657a961ddf55f7e3f632ee035366dfce039ca4"
+          Invoke-WebRequest $url -OutFile nasm.zip
+          $actualSha256 = (Get-FileHash nasm.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "NASM checksum mismatch: expected $expectedSha256, got $actualSha256"
+          }
+          Expand-Archive nasm.zip -DestinationPath C:\nasm
+          $dir = (Get-ChildItem C:\nasm -Directory | Select-Object -First 1).FullName
+          $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Build test binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $flags = cargo run -p xtask --locked -- print-rustflags --ci --target $env:TARGET --lane portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:RUSTFLAGS = "$flags --remap-path-prefix=$env:GITHUB_WORKSPACE=."
+          if ($env:TARGET.StartsWith("x86_64")) {
+            $env:CC_x86_64_pc_windows_msvc = "clang-cl"
+            $env:AWS_LC_SYS_PREBUILT_NASM = "0"
+          } else {
+            $env:CC_aarch64_pc_windows_msvc = "clang-cl"
+            $env:CXX_aarch64_pc_windows_msvc = "clang-cl"
+          }
+          cargo build --locked -p weaver --bins --profile release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = "target\$env:TARGET\release"
+          New-Item -ItemType Directory -Path windows-input | Out-Null
+          Copy-Item -LiteralPath "$bin\weaver.exe", "$bin\weaver-tray.exe" -Destination windows-input
+      - name: Pass executables to isolated signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-input-${{ matrix.arch }}-${{ github.run_id }}
+          path: windows-input/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-sign-exes:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: windows-release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["x86_64","arm64"]' || inputs.arch == 'arm64' && '["arm64"]' || '["x86_64"]') }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-input-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Check signing configuration
+        if: >-
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net' &&
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net/' ||
+          vars.SIGNING_ACCOUNT != 'scryermediasigning' ||
+          !vars.SIGNING_PROFILE || !vars.AZURE_CLIENT_ID ||
+          !vars.AZURE_TENANT_ID || !vars.AZURE_SUBSCRIPTION_ID
+        shell: pwsh
+        run: throw 'Missing or unexpected signing configuration'
+
+      - name: Log in through GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          audience: api://AzureADTokenExchange
+
+      - name: Sign test executables
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |-
+            ${{ github.workspace }}\payload\weaver.exe
+            ${{ github.workspace }}\payload\weaver-tray.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          trace: false
+
+      - name: Pass signed executables to packaging
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            payload/weaver.exe
+            payload/weaver-tray.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-package:
+    needs: windows-sign-exes
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["x86_64","arm64"]' || inputs.arch == 'arm64' && '["arm64"]' || '["x86_64"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Install WiX v4
+        shell: pwsh
+        run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP "wix"
+          dotnet tool install --tool-path $toolPath wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw "WiX installation failed" }
+          $toolPath | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Package verified executables
+        shell: pwsh
+        run: |
+          foreach ($file in @("payload/weaver.exe", "payload/weaver-tray.exe")) {
+            & ./.github/scripts/verify-windows-signature.ps1 -Path $file -RequireSignature
+          }
+          ./.github/scripts/package-windows.ps1 -Architecture ${{ matrix.arch }} -BinaryDir payload `
+            -Version "0.0.1"
+      - name: Pass packages to installer signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-packages-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            weaver-windows-${{ matrix.arch }}.zip
+            weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            weaver-windows-${{ matrix.arch }}.msi
+            weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-sign-msis:
+    needs: windows-package
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: windows-release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["x86_64","arm64"]' || inputs.arch == 'arm64' && '["arm64"]' || '["x86_64"]') }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-packages-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Check signing configuration
+        if: >-
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net' &&
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net/' ||
+          vars.SIGNING_ACCOUNT != 'scryermediasigning' ||
+          !vars.SIGNING_PROFILE || !vars.AZURE_CLIENT_ID ||
+          !vars.AZURE_TENANT_ID || !vars.AZURE_SUBSCRIPTION_ID
+        shell: pwsh
+        run: throw 'Missing or unexpected signing configuration'
+
+      - name: Log in through GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          audience: api://AzureADTokenExchange
+
+      - name: Sign test installers
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |-
+            ${{ github.workspace }}\payload\weaver-windows-${{ matrix.arch }}.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          trace: false
+
+      - name: Pass signed packages to native validation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-signed-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            payload/weaver-windows-${{ matrix.arch }}.zip
+            payload/weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            payload/weaver-windows-${{ matrix.arch }}.msi
+            payload/weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 1
+
+  validate:
+    needs: windows-sign-msis
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2025-vs2026' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["x86_64","arm64"]' || inputs.arch == 'arm64' && '["arm64"]' || '["x86_64"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-signed-${{ matrix.arch }}-${{ github.run_id }}
+          path: .
+      - name: Validate signed Windows packages on the target architecture
+        shell: pwsh
+        run: |
+          .\.github\scripts\validate-windows-package.ps1 `
+            -Architecture ${{ matrix.arch }} `
+            -ZipPath "weaver-windows-${{ matrix.arch }}.zip" `
+            -TarballPath "weaver-windows-${{ matrix.arch }}-portable.tar.gz" `
+            -MsiPath "weaver-windows-${{ matrix.arch }}.msi" `
+            -MsiMetadataPath "weaver-windows-${{ matrix.arch }}.msi.json" `
+            -BuiltExePath "payload\weaver.exe" `
+            -BuiltTrayPath "payload\weaver-tray.exe" `
+            -RequireSignature
+      - name: Upload validated Windows test package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaver-windows-test-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            weaver-windows-${{ matrix.arch }}.zip
+            weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            weaver-windows-${{ matrix.arch }}.msi
+            weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 7

@@ -5,11 +5,13 @@
 // over the body encoder in `kernel`.
 
 pub mod kernel;
+mod stream;
 
 pub use kernel::{
     EncodeError, EncoderTier, MAX_COLUMN, MAX_LINE_SIZE, encode_body, encode_body_append,
     encode_body_with_tier, encode_max_len,
 };
+pub use stream::{BodyEncoder, MIN_STREAM_LINE_SIZE};
 
 use crate::crc::Crc32;
 use crate::error::YencError;

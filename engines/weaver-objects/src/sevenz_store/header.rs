@@ -9,7 +9,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
 use sevenz_turbo::{Archive, ArchiveLimits, Error, Password};
-use weaver_graph::{ByteRange, Coverage, Provenance};
+use weaver_graph::{ByteRange, Coverage, Provenance, Why};
 
 use crate::grid::crc32;
 use crate::kept::Kept;
@@ -89,6 +89,8 @@ pub(super) enum Parsed {
     // Bytes it read did not arrive verified: wait for their repair before
     // calling anything wrong.
     Unverified,
+    // The verified header exceeds the grant, regardless of the key.
+    Refused(Why),
     // The bytes are all in, verified, and still do not parse.
     Broken,
     Archive {
@@ -99,8 +101,8 @@ pub(super) enum Parsed {
 }
 
 // Parse the end header out of the bytes in hand, with a password when one is
-// offered, held to `limits`. `encrypted` says the header is known to be encrypted, so any
-// failure but a hole is that password failing.
+// offered, held to `limits`. A resource refusal on verified bytes takes
+// precedence over trying the next password.
 pub(super) fn parse(
     kept: &Kept,
     total: u64,
@@ -128,10 +130,19 @@ pub(super) fn parse(
             read,
         },
         Err(_) if !verified => Parsed::Unverified,
-        Err(Error::PasswordRequired) => Parsed::Locked,
-        Err(Error::MaybeBadPassword(_)) if password.is_some() => Parsed::Locked,
-        Err(_) if encrypted && password.is_some() => Parsed::Locked,
-        Err(_) => Parsed::Broken,
+        Err(error) => failure(&error, password.is_some(), encrypted),
+    }
+}
+
+fn failure(error: &Error, offered: bool, encrypted: bool) -> Parsed {
+    if let Some(why) = crate::verdict::sevenz_size(error) {
+        return Parsed::Refused(why);
+    }
+    match error {
+        Error::PasswordRequired => Parsed::Locked,
+        Error::MaybeBadPassword(_) if offered => Parsed::Locked,
+        _ if encrypted && offered => Parsed::Locked,
+        _ => Parsed::Broken,
     }
 }
 
@@ -154,7 +165,7 @@ impl Read for Sparse<'_> {
         let take = ahead
             .len()
             .min(buffer.len())
-            .min((self.len - self.position) as usize);
+            .min(usize::try_from(self.len - self.position).unwrap_or(usize::MAX));
         if take == 0 {
             let reach = (buffer.len() as u64).max(BID_AHEAD);
             let end = self
@@ -200,6 +211,38 @@ mod tests {
         bytes.extend_from_slice(&crc32(&tail).to_le_bytes());
         bytes.extend_from_slice(&tail);
         bytes
+    }
+
+    #[test]
+    fn memory_refusals_do_not_consume_password_candidates() {
+        for error in [
+            Error::MaxMemLimited {
+                max_kb: 64,
+                actaul_kb: 65,
+            },
+            Error::LimitExceeded {
+                what: sevenz_turbo::Limit::MemoryBytes,
+                limit: 64 << 10,
+                requested: 65 << 10,
+            },
+        ] {
+            for (offered, encrypted) in [(false, false), (true, true)] {
+                let Parsed::Refused(why) = failure(&error, offered, encrypted) else {
+                    panic!("expected a size refusal");
+                };
+                assert_eq!(
+                    why,
+                    Why::TooLarge {
+                        needed: Some(65 << 10),
+                        allowed: Some(64 << 10)
+                    }
+                );
+                assert_eq!(
+                    crate::verdict::sevenz_under(&error, offered),
+                    weaver_graph::Emit::Refuse(why)
+                );
+            }
+        }
     }
 
     #[test]

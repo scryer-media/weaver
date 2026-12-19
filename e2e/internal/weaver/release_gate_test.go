@@ -46,6 +46,17 @@ func TestWeaverPlaywrightAuditUsesOwnedProject(t *testing.T) {
 	}
 }
 
+func TestWebTorrentGate(t *testing.T) {
+	flow, ok := weaverReleaseFlowSpecFor("webtorrent")
+	if !ok || !slices.Equal(flow.ComposeFiles, []string{"docker-compose.webtorrent.yml"}) ||
+		!slices.Contains(flow.Services, "wt-tracker") || !slices.Contains(flow.Artifacts, "webtorrent") {
+		t.Fatalf("missing isolated WebTorrent flow: %+v", flow)
+	}
+	if !slices.Contains(fullOwnRowReleaseFlows, flow.Name) {
+		t.Fatal("WebTorrent would run twice in the full gate")
+	}
+}
+
 func TestWeaverReleaseFlowRegistryIsUniqueAndSelectable(t *testing.T) {
 	if len(weaverReleaseFlowSpecs) == 0 {
 		t.Fatal("Weaver release flow registry is empty")
@@ -250,7 +261,8 @@ func TestWeaverReleaseFlowDatastoreMatrix(t *testing.T) {
 		}
 
 		switch spec.Name {
-		case "adaptive-dispatch", "advanced-networking-no-net-raw", "advanced-networking-extended", "scheduling-dst":
+		case "adaptive-dispatch", "advanced-networking-no-net-raw", "advanced-networking-extended", "scheduling-dst",
+			"tracker-unit3d", "tracker-ocelot", "swarm-public", "swarm-i2p", "webtorrent", "torrent-upload":
 			if !reflect.DeepEqual(spec.Datastores, []weaverDatastore{weaverDatastoreSQLite}) {
 				t.Fatalf("%s datastores = %v, want SQLite only", spec.Name, spec.Datastores)
 			}
@@ -282,7 +294,7 @@ func TestWeaverReleasePhasesHaveIndependentOwnership(t *testing.T) {
 		t.Fatalf("create Weaver release phases: %v", err)
 	}
 
-	const wantPhaseCount = 65
+	const wantPhaseCount = 70
 	if len(phases) != wantPhaseCount {
 		t.Fatalf("release phase count = %d, want %d", len(phases), wantPhaseCount)
 	}
@@ -501,7 +513,9 @@ func TestWeaverCoverageLedgerOwnersAreRegistered(t *testing.T) {
 		t.Fatalf("coverage ledger version = %d, want 1", ledger.Version)
 	}
 
-	owners := map[string]struct{}{"existing-download-pipeline": {}}
+	// The posting gate runs on its own, outside the release flows, and owns
+	// what it exercises.
+	owners := map[string]struct{}{"existing-download-pipeline": {}, "posting": {}}
 	for _, spec := range weaverReleaseFlowSpecs {
 		owners[spec.Name] = struct{}{}
 	}

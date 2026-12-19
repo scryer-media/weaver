@@ -14,7 +14,9 @@ use weaver_nzb::Nzb;
 use crate::auth::CallerIdentity;
 use weaver_server_core::MAX_TORRENT_FILE_BYTES;
 use weaver_server_core::auth::generate_api_key;
-use weaver_server_core::ingest::classify::SUBMISSION_TEXT_LIMIT_BYTES;
+use weaver_server_core::ingest::classify::{
+    SUBMISSION_TEXT_LIMIT_BYTES, magnet_too_long, oversized_magnet,
+};
 use weaver_server_core::ingest::{
     Kind, PreparedPersistedNzb, StagedSubmissionPreparation, SubmitNzbError,
     XZ_DECODER_MEMORY_LIMIT_BYTES, bzip2_multistream_decoder, classify, nzb_to_submission_spec,
@@ -432,6 +434,18 @@ impl std::fmt::Display for UploadTooLarge {
 
 impl std::error::Error for UploadTooLarge {}
 
+// A decoded upload that is a magnet link past the text bound.
+#[derive(Debug)]
+struct MagnetTooLong;
+
+impl std::fmt::Display for MagnetTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&magnet_too_long())
+    }
+}
+
+impl std::error::Error for MagnetTooLong {}
+
 fn too_large(message: String) -> Error {
     Error::new(ErrorKind::InvalidData, UploadTooLarge(message))
 }
@@ -549,6 +563,9 @@ pub(crate) async fn classify_upload(
     if detect_upload_encoding(upload) == UploadEncoding::Plain
         && encoding_from_magic(&upload.content) == UploadEncoding::Plain
     {
+        if oversized_magnet(&upload.content) {
+            return Err(SubmitNzbError::Invalid(magnet_too_long()));
+        }
         return Ok((classify(&upload.content), None));
     }
 
@@ -559,8 +576,14 @@ pub(crate) async fn classify_upload(
     };
     tokio::task::spawn_blocking(move || {
         let reader = normalize_uploaded_nzb_reader(upload)?;
-        classify_decoded_upload(reader, MAX_TORRENT_FILE_BYTES as u64, retain_decoded)
-            .map_err(SubmitNzbError::Upload)
+        classify_decoded_upload(reader, MAX_TORRENT_FILE_BYTES as u64, retain_decoded).map_err(
+            |error| match error.get_ref() {
+                Some(inner) if inner.is::<MagnetTooLong>() => {
+                    SubmitNzbError::Invalid(magnet_too_long())
+                }
+                _ => SubmitNzbError::Upload(error),
+            },
+        )
     })
     .await
     .map_err(|error| SubmitNzbError::Upload(Error::other(error)))?
@@ -601,6 +624,10 @@ fn classify_decoded_upload(
 
     let remaining = (SUBMISSION_TEXT_LIMIT_BYTES + 1 - bytes.len()) as u64;
     reader.take(remaining).read_to_end(&mut bytes)?;
+    // A magnet link past the text bound is refused, not read as a document.
+    if oversized_magnet(&bytes) {
+        return Err(Error::new(ErrorKind::InvalidInput, MagnetTooLong));
+    }
     match classify(&bytes) {
         kind @ Kind::Magnet(_) => Ok((kind, retain_decoded.then_some(bytes))),
         _ => Ok((Kind::Nzb, None)),
@@ -873,6 +900,41 @@ mod tests {
         }
     }
 
+    // A magnet link past the text bound is refused as invalid input naming
+    // the bound, plain or compressed, not read as an NZB; one at the bound
+    // is a magnet.
+    #[tokio::test]
+    async fn a_magnet_upload_past_the_text_bound_is_refused() {
+        let link = |bytes: usize| {
+            let head = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&x.pad=";
+            format!("{head}{}", "a".repeat(bytes - head.len()))
+        };
+        let upload = |content: Vec<u8>| UploadValue {
+            filename: "link.magnet".to_owned(),
+            content_type: None,
+            content: content.into(),
+        };
+        let over = link(SUBMISSION_TEXT_LIMIT_BYTES + 1);
+        for content in [over.as_bytes().to_vec(), gzip(over.as_bytes())] {
+            for retain_decoded in [true, false] {
+                let Err(SubmitNzbError::Invalid(message)) =
+                    classify_upload(&upload(content.clone()), retain_decoded).await
+                else {
+                    panic!("a magnet past the bound was not refused as invalid");
+                };
+                assert_eq!(message, magnet_too_long());
+                assert!(message.contains(&SUBMISSION_TEXT_LIMIT_BYTES.to_string()));
+            }
+        }
+        let at = link(SUBMISSION_TEXT_LIMIT_BYTES);
+        for content in [at.as_bytes().to_vec(), gzip(at.as_bytes())] {
+            assert_eq!(
+                classify_upload(&upload(content), false).await.unwrap().0,
+                Kind::Magnet(at.clone()),
+            );
+        }
+    }
+
     #[tokio::test]
     async fn compressed_torrents_decode_by_mime_type_or_magic() {
         for (content_type, encoded) in [
@@ -957,10 +1019,10 @@ mod tests {
                 .0,
             Kind::Magnet(MAGNET.to_owned()),
         );
-        assert_eq!(
-            classify_decoded_upload(payload.as_slice(), limit, true).unwrap(),
-            (Kind::Nzb, None),
-        );
+        // Past the limit it is refused, not read as an NZB.
+        let error = classify_decoded_upload(payload.as_slice(), limit, true).unwrap_err();
+        assert_eq!(error.to_string(), magnet_too_long());
+        assert!(!is_upload_too_large(&error));
     }
 
     #[tokio::test]

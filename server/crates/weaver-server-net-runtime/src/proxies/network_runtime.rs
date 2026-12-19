@@ -5,16 +5,20 @@ use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::servers::queries::ServersQueries;
+use crate::settings::service::POSTING_ENABLED_KEY;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 use weaver_nntp::route_dialer::{AddressPlanned, RouteDialer};
+use weaver_server_settings::settings::model::PostingConfig;
+use weaver_server_settings::settings::queries::SettingsQueries;
 use weaver_tunnel::endpoint_names::EndpointNames;
 use weaver_tunnel::{
     Http3TunnelProvider, SshTunnelProvider, TunnelProvider, WireGuardTunnelProvider,
     egress::SocketEgress,
+    i2p::{I2pSessionOptions, I2pTunnelProvider, SamBridge, TunnelShape},
     pipe::{
         DialError, DialPath, Dialed, Dialer, DnsChoice, Egress, Fallback, InnerTransport, Names,
         NamesSlot, Naming, Revocable, SessionHop, SessionSockets, SocketBudget, Target,
@@ -80,6 +84,9 @@ pub struct Configuration {
     pub pools: HashMap<u32, ProxyPool>,
     pub policies: HashMap<String, RoutingPolicy>,
     pub warnings: HashMap<(String, usize), String>,
+    // Preserve unrelated DNS and egress warnings when the socket allowance changes.
+    before_budget: HashMap<(String, usize), Option<String>>,
+    webrtc_ports: bool,
     // How the routes share each WireGuard session's bytes.
     pub socket_ledger: HashMap<SessionPath, TunnelSockets>,
     // The saved DNS server lists and profiles.
@@ -89,6 +96,8 @@ impl Configuration {
     fn load(db: &NetDb) -> Result<Self, String> {
         let mut configuration = Self {
             warnings: HashMap::new(),
+            before_budget: HashMap::new(),
+            webrtc_ports: false,
             socket_ledger: HashMap::new(),
             consumer_labels: ProxyRuntime::consumer_labels(db).map_err(|e| e.to_string())?,
             consumers: ProxyRuntime::load_consumers(db)
@@ -121,14 +130,32 @@ impl Configuration {
                 .collect(),
             dns: Arc::new(db.load_dns().map_err(|e| e.to_string())?),
         };
-        let connections: HashMap<u32, u16> = db
+        let servers: Vec<_> = db
             .list_servers()
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|server| server.active)
+            .collect();
+        let connections: HashMap<u32, u16> = servers
+            .iter()
             .map(|server| (server.id, server.connections))
             .collect();
-        configuration.socket_ledger = configuration.ledger(&connections);
+        // A posting route charges its tunnel only while it can post: posting
+        // is on and its server allows it. Off, it holds no socket.
+        let posting_enabled = PostingConfig::saved(
+            SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)
+                .map_err(|e| e.to_string())?
+                .and_then(|value| value.parse::<bool>().ok())
+                .unwrap_or(false),
+        )
+        .enabled;
+        let posting: HashSet<u32> = servers
+            .iter()
+            .filter(|server| posting_enabled && server.posting_allowed)
+            .map(|server| server.id)
+            .collect();
+        configuration.socket_ledger =
+            configuration.ledger_where(&connections, |id| posting.contains(&id));
         let mut missing = Vec::new();
         for (consumer, policy) in &configuration.policies {
             // A route whose DNS profile cannot be used resolves nothing, and
@@ -250,6 +277,16 @@ impl Configuration {
     // to a full tunnel leaves one, says so with the totals and what usenet
     // is held to.
     pub fn warn_over_budget(&mut self) {
+        for (slot, prior) in self.before_budget.drain() {
+            match prior {
+                Some(text) => {
+                    self.warnings.insert(slot, text);
+                }
+                None => {
+                    self.warnings.remove(&slot);
+                }
+            }
+        }
         let mut over = Vec::new();
         for (slot, path) in self.leg_sessions() {
             let Some(tunnel) = self.socket_ledger.get(&path).filter(|t| t.over_budget()) else {
@@ -258,16 +295,46 @@ impl Configuration {
             over.push((slot, tunnel.over_budget_warning()));
         }
         for (slot, warning) in over {
+            self.before_budget
+                .entry(slot.clone())
+                .or_insert_with(|| self.warnings.get(&slot).cloned());
             self.warn(slot, warning);
         }
     }
+
+    fn set_webrtc_ports(&mut self, enabled: bool) {
+        if self.webrtc_ports != enabled {
+            self.webrtc_ports = enabled;
+            for tunnel in self.socket_ledger.values_mut() {
+                tunnel.webrtc = enabled;
+            }
+            self.warn_over_budget();
+        }
+    }
     pub fn ledger(&self, connections: &HashMap<u32, u16>) -> HashMap<SessionPath, TunnelSockets> {
+        self.ledger_where(connections, |_| true)
+    }
+    // The ledger with server `id`'s posting route charged only where
+    // `posts(id)` holds.
+    fn ledger_where(
+        &self,
+        connections: &HashMap<u32, u16>,
+        posts: impl Fn(u32) -> bool,
+    ) -> HashMap<SessionPath, TunnelSockets> {
         let routes: Vec<_> = self
             .policies
             .iter()
             .filter_map(|(key, policy)| Consumer::from_key(key).map(|c| (c, policy.route())))
+            .filter(|(consumer, _)| match consumer {
+                Consumer::Post(id) => posts(*id),
+                _ => true,
+            })
             .collect();
-        socket_ledger(&routes, &self.profiles, &self.pools, connections)
+        let mut ledger = socket_ledger(&routes, &self.profiles, &self.pools, connections);
+        for tunnel in ledger.values_mut() {
+            tunnel.webrtc = self.webrtc_ports;
+        }
+        ledger
     }
     // The bytes a WireGuard session holds its sockets to. A session no
     // route counts on, such as one a probe opens, keeps the reserve and
@@ -712,7 +779,13 @@ impl NetworkRuntime {
                         &configuration.egresses.values().cloned().collect::<Vec<_>>(),
                     )
                     .map_err(|e| e.to_string())?;
-                policy.egress_transfer_registry()
+                let controls = policy.egress_transfer_registry();
+                // Posting's uploads are held to and charged on the egresses'
+                // policy; the registry keeps the first one it is given.
+                controls.set_upload_policy(
+                    crate::servers::posting_upload::PostingUploadPolicy::new(policy),
+                );
+                controls
             }
             None => {
                 let controls = Arc::new(weaver_nntp::transfer::ServerTransferRegistry::with_scope(
@@ -1301,6 +1374,33 @@ impl NetworkRuntime {
                                 .with_transport(input),
                         )
                     }
+                    // The router's SAM bridge is reached through the hops
+                    // beneath, as an SSH server is.
+                    ProxyKind::I2p => {
+                        match profile.i2p_mode {
+                            I2pMode::External => {}
+                            I2pMode::BuiltIn => {
+                                return Err(RouteError::Refused(
+                                    NetworkRefusal::ProxyI2pBuiltinUnavailable,
+                                ));
+                            }
+                        }
+                        let input = Arc::new(InnerTransport {
+                            inner: inner.clone(),
+                            proxy: id,
+                            connected: Mutex::new(None),
+                            names: names.clone(),
+                        });
+                        transport = Some(input.clone());
+                        Arc::new(I2pTunnelProvider::new(
+                            SamBridge {
+                                host: profile.host.clone(),
+                                port: profile.port,
+                            },
+                            i2p_session_options(profile.i2p_tunnels().unwrap_or_default())?,
+                            input,
+                        ))
+                    }
                     ProxyKind::WireGuard => {
                         // The carrier's capacity stays at its configured MTU.
                         // The provider sizes a carried tunnel to fit after
@@ -1430,7 +1530,13 @@ impl NetworkRuntime {
                         .ok()
                         .map(|ip| std::net::SocketAddr::new(ip, profile.port)),
                     timeout: profile.timeout(),
-                    naming: Naming::Refused(UNSCOPED_NAMES.into()),
+                    // An I2P router is handed every name it is asked for,
+                    // and only I2P names.
+                    naming: if profile.kind == ProxyKind::I2p {
+                        Naming::ProxyOnly { suffix: ".i2p" }
+                    } else {
+                        Naming::Refused(UNSCOPED_NAMES.into())
+                    },
                     tunnel_dns: profile.tunnel_dns(),
                     resolver,
                     forwarding: profile.port_forwarding(),
@@ -1540,7 +1646,7 @@ impl NetworkRuntime {
         let mut pool_versions = Vec::new();
         let stage: Arc<dyn Dialer> = match &leg.path {
             LegPath::Direct => {
-                if matches!(consumer, Consumer::Server(_)) {
+                if matches!(consumer, Consumer::Server(_) | Consumer::Post(_)) {
                     #[expect(
                         clippy::disallowed_methods,
                         reason = "a server's direct leg is its route"
@@ -1716,7 +1822,42 @@ impl NetworkRuntime {
             egress_controls: self.egress_controls.clone(),
             runtime: self.handle.clone(),
             server: id,
+            direction: Default::default(),
         }))
+    }
+    // Server `id`'s posting route, when one is saved: its connections
+    // upload. Without one the server posts on its download route, and this
+    // is `None`.
+    pub fn nntp_post_dialer(
+        &self,
+        id: u32,
+        cap: u16,
+        timeout: Duration,
+    ) -> Result<Option<Arc<RouteDialer>>, String> {
+        let saved = self
+            .configuration
+            .read()
+            .expect("network configuration")
+            .policies
+            .contains_key(&Consumer::Post(id).key());
+        if !saved {
+            return Ok(None);
+        }
+        let route = self.route(Consumer::Post(id), cap, timeout)?;
+        let plan = route
+            .legs
+            .read()
+            .expect("network route legs")
+            .iter()
+            .find_map(|leg| leg.address_plan.as_ref().map(|plan| plan.plan.clone()));
+        Ok(Some(Arc::new(RouteDialer {
+            inner: route.weighted.clone(),
+            plan,
+            egress_controls: self.egress_controls.clone(),
+            runtime: self.handle.clone(),
+            server: id,
+            direction: weaver_tunnel::pipe::NntpDirection::Upload,
+        })))
     }
     pub async fn reload(&self) -> Result<(), String> {
         let db = self.db.clone();
@@ -1759,7 +1900,7 @@ impl NetworkRuntime {
         config
             .consumer_labels
             .iter()
-            .filter(|(consumer, ..)| matches!(consumer, Consumer::Server(_)))
+            .filter(|(consumer, ..)| matches!(consumer, Consumer::Server(_) | Consumer::Post(_)))
             .filter_map(|(consumer, ..)| config.policies.get(&consumer.key()))
             .any(|policy| {
                 policy.route().legs.iter().any(|leg| match &leg.path {
@@ -1776,9 +1917,33 @@ impl NetworkRuntime {
         config.egresses.insert(egress.id, egress);
         self.apply_configuration(config)
     }
-    pub fn apply_configuration(&self, next: Configuration) -> Result<(), String> {
+    /// Refit live tunnels in place. A change in port allowance never
+    /// revokes a route or opens a new session.
+    pub fn reserve_webrtc_ports(&self, enabled: bool) {
+        let mut config = self.configuration.write().expect("network configuration");
+        if config.webrtc_ports == enabled {
+            return;
+        }
+        config.set_webrtc_ports(enabled);
+        self.rebudget_sessions(&config);
+        for route in self.live_routes() {
+            let key = route.consumer.key();
+            for (position, leg) in route
+                .legs
+                .write()
+                .expect("route legs")
+                .iter_mut()
+                .enumerate()
+            {
+                leg.warning = config.leg_warning(&key, position).cloned();
+            }
+        }
+    }
+
+    pub fn apply_configuration(&self, mut next: Configuration) -> Result<(), String> {
         // Route lookups must see configuration and compiled paths from the same reload.
         let mut configuration = self.configuration.write().expect("network configuration");
+        next.set_webrtc_ports(configuration.webrtc_ports);
         let mut staging = Self {
             db: self.db.clone(),
             handle: self.handle.clone(),
@@ -2175,6 +2340,26 @@ impl NetworkRuntime {
         assert!(self.sessions.lock().unwrap().is_empty());
         self.fixture_providers.lock().unwrap().insert(id, provider);
     }
+}
+
+// The tunnels an I2P proxy's session asks its router for.
+fn i2p_session_options(tunnels: I2pTunnels) -> Result<I2pSessionOptions, RouteError> {
+    let shape = |quantity: u8, length: u8, variance: i8| {
+        TunnelShape::new(quantity.into(), length.into(), variance.into())
+            .map_err(|error| RouteError::Invalid(error.to_string()))
+    };
+    Ok(I2pSessionOptions {
+        inbound: shape(
+            tunnels.inbound_quantity,
+            tunnels.inbound_length,
+            tunnels.inbound_length_variance,
+        )?,
+        outbound: shape(
+            tunnels.outbound_quantity,
+            tunnels.outbound_length,
+            tunnels.outbound_length_variance,
+        )?,
+    })
 }
 
 struct Unavailable(String);

@@ -64,6 +64,7 @@ pub(super) async fn submit_uu_segment_named(
                 data: DecodedChunk::from(data.to_vec()),
                 yenc_name: begin_name.to_string(),
                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: PoolServers::stamped(
@@ -172,7 +173,7 @@ pub fn mixed_encoding_job_spec(
             .map(|segment| u64::from(segment.bytes))
             .sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files,
     };
     (spec, yenc_indices, uu_index)
@@ -346,6 +347,7 @@ pub fn seed_write_backlog(pipeline: &mut Pipeline, jobs: [JobId; 2]) {
                                 data: DecodedChunk::from(Vec::<u8>::new()),
                                 yenc_name: "held.bin".to_string(),
                                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
+                                hashed: Default::default(),
                             },
                             bytes: crate::pipeline::ParkedBytes::Memory(DecodedChunk::from(data)),
                             source: source(),

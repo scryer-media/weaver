@@ -25,16 +25,14 @@ fn history_item_roundtrips_attributes_and_client_request_id() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(
-            serde_json::to_string(&vec![
-                ("source".to_string(), "rss".to_string()),
-                (
-                    CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
-                    "req-history".to_string(),
-                ),
-            ])
-            .unwrap(),
-        ),
+        metadata: [
+            ("source".to_string(), "rss".to_string()),
+            (
+                CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
+                "req-history".to_string(),
+            ),
+        ]
+        .into(),
         server_attribution: None,
         archived_at: None,
     };
@@ -70,7 +68,7 @@ fn history_item_builds_for_a_name_that_is_not_media() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     };
@@ -100,13 +98,7 @@ fn history_filter_supports_exact_attribute_matches() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(
-            serde_json::to_string(&vec![(
-                "*scryer_title_id".to_string(),
-                "title-88".to_string(),
-            )])
-            .unwrap(),
-        ),
+        metadata: [("*scryer_title_id".to_string(), "title-88".to_string())].into(),
         server_attribution: None,
         archived_at: None,
     };
@@ -156,7 +148,7 @@ fn history_item_has_password_for_a_submitted_or_validated_password() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(serde_json::to_string(&metadata).unwrap()),
+        metadata: metadata.into(),
         server_attribution: None,
         archived_at: None,
     };
@@ -197,13 +189,11 @@ async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(
-            serde_json::to_string(&vec![(
-                weaver_server_core::ingest::FULL_FILE_NAMES_METADATA_KEY.to_string(),
-                r#"[{"name":"short.mkv","full_name":"a much longer full name.mkv"}]"#.to_string(),
-            )])
-            .unwrap(),
-        ),
+        metadata: [(
+            weaver_server_core::ingest::FULL_FILE_NAMES_METADATA_KEY.to_string(),
+            r#"[{"name":"short.mkv","full_name":"a much longer full name.mkv"}]"#.to_string(),
+        )]
+        .into(),
         server_attribution: None,
         archived_at: None,
     };
@@ -263,13 +253,16 @@ async fn history_item_says_whether_it_failed_for_memory() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: marked.then(|| {
-            serde_json::to_string(&[(
-                weaver_server_core::history::attributes::FAILED_FOR_MEMORY_ATTRIBUTE_KEY,
-                "1",
-            )])
-            .unwrap()
-        }),
+        metadata: marked
+            .then(|| {
+                (
+                    weaver_server_core::history::attributes::FAILED_FOR_MEMORY_ATTRIBUTE_KEY
+                        .to_string(),
+                    "1".to_string(),
+                )
+            })
+            .into_iter()
+            .collect(),
         server_attribution: None,
         protocol: weaver_server_core::Protocol::Nzb,
         archived_at: None,
@@ -351,14 +344,13 @@ async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(
-            serde_json::to_string(&[
-                ("rss.feed_name", "feed".to_string()),
-                ("rss.item_id", encrypt_value(&key, LINK).unwrap()),
-                ("rss.item_url", encrypt_value(&key, LINK).unwrap()),
-            ])
-            .unwrap(),
-        ),
+        metadata: [
+            ("rss.feed_name", "feed".to_string()),
+            ("rss.item_id", encrypt_value(&key, LINK).unwrap()),
+            ("rss.item_url", encrypt_value(&key, LINK).unwrap()),
+        ]
+        .map(|(key, value)| (key.to_string(), value))
+        .into(),
         server_attribution: None,
         protocol: weaver_server_core::Protocol::Nzb,
         archived_at: None,
@@ -461,7 +453,7 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         protocol: weaver_server_core::Protocol::Nzb,
         archived_at: None,

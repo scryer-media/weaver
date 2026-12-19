@@ -19,7 +19,7 @@ use std::{
 use crate::core::lengths::ValidPieceIndex;
 use crate::spawn_utils::DropOffShard;
 use anyhow::Context;
-use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 use tokio::sync::{Notify, Semaphore, mpsc::unbounded_channel, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{debug, debug_span, warn};
@@ -56,12 +56,22 @@ impl TorrentStateLive {
         let finished_at_start = paused.chunk_tracker.get_hns().finished();
         let lengths = *paused.chunk_tracker.get_lengths();
         let seed_at_start = paused.chunk_tracker.bytes_left() == 0;
-        let super_seeding = paused.shared.options.super_seeding && seed_at_start;
-        let peer_limit = paused.shared.options.peer_limit.unwrap_or(128);
+        let super_seeding =
+            paused.shared.options.super_seeding.load(Ordering::Relaxed) && seed_at_start;
+        let peer_limit = paused.shared.peer_limit();
 
         let (upload_turns, upload_turns_rx) = unbounded_channel::<PeerHandle>();
 
         let finished = paused.chunk_tracker.is_finished();
+        let networks = crate::session::Networks::of(
+            paused.metadata.info.info().private,
+            paused.shared.options.i2p.is_set(),
+        )
+        .with_rtc(
+            session.rtc.is_some()
+                && !paused.shared.options.disable_webrtc
+                && paused.shared.ssl.is_none(),
+        );
         let pieces = PieceTracker::new(paused.chunk_tracker);
         let slots = pieces.slots().clone();
         let state = Arc::new(TorrentStateLive {
@@ -75,8 +85,9 @@ impl TorrentStateLive {
             .allowing_multiple_connections_per_ip(Arc::clone(
                 &session.allow_multiple_connections_per_ip,
             ))
-            .sharing_session_bans(Arc::clone(&session.bad_data_bans))
-            .ordering_connects_by(session.connect_order()),
+            .ordering_connects_by(session.connect_order())
+            .on_networks(networks)
+            .in_book(Arc::clone(&session.peer_book)),
             _locked: RwLock::new(TorrentStateLocked {
                 finished,
                 pieces: Some(pieces),
@@ -94,6 +105,7 @@ impl TorrentStateLive {
             peer_semaphore: Arc::new(Semaphore::new(peer_limit)),
             peer_limit,
             places: Mutex::new(HashMap::new()),
+            places_changed: Notify::new(),
             tcp_wants: Default::default(),
             new_pieces_notify: Notify::new(),
             room_notify: Arc::new(Notify::new()),
@@ -105,18 +117,19 @@ impl TorrentStateLive {
             up_speed_estimator,
             rate_ticked: AtomicBool::new(false),
             cancellation_token,
-            storage_fence: RwLock::new(()),
+            storage_fence: parking_lot::RecursiveRwLock::new(()),
             tasks: TaskTracker::new(),
             session_stats,
             streams: paused.streams,
             slots,
             upload_turns,
-            pex: crate::session::speaks_pex(
-                !session.disable_pex,
-                paused.metadata.info.info().private,
-                paused.shared.options.disable_pex,
+            pex: AtomicBool::new(
+                networks.speaks_pex(!session.disable_pex, paused.shared.options.disable_pex),
             ),
-            super_seeding,
+            i2p_pex: networks
+                .speaks_i2p_pex(!session.disable_pex, paused.shared.options.disable_pex)
+                .then(super::i2p_pex::I2pPexDiff::default)
+                .map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
             // What a handshake of this run's first connections says.
             told_upload_only: AtomicBool::new(finished_at_start && !super_seeding),
             last_seen_complete: Mutex::new(None),
@@ -135,6 +148,7 @@ impl TorrentStateLive {
         state.shared.run.store(Some(Arc::new(RunGauges {
             peers: state.peers.stats.clone(),
             download: state.down_speed_estimator.clone(),
+            live: Arc::downgrade(&state),
         })));
         // The list a pause left is held to the filter as it is now. Under the
         // torrent's lock, as a filter change reads `live()` under it: the
@@ -204,6 +218,11 @@ impl TorrentStateLive {
             },
         );
 
+        // The connections the metadata fetch kept join before the run
+        // dials, so none of their peers is dialled again.
+        let kept = state.shared.fetch_connections.take();
+        state.admit_fetch_connections(kept);
+
         state.spawn(
             debug_span!(parent: state.shared.span.clone(), "peer_adder"),
             format!("[{}]peer_adder", state.shared.id),
@@ -215,6 +234,10 @@ impl TorrentStateLive {
             format!("[{}]upload_scheduler", state.shared.id),
             state.clone().task_upload_scheduler(upload_turns_rx),
         );
+
+        if state.i2p_pex.get().is_some() {
+            state.start_i2p_pex_ticks();
+        }
 
         state.spawn(
             debug_span!(parent: state.shared.span.clone(), "web_seeds"),
@@ -493,11 +516,11 @@ impl TorrentStateLive {
     /// find no turn and are dropped: no job of a run touches the storage
     /// once it is handed on (libtorrent's stop job is such a fence,
     /// `mmap_disk_io::async_stop_torrent`, mmap_disk_io.cpp:980, v2.0.15).
-    pub(super) fn storage_turn(&self) -> Option<RwLockReadGuard<'_, ()>> {
+    pub(super) fn storage_turn(&self) -> Option<parking_lot::RecursiveRwLockReadGuard<'_, ()>> {
         // Taken again by a check dropped under a turn already held, so the
         // read never waits behind the run's end; the end cannot starve, as
         // every turn asked for after it is cancelled is given back at once.
-        let turn = self.storage_fence.read_recursive();
+        let turn = self.storage_fence.read();
         (!self.cancellation_token.is_cancelled()).then_some(turn)
     }
 
@@ -516,6 +539,13 @@ impl TorrentStateLive {
         self.tasks.close();
         *self.shared.ending_run.lock() = Some(self.tasks.clone());
         self.cancellation_token.cancel();
+        if let Some(session) = self.shared.session.upgrade() {
+            session.finish_rtc(self.shared.info_hashes);
+        }
+        // The blocks web seeds kept are not used, and count in this run.
+        // One a closing connection keeps after this sees the run ended,
+        // and drops itself.
+        self.shared.web_seeds.drop_all_saved();
         // A paused torrent dials no one: it wants no TCP socket, and a dial
         // still under way leaves none.
         self.tcp_wants.close();
@@ -531,8 +561,7 @@ impl TorrentStateLive {
         // The peer list is read before the state lock: a dying peer holds
         // its own entry while it takes the state lock, so the state lock
         // never waits on a peer entry.
-        self.peers.close_all(tokio::time::Instant::now());
-        let peers = self.peers.idle_list();
+        let peers = self.peers.closed_list(tokio::time::Instant::now());
         let mut g = self.lock_write("pause");
 
         // It should be impossible to make a fatal error after pausing.
@@ -574,7 +603,10 @@ impl TorrentStateLive {
             .context("fatal_errors_tx already taken")?;
         let res = anyhow::anyhow!("fatal error: {:?}", e);
         if tx.send(e).is_err() {
-            warn!(id=self.shared.id, info_hash=?self.shared.info_hash, "there's nowhere to send fatal error, receiver is dead");
+            warn!(
+                id = self.shared.id,
+                "there's nowhere to send fatal error, receiver is dead"
+            );
         }
         Err(res)
     }
@@ -588,7 +620,6 @@ impl TorrentStateLive {
         if refused {
             warn!(
                 id = self.shared.id,
-                info_hash = ?self.shared.info_hash,
                 "a write found no room, only uploading: {error:#}"
             );
             // An owner that wakes the torrent decides every refused write:
@@ -613,6 +644,23 @@ impl TorrentStateLive {
     /// Whether the torrent had every piece when this run began.
     pub(crate) fn seed_at_start(&self) -> bool {
         self.seed_at_start
+    }
+
+    /// Whether the torrent super-seeds now: it is set to, and it holds every
+    /// piece (libtorrent `torrent::super_seeding`, which also super-seeds a
+    /// torrent set to at run time that is not a seed). The have count only
+    /// grows within a run, so a run that is a seed stays one.
+    pub(crate) fn super_seeding(&self) -> bool {
+        self.shared.options.super_seeding.load(Ordering::Relaxed)
+            && self.get_approx_have_bytes() == self.lengths.total_length()
+    }
+
+    /// Super-seed, or stop (libtorrent `torrent::set_super_seeding`):
+    /// turned on, the peers are told nothing; turned off, each peer handed
+    /// a piece is told every piece we have.
+    pub(crate) fn set_super_seeding(&self, on: bool) {
+        self.peers
+            .set_super_seeding(&self.shared.options.super_seeding, on);
     }
 
     fn has_active_streams_unfinished_files(&self, state: &TorrentStateLocked) -> bool {

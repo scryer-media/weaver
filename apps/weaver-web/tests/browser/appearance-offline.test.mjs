@@ -248,7 +248,7 @@ async function assertExternalLink(link, href) {
   assert.ok(rel.includes("noopener") && rel.includes("noreferrer"));
 }
 
-test("the rail shortcuts change appearance in place, share it with Settings, and work in the drawer", async () => {
+test("the rail shortcuts change appearance in place, share it with Settings, and work on the phone's More screen", async () => {
   const context = await browser.newContext({
     viewport: { width: 1400, height: 900 },
     colorScheme: "dark",
@@ -378,12 +378,13 @@ test("the rail shortcuts change appearance in place, share it with Settings, and
     await page.keyboard.press("Escape");
     await themePanel.waitFor({ state: "hidden" });
 
+    // On a phone the shortcuts are on the More screen.
     await page.setViewportSize({ width: 320, height: 700 });
     await shortcuts.waitFor({ state: "hidden" });
-    const openNav = page.getByTestId("shell-open-navigation");
-    await openNav.click();
+    await page.getByTestId("bottom-nav-more").click();
     await shortcuts.waitFor();
-    assert.equal(await openNav.getAttribute("aria-expanded"), "true");
+    const moreUrl = page.url();
+    assert.notEqual(moreUrl, drawerDownloadsUrl);
     await theme.click();
     await themePanel.waitFor();
     await choose(page, "rail-appearance-palette-WEAVER");
@@ -402,17 +403,13 @@ test("the rail shortcuts change appearance in place, share it with Settings, and
       );
     });
     assert.equal(fitsNarrowViewport, true);
-    assert.equal(page.url(), drawerDownloadsUrl);
+    assert.equal(page.url(), moreUrl);
     await page.keyboard.press("Escape");
     await themePanel.waitFor({ state: "hidden" });
-    assert.equal(await openNav.getAttribute("aria-expanded"), "true");
     assert.equal(
       await theme.evaluate((button) => button === document.activeElement),
       true,
     );
-    await page.keyboard.press("Escape");
-    await shortcuts.waitFor({ state: "hidden" });
-    assert.equal(await openNav.getAttribute("aria-expanded"), "false");
     assert.deepEqual(mutations, [
       { accent: "BLUE" },
       { palette: "TERMINAL" },

@@ -5,8 +5,8 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use super::options::SessionOptions;
 use super::options::SessionPersistenceConfig;
+use super::options::{AddressFilter, SessionOptions};
 use super::ports::AnnouncePort;
 use super::ports::port_map_requests;
 use std::{
@@ -19,10 +19,10 @@ use std::{
 };
 
 use crate::core::net::{HttpClients, NoClients, NoNames, Resolver};
-use crate::dht::{DhtBuilder, DhtConfig, Id20, PersistentDht, dht_listen_addr};
+use crate::dht::{DhtBuilder, DhtConfig, PersistentDht, dht_listen_addr};
 use crate::lsd::{LocalServiceDiscovery, LocalServiceDiscoveryOptions};
 use crate::torrent_state::live::{RateTick, choker::Choker};
-use crate::tracker::{HttpAnnounces, StoppedAnnounces, UdpTrackerClient};
+use crate::tracker::{HttpAnnounces, StoppedAnnounces, TrackerTimeouts, UdpTrackerClient};
 use crate::{
     bitv_factory::{BitVFactory, NonPersistentBitVFactory},
     connection_slots::ConnectionSlots,
@@ -69,6 +69,7 @@ impl Session {
 
             // The sockets the DHT and the UDP trackers bind.
             let datagram_sockets = Arc::clone(&opts.socket_factory);
+            let webrtc = opts.webrtc_available();
 
             let connection_slots = match &opts.shared_limits {
                 Some(shared) => Arc::clone(&shared.slots),
@@ -200,6 +201,26 @@ impl Session {
                 .take()
                 .unwrap_or_else(|| Arc::new(NoClients::over(Arc::clone(&opts.socket_factory))));
 
+            let mut rtc_socket = dht_share.as_ref().filter(|_| webrtc).map(|share| {
+                crate::webtorrent::Shared::new(share.socket.clone(), &share.tap, false)
+            });
+
+            let allowlist = if let Some(allowlist_url) = opts.allowlist_url.take() {
+                info!("loading p2p allowlist");
+                let al = IpRanges::load_from_url(&*http_clients, &allowlist_url)
+                    .await
+                    .with_context(|| format!("error reading allowlist from {allowlist_url}"))?;
+                info!(len = al.len(), "loaded allowlist");
+                Some(al)
+            } else {
+                None
+            };
+
+            let filter = Arc::new(AddressFilter {
+                held: RwLock::new(std::mem::take(&mut opts.ip_filter)),
+                allowlist,
+            });
+
             let mut dht_on_listener = false;
             let dht = if let Some(dht_config) = opts.dht.take() {
                 // The IPv6 node waits for an IPv6 address of the route that
@@ -228,12 +249,42 @@ impl Session {
                 });
                 dht_on_listener = dht_share.is_some();
                 let dht_socket = Some(match dht_share {
-                    Some(share) => share.dht_socket(),
-                    None => datagram_sockets
-                        .bind_udp(dht_listen_addr(dht_config.port, None, opts.ipv4_only))
-                        .await
-                        .context("error binding DHT socket through socket factory")?,
+                    Some(share) => {
+                        if let Some(rtc) = &mut rtc_socket {
+                            rtc.dht = true;
+                        }
+                        share.dht_socket()
+                    }
+                    None => {
+                        let listener = listen_result.as_ref().map(|l| l.addr.port());
+                        let share = webrtc
+                            && rtc_socket.is_none()
+                            && (listener.is_none()
+                                || dht_config.port.is_none()
+                                || dht_config.port == listener
+                                || dht_config.port == asked_listen_port);
+                        let port = if share {
+                            listener.or(dht_config.port)
+                        } else {
+                            dht_config.port
+                        };
+                        let socket = datagram_sockets
+                            .bind_udp(dht_listen_addr(port, None, opts.ipv4_only))
+                            .await
+                            .context("error binding DHT socket through socket factory")?;
+                        if share {
+                            let (rtc, dht) = crate::webtorrent::Shared::over_dht(socket);
+                            rtc_socket = Some(rtc);
+                            dht
+                        } else {
+                            socket
+                        }
+                    }
                 });
+                let blocked: crate::dht::Blocked = {
+                    let filter = Arc::clone(&filter);
+                    Arc::new(move |ip| filter.blocks(ip))
+                };
                 let dht = if let Some(persistence_config) = dht_config.persistence {
                     PersistentDht::create_from_config(
                         persistence_config,
@@ -249,6 +300,7 @@ impl Session {
                             tasks: Some(swarm_tasks.clone()),
                             ipv6_waits,
                             ipv6_proving,
+                            blocked: Some(blocked),
                             ..Default::default()
                         },
                     )
@@ -267,6 +319,7 @@ impl Session {
                         tasks: Some(swarm_tasks.clone()),
                         ipv6_waits,
                         ipv6_proving,
+                        blocked: Some(blocked),
                         ..Default::default()
                     })
                     .await
@@ -324,6 +377,17 @@ impl Session {
                 .await
                 .context("error initializing session persistence store")?;
 
+            let peer_book = Arc::new(crate::peer_book::PeerBook::new(
+                crate::peer_book::PEER_BOOK_LIMIT,
+            ));
+            // The route's I2P endpoint, when it has one: the session's I2P
+            // peers are reached through it alone.
+            let i2p = opts.socket_factory.i2p().map(|endpoint| {
+                Arc::new(crate::i2p::I2pTransport::new(
+                    endpoint,
+                    Arc::clone(&peer_book),
+                ))
+            });
             let stream_connector = Arc::new(
                 StreamConnector::new(StreamConnectorArgs {
                     enable_tcp,
@@ -332,22 +396,12 @@ impl Session {
                     ipv4_only: opts.ipv4_only,
                     socket_factory: opts.socket_factory.clone(),
                     encryption: opts.encryption,
+                    i2p: i2p.clone(),
                 })
                 .await
                 .context("error creating stream connector")?,
             );
             stream_connector.set_dial_orders(opts.dial_orders);
-
-            let allowlist = if let Some(allowlist_url) = opts.allowlist_url {
-                info!(url = allowlist_url, "loading p2p allowlist");
-                let al = IpRanges::load_from_url(&*http_clients, &allowlist_url)
-                    .await
-                    .with_context(|| format!("error reading allowlist from {allowlist_url}"))?;
-                info!(len = al.len(), "loaded allowlist");
-                Some(al)
-            } else {
-                None
-            };
 
             let udp_tracker_client = {
                 let addr: SocketAddr = if opts.ipv4_only {
@@ -389,7 +443,32 @@ impl Session {
 
             let started = tokio::time::Instant::now();
             let external_ips = Arc::new(ExternalIps::new(started));
+            let driver = webrtc.then(|| {
+                crate::webtorrent::Endpoint::with_resources(
+                    datagram_sockets,
+                    rtc_socket,
+                    opts.stun_server,
+                    listen_result
+                        .as_ref()
+                        .and_then(|l| l.announce_port.filter(|_| l.announce_port_set)),
+                    opts.shared_limits
+                        .as_ref()
+                        .map(|limits| &limits.rtc)
+                        .unwrap_or(&crate::webtorrent::PROCESS),
+                )
+            });
+            let rtc = driver
+                .clone()
+                .map(|d| d as Arc<dyn crate::rtc::RtcEndpoint>);
+            #[cfg(test)]
+            let rtc = opts.rtc.or(rtc);
             let session = Arc::new(Self {
+                rtc,
+                rtc_unavailable: if opts.webrtc && !webrtc {
+                    crate::rtc::Unavailable::NoDatagrams
+                } else {
+                    crate::rtc::Unavailable::Disabled
+                },
                 persistence,
                 bitv_factory,
                 identity,
@@ -460,6 +539,15 @@ impl Session {
                     opts.tracker_stopped_timeout
                         .unwrap_or(StoppedAnnounces::DEFAULT_TIMEOUT),
                 ),
+                tracker_timeouts: {
+                    let default = TrackerTimeouts::default();
+                    TrackerTimeouts {
+                        receive: opts.tracker_receive_timeout.unwrap_or(default.receive),
+                        completion: opts
+                            .tracker_completion_timeout
+                            .unwrap_or(default.completion),
+                    }
+                },
                 peer_limit: opts.peer_limit,
                 choker: Arc::new(Choker::new(opts.unchoke_slots_limit)),
                 rate_tick: Arc::new(RateTick::default()),
@@ -467,15 +555,40 @@ impl Session {
                 allow_multiple_connections_per_ip: Arc::new(AtomicBool::new(
                     opts.allow_multiple_connections_per_ip,
                 )),
+                peer_book,
                 allow_idna: opts.allow_idna,
-                bad_data_bans: Default::default(),
-                ip_filter: RwLock::new(opts.ip_filter),
-                allowlist,
+                filter,
                 lsd,
                 #[cfg(test)]
                 handed_out: Default::default(),
             });
 
+            if let Some(driver) = driver {
+                driver.attach(&session);
+            }
+            // Data channels can also arrive on a session without an IP listener.
+            if let Some(endpoint) = &session.rtc {
+                endpoint.watch_udp(session.announce_port.subscribe_udp());
+                let max = listen_result.as_ref().map_or(
+                    crate::listen::DEFAULT_MAX_PENDING_INCOMING_HANDSHAKE_CHECKS,
+                    |listen| listen.max_pending_incoming_handshake_checks,
+                );
+                session.spawn_acceptor(endpoint.clone(), ([0, 0, 0, 0], 0).into(), false, max);
+            }
+            // The links peers open to our I2P destination, whether or not
+            // the session listens over IP.
+            if let Some(i2p) = session.connector.i2p() {
+                let max = listen_result.as_ref().map_or(
+                    crate::listen::DEFAULT_MAX_PENDING_INCOMING_HANDSHAKE_CHECKS,
+                    |listen| listen.max_pending_incoming_handshake_checks,
+                );
+                session.spawn_acceptor(
+                    Arc::new(i2p.acceptor()),
+                    std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+                    false,
+                    max,
+                );
+            }
             if let Some(mut listen) = listen_result {
                 let requests = (listen.announce_port.is_some()
                     && listen.enable_upnp_port_forwarding)
@@ -514,17 +627,13 @@ impl Session {
             }
 
             if let Some(persistence) = session.persistence.as_ref() {
-                info!("will use {persistence:?} for session persistence");
+                info!("restoring persisted session");
 
                 let mut ps = persistence.stream_all().await?;
                 let mut added_all = false;
                 let mut futs = FuturesUnordered::new();
 
                 while !added_all || !futs.is_empty() {
-                    // NOTE: this closure exists purely to workaround rustfmt screwing up when inlining it.
-                    let add_torrent_span = |info_hash: &Id20| -> tracing::Span {
-                        debug_span!(parent: session.rs(), "add_torrent", info_hash=?info_hash)
-                    };
                     tokio::select! {
                         Some(res) = futs.next(), if !futs.is_empty() => {
                             if let Err(e) = res {
@@ -535,7 +644,7 @@ impl Session {
                             match st {
                                 Some(st) => {
                                     let (id, st) = st?;
-                                    let span = add_torrent_span(st.info_hash());
+                                    let span = debug_span!(parent: session.rs(), "add_torrent", id);
                                     let (add_torrent, mut opts) = st.into_add_torrent()?;
                                     opts.preferred_id = Some(id);
                                     let fut = session.add_torrent(add_torrent, Some(opts));

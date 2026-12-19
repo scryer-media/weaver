@@ -24,3 +24,36 @@ fn a_container_sizes_from_its_memory_limit() {
     assert_eq!(large.base_bytes, 384 * MIB);
     assert_eq!(large.pending_writes_per_file, 16);
 }
+
+// A limit bounds a size up to the address space and no further.
+#[test]
+fn a_limit_past_the_address_space_bounds_nothing() {
+    assert_eq!(at_most(5, 4 * GIB), 5);
+    assert_eq!(at_most(5 * MIB, MIB as u64), MIB);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(at_most(usize::MAX, 4 * GIB), 4 << 30);
+    #[cfg(target_pointer_width = "32")]
+    assert_eq!(at_most(usize::MAX, 4 * GIB), usize::MAX);
+}
+
+// The decode backlog is capped at 4 GiB where that is addressable, and by
+// its memory ceiling everywhere.
+#[test]
+fn the_decode_backlog_cap_holds_on_every_width() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(
+        decode_backlog_bytes(usize::MAX, 144 * MIB, 144 * MIB),
+        4 << 30
+    );
+
+    // A 32-bit ceiling is never above 3 GiB.
+    let three_gib = usize::try_from(3 * GIB).unwrap();
+    assert_eq!(
+        decode_backlog_bytes(three_gib, 144 * MIB, 144 * MIB),
+        three_gib / 8
+    );
+    assert_eq!(
+        decode_backlog_bytes(three_gib, 96 * MIB, 384 * MIB),
+        three_gib / 8
+    );
+}

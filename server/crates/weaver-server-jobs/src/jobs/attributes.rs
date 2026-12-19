@@ -61,17 +61,14 @@ pub fn history_metadata_has_password(metadata: &[(String, String)]) -> bool {
 
 // The full release name of a history row: the name the History page shows
 // and sorts by. It is stored on the row as `release_name`, so every write of
-// a row's name or metadata sets it from this.
-pub fn history_release_name(name: &str, metadata: Option<&str>) -> String {
-    weaver_server_base::ingest::metadata::original_release_title(
-        name,
-        &parse_history_metadata(metadata),
-    )
+// a row's name or attributes sets it from this.
+pub fn history_release_name(name: &str, metadata: &[(String, String)]) -> String {
+    weaver_server_base::ingest::metadata::original_release_title(name, metadata)
 }
 
 // The stored columns a history row is sorted and searched by, from its name
-// and metadata: `release_name` and `search_key`.
-pub fn history_search_columns(name: &str, metadata: Option<&str>) -> (String, String) {
+// and attributes: `release_name` and `search_key`.
+pub fn history_search_columns(name: &str, metadata: &[(String, String)]) -> (String, String) {
     let release_name = history_release_name(name, metadata);
     let display_title =
         weaver_server_base::ingest::naming::derive_release_name(Some(&release_name), Some(name));
@@ -114,12 +111,6 @@ pub fn normalize_history_search_text(text: &str) -> String {
     out
 }
 
-pub fn parse_history_metadata(metadata: Option<&str>) -> Vec<(String, String)> {
-    metadata
-        .and_then(|value| serde_json::from_str::<Vec<(String, String)>>(value).ok())
-        .unwrap_or_default()
-}
-
 // The parameter name clients use to hand over an archive password. Its
 // value is a password, so it is never kept or listed as an attribute.
 pub const UNPACK_PASSWORD_PARAMETER: &str = "*unpack:password";
@@ -129,6 +120,158 @@ pub const UNPACK_PASSWORD_PARAMETER: &str = "*unpack:password";
 // usenet job keeps both encrypted, and only an admin reads them, through
 // `Database::rss_link_attributes`. They are never a public attribute.
 pub const RSS_LINK_ATTRIBUTE_KEYS: [&str; 2] = ["rss.item_url", "rss.item_id"];
+
+// The pairs an RSS add appends for one item, over the feed's and rule's
+// templates. Wherever they appear, whoever gave them, they do not count
+// toward the client bounds below; they are held together to their own
+// bound of `MAX_ATTRIBUTE_BYTES` of keys and values.
+pub const RSS_ADDED_ATTRIBUTE_KEYS: [&str; 5] = [
+    "rss.feed_id",
+    "rss.feed_name",
+    "rss.item_id",
+    "rss.item_title",
+    "rss.item_url",
+];
+
+// The most attributes one job holds, the longest key, and the most bytes of
+// keys and values together, not counting Weaver's own keys or the keys in
+// `RSS_ADDED_ATTRIBUTE_KEYS`. Those RSS keys are held to a second
+// `MAX_ATTRIBUTE_BYTES` of their own, so a list is at most
+// `MAX_ATTRIBUTES` pairs plus the five RSS pairs, and at most
+// 2 * `MAX_ATTRIBUTE_BYTES` (128 KiB) of keys and values, besides Weaver's
+// own keys.
+pub const MAX_ATTRIBUTES: usize = 256;
+pub const MAX_ATTRIBUTE_KEY_BYTES: usize = 256;
+pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+
+// The bound an attribute list went past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeLimit {
+    Count,
+    KeyBytes,
+    TotalBytes,
+}
+
+impl AttributeLimit {
+    // The refusal's reason, stable for clients to decide on.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Count => "ATTRIBUTE_COUNT",
+            Self::KeyBytes => "ATTRIBUTE_KEY_BYTES",
+            Self::TotalBytes => "ATTRIBUTE_BYTES",
+        }
+    }
+}
+
+impl std::fmt::Display for AttributeLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Count => write!(f, "a job holds at most {MAX_ATTRIBUTES} attributes"),
+            Self::KeyBytes => write!(
+                f,
+                "an attribute key is at most {MAX_ATTRIBUTE_KEY_BYTES} bytes"
+            ),
+            Self::TotalBytes => write!(
+                f,
+                "a job's attribute keys and values are at most {MAX_ATTRIBUTE_BYTES} bytes together"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AttributeLimit {}
+
+impl From<AttributeLimit> for weaver_server_db::persistence::error::Refusal {
+    // Refused as invalid input, with the limit under `reason`.
+    fn from(limit: AttributeLimit) -> Self {
+        let mut params = serde_json::Map::new();
+        params.insert("reason".into(), limit.reason().into());
+        Self {
+            code: "INVALID_INPUT",
+            message: limit.to_string(),
+            params,
+        }
+    }
+}
+
+// Whether `key` is one Weaver keeps for itself.
+pub fn is_weaver_attribute_key(key: &str) -> bool {
+    let prefixed = |prefix: &str| {
+        key.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    prefixed("weaver.") || prefixed("__weaver_")
+}
+
+// What a list measures against the bounds: the client part's pairs, longest
+// key and total bytes, then the total bytes of the RSS add's keys.
+fn attribute_measure<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> [usize; 4] {
+    let mut measure = [0usize; 4];
+    for (key, value) in pairs {
+        if is_weaver_attribute_key(key) {
+            continue;
+        }
+        if RSS_ADDED_ATTRIBUTE_KEYS.contains(&key) {
+            measure[3] = measure[3]
+                .saturating_add(key.len())
+                .saturating_add(value.len());
+            continue;
+        }
+        measure[0] += 1;
+        measure[1] = measure[1].max(key.len());
+        measure[2] = measure[2]
+            .saturating_add(key.len())
+            .saturating_add(value.len());
+    }
+    measure
+}
+
+const ATTRIBUTE_LIMITS: [(AttributeLimit, usize); 4] = [
+    (AttributeLimit::Count, MAX_ATTRIBUTES),
+    (AttributeLimit::KeyBytes, MAX_ATTRIBUTE_KEY_BYTES),
+    (AttributeLimit::TotalBytes, MAX_ATTRIBUTE_BYTES),
+    (AttributeLimit::TotalBytes, MAX_ATTRIBUTE_BYTES),
+];
+
+// The first bound `pairs` goes past, if any.
+pub fn check_attribute_bounds<'a>(
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(), AttributeLimit> {
+    let measure = attribute_measure(pairs);
+    match ATTRIBUTE_LIMITS
+        .iter()
+        .zip(measure)
+        .find(|((_, max), value)| value > max)
+    {
+        Some(((limit, _), _)) => Err(*limit),
+        None => Ok(()),
+    }
+}
+
+// An edit from `before` to `after`: refused only when `after` is past a
+// bound it grew on. A list stored past a bound before the bounds existed
+// may still be edited down, or beside the bound it is past.
+pub fn check_attribute_edit(
+    before: &[(String, String)],
+    after: &[(String, String)],
+) -> Result<(), AttributeLimit> {
+    let pairs = |list: &[(String, String)]| {
+        attribute_measure(
+            list.iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (before, after) = (pairs(before), pairs(after));
+    match ATTRIBUTE_LIMITS
+        .iter()
+        .enumerate()
+        .find(|(at, (_, max))| after[*at] > *max && after[*at] > before[*at])
+    {
+        Some((_, (limit, _))) => Err(*limit),
+        None => Ok(()),
+    }
+}
 
 pub fn is_public_history_attribute_key(key: &str) -> bool {
     let key = key.trim().to_ascii_lowercase();

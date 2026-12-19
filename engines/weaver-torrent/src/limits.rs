@@ -513,6 +513,12 @@ impl Limits {
         }
     }
 
+    /// Whether a request waits on `channel` for its share.
+    #[cfg(test)]
+    pub(crate) fn has_waiting(&self, channel: Channel) -> bool {
+        !self.limit(channel).budget.lock().queue.is_empty()
+    }
+
     /// Waits for `channel` to grant bytes of the `want` a peer asks for, and
     /// returns how many: one or more when `want` is not zero. Every peer
     /// waiting on the channel is offered an equal share each round. A grant

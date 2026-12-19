@@ -104,6 +104,24 @@ pub(crate) fn captured_request<'a>(
     }
 }
 
+// The configured identity in the WebRTC isolation tests comes from a
+// synthetic loopback capture with qBittorrent-nox 5.3.0 and libtorrent 2.1.2.
+#[cfg(test)]
+pub(crate) fn captured_ws_identity(
+    mut id: crate::identity::Identity,
+) -> (crate::identity::Identity, crate::core::hash_id::Id20) {
+    use crate::core::hash_id::Id20;
+    id.shape = &SHAPE;
+    id.user_agent = USER_AGENT.into();
+    id.peer_id = Id20::new(*b"-qB5300-EHw4WXxkZX1c");
+    assert_eq!(&id.peer_id.0[..8], &PEER_ID_PREFIX);
+    id.tracker_key = 0x08F92CC0;
+    (
+        id,
+        Id20::new(*b"\xdb\x9c\xea\xfe75k\xa44q\x92v\x91 5\xba\x0e&!\t"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,15 +130,20 @@ mod tests {
     use crate::tracker::tracker_comms_http::TrackerRequest;
     use std::net::IpAddr;
 
-    // The announce is the one qBittorrent sends, byte for byte. Requiring
-    // encryption says only that it is supported, turning it off says
+    // The announce is the one qBittorrent sends, byte for byte, whether
+    // encryption is allowed, preferred or required: requiring it says only
+    // that it is supported, turning it off says
     // nothing, and a tracker id follows the redundant bytes, escaped as
     // libtorrent escapes.
     #[test]
     fn an_announce_is_the_captured_one() {
         let info_hash = Id20::new(CAPTURED_HASH);
         let peer_id = Id20::new(*b"-qB5300-CDwwoycKIZ6y");
-        for encryption in [EncryptionPolicy::Prefer, EncryptionPolicy::Require] {
+        for encryption in [
+            EncryptionPolicy::Allow,
+            EncryptionPolicy::Prefer,
+            EncryptionPolicy::Require,
+        ] {
             assert_eq!(
                 SHAPE.query(&captured_request(&info_hash, &peer_id, encryption)),
                 CAPTURED_ANNOUNCE

@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+// First: the setup code leaves the address before any other module reads it.
+import "./lib/setup-fragment";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { AppErrorBoundary } from "./lib/error-page";
 import { watchForSignOut } from "./lib/login-required";
 import "./next/fonts.css";
+import { androidApp, startAndroidBridge } from "./lib/android-bridge";
+import { startDesktopBridge } from "./lib/desktop-bridge";
+import {
+  holdKeyboardUntilEnter,
+  keepFocusOnRemoval,
+  steerRemoteArrows,
+} from "./lib/android-focus";
 import {
   applyAppearance,
   readEntryAppearance,
@@ -14,6 +23,13 @@ import {
 } from "./lib/appearance";
 
 applyAppearance(readEntryAppearance());
+startAndroidBridge();
+startDesktopBridge();
+if (androidApp() === "tv") {
+  keepFocusOnRemoval();
+  steerRemoteArrows();
+  holdKeyboardUntilEnter();
+}
 window
   .matchMedia("(prefers-color-scheme: dark)")
   .addEventListener("change", syncBrowserThemeColor);

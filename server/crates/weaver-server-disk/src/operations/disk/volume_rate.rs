@@ -538,7 +538,7 @@ impl StorageCapacity {
     // The kind of storage behind `device`. Found once for each device and
     // kept beside the sampler's state; while it is still unknown each ask
     // looks through what the owner holds again. Never looks at a disk.
-    pub(super) fn kind_on_device(&self, device: Option<u64>) -> StorageKind {
+    pub fn kind_on_device(&self, device: Option<u64>) -> StorageKind {
         let Some(device) = device else {
             return StorageKind::Unknown;
         };

@@ -375,7 +375,7 @@ async fn a_seed_let_go_while_nothing_was_wanted_is_dialled_once_a_piece_is_wante
     h.set_piece_priorities([(h.piece(1), PiecePriority::Normal)])
         .unwrap();
     assert_eq!(
-        h.peers.connect_next(now).map(|(addr, ..)| addr),
+        h.peers.connect_next(now).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
     assert!(h.peers.connect_next(now).is_none());

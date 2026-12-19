@@ -13,7 +13,7 @@ import { type FixtureEvent, directEvents, fixtureEvents, fixtureMark, fixtureSta
 import { queueState, resumeAll, waitPaused } from "./support/schedules";
 import { networkIds, testIds } from "./support/testids";
 
-// The speed test (plan 169) driven from Networking -> Speed test: Usenet and
+// The speed test driven from Networking -> Speed test: Usenet and
 // bandwidth runs over laddered and split routes, the rung and leg overrides,
 // the refusals, the queue gate, cancelling, the deadline, quotas, and a run
 // of the seeded reference posting.

@@ -258,7 +258,7 @@ fn spec(name: &str, files: Vec<(String, FileRole, u32)>) -> JobSpec {
             .map(|(_, _, segments)| u64::from(*segments) * 64)
             .sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: files
             .into_iter()
             .enumerate()
@@ -1294,6 +1294,7 @@ async fn a_damaged_yenc_article_is_delivered_as_damaged() {
                 yenc_name: "lantern.bin".to_string(),
                 checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                 segments: Vec::new(),
+                hashed: Default::default(),
             },
             SegmentSource {
                 servers: crate::pipeline::PoolServers::stamped(
@@ -2335,7 +2336,7 @@ async fn the_field_checkpoint_restores_and_the_job_goes_on() {
         password: None,
         total_bytes: 28 * 787_000,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: "lantern.mkv".to_string(),
             role: FileRole::Standalone,

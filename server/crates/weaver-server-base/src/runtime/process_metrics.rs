@@ -27,7 +27,7 @@ pub fn sample() -> ProcessMetricsSnapshot {
         ..ProcessMetricsSnapshot::default()
     };
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     linux::fill(&mut snapshot);
 
     #[cfg(target_os = "macos")]
@@ -108,7 +108,7 @@ mod windows {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux {
     use super::ProcessMetricsSnapshot;
 
@@ -197,7 +197,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn linux_sample_fills_the_proc_backed_fields() {
         let snapshot = sample();
@@ -209,7 +209,12 @@ mod tests {
 
     // The memory question is the one the support bundles and the working-set
     // dashboards ask, so every platform weaver ships for must answer it.
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     #[test]
     fn resident_memory_is_readable_on_every_shipped_platform() {
         let snapshot = sample();
@@ -224,7 +229,12 @@ mod tests {
         );
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "windows"
+    )))]
     #[test]
     fn unsupported_platforms_leave_unavailable_fields_absent_rather_than_zero() {
         let snapshot = sample();

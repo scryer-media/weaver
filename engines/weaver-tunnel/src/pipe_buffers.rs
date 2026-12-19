@@ -13,7 +13,7 @@
 // and its receive buffer large.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::Purpose;
+use super::{NntpDirection, Purpose};
 use crate::wireguard::TcpBuffers;
 
 const KIB: usize = 1024;
@@ -41,6 +41,15 @@ pub fn set_usenet_receive_bytes(bytes: usize) -> bool {
 // the tunnel's sizes.
 pub fn socket_buffers(purpose: &Purpose) -> Option<TcpBuffers> {
     match purpose {
+        // A posting connection is a download turned round: articles go out
+        // and only short replies come back.
+        Purpose::Nntp {
+            direction: NntpDirection::Upload,
+            ..
+        } => Some(TcpBuffers::new(
+            USENET_SEND_BYTES,
+            USENET_RECEIVE_BYTES.load(Ordering::Relaxed),
+        )),
         Purpose::Nntp { .. } | Purpose::NntpProbe { .. } => Some(TcpBuffers::new(
             USENET_RECEIVE_BYTES.load(Ordering::Relaxed),
             USENET_SEND_BYTES,

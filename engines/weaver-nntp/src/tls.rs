@@ -7,13 +7,13 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use bytes::BufMut;
 use bytes::BytesMut;
 use rustls_pki_types::{CertificateDer, UnixTime, pem::PemObject};
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use s2n_tls::{config::Config as S2nConfig, security};
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use s2n_tls_tokio::{TlsConnector as S2nTlsConnector, TlsStream as S2nTlsStream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio_rustls::client::TlsStream as RustlsTlsStream;
@@ -111,19 +111,19 @@ fn is_name_mismatch(error: &RustlsError) -> bool {
     )
 }
 
-// Stream type behind the `S2nTls` variant. On Windows, where s2n-tls cannot
-// compile, this aliases an uninhabited placeholder: the variant still
+// Stream type behind the `S2nTls` variant. Where s2n-tls is not built
+// (`rustls_tls`: Windows and 32-bit Android), this aliases an uninhabited placeholder: the variant still
 // typechecks (pin-project-lite cannot cfg-gate variants) but can never be
 // constructed because backend selection rejects s2n there.
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 type S2nTransportStream = S2nTlsStream<RouteStream>;
-#[cfg(windows)]
+#[cfg(rustls_tls)]
 type S2nTransportStream = UnsupportedTlsStream;
 
-#[cfg(windows)]
+#[cfg(rustls_tls)]
 pub enum UnsupportedTlsStream {}
 
-#[cfg(windows)]
+#[cfg(rustls_tls)]
 impl AsyncRead for UnsupportedTlsStream {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
@@ -134,7 +134,7 @@ impl AsyncRead for UnsupportedTlsStream {
     }
 }
 
-#[cfg(windows)]
+#[cfg(rustls_tls)]
 impl AsyncWrite for UnsupportedTlsStream {
     fn poll_write(
         self: std::pin::Pin<&mut Self>,
@@ -172,7 +172,7 @@ pin_project_lite::pin_project! {
         Tls { #[pin] inner: RustlsTlsStream<RouteStream>, remote_addr: Option<SocketAddr> },
         // TLS-encrypted TCP driven directly through rustls.
         ManualTls { inner: ManualTlsStream, remote_addr: Option<SocketAddr> },
-        // TLS-encrypted TCP through s2n-tls (non-Windows only).
+        // TLS-encrypted TCP through s2n-tls (not built under `rustls_tls`).
         S2nTls { #[pin] inner: S2nTransportStream, remote_addr: Option<SocketAddr> },
     }
 }
@@ -238,7 +238,7 @@ pub struct TransportRead {
     pub stats: TransportReadStats,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 async fn read_s2n_available_into(
     inner: &mut S2nTransportStream,
     dst: &mut BytesMut,
@@ -296,7 +296,7 @@ async fn read_s2n_available_into(
     Ok(TransportRead { bytes, stats })
 }
 
-#[cfg(windows)]
+#[cfg(rustls_tls)]
 async fn read_s2n_available_into(
     inner: &mut S2nTransportStream,
     _dst: &mut BytesMut,
@@ -305,12 +305,12 @@ async fn read_s2n_available_into(
     match *inner {}
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_negotiated_cipher_suite(inner: &S2nTransportStream) -> Option<String> {
     inner.as_ref().cipher_suite().ok().map(str::to_string)
 }
 
-#[cfg(windows)]
+#[cfg(rustls_tls)]
 fn s2n_negotiated_cipher_suite(inner: &S2nTransportStream) -> Option<String> {
     match *inner {}
 }
@@ -355,9 +355,16 @@ impl RustlsSession {
         self.tls.is_handshaking()
     }
 
-    // Queue plaintext for encryption; drain the result with `next_outbound`.
-    pub(crate) fn buffer_plaintext(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.tls.writer().write_all(bytes)
+    // Queue plaintext for encryption: as much of `bytes` as the session's outbound limit takes and
+    // return how much that was. Zero means the queue is full: drain it with
+    // `next_outbound` and offer the rest again.
+    pub(crate) fn buffer_plaintext_partial(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.tls.writer().write(bytes)
+    }
+
+    // Whether encrypted bytes are waiting for `next_outbound`.
+    pub(crate) fn has_outbound(&self) -> bool {
+        self.tls.wants_write()
     }
 
     // Next chunk of pending outbound TLS bytes, or `None` once drained.
@@ -638,9 +645,27 @@ impl ManualTlsStream {
         }
     }
 
-    async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.session.buffer_plaintext(bytes)?;
-        self.flush_tls().await
+    // rustls queues a bounded amount of plaintext, so a large write is fed
+    // in the pieces the queue takes, each drained to the socket before the
+    // next.
+    async fn write_all(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        loop {
+            let taken = self.session.buffer_plaintext_partial(bytes)?;
+            let queued = self.session.has_outbound();
+            bytes = &bytes[taken..];
+            self.flush_tls().await?;
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            if taken == 0 && !queued {
+                // Nothing was waiting to make room for, so another try
+                // would take nothing either.
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "TLS session took no plaintext",
+                ));
+            }
+        }
     }
 
     async fn flush(&mut self) -> io::Result<()> {
@@ -962,7 +987,7 @@ pub fn cpu_has_aes_acceleration() -> bool {
 }
 
 fn detect_cpu_aes_acceleration() -> bool {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         std::arch::is_x86_feature_detected!("aes")
     }
@@ -970,7 +995,24 @@ fn detect_cpu_aes_acceleration() -> bool {
     {
         std::arch::is_aarch64_feature_detected!("aes")
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // A 64-bit core running a 32-bit Android system reports its cipher
+    // instructions here. std's detection for this architecture is unstable.
+    // AES-GCM is only the faster choice with both, so both are asked for.
+    #[cfg(all(target_arch = "arm", target_os = "android"))]
+    {
+        const HWCAP2_AES: libc::c_ulong = 1 << 0;
+        const HWCAP2_PMULL: libc::c_ulong = 1 << 1;
+        const BOTH: libc::c_ulong = HWCAP2_AES | HWCAP2_PMULL;
+        // SAFETY: `getauxval` takes a plain number and reads no caller memory.
+        let features = unsafe { libc::getauxval(libc::AT_HWCAP2) };
+        features & BOTH == BOTH
+    }
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "arm", target_os = "android")
+    )))]
     {
         false
     }
@@ -996,7 +1038,7 @@ pub(crate) fn tls_backend_for_preference(
     backend: NntpTlsBackend,
     preference: TlsCipherPreference,
 ) -> NntpTlsBackend {
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     if backend == NntpTlsBackend::S2n && preference.resolve() != TlsCipherPreference::AesFirst {
         return NntpTlsBackend::ManualRustls;
     }
@@ -1103,7 +1145,7 @@ fn build_tls_config_with_name_mismatch_policy(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NntpTlsBackend {
     ManualRustls,
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     S2n,
 }
 
@@ -1111,7 +1153,7 @@ impl NntpTlsBackend {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::ManualRustls => "rustls",
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             Self::S2n => "s2n",
         }
     }
@@ -1121,7 +1163,8 @@ impl NntpTlsBackend {
 //
 // Reports the **owned blocking BODY lane's** choice, because that is the lane
 // the bulk of the traffic goes through and the only one whose default differs
-// by platform: unix defaults to s2n, Windows is always the rustls engine.
+// by platform: unix defaults to s2n, and Windows and 32-bit Android are
+// always the rustls engine.
 // `WEAVER_NNTP_TLS_BACKEND` overrides both lanes at once, so whenever an
 // operator has made a choice this reports exactly that choice.
 //
@@ -1137,11 +1180,15 @@ pub fn selected_tls_backend_name() -> &'static str {
 // Parse an explicit `WEAVER_NNTP_TLS_BACKEND` value.
 fn parse_tls_backend(value: &str) -> Result<NntpTlsBackend, NntpError> {
     if value.eq_ignore_ascii_case("s2n") {
-        #[cfg(not(windows))]
+        #[cfg(not(rustls_tls))]
         return Ok(NntpTlsBackend::S2n);
         #[cfg(windows)]
         return Err(NntpError::MalformedResponse(format!(
             "{TLS_BACKEND_ENV}=s2n is unavailable on Windows; rustls/aws-lc is the Windows backend"
+        )));
+        #[cfg(all(rustls_tls, not(windows)))]
+        return Err(NntpError::MalformedResponse(format!(
+            "{TLS_BACKEND_ENV}=s2n is unavailable on 32-bit Android; rustls/aws-lc is its backend"
         )));
     }
     if value.eq_ignore_ascii_case("rustls")
@@ -1171,22 +1218,22 @@ fn selected_tls_backend() -> Result<NntpTlsBackend, NntpError> {
 
 // Backend for the blocking owned BODY lane. Unlike the async default
 // (manual rustls), unix defaults to s2n to preserve the tuned hot path;
-// Windows always uses the rustls engine.
+// Windows and 32-bit Android always use the rustls engine.
 pub(crate) fn selected_blocking_tls_backend() -> Result<NntpTlsBackend, NntpError> {
     if let Some(backend) = env_tls_backend()? {
         return Ok(backend);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     {
         Ok(NntpTlsBackend::S2n)
     }
-    #[cfg(windows)]
+    #[cfg(rustls_tls)]
     {
         Ok(NntpTlsBackend::ManualRustls)
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 pub(crate) fn build_s2n_tls_config(ca_cert_path: Option<&Path>) -> Result<S2nConfig, NntpError> {
     let ca_cert_path = ca_cert_path.ok_or_else(|| {
         NntpError::MalformedResponse(format!(
@@ -1217,7 +1264,7 @@ pub(crate) fn build_s2n_tls_config(ca_cert_path: Option<&Path>) -> Result<S2nCon
     Ok(config)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn enable_s2n_recv_multi_record(config: &mut S2nConfig) -> Result<(), NntpError> {
     let config_ptr =
         unsafe { *(std::ptr::from_mut(config) as *mut std::ptr::NonNull<s2n_tls_sys::s2n_config>) };
@@ -1231,17 +1278,17 @@ fn enable_s2n_recv_multi_record(config: &mut S2nConfig) -> Result<(), NntpError>
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_config_error(context: &str, error: s2n_tls::error::Error) -> NntpError {
     NntpError::MalformedResponse(format!("s2n TLS config failed to {context}: {error}"))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_handshake_error(error: s2n_tls::error::Error) -> NntpError {
     NntpError::MalformedResponse(format!("s2n TLS handshake failed: {error}"))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 async fn connect_s2n_tls(
     tcp: impl Into<RouteStream>,
     tls_config: S2nConfig,
@@ -1476,7 +1523,7 @@ pub async fn upgrade_starttls(
                 remote_addr,
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(not(rustls_tls))]
         NntpTlsBackend::S2n => {
             let tls_config = build_s2n_tls_config(ca_cert_path)?;
             let s2n_tls = connect_s2n_tls(tcp, tls_config, host).await?;
@@ -1590,27 +1637,27 @@ mod tests {
         );
     }
     use std::sync::Arc;
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     use tokio::io::AsyncWriteExt;
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     use tokio::net::TcpListener;
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     use tokio::sync::oneshot;
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     use tokio_rustls::TlsAcceptor;
     use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use tokio_rustls::rustls::{ServerConfig as RustlsServerConfig, ServerConnection};
 
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     const TLS_DRAIN_RECORD_BYTES: usize = 16 * 1024;
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     const TLS_DRAIN_RECORDS: usize = 8;
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     const TLS_DRAIN_PAYLOAD_BYTES: usize = TLS_DRAIN_RECORD_BYTES * TLS_DRAIN_RECORDS;
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     const TLS_TEST_BUFFER_BYTES: usize = 256 * 1024;
 
     fn test_verifier(certs: &[CertificateDer<'static>]) -> Arc<WebPkiServerVerifier> {
@@ -1920,24 +1967,31 @@ mod tests {
         assert!(parse_tls_backend("").is_err());
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     #[test]
     fn parse_tls_backend_accepts_s2n_off_windows() {
         assert_eq!(parse_tls_backend("s2n").unwrap(), NntpTlsBackend::S2n);
         assert_eq!(parse_tls_backend("S2N").unwrap(), NntpTlsBackend::S2n);
     }
 
-    #[cfg(windows)]
+    #[cfg(rustls_tls)]
     #[test]
-    fn parse_tls_backend_rejects_s2n_on_windows() {
+    fn parse_tls_backend_rejects_s2n_where_it_is_not_built() {
         let error = parse_tls_backend("s2n").unwrap_err();
+        let platform = if cfg!(windows) {
+            "Windows"
+        } else {
+            "32-bit Android"
+        };
         assert!(
-            error.to_string().contains("unavailable on Windows"),
+            error
+                .to_string()
+                .contains(&format!("unavailable on {platform}")),
             "unexpected error: {error}"
         );
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     fn s2n_probe_tls_config() -> (Arc<RustlsServerConfig>, std::path::PathBuf) {
         let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
             .expect("generate test cert");
@@ -1970,7 +2024,45 @@ mod tests {
         (Arc::new(server_config), ca_path)
     }
 
-    #[cfg(not(windows))]
+    // More plaintext than rustls queues at once (64 KiB) goes out whole.
+    #[cfg(not(rustls_tls))]
+    #[tokio::test]
+    async fn manual_tls_writes_past_the_plaintext_queue() {
+        use tokio::io::AsyncReadExt;
+
+        const PAYLOAD_BYTES: usize = 1_200_000;
+        let payload: Vec<u8> = (0..PAYLOAD_BYTES)
+            .map(|i| (i * 7 + i / 251) as u8)
+            .collect();
+        let (client_config, server_config) = rustls_test_configs();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (received_tx, received_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut tls = TlsAcceptor::from(server_config)
+                .accept(socket)
+                .await
+                .unwrap();
+            let mut received = vec![0u8; PAYLOAD_BYTES];
+            tls.read_exact(&mut received).await.unwrap();
+            let _ = received_tx.send(received);
+        });
+
+        let tcp = weaver_tunnel::test_support::loopback::connect(addr)
+            .await
+            .unwrap();
+        let server_name = ServerName::try_from("localhost").unwrap();
+        let mut stream = ManualTlsStream::connect(tcp, client_config, server_name)
+            .await
+            .unwrap();
+        stream.write_all(&payload).await.unwrap();
+        stream.flush().await.unwrap();
+
+        assert!(received_rx.await.unwrap() == payload);
+    }
+
+    #[cfg(not(rustls_tls))]
     async fn spawn_tls_drain_server(
         server_config: Arc<RustlsServerConfig>,
     ) -> (SocketAddr, oneshot::Receiver<()>) {
@@ -1996,7 +2088,7 @@ mod tests {
         (addr, flushed_rx)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     #[tokio::test]
     #[ignore = "diagnostic read-shape probe; run explicitly with --ignored --nocapture"]
     async fn s2n_tls_drain_probe() {

@@ -436,6 +436,7 @@ async fn a_hold_and_a_never_pause_rule_apply() {
                         client: None,
                         torrent_route: false,
                         dht: None,
+                        webrtc: None,
                         pex: None,
                         lsd: None,
                         encryption: None,

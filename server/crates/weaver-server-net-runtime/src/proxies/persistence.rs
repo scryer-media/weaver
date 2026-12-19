@@ -66,6 +66,32 @@ pub(super) fn route_policy(
     Ok(policy)
 }
 
+// The servers with a posting route saved.
+pub fn posting_route_servers(
+    db: &weaver_server_db::persistence::connection::Database,
+) -> Result<HashSet<u32>, StateError> {
+    let store = db.datastore();
+    db.run_sql_blocking_read(async move {
+        // A range on the key, so the primary key serves it: every key that
+        // starts with "post:" sorts below "post;".
+        SqlRuntime::fetch_all(
+            store.read_exec(),
+            "SELECT consumer FROM proxy_routes WHERE consumer >= 'post:' AND consumer < 'post;'",
+            &[],
+        )
+        .await?
+        .into_iter()
+        .filter_map(|row| match row.text("consumer") {
+            Ok(key) => match Consumer::from_key(&key) {
+                Some(Consumer::Post(id)) => Some(Ok(id)),
+                _ => None,
+            },
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<Result<_, _>>()
+    })
+}
+
 pub trait ProxiesPersistenceQueries {
     fn list_proxy_profiles(&self) -> Result<Vec<ProxyProfile>, StateError>;
     fn save_proxy_profile(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError>;
@@ -82,6 +108,15 @@ pub trait ProxiesPersistenceQueries {
     fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError>;
     fn list_proxy_routes(&self) -> Result<Vec<(String, RoutingPolicy)>, StateError>;
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError>;
+    // `consumer`'s route as saved, or `None` when it has no row.
+    fn saved_routing_policy(&self, consumer: Consumer)
+    -> Result<Option<RoutingPolicy>, StateError>;
+    // The saved routes of `consumers`, by consumer key; a consumer with no
+    // row is left out. One statement per bind-limit chunk, by the key.
+    fn saved_routing_policies(
+        &self,
+        consumers: &[Consumer],
+    ) -> Result<HashMap<String, RoutingPolicy>, StateError>;
     fn save_proxy_routing_policy(
         &self,
         consumer: Consumer,
@@ -215,6 +250,13 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
 
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError> {
         self.proxy_route_read();
+        Ok(self.saved_routing_policy(consumer)?.unwrap_or_default())
+    }
+
+    fn saved_routing_policy(
+        &self,
+        consumer: Consumer,
+    ) -> Result<Option<RoutingPolicy>, StateError> {
         let store = self.borrow().datastore();
         let key = consumer.key();
         self.borrow().run_sql_blocking_read(async move {
@@ -226,7 +268,36 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
             .await?
             .map(|r| route_policy(&r))
             .transpose()
-            .map(|v| v.unwrap_or_default())
+        })
+    }
+
+    fn saved_routing_policies(
+        &self,
+        consumers: &[Consumer],
+    ) -> Result<HashMap<String, RoutingPolicy>, StateError> {
+        if consumers.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.proxy_route_read();
+        let store = self.borrow().datastore();
+        let keys: Vec<String> = consumers.iter().map(|consumer| consumer.key()).collect();
+        self.borrow().run_sql_blocking_read(async move {
+            let chunk = weaver_server_db::persistence::sql_runtime::max_rows_for_engine(
+                store.engine(),
+                1,
+            );
+            let mut saved = HashMap::with_capacity(keys.len());
+            for keys in keys.chunks(chunk) {
+                let sql = format!(
+                    "SELECT consumer, policy, dns_profile_id FROM proxy_routes WHERE consumer IN ({})",
+                    vec!["{}"; keys.len()].join(", ")
+                );
+                let args: Vec<SqlArg> = keys.iter().cloned().map(SqlArg::Text).collect();
+                for row in SqlRuntime::fetch_all(store.read_exec(), &sql, &args).await? {
+                    saved.insert(row.text("consumer")?, route_policy(&row)?);
+                }
+            }
+            Ok(saved)
         })
     }
 
@@ -337,6 +408,35 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
     }
 }
 
+// The first time I2P is turned on, torrents with a tracker on I2P get a
+// tracker rule routed through `proxy` and nothing else.
+async fn route_i2p_torrents(
+    tx: &mut weaver_server_db::persistence::sql_runtime::SqlTx<'_>,
+    proxy: u32,
+) -> Result<(), StateError> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let Some(rule) =
+        weaver_server_settings::settings::repository::offer_i2p_tracker_rule(tx, now_ms).await?
+    else {
+        return Ok(());
+    };
+    let policy = RoutingPolicy {
+        allow_direct: false,
+        legs: vec![super::RouteLeg {
+            egress_id: super::SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: super::LegPath::Ladder {
+                rungs: vec![super::Rung::Proxy { id: proxy }],
+                direct_fallback: false,
+            },
+        }],
+        failover: super::Failover::Hold,
+        ..Default::default()
+    };
+    let consumer = Consumer::Torrent(super::TorrentScope::TrackerRule(rule));
+    write_routing(tx, consumer, Some(&policy)).await
+}
+
 // One profile a write saves, and the VPN account server it was made from.
 type ProfileWrite = (ProxyProfile, Option<(u32, String)>);
 
@@ -442,6 +542,12 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                     // so the two shapes are written apart: one statement each.
                     let (mut plain, mut linked) = (Vec::new(), Vec::new());
                     let mut saved = Vec::with_capacity(sealed.len());
+                    let on = |profile: &ProxyProfile| profile.enabled && profile.kind == super::ProxyKind::I2p;
+                    let i2p_turned_on = sealed
+                        .iter()
+                        .map(|(profile, ..)| profile)
+                        .find(|profile| on(profile) && !stored.get(&profile.id).is_some_and(on))
+                        .map(|profile| profile.id);
                     for (profile, password, vpn_link) in sealed {
                         let row = [
                             SqlArg::I64(i64::from(profile.id)),
@@ -465,6 +571,9 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                     if !linked.is_empty() {
                         let rows = vec!["({}, {}, {}, {}, {}, {})"; linked.len() / 6].join(", ");
                         tx.execute(&format!("INSERT INTO proxy_profiles (id, config, password, dns_profile_id, vpn_account_id, vpn_endpoint) VALUES {rows} ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id, vpn_account_id = excluded.vpn_account_id, vpn_endpoint = excluded.vpn_endpoint"), &linked).await?;
+                    }
+                    if let Some(proxy) = i2p_turned_on {
+                        route_i2p_torrents(tx, proxy).await?;
                     }
                     let touched = kinds.into_keys().collect::<HashSet<u32>>();
                     super::network_persistence::validate_stored_network(tx, super::dns_persistence::Touched::Proxies(&touched)).await?;

@@ -8,8 +8,8 @@
 use crate::EncryptionPolicy;
 use crate::buffers::ByteBuf;
 use crate::core::net::{
-    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_idna,
-    is_public,
+    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_i2p_name,
+    is_idna, is_public,
 };
 use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms::{NotPublic, Reachable, only_reachable};
@@ -216,8 +216,11 @@ where
     }
 }
 
+/// A tracker's accepted answer, its `peers` read as `P`: by default as
+/// BEP 3 and BEP 23 write them, as [`I2pPeers`] from a tracker on I2P.
 #[derive(Deserialize, Debug)]
-pub struct TrackerResponse<'a> {
+#[serde(bound(deserialize = "'de: 'a, P: serde::Deserialize<'de> + Default"))]
+pub struct TrackerResponse<'a, P = Peers<'a, SocketAddrV4>> {
     /// Shown beside the tracker, the announce accepted (libtorrent
     /// `parse_tracker_response` reads it into `announce_entry::message`).
     #[serde(rename = "warning message", borrow)]
@@ -240,8 +243,8 @@ pub struct TrackerResponse<'a> {
     pub incomplete: Option<u64>,
     /// IPv4 peers when compact (BEP 23), or peers of either family as
     /// dictionaries. Absent when the tracker lists only IPv6 peers.
-    #[serde(default, borrow)]
-    pub peers: Peers<'a, SocketAddrV4>,
+    #[serde(default)]
+    pub peers: P,
     /// IPv6 peers (BEP 7).
     #[serde(default, borrow)]
     pub peers6: Peers<'a, SocketAddrV6>,
@@ -255,7 +258,9 @@ impl TrackerResponse<'_> {
     pub fn iter_peers(&self) -> impl Iterator<Item = SocketAddr> {
         self.peers.iter().chain(self.peers6.iter())
     }
+}
 
+impl<P> TrackerResponse<'_, P> {
     /// The `external ip` the answer gave, None when it gave none or one of
     /// neither length.
     pub fn external_ip(&self) -> Option<IpAddr> {
@@ -265,6 +270,84 @@ impl TrackerResponse<'_> {
             16 => <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from),
             _ => None,
         }
+    }
+}
+
+/// The `peers` of a tracker on I2P's answer. A string is the hash of each
+/// peer's destination, 32 bytes apiece, a short one at its end left out
+/// (libtorrent 2.0.15 `parse_tracker_response`,
+/// src/http_tracker_connection.cpp:602-611). A list names its peers by
+/// destination name; those are counted in `named` and not taken, and its
+/// entries of any other kind are left out. `peers6` names no I2P peer.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct I2pPeers {
+    pub hashes: Vec<crate::peer_book::I2pHash>,
+    pub named: usize,
+}
+
+/// The length of an I2P destination's hash.
+const I2P_HASH_LEN: usize = 32;
+
+impl I2pPeers {
+    fn of_compact(bytes: &[u8]) -> Self {
+        Self {
+            hashes: bytes
+                .as_chunks::<I2P_HASH_LEN>()
+                .0
+                .iter()
+                .map(|hash| crate::peer_book::I2pHash(*hash))
+                .collect(),
+            named: 0,
+        }
+    }
+}
+
+impl<'de> serde::de::Deserialize<'de> for I2pPeers {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A dictionary entry's `ip`, whatever else it holds.
+        #[derive(Deserialize)]
+        struct Named<'a> {
+            #[serde(borrow)]
+            ip: Option<ByteBuf<'a>>,
+        }
+
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = I2pPeers;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("I2P peers, compact or as a list")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<I2pPeers, E> {
+                Ok(I2pPeers::of_compact(v))
+            }
+
+            fn visit_borrowed_bytes<E: serde::de::Error>(
+                self,
+                v: &'de [u8],
+            ) -> Result<I2pPeers, E> {
+                Ok(I2pPeers::of_compact(v))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<I2pPeers, A::Error> {
+                let mut named = 0;
+                while let Some(peer) = seq.next_element::<Named<'de>>()? {
+                    let on_i2p = peer.ip.is_some_and(|ip| {
+                        std::str::from_utf8(ip.as_ref()).is_ok_and(crate::core::net::is_i2p_name)
+                    });
+                    named += usize::from(on_i2p);
+                }
+                Ok(I2pPeers {
+                    hashes: Vec::new(),
+                    named,
+                })
+            }
+        }
+        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -326,7 +409,7 @@ const TRACKER_ARGS: [&str; 9] = [
     "peer_id",
 ];
 
-fn has_tracker_query(query: &str) -> bool {
+pub(super) fn has_tracker_query(query: &str) -> bool {
     query.split('&').any(|arg| {
         let name = arg.split_once('=').map_or(arg, |(name, _)| name);
         TRACKER_ARGS.iter().any(|a| a.eq_ignore_ascii_case(name))
@@ -336,8 +419,10 @@ fn has_tracker_query(query: &str) -> bool {
 /// Why a GET of `url`, whose host resolved to `addrs`, may not be sent: a
 /// tracker at a loopback address is asked only at a path that starts
 /// `/announce` and has no `/`, `\` or `%` after it, as `/announce` and
-/// `/announce.php` (libtorrent `http_tracker_connection::on_filter`,
-/// src/http_tracker_connection.cpp:337-338 on RC_2_1). A path that could
+/// `/announce.php` (libtorrent `http_tracker_connection::on_filter`:
+/// 2.0.15 src/http_tracker_connection.cpp:347 checks the `/announce`
+/// prefix alone, and the 2.1 branch, src/http_tracker_connection.cpp:
+/// 337-338, the separators after it too). A path that could
 /// reach another resource once the server decodes it, as
 /// `/announce%2F..%2Fx`, is refused, and so is a passkey path,
 /// `/<passkey>/announce` or `/announce/<passkey>`. The URL judged is the one
@@ -361,7 +446,10 @@ fn ssrf_refusal(url: &url::Url, addrs: &[IpAddr]) -> Option<&'static str> {
 
 /// `url`'s host as a client is told it, and its addresses: the address it
 /// names, or what `resolver` finds for its name. None when the session's
-/// network resolves the name where it exits.
+/// network resolves the name where it exits, and for a name on I2P, which
+/// no resolver is asked: the route's I2P looks it up (libtorrent 2.0.15
+/// `http_connection::get` hands a `.i2p` name to the SAM session,
+/// src/http_connection.cpp:291-300).
 pub(crate) async fn addresses(
     url: &url::Url,
     resolver: &dyn Resolver,
@@ -373,8 +461,10 @@ pub(crate) async fn addresses(
         Some(url::Host::Domain(name)) => name,
         None => anyhow::bail!("the tracker URL has no host"),
     };
-    let found = match resolver
-        .resolve(name, port)
+    if is_i2p_name(name) {
+        return Ok((name.to_owned(), Vec::new()));
+    }
+    let found = match crate::core::net::look_up(resolver, name, port)
         .await
         .with_context(|| format!("error looking up hostname {name}"))?
     {
@@ -397,15 +487,15 @@ pub(crate) async fn addresses(
 /// handed, after the filter. A name the session's network resolves where it
 /// exits has no address here: only the name is checked (see
 /// [`NamedBy::may_ask_by_name`]), and the client hands it on. Its header
-/// names are written in `shape`'s case.
-async fn reach(
+/// names and content encodings come from the tracker request kind.
+pub(super) async fn reach(
     clients: &dyn HttpClients,
     url: &url::Url,
     named_by: NamedBy,
     family: Option<Family>,
     resolver: &dyn Resolver,
     reachable: &Reachable,
-    shape: &AnnounceShape,
+    kind: TrackerFetch<'_>,
 ) -> anyhow::Result<(reqwest::Client, Vec<IpAddr>)> {
     let (host, mut found) = addresses(url, resolver).await?;
     // No address: the name is resolved at the network's exit.
@@ -427,17 +517,25 @@ async fn reach(
         port: url.port_or_known_default().unwrap_or(0),
         addrs: &addrs,
     };
-    let client = clients.client(
-        Some(target),
-        &ClientShape::of(ClientUse::Tracker {
+    let purpose = match kind {
+        TrackerFetch::Announce(shape) => ClientUse::Tracker {
             title_case: shape.title_case,
-        }),
-    )?;
+        },
+        TrackerFetch::Upgrade(shape) => ClientUse::TrackerUpgrade {
+            title_case: shape.title_case,
+        },
+    };
+    let client = clients.client(Some(target), &ClientShape::of(purpose))?;
     Ok((client, addrs))
 }
 
+pub(super) enum TrackerFetch<'a> {
+    Announce(&'a AnnounceShape),
+    Upgrade(&'a AnnounceShape),
+}
+
 /// The most redirects one GET follows.
-const MAX_REDIRECTS: usize = 5;
+pub(super) const MAX_REDIRECTS: usize = 5;
 
 /// Whether a redirect came from a tracker at a public address, reached at
 /// one of `addrs` and answering from `endpoint`: the address it connected
@@ -463,8 +561,8 @@ fn moved_by_a_public_tracker(endpoint: Option<IpAddr>, addrs: &[IpAddr]) -> bool
 /// one whose name was resolved at the network's exit, moves the GET to
 /// public addresses only,
 /// as a tracker that came with the torrent is held, whoever named the
-/// first. The answer fails when the tracker sends nothing for
-/// [`RECEIVE_TIMEOUT`], the status is not a success, or the body passes
+/// first. The answer fails when the tracker sends nothing for `receive`
+/// ([`RECEIVE_TIMEOUT`] by default), the status is not a success, or the body passes
 /// [`MAX_RESPONSE_LENGTH`]. The bounds are the engine's own, so they hold
 /// whatever client is used. `shape` places the URL's own query and names
 /// the headers set.
@@ -480,6 +578,7 @@ pub(crate) async fn get(
     user_agent: &str,
     shape: &AnnounceShape,
     allow_idna: bool,
+    receive: Duration,
 ) -> anyhow::Result<Answer> {
     let mut url = tracker.clone();
     if tracker.query().is_some_and(has_tracker_query) {
@@ -496,14 +595,22 @@ pub(crate) async fn get(
         if !allow_idna && url.host_str().is_some_and(is_idna) {
             anyhow::bail!("blocked by IDNA: the tracker's host has an internationalized name");
         }
-        let (client, addrs) =
-            reach(clients, &url, named_by, family, resolver, reachable, shape).await?;
+        let (client, addrs) = reach(
+            clients,
+            &url,
+            named_by,
+            family,
+            resolver,
+            reachable,
+            TrackerFetch::Announce(shape),
+        )
+        .await?;
         let request = client
             .get(url.clone())
             .headers(shape.headers(&url, user_agent)?);
-        let response = tokio::time::timeout(RECEIVE_TIMEOUT, request.send())
+        let response = tokio::time::timeout(receive, request.send())
             .await
-            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {RECEIVE_TIMEOUT:?}"))??;
+            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {receive:?}"))??;
         if !response.status().is_redirection() || redirects == MAX_REDIRECTS {
             break (client, response);
         }
@@ -515,6 +622,13 @@ pub(crate) async fn get(
         url = url
             .join(location)
             .context("the tracker redirected to no URL")?;
+        // A tracker on I2P stays on I2P, and one off it stays off it: a hop
+        // across would ask the route's I2P for a name off it, or leave an
+        // I2P torrent's announce off I2P.
+        let on_i2p = |url: &url::Url| url.host_str().is_some_and(is_i2p_name);
+        if on_i2p(&url) != on_i2p(tracker) {
+            anyhow::bail!("the tracker redirected on or off I2P");
+        }
         // A hop whose name was resolved where the session's network exits
         // was answered at an address nothing here knows: the operator's
         // trust stays with what was looked up here, and the redirect is
@@ -533,7 +647,7 @@ pub(crate) async fn get(
         Ok(response.chunk().await?.map(|chunk| (chunk, response)))
     });
     Ok(Answer {
-        body: read_body(chunks).await?,
+        body: read_body(chunks, receive).await?,
         from,
     })
 }
@@ -545,18 +659,19 @@ pub(crate) struct Answer {
     pub(crate) from: Option<IpAddr>,
 }
 
-/// Collects a body from `chunks` within [`RECEIVE_TIMEOUT`] per chunk and
+/// Collects a body from `chunks` within `receive` per chunk and
 /// [`MAX_RESPONSE_LENGTH`] in all (libtorrent `timeout_handler`'s read
 /// timeout, `http_connection::on_read`'s size limit).
 async fn read_body(
     chunks: impl futures::Stream<Item = anyhow::Result<bytes::Bytes>>,
+    receive: Duration,
 ) -> anyhow::Result<Vec<u8>> {
     let mut chunks = std::pin::pin!(chunks);
     let mut body = Vec::new();
     loop {
-        let chunk = tokio::time::timeout(RECEIVE_TIMEOUT, chunks.next())
+        let chunk = tokio::time::timeout(receive, chunks.next())
             .await
-            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {RECEIVE_TIMEOUT:?}"))?;
+            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {receive:?}"))?;
         let Some(chunk) = chunk.transpose()? else {
             return Ok(body);
         };
@@ -655,7 +770,7 @@ mod tests {
                 None,
                 &resolver,
                 &reachable,
-                &AnnounceShape::WEAVER,
+                TrackerFetch::Announce(&AnnounceShape::WEAVER),
             )
             .await
             .unwrap();
@@ -697,7 +812,7 @@ mod tests {
                     None,
                     &at(ip),
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await
                 .err()
@@ -721,7 +836,7 @@ mod tests {
             None,
             &at("127.0.0.1"),
             &reachable,
-            &AnnounceShape::WEAVER,
+            TrackerFetch::Announce(&AnnounceShape::WEAVER),
         )
         .await
         .unwrap();
@@ -740,7 +855,7 @@ mod tests {
                 None,
                 &at_exit,
                 &reachable,
-                &AnnounceShape::WEAVER,
+                TrackerFetch::Announce(&AnnounceShape::WEAVER),
             )
             .await
             .unwrap();
@@ -775,7 +890,7 @@ mod tests {
                     None,
                     &at_exit,
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await;
                 let built = clients.0.lock().unwrap().clone();
@@ -826,7 +941,7 @@ mod tests {
                     None,
                     &at,
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await;
                 let built = !clients.0.lock().unwrap().is_empty();
@@ -917,7 +1032,7 @@ mod tests {
         );
         s += match r.encryption {
             EncryptionPolicy::Disabled => "",
-            EncryptionPolicy::Prefer => "&supportcrypto=1",
+            EncryptionPolicy::Allow | EncryptionPolicy::Prefer => "&supportcrypto=1",
             EncryptionPolicy::Require => "&supportcrypto=1&requirecrypto=1",
         };
         if let Some(key) = r.key {
@@ -1010,6 +1125,7 @@ mod tests {
             ] {
                 for encryption in [
                     EncryptionPolicy::Disabled,
+                    EncryptionPolicy::Allow,
                     EncryptionPolicy::Prefer,
                     EncryptionPolicy::Require,
                 ] {
@@ -1051,7 +1167,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 13 * 5 * 3 * 2 * 3 * 2 * 2);
+        assert_eq!(checked, 13 * 5 * 4 * 2 * 3 * 2 * 2);
     }
 
     // The request a tracker reads off the wire for a GET of `tracker` in
@@ -1096,6 +1212,7 @@ mod tests {
             user_agent,
             shape,
             false,
+            RECEIVE_TIMEOUT,
         )
         .await
         .unwrap();
@@ -1482,18 +1599,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_answer_is_read_up_to_the_length_cap_and_refused_past_it() {
         let half = MAX_RESPONSE_LENGTH / 2;
-        let body = read_body(trickle(
-            vec![vec![b'a'; half], vec![b'b'; half]],
-            Duration::ZERO,
-        ))
+        let body = read_body(
+            trickle(vec![vec![b'a'; half], vec![b'b'; half]], Duration::ZERO),
+            RECEIVE_TIMEOUT,
+        )
         .await
         .unwrap();
         assert_eq!(body.len(), MAX_RESPONSE_LENGTH);
 
-        let e = read_body(trickle(
-            vec![vec![b'a'; half], vec![b'b'; half], vec![b'c']],
-            Duration::ZERO,
-        ))
+        let e = read_body(
+            trickle(
+                vec![vec![b'a'; half], vec![b'b'; half], vec![b'c']],
+                Duration::ZERO,
+            ),
+            RECEIVE_TIMEOUT,
+        )
         .await
         .unwrap_err();
         assert!(format!("{e:#}").contains("longer than"), "{e:#}");
@@ -1502,15 +1622,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_tracker_may_pause_between_bytes_up_to_the_receive_timeout() {
         let gap = RECEIVE_TIMEOUT - Duration::from_secs(1);
-        let body = read_body(trickle(vec![b"d".to_vec(), b"e".to_vec()], gap))
-            .await
-            .unwrap();
+        let body = read_body(
+            trickle(vec![b"d".to_vec(), b"e".to_vec()], gap),
+            RECEIVE_TIMEOUT,
+        )
+        .await
+        .unwrap();
         assert_eq!(body, b"de");
 
         // Silent for the whole receive timeout: refused, whatever came before.
         let silent = futures::stream::iter([Ok(bytes::Bytes::from_static(b"d"))])
             .chain(futures::stream::pending());
-        let e = read_body(silent).await.unwrap_err();
+        let e = read_body(silent, RECEIVE_TIMEOUT).await.unwrap_err();
         assert!(format!("{e:#}").contains("sent nothing"), "{e:#}");
     }
 
@@ -1558,6 +1681,7 @@ mod tests {
             "Weaver",
             &AnnounceShape::WEAVER,
             allow_idna,
+            RECEIVE_TIMEOUT,
         )
         .await
     }

@@ -77,7 +77,12 @@ impl HistoryFailureKind {
             return Self::DiskFull;
         }
         let cause = cause.unwrap_or_else(|| {
-            classify_semantic_terminal_cause("failed", error, health, failed_bytes)
+            classify_semantic_terminal_cause(
+                weaver_server_jobs::jobs::model::HistoryStatus::Failed,
+                error,
+                health,
+                failed_bytes,
+            )
         });
         if cause == SemanticTerminalCause::PasswordFailure
             || mentions(&["password", "passphrase", "encrypted archive"])

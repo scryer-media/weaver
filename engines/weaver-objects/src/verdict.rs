@@ -44,8 +44,48 @@ pub(crate) fn sevenz_under(error: &sevenz_turbo::Error, proven: bool) -> Emit {
     }
 }
 
+// Both the sparse header reader and a full decode must distinguish a
+// resource refusal from damage or a rejected password.
+pub(crate) fn sevenz_size(error: &sevenz_turbo::Error) -> Option<Why> {
+    use sevenz_turbo::Error;
+    match error {
+        Error::EndHeaderTooLarge {
+            limit_bytes,
+            declared_bytes,
+        } => Some(Why::TooLarge {
+            needed: Some(*declared_bytes),
+            allowed: Some(*limit_bytes),
+        }),
+        Error::MaxMemLimited { max_kb, actaul_kb } => Some(Why::TooLarge {
+            needed: (*actaul_kb as u64).checked_mul(1024),
+            allowed: (*max_kb as u64).checked_mul(1024),
+        }),
+        // The folder's coders need more memory than a decode may hold.
+        Error::MemoryLimited {
+            limit_bytes,
+            required_bytes,
+        } => Some(Why::TooLarge {
+            needed: Some(*required_bytes),
+            allowed: Some(*limit_bytes),
+        }),
+        // Header allocations and windows refused before borrowing.
+        Error::LimitExceeded {
+            what: sevenz_turbo::Limit::MemoryBytes | sevenz_turbo::Limit::LentWindowBytes,
+            limit,
+            requested,
+        } => Some(Why::TooLarge {
+            needed: Some(*requested),
+            allowed: Some(*limit),
+        }),
+        _ => None,
+    }
+}
+
 pub(crate) fn sevenz(error: &sevenz_turbo::Error) -> Emit {
     use sevenz_turbo::{BlockErrorKind, Error};
+    if let Some(why) = sevenz_size(error) {
+        return Emit::Refuse(why);
+    }
     match error {
         // A decode that fails under a candidate key, or a checksum of an
         // enciphered folder that fails, says the key or the bytes are wrong,
@@ -76,24 +116,6 @@ pub(crate) fn sevenz(error: &sevenz_turbo::Error) -> Emit {
         Error::ChecksumVerificationFailed | Error::NextHeaderCrcMismatch | Error::Corrupted(_) => {
             DAMAGED
         }
-        // The folder's coders need more memory than a decode may hold.
-        Error::MemoryLimited {
-            limit_bytes,
-            required_bytes,
-        } => Emit::Refuse(Why::TooLarge {
-            needed: Some(*required_bytes),
-            allowed: Some(*limit_bytes),
-        }),
-        // Or a window over the most the run's lender lends, refused before
-        // the lender was asked.
-        Error::LimitExceeded {
-            what: sevenz_turbo::Limit::MemoryBytes | sevenz_turbo::Limit::LentWindowBytes,
-            limit,
-            requested,
-        } => Emit::Refuse(Why::TooLarge {
-            needed: Some(*requested),
-            allowed: Some(*limit),
-        }),
         // A window the run's lender refused: a filesystem's refusal asks for
         // the window in RAM, any other stands.
         Error::WindowAllocatorFailed { bytes, error } => {

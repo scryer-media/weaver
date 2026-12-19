@@ -21,6 +21,41 @@ use crate::{
     type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
 };
 
+/// Session places for a test's connections, more than any test opens.
+pub(crate) fn slots() -> Arc<crate::connection_slots::ConnectionSlots> {
+    Arc::new(crate::connection_slots::ConnectionSlots::new(
+        1 << 16,
+        0,
+        std::num::NonZeroU32::MAX,
+    ))
+}
+
+/// A metadata hook the test answers: what the fetch learned comes on the
+/// receiver, and the hook returns what is sent on the sender. A dropped
+/// sender fails the add.
+pub(crate) fn gated_hook() -> (
+    crate::MetadataHook,
+    tokio::sync::oneshot::Receiver<crate::FetchedMetadata>,
+    tokio::sync::oneshot::Sender<anyhow::Result<crate::AfterMetadata>>,
+) {
+    let (learned_tx, learned_rx) = tokio::sync::oneshot::channel();
+    let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+    let hook: crate::MetadataHook = Box::new(move |learned| {
+        Box::pin(async move {
+            let _ = learned_tx.send(learned);
+            answer_rx
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the test let go of the hook")))
+        })
+    });
+    (hook, learned_rx, answer_tx)
+}
+
+/// A metadata hook that answers `after` at once.
+pub(crate) fn answering_hook(after: crate::AfterMetadata) -> crate::MetadataHook {
+    Box::new(move |_| Box::pin(async move { Ok(after) }))
+}
+
 /// The kernel sockets of a session bound to no device.
 pub(crate) fn sockets() -> KernelSockets {
     KernelSockets::new(None).expect("kernel sockets on no device")

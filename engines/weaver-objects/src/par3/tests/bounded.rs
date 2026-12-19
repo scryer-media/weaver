@@ -101,7 +101,7 @@ fn pieces(
     spans: &[(VolumeIndex, ByteRange)],
     limits: ScanLimits,
 ) -> Vec<Inventory> {
-    let mut read = volumes::read(spans.to_vec(), limits, MAX_SETS, store);
+    let mut read = volumes::read(spans.to_vec(), limits, MAX_SETS, u64::MAX, store);
     for payloads in &mut read.payloads {
         payloads.check(&read.volumes, u64::MAX, store);
     }
@@ -380,7 +380,13 @@ fn a_packet_too_long_to_hold_authenticates_as_one_read_whole() {
         spans.push((volume, ByteRange::new(0, bytes.len() as u64)));
         store.volumes.insert(volume, bytes.clone());
     }
-    let located = volumes::read(spans.clone(), ScanLimits::default(), MAX_SETS, &mut store);
+    let located = volumes::read(
+        spans.clone(),
+        ScanLimits::default(),
+        MAX_SETS,
+        u64::MAX,
+        &mut store,
+    );
     let rows = located.payloads[0].recovery.len();
     assert_eq!(rows, 4);
     // Damage inside the second and the last block's bytes.
@@ -416,6 +422,7 @@ fn a_packet_too_long_to_hold_authenticates_as_one_read_whole() {
             spans.clone(),
             ScanLimits::default(),
             MAX_SETS,
+            u64::MAX,
             &mut measured,
         );
         measured.longest = 0;

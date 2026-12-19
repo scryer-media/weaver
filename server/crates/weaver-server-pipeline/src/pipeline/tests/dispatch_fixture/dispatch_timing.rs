@@ -45,6 +45,7 @@ impl DispatchFixture {
             pressure_clear: true,
             repeated: None,
             works: vec![work],
+            hashing: None,
         });
         self.set_active_connections(1);
         self.set_job_active_connections(job_id, 1);
@@ -196,6 +197,7 @@ impl DispatchFixture {
                         completion_critical: false,
                         exclude_servers: weaver_nntp::ServerSet::from([]),
                         avoid_server: None,
+                        place: None,
                     },
                 )]),
                 outstanding_bytes: 256,

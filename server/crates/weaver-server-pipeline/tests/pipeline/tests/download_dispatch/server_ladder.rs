@@ -1091,7 +1091,10 @@ async fn a_requeued_article_sends_no_refused_server_back_over_the_queue() {
 // refusing its credentials (out of the policy for good), the restart
 // checkpoint coming into force with a progress article and lifting again, a
 // declared recovery index settling under a job whose payload waited for it,
-// and the cursor of a uuencoded file moving under a capped spool.
+// the cursor of a uuencoded file moving under a capped spool, and a file
+// ranked anew, which re-keys its items below the floors. A not-found goes
+// back to its place, below the floors of the servers that walked past it,
+// and is recorded there for any server that may take it.
 #[tokio::test]
 async fn the_scan_floors_hand_out_what_a_whole_walk_does() {
     let levels: Vec<(u32, bool)> = vec![(0, false), (0, false), (1, false), (2, true)];
@@ -1132,7 +1135,7 @@ async fn the_scan_floors_hand_out_what_a_whole_walk_does() {
                     password: None,
                     total_bytes: index.len() as u64 + 40 * 128,
                     category: None,
-                    metadata: vec![],
+                    metadata: Default::default(),
                     files: vec![
                         FileSpec {
                             filename: "00-index.par2".to_string(),
@@ -1183,8 +1186,11 @@ async fn the_scan_floors_hand_out_what_a_whole_walk_does() {
         let uu_file = held_segment(UUENCODED, 0, 0).file_id;
         pipeline.cap_uu_spool(uu_file);
         let mut rng = Lcg(0x001a_dde7_5eed);
+        // Its own stream, so the steps the others take stay as they were.
+        let mut ranks = Lcg(0x0157_4a2c);
         let mut handouts = Vec::new();
-        let mut changes = [0usize; 7];
+        let mut changes = [0usize; 8];
+        let mut recorded = 0;
         for step in 0..900 {
             // Something a memo may depend on moves, about one step in four.
             match rng.below(16) {
@@ -1220,8 +1226,32 @@ async fn the_scan_floors_hand_out_what_a_whole_walk_does() {
                     pipeline.refuse_login(REFUSES_LATER).await;
                     changes[3] += 1;
                 }
+                // A job's file is ranked anew: its items are re-keyed, ahead
+                // of where the floors stand.
+                4 => {
+                    let job_id = jobs[ranks.below(2) as usize];
+                    let rank = ranks.below(3);
+                    if let Some(active) = pipeline.job_mut(job_id).articles.active_mut() {
+                        // The neutral priority every ordinary item is at.
+                        active.download_queue.rank_ordinary_file(
+                            held_segment(job_id, 0, 0).file_id,
+                            10,
+                            rank,
+                        );
+                    }
+                    changes[7] += 1;
+                }
                 _ => {}
             }
+            recorded = jobs.iter().fold(recorded, |most, job_id| {
+                most.max(
+                    pipeline
+                        .job(*job_id)
+                        .articles
+                        .download_queue()
+                        .map_or(0, DownloadQueue::recorded_below_floors),
+                )
+            });
             let server = rng.below(levels.len() as u32) as usize;
             let want = 1 + rng.below(6) as usize;
             let works = pipeline.ask(server, want);
@@ -1270,6 +1300,10 @@ async fn the_scan_floors_hand_out_what_a_whole_walk_does() {
         assert!(
             changes.iter().all(|count| *count > 0),
             "every kind of change was made: {changes:?}"
+        );
+        assert!(
+            floors_off || recorded > 0,
+            "items were put in below a floor and recorded there"
         );
         runs.push((handouts, pipeline.lost_articles()));
     }

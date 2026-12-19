@@ -103,7 +103,8 @@ fn detect_deployment(
 }
 
 const fn current_operating_system() -> OperatingSystem {
-    if cfg!(target_os = "linux") {
+    // Android is Linux underneath: it re-executes in place the same way.
+    if cfg!(any(target_os = "linux", target_os = "android")) {
         OperatingSystem::Linux
     } else if cfg!(target_os = "macos") {
         OperatingSystem::Macos

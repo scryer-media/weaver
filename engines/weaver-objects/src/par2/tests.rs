@@ -9,6 +9,7 @@ mod countless_names;
 mod cross_sets;
 mod early_refusals;
 mod facts;
+mod hashing;
 #[cfg(unix)]
 mod measure;
 mod past_hole;
@@ -3028,4 +3029,84 @@ fn a_repair_works_in_the_memory_its_grant_names() {
         super::REPAIR_MEMORY_LIMIT
     );
     assert_eq!(super::REPAIR_MEMORY_LIMIT, 128 << 20);
+}
+
+// The set over one file, beside that file at the root and a tar holding
+// another of its name; when `share`, the tar's is given the id of the
+// root's.
+fn moving(share: bool) -> crate::testing::Moving {
+    let body = payload(313, 3 * BLOCK as usize);
+    let sets = par2_set("set", &[("payload.bin", &body)], BLOCK, 2, 1);
+    let fillers = if share { sets.len() } else { 0 };
+    crate::testing::set_beside_tar(&sets, "payload.bin", &body, fillers)
+}
+
+// A set moved into another namespace binds that namespace's members, even
+// when its generation is the one the set last saw where it was posted.
+#[test]
+fn a_set_moved_into_a_namespace_at_the_same_generation_binds_its_members() {
+    let mut job = moving(false);
+    assert_ne!(job.posted, job.moved);
+    job.bind_then_move(false);
+    assert_eq!(job.covered(), vec![job.moved]);
+}
+
+// A set moved while it is out on loan hears it as it is taken back, and
+// its next bind reads the new namespace whole.
+#[test]
+fn a_set_moved_while_lent_binds_its_new_namespace_whole_once_back() {
+    let mut job = moving(false);
+    assert_ne!(job.posted, job.moved);
+    job.bind_then_move(true);
+    assert_eq!(job.covered(), vec![job.moved]);
+}
+
+// A set whose namespace goes is homed where it was posted again, and binds
+// that namespace's members, even at the generation it last saw.
+#[test]
+fn a_set_whose_namespace_goes_binds_where_it_was_posted_again() {
+    let mut job = moving(false);
+    assert_ne!(job.posted, job.moved);
+    let at = job.tree.namespace(job.store).expect("the tar").generation();
+    let seen = job.bind_at(at, job.posted);
+    job.tree.move_recovery(job.set, job.store);
+    let moved = job.moved;
+    let seen = job.bind_at(seen + 100, moved);
+    assert_eq!(job.covered(), vec![job.moved]);
+    job.retract_tar();
+    let posted = job.posted;
+    assert_eq!(job.bind_at(seen, posted), seen, "the generations meet");
+    assert_eq!(job.covered(), vec![job.posted]);
+}
+
+// A refusal of a member where the set was posted does not count against
+// the member of the same id where it moved.
+#[test]
+fn a_refusal_where_the_set_was_posted_does_not_count_where_it_moved() {
+    let mut job = moving(true);
+    assert_eq!(job.posted, job.moved, "the two files share an id");
+    let posted = job.posted;
+    job.bind_at(0, posted);
+    job.tree
+        .refuse(job.set, posted, ByteRange::new(0, 3 * BLOCK));
+    let outcome = |job: &crate::testing::Moving| {
+        job.tree
+            .recovery(job.set)
+            .expect("a recovery object")
+            .outcome()
+    };
+    assert!(
+        matches!(outcome(&job), Some(RepairOutcome::Impossible { .. })),
+        "{:?}",
+        outcome(&job)
+    );
+    job.tree.move_recovery(job.set, job.store);
+    let moved = job.moved;
+    job.bind_at(0, moved);
+    assert_eq!(job.covered(), vec![job.moved]);
+    assert!(
+        !matches!(outcome(&job), Some(RepairOutcome::Impossible { .. })),
+        "{:?}",
+        outcome(&job)
+    );
 }

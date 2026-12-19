@@ -9,7 +9,7 @@ use super::*;
 // `x86_final_state_after_block` for the no-dot case: a decoded window ends
 // mid-line (`None`) unless its final byte is an unescaped `\r` (`Cr`), an
 // unescaped `=` (`Eq`), or the `\n` of a trailing `\r\n` (`CrLf`).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 pub(super) fn span_end_state(win: &[u8], fixed_eq: u64, dot_unstuffing: bool) -> DecoderState {
     const LAST: u64 = 1u64 << 63;
@@ -55,7 +55,7 @@ pub(super) fn span_end_state(win: &[u8], fixed_eq: u64, dot_unstuffing: bool) ->
     DecoderState::None
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 pub(super) fn x86_block_entry_flags(
     input: &[u8],
@@ -80,7 +80,7 @@ pub(super) fn x86_block_entry_flags(
     Some((esc_first, dot0))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 pub(super) fn x86_dot_start_mask(input: &[u8], src: usize, line_start: u64, escaped: u64) -> u64 {
     let mut candidates = line_start & !escaped;
@@ -95,7 +95,7 @@ pub(super) fn x86_dot_start_mask(input: &[u8], src: usize, line_start: u64, esca
     dot_start
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn x86_final_state_after_block(
@@ -137,7 +137,7 @@ pub(super) fn x86_final_state_after_block(
 //
 // Returns `true` when the head itself reached an end marker, in which case the
 // caller must return immediately with `*src`/`*dst`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(super) fn x86_search_end_head(
     input: &[u8],
@@ -175,7 +175,7 @@ pub(super) fn x86_search_end_head(
 // Offsets reported by the sliced kernel are slice-relative, so a
 // `MalformedEscape` position has to be shifted by the head-consumed count
 // (same rule as the NEON driver's `map_err`).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(super) fn x86_fold_head(
     outcome: Result<KernelOutcome, YencError>,
@@ -203,7 +203,7 @@ pub(super) fn x86_fold_head(
 // `None` WITHOUT consulting byte 1 — the oracle's `if(src[0]=='.') return mask
 // & 1;` returns unconditionally. `src + 1 < input.len()` is guaranteed by every
 // caller's loop bound.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(super) fn x86_break_state(input: &[u8], src: usize, mask: u64, esc_first: u64) -> DecoderState {
     if esc_first != 0 {
@@ -219,7 +219,7 @@ pub(super) fn x86_break_state(input: &[u8], src: usize, mask: u64, esc_first: u6
     DecoderState::None
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) type DecodeBlock64 = unsafe fn(
     &[u8],
     usize,
@@ -230,7 +230,7 @@ pub(super) type DecodeBlock64 = unsafe fn(
     bool,
 ) -> Result<Option<usize>, YencError>;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) unsafe fn decode_kernel_simd64(
     input: &[u8],
     output: &mut [u8],
@@ -295,19 +295,22 @@ pub(super) unsafe fn decode_kernel_simd64(
     })
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(super) fn dispatch_x86_decode_normal_run() -> DecodeRunFn {
     use std::sync::OnceLock;
 
     static DISPATCH: OnceLock<DecodeRunFn> = OnceLock::new();
     *DISPATCH.get_or_init(|| {
+        // The AVX-512 run is built for x86-64 only.
+        #[cfg(target_arch = "x86_64")]
         if is_x86_feature_detected!("avx512bw")
             && is_x86_feature_detected!("avx512f")
             && is_x86_feature_detected!("avx2")
         {
-            decode_normal_run_avx512_dispatch
-        } else if is_x86_feature_detected!("avx2") {
+            return decode_normal_run_avx512_dispatch as DecodeRunFn;
+        }
+        if is_x86_feature_detected!("avx2") {
             decode_normal_run_avx2_dispatch
         } else if is_x86_feature_detected!("avx") {
             decode_normal_run_avx_dispatch
@@ -321,13 +324,13 @@ pub(super) fn dispatch_x86_decode_normal_run() -> DecodeRunFn {
     })
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) fn x86_prefers_sse2_over_ssse3() -> bool {
     let (family, model) = x86_cpu_family_model();
     x86_family_model_prefers_sse2_over_ssse3(family, model)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) fn x86_family_model_prefers_sse2_over_ssse3(family: u32, model: u32) -> bool {
     matches!(
         (family, model),
@@ -341,13 +344,13 @@ pub(super) fn x86_family_model_prefers_sse2_over_ssse3(family: u32, model: u32) 
     )
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) fn x86_prefers_ssse3_over_sse41() -> bool {
     let (family, model) = x86_cpu_family_model();
     x86_family_model_prefers_ssse3_over_sse41(family, model)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) fn x86_family_model_prefers_ssse3_over_sse41(family: u32, model: u32) -> bool {
     matches!(
         (family, model),
@@ -357,22 +360,22 @@ pub(super) fn x86_family_model_prefers_ssse3_over_sse41(family: u32, model: u32)
     )
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) fn x86_cpu_family_model() -> (u32, u32) {
-    use std::arch::x86_64::__cpuid;
+    use crate::x86_arch::__cpuid;
 
     let leaf = __cpuid(1);
     x86_cpu_family_model_from_eax(leaf.eax)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(super) fn x86_cpu_family_model_from_eax(eax: u32) -> (u32, u32) {
     let family = ((eax >> 8) & 0xf) + ((eax >> 16) & 0xff0);
     let model = ((eax >> 4) & 0xf) + ((eax >> 12) & 0xf0);
     (family, model)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(super) fn decode_normal_run_sse2_dispatch(
     input: &[u8],
@@ -383,7 +386,7 @@ pub(super) fn decode_normal_run_sse2_dispatch(
     unsafe { decode_normal_run_sse2(input, start, output, dst_start) }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(super) fn decode_normal_run_ssse3_dispatch(
     input: &[u8],
@@ -394,7 +397,7 @@ pub(super) fn decode_normal_run_ssse3_dispatch(
     unsafe { decode_normal_run_ssse3(input, start, output, dst_start) }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(super) fn decode_normal_run_avx_dispatch(
     input: &[u8],
@@ -405,7 +408,7 @@ pub(super) fn decode_normal_run_avx_dispatch(
     unsafe { decode_normal_run_avx(input, start, output, dst_start) }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(super) fn decode_normal_run_avx2_dispatch(
     input: &[u8],

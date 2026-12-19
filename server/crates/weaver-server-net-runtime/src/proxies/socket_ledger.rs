@@ -69,6 +69,7 @@ pub fn usenet_socket_bytes() -> u64 {
         server: 0,
         leg: 0,
         probing: false,
+        direction: weaver_tunnel::pipe::NntpDirection::Download,
     }))
 }
 
@@ -91,6 +92,7 @@ pub struct TunnelSockets {
     pub nntp: usize,
     // The torrent sessions on the tunnel, one for each leg torrent routes use.
     pub torrent_sessions: usize,
+    pub webrtc: bool,
     // The SSH and HTTP/3 proxies above the tunnel, each holding one socket
     // in it that all its connections share.
     pub carriers: usize,
@@ -104,6 +106,7 @@ impl TunnelSockets {
             mtu,
             nntp: 0,
             torrent_sessions: 0,
+            webrtc: false,
             carriers: 0,
         }
     }
@@ -121,7 +124,18 @@ impl TunnelSockets {
     // datagram sockets, which they hold for their whole life and no
     // give-back can close.
     pub fn torrent_kept(&self) -> u64 {
-        self.torrent_sessions as u64 * torrent_session_bytes(self.mtu)
+        let sessions = self.torrent_sessions as u64;
+        let base = sessions * torrent_session_bytes(self.mtu);
+        if !self.webrtc {
+            return base;
+        }
+        // The primary shares a DHT or uTP slot. Up to four more ports
+        // disambiguate peers on the same address. Keep only whole ports
+        // that fit beside the route's mandatory sockets and overhead.
+        let port = datagram_bytes(self.mtu);
+        let room = WIREGUARD_INSTANCE_BYTES
+            .saturating_sub(overhead_bytes(self.mtu) + self.reserve() + base);
+        base + (sessions * 4).min(room / port) * port
     }
 
     // What the tunnel keeps apart from usenet: its overhead, the reserve,
@@ -239,7 +253,9 @@ pub fn socket_ledger(
     let mut carried: HashSet<(SessionPath, Vec<u32>)> = HashSet::new();
     for (consumer, route) in routes {
         let targets = match consumer {
-            Consumer::Server(id) => connections.get(id).map(|&count| {
+            // A posting route's connections share the server's one cap with
+            // its download route's, so both charge the server's count.
+            Consumer::Server(id) | Consumer::Post(id) => connections.get(id).map(|&count| {
                 let healthy = vec![true; route.legs.len()];
                 (
                     count,
@@ -274,7 +290,7 @@ pub fn socket_ledger(
                         Consumer::Torrent(_) => {
                             torrents.insert((key, TorrentSession::of(&leg.path, pooled)));
                         }
-                        Consumer::Server(id) => {
+                        Consumer::Server(id) | Consumer::Post(id) => {
                             if let Some((count, targets)) = &targets {
                                 let ask = if pooled || route.failover == Failover::Redistribute {
                                     *count

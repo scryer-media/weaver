@@ -39,6 +39,148 @@ async fn the_sender_of_a_bad_block_is_banned_once_the_piece_passes_and_the_other
     assert!(h.peers.piece_passed(h.piece(0)).is_empty());
 }
 
+// With `allow_multiple_connections_per_ip` on, the sender of the bad block
+// is banned by the endpoint of its entry, as libtorrent's flag sits on that
+// one `torrent_peer` (`torrent::ban_peer`, `peer_list::ban_peer`): the peer
+// at another port of its address stays connected, and a connection from
+// the address at another source port is taken, as `new_connection` matches
+// the source port. Once the setting is off the ban is read by its address,
+// as `new_connection` then finds the entry by address alone.
+#[tokio::test]
+async fn with_multiple_connections_per_ip_bad_data_bans_the_endpoint_of_its_entry() {
+    let opts = SessionOptions {
+        allow_multiple_connections_per_ip: true,
+        ..isolated_session_opts(false)
+    };
+    let h = Harness::build_on(
+        "smart_ban_endpoint",
+        0x00,
+        opts,
+        MemoryStorageFactory::default().clone_box(),
+    )
+    .await;
+    tokio::time::pause();
+    let (bad, mut bad_rx) = h.peer("127.0.0.1:6881");
+    let (sibling, mut sibling_rx) = h.peer("127.0.0.1:6882");
+    let (good, _good_rx) = h.peer("127.0.0.2:6881");
+    let (third, _third_rx) = h.peer("127.0.0.3:6881");
+
+    h.fail_shared(&bad, &good).await;
+    h.take(&third, 0);
+    for chunk in 0..CHUNKS_PER_PIECE {
+        h.send(&third, (0, chunk), false).await.unwrap();
+    }
+    assert!(h.missing_chunks(0).is_empty());
+    let banned: SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    assert!(h.peers.is_banned(banned));
+    assert!(!h.peers.is_address_banned(banned.ip()));
+    assert!(!h.peers.is_banned(sibling.addr.addr().unwrap()));
+    assert!(told_to_disconnect(&mut bad_rx));
+    assert!(!told_to_disconnect(&mut sibling_rx));
+    assert_eq!(h.resume_peers().banned, [peers::Ban::Endpoint(banned)]);
+    assert!(h.refused("127.0.0.1:6881"));
+    assert!(!h.refused("127.0.0.1:50000"));
+
+    h._session.set_allow_multiple_connections_per_ip(false);
+    assert!(h.peers.is_banned(sibling.addr.addr().unwrap()));
+    let (tx, _rx) = unbounded_channel();
+    assert_eq!(
+        h.peers
+            .add_incoming(
+                crate::peer_handle::PeerHandle::from(
+                    "127.0.0.1:50001".parse::<std::net::SocketAddr>().unwrap(),
+                ),
+                Id20::default(),
+                tx,
+                ConnectionKind::Tcp,
+                6881,
+            )
+            .err(),
+        Some(peers::IncomingRefused::Banned)
+    );
+}
+
+// A peer that sent a bad block and whose entry then moved to where it
+// listens, before the piece's check named whoever sent it, is still that
+// block's sender: the failure records the block, and strikes the peer,
+// under the entry that holds it now, and the pass bans it (libtorrent
+// changes the port of the one `torrent_peer` in place,
+// `peer_list::update_peer_port`; the smart ban finds the sender by its
+// address, `smart_ban_plugin::on_read_failed_block`).
+#[tokio::test]
+async fn a_sender_that_moved_before_its_piece_failed_is_struck_and_banned_where_it_is_listed() {
+    let h = Harness::new("smart_ban_moved_sender").await;
+    tokio::time::pause();
+    let (bad, _bad_rx) = h.peer("127.0.0.1:50000");
+    let listen: SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let (good, _good_rx) = h.peer("127.0.0.2:6881");
+    let (third, _third_rx) = h.peer("127.0.0.3:6881");
+
+    h.take(&bad, 0);
+    h.send(&bad, (0, 0), false).await.unwrap();
+    h.send(&bad, (0, 1), true).await.unwrap();
+    bad.on_i_am_choked().unwrap();
+    // The peer said where it listens, and its connection closed: its entry
+    // moves there, and the piece's record of who sent each block is not
+    // told, as when the piece was taken for its check before.
+    assert_eq!(h.peers.listens_at(bad.addr, listen), None);
+    h.peers.close(bad.addr, tokio::time::Instant::now(), false);
+    assert!(!h.knows("127.0.0.1:50000") && h.knows("127.0.0.1:6881"));
+
+    h.take(&good, 0);
+    h.send(&good, (0, 2), false).await.unwrap();
+    h.send(&good, (0, 3), false).await.unwrap();
+    assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
+    let moved = |p: &peer::Peer| {
+        let trust = p.trust();
+        (trust.points(), trust.hashfails(), trust.on_parole())
+    };
+    assert_eq!(h.peers.with_peer(listen.into(), moved), Some((-2, 1, true)));
+    assert!(!h.peers.is_address_banned(listen.ip()));
+
+    h.take(&third, 0);
+    for chunk in 0..CHUNKS_PER_PIECE {
+        h.send(&third, (0, chunk), false).await.unwrap();
+    }
+    assert!(h.missing_chunks(0).is_empty());
+    assert!(h.peers.is_address_banned(listen.ip()));
+    assert!(h.refused("127.0.0.1:50001"));
+    assert!(!h.banned(&good) && !h.banned(&third));
+}
+
+// A peer that sent blocks of a piece and whose entry then moved to where it
+// listens earns the piece's pass point on the entry that holds it now
+// (libtorrent credits the piece's `downloaders`, whose `torrent_peer` had
+// its port changed in place, `peer_list::update_peer_port`).
+#[tokio::test]
+async fn a_sender_that_moved_before_its_piece_passed_earns_the_point_where_it_is_listed() {
+    let h = Harness::new("pass_point_moved_sender").await;
+    tokio::time::pause();
+    let (moved, _moved_rx) = h.peer("127.0.0.1:50000");
+    let listen: SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let (other, _other_rx) = h.peer("127.0.0.2:6881");
+
+    h.take(&moved, 0);
+    h.send(&moved, (0, 0), false).await.unwrap();
+    h.send(&moved, (0, 1), false).await.unwrap();
+    moved.on_i_am_choked().unwrap();
+    assert_eq!(h.peers.listens_at(moved.addr, listen), None);
+    h.peers
+        .close(moved.addr, tokio::time::Instant::now(), false);
+    assert!(!h.knows("127.0.0.1:50000") && h.knows("127.0.0.1:6881"));
+
+    h.take(&other, 0);
+    h.send(&other, (0, 2), false).await.unwrap();
+    h.send(&other, (0, 3), false).await.unwrap();
+    assert!(h.missing_chunks(0).is_empty());
+    let trust = |p: &peer::Peer| {
+        let trust = p.trust();
+        (trust.points(), trust.hashfails(), trust.on_parole())
+    };
+    assert_eq!(h.peers.with_peer(listen.into(), trust), Some((1, 0, false)));
+    assert_eq!(h.trust(&other), (1, 0, false));
+}
+
 #[tokio::test]
 async fn the_sole_sender_of_a_failed_piece_is_banned_at_once() {
     let h = Harness::new("sole_sender_banned").await;
@@ -56,6 +198,97 @@ async fn the_sole_sender_of_a_failed_piece_is_banned_at_once() {
     assert!(told_to_disconnect(&mut rx));
     assert!(h.refused("127.0.0.1:50000"));
     assert!(!h.refused("127.0.0.2:6881"));
+}
+
+impl Harness {
+    /// A v1 torrent live, of a file "a" that ends 1000 bytes into the
+    /// second block of piece 1, a pad file to the end of that piece, and
+    /// a file "b" of piece 2; nothing had, and no peers. Blocks 2 and 3
+    /// of piece 1 are padding alone.
+    async fn v1_padded(name: &str) -> Self {
+        use crate::core::v2_test_torrent::{bstr, payload};
+        use crate::sha1w::{ISha1, Sha1};
+
+        let piece = PIECE_LENGTH as usize;
+        let a = payload(piece + CHUNK_SIZE as usize + 1000, 1);
+        let b = payload(piece, 2);
+        let pad = 2 * piece - a.len();
+        let mut content = a.clone();
+        content.resize(2 * piece, 0);
+        content.extend_from_slice(&b);
+        let pieces: Vec<u8> = content
+            .chunks(piece)
+            .flat_map(|data| {
+                let mut h = Sha1::new();
+                h.update(data);
+                h.finish()
+            })
+            .collect();
+        let mut info = b"d5:filesl".to_vec();
+        info.extend_from_slice(format!("d6:lengthi{}e4:pathl1:aee", a.len()).as_bytes());
+        info.extend_from_slice(format!("d4:attr1:p6:lengthi{pad}e4:pathl4:.pad").as_bytes());
+        info.extend(bstr(pad.to_string().as_bytes()));
+        info.extend_from_slice(b"ee");
+        info.extend_from_slice(format!("d6:lengthi{}e4:pathl1:bee", b.len()).as_bytes());
+        info.extend_from_slice(b"e4:name4:test12:piece length");
+        info.extend_from_slice(format!("i{PIECE_LENGTH}e6:pieces").as_bytes());
+        info.extend(bstr(&pieces));
+        info.extend_from_slice(b"e");
+        let mut torrent = b"d4:info".to_vec();
+        torrent.extend_from_slice(&info);
+        torrent.extend_from_slice(b"e");
+
+        let out = TempDir::with_prefix(name).unwrap();
+        let session = Session::new_with_opts(out.path().into(), isolated_session_opts(false))
+            .await
+            .unwrap();
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent),
+                Some(AddTorrentOptions {
+                    storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                    checkpoint: Some(crate::Checkpoint::pieces(BF::from_boxed_slice(
+                        vec![0u8].into_boxed_slice(),
+                    ))),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        Self {
+            live: handle.live().unwrap(),
+            content,
+            _session: session,
+            _torrent: None,
+            _out: out,
+        }
+    }
+}
+
+// libtorrent torrent::piece_failed counts the senders of a piece's
+// payload blocks alone (piece_picker::payload_blocks_in_piece): a peer
+// that sent every block of payload of a padded piece is the only sender
+// of it, and known bad.
+#[tokio::test]
+async fn the_sole_sender_of_a_failed_padded_piece_is_banned_at_once() {
+    let h = Harness::v1_padded("sole_sender_padded").await;
+    tokio::time::pause();
+    let (peer, mut rx) = h.peer("127.0.0.1:6881");
+
+    h.take(&peer, 1);
+    for chunk in 0..2 {
+        h.send(&peer, (1, chunk), true).await.unwrap();
+    }
+
+    assert!(!h.have(1));
+    assert_eq!(h.get_failed_bytes(), u64::from(PIECE_LENGTH));
+    assert_eq!(h.trust(&peer), (-2, 1, true));
+    assert!(h.banned(&peer));
+    assert!(told_to_disconnect(&mut rx));
+    assert!(h.refused("127.0.0.1:50000"));
 }
 
 // libtorrent torrent::piece_failed adds the piece's size to the failed
@@ -154,8 +387,9 @@ async fn a_block_cut_short_by_a_pause_counts_as_redundant_once() {
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
+        opened_by_peer: true,
         kind: ConnectionKind::Tcp,
-        addr: sock("192.0.2.1:6881"),
+        peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -198,8 +432,9 @@ async fn the_end_of_a_run_waits_for_its_connections_to_count_the_block_they_were
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
+        opened_by_peer: true,
         kind: ConnectionKind::Tcp,
-        addr: sock("192.0.2.1:6881"),
+        peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -249,8 +484,9 @@ async fn a_torrent_paused_mid_piece_announces_the_payload_it_received() {
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
+        opened_by_peer: true,
         kind: ConnectionKind::Tcp,
-        addr: sock("192.0.2.1:6881"),
+        peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -649,6 +885,120 @@ async fn a_block_write_that_finds_no_room_is_fetched_again_after_upload_mode() {
     assert_eq!(h.missing_chunks(0), vec![1, 2, 3]);
 }
 
+// A block whose write fails is given back and asked for again, and its
+// piece with it, as if no block of it had arrived (libtorrent
+// `peer_connection::on_disk_write_complete`: `piece_picker::write_failed`,
+// then `async_clear_piece` and `piece_picker::restore_piece` naming no
+// block).
+#[tokio::test]
+async fn a_block_whose_write_fails_is_asked_again_with_its_piece() {
+    let storage = RefusingStorageFactory::default();
+    let h = Harness::build_on(
+        "write_fails_restores",
+        0x00,
+        isolated_session_opts(false),
+        storage.clone_box(),
+    )
+    .await;
+    tokio::time::pause();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+
+    h.take(&peer, 0);
+    h.send(&peer, (0, 0), false).await.unwrap();
+    assert_eq!(h.missing_chunks(0), vec![1, 2, 3]);
+    storage.no_room_writes.store(1, Ordering::SeqCst);
+    h.send(&peer, (0, 1), false).await.unwrap();
+    assert!(h.upload_mode());
+    assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
+    assert_eq!(h.queued_pieces(), vec![0, 1]);
+
+    h.wait_for_upload_mode(false).await;
+    h.take(&peer, 0);
+    let asked: Vec<u32> = h
+        .lock_read("test")
+        .get_pieces()
+        .unwrap()
+        .chunks_to_request(h.piece(0), peer.addr)
+        .map(|c| c.chunk_index)
+        .collect();
+    assert_eq!(asked, vec![0, 1, 2, 3]);
+}
+
+// A piece whose last block's write fails is restored as if none of it had
+// arrived (`piece_picker::restore_piece`): no peer is told it is had, and a
+// request for a block of it, one that was written included, is refused,
+// while a piece the torrent has is served (libtorrent
+// `peer_connection::incoming_request` rejects a piece it does not have).
+#[tokio::test]
+async fn a_piece_whose_write_fails_is_told_to_no_peer_and_served_to_none() {
+    let storage = RefusingStorageFactory::default();
+    let add = AddTorrentOptions {
+        storage_factory: Some(storage.clone_box()),
+        ..Default::default()
+    };
+    // Three pieces, the last had.
+    let h = Harness::build_added(
+        "write_fails_unserved",
+        3,
+        0x20,
+        isolated_session_opts(false),
+        add,
+    )
+    .await;
+    tokio::time::pause();
+    let (fetcher, _fetcher_rx) = h.peer_with("127.0.0.1:6881", &[0]).await;
+    let (leecher, mut leecher_rx) = h.peer_with("127.0.0.3:6881", &[]).await;
+    h.speak_fast(&leecher);
+    let leecher = &leecher;
+    leecher
+        .on_received_message(Message::Interested)
+        .await
+        .unwrap();
+    // What the leecher is sent, past its allowed fast set.
+    async fn told(rx: &mut PeerRx) -> Sent {
+        loop {
+            match next_sent(rx).await {
+                Sent::AllowedFast(_) => {}
+                sent => return sent,
+            }
+        }
+    }
+    assert_eq!(told(&mut leecher_rx).await, Sent::Unchoke);
+
+    h.take(&fetcher, 0);
+    for chunk in 0..CHUNKS_PER_PIECE - 1 {
+        h.send(&fetcher, (0, chunk), false).await.unwrap();
+    }
+    storage.no_room_writes.store(1, Ordering::SeqCst);
+    h.send(&fetcher, (0, CHUNKS_PER_PIECE - 1), false)
+        .await
+        .unwrap();
+    assert!(!h.have(0));
+    assert_eq!(
+        h.missing_chunks(0),
+        (0..CHUNKS_PER_PIECE).collect::<Vec<_>>()
+    );
+    for msg in messages_sent(&mut leecher_rx) {
+        assert!(!matches!(msg, Message::Have(0)), "{msg:?}");
+    }
+
+    for chunk in [0, CHUNKS_PER_PIECE - 1] {
+        leecher
+            .on_received_message(Message::Request(request(0, chunk)))
+            .await
+            .unwrap();
+        assert_eq!(
+            told(&mut leecher_rx).await,
+            Sent::Reject(0, chunk * CHUNK_SIZE)
+        );
+    }
+    leecher
+        .on_received_message(Message::Request(request(2, 0)))
+        .await
+        .unwrap();
+    assert_eq!(told(&mut leecher_rx).await, Sent::Block(2, 0));
+}
+
 // A torrent added with `owner_wakes_full_disk` whose write found no room
 // stays in upload mode past `optimistic_disk_retry`, serving what it has,
 // until its owner says room was made; then it asks again. Weaver's own: its
@@ -803,7 +1153,7 @@ async fn a_seed_let_go_in_upload_mode_is_dialled_at_once_when_it_ends() {
     assert!(candidate.as_mut().now_or_never().is_some());
     assert_eq!(tokio::time::Instant::now(), now);
     assert_eq!(
-        h.peers.connect_next(now).map(|(addr, ..)| addr),
+        h.peers.connect_next(now).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
 }
@@ -841,7 +1191,7 @@ async fn a_seed_let_go_in_upload_mode_and_closed_after_it_ends_is_dialled_at_onc
         None
     );
     assert_eq!(
-        h.peers.connect_next(now).map(|(addr, ..)| addr),
+        h.peers.connect_next(now).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
 }
@@ -957,8 +1307,10 @@ impl Harness {
         let dir =
             crate::tests::test_util::create_default_random_dir_with_torrents(2, size, Some(name));
         let torrent = crate::create_torrent(
+            crate::SourceReads::AtOnce,
             dir.path(),
             crate::CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
                 piece_length: Some(PIECE_LENGTH),
                 ..Default::default()
             },
@@ -966,8 +1318,7 @@ impl Harness {
         )
         .await
         .unwrap()
-        .as_bytes()
-        .unwrap();
+        .torrent_bytes();
         let torrent = TestTorrent {
             dir,
             torrent,

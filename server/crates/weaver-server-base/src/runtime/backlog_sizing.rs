@@ -71,10 +71,11 @@ impl BacklogSizing {
 // when there is one.
 pub fn backlog_memory_ceiling_bytes(profile: &SystemProfile) -> usize {
     let available_bytes = profile.memory.available_bytes.max(256 * 1024 * 1024);
-    match profile.memory.cgroup_limit {
-        Some(cgroup_limit) => available_bytes.min(cgroup_limit) as usize,
-        None => available_bytes as usize,
-    }
+    let ceiling = match profile.memory.cgroup_limit {
+        Some(cgroup_limit) => available_bytes.min(cgroup_limit),
+        None => available_bytes,
+    };
+    usize::try_from(ceiling).unwrap_or(usize::MAX)
 }
 
 // The decoded bytes that may be parked in memory outside the volume writers
@@ -112,22 +113,29 @@ pub fn decode_backlog_bytes(
 ) -> usize {
     const DECODE_BACKLOG_BASE_MULTIPLIER: usize = 3;
     const DECODE_BACKLOG_MEMORY_FRACTION: usize = 8;
-    const DECODE_BACKLOG_MAX_BYTES: usize = 4 * 1024 * 1024 * 1024;
+    const DECODE_BACKLOG_MAX_BYTES: u64 = 4 << 30;
 
     // A full download wave (every lane's leased runway decoding at once) must
     // fit under the soft limit on machines with memory to spare, or the
     // pressure latch cycles on every wave; scale the budget with available
     // memory instead of pinning it to the tier's base size alone.
     let scaled = memory_ceiling_bytes / 12;
-    let memory_cap = (memory_ceiling_bytes / DECODE_BACKLOG_MEMORY_FRACTION)
-        .max(write_backlog_bytes)
-        .min(DECODE_BACKLOG_MAX_BYTES);
+    let memory_cap = at_most(
+        (memory_ceiling_bytes / DECODE_BACKLOG_MEMORY_FRACTION).max(write_backlog_bytes),
+        DECODE_BACKLOG_MAX_BYTES,
+    );
     let target = backlog_base_bytes
         .saturating_mul(DECODE_BACKLOG_BASE_MULTIPLIER)
         .max(scaled)
         .max(write_backlog_bytes);
 
     target.min(memory_cap).max(1)
+}
+
+// `bytes`, no more than `limit`. A limit past the address space bounds
+// nothing.
+pub fn at_most(bytes: usize, limit: u64) -> usize {
+    usize::try_from(limit).map_or(bytes, |limit| bytes.min(limit))
 }
 
 #[cfg(test)]

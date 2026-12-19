@@ -454,6 +454,400 @@ async fn a_v2_torrent_is_added_and_found_by_either_hash() {
     assert_eq!(stored.infohash_v2, Some([0xab; 32]));
 }
 
+// The bytes of a query value's percent-encoding.
+fn percent_decoded(value: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte == b'%' && after.len() >= 2 {
+            let hex = std::str::from_utf8(&after[..2]).unwrap();
+            bytes.push(u8::from_str_radix(hex, 16).unwrap());
+            rest = &after[2..];
+        } else {
+            bytes.push(byte);
+            rest = after;
+        }
+    }
+    bytes
+}
+
+// What a gated tracker heard: each announce's info hash and its event, ""
+// for none, in order.
+type Heard = tokio::sync::watch::Receiver<Vec<(Vec<u8>, String)>>;
+
+// A tracker on loopback that answers every announce once its gate holds
+// the compact peers to name: its port, the gate, and what it heard.
+async fn gated_tracker() -> (u16, tokio::sync::watch::Sender<Option<Vec<u8>>>, Heard) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (gate, opened) = tokio::sync::watch::channel(None::<Vec<u8>>);
+    let (heard, hearing) = tokio::sync::watch::channel(Vec::new());
+    let heard = Arc::new(heard);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let heard = Arc::clone(&heard);
+            let mut opened = opened.clone();
+            tokio::spawn(async move {
+                // A connection closed before its request is no announce.
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => request.extend_from_slice(&buf[..read]),
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let query = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split(' ').nth(1))
+                    .and_then(|path| path.split_once('?'))
+                    .map_or_default(|(_, query)| query.to_owned());
+                let field = |name: &str| {
+                    query
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                        .unwrap_or_default()
+                };
+                let hash = percent_decoded(field("info_hash"));
+                let event = field("event").to_owned();
+                heard.send_modify(|heard| heard.push((hash, event)));
+                let Ok(peers) = opened
+                    .wait_for(Option::is_some)
+                    .await
+                    .map(|peers| peers.clone())
+                else {
+                    return;
+                };
+                let peers = peers.unwrap_or_default();
+                let mut body = format!("d8:intervali1800e5:peers{}:", peers.len()).into_bytes();
+                body.extend_from_slice(&peers);
+                body.push(b'e');
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&[head.as_bytes(), &body].concat()).await;
+            });
+        }
+    });
+    (port, gate, hearing)
+}
+
+// A magnet fetching its metainfo from a gated tracker the operator names.
+struct Fetching {
+    job_id: JobId,
+    gate: tokio::sync::watch::Sender<Option<Vec<u8>>>,
+    heard: Heard,
+}
+
+impl Fetching {
+    // Its tracker answers with `peers`; until then it answers nothing.
+    fn open(&self, peers: Vec<u8>) {
+        self.gate.send_replace(Some(peers));
+    }
+
+    // The events its tracker heard under the 20-byte `hash`, in order.
+    fn events(&self, hash: &[u8]) -> Vec<String> {
+        self.heard
+            .borrow()
+            .iter()
+            .filter(|(heard, _)| heard == hash)
+            .map(|(_, event)| event.clone())
+            .collect()
+    }
+
+    // The 20-byte hashes its tracker heard, each once, in order.
+    fn hashes(&self) -> Vec<Vec<u8>> {
+        let mut hashes: Vec<Vec<u8>> = Vec::new();
+        for (hash, _) in self.heard.borrow().iter() {
+            if !hashes.contains(hash) {
+                hashes.push(hash.clone());
+            }
+        }
+        hashes
+    }
+}
+
+// The magnet `xt` in `category` fetching its metainfo from a gated tracker
+// the operator names.
+async fn fetching_by(service: &TorrentService, xt: &str, category: Option<&str>) -> Fetching {
+    let (port, gate, heard) = gated_tracker().await;
+    let url = format!("http://127.0.0.1:{port}/announce");
+    let job_id = service
+        .add_opened(AddRequest {
+            paused: true,
+            category: category.map(str::to_owned),
+            ..request(AddSource::Magnet(format!(
+                "magnet:?xt={xt}&tr=http%3A%2F%2F127.0.0.1%3A{port}%2Fannounce"
+            )))
+        })
+        .await
+        .unwrap();
+    tracked(service, job_id, &url).await;
+    service.resume(job_id).await.unwrap();
+    Fetching {
+        job_id,
+        gate,
+        heard,
+    }
+}
+
+// Until the magnet's fetch has its tracker's answer to `started`.
+async fn started_answered(service: &TorrentService, job_id: JobId) {
+    let mut updates = service.updates(job_id);
+    loop {
+        let views = updates.next().await.torrents;
+        let tracker = views.first().and_then(|view| view.trackers.first());
+        if tracker.is_some_and(|tracker| tracker.status == TrackerStatus::Working) {
+            return;
+        }
+    }
+}
+
+// A peer on loopback holding the hybrid's metainfo and none of its pieces,
+// and its compact address.
+async fn hybrid_seeder(dir: &Path) -> (Arc<Session>, Vec<u8>) {
+    let (seeding, _) = sharing(dir, V2_HYBRID, &[]).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let mut compact = peer.ip().octets().to_vec();
+    compact.extend_from_slice(&peer.port().to_be_bytes());
+    (seeding, compact)
+}
+
+// A hybrid added once by each of its hashes, on one session or, with
+// `two_routes`, each on a route of its own: whichever metadata comes
+// first, the add by its v1 hash ends in history with the duplicate error,
+// and the add by its v2 hash is the one torrent left, holding both hashes.
+// Each add's tracker hears one `started` and one `stopped` under the hash
+// the add named: the v1 add's as it ends, the v2 add's as the service
+// stops.
+async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(v2_first: bool, two_routes: bool) {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let hashes = parse(V2_HYBRID).unwrap().hashes;
+    let (v1, v2) = (hashes.v1.unwrap(), hashes.v2.unwrap());
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    let category = two_routes.then(|| {
+        rig.routes.route(TorrentScope::Category(1), 2);
+        "tv"
+    });
+    rig.service.open().await.unwrap();
+    let by_v1 = fetching_by(&rig.service, &format!("urn:btih:{}", v1.as_string()), None).await;
+    let by_v2 = fetching_by(
+        &rig.service,
+        &format!("urn:btmh:1220{}", v2.as_string()),
+        category,
+    )
+    .await;
+    {
+        let live = rig.service.inner.live.lock().await;
+        let routes = (
+            live[&by_v1.job_id].route.key(),
+            live[&by_v2.job_id].route.key(),
+        );
+        assert_eq!(routes.0 != routes.1, two_routes, "{routes:?}");
+    }
+    let (by_v1, by_v2, v1_add, v2_add) = (by_v1.job_id, by_v2.job_id, by_v1, by_v2);
+    if v2_first {
+        v1_add.open(Vec::new());
+        started_answered(&rig.service, by_v1).await;
+        v2_add.open(seeder);
+    } else {
+        v1_add.open(seeder.clone());
+        rig.service.fetches_ended(1).await;
+        v2_add.open(seeder);
+    }
+    rig.service.fetches_ended(2).await;
+
+    let history = rig.db.get_job_history(by_v1.0).unwrap().unwrap();
+    assert_eq!(history.status, "failed");
+    assert_eq!(
+        history.error_message,
+        Some(weaver_torrent::AddEnded::Duplicate.to_string())
+    );
+    let stored = rig.db.get_torrent(by_v2).unwrap().unwrap_or_else(|| {
+        let ended = rig.db.get_job_history(by_v2.0).unwrap();
+        panic!("the v2 add ended: {:?}", ended.map(|row| row.error_message))
+    });
+    assert_eq!(
+        (stored.infohash_v1, stored.infohash_v2),
+        (Some(v1.0), Some(v2.0))
+    );
+    assert!(rig.db.get_torrent(by_v1).unwrap().is_none());
+    let left: Vec<JobId> = rig
+        .service
+        .torrents(None)
+        .await
+        .iter()
+        .map(|view| view.job_id)
+        .collect();
+    assert_eq!(left, [by_v2]);
+    rig.service.stop().await;
+    // Each add's tracker heard `started` and `stopped` under the hash it
+    // named. Under the other hash, which the add's announces take on once
+    // its metadata names both, it heard nothing, or `started`, then
+    // `stopped` only if that `started` was answered before the stop.
+    let (v1_hash, v2_hash) = (v1.0.to_vec(), v2.0[..20].to_vec());
+    for (add, own, other) in [(&v1_add, &v1_hash, &v2_hash), (&v2_add, &v2_hash, &v1_hash)] {
+        assert_eq!(add.events(own), ["started", "stopped"]);
+        let grown = add.events(other);
+        assert!(
+            ["", "started", "started stopped"].contains(&grown.join(" ").as_str()),
+            "{grown:?}"
+        );
+        assert!(add.hashes().iter().all(|hash| hash == own || hash == other));
+    }
+    seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add_when_its_metadata_comes_first() {
+    a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add_when_the_v1_metadata_comes_first() {
+    a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_added_by_each_hash_on_two_routes_goes_on_as_its_v2_add_when_its_metadata_comes_first()
+ {
+    a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_added_by_each_hash_on_two_routes_goes_on_as_its_v2_add_when_the_v1_metadata_comes_first()
+ {
+    a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(false, true).await;
+}
+
+// A paused magnet by the v1 hash `hex`, and those hashes.
+async fn paused_magnet(
+    service: &TorrentService,
+    hex: &str,
+) -> (JobId, weaver_torrent::core::InfoHashes) {
+    let job_id = service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(format!("magnet:?xt=urn:btih:{hex}")))
+        })
+        .await
+        .unwrap();
+    let hashes = weaver_torrent::core::InfoHashes {
+        v1: Some(hex.parse().unwrap()),
+        v2: None,
+    };
+    (job_id, hashes)
+}
+
+// The ended add's row still stored, out of the live torrents and never
+// on its way to history, as a lost history write leaves it: nothing more
+// comes of it in this run, and the add that goes on does not wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_add_whose_row_stays_stored_is_not_waited_for() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (ended, hashes) = paused_magnet(&rig.service, &"a1".repeat(20)).await;
+    let (going_on, _) = paused_magnet(&rig.service, &"a2".repeat(20)).await;
+    rig.service.inner.live.lock().await.remove(&ended);
+
+    rig.service.ended_as_duplicate(going_on, hashes).await;
+    assert!(rig.db.get_torrent(ended).unwrap().is_some());
+    rig.service.stop().await;
+}
+
+// The ended add being removed when the add that goes on finds it: failed
+// as a duplicate, which its removal keeps. A removal whose mark is then
+// refused fails it with that error, and the wait ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (ended, hashes) = paused_magnet(&rig.service, &"a3".repeat(20)).await;
+    let (going_on, _) = paused_magnet(&rig.service, &"a4".repeat(20)).await;
+
+    let (marking, at_mark) = tokio::sync::oneshot::channel();
+    let (let_mark, mark_released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.mark.set(marking, mark_released);
+    let removing = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.remove(ended, false).await }
+    });
+    at_mark.await.unwrap();
+    let waiting = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.ended_as_duplicate(going_on, hashes).await }
+    });
+    // Until the add that goes on has failed it, which its removal keeps.
+    while rig.service.inner.live.lock().await[&ended]
+        .failed_removing
+        .is_none()
+    {
+        tokio::task::yield_now().await;
+    }
+    assert!(!waiting.is_finished());
+
+    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    let_mark.send(()).unwrap();
+    let removed = removing.await.unwrap();
+    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    assert!(removed.is_err());
+    waiting.await.unwrap();
+
+    let history = rig.db.get_job_history(ended.0).unwrap().unwrap();
+    assert_eq!(history.status, "failed");
+    assert_eq!(
+        history.error_message,
+        Some(weaver_torrent::AddEnded::Duplicate.to_string())
+    );
+    assert!(rig.db.get_torrent(ended).unwrap().is_none());
+    rig.service.stop().await;
+}
+
+// The ended add's failure dropped by its caller after its torrent left the
+// live ones and before its job reached the finished jobs: the job is no
+// longer on its way, `retired` rings, and the add that goes on, waiting
+// for it, ends its wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_add_whose_failure_is_dropped_on_its_way_is_not_waited_for() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (ended, hashes) = paused_magnet(&rig.service, &"a5".repeat(20)).await;
+    let (going_on, _) = paused_magnet(&rig.service, &"a6".repeat(20)).await;
+
+    let (failing, at_fail) = tokio::sync::oneshot::channel();
+    let (_let_fail, fail_released) = tokio::sync::oneshot::channel::<()>();
+    rig.service.inner.holds.fail.set(failing, fail_released);
+    let failure = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.fail(ended, "cut short".to_owned()).await }
+    });
+    at_fail.await.unwrap();
+    let mut retired = rig.service.retired();
+    retired.borrow_and_update();
+    let waiting = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.ended_as_duplicate(going_on, hashes).await }
+    });
+
+    failure.abort();
+    assert!(failure.await.unwrap_err().is_cancelled());
+    retired.changed().await.unwrap();
+    waiting.await.unwrap();
+    // Never retired: its row stays stored, and nothing more comes of it.
+    assert!(rig.db.get_torrent(ended).unwrap().is_some());
+    rig.service.stop().await;
+}
+
 // The metainfo's own word on who made it, when, and why stays with the
 // torrent; a torrent without it says nothing.
 #[test]
@@ -664,6 +1058,140 @@ async fn a_magnet_removed_before_its_metainfo_leaves_no_directory() {
     rig.service.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webrtc_rule_edit_restarts_only_a_changed_fetch_on_the_same_route() {
+    use crate::settings::repository::SettingsRepositoryQueries;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let mut settings = rig.service.settings();
+    settings.torrent.webrtc = true;
+    settings.torrent.stun_server.clear();
+    rig.service.set_settings(settings).await;
+    rig.service.inner.sessions.settled().await;
+    let job = fetching_from(
+        &rig.service,
+        &"fb".repeat(20),
+        listener.local_addr().unwrap().port(),
+    )
+    .await;
+    let mut updates = rig.service.updates(job);
+    started_and_answered(&listener, &mut updates).await;
+    let attempts = || {
+        crate::torrents::service::locked(&rig.service.inner.holds.seams.resolve_tiers)
+            .iter()
+            .filter(|(id, _)| *id == job)
+            .count()
+    };
+    let mut rule = rig
+        .db
+        .insert_tracker_rule(
+            &TrackerRule {
+                name: "local".into(),
+                host_patterns: vec!["127.0.0.1".into()],
+                webrtc: Some(false),
+                ..Default::default()
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    for value in [Some(false), None] {
+        rule.webrtc = value;
+        rig.db.update_tracker_rule(&rule, EPOCH_MS).unwrap();
+        let before = attempts();
+        rig.service.reload_tracker_rules().await.unwrap();
+        rig.service.follow_routes().await;
+        assert_eq!(attempts(), before + 1);
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            let (stream, event) = heard_event(&listener).await;
+            events.push(event.unwrap());
+            answer_no_peers(stream).await;
+        }
+        events.sort();
+        assert_eq!(events, ["started", "stopped"]);
+        while !updates.next().await.torrents[0]
+            .trackers
+            .iter()
+            .any(|t| t.status == TrackerStatus::Working && !t.updating)
+        {}
+        rig.service.follow_routes().await;
+        assert_eq!(attempts(), before + 1);
+    }
+    drop(listener);
+    rig.service.stop().await;
+}
+
+// A batch edit may hold a magnet's turn when a settings change retires
+// its session. The fetch must be cancelled before the session goes away,
+// or the end of the session fails a still-wanted magnet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outdated_session_never_strands_a_fetch_under_an_intent_write() {
+    use super::magnet_metadata::{edits_waiting, waits_so_far};
+    use crate::torrents::metrics::FetchOutcome;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let job = fetching_from(&rig.service, &"ab".repeat(20), port).await;
+    let mut updates = rig.service.updates(job);
+    started_and_answered(&listener, &mut updates).await;
+
+    let mut settings = rig.service.settings();
+    settings.torrent.webrtc = true;
+    settings.torrent.stun_server.clear();
+    rig.service.set_settings(settings).await;
+    rig.service.inner.sessions.settled().await;
+    let key = rig.routes.plan(TorrentScope::Default).key;
+    assert!(rig.service.inner.sessions.outdated().await.contains(&key));
+
+    let (reached, at) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.intents.set(reached, released);
+    let service = rig.service.clone();
+    let pause = tokio::spawn(async move { service.pause(job).await });
+    at.await.unwrap();
+    let waits = waits_so_far(&rig.service);
+    let pass = rig.service.follow_routes();
+    tokio::pin!(pass);
+    let finished = tokio::select! {
+        () = &mut pass => true,
+        () = edits_waiting(&rig.service, waits + 1) => false,
+    };
+    assert!(
+        rig.service
+            .inner
+            .sessions
+            .running()
+            .await
+            .contains_key(&key)
+            || rig
+                .service
+                .metrics()
+                .fetches
+                .contains(&(FetchOutcome::Cancelled, 1)),
+        "a settings change closed the session under an active magnet"
+    );
+    go_on.send(()).unwrap();
+    pause.await.unwrap().unwrap();
+    if !finished {
+        pass.await;
+    }
+
+    let (stream, event) = heard_event(&listener).await;
+    assert_eq!(event.as_deref(), Some("stopped"));
+    answer_no_peers(stream).await;
+    rig.service.follow_routes().await;
+    rig.service.resume(job).await.unwrap();
+    started_and_answered(&listener, &mut updates).await;
+    drop(listener);
+    rig.service.stop().await;
+}
+
 // A magnet whose route changes while its metainfo is fetched ends that
 // fetch, which its old session lets go with `stopped`, and fetches again on
 // the new route's session.
@@ -860,7 +1388,7 @@ async fn a_magnets_selection_is_kept_with_its_metainfo() {
 }
 
 // The web seeds a torrent's run has, once the torrent is attached.
-async fn attached_seeds(service: &TorrentService, job_id: JobId) -> Vec<String> {
+pub(super) async fn attached_seeds(service: &TorrentService, job_id: JobId) -> Vec<String> {
     let mut published = service.inner.published.subscribe();
     loop {
         published.borrow_and_update();
@@ -969,6 +1497,57 @@ async fn a_magnets_web_seeds_are_stored_with_its_metainfo_and_kept_across_a_rest
     seeding.stop().await;
 }
 
+// The default scope's route on `db`: one ladder through the SOCKS5 proxy
+// on loopback `port`, which is handed each name to resolve. The proxy
+// runtime and the routes its sessions open on.
+pub(super) fn names_handed_to(
+    db: &Database,
+    port: u16,
+) -> (Arc<crate::proxies::ProxyRuntime>, Arc<dyn Routes>) {
+    use crate::proxies::{DnsProfile, DnsProfileKind, DnsTrust, DnsWho, Rung};
+
+    db.save_proxy_profile(&loopback_proxy(port)).unwrap();
+    // Names resolve at the proxy: the seed's host is handed to it.
+    let handed = db
+        .save_dns_profile(
+            DnsProfile {
+                kind: DnsProfileKind::Route,
+                id: 0,
+                name: "Proxy".into(),
+                who: DnsWho::Proxy,
+                transit: None,
+                trust: DnsTrust::AsSent,
+                server_list_id: None,
+                system_fallback: false,
+            },
+            true,
+        )
+        .unwrap();
+    db.save_proxy_routing_policy(
+        Consumer::Torrent(TorrentScope::Default),
+        &RoutingPolicy {
+            legs: vec![RouteLeg {
+                egress_id: SYSTEM_EGRESS_ID,
+                weight: 100,
+                path: LegPath::Ladder {
+                    rungs: vec![Rung::Proxy { id: 1 }],
+                    direct_fallback: false,
+                },
+            }],
+            dns_profile_id: Some(handed.id),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let proxies =
+        crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let routes: Arc<dyn Routes> = Arc::new(crate::torrents::sessions::NetworkRoutes::new(
+        Arc::clone(&proxies),
+        Duration::from_secs(30),
+    ));
+    (proxies, routes)
+}
+
 // A magnet's web seed, named by a public-looking host that the route's
 // exit resolves, is asked for the torrent's data once its metainfo is in
 // hand, and again after a restart reads the seed back from the stored
@@ -977,7 +1556,6 @@ async fn a_magnets_web_seeds_are_stored_with_its_metainfo_and_kept_across_a_rest
 // metainfo and no piece, so only the web seed can serve the data.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_magnets_web_seed_is_asked_once_its_metainfo_is_known_and_after_a_restart() {
-    use crate::proxies::{DnsProfile, DnsProfileKind, DnsTrust, DnsWho, Rung};
     use tokio::io::AsyncReadExt;
     use weaver_tunnel::test_support::proxy::ProxyServerDouble;
     use weaver_tunnel::transport::TransportKind;
@@ -1024,46 +1602,7 @@ async fn a_magnets_web_seed_is_asked_once_its_metainfo_is_known_and_after_a_rest
 
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_in_memory().unwrap();
-    db.save_proxy_profile(&loopback_proxy(proxy.addr.port()))
-        .unwrap();
-    // Names resolve at the proxy: the seed's host is handed to it.
-    let handed = db
-        .save_dns_profile(
-            DnsProfile {
-                kind: DnsProfileKind::Route,
-                id: 0,
-                name: "Proxy".into(),
-                who: DnsWho::Proxy,
-                transit: None,
-                trust: DnsTrust::AsSent,
-                server_list_id: None,
-                system_fallback: false,
-            },
-            true,
-        )
-        .unwrap();
-    db.save_proxy_routing_policy(
-        Consumer::Torrent(TorrentScope::Default),
-        &RoutingPolicy {
-            legs: vec![RouteLeg {
-                egress_id: SYSTEM_EGRESS_ID,
-                weight: 100,
-                path: LegPath::Ladder {
-                    rungs: vec![Rung::Proxy { id: 1 }],
-                    direct_fallback: false,
-                },
-            }],
-            dns_profile_id: Some(handed.id),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let proxies =
-        crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
-    let routes: Arc<dyn Routes> = Arc::new(crate::torrents::sessions::NetworkRoutes::new(
-        Arc::clone(&proxies),
-        Duration::from_secs(30),
-    ));
+    let (proxies, routes) = names_handed_to(&db, proxy.addr.port());
     let asked = |head: &str| {
         let lower = head.to_ascii_lowercase();
         assert!(head.starts_with("GET /"), "{head}");
@@ -1171,6 +1710,7 @@ fn making_in(rig: &Rig) -> crate::settings::SharedConfig {
         seeding: None,
         upload_cap: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: rig.dir.path().to_string_lossy().into_owned(),
         hardware_profile: None,
         intermediate_dir: None,

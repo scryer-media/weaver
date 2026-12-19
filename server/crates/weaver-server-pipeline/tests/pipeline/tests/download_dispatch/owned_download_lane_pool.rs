@@ -610,6 +610,7 @@ async fn enqueued_work_no_server_may_fetch_is_booked_missing() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::from([0]),
         avoid_server: None,
+        place: None,
     });
 
     assert_eq!(
@@ -752,6 +753,7 @@ async fn traced_article_not_found_retries_other_servers_without_retry_budget() {
                 elapsed: Duration::from_millis(5),
                 outcome: weaver_nntp::client::FetchAttemptOutcome::NotFound,
                 error: Some("article not found".to_string()),
+                path_failure: false,
             }]),
         )
         .await;
@@ -972,6 +974,7 @@ async fn a_recovery_lease_takes_an_owned_lane() {
         completion_critical: true,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     };
     let lease = pipeline.unbooked_lease(work);
 
@@ -1010,6 +1013,7 @@ async fn a_recovery_lease_keeps_the_owned_lane_fleet_intact() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     };
     let lease = pipeline.unbooked_lease(work);
 
@@ -1688,6 +1692,7 @@ async fn generation_wake_requeues_ten_thousand_segments_in_one_batch() {
             completion_critical: false,
             exclude_servers: weaver_nntp::ServerSet::from([0]),
             avoid_server: None,
+            place: None,
         });
     }
 
@@ -1932,6 +1937,8 @@ async fn quota_acquire_failure_requeues_smaller_tail_for_independent_selection()
                 },
                 stable_id,
                 transfer_control: Some(std::sync::Arc::clone(&control)),
+                post_dialer: None,
+                posting_allowed: false,
                 max_connections: 1,
                 group: 0,
                 backfill: false,
@@ -1944,6 +1951,8 @@ async fn quota_acquire_failure_requeues_smaller_tail_for_independent_selection()
                 },
                 stable_id: weaver_nntp::transfer::StableServerId(18),
                 transfer_control: None,
+                post_dialer: None,
+                posting_allowed: false,
                 max_connections: 1,
                 group: 0,
                 backfill: true,
@@ -2133,6 +2142,8 @@ async fn server_quota_source_failure_keeps_backfill_locked_and_fails_over_to_fil
         },
         stable_id: weaver_nntp::transfer::StableServerId(stable_id),
         transfer_control,
+        post_dialer: None,
+        posting_allowed: false,
         max_connections: 1,
         group: 0,
         backfill,
@@ -2258,6 +2269,8 @@ async fn server_quota_source_failure_parks_while_only_backfill_remains() {
         },
         stable_id: weaver_nntp::transfer::StableServerId(stable_id),
         transfer_control,
+        post_dialer: None,
+        posting_allowed: false,
         max_connections: 1,
         group: 0,
         backfill,
@@ -2353,6 +2366,8 @@ async fn other_fill_refund_wakes_manual_quota_park_without_unlocking_backfill() 
         },
         stable_id,
         transfer_control,
+        post_dialer: None,
+        posting_allowed: false,
         max_connections: 1,
         group: 0,
         backfill,
@@ -2561,6 +2576,7 @@ async fn download_pass_finishes_when_only_optional_recovery_queue_remains() {
                 completion_critical: false,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 avoid_server: None,
+                place: None,
             });
     }
 
@@ -2712,6 +2728,8 @@ async fn egress_quota_refusal_parks_when_no_server_has_a_leg_in_quota() {
             },
             stable_id: weaver_nntp::transfer::StableServerId(17),
             transfer_control: None,
+            post_dialer: None,
+            posting_allowed: false,
             max_connections: 1,
             group: 0,
             backfill: false,
@@ -2819,6 +2837,7 @@ async fn queued_work_behind_a_spent_egress_shows_the_egress_quota_block() {
         supports_pipelining: false,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
         priority: 0,
         backfill: false,
         retention_days: 0,
@@ -2852,6 +2871,8 @@ async fn queued_work_behind_a_spent_egress_shows_the_egress_quota_block() {
             },
             stable_id: weaver_nntp::transfer::StableServerId(17),
             transfer_control: None,
+            post_dialer: None,
+            posting_allowed: false,
             max_connections: 1,
             group: 0,
             backfill: false,

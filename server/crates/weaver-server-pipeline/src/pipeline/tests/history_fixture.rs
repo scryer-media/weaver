@@ -4,6 +4,7 @@
 use super::*;
 use crate::ArchiveHistoryResult;
 use crate::history::queries::HistoryQueries;
+use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 
 pub const NOW: i64 = 1_800_000_000;
 
@@ -115,7 +116,11 @@ pub async fn delete_history_batch(
         .shared_state
         .queue
         .clone()
-        .delete_history(job_ids.iter().copied().collect(), delete_files)
+        .delete_history(
+            job_ids.iter().copied().collect(),
+            delete_files,
+            DuplicateIdentityOnDelete::Forget,
+        )
         .await
         .unwrap()
 }
@@ -149,7 +154,11 @@ pub async fn delete_reported_history(
         .shared_state
         .queue
         .clone()
-        .delete_history(ids.iter().copied().collect(), delete_files)
+        .delete_history(
+            ids.iter().copied().collect(),
+            delete_files,
+            DuplicateIdentityOnDelete::Forget,
+        )
         .await
         .unwrap()
 }
@@ -365,13 +374,11 @@ pub fn start_history_delete(
     ids: BTreeSet<JobId>,
     delete_files: bool,
 ) -> tokio::task::JoinHandle<Result<crate::HistoryDeleteBatchOutcome, crate::SchedulerError>> {
-    tokio::spawn(
-        pipeline
-            .shared_state
-            .queue
-            .clone()
-            .delete_history(ids, delete_files),
-    )
+    tokio::spawn(pipeline.shared_state.queue.clone().delete_history(
+        ids,
+        delete_files,
+        DuplicateIdentityOnDelete::Forget,
+    ))
 }
 
 pub fn answer_diagnostics_request(pipeline: &Pipeline) {
@@ -457,9 +464,8 @@ pub fn fill_finished_history(pipeline: &Pipeline, base_job_id: u64) {
     pipeline.shared_state.queue.write(|inner| {
         let history = (0..crate::jobs::FINISHED_JOBS_RUNTIME_CAP)
             .map(|offset| finished_job_info(JobId(base_job_id + offset as u64)))
-            .collect::<Vec<_>>()
-            .into();
-        pipeline.shared_state.queue.replace_history(inner, history);
+            .collect::<Vec<_>>();
+        pipeline.shared_state.queue.set_history(inner, history);
         crate::pipeline::queue::Change::changed(())
     });
 }

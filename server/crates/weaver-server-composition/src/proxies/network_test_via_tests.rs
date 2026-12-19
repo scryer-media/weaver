@@ -788,6 +788,7 @@ async fn an_ssh_test_without_a_target_says_how_its_endpoint_was_resolved() {
         host_key_fingerprint: Some(HOST_KEY_FINGERPRINT.into()),
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
         ..proxy()
     };
     profile.secrets.username = Some("operator".into());

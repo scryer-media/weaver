@@ -231,8 +231,9 @@ pub fn turn_completes(pipeline: &mut Pipeline) -> bool {
 pub const RESTORE_BATCH: usize = crate::pipeline::orchestrator::RESTORE_BATCH;
 pub const NEXT_UP_DEPTH: usize = crate::pipeline::next_up::NEXT_UP_DEPTH;
 
-pub fn nzb_parses() -> u64 {
-    crate::ingest::NZB_PARSES.load(Ordering::Relaxed)
+// Stored NZBs parsed with this pipeline's database in hand.
+pub fn nzb_parses(pipeline: &Pipeline) -> u64 {
+    pipeline.db.nzb_parses() as u64
 }
 
 pub fn runtime_writes() -> u64 {
@@ -366,7 +367,7 @@ pub fn stored_spec(pipeline: &Pipeline, id: JobId) -> JobSpec {
         &pipeline.db,
         id,
         spec.category.clone(),
-        spec.metadata.clone(),
+        spec.metadata.to_vec(),
     )
     .unwrap()
 }
@@ -428,6 +429,7 @@ pub async fn hear_closed_lane_and_refill(
                 retry_count: 0,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: true,
+                place: None,
             })
             .await;
         pipeline.handle_download_lane_refill_request(DownloadLaneRefillRequest {
@@ -436,6 +438,7 @@ pub async fn hear_closed_lane_and_refill(
             server_idx: 0,
             supports_pipelining: false,
             current_mode: DownloadLaneMode::Sequential,
+            idle_since: None,
             response_tx,
         });
     }))

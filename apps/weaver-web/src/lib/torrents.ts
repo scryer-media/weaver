@@ -45,7 +45,8 @@ export interface LeafData<T> {
 }
 
 export type SeedingModeData = "ANY" | "ALL";
-export type SeedingActionData = "STOP" | "REMOVE" | "REMOVE_WITH_DATA";
+export type SeedingActionData =
+  "STOP" | "REMOVE" | "REMOVE_WITH_DATA" | "SUPER_SEED";
 export type SeedTimeCountingData = "CUMULATIVE" | "CONSECUTIVE";
 
 /** Seeding terms at one level, as the daemon sends them. */
@@ -153,14 +154,19 @@ export interface TorrentTrackerData {
   leechers: number | null;
   /** The peers its last answer named. */
   announcedPeers: number | null;
+  lastAnnounceAt: string | null;
+  nextAnnounceAt: string | null;
 }
+
+/** The transport a peer connection runs over. */
+export type TorrentPeerConnection = "TCP" | "UTP" | "I2P" | "RTC";
 
 /** One connection to a peer of a torrent. */
 export interface TorrentPeerData {
   address: string;
   client: string;
   /** The transport the connection runs over. */
-  connection: "TCP" | "UTP";
+  connection: TorrentPeerConnection;
   /** The share of the torrent's pieces the peer has, from 0 to 1. */
   progress: number;
   downloadBps: number;
@@ -185,6 +191,10 @@ export interface TorrentSummaryData {
     SeedingTermsData,
     "ratioGoal" | "seedTimeGoalMinutes" | "seedTimeCounting"
   >;
+  /** Whether it is set to super-seed; it does only while it holds every piece. */
+  superSeeding: boolean;
+  /** When it completed; null until it has. */
+  completedAt: string | null;
 }
 
 /** How far a seeding torrent is toward each goal it has, in percent; null for a goal it does not have. */
@@ -240,7 +250,7 @@ export function applyTorrentChanges<T extends { id: number }>(
 }
 
 /** A torrent as its detail reads it. */
-export interface TorrentData extends TorrentSummaryData {
+export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
   /** The name it is shown by: the one it was given, else its metainfo's. */
   name: string;
   /** The name its metainfo gives it. */
@@ -483,6 +493,7 @@ export const TORRENT_STATED_REASONS = [
   "HELD_MANUAL",
   "HELD_SCHEDULED",
   "HELD_SPEED_TEST",
+  "HELD_WIFI",
   "FETCH_TRACKERS",
   "FETCH_DISCOVERY",
   "FETCH_WAITING",

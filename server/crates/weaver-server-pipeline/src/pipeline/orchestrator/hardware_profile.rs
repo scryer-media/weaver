@@ -48,6 +48,12 @@ impl Pipeline {
         self.apply_hardware_profile_in_force();
     }
 
+    // Count WebRTC's memory in the tuning while the saved setting is on.
+    pub fn set_webrtc(&mut self, webrtc: bool) {
+        self.webrtc = webrtc;
+        self.apply_hardware_profile_in_force();
+    }
+
     // The scheduled profile when there is one this machine can honour, the
     // operator's choice otherwise.
     fn hardware_profile_in_force(&self) -> HardwareProfileInForce {
@@ -58,6 +64,7 @@ impl Pipeline {
         HardwareProfileInForce {
             active: scheduled.unwrap_or(self.configured_hardware_profile),
             scheduled,
+            webrtc: self.webrtc,
         }
     }
 
@@ -93,7 +100,9 @@ impl Pipeline {
         let in_force = self.hardware_profile_in_force();
         self.shared_state.set_hardware_profile_in_force(in_force);
         self.size_volume_buffers();
-        let tuning = in_force.active.tuning(self.tuner.system_profile());
+        let tuning = in_force
+            .active
+            .tuning(self.tuner.system_profile(), in_force.webrtc);
         crate::proxies::set_usenet_receive_bytes(tuning.wireguard_usenet_receive_bytes);
         if tuning == self.tuner.profile_tuning() {
             return;
@@ -123,6 +132,7 @@ impl Pipeline {
         info!(
             hardware_profile = in_force.active.as_str(),
             scheduled = in_force.scheduled.is_some(),
+            webrtc = in_force.webrtc,
             max_downloads = self.tuner.params().max_concurrent_downloads,
             decode_threads = self.tuner.params().decode_thread_count,
             extract_threads,

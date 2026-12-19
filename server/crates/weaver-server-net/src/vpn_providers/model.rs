@@ -438,6 +438,8 @@ pub fn proxy_from_server(
         revision: 1,
         natpmp: server.port_forward && tunnel.natpmp,
         forwarded_port: None,
+        i2p: None,
+        i2p_mode: Default::default(),
         dns_profile_id: SYSTEM_DNS_PROFILE_ID,
         secrets: ProxySecrets {
             private_key: Some(tunnel.private_key.clone()),

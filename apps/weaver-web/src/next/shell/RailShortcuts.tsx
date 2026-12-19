@@ -11,6 +11,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { gql, useQuery } from "urql";
+import { useBackDismiss } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { AppearancePicker } from "../components/AppearancePicker";
@@ -26,7 +27,7 @@ const APPEARANCE_ACCESS_QUERY = gql`
 `;
 
 const SHORTCUT =
-  "flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 border border-[color:var(--wv-rail-frame)] bg-[var(--wv-rail-panel)] px-2 text-[12px] text-wv-secondary hover:border-wv-control/70 hover:bg-wv-chrome hover:text-wv-fg aria-expanded:border-[color:var(--wv-rail-accent)] aria-expanded:bg-[var(--wv-rail-selection)]";
+  "flex h-8 wv-touch:h-11 wv-touch:rounded-wv-control wv-touch:text-[13px] min-w-0 cursor-pointer items-center justify-center gap-1.5 border border-[color:var(--wv-rail-frame)] bg-[var(--wv-rail-panel)] px-2 text-[12px] text-wv-secondary hover:border-wv-control/70 hover:bg-wv-chrome hover:text-wv-fg aria-expanded:border-[color:var(--wv-rail-accent)] aria-expanded:bg-[var(--wv-rail-selection)]";
 const PANEL =
   "border border-[color:var(--wv-rail-frame)] bg-[var(--wv-rail-panel)] shadow-wv-menu";
 const SOCIAL_LINKS = [
@@ -140,6 +141,13 @@ export const RailShortcuts = memo(function RailShortcuts({
     };
   }, [open]);
 
+  // In the Android app Back closes an open panel as Escape does.
+  useBackDismiss(themeOpen || open === "social", () => {
+    if (open === "theme") themeTrigger.current?.focus();
+    if (open === "social") socialTrigger.current?.focus();
+    setOpen(null);
+  });
+
   const followLink = () => {
     setOpen(null);
     onNavigate?.();
@@ -233,7 +241,7 @@ export const RailShortcuts = memo(function RailShortcuts({
                   role="menuitem"
                   tabIndex={-1}
                   data-testid={testId}
-                  className="flex items-center gap-2 px-2 py-1.5 text-[12px] text-wv-secondary hover:bg-wv-menu-hover hover:text-wv-fg"
+                  className="flex items-center gap-2 px-2 py-1.5 text-[12px] text-wv-secondary hover:bg-wv-menu-hover hover:text-wv-fg wv-touch:min-h-11 wv-touch:text-[14px]"
                   onClick={followLink}
                 >
                   <img

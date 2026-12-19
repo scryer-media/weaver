@@ -41,8 +41,24 @@ pub enum VpnProviderRefusal {
     ClientOutdated,
     // The provider rejected the stored session.
     SessionRejected,
-    // The provider could not be reached on the Default outbound route.
-    Unreachable,
+    // No path on the Default outbound route carried the request to `host`.
+    Unreachable { host: String },
+    // `host` could not be resolved on the Default outbound route.
+    DnsFailed { host: String },
+    // `host` resolves to a private, loopback or unspecified address, which
+    // provider requests are refused at.
+    AddressRefused { host: String },
+    // `host`'s certificate failed verification.
+    TlsFailed { host: String },
+    // `host` did not answer in time.
+    TimedOut { host: String },
+    // `host` refused the connection, as an address a DNS filter answers
+    // with for a blocked name does.
+    ConnectionRefused { host: String },
+    // The route connected, and `host` dropped the connection.
+    ConnectionFailed { host: String },
+    // `host` answered with a redirect the request does not follow.
+    Redirected { host: String },
     // The provider's answer could not be read.
     BadResponse,
     // The provider refused the request with this HTTP status and, when it
@@ -74,7 +90,14 @@ impl VpnProviderRefusal {
             Self::PasswordVersionUnsupported => "VPN_PASSWORD_VERSION_UNSUPPORTED",
             Self::ClientOutdated => "VPN_CLIENT_OUTDATED",
             Self::SessionRejected => "VPN_SESSION_REJECTED",
-            Self::Unreachable => "VPN_PROVIDER_UNREACHABLE",
+            Self::Unreachable { .. } => "VPN_PROVIDER_UNREACHABLE",
+            Self::DnsFailed { .. } => "VPN_PROVIDER_DNS_FAILED",
+            Self::AddressRefused { .. } => "VPN_PROVIDER_ADDRESS_REFUSED",
+            Self::TlsFailed { .. } => "VPN_PROVIDER_TLS_FAILED",
+            Self::TimedOut { .. } => "VPN_PROVIDER_TIMED_OUT",
+            Self::ConnectionRefused { .. } => "VPN_PROVIDER_CONNECTION_REFUSED",
+            Self::ConnectionFailed { .. } => "VPN_PROVIDER_CONNECTION_FAILED",
+            Self::Redirected { .. } => "VPN_PROVIDER_REDIRECTED",
             Self::BadResponse => "VPN_PROVIDER_BAD_RESPONSE",
             Self::ProviderError { .. } => "VPN_PROVIDER_ERROR",
             Self::VerificationInvalid => "VPN_VERIFICATION_INVALID",
@@ -100,6 +123,14 @@ impl VpnProviderRefusal {
             Self::ProviderError { status, code } => {
                 serde_json::json!({ "status": status, "providerCode": code })
             }
+            Self::Unreachable { host }
+            | Self::DnsFailed { host }
+            | Self::AddressRefused { host }
+            | Self::TlsFailed { host }
+            | Self::TimedOut { host }
+            | Self::ConnectionRefused { host }
+            | Self::ConnectionFailed { host }
+            | Self::Redirected { host } => serde_json::json!({ "host": host }),
             _ => return serde_json::Map::new(),
         };
         match value {
@@ -152,7 +183,32 @@ impl std::fmt::Display for VpnProviderRefusal {
             }
             Self::ClientOutdated => "the provider no longer accepts this client version",
             Self::SessionRejected => "the provider rejected the session; sign in again",
-            Self::Unreachable => "the provider could not be reached on the Default outbound route",
+            Self::Unreachable { host } => {
+                return write!(f, "no path on the Default outbound route reached {host}");
+            }
+            Self::DnsFailed { host } => {
+                return write!(
+                    f,
+                    "{host} could not be resolved on the Default outbound route"
+                );
+            }
+            Self::AddressRefused { host } => {
+                return write!(
+                    f,
+                    "{host} resolves to a private or local address, which provider requests are refused at"
+                );
+            }
+            Self::TlsFailed { host } => {
+                return write!(f, "{host}'s certificate failed verification");
+            }
+            Self::TimedOut { host } => return write!(f, "{host} did not answer in time"),
+            Self::ConnectionRefused { host } => return write!(f, "{host} refused the connection"),
+            Self::ConnectionFailed { host } => {
+                return write!(f, "{host} dropped the connection before it answered");
+            }
+            Self::Redirected { host } => {
+                return write!(f, "{host} answered with a redirect, which is not followed");
+            }
             Self::BadResponse => "the provider's answer could not be read",
             Self::ProviderError { status, code } => {
                 return match code {

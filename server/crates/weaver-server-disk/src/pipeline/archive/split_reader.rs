@@ -105,7 +105,8 @@ impl Read for SplitFileReader {
 
             // Limit read to remaining bytes in this part.
             let remaining_in_part = part.span.end - self.position;
-            let to_read = (buf.len() - total_read).min(remaining_in_part as usize);
+            let to_read = (buf.len() - total_read)
+                .min(usize::try_from(remaining_in_part).unwrap_or(usize::MAX));
 
             let n = part.file.read(&mut buf[total_read..total_read + to_read])?;
             if n == 0 {

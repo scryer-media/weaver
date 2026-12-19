@@ -464,7 +464,7 @@ async fn a_later_zstd_frame_above_the_efficient_window_fails_and_is_lifted_by_a_
 // retry with no limit.
 fn offers_retry(outcome: &Outcome) -> bool {
     crate::history::attributes::failed_for_memory(
-        &weaver_server_composition::parse_history_metadata(outcome.history_metadata.as_deref()),
+        outcome.history_metadata.as_deref().unwrap_or_default(),
     )
 }
 

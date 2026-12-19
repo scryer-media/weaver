@@ -1,0 +1,31 @@
+[package]
+name = "weaver-server-torrent-create"
+description = "Torrent upload jobs: making a .torrent from a file or folder and seeding it"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+blake3 = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+weaver-torrent = { workspace = true }
+weaver-server-base = { path = "../weaver-server-base" }
+weaver-server-composition = { path = "../weaver-server-composition" }
+weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
+weaver-server-posting = { path = "../weaver-server-posting" }
+weaver-server-posting-store = { path = "../weaver-server-posting-store" }
+weaver-server-torrent-store = { path = "../weaver-server-torrent-store" }
+weaver-server-torrents = { path = "../weaver-server-torrents" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+weaver-server-settings = { path = "../weaver-server-settings" }
+weaver-server-torrent-store = { path = "../weaver-server-torrent-store", features = ["test-support"] }
+weaver-server-torrents = { path = "../weaver-server-torrents", features = ["test-support"] }

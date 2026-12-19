@@ -347,7 +347,7 @@ async fn a_magnet_link_is_added_without_a_fetch() {
     // clear.
     let stored = rig.db.list_torrents().unwrap();
     assert_eq!(
-        stored[0].metadata,
+        *stored[0].metadata,
         [
             ("rss.feed_id", "1"),
             ("rss.feed_name", "Torrent Feed"),
@@ -447,22 +447,12 @@ async fn a_usenet_jobs_rss_link_and_id_are_stored_sealed_and_shown_to_an_admin_o
     let report = rig.service.run_all_sync().await.unwrap();
     assert_eq!(report.items_submitted, 1, "{report:?}");
     let job = rig.nzb_jobs().remove(0);
-    let datastore = rig.db.datastore();
-    let job_id = job.job_id.0 as i64;
-    let stored = rig
-        .db
-        .run_sql_blocking_read(async move {
-            crate::persistence::sql_runtime::SqlRuntime::fetch_all(
-                datastore.read_exec(),
-                "SELECT metadata FROM active_jobs WHERE job_id = {}",
-                &[crate::persistence::sql_runtime::SqlArg::I64(job_id)],
-            )
-            .await?[0]
-                .opt_text("metadata")
-        })
-        .unwrap();
-    let stored = crate::history::parse_history_metadata(stored.as_deref());
-    for metadata in [&job.metadata, &stored] {
+    // The list as stored, read back from its rows.
+    use weaver_server_composition::jobs::queries::JobsQueries;
+    let stored = rig.db.load_active_jobs().unwrap()[&job.job_id]
+        .metadata
+        .clone();
+    for metadata in [&job.metadata[..], &stored[..]] {
         let keys: Vec<&str> = metadata
             .iter()
             .map(|(key, _)| key.as_str())

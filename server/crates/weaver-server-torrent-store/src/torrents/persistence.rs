@@ -3,19 +3,21 @@
 
 use weaver_server_db::persistence::{
     StateError,
-    sql_runtime::{SqlArg, SqlRuntime, SqlTx},
+    sql_runtime::{SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_engine},
 };
 use weaver_server_settings::settings::model::tracker_host;
 
 use super::model::{
-    FilePriority, KeptIntent, TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord,
-    TrackerEntry, UnpackEnd, file_priorities_str, named_by_str,
+    FilePriority, KeptIntent, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
+    TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEntry, UnpackEnd,
+    file_priorities_str, named_by_str,
 };
 use super::pieces::Kept;
 use super::queries::{
     TORRENT_COLUMNS, TorrentDatabase, TorrentsInternalQueries, count, counters_from_row,
     outputs_among, torrent_by_infohash_tx,
 };
+use super::saved_peers::{PeersDelta, PeersSaved};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use weaver_server_base::jobs::ids::JobId;
@@ -93,6 +95,39 @@ pub async fn insert_tracker_rows(
             vec![TRACKER_HOST_ROW; chunk.len()].join(", ")
         );
         let args: Vec<SqlArg> = chunk.iter().cloned().map(SqlArg::Text).collect();
+        tx.execute(&sql, &args).await?;
+    }
+    Ok(())
+}
+
+// The web seeds the operator named for torrent `job_id`, as `urls`, in
+// place of those it had: each by its URL's keyed digest, as a tracker's is.
+pub async fn replace_operator_web_seeds(
+    tx: &mut SqlTx<'_>,
+    job_id: i64,
+    urls: &[String],
+    key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
+) -> Result<(), StateError> {
+    tx.execute(
+        "DELETE FROM torrent_operator_web_seeds WHERE job_id = {}",
+        &[SqlArg::I64(job_id)],
+    )
+    .await?;
+    for chunk in urls.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
+        tx, 2,
+    )) {
+        let sql = format!(
+            "INSERT INTO torrent_operator_web_seeds (job_id, url_key) VALUES {} \
+             ON CONFLICT (job_id, url_key) DO NOTHING",
+            vec!["({}, {})"; chunk.len()].join(", ")
+        );
+        let mut args = Vec::with_capacity(chunk.len() * 2);
+        for url in chunk {
+            args.extend([
+                SqlArg::I64(job_id),
+                SqlArg::Bytes(super::sealed::url_key(key, url)?),
+            ]);
+        }
         tx.execute(&sql, &args).await?;
     }
     Ok(())
@@ -192,58 +227,71 @@ pub struct TorrentSeedWrites {
     pub left: Vec<JobId>,
     /// The pieces each still in it has checked, a bitfield as the wire's.
     pub verified: Vec<(JobId, Vec<u8>)>,
+    /// Set to super-seed, and turned off by a check that ended short of a
+    /// seed.
+    pub super_seeding_off: Vec<JobId>,
+    /// Set to super-seed by a seeding goal met.
+    pub super_seeding_on: Vec<JobId>,
 }
 
 impl TorrentSeedWrites {
     pub fn is_empty(&self) -> bool {
-        self.left.is_empty() && self.verified.is_empty()
+        self.left.is_empty()
+            && self.verified.is_empty()
+            && self.super_seeding_off.is_empty()
+            && self.super_seeding_on.is_empty()
     }
 }
 
-// The statement that writes a torrent's ledger and the peers and bans it
-// begins with, each only when given; none when neither is.
+// The statement that writes a torrent's ledger, when given; none when it
+// is not. The peers and bans it begins with are written apart
+// (`saved_peers::write_peers`).
 fn resume_update(
     job_id: JobId,
     counters: Option<&TorrentCounters>,
-    peers: Option<&ResumePeers>,
 ) -> Result<Option<(String, Vec<SqlArg>)>, StateError> {
-    let mut sets = Vec::new();
-    let mut args = Vec::new();
-    if let Some(counters) = counters {
-        sets.push(
-            "uploaded_bytes = {}, downloaded_bytes = {}, active_duration_s = {}, \
-             last_seen_complete_ms = {}, finished_duration_s = {}, last_activity_ms = {}, \
-             consecutive_seeding_s = {}, failed_bytes = {}, redundant_bytes = {}",
-        );
-        args.extend([
-            SqlArg::I64(stored(counters.uploaded_bytes)?),
-            SqlArg::I64(stored(counters.downloaded_bytes)?),
-            SqlArg::I64(stored(counters.active_duration_s)?),
-            SqlArg::OptI64(counters.last_seen_complete_ms),
-            SqlArg::I64(stored(counters.finished_duration_s)?),
-            SqlArg::OptI64(counters.last_activity_ms),
-            SqlArg::I64(stored(counters.consecutive_seeding_s)?),
-            SqlArg::I64(stored(counters.failed_bytes)?),
-            SqlArg::I64(stored(counters.redundant_bytes)?),
-        ]);
-    }
-    if let Some(peers) = peers {
-        sets.push("peers = {}, banned_peers = {}, found_peers = {}");
-        args.extend([
-            SqlArg::OptText(stored_list(&peers.peers)?),
-            SqlArg::OptText(stored_list(&peers.banned)?),
-            SqlArg::OptText(stored_list(&peers.found)?),
-        ]);
-    }
-    if sets.is_empty() {
+    let Some(counters) = counters else {
         return Ok(None);
-    }
+    };
+    let mut args = counter_args(counters)?;
     args.push(SqlArg::I64(stored(job_id.0)?));
+    let sets: Vec<String> = COUNTER_COLUMNS
+        .iter()
+        .map(|column| format!("{column} = {{}}"))
+        .collect();
     let sql = format!(
         "UPDATE torrent_counters SET {} WHERE job_id = {{}}",
         sets.join(", ")
     );
     Ok(Some((sql, args)))
+}
+
+// The ledger's columns of `torrent_counters`, in the order of
+// [`counter_args`].
+const COUNTER_COLUMNS: [&str; 9] = [
+    "uploaded_bytes",
+    "downloaded_bytes",
+    "active_duration_s",
+    "last_seen_complete_ms",
+    "finished_duration_s",
+    "last_activity_ms",
+    "consecutive_seeding_s",
+    "failed_bytes",
+    "redundant_bytes",
+];
+
+fn counter_args(counters: &TorrentCounters) -> Result<Vec<SqlArg>, StateError> {
+    Ok(vec![
+        SqlArg::I64(stored(counters.uploaded_bytes)?),
+        SqlArg::I64(stored(counters.downloaded_bytes)?),
+        SqlArg::I64(stored(counters.active_duration_s)?),
+        SqlArg::OptI64(counters.last_seen_complete_ms),
+        SqlArg::I64(stored(counters.finished_duration_s)?),
+        SqlArg::OptI64(counters.last_activity_ms),
+        SqlArg::I64(stored(counters.consecutive_seeding_s)?),
+        SqlArg::I64(stored(counters.failed_bytes)?),
+        SqlArg::I64(stored(counters.redundant_bytes)?),
+    ])
 }
 
 /// A batch of torrents' own settings, by column: each column is written
@@ -253,6 +301,7 @@ pub struct TorrentSettingRows {
     pub forced: Vec<(JobId, bool)>,
     pub sequential: Vec<(JobId, bool)>,
     pub first_last_piece_first: Vec<(JobId, bool)>,
+    pub super_seeding: Vec<(JobId, bool)>,
     pub upload_limit: Vec<(JobId, Option<u64>)>,
     pub download_limit: Vec<(JobId, Option<u64>)>,
     pub policy_override: Vec<(JobId, Option<SeedingPolicy>)>,
@@ -610,6 +659,60 @@ async fn insert_held_tx(tx: &mut SqlTx<'_>, id: i64, held: &[String]) -> Result<
     Ok(())
 }
 
+// The web seeds magnet `id` holds before its metainfo, written in `tx` at
+// their places in `pending`'s order, each URL sealed as a tracker URL is:
+// one statement, since the list is bounded far below a statement's binds.
+// A list past the bounds is refused, and nothing of it is written.
+async fn insert_pending_web_seeds_tx(
+    tx: &mut SqlTx<'_>,
+    id: i64,
+    pending: &[PendingWebSeed],
+    key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
+) -> Result<(), StateError> {
+    check_pending_web_seeds(pending)?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let values = vec!["({}, {}, {}, {})"; pending.len()].join(", ");
+    let mut args = Vec::with_capacity(pending.len() * 4);
+    for (position, seed) in pending.iter().enumerate() {
+        args.extend([
+            SqlArg::I64(id),
+            SqlArg::I64(position as i64),
+            SqlArg::Text(super::sealed::seal_url(key, &seed.url)?),
+            SqlArg::Text(named_by_str(seed.named_by).to_owned()),
+        ]);
+    }
+    tx.execute(
+        &format!(
+            "INSERT INTO torrent_pending_web_seeds (job_id, position, url, named_by) \
+             VALUES {values}"
+        ),
+        &args,
+    )
+    .await?;
+    Ok(())
+}
+
+// A magnet's pending web seeds within their bounds: so many at most, and
+// no URL longer than the bound.
+fn check_pending_web_seeds(pending: &[PendingWebSeed]) -> Result<(), StateError> {
+    if pending.len() > MAX_ADDED_WEB_SEEDS {
+        return Err(StateError::Database(format!(
+            "a magnet holds at most {MAX_ADDED_WEB_SEEDS} web seeds before its metainfo"
+        )));
+    }
+    if pending
+        .iter()
+        .any(|seed| seed.url.len() > MAX_ADDED_WEB_SEED_URL_BYTES)
+    {
+        return Err(StateError::Database(format!(
+            "a web seed URL is at most {MAX_ADDED_WEB_SEED_URL_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
 // A page of the files a torrent keeps as placed, in their order: its job,
 // then the page's size and how many it skips. Served by the table's key.
 pub const TORRENT_OUTPUTS_PAGE: &str = "SELECT name FROM torrent_outputs WHERE job_id = {} \
@@ -710,55 +813,246 @@ async fn insert_outputs_tx(
     Ok(())
 }
 
-// A checkpoint's file times, in the transaction that writes its pieces:
-// `timed` (file, time) written over what was there, a row for each file of
-// `untimed` removed. Chunked under the bind limit, a statement per chunk,
-// never per file. A torrent gone meanwhile takes no row.
-async fn save_file_stamps(
-    tx: &mut SqlTx<'_>,
-    id: i64,
-    timed: &[(i64, i64)],
-    untimed: &[i64],
-) -> Result<(), StateError> {
-    // The torrent's id takes one bind of each statement.
-    let rows = weaver_server_db::persistence::sql_runtime::max_rows_for_tx(tx, 2)
-        .saturating_sub(1)
-        .max(1);
-    for chunk in timed.chunks(rows) {
-        let values = vec!["({}, {})"; chunk.len()].join(", ");
-        let mut args = Vec::with_capacity(chunk.len() * 2 + 1);
-        for (file, time) in chunk {
-            args.extend([SqlArg::I64(*file), SqlArg::I64(*time)]);
+/// One torrent's checkpoint as
+/// [`TorrentsPersistenceInsertPlacedTorrentInternalQueries::save_torrent_checkpoints`]
+/// writes it with others: the pieces it has in its files, the times of the
+/// files `stamps` names as taken with them (none for a file with no usable
+/// time), its ledger, the save of the peers and bans it begins with, and,
+/// as their own writes failed to keep them, how many times its download
+/// ended and whether its unpacking is over. Each part is written only when
+/// given.
+#[derive(Debug)]
+pub struct TorrentCheckpoint {
+    pub job_id: JobId,
+    pub pieces: Option<Kept>,
+    pub stamps: Vec<(u32, Option<i64>)>,
+    pub counters: Option<TorrentCounters>,
+    pub peers: Option<PeersDelta>,
+    pub row: Option<(u64, bool, Option<UnpackEnd>)>,
+}
+
+// A batch of checkpoints as rows, each part of every torrent gathered so a
+// statement writes it for many.
+#[derive(Default)]
+struct CheckpointRows {
+    pieces: Vec<(i64, Vec<SqlArg>)>,
+    timed: Vec<(i64, i64, i64)>,
+    untimed: Vec<(i64, i64)>,
+    counters: Vec<(i64, Vec<SqlArg>)>,
+    peers: Vec<PeersDelta>,
+    ends: Vec<(i64, Vec<SqlArg>)>,
+    unpacked: Vec<(i64, Vec<SqlArg>)>,
+    unpack_over: Vec<(i64, Vec<SqlArg>)>,
+}
+
+impl CheckpointRows {
+    fn of(checkpoints: Vec<TorrentCheckpoint>) -> Result<Self, StateError> {
+        let mut rows = Self::default();
+        for checkpoint in checkpoints {
+            let id = stored(checkpoint.job_id.0)?;
+            if let Some(kept) = checkpoint.pieces {
+                rows.pieces.push((
+                    id,
+                    vec![
+                        SqlArg::OptBytes(Some(kept.bits)),
+                        SqlArg::Bool(kept.checking),
+                    ],
+                ));
+            }
+            for (file, time) in checkpoint.stamps {
+                match time {
+                    Some(time) => rows.timed.push((id, i64::from(file), time)),
+                    None => rows.untimed.push((id, i64::from(file))),
+                }
+            }
+            if let Some(counters) = &checkpoint.counters {
+                rows.counters.push((id, counter_args(counters)?));
+            }
+            rows.peers.extend(checkpoint.peers);
+            if let Some((ends, over, end)) = checkpoint.row {
+                let ends = stored(ends)?;
+                rows.ends
+                    .push((id, vec![SqlArg::I64(ends), SqlArg::I64(ends)]));
+                match (over, end) {
+                    (false, _) => {}
+                    (true, Some(end)) => rows.unpacked.push((id, unpack_end_args(&end))),
+                    (true, None) => rows.unpack_over.push((id, vec![SqlArg::Bool(true)])),
+                }
+            }
         }
-        args.push(SqlArg::I64(id));
+        Ok(rows)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pieces.is_empty()
+            && self.timed.is_empty()
+            && self.untimed.is_empty()
+            && self.counters.is_empty()
+            && self.peers.is_empty()
+            && self.ends.is_empty()
+            && self.unpacked.is_empty()
+            && self.unpack_over.is_empty()
+    }
+
+    // Writes every part in `tx`, each in statements of many torrents, never
+    // one a torrent. A torrent gone meanwhile takes no row. Returns the
+    // statements it took.
+    async fn write(&self, tx: &mut SqlTx<'_>) -> Result<u64, StateError> {
+        let engine = match tx {
+            SqlTx::Sqlite(_) => SqlEngine::Sqlite,
+            SqlTx::Postgres(_) => SqlEngine::Postgres,
+        };
+        let mut statements = update_by_job_tx(
+            tx,
+            "torrent_counters",
+            &[("pieces", "{}"), ("pieces_checking", "{}")],
+            &self.pieces,
+            |(_, args)| match args.first() {
+                Some(SqlArg::OptBytes(Some(bits))) => bits.len(),
+                _ => 0,
+            },
+        )
+        .await?;
+        for chunk in self.timed.chunks(max_rows_for_engine(engine, 3)) {
+            let values = vec!["({}, {}, {})"; chunk.len()].join(", ");
+            let args: Vec<SqlArg> = chunk
+                .iter()
+                .flat_map(|(id, file, time)| {
+                    [SqlArg::I64(*id), SqlArg::I64(*file), SqlArg::I64(*time)]
+                })
+                .collect();
+            tx.execute(
+                &format!(
+                    "WITH v (job_id, file, modified_ns) AS (VALUES {values}) \
+                     INSERT INTO torrent_file_stamps (job_id, file, modified_ns) \
+                     SELECT t.job_id, v.file, v.modified_ns FROM v, torrents t \
+                     WHERE t.job_id = v.job_id \
+                     ON CONFLICT (job_id, file) DO UPDATE SET modified_ns = excluded.modified_ns"
+                ),
+                &args,
+            )
+            .await?;
+            statements += 1;
+        }
+        let row = match engine {
+            SqlEngine::Sqlite => "({}, {})",
+            SqlEngine::Postgres => "(CAST({} AS BIGINT), CAST({} AS BIGINT))",
+        };
+        for chunk in self.untimed.chunks(max_rows_for_engine(engine, 2)) {
+            let values = vec![row; chunk.len()].join(", ");
+            let args: Vec<SqlArg> = chunk
+                .iter()
+                .flat_map(|(id, file)| [SqlArg::I64(*id), SqlArg::I64(*file)])
+                .collect();
+            tx.execute(
+                &format!(
+                    "DELETE FROM torrent_file_stamps WHERE (job_id, file) IN (VALUES {values})"
+                ),
+                &args,
+            )
+            .await?;
+            statements += 1;
+        }
+        let counters: Vec<(&str, &str)> = COUNTER_COLUMNS
+            .iter()
+            .map(|column| (*column, "{}"))
+            .collect();
+        statements +=
+            update_by_job_tx(tx, "torrent_counters", &counters, &self.counters, |_| 0).await?;
+        if !self.peers.is_empty() {
+            statements += super::saved_peers::write_peers(&mut tx.conn(), &self.peers)
+                .await?
+                .statements;
+        }
+        // Both only go up: neither takes the row back below what it holds.
+        statements += update_by_job_tx(
+            tx,
+            "torrents",
+            &[(
+                "download_ends",
+                "CASE WHEN download_ends < {} THEN {} ELSE download_ends END",
+            )],
+            &self.ends,
+            |_| 0,
+        )
+        .await?;
+        statements += update_by_job_tx(
+            tx,
+            "torrents",
+            &[
+                ("unpack_over", "{}"),
+                ("unpack_end", "{}"),
+                ("unpack_why", "{}"),
+                ("unpack_cause", "{}"),
+            ],
+            &self.unpacked,
+            |_| 0,
+        )
+        .await?;
+        statements += update_by_job_tx(
+            tx,
+            "torrents",
+            &[("unpack_over", "{}")],
+            &self.unpack_over,
+            |_| 0,
+        )
+        .await?;
+        Ok(statements)
+    }
+}
+
+// Sets each of `columns` of `table`, each a column and the expression its
+// value is, its binds `{}`, for each torrent of `rows`, each its id and the
+// binds of every column's expression in order. As `UPDATE ... CASE`
+// statements of as many rows as their binds allow and, past one row, at
+// most `VALUES_PER_STATEMENT_BYTES` of `weight`. Each id is named once.
+// Returns the statements it took.
+async fn update_by_job_tx(
+    tx: &mut SqlTx<'_>,
+    table: &str,
+    columns: &[(&str, &str)],
+    rows: &[(i64, Vec<SqlArg>)],
+    weight: impl Fn(&(i64, Vec<SqlArg>)) -> usize,
+) -> Result<u64, StateError> {
+    let binds: Vec<usize> = columns
+        .iter()
+        .map(|(_, value)| value.matches("{}").count())
+        .collect();
+    // Each column's arm takes the id and its binds, and the list the id.
+    let per_row = binds.iter().sum::<usize>() + columns.len() + 1;
+    let mut statements = 0;
+    for chunk in super::saved_peers::sized_chunks(
+        rows,
+        weaver_server_db::persistence::sql_runtime::max_rows_for_tx(tx, per_row),
+        &weight,
+    ) {
+        let mut sets = Vec::with_capacity(columns.len());
+        let mut args = Vec::with_capacity(chunk.len() * per_row);
+        let mut at = 0;
+        for ((column, value), binds) in columns.iter().zip(&binds) {
+            sets.push(format!(
+                "{column} = CASE job_id {}END",
+                format!("WHEN {{}} THEN {value} ").repeat(chunk.len())
+            ));
+            for (id, values) in chunk {
+                args.push(SqlArg::I64(*id));
+                args.extend(values[at..at + binds].iter().cloned());
+            }
+            at += binds;
+        }
+        args.extend(chunk.iter().map(|(id, _)| SqlArg::I64(*id)));
         tx.execute(
             &format!(
-                "WITH v (file, modified_ns) AS (VALUES {values}) \
-                 INSERT INTO torrent_file_stamps (job_id, file, modified_ns) \
-                 SELECT t.job_id, v.file, v.modified_ns FROM v, torrents t \
-                 WHERE t.job_id = {{}} \
-                 ON CONFLICT (job_id, file) DO UPDATE SET modified_ns = excluded.modified_ns"
+                "UPDATE {table} SET {} WHERE job_id IN ({})",
+                sets.join(", "),
+                vec!["{}"; chunk.len()].join(", ")
             ),
             &args,
         )
         .await?;
+        statements += 1;
     }
-    let rows = weaver_server_db::persistence::sql_runtime::max_rows_for_tx(tx, 1)
-        .saturating_sub(1)
-        .max(1);
-    for chunk in untimed.chunks(rows) {
-        let placeholders = vec!["{}"; chunk.len()].join(", ");
-        let mut args = vec![SqlArg::I64(id)];
-        args.extend(chunk.iter().copied().map(SqlArg::I64));
-        tx.execute(
-            &format!(
-                "DELETE FROM torrent_file_stamps WHERE job_id = {{}} AND file IN ({placeholders})"
-            ),
-            &args,
-        )
-        .await?;
-    }
-    Ok(())
+    Ok(statements)
 }
 
 pub fn stored(value: u64) -> Result<i64, StateError> {
@@ -778,6 +1072,7 @@ pub async fn delete_torrent_tx(tx: &mut SqlTx<'_>, id: i64) -> Result<bool, Stat
         &[SqlArg::I64(id)],
     )
     .await?;
+    weaver_server_jobs::jobs::attribute_store::delete(tx, &[id]).await?;
     for table in weaver_server_base::jobs::graph_checkpoint::TABLES {
         tx.execute(
             &format!("DELETE FROM {table} WHERE job_id = {{}}"),
@@ -794,6 +1089,7 @@ pub async fn delete_torrents_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<u64, 
     use weaver_server_history::history::persistence::delete_by_job_tx;
     let changed = delete_by_job_tx(tx, "torrents", ids).await?;
     delete_by_job_tx(tx, "torrent_held_paths", ids).await?;
+    weaver_server_jobs::jobs::attribute_store::delete(tx, ids).await?;
     for table in weaver_server_base::jobs::graph_checkpoint::TABLES {
         delete_by_job_tx(tx, table, ids).await?;
     }
@@ -860,48 +1156,9 @@ fn adopted_text(adopted: &super::model::Adopted) -> Result<Option<String>, State
         .map_err(|error| StateError::Database(error.to_string()))
 }
 
-// A list as a JSON array of its strings; NULL when empty.
-fn stored_list<T: serde::Serialize>(items: &[T]) -> Result<Option<String>, StateError> {
-    (!items.is_empty())
-        .then(|| serde_json::to_string(items))
-        .transpose()
-        .map_err(|error| StateError::Database(error.to_string()))
-}
-
-fn listed<T: serde::de::DeserializeOwned>(
-    column: &str,
-    json: Option<String>,
-) -> Result<Vec<T>, StateError> {
-    json.map(|json| {
-        serde_json::from_str(&json).map_err(|error| {
-            StateError::Database(format!("stored torrent {column} is not valid: {error}"))
-        })
-    })
-    .transpose()
-    .map(Option::unwrap_or_default)
-}
-
-// Which saved peers were found elsewhere than the torrent's trackers and
-// the operator. The marks never cost the peers or bans they sit beside: a
-// value that does not read is no marks.
-fn found_marks(
-    job_id: JobId,
-    json: Result<Option<String>, StateError>,
-) -> Vec<std::net::SocketAddr> {
-    json.and_then(|json| listed("found_peers", json))
-        .unwrap_or_else(|error| {
-            tracing::warn!(job_id = job_id.0, error = %error, "a torrent's saved peer marks did not read; its peers restore unmarked");
-            Vec::new()
-        })
-}
-
 fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
     let policy_override = SeedingPolicy::kept(torrent.policy_override)
         .map(|policy| serde_json::to_string(&policy))
-        .transpose()
-        .map_err(|error| StateError::Database(error.to_string()))?;
-    let metadata = (!torrent.metadata.is_empty())
-        .then(|| serde_json::to_string(&torrent.metadata))
         .transpose()
         .map_err(|error| StateError::Database(error.to_string()))?;
     Ok(vec![
@@ -920,11 +1177,11 @@ fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
         SqlArg::OptText(policy_override),
         SqlArg::OptBool(torrent.unpack),
         SqlArg::OptBool(torrent.unpack_in_force),
-        SqlArg::OptText(metadata),
         SqlArg::OptI64(torrent.upload_limit.map(stored).transpose()?),
         SqlArg::OptI64(torrent.download_limit.map(stored).transpose()?),
         SqlArg::Bool(torrent.sequential),
         SqlArg::Bool(torrent.first_last_piece_first),
+        SqlArg::Bool(torrent.super_seeding),
         SqlArg::OptText(torrent.save_path.clone()),
         SqlArg::OptText(
             torrent
@@ -953,6 +1210,7 @@ fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
                 .and_then(|end| end.cause)
                 .map(|cause| cause.as_str().to_owned()),
         ),
+        SqlArg::Bool(torrent.i2p),
     ])
 }
 
@@ -965,26 +1223,6 @@ fn unpack_end_args(end: &UnpackEnd) -> Vec<SqlArg> {
         SqlArg::OptText(end.why.clone()),
         SqlArg::OptText(end.cause.map(|cause| cause.as_str().to_owned())),
     ]
-}
-
-// The write a checkpoint owes a torrent whose unpacking is over: its mark,
-// with how it came out when that is known.
-fn unpack_over_update(end: Option<&UnpackEnd>, id: i64) -> (&'static str, Vec<SqlArg>) {
-    match end {
-        Some(end) => {
-            let mut args = unpack_end_args(end);
-            args.push(SqlArg::I64(id));
-            (
-                "UPDATE torrents SET unpack_over = {}, unpack_end = {}, unpack_why = {}, \
-                 unpack_cause = {} WHERE job_id = {}",
-                args,
-            )
-        }
-        None => (
-            "UPDATE torrents SET unpack_over = {} WHERE job_id = {}",
-            vec![SqlArg::Bool(true), SqlArg::I64(id)],
-        ),
-    }
 }
 
 pub trait TorrentsPersistenceInsertTorrentQueries {
@@ -1018,12 +1256,12 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         job_id: JobId,
         counters: &TorrentCounters,
     ) -> Result<bool, StateError>;
-    fn save_torrent_peers(&self, job_id: JobId, peers: &ResumePeers) -> Result<bool, StateError>;
+    fn save_torrent_peers(&self, job_id: JobId, peers: &PeersDelta) -> Result<bool, StateError>;
     fn save_torrent_resume(
         &self,
         job_id: JobId,
         counters: Option<&TorrentCounters>,
-        peers: Option<&ResumePeers>,
+        peers: Option<&PeersDelta>,
     ) -> Result<bool, StateError>;
     fn delete_torrent(&self, job_id: JobId) -> Result<bool, StateError>;
     fn set_torrent_category(
@@ -1043,6 +1281,11 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         trackers: &[TrackerEntry],
     ) -> Result<bool, StateError>;
     fn set_torrent_unpack_in_force(&self, job_id: JobId, unpack: bool) -> Result<bool, StateError>;
+    fn set_torrent_pending_web_seeds(
+        &self,
+        job_id: JobId,
+        pending: &[PendingWebSeed],
+    ) -> Result<bool, StateError>;
     #[allow(clippy::too_many_arguments)]
     fn set_torrent_metainfo(
         &self,
@@ -1057,8 +1300,16 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         trackers: &[TrackerEntry],
         held: &[String],
         adopted: &super::model::Adopted,
+        peers: Option<&ResumePeers>,
+        operator_web_seeds: &[String],
     ) -> Result<bool, StateError>;
     fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError>;
+    fn set_torrent_metainfo_bytes(
+        &self,
+        job_id: JobId,
+        metainfo: &[u8],
+        operator_web_seeds: &[String],
+    ) -> Result<bool, StateError>;
     fn set_torrent_rate_limits(
         &self,
         job_id: JobId,
@@ -1076,6 +1327,8 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         job_id: JobId,
         on: bool,
     ) -> Result<bool, StateError>;
+    fn set_torrent_super_seeding(&self, job_id: JobId, on: bool) -> Result<bool, StateError>;
+    fn mark_torrents_i2p(&self, job_ids: &[JobId]) -> Result<(), StateError>;
     fn set_torrent_files_dir(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError>;
     fn set_torrent_save_path(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError>;
     fn clear_torrent_seed_mode(&self, job_id: JobId) -> Result<bool, StateError>;
@@ -1086,9 +1339,15 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         job_id: JobId,
         member: Option<u32>,
     ) -> Result<bool, StateError>;
+    fn set_torrent_route_pins(
+        &self,
+        pins: &[(JobId, Option<u32>)],
+        i2p: &[JobId],
+    ) -> Result<(), StateError>;
     fn clear_torrent_move_to(&self, job_id: JobId) -> Result<bool, StateError>;
     fn set_torrent_queue_positions(&self, positions: &[(JobId, i64)]) -> Result<(), StateError>;
     fn torrent_peers(&self, job_id: JobId) -> Result<ResumePeers, StateError>;
+    fn torrent_saved_peers(&self, job_id: JobId) -> Result<(ResumePeers, PeersSaved), StateError>;
 }
 
 impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
@@ -1099,7 +1358,14 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         torrent: &TorrentRecord,
         trackers: &[TrackerEntry],
     ) -> Result<TorrentInsert, StateError> {
-        self.insert_placed_torrent(torrent, trackers, &super::model::Adopted::default(), None)
+        self.insert_placed_torrent(
+            torrent,
+            trackers,
+            &super::model::Adopted::default(),
+            None,
+            None,
+            &[],
+        )
     }
 
     // What the operator asked of the torrent, and no other column: its
@@ -1204,30 +1470,61 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         self.save_torrent_resume(job_id, Some(counters), None)
     }
 
-    // The peers and bans a torrent begins its next start with. Returns
-    // whether the torrent exists.
-    fn save_torrent_peers(&self, job_id: JobId, peers: &ResumePeers) -> Result<bool, StateError> {
+    // The save of the peers and bans a torrent begins its next start with.
+    // Returns whether the torrent exists.
+    fn save_torrent_peers(&self, job_id: JobId, peers: &PeersDelta) -> Result<bool, StateError> {
         self.save_torrent_resume(job_id, None, Some(peers))
     }
 
-    // The row a torrent's next start reads as it ran: its ledger, and the
-    // peers and bans it begins with, each written only when given, in one
-    // statement. The row is apart from the one that holds the metainfo, so
-    // writing it as the torrent runs never writes the metainfo again.
-    // Returns whether the torrent exists.
+    // What a torrent's next start reads as it ran: its ledger, and the
+    // save of the peers and bans it begins with, each written only when
+    // given, in one transaction. Neither is in the row that holds the
+    // metainfo, so writing them as the torrent runs never writes the
+    // metainfo again. Returns whether the torrent exists.
     fn save_torrent_resume(
         &self,
         job_id: JobId,
         counters: Option<&TorrentCounters>,
-        peers: Option<&ResumePeers>,
+        peers: Option<&PeersDelta>,
     ) -> Result<bool, StateError> {
-        let Some((sql, args)) = resume_update(job_id, counters, peers)? else {
+        let update = resume_update(job_id, counters)?;
+        if update.is_none() && peers.is_none() {
             return Ok(false);
-        };
+        }
+        let id = stored(job_id.0)?;
+        let peers = peers.cloned();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            let changed = SqlRuntime::execute(datastore.write_exec(), &sql, &args).await?;
-            Ok(changed > 0)
+            SqlRuntime::run_in_transaction(&datastore, "save_torrent_resume", |tx| {
+                let update = update.clone();
+                let peers = peers.clone();
+                Box::pin(async move {
+                    // The ledger's update says whether the torrent is
+                    // there; without one, a read of its key does.
+                    let there = match &update {
+                        Some((sql, args)) => tx.execute(sql, args).await? > 0,
+                        None => tx
+                            .fetch_optional(
+                                "SELECT job_id FROM torrent_counters WHERE job_id = {}",
+                                &[SqlArg::I64(id)],
+                            )
+                            .await?
+                            .is_some(),
+                    };
+                    if !there {
+                        return Ok(false);
+                    }
+                    if let Some(peers) = &peers {
+                        super::saved_peers::write_peers(
+                            &mut tx.conn(),
+                            std::slice::from_ref(peers),
+                        )
+                        .await?;
+                    }
+                    Ok(true)
+                })
+            })
+            .await
         })
     }
 
@@ -1320,6 +1617,50 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         })
     }
 
+    // The web seeds a magnet holds before its metainfo, as edited, in their
+    // order, in one transaction. Nothing is written for a torrent that has
+    // its metainfo, whose `url-list` holds its web seeds. Returns whether
+    // the list was written: false for no such torrent, or one with its
+    // metainfo.
+    fn set_torrent_pending_web_seeds(
+        &self,
+        job_id: JobId,
+        pending: &[PendingWebSeed],
+    ) -> Result<bool, StateError> {
+        let id = stored(job_id.0)?;
+        check_pending_web_seeds(pending)?;
+        let pending = pending.to_vec();
+        let key = self.borrow().encryption_key().cloned();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "set_torrent_pending_web_seeds", |tx| {
+                let pending = pending.clone();
+                let key = key.clone();
+                Box::pin(async move {
+                    let pending_magnet = tx
+                        .fetch_optional(
+                            "SELECT t.job_id FROM torrents t \
+                              WHERE t.job_id = {} AND NOT EXISTS \
+                                    (SELECT 1 FROM torrent_metainfo m WHERE m.job_id = t.job_id)",
+                            &[SqlArg::I64(id)],
+                        )
+                        .await?;
+                    if pending_magnet.is_none() {
+                        return Ok(false);
+                    }
+                    tx.execute(
+                        "DELETE FROM torrent_pending_web_seeds WHERE job_id = {}",
+                        &[SqlArg::I64(id)],
+                    )
+                    .await?;
+                    insert_pending_web_seeds_tx(tx, id, &pending, key.as_ref()).await?;
+                    Ok(true)
+                })
+            })
+            .await
+        })
+    }
+
     // Whether the torrent's archives are extracted, fixed when its job is
     // built. Returns whether the torrent exists.
     fn set_torrent_unpack_in_force(&self, job_id: JobId, unpack: bool) -> Result<bool, StateError> {
@@ -1340,9 +1681,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // carries, the file and whether it marks the torrent private, the
     // directory its files go to and the folder they
     // sit in when that is not it, the files and trackers it lists, and what
-    // it holds there (`torrent_held_paths`), all in one transaction: a crash
+    // it holds there (`torrent_held_paths`), and, when given, the peers and
+    // bans its first start begins with, all in one transaction: a crash
     // leaves the torrent holding its whole folder as a magnet does, or what
-    // its files are, never a row with the files known and the paths not.
+    // its files are, never a row with the files known and the paths not,
+    // nor a metainfo whose fetch's peers are lost. The web seeds it held
+    // before (`torrent_pending_web_seeds`) are deleted in it: the metainfo's
+    // `url-list` holds them from here.
     // Returns whether the torrent exists.
     fn set_torrent_metainfo(
         &self,
@@ -1357,8 +1702,20 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         trackers: &[TrackerEntry],
         held: &[String],
         adopted: &super::model::Adopted,
+        peers: Option<&ResumePeers>,
+        operator_web_seeds: &[String],
     ) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
+        // The peers and bans written whole, as `PeersSaved::written` holds
+        // them after: what the torrent held before is not read.
+        let resume = peers
+            .map(|peers| {
+                PeersSaved::unknown()
+                    .delta(id, peers)
+                    .map(|(delta, _)| delta)
+            })
+            .transpose()?;
+        let operator = operator_web_seeds.to_vec();
         let adopted = adopted_text(adopted)?;
         let key = self.borrow().encryption_key().cloned();
         let head = vec![
@@ -1383,6 +1740,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                 let trackers = trackers.clone();
                 let held = held.clone();
                 let key = key.clone();
+                let resume = resume.clone();
+                let operator = operator.clone();
                 Box::pin(async move {
                     let changed = tx
                         .execute(
@@ -1413,6 +1772,18 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     )
                     .await?;
                     insert_held_tx(tx, id, &held).await?;
+                    // The web seeds it held before are in the metainfo now,
+                    // the operator's known as theirs.
+                    tx.execute(
+                        "DELETE FROM torrent_pending_web_seeds WHERE job_id = {}",
+                        &[SqlArg::I64(id)],
+                    )
+                    .await?;
+                    replace_operator_web_seeds(tx, id, &operator, key.as_ref()).await?;
+                    if let Some(peers) = &resume {
+                        super::saved_peers::write_peers(&mut tx.conn(), std::slice::from_ref(peers))
+                            .await?;
+                    }
                     Ok(true)
                 })
             })
@@ -1424,6 +1795,43 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // marked to be written again in the same statement, so a crash before
     // that write leaves the next start to write it (`held_set`). Returns
     // whether the torrent exists.
+    // The torrent's metainfo as `metainfo`, sealed as kept and written over
+    // its row by key, and the web seeds of it the operator named as
+    // `operator_web_seeds`, in one transaction. False for no such torrent.
+    fn set_torrent_metainfo_bytes(
+        &self,
+        job_id: JobId,
+        metainfo: &[u8],
+        operator_web_seeds: &[String],
+    ) -> Result<bool, StateError> {
+        let id = stored(job_id.0)?;
+        let key = self.borrow().encryption_key().cloned();
+        let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
+        let operator = operator_web_seeds.to_vec();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "set_torrent_metainfo_bytes", |tx| {
+                let sealed = sealed.clone();
+                let operator = operator.clone();
+                let key = key.clone();
+                Box::pin(async move {
+                    let changed = tx
+                        .execute(
+                            "UPDATE torrent_metainfo SET metainfo = {} WHERE job_id = {}",
+                            &[SqlArg::Bytes(sealed), SqlArg::I64(id)],
+                        )
+                        .await?;
+                    if changed == 0 {
+                        return Ok(false);
+                    }
+                    replace_operator_web_seeds(tx, id, &operator, key.as_ref()).await?;
+                    Ok(true)
+                })
+            })
+            .await
+        })
+    }
+
     fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError> {
         let args = vec![SqlArg::Text(dir.to_owned()), SqlArg::I64(stored(job_id.0)?)];
         let datastore = self.borrow().datastore();
@@ -1498,6 +1906,53 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     ) -> Result<bool, StateError> {
         let args = vec![SqlArg::Bool(on), SqlArg::I64(stored(job_id.0)?)];
         self.set_torrent_column("first_last_piece_first", args)
+    }
+
+    // Whether the torrent is set to super-seed. Returns whether the torrent
+    // exists.
+    fn set_torrent_super_seeding(&self, job_id: JobId, on: bool) -> Result<bool, StateError> {
+        let args = vec![SqlArg::Bool(on), SqlArg::I64(stored(job_id.0)?)];
+        self.set_torrent_column("super_seeding", args)
+    }
+
+    // The torrents are on I2P from now, for good: the mark is set where it
+    // is not, in bind-limit chunks in one transaction, and never cleared.
+    // Nothing is written for no torrents.
+    fn mark_torrents_i2p(&self, job_ids: &[JobId]) -> Result<(), StateError> {
+        use weaver_server_db::persistence::sql_runtime::max_rows_for_engine;
+
+        if job_ids.is_empty() {
+            return Ok(());
+        }
+        let datastore = self.borrow().datastore();
+        let rows = max_rows_for_engine(datastore.engine(), 1);
+        let mut statements: Vec<(String, Vec<SqlArg>)> = Vec::new();
+        for chunk in job_ids.chunks(rows) {
+            let placeholders = vec!["{}"; chunk.len()].join(", ");
+            let args = chunk
+                .iter()
+                .map(|job_id| Ok(SqlArg::I64(stored(job_id.0)?)))
+                .collect::<Result<Vec<_>, StateError>>()?;
+            statements.push((
+                format!(
+                    "UPDATE torrents SET i2p = TRUE WHERE job_id IN ({placeholders}) AND i2p = FALSE"
+                ),
+                args,
+            ));
+        }
+        let statements = std::sync::Arc::new(statements);
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "mark_torrents_i2p", |tx| {
+                let statements = std::sync::Arc::clone(&statements);
+                Box::pin(async move {
+                    for (sql, args) in statements.iter() {
+                        tx.execute(sql, args).await?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
+        })
     }
 
     // Where the torrent's files sit when not in its storage directory,
@@ -1589,6 +2044,38 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         self.set_torrent_column("pool_member", args)
     }
 
+    // Publish one reconciliation pass together, including marks discovered
+    // just before a move. A pin can clear, an I2P mark only ever sets.
+    fn set_torrent_route_pins(
+        &self,
+        pins: &[(JobId, Option<u32>)],
+        i2p: &[JobId],
+    ) -> Result<(), StateError> {
+        if pins.is_empty() && i2p.is_empty() {
+            return Ok(());
+        }
+        let pins = pins
+            .iter()
+            .map(|&(id, member)| Ok((stored(id.0)?, SqlArg::OptI64(member.map(i64::from)))))
+            .collect::<Result<Vec<_>, StateError>>()?;
+        let marks = i2p
+            .iter()
+            .map(|id| Ok((stored(id.0)?, SqlArg::Bool(true))))
+            .collect::<Result<Vec<_>, StateError>>()?;
+        let columns = std::sync::Arc::new((pins, marks));
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "set_torrent_route_pins", |tx| {
+                let columns = std::sync::Arc::clone(&columns);
+                Box::pin(async move {
+                    update_column_tx(tx, "pool_member", &columns.0).await?;
+                    update_column_tx(tx, "i2p", &columns.1).await
+                })
+            })
+            .await
+        })
+    }
+
     // The torrent moved where it was to move once complete, or will not.
     fn clear_torrent_move_to(&self, job_id: JobId) -> Result<bool, StateError> {
         let args = vec![SqlArg::OptText(None), SqlArg::I64(stored(job_id.0)?)];
@@ -1618,25 +2105,19 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // The peers and bans a torrent last saved; none when it saved none or
     // is not a torrent.
     fn torrent_peers(&self, job_id: JobId) -> Result<ResumePeers, StateError> {
+        Ok(self.torrent_saved_peers(job_id)?.0)
+    }
+
+    // The peers and bans a torrent last saved, with what the database
+    // holds of them as its next save reckons from.
+    fn torrent_saved_peers(&self, job_id: JobId) -> Result<(ResumePeers, PeersSaved), StateError> {
         self.torrent_read();
         let id = stored(job_id.0)?;
         let datastore = self.borrow().datastore();
-        let row = self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(
-                datastore.read_exec(),
-                "SELECT peers, banned_peers, found_peers FROM torrent_counters WHERE job_id = {}",
-                &[SqlArg::I64(id)],
-            )
-            .await
+        let mut saved = self.borrow().run_sql_blocking_read(async move {
+            super::saved_peers::peers_among(&datastore, "{}", &[SqlArg::I64(id)]).await
         })?;
-        let Some(row) = row else {
-            return Ok(ResumePeers::default());
-        };
-        Ok(ResumePeers {
-            peers: listed("peers", row.opt_text("peers")?)?,
-            banned: listed("banned_peers", row.opt_text("banned_peers")?)?,
-            found: found_marks(job_id, row.opt_text("found_peers")),
-        })
+        Ok(saved.remove(&id).unwrap_or_default())
     }
 }
 
@@ -1647,18 +2128,15 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         trackers: &[TrackerEntry],
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
+        peers: Option<&ResumePeers>,
+        pending: &[PendingWebSeed],
     ) -> Result<TorrentInsert, StateError>;
     fn write_torrent_seed_modes(&self, writes: TorrentSeedWrites) -> Result<(), StateError>;
     fn update_torrent_intents(&self, groups: &[(KeptIntent, &[JobId])]) -> Result<(), StateError>;
-    fn save_torrent_checkpoint(
+    fn save_torrent_checkpoints(
         &self,
-        job_id: JobId,
-        pieces: Option<&Kept>,
-        stamps: &[(u32, Option<i64>)],
-        counters: Option<&TorrentCounters>,
-        peers: Option<&ResumePeers>,
-        row: Option<(u64, bool, Option<UnpackEnd>)>,
-    ) -> Result<(), StateError>;
+        checkpoints: Vec<TorrentCheckpoint>,
+    ) -> Result<u64, StateError>;
     fn torrent_file_stamps(&self, job_id: JobId) -> Result<HashMap<u32, i64>, StateError>;
     fn torrent_pieces(&self, job_id: JobId) -> Result<Option<Kept>, StateError>;
     fn finish_torrent_unpack(
@@ -1738,7 +2216,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         trackers: &[TrackerEntry],
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
+        // The peers and bans it begins with, written with it.
+        peers: Option<&ResumePeers>,
+        // A magnet's web seeds before its metainfo, written with it.
+        pending: &[PendingWebSeed],
     ) -> Result<TorrentInsert, StateError> {
+        check_pending_web_seeds(pending)?;
+        let pending = pending.to_vec();
         let adopted = adopted_text(adopted)?;
         // What it holds, or, not known, its whole folder as spelled, until
         // its rows are written.
@@ -1769,9 +2253,20 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             .transpose()?;
         let id = stored(job_id.0)?;
         let trackers = trackers.to_vec();
+        // A new torrent holds nothing: its peers and bans are all new, as
+        // `PeersSaved::written` holds them after.
+        let peers = peers
+            .map(|peers| {
+                PeersSaved::default()
+                    .delta(id, peers)
+                    .map(|(delta, _)| delta)
+            })
+            .transpose()?;
+        let attributes = torrent.metadata.clone();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "insert_torrent", |tx| {
+                let attributes = attributes.clone();
                 let infohashes = infohashes.clone();
                 let torrent_args = torrent_args.clone();
                 let trackers = trackers.clone();
@@ -1779,6 +2274,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let held = held.clone();
                 let key = key.clone();
                 let metainfo = metainfo.clone();
+                let peers = peers.clone();
+                let pending = pending.clone();
                 Box::pin(async move {
                     if let Some(existing) = torrent_by_infohash_tx(tx, &infohashes).await? {
                         return Ok(TorrentInsert::Duplicate(existing));
@@ -1791,6 +2288,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         &torrent_args,
                     )
                     .await?;
+                    weaver_server_jobs::jobs::attribute_store::insert(tx, id, &attributes).await?;
                     if let Some(metainfo) = metainfo {
                         tx.execute(
                             "INSERT INTO torrent_metainfo (job_id, metainfo) VALUES ({}, {})",
@@ -1799,6 +2297,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         .await?;
                     }
                     insert_trackers(tx, id, &trackers, key.as_ref()).await?;
+                    insert_pending_web_seeds_tx(tx, id, &pending, key.as_ref()).await?;
                     insert_held_tx(tx, id, &held).await?;
                     if held_set {
                         tx.execute(
@@ -1819,6 +2318,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         &[SqlArg::I64(job_id.0 as i64)],
                     )
                     .await?;
+                    if let Some(peers) = &peers {
+                        super::saved_peers::write_peers(
+                            &mut tx.conn(),
+                            std::slice::from_ref(peers),
+                        )
+                        .await?;
+                    }
                     Ok(TorrentInsert::Inserted)
                 })
             })
@@ -1827,8 +2333,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
     }
 
     // Seed mode as a pass found it, in one transaction: the torrents that
-    // left it, as `clear_torrent_seed_mode` writes one, and the pieces each
-    // still in it checked, as `set_torrent_seed_verified` writes one. Each
+    // left it, as `clear_torrent_seed_mode` writes one, the pieces each
+    // still in it checked, as `set_torrent_seed_verified` writes one, and
+    // super-seeding turned off, then on. Each
     // list goes in bind-limit chunks, one statement a chunk. The statements
     // are built once, the bitfields moved into them: a retry of the
     // transaction copies none.
@@ -1853,6 +2360,28 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             statements.push((
                 format!(
                     "UPDATE torrents SET seed_mode = {{}}, seed_verified = NULL WHERE job_id IN ({placeholders})"
+                ),
+                args,
+            ));
+        }
+        let super_seeding = [
+            (false, &writes.super_seeding_off),
+            (true, &writes.super_seeding_on),
+        ];
+        for chunk in super_seeding
+            .iter()
+            .flat_map(|(on, ids)| ids.chunks(rows).map(move |chunk| (*on, chunk)))
+        {
+            let (on, chunk) = chunk;
+            let placeholders = vec!["{}"; chunk.len()].join(", ");
+            let mut args = Vec::with_capacity(chunk.len() + 1);
+            args.push(SqlArg::Bool(on));
+            for job_id in chunk {
+                args.push(SqlArg::I64(stored(job_id.0)?));
+            }
+            statements.push((
+                format!(
+                    "UPDATE torrents SET super_seeding = {{}} WHERE job_id IN ({placeholders})"
                 ),
                 args,
             ));
@@ -1946,91 +2475,34 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         })
     }
 
-    // The pieces the torrent has in its files, the times of the files
-    // `stamps` names as taken with them, and its ledger and the peers and
-    // bans it begins with as they stood with them, each written only when
-    // given, in one transaction: a crash recovers the pieces, the times and
-    // the counters of one moment. A file with no usable time has its row
-    // removed, so the next start judges it by its size alone. `row`, when
-    // given, is how many times its download ended and whether its
-    // unpacking is over, as their own writes failed to keep them: both only
-    // go up, so neither takes the row back below what it holds.
-    fn save_torrent_checkpoint(
+    // The checkpoints of `checkpoints`, each a torrent's, in one
+    // transaction: a crash recovers the pieces, the times and the counters
+    // of one moment for all of them, and a failure writes none. Each part is
+    // written for every torrent that gives it in statements of many
+    // torrents, chunked under the bind limit, never one a torrent. A file
+    // with no usable time has its row removed, so the next start judges it
+    // by its size alone. Returns the statements it took; none for nothing
+    // to write. Each torrent appears once.
+    fn save_torrent_checkpoints(
         &self,
-        job_id: JobId,
-        pieces: Option<&Kept>,
-        stamps: &[(u32, Option<i64>)],
-        counters: Option<&TorrentCounters>,
-        peers: Option<&ResumePeers>,
-        row: Option<(u64, bool, Option<UnpackEnd>)>,
-    ) -> Result<(), StateError> {
-        let id = stored(job_id.0)?;
-        let row = row
-            .map(|(ends, over, end)| {
-                let over = over.then(|| unpack_over_update(end.as_ref(), id));
-                Ok::<_, StateError>((stored(ends)?, over))
-            })
-            .transpose()?;
-        let resume = resume_update(job_id, counters, peers)?;
-        let pieces = pieces.map(|kept| {
-            vec![
-                SqlArg::OptBytes(Some(kept.bits.clone())),
-                SqlArg::Bool(kept.checking),
-                SqlArg::I64(id),
-            ]
-        });
-        let timed: Vec<(i64, i64)> = stamps
-            .iter()
-            .filter_map(|(file, time)| Some((i64::from(*file), (*time)?)))
-            .collect();
-        let untimed: Vec<i64> = stamps
-            .iter()
-            .filter(|(_, time)| time.is_none())
-            .map(|(file, _)| i64::from(*file))
-            .collect();
-        if pieces.is_none() && resume.is_none() && stamps.is_empty() && row.is_none() {
-            return Ok(());
+        checkpoints: Vec<TorrentCheckpoint>,
+    ) -> Result<u64, StateError> {
+        let rows = CheckpointRows::of(checkpoints)?;
+        if rows.is_empty() {
+            return Ok(0);
         }
         let datastore = self.borrow().datastore();
+        let rows = std::sync::Arc::new(rows);
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_torrent_checkpoint", |tx| {
-                let pieces = pieces.clone();
-                let resume = resume.clone();
-                let row = row.clone();
-                let (timed, untimed) = (timed.clone(), untimed.clone());
-                Box::pin(async move {
-                    if let Some(args) = &pieces {
-                        tx.execute(
-                            "UPDATE torrent_counters SET pieces = {}, pieces_checking = {} \
-                             WHERE job_id = {}",
-                            args,
-                        )
-                        .await?;
-                    }
-                    save_file_stamps(tx, id, &timed, &untimed).await?;
-                    if let Some((sql, args)) = &resume {
-                        tx.execute(sql, args).await?;
-                    }
-                    if let Some((ends, over)) = &row {
-                        let ends = *ends;
-                        tx.execute(
-                            "UPDATE torrents SET download_ends = CASE WHEN download_ends < {} \
-                             THEN {} ELSE download_ends END WHERE job_id = {}",
-                            &[SqlArg::I64(ends), SqlArg::I64(ends), SqlArg::I64(id)],
-                        )
-                        .await?;
-                        if let Some((sql, args)) = over {
-                            tx.execute(sql, args).await?;
-                        }
-                    }
-                    Ok(())
-                })
+            SqlRuntime::run_in_transaction(&datastore, "save_torrent_checkpoints", |tx| {
+                let rows = std::sync::Arc::clone(&rows);
+                Box::pin(async move { rows.write(tx).await })
             })
             .await
         })
     }
 
-    // Each file's time as [`Self::save_torrent_checkpoint`] last took it,
+    // Each file's time as [`Self::save_torrent_checkpoints`] last took it,
     // by file, in one read by the table's key. A torrent's restore reads it
     // only when it kept pieces; it holds a row per file at most.
     fn torrent_file_stamps(&self, job_id: JobId) -> Result<HashMap<u32, i64>, StateError> {
@@ -2056,7 +2528,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         })
     }
 
-    // The pieces [`Self::save_torrent_checkpoint`] last kept; None when it
+    // The pieces [`Self::save_torrent_checkpoints`] last kept; None when it
     // kept none.
     fn torrent_pieces(&self, job_id: JobId) -> Result<Option<Kept>, StateError> {
         self.torrent_read();
@@ -2696,6 +3168,10 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 "first_last_piece_first",
                 column(&rows.first_last_piece_first, |on| Ok(SqlArg::Bool(*on)))?,
             ),
+            (
+                "super_seeding",
+                column(&rows.super_seeding, |on| Ok(SqlArg::Bool(*on)))?,
+            ),
             ("upload_limit", column(&rows.upload_limit, limit)?),
             ("download_limit", column(&rows.download_limit, limit)?),
             (
@@ -2766,12 +3242,13 @@ pub async fn counters_among(
             "SELECT job_id, uploaded_bytes, downloaded_bytes, active_duration_s,
                     last_seen_complete_ms, finished_duration_s, last_activity_ms,
                     consecutive_seeding_s, failed_bytes, redundant_bytes, pieces,
-                    pieces_checking, peers, banned_peers, found_peers
+                    pieces_checking
                FROM torrent_counters WHERE job_id IN ({among})"
         ),
         args,
     )
     .await?;
+    let mut saved = super::saved_peers::peers_among(datastore, among, args).await?;
     rows.iter()
         .map(|row| {
             let job_id = JobId(count(row, "job_id")?);
@@ -2784,20 +3261,9 @@ pub async fn counters_among(
                 })
                 .transpose()
             });
-            let peers = row
-                .opt_text("peers")
-                .and_then(|peers| listed("peers", peers))
-                .and_then(|peers| {
-                    let banned = row
-                        .opt_text("banned_peers")
-                        .and_then(|banned| listed("banned_peers", banned))?;
-                    let found = found_marks(job_id, row.opt_text("found_peers"));
-                    Ok(ResumePeers {
-                        peers,
-                        banned,
-                        found,
-                    })
-                });
+            let peers = Ok(saved
+                .remove(&i64::try_from(job_id.0).unwrap_or(-1))
+                .unwrap_or_default());
             Ok((
                 job_id,
                 CountersRow {
@@ -2814,7 +3280,8 @@ pub async fn counters_among(
 // One torrent's counters row as a boot reads it.
 pub struct CountersRow {
     pub counters: Result<TorrentCounters, StateError>,
-    pub peers: Result<ResumePeers, StateError>,
+    // The saved peers and bans, with what the database holds of them.
+    pub peers: Result<(ResumePeers, PeersSaved), StateError>,
     pub kept: Result<Option<Kept>, StateError>,
     // Each file's time as taken with the pieces, read apart from the row
     // (`torrent_file_stamps`); none read, or none kept.

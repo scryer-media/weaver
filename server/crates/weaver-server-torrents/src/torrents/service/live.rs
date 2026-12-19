@@ -14,6 +14,7 @@ use crate::settings::model::TrackerRule;
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Intake;
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::RouteKey;
 use crate::torrents::status::{Engine, Held, Observed};
 use crate::torrents::store::{Kept, TorrentStore};
@@ -21,8 +22,9 @@ use crate::torrents::{
     FilePriority, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord, TorrentState,
     TrackerEntry, status,
 };
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use weaver_server_torrent_store::torrents::model::PendingWebSeed;
 use weaver_torrent::{ResumePeers, TorrentTotals, TrackerAnnounce};
 
 /// The tracker rules in force, in their order, with each one's place by
@@ -146,6 +148,17 @@ pub struct Live {
     pub fetching: Option<weaver_torrent::MetadataFetch>,
     // A magnet's metadata fetch, until it ends.
     pub resolving: Option<Resolving>,
+    // The web seeds a magnet holds until its metainfo is in, in the order
+    // they were named, as `torrent_pending_web_seeds` holds them: each
+    // change is written there first, then here, under the lock that holds
+    // this torrent. The metainfo's `url-list` takes them, and from then
+    // this is empty.
+    pub(super) pending_web_seeds: Vec<PendingWebSeed>,
+    // The web seeds of its metainfo's `url-list` the operator named, as
+    // written there, as `torrent_operator_web_seeds` keys them: each change
+    // is written there with the metainfo first, then here, under the lock
+    // that holds this torrent. Its session asks them as the operator's.
+    pub(super) operator_web_seeds: Arc<[String]>,
     // Its wait for its route's session to open, off the add or action that
     // asked for it, until the wait ends.
     pub(super) attaching: Option<tokio::task::AbortHandle>,
@@ -220,7 +233,7 @@ pub struct Live {
     pub(super) removing: bool,
     // A failure that came while `removing` was set, for the removal to
     // act on if it does not go ahead (`fail`).
-    pub(super) failed_removing: Option<String>,
+    pub failed_removing: Option<String>,
     // A change of its files' levels that copies bytes out of its side
     // store, while it is under way.
     pub leveling: Option<Leveling>,
@@ -253,6 +266,86 @@ pub struct Live {
     // never cross: a torrent removed is never put in a session after, and
     // one put in a session is removed from it.
     pub gate: Arc<tokio::sync::Mutex<()>>,
+    // An engine mark applies immediately and stays pending until durable.
+    pub(super) i2p_pending: bool,
+    // Held while a step writes for it with the list unlocked (its metadata
+    // taken in `prepare`, an intent or a move), from the read of what
+    // it writes to the setting of what was written: an edit of the torrent
+    // waits for it, in the order the edits came.
+    pub(super) unlocked: UnlockedClaim,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Live {
+    /// The peers it bans.
+    pub fn banned(&self) -> &[weaver_torrent::Ban] {
+        &self.resume.banned
+    }
+
+    /// Whether a step writes for it with the list unlocked.
+    pub fn in_unlocked_step(&self) -> bool {
+        self.unlocked.held()
+    }
+}
+
+// `Live::complete` of a torrent with `record`.
+pub(super) fn complete(record: &TorrentRecord) -> bool {
+    record.completed_at_ms.is_some()
+}
+
+// `Live::unpacking` of a torrent with `record`.
+pub(super) fn unpacking(record: &TorrentRecord) -> bool {
+    record.unpack_in_force.unwrap_or_default() && !record.unpack_over
+}
+
+// A step under way that writes for the torrent with the list unlocked,
+// and the turns of the edits that came while it ran.
+#[derive(Default)]
+pub(super) struct UnlockedClaim {
+    // Alive while the step runs. The step holds the token, so one that
+    // ends any way, failed, cancelled or panicked, lets go of it.
+    token: std::sync::Weak<()>,
+    // The edits that came while the step ran take their turns here, first
+    // come first: the step holds it until it ends.
+    turns: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl UnlockedClaim {
+    // Whether the step runs: a pass leaves what it would write of the
+    // torrent for after it.
+    pub(super) fn held(&self) -> bool {
+        self.token.strong_count() > 0
+    }
+
+    // What an edit waits on before it changes the torrent: the step while
+    // it runs, and the edits that came during it while they take their
+    // turns. None when nothing is before it.
+    pub(super) fn before_an_edit(&self) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        let turns = self.turns.as_ref()?;
+        (self.held() || turns.try_lock().is_err()).then(|| Arc::clone(turns))
+    }
+
+    // What the step runs under: an edit that comes from now waits for it.
+    pub(super) fn begin(&mut self) -> UnlockedStep {
+        let token = Arc::new(());
+        let turns = Arc::new(tokio::sync::Mutex::new(()));
+        let turn = Arc::clone(&turns)
+            .try_lock_owned()
+            .expect("a new lock is free");
+        self.token = Arc::downgrade(&token);
+        self.turns = Some(turns);
+        UnlockedStep {
+            _token: token,
+            _turn: turn,
+        }
+    }
+}
+
+// A step that writes for a torrent with the list unlocked, from its claim
+// to its end: dropped, the edits that waited for it go on.
+pub(super) struct UnlockedStep {
+    _token: Arc<()>,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl Live {
@@ -303,6 +396,7 @@ impl Live {
                 times_at_ms,
                 lost: Arc::default(),
                 row_owed: Arc::default(),
+                saved: Arc::new(std::sync::Mutex::new(PeersSaved::written(&resume))),
             },
             resume,
             names: Vec::new(),
@@ -314,6 +408,8 @@ impl Live {
             attached: None,
             fetching: None,
             resolving: None,
+            pending_web_seeds: Vec::new(),
+            operator_web_seeds: Arc::from([]),
             attaching: None,
             route: RouteSlot::default(),
             held: None,
@@ -354,11 +450,13 @@ impl Live {
             stamps_at_boot: None,
             verified_at_boot: None,
             gate: Arc::default(),
+            i2p_pending: false,
+            unlocked: UnlockedClaim::default(),
         }
     }
 
     pub fn complete(&self) -> bool {
-        self.record.completed_at_ms.is_some()
+        complete(&self.record)
     }
 
     // Short of complete, with its store holding every file it wants whole:
@@ -405,7 +503,16 @@ impl Live {
     // downloads again, as when a file it ignored is wanted, makes none: its
     // unpacking does not run again, and its outputs and history stay.
     pub fn unpacking(&self) -> bool {
-        self.record.unpack_in_force.unwrap_or_default() && !self.record.unpack_over
+        unpacking(&self.record)
+    }
+
+    // Whether it super-seeds, in its record and in its session at once: a
+    // session started later takes it from the record.
+    pub(super) fn set_super_seeding(&mut self, on: bool) {
+        self.record.super_seeding = on;
+        if let Some(attached) = &self.attached {
+            attached.handle.set_super_seeding(on);
+        }
     }
 
     // Complete, or with every piece it wants had as the session last said.
@@ -478,7 +585,37 @@ impl Live {
     // they were last taken, or at once when `at_once`; they are the
     // session's while it runs the torrent, and one stopped by an error
     // keeps those last taken.
+    // The peers and bans its next start begins with, as just written whole
+    // to the database (`set_torrent_metainfo`): the next take writes them
+    // only once they change. What the database holds of them moved with
+    // that write, on the torrent's lane (`checkpoints::save_peers_whole`).
+    pub(super) fn peers_written(&mut self, peers: ResumePeers) {
+        if let Some((_, written)) = &mut self.ledger.written {
+            written.clone_from(&peers);
+        }
+        self.resume = peers;
+    }
+
+    // What the database holds of its saved peers and bans, moved by each
+    // write of them on the torrent's lane.
+    pub(super) fn peers_saved(&self) -> Arc<Mutex<PeersSaved>> {
+        Arc::clone(&self.ledger.saved)
+    }
+
+    // What the database holds of its saved peers and bans, as a restore
+    // read it: its next save reckons from it.
+    pub(super) fn peers_saved_as(&mut self, saved: PeersSaved) {
+        *super::locked(&self.ledger.saved) = saved;
+    }
+
     pub fn take_resume(&mut self, now: i64, at_once: bool) -> Option<Resume> {
+        // While a step writes for it unlocked nothing is taken: a metadata
+        // step writes its peers and bans with its metainfo, and a batch
+        // pause or resume takes them as it applies its intents. The next
+        // take after the step writes what changed.
+        if self.unlocked.held() {
+            return None;
+        }
         if self.ledger.lost.swap(false, Ordering::AcqRel) {
             self.ledger.written = None;
         }
@@ -517,6 +654,7 @@ impl Live {
             counters,
             peers,
             lost: Arc::clone(&self.ledger.lost),
+            saved: Arc::clone(&self.ledger.saved),
         })
     }
 

@@ -3,23 +3,19 @@
 
 use super::*;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
-use std::io::Write as _;
 use std::path::Path;
 
-fn touch_until_after(path: &Path, older_than: SystemTime) -> SystemTime {
-    for _ in 0..100 {
-        std::thread::sleep(Duration::from_millis(10));
-        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-        file.write_all(b"x").unwrap();
-        drop(file);
-
-        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
-        if modified > older_than {
-            return modified;
-        }
-    }
-
-    panic!("failed to advance file mtime for {}", path.display());
+// Sets `path`'s modified time a second past `older_than`, and returns it as
+// the filesystem reads it back: later than `older_than` on any timestamp
+// resolution.
+fn modified_after(path: &Path, older_than: SystemTime) -> SystemTime {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(older_than + Duration::from_secs(1))
+        .unwrap();
+    drop(file);
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    assert!(modified > older_than, "{} kept its mtime", path.display());
+    modified
 }
 
 // Direct unpack stages outside the conventional tree, so nothing in the job
@@ -95,7 +91,7 @@ fn staging_cleanup_preserves_old_dir_with_recent_child_file() {
     std::fs::write(&child, b"initial").unwrap();
 
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
-    let child_modified = touch_until_after(&child, root_modified);
+    let child_modified = modified_after(&child, root_modified);
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
     let ttl = child_modified.duration_since(root_modified).unwrap();
 
@@ -116,7 +112,7 @@ fn staging_cleanup_preserves_old_dir_with_recent_nested_child() {
     std::fs::write(&child, b"initial").unwrap();
 
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
-    let child_modified = touch_until_after(&child, root_modified);
+    let child_modified = modified_after(&child, root_modified);
     let root_modified = std::fs::metadata(&staging).unwrap().modified().unwrap();
     let ttl = child_modified.duration_since(root_modified).unwrap();
 
@@ -209,7 +205,7 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_001_000,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         protocol: crate::jobs::Protocol::Nzb,
         archived_at: None,
@@ -241,4 +237,65 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
     .unwrap();
     assert_eq!(report.removed_count, 1);
     assert!(!staging.exists());
+}
+
+// While posting is off the retention pass leaves upload jobs alone, even
+// settled ones past the setting; on, it prunes them.
+#[tokio::test]
+async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
+    use crate::posting::store::{
+        NewUploadJob, PostingStore, Settle, UploadCounters, UploadKind, UploadStatus,
+    };
+    use crate::settings::service::SettingsServiceQueries;
+
+    let db = Database::open_in_memory().unwrap();
+    let store = PostingStore::new(db.clone());
+    let id = store
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
+            name: "old".to_owned(),
+            created_at: 0,
+            profile_name: None,
+            base_dir: "/in".to_owned(),
+            total_bytes: 1,
+            total_articles: 1,
+            staging_bytes: 0,
+            plan_format: 1,
+            plan: vec![1],
+            tags: Vec::new(),
+            servers: Vec::new(),
+        })
+        .unwrap();
+    store
+        .settle(
+            id,
+            Settle {
+                status: UploadStatus::Posted,
+                settled_at: 1,
+                counters: UploadCounters::default(),
+                totals: None,
+                error: None,
+                failure: None,
+                nzb: None,
+            },
+        )
+        .unwrap();
+    let mut config = db.load_config().unwrap();
+    config.history_retention_days = Some(1);
+    config.posting.enabled = false;
+    let config: SharedConfig = std::sync::Arc::new(tokio::sync::RwLock::new(config));
+    let temp = tempfile::tempdir().unwrap();
+    let env = crate::posting::PostingEnv::new(
+        temp.path().join("intermediate"),
+        temp.path().join("data"),
+        std::sync::Arc::new(|| None),
+    );
+    let posting = crate::posting::PostingService::start(db.clone(), env, true).await;
+
+    run_history_retention(&db, &config, &posting).await;
+    assert!(store.job(id).unwrap().is_some());
+
+    config.write().await.posting.enabled = true;
+    run_history_retention(&db, &config, &posting).await;
+    assert!(store.job(id).unwrap().is_none());
 }

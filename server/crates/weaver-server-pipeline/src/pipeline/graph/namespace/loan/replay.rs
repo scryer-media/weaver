@@ -137,6 +137,7 @@ impl Replay {
             read: Read {
                 shelves: access.shelves.into_values().collect(),
                 stopped,
+                gone: false,
             },
             bytes: access.repaired,
             provenance,
@@ -204,6 +205,7 @@ impl NamespaceWriter {
                 scratch_later: BTreeMap::new(),
                 unwritten: false,
                 internal: self.working_dir.join(weaver_graph::names::INTERNAL_DIR),
+                gone: std::cell::Cell::new(false),
                 members: BTreeMap::new(),
                 homes: BTreeMap::new(),
                 usage: RefCell::default(),
@@ -223,6 +225,7 @@ impl NamespaceWriter {
                 scratch: None,
                 shutdown: Shutdown::default(),
                 withheld: std::collections::BTreeSet::new(),
+                vouched: std::collections::BTreeSet::new(),
                 working: self.working_volume(),
                 reading: RefCell::default(),
                 stop: Arc::default(),

@@ -103,6 +103,7 @@ fn postgres_network_policy_failure_rolls_back_every_setting() {
                 .connect(&base_url),
         )
         .unwrap();
+    runtime.block_on(weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&pool));
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

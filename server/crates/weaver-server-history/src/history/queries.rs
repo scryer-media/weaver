@@ -7,6 +7,13 @@ use weaver_server_db::persistence::{
     sql_runtime::{SqlArg, SqlEngine, SqlRuntime, StoreDatastore, max_rows_for_engine},
 };
 
+// The attribute filters match public pairs only, and a job once however
+// many times its list holds the pair. `public = 1` is written as the
+// partial indexes on the attribute rows are built, so they serve the read:
+// the rows come off the index newest first, and a job's later copies of the
+// pair are passed over by its key, so nothing is sorted or made distinct.
+// Whether a key is public is a matter of the key alone, so a job's copies of
+// a public pair are all public.
 pub fn append_history_from_clause(
     sql: &mut String,
     args: &mut Vec<SqlArg>,
@@ -17,19 +24,31 @@ pub fn append_history_from_clause(
             sql.push_str(
                 "job_history_attributes a
                  JOIN job_history h ON h.job_id = a.job_id
-                 WHERE a.key = {} AND a.value = {}",
+                 WHERE a.public = 1 AND a.key = {} AND a.value = {}
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM job_history_attributes d
+                        WHERE d.job_id = a.job_id
+                          AND d.position < a.position
+                          AND d.key = a.key
+                          AND d.value = a.value
+                   )",
             );
             args.push(SqlArg::Text(metadata_equals.key.clone()));
             args.push(SqlArg::Text(metadata_equals.value.clone()));
             if let Some(key) = maybe_key
                 && key != &metadata_equals.key
             {
+                // One seek of the key's index: its rows are keyed on the
+                // job's finish time and id.
                 sql.push_str(
                     " AND EXISTS (
                         SELECT 1
                           FROM job_history_attributes ak
-                         WHERE ak.job_id = h.job_id
+                         WHERE ak.public = 1
                            AND ak.key = {}
+                           AND ak.completed_at = h.completed_at
+                           AND ak.job_id = h.job_id
                      )",
                 );
                 args.push(SqlArg::Text(key.clone()));
@@ -37,11 +56,16 @@ pub fn append_history_from_clause(
         }
         (None, Some(key)) => {
             sql.push_str(
-                "(SELECT DISTINCT job_id
-                    FROM job_history_attributes
-                   WHERE key = {}) a
+                "job_history_attributes a
                  JOIN job_history h ON h.job_id = a.job_id
-                 WHERE 1=1",
+                 WHERE a.public = 1 AND a.key = {}
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM job_history_attributes d
+                        WHERE d.job_id = a.job_id
+                          AND d.position < a.position
+                          AND d.key = a.key
+                   )",
             );
             args.push(SqlArg::Text(key.clone()));
         }
@@ -49,6 +73,23 @@ pub fn append_history_from_clause(
             sql.push_str("job_history h WHERE 1=1");
         }
     }
+}
+
+// The ORDER BY of a history list read. Ordered by finish time, a read
+// through an attribute filter takes the attribute rows' own copy of it, in
+// the order their index holds them; `a.completed_at` is the job's
+// `completed_at`, written with it.
+pub fn history_list_order_sql(filter: &HistoryFilter, engine: SqlEngine) -> String {
+    let attribute_filter = filter.metadata_equals.is_some() || filter.metadata_has_key.is_some();
+    if attribute_filter && filter.order.key == HistoryOrderKey::CompletedAt {
+        let direction = if filter.order.descending {
+            "DESC"
+        } else {
+            "ASC"
+        };
+        return format!(" ORDER BY a.completed_at {direction}, a.job_id {direction}");
+    }
+    history_order_sql(filter.order, engine)
 }
 
 pub fn append_history_row_filter_predicates(

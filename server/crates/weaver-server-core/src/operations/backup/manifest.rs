@@ -130,7 +130,7 @@ pub struct RestoreReport {
     pub staged: bool,
     pub restart_required: bool,
     pub pending_restore_id: Option<String>,
-    pub history_jobs: usize,
+    pub history_jobs: u64,
     pub category_remaps_applied: usize,
     pub warnings: Vec<String>,
 }
@@ -327,4 +327,25 @@ pub(crate) fn epoch_ms_now() -> u64 {
 
 pub(crate) fn io_err(error: impl std::fmt::Display) -> BackupServiceError {
     BackupServiceError::Io(error.to_string())
+}
+
+#[cfg(test)]
+mod restore_report_tests {
+    use super::RestoreReport;
+
+    // A restore names a history of more than 4G jobs whole.
+    #[test]
+    fn a_restore_report_counts_history_past_u32() {
+        let report = RestoreReport {
+            restored: false,
+            staged: true,
+            restart_required: true,
+            pending_restore_id: None,
+            history_jobs: (1 << 32) + 7,
+            category_remaps_applied: 0,
+            warnings: Vec::new(),
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["history_jobs"], serde_json::json!(4_294_967_303_u64));
+    }
 }
