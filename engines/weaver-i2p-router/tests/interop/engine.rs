@@ -86,6 +86,16 @@ impl Payload {
     }
 }
 
+/// A wall-clock edge of a measured cell, to join with CPU samples taken
+/// outside the process.
+fn mark(label: &str, edge: &str) {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    eprintln!("CELL {label} {edge} {ms}");
+}
+
 fn rate(client: &str, direction: &str, bytes: usize, took: Duration) {
     let secs = took.as_secs_f64();
     eprintln!(
@@ -405,7 +415,10 @@ async fn private_stream_bulk() {
         let mut listener = address.listen().await.unwrap();
         let local = Destination::from_bytes(address.local().unwrap().0).unwrap();
         // A lab-only identity, printed to find its record in the routers' logs.
-        eprintln!("WEAVER dest {}", hex::encode(address.local().unwrap().1.as_bytes()));
+        eprintln!(
+            "WEAVER dest {}",
+            hex::encode(address.local().unwrap().1.as_bytes())
+        );
         // The other routers find this address only through a floodfill.
         Peer::published(&address.local().unwrap().1).await;
         // "M" is the peer's own zero-hop session, as a torrent leecher's
@@ -449,11 +462,15 @@ async fn private_stream_bulk() {
                     .await;
                 let (_, opened) = listener.accept().await.unwrap();
                 let before = counters();
+                mark(&format!("{router}-{op}"), "start");
                 let mut stream = opened.stream;
                 let mut header = [0; 9];
                 stream.read_exact(&mut header).await.unwrap();
                 assert_eq!(header[0], op.as_bytes()[0]);
-                assert_eq!(u64::from_be_bytes(header[1..].try_into().unwrap()), BULK as u64);
+                assert_eq!(
+                    u64::from_be_bytes(header[1..].try_into().unwrap()),
+                    BULK as u64
+                );
                 if op == "R" {
                     stream.write_all(&data).await.unwrap();
                     stream.flush().await.unwrap();
@@ -468,6 +485,7 @@ async fn private_stream_bulk() {
                     stream.flush().await.unwrap();
                 }
                 let moved = origin.line().await;
+                mark(&format!("{router}-{op}"), "end");
                 let secs: f64 = moved.strip_prefix("MOVED ").unwrap().parse().unwrap();
                 let after = counters();
                 let label = if op == "R" {
@@ -499,82 +517,112 @@ async fn private_stream_bulk() {
     } else {
         &[("java", "i2pd"), ("i2pd", "java")]
     };
+    // LAB_SINKS limits the receivers, LAB_OPS the directions (W sends to
+    // the sink), and LAB_REFERENCE_FIRST=1 runs the other reference
+    // before Weaver, so two runs give each pair in ABBA order.
+    let sinks = std::env::var("LAB_SINKS").unwrap_or_else(|_| "java,i2pd".into());
+    let dial_ops = std::env::var("LAB_OPS").unwrap_or_else(|_| "W,R".into());
+    let reference_first = std::env::var("LAB_REFERENCE_FIRST").as_deref() == Ok("1");
+    let order: &[bool] = if reference_first {
+        &[false, true]
+    } else {
+        &[true, false]
+    };
     for &(sink_router, other) in pairs {
+        if !sinks.split(',').any(|s| s == sink_router) {
+            continue;
+        }
         let (mut sink, remote) = endpoint(sink_router).await;
         if sink_router == "i2pd" {
             Peer::published(&DestHash::new(remote.hash().0)).await;
         }
         let target = DestHash::new(remote.hash().0);
-        for op in [b'W', b'R'] {
-            sink.command("SINK").await;
-            expect(&mut sink, "ACCEPTING").await;
-            let before = counters();
-            let mut stream = address.connect_hash(target, 0).await.unwrap().stream;
-            let started = Instant::now();
-            let mut header = vec![op];
-            header.extend_from_slice(&(BULK as u64).to_be_bytes());
-            stream.write_all(&header).await.unwrap();
-            let mut ack = [0];
-            if op == b'W' {
-                stream.write_all(&data).await.unwrap();
-                stream.flush().await.unwrap();
-                stream.read_exact(&mut ack).await.unwrap();
-                assert_eq!(&ack, b"+");
-            } else {
-                stream.flush().await.unwrap();
-                let mut got = vec![0; BULK];
-                stream.read_exact(&mut got).await.unwrap();
-                assert!(got == data, "bulk bytes differ");
-                stream.write_all(b"+").await.unwrap();
-                stream.flush().await.unwrap();
-            }
-            let took = started.elapsed();
-            expect(&mut sink, &format!("SUNK {}", op as char)).await;
-            expect(&mut sink, "OK").await;
-            let after = counters();
-            let label = if op == b'W' {
-                format!("weaver->{sink_router}")
-            } else {
-                format!("{sink_router}->weaver")
-            };
-            rate(&label, "bulk", BULK, took);
-            eprintln!(
-                "BULK {label} sent_bytes={} stream_resend_bytes={} udp_links={} tcp_links={}",
-                after.0 - before.0,
-                after.1 - before.1,
-                after.2,
-                after.3
-            );
-            eprintln!("EVENTS {:?}", control.diagnostics().borrow().stream_events);
-            eprintln!(
-                "STREAM_BYTES {label} queued={} received={} standalone_acks={}",
-                after.4 - before.4,
-                after.5 - before.5,
-                after.6 - before.6
-            );
-            drop(stream);
-        }
         let mut origin = Peer::start(other).await;
         assert!(origin.line().await.starts_with("READY "));
-        for op in ["W", "R"] {
-            sink.command("SINK").await;
-            expect(&mut sink, "ACCEPTING").await;
-            origin
-                .command(&format!("ORIGIN {op} {BULK} {}", remote.as_base64()))
-                .await;
-            let moved = origin.line().await;
-            expect(&mut sink, &format!("SUNK {op}")).await;
-            expect(&mut sink, "OK").await;
-            let secs: f64 = moved.strip_prefix("MOVED ").unwrap().parse().unwrap();
-            let label = if op == "W" {
-                format!("{other}->{sink_router}")
+        for &weaver in order {
+            if weaver {
+                for op in [b'W', b'R'] {
+                    if !dial_ops.split(',').any(|o| o.as_bytes() == [op]) {
+                        continue;
+                    }
+                    sink.command("SINK").await;
+                    expect(&mut sink, "ACCEPTING").await;
+                    let before = counters();
+                    let mut stream = address.connect_hash(target, 0).await.unwrap().stream;
+                    let started = Instant::now();
+                    let cell = format!("weaver-{sink_router}-{}", op as char);
+                    mark(&cell, "start");
+                    let mut header = vec![op];
+                    header.extend_from_slice(&(BULK as u64).to_be_bytes());
+                    stream.write_all(&header).await.unwrap();
+                    let mut ack = [0];
+                    if op == b'W' {
+                        stream.write_all(&data).await.unwrap();
+                        stream.flush().await.unwrap();
+                        stream.read_exact(&mut ack).await.unwrap();
+                        assert_eq!(&ack, b"+");
+                    } else {
+                        stream.flush().await.unwrap();
+                        let mut got = vec![0; BULK];
+                        stream.read_exact(&mut got).await.unwrap();
+                        assert!(got == data, "bulk bytes differ");
+                        stream.write_all(b"+").await.unwrap();
+                        stream.flush().await.unwrap();
+                    }
+                    let took = started.elapsed();
+                    mark(&cell, "end");
+                    expect(&mut sink, &format!("SUNK {}", op as char)).await;
+                    expect(&mut sink, "OK").await;
+                    let after = counters();
+                    let label = if op == b'W' {
+                        format!("weaver->{sink_router}")
+                    } else {
+                        format!("{sink_router}->weaver")
+                    };
+                    rate(&label, "bulk", BULK, took);
+                    eprintln!(
+                        "BULK {label} sent_bytes={} stream_resend_bytes={} udp_links={} tcp_links={}",
+                        after.0 - before.0,
+                        after.1 - before.1,
+                        after.2,
+                        after.3
+                    );
+                    eprintln!("EVENTS {:?}", control.diagnostics().borrow().stream_events);
+                    eprintln!(
+                        "STREAM_BYTES {label} queued={} received={} standalone_acks={}",
+                        after.4 - before.4,
+                        after.5 - before.5,
+                        after.6 - before.6
+                    );
+                    drop(stream);
+                }
             } else {
-                format!("{sink_router}->{other}")
-            };
-            eprintln!(
-                "RESULT {label} bulk bytes={BULK} secs={secs:.1} rate_kib_s={:.1}",
-                BULK as f64 / 1024.0 / secs
-            );
+                for op in ["W", "R"] {
+                    if !dial_ops.split(',').any(|o| o == op) {
+                        continue;
+                    }
+                    sink.command("SINK").await;
+                    expect(&mut sink, "ACCEPTING").await;
+                    origin
+                        .command(&format!("ORIGIN {op} {BULK} {}", remote.as_base64()))
+                        .await;
+                    mark(&format!("{other}-{sink_router}-{op}"), "start");
+                    let moved = origin.line().await;
+                    mark(&format!("{other}-{sink_router}-{op}"), "end");
+                    expect(&mut sink, &format!("SUNK {op}")).await;
+                    expect(&mut sink, "OK").await;
+                    let secs: f64 = moved.strip_prefix("MOVED ").unwrap().parse().unwrap();
+                    let label = if op == "W" {
+                        format!("{other}->{sink_router}")
+                    } else {
+                        format!("{sink_router}->{other}")
+                    };
+                    eprintln!(
+                        "RESULT {label} bulk bytes={BULK} secs={secs:.1} rate_kib_s={:.1}",
+                        BULK as f64 / 1024.0 / secs
+                    );
+                }
+            }
         }
         for side in [&mut origin, &mut sink] {
             side.command("QUIT").await;
@@ -603,7 +651,12 @@ async fn lab_net() -> Arc<dyn RouterNet> {
     for (name, endpoint, (net, _)) in fixtures {
         let net = if ssu2 {
             let child = tokio::process::Command::new("python3")
-                .current_dir(env!("CARGO_MANIFEST_DIR").rsplit_once("/tests/interop").unwrap().0)
+                .current_dir(
+                    env!("CARGO_MANIFEST_DIR")
+                        .rsplit_once("/tests/interop")
+                        .unwrap()
+                        .0,
+                )
                 .args(["-B", "tests/interop/lab.py", "udp", name])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -681,17 +734,15 @@ async fn private(payload: Payload) {
             other => panic!("unknown LAB_CLIENTS entry {other}"),
         })
         .collect();
-    let jobs = clients
-        .iter()
-        .map(|&client| {
-            job(
-                handle.clone(),
-                client,
-                control.diagnostics(),
-                payload,
-                clients.len(),
-            )
-        });
+    let jobs = clients.iter().map(|&client| {
+        job(
+            handle.clone(),
+            client,
+            control.diagnostics(),
+            payload,
+            clients.len(),
+        )
+    });
     let hashes = tokio::select! {
         _ = watch => unreachable!(),
         hashes = futures::future::join_all(jobs) => hashes
