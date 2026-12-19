@@ -1299,6 +1299,11 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.issue.unknownSource": "Quelle nicht mehr akzeptiert",
   "next.i2p.issue.routeDown": "Route nicht verfügbar",
   "next.i2p.issue.name": "Namensauflösung fehlgeschlagen",
+  "next.i2p.issue.noSuchName": "Name existiert nicht",
+  "next.i2p.issue.noAddress": "Name hat keine Adresse",
+  "next.i2p.issue.lookupTimedOut": "Namensauflösung abgelaufen",
+  "next.i2p.issue.notValidated": "DNSSEC-Prüfung des Namens fehlgeschlagen",
+  "next.i2p.issue.addressRefused": "Adresse abgelehnt",
   "next.i2p.issue.addressFamily":
     "Keine Adresse in einer aktivierten IP-Familie",
   "next.i2p.issue.connect": "Verbindung fehlgeschlagen",

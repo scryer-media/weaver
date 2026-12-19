@@ -133,6 +133,11 @@ export type I2pSourceIssueReason =
   | "UNKNOWN_SOURCE"
   | "ROUTE_DOWN"
   | "NAME"
+  | "NO_SUCH_NAME"
+  | "NO_ADDRESS"
+  | "LOOKUP_TIMED_OUT"
+  | "NOT_VALIDATED"
+  | "ADDRESS_REFUSED"
   | "ADDRESS_FAMILY"
   | "CONNECT"
   | "CERTIFICATE"
@@ -154,6 +159,11 @@ export const i2pIssueKey: Record<I2pSourceIssueReason, string> = {
   UNKNOWN_SOURCE: "next.i2p.issue.unknownSource",
   ROUTE_DOWN: "next.i2p.issue.routeDown",
   NAME: "next.i2p.issue.name",
+  NO_SUCH_NAME: "next.i2p.issue.noSuchName",
+  NO_ADDRESS: "next.i2p.issue.noAddress",
+  LOOKUP_TIMED_OUT: "next.i2p.issue.lookupTimedOut",
+  NOT_VALIDATED: "next.i2p.issue.notValidated",
+  ADDRESS_REFUSED: "next.i2p.issue.addressRefused",
   ADDRESS_FAMILY: "next.i2p.issue.addressFamily",
   CONNECT: "next.i2p.issue.connect",
   CERTIFICATE: "next.i2p.issue.certificate",

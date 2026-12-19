@@ -1279,6 +1279,11 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.issue.unknownSource": "Fonte non più accettata",
   "next.i2p.issue.routeDown": "Percorso non disponibile",
   "next.i2p.issue.name": "Risoluzione del nome non riuscita",
+  "next.i2p.issue.noSuchName": "Il nome non esiste",
+  "next.i2p.issue.noAddress": "Il nome non ha un indirizzo",
+  "next.i2p.issue.lookupTimedOut": "Timeout della risoluzione del nome",
+  "next.i2p.issue.notValidated": "Convalida DNSSEC del nome non riuscita",
+  "next.i2p.issue.addressRefused": "Indirizzo rifiutato",
   "next.i2p.issue.addressFamily":
     "Nessun indirizzo in una famiglia IP abilitata",
   "next.i2p.issue.connect": "Impossibile connettersi",

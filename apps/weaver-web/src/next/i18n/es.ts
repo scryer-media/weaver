@@ -1279,6 +1279,12 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.issue.unknownSource": "La fuente ya no se acepta",
   "next.i2p.issue.routeDown": "Ruta no disponible",
   "next.i2p.issue.name": "Falló la resolución del nombre",
+  "next.i2p.issue.noSuchName": "El nombre no existe",
+  "next.i2p.issue.noAddress": "El nombre no tiene dirección",
+  "next.i2p.issue.lookupTimedOut":
+    "Se agotó el tiempo de resolución del nombre",
+  "next.i2p.issue.notValidated": "Falló la validación DNSSEC del nombre",
+  "next.i2p.issue.addressRefused": "Dirección rechazada",
   "next.i2p.issue.addressFamily":
     "Ninguna dirección en una familia IP habilitada",
   "next.i2p.issue.connect": "No se pudo conectar",

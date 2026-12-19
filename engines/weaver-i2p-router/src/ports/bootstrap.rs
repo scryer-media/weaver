@@ -50,8 +50,22 @@ pub enum BootstrapError {
     UnknownSource,
     #[error("the route is down")]
     RouteDown,
+    /// A lookup failure not named below.
     #[error("the source's name did not resolve")]
     Name,
+    #[error("the source's name does not exist")]
+    NoSuchName,
+    #[error("the source's name has no address")]
+    NoAddress,
+    #[error("the lookup of the source's name timed out")]
+    LookupTimedOut,
+    /// No answer for the source's name passed the DNSSEC check.
+    #[error("the source's name could not be validated")]
+    NotValidated,
+    /// The name resolved to an address that is not public, or the
+    /// request named a host other than the source's.
+    #[error("the source's address was refused")]
+    AddressRefused,
     #[error("use a source and DNS profile that return addresses on an enabled IP family")]
     AddressFamily,
     #[error("the source could not be reached")]

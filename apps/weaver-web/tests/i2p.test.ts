@@ -423,4 +423,18 @@ test("every source issue reason has its own words", () => {
   const keys = Object.values(i2pIssueKey);
   assert.equal(new Set(keys).size, keys.length);
   for (const key of keys) assert.ok(nextEn[key], key);
+  // Each lookup failure the server names has words of its own.
+  for (const reason of [
+    "NO_SUCH_NAME",
+    "NO_ADDRESS",
+    "LOOKUP_TIMED_OUT",
+    "NOT_VALIDATED",
+    "ADDRESS_REFUSED",
+  ] as const) {
+    assert.notEqual(
+      nextEn[i2pIssueKey[reason]],
+      nextEn[i2pIssueKey.NAME],
+      reason,
+    );
+  }
 });

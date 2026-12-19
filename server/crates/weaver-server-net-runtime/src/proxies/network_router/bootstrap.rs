@@ -12,6 +12,7 @@ use weaver_server_db::persistence::i2p::{Source, SourceKind, SqlRouterStore};
 use weaver_tunnel::{
     TunnelError, TunnelProvider,
     pipe::{DialError, Names, NamesSlot, Resolution},
+    resolution::record::{Explained, LookupFailure},
 };
 
 enum Location {
@@ -192,13 +193,16 @@ impl Sources {
             .ok_or(Error::UnknownSource)?
             .trim_matches(['[', ']'])
             .to_owned();
-        let path: Arc<dyn FetchPath> = Arc::new(Path {
+        let path = Arc::new(Path {
             host,
             port: url.port_or_known_default().ok_or(Error::UnknownSource)?,
             names: self.names.get().ok_or(Error::Name)?,
             sockets: self.sockets.clone(),
             addresses: Mutex::new(None),
+            explained: Explained::default(),
+            refused: Mutex::new(None),
         });
+        let route: Arc<dyn FetchPath> = path.clone();
         let options = FetchOptions {
             label: "I2P starter file",
             timeout: Duration::from_secs(30),
@@ -207,13 +211,22 @@ impl Sources {
             https_only: true,
             allow_private_network: false,
         };
-        let mut response = fetch_on(&path, url, &options, &|request, _, _| {
+        let mut response = fetch_on(&route, url, &options, &|request, _, _| {
             request.header(reqwest::header::ACCEPT_ENCODING, "identity")
         })
         .await
         .map_err(|error| match error {
             AttemptError::Answered(_) => Error::Redirected,
-            AttemptError::Unresolved(error) => lookup_error(&error),
+            AttemptError::Unresolved(error) => path.lookup_error(&error),
+            // The time ran out with the lookup still out.
+            AttemptError::TimedOut { .. }
+                if path.explained.failure(&path.host) == Some(LookupFailure::TimedOut) =>
+            {
+                Error::LookupTimedOut
+            }
+            AttemptError::Destination(f) if f.kind == FetchFailureKind::AddressRefused => {
+                Error::AddressRefused
+            }
             AttemptError::Destination(f) if f.kind == FetchFailureKind::Tls => Error::Certificate,
             AttemptError::Route => Error::RouteDown,
             _ => Error::Connect(io::Error::other("starter source unavailable")),
@@ -243,6 +256,21 @@ struct Path {
     names: Names,
     sockets: Arc<Sockets>,
     addresses: Mutex<Option<Vec<IpAddr>>>,
+    // Why the lookup found no address, as the resolvers said it.
+    explained: Explained,
+    // What this path refused of the last lookup.
+    refused: Mutex<Option<Refusal>>,
+}
+
+// Why this path refused a lookup's outcome.
+#[derive(Clone, Copy)]
+enum Refusal {
+    // Another host than the source's, or an address that is not public.
+    Address,
+    // An answer with no address.
+    Empty,
+    // The route was down or revoked during the lookup.
+    RouteDown,
 }
 
 fn family_refused() -> DialError {
@@ -264,6 +292,45 @@ fn lookup_error(error: &DialError) -> Error {
     Error::Name
 }
 
+// Why a lookup the resolvers gave up on found no address. Failures with no
+// reason of their own are a name that did not resolve.
+fn unresolved(failure: Option<LookupFailure>) -> Error {
+    match failure {
+        Some(LookupFailure::NoSuchName) => Error::NoSuchName,
+        Some(LookupFailure::NoAddress) => Error::NoAddress,
+        Some(LookupFailure::TimedOut) => Error::LookupTimedOut,
+        Some(LookupFailure::Bogus | LookupFailure::DnssecUnavailable) => Error::NotValidated,
+        Some(
+            LookupFailure::ServerFailure
+            | LookupFailure::NoReply
+            | LookupFailure::TlsFailed
+            | LookupFailure::Other,
+        )
+        | None => Error::Name,
+    }
+}
+
+impl Path {
+    fn refuse(&self, refusal: Refusal) {
+        *self.refused.lock().expect("starter refusal") = Some(refusal);
+    }
+
+    // Why the lookup failed with `error`: what this path refused, else the
+    // family it could not use, else what the resolvers said.
+    fn lookup_error(&self, error: &DialError) -> Error {
+        match *self.refused.lock().expect("starter refusal") {
+            Some(Refusal::RouteDown) => return Error::RouteDown,
+            Some(Refusal::Address) => return Error::AddressRefused,
+            Some(Refusal::Empty) => return Error::NoAddress,
+            None => {}
+        }
+        match lookup_error(error) {
+            Error::Name => unresolved(self.explained.failure(&self.host)),
+            other => other,
+        }
+    }
+}
+
 fn enabled(caps: &Capabilities, ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(_) => caps.ipv4.is_some(),
@@ -274,22 +341,38 @@ fn enabled(caps: &Capabilities, ip: IpAddr) -> bool {
 #[async_trait::async_trait]
 impl FetchPath for Path {
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
-        let refused = || DialError::Skipped("source address refused".into());
-        if host != self.host || self.sockets.check().is_err() {
-            return Err(refused());
+        let refused = |refusal| {
+            self.refuse(refusal);
+            DialError::Skipped("source address refused".into())
+        };
+        *self.refused.lock().expect("starter refusal") = None;
+        if host != self.host {
+            return Err(refused(Refusal::Address));
+        }
+        if self.sockets.check().is_err() {
+            return Err(refused(Refusal::RouteDown));
         }
         *self.addresses.lock().expect("starter pin") = None;
-        let mut resolution = match host.parse() {
-            Ok(ip) => Resolution::Addresses(vec![ip]),
+        let resolved = match host.parse() {
+            Ok(ip) => Ok(Resolution::Addresses(vec![ip])),
             Err(_) => {
-                Names::scope(Some(self.names.clone()), self.sockets.leg.resolve(host)).await?
+                let lookup = Names::scope(Some(self.names.clone()), self.sockets.leg.resolve(host));
+                self.explained.scope(lookup).await
             }
         };
+        // A route revoked while the name was out answers nothing.
+        if self.sockets.check().is_err() {
+            return Err(refused(Refusal::RouteDown));
+        }
+        let mut resolution = resolved?;
         let caps = self.sockets.caps.borrow();
         match &mut resolution {
             Resolution::Addresses(ips) => {
-                if ips.is_empty() || ips.iter().any(|ip| !public(*ip)) {
-                    return Err(refused());
+                if ips.is_empty() {
+                    return Err(refused(Refusal::Empty));
+                }
+                if ips.iter().any(|ip| !public(*ip)) {
+                    return Err(refused(Refusal::Address));
                 }
                 ips.retain(|ip| enabled(&caps, *ip));
                 if ips.is_empty() {
@@ -361,6 +444,9 @@ mod tests {
 
     struct Mock {
         answers: Option<Vec<IpAddr>>,
+        // A negative answer the resolvers hold, whether the name does not
+        // exist, given instead of the answers.
+        negative: Option<bool>,
         release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
         dials: Mutex<Vec<Vec<IpAddr>>>,
         choice: DnsChoice,
@@ -377,6 +463,7 @@ mod tests {
         };
         let mock = Arc::new(Mock {
             answers,
+            negative: None,
             release: Mutex::default(),
             dials: Mutex::default(),
             choice: choice.clone(),
@@ -398,6 +485,8 @@ mod tests {
                 ipv6.then_some(caps),
             ),
             addresses: Mutex::new(None),
+            explained: Explained::default(),
+            refused: Mutex::new(None),
         };
         (path, mock)
     }
@@ -416,6 +505,24 @@ mod tests {
             let gate = self.release.lock().unwrap().take();
             if let Some(gate) = gate {
                 gate.await.unwrap();
+            }
+            if let Some(nonexistent) = self.negative {
+                use weaver_tunnel::resolution::{Lookup, ResolutionCache, Ttl};
+                let cache = ResolutionCache::<io::Error>::default();
+                let found = cache
+                    .resolve(weaver_tunnel::metrics::Resolver::Routed, host, || async {
+                        Ok(Lookup {
+                            addresses: Vec::new(),
+                            ttl: Ttl::Seconds(30),
+                            nonexistent,
+                        })
+                    })
+                    .await
+                    .unwrap();
+                assert!(found.is_empty());
+                return Err(DialError::Destination(io::Error::other(
+                    "the resolvers found no address",
+                )));
             }
             Ok(self
                 .answers
@@ -445,7 +552,8 @@ mod tests {
             "https://source.example/seeds/i2pseeds.su3?netid=2"
         );
         let (path, mock) = fixture(true, false, Some(vec![[8, 8, 4, 4].into()]));
-        assert!(path.resolve("elsewhere.example").await.is_err());
+        let err = path.resolve("elsewhere.example").await.unwrap_err();
+        assert!(matches!(path.lookup_error(&err), Error::AddressRefused));
         let Resolution::Addresses(addrs) = path.resolve(&path.host).await.unwrap() else {
             panic!()
         };
@@ -457,7 +565,8 @@ mod tests {
         assert!(path.dial(&path.host, 443).await.is_err());
         assert_eq!(path.sockets.account.held(), 0);
         path.sockets.revoke();
-        assert!(path.resolve(&path.host).await.is_err());
+        let err = path.resolve(&path.host).await.unwrap_err();
+        assert!(matches!(path.lookup_error(&err), Error::RouteDown));
         assert!(path.dial(&path.host, 443).await.is_err());
         assert_eq!(*mock.dials.lock().unwrap(), [addrs]);
     }
@@ -473,7 +582,13 @@ mod tests {
         ] {
             let (path, mock) = fixture(true, true, Some(answers.clone()));
             path.pin(&path.host, vec![public]);
-            assert!(path.resolve(&path.host).await.is_err());
+            let err = path.resolve(&path.host).await.unwrap_err();
+            let reason = path.lookup_error(&err);
+            if answers.is_empty() {
+                assert!(matches!(reason, Error::NoAddress));
+            } else {
+                assert!(matches!(reason, Error::AddressRefused));
+            }
             assert!(path.dial(&path.host, 443).await.is_err());
             path.pin(&path.host, answers);
             assert!(path.dial(&path.host, 443).await.is_err());
@@ -499,7 +614,8 @@ mod tests {
             );
             path.sockets.revoke();
             release.send(()).unwrap();
-            assert!(lookup.await.is_err());
+            let err = lookup.await.unwrap_err();
+            assert!(matches!(path.lookup_error(&err), Error::RouteDown));
             path.pin(&path.host, vec![public]);
             assert!(path.dial(&path.host, 443).await.is_err());
             assert!(mock.dials.lock().unwrap().is_empty());
@@ -549,5 +665,60 @@ mod tests {
         ));
         assert!(path.dial(&path.host, 443).await.is_err());
         assert_eq!(*mock.dials.lock().unwrap(), [Vec::<IpAddr>::new()]);
+    }
+
+    // The reason the operator sees is what the resolvers said, read as a
+    // value, and a failure that says nothing more is a name that did not
+    // resolve.
+    #[tokio::test]
+    async fn a_lookup_with_no_address_says_why_in_its_reason() {
+        for (nonexistent, expected) in [(true, "NoSuchName"), (false, "NoAddress")] {
+            let (mut path, _) = fixture(true, false, None);
+            let mock = Arc::new(Mock {
+                answers: None,
+                negative: Some(nonexistent),
+                release: Mutex::default(),
+                dials: Mutex::default(),
+                choice: DnsChoice::System,
+            });
+            path.names = Names::new(DnsChoice::System, None);
+            path.sockets = Sockets::new(
+                mock,
+                RouteKey([1; 32]),
+                Generation(1),
+                Some(FamilyCaps {
+                    udp_payload_max: None,
+                    inbound: None,
+                    ..Default::default()
+                }),
+                None,
+            );
+            let err = path.resolve(&path.host).await.unwrap_err();
+            assert_eq!(format!("{:?}", path.lookup_error(&err)), expected);
+            // The error itself is what it was.
+            assert_eq!(
+                err.to_string(),
+                DialError::Destination(io::Error::other("the resolvers found no address",))
+                    .to_string()
+            );
+        }
+        for (failure, expected) in [
+            (Some(LookupFailure::NoSuchName), "NoSuchName"),
+            (Some(LookupFailure::NoAddress), "NoAddress"),
+            (Some(LookupFailure::TimedOut), "LookupTimedOut"),
+            (Some(LookupFailure::Bogus), "NotValidated"),
+            (Some(LookupFailure::DnssecUnavailable), "NotValidated"),
+            (Some(LookupFailure::ServerFailure), "Name"),
+            (Some(LookupFailure::NoReply), "Name"),
+            (Some(LookupFailure::TlsFailed), "Name"),
+            (Some(LookupFailure::Other), "Name"),
+            (None, "Name"),
+        ] {
+            assert_eq!(
+                format!("{:?}", unresolved(failure)),
+                expected,
+                "{failure:?}"
+            );
+        }
     }
 }
