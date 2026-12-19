@@ -455,6 +455,21 @@ impl Receive {
         !self.blocked && !self.closed && self.next <= self.highest
     }
 
+    /// The sequence next in order.
+    pub fn next(&self) -> u32 {
+        self.next
+    }
+
+    /// The sequence after the newest packet held or delivered. A packet
+    /// past it opens a hole.
+    pub fn frontier(&self) -> u32 {
+        if self.next > self.highest {
+            self.next
+        } else {
+            self.highest + 1
+        }
+    }
+
     /// Move contiguous chunks to the application queue as they arrive, so
     /// the ACK covers what is received, not what is read. The queue is
     /// bounded by [`RECEIVE_BOUND`]; the read-side wakeup rechecks it.
@@ -662,6 +677,8 @@ struct Recovery {
 /// not hold a stream's growth back once the peer has moved.
 const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
 const MAX_ACK_DELAY: Duration = Duration::from_millis(200);
+/// Java's `IMMEDIATE_ACK_DELAY` (ConnectionPacketHandler.java:34).
+const MAX_FOLLOW: Duration = Duration::from_millis(120);
 /// The shortest wait before a tail probe: a timer tick, as Linux's.
 const MIN_PROBE_WAIT: Duration = Duration::from_millis(10);
 
@@ -1011,6 +1028,18 @@ impl SendWindow {
     pub fn ack_delay(&self) -> Duration {
         self.smoothed.map_or(super::ACK_DELAY, |rtt| {
             (rtt / 4).clamp(Duration::from_millis(5), MAX_ACK_DELAY)
+        })
+    }
+
+    /// How long after one ACK naming a hole the next one may follow:
+    /// Java's answer to a requested ACK, min(120 ms, RTT / 8)
+    /// (ConnectionPacketHandler.java:229-237). Java's sender resends at the
+    /// third ACK naming a packet (PacketLocal.java:146-152); one ACK per
+    /// arrival names a reordered packet three times within a few
+    /// arrivals.
+    pub fn follow_delay(&self) -> Duration {
+        self.smoothed.map_or(MAX_FOLLOW, |rtt| {
+            (rtt / 8).clamp(Duration::from_millis(5), MAX_FOLLOW)
         })
     }
 

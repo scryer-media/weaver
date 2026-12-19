@@ -237,6 +237,7 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
         let now = pair.env.now();
         let flow = pair.a.flows.get_mut(&id).unwrap();
         if resume {
+            flow.unchokes = 1;
             flow.resume_at = Some(now);
         } else {
             flow.input(
@@ -1310,37 +1311,224 @@ fn reads_to_reopen(sent: usize) -> usize {
     sent - window::RECEIVE_BOUND / 2 / cost
 }
 
+// A choked Java sender sends only resends (Connection.java:244-247) and
+// leaves the choke only on a packet whose delay is below 60 s
+// (ConnectionPacketHandler.java:139-148). Neither a lost statement nor
+// data that arrives shows the peer heard one, so seven packets state it,
+// as Java's own receiver does (Connection.java:118, 403-423).
 #[tokio::test]
-async fn a_lost_resume_gets_one_retry_and_progress_cancels_it() {
+async fn an_unchoke_is_stated_on_seven_packets_whatever_arrives() {
     for lost in [true, false] {
         let mut pair = Pair::new();
         let (mut left, mut right) = pair.connect().await;
+        let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
         let sent = fill_until_choked(&mut pair, &mut left).await;
         left.write_u8(99).await.unwrap();
         assert!(pair.a.output(&pair.env).await.unwrap().is_none());
-        assert_eq!(
-            pair.a.next_deadline(),
-            Some(pair.env.now() + Duration::from_millis(60_001))
-        );
         let mut bytes = vec![0; sent * MTU];
         right.read_exact(&mut bytes).await.unwrap();
+        let delay = |out: &Outbound| {
+            Decoded::standalone(&out.data, b, a, 1)
+                .unwrap()
+                .received
+                .packet
+                .delay
+        };
         let resume = pair.b.output(&pair.env).await.unwrap().unwrap();
+        assert_eq!(delay(&resume), Some(0));
         assert!(pair.b.output(&pair.env).await.unwrap().is_none());
         let at = pair.b.next_deadline().unwrap();
         assert_eq!(at, pair.env.now() + Duration::from_millis(500));
+        let mut stated = 1;
         if lost {
-            pair.sim.advance(at - pair.env.now());
-            assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+            // Every statement is lost: each repeat goes alone.
+            loop {
+                let now = pair.env.now();
+                let at = pair.b.next_deadline().unwrap();
+                if at - now > Duration::from_secs(3) {
+                    break;
+                }
+                pair.sim.advance(at - now);
+                while let Some(out) = pair.b.output(&pair.env).await.unwrap() {
+                    assert_eq!(delay(&out), Some(0));
+                    stated += 1;
+                }
+            }
+            assert_eq!(stated, 7);
             assert!(pair.b.flows.values().next().unwrap().resume_at.is_none());
+            // Then the statements end: data the peer sends once its own
+            // choke timer ends is acknowledged plainly.
+            let at = pair.a.next_deadline().unwrap();
+            pair.sim.advance(at - pair.env.now());
+            assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+            pair.sim.advance(ACK_DELAY);
+            let ack = pair.b.output(&pair.env).await.unwrap().unwrap();
+            assert_eq!(delay(&ack), None);
         } else {
-            pair.a
-                .input(&mut pair.env, pair.b.local.hash(), resume.data)
-                .await
-                .unwrap();
+            pair.a.input(&mut pair.env, b, resume.data).await.unwrap();
+            // Data in order does not end the statements: a choked Java
+            // sender's resend arrives the same way.
+            assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+            pair.sim.advance(ACK_DELAY);
+            let ack = pair.b.output(&pair.env).await.unwrap().unwrap();
+            assert_eq!(delay(&ack), Some(0));
+            assert!(pair.b.flows.values().next().unwrap().resume_at.is_some());
         }
-        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
         assert_eq!(right.read_u8().await.unwrap(), 99);
-        assert!(pair.b.flows.values().next().unwrap().resume_at.is_none());
+    }
+}
+
+// A Java sender resends a packet at the third ACK that names it
+// (PacketLocal.java:146-152), however close together they come, and cuts
+// its window and doubles its timeout when it does (Connection.java:1716-1740).
+const JAVA_FAST_RETRANSMIT: usize = 3;
+
+// A send window that measured `rtt` on its opening packet.
+fn measured(pair: &mut Pair, rtt: Duration) -> SendWindow {
+    let mut tx = SendWindow::new();
+    tx.remember(numbered(pair, 0), pair.env.now(), false);
+    pair.sim.advance(rtt);
+    tx.acknowledge(&ack_through(0, vec![]), pair.env.now())
+        .unwrap();
+    tx
+}
+
+// Runs `a`'s turn; returns what it sent, decoded, with the turn each took.
+async fn sent_by_a(pair: &mut Pair) -> Vec<(Packet, u8)> {
+    let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
+    let id = *pair.a.flows.keys().next().unwrap();
+    pair.a.ready.push(id);
+    let mut sent = Vec::new();
+    while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
+        let packet = Decoded::standalone(&out.data, a, b, 1)
+            .unwrap()
+            .received
+            .packet;
+        sent.push((packet, out.turn));
+    }
+    sent
+}
+
+fn arrive(pair: &mut Pair, seq: u32) {
+    let now = pair.env.now();
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    flow.input(
+        Packet {
+            seq,
+            // Java asks on nearly every packet of a full window
+            // (Connection.java:425-432).
+            delay: Some(0),
+            ..Packet::default()
+        },
+        now,
+        &pair.budget,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_reordered_flight_is_not_resent_by_java_and_a_loss_is_within_two_follows() {
+    for lost in [false, true] {
+        let mut pair = Pair::new();
+        let (_left, _right) = pair.connect().await;
+        let tx = measured(&mut pair, Duration::from_secs(1));
+        let flow = pair.a.flows.values_mut().next().unwrap();
+        flow.tx = tx;
+        let follow = flow.tx.follow_delay();
+        assert_eq!(follow, Duration::from_millis(120));
+        // Packet 1 is overtaken by 2 to 9, which arrive 10 ms apart.
+        let step = Duration::from_millis(10);
+        let start = pair.env.now();
+        let mut named = 0;
+        let mut third = None;
+        for seq in 2.. {
+            if seq > 2 {
+                pair.sim.advance(step);
+            }
+            arrive(&mut pair, seq);
+            for (packet, _) in sent_by_a(&mut pair).await {
+                named += usize::from(packet.nacks.contains(&1));
+                if named == JAVA_FAST_RETRANSMIT && third.is_none() {
+                    third = Some(pair.env.now());
+                }
+            }
+            if !lost && seq == 9 {
+                break;
+            }
+            if third.is_some() {
+                break;
+            }
+        }
+        if lost {
+            // Java's receiver reports a hole once per follow delay; so do we.
+            assert_eq!(third, Some(start + follow * 2));
+        } else {
+            assert!(named < JAVA_FAST_RETRANSMIT, "{named}");
+            pair.sim.advance(step);
+            arrive(&mut pair, 1);
+            let sent = sent_by_a(&mut pair).await;
+            // The fill is reported at once.
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0.ack, Some(9));
+            assert!(sent[0].0.nacks.is_empty());
+        }
+    }
+}
+
+// i2pd moves its ACKs to the next outbound tunnel and the peer's next lease
+// when a duplicate repeats the last packet in order, or one at or below the
+// previous duplicate (Streaming.cpp:328-337).
+#[tokio::test]
+async fn a_resend_of_what_was_acknowledged_moves_the_acks_to_another_path() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    for seq in 1..=3 {
+        arrive(&mut pair, seq);
+    }
+    let follow = pair.a.flows.values().next().unwrap().tx.follow_delay();
+    pair.sim.advance(follow);
+    let sent = sent_by_a(&mut pair).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1, 0);
+    let mut turns = Vec::new();
+    for dup in [2, 3, 1, 2] {
+        arrive(&mut pair, dup);
+        pair.sim.advance(follow);
+        let sent = sent_by_a(&mut pair).await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0.ack, Some(3));
+        turns.push(sent[0].1);
+    }
+    assert_eq!(turns, [0, 1, 2, 2]);
+}
+
+#[tokio::test]
+async fn a_quiet_probe_asks_for_an_ack_at_once() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    right.write_all(b"partial").await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    let heard = pair.env.now();
+    let mut got = [0; 7];
+    left.read_exact(&mut got).await.unwrap();
+    let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
+    loop {
+        while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
+            let packet = Decoded::standalone(&out.data, a, b, 1)
+                .unwrap()
+                .received
+                .packet;
+            if pair.env.now() >= heard + flow::QUIET {
+                assert!(packet.seq > 0);
+                // Java leaves a choke it still holds from us on this, too.
+                assert_eq!(packet.delay, Some(0));
+                return;
+            }
+        }
+        let now = pair.env.now();
+        let at = pair.a.next_deadline().unwrap();
+        assert!(at > now);
+        pair.sim.advance(at - now);
     }
 }
 
@@ -1596,7 +1784,7 @@ async fn lost_gap_reports_repeat_twice_and_stop_on_delivery_or_silence() {
 }
 
 #[tokio::test]
-async fn partial_and_final_gap_fills_report_immediately_even_with_reverse_data() {
+async fn a_new_hole_and_the_last_fill_report_at_once_and_a_partial_fill_follows() {
     let mut pair = Pair::new();
     let (mut left, mut right) = pair.connect().await;
     let a = pair.a.local.hash();
@@ -1606,13 +1794,17 @@ async fn partial_and_final_gap_fills_report_immediately_even_with_reverse_data()
         left.write_u8(byte).await.unwrap();
         packets.push(pair.a.output(&pair.env).await.unwrap().unwrap().data);
     }
-    // Two out-of-order packets arrive in one pump turn. No clock
-    // advances between the selective reports and the final cumulative ACK.
+    let follow = pair.b.flows.values().next().unwrap().tx.follow_delay();
+    // Two out-of-order packets arrive in one pump turn.
     pair.b
         .input(&mut pair.env, a, packets[1].clone())
         .await
         .unwrap();
-    for (index, missing) in [(3, vec![1, 3]), (0, vec![3]), (2, vec![])] {
+    for (index, missing, paced) in [
+        (3, vec![1, 3], false),
+        (0, vec![3], true),
+        (2, vec![], false),
+    ] {
         pair.b
             .input(&mut pair.env, a, packets[index].clone())
             .await
@@ -1620,15 +1812,8 @@ async fn partial_and_final_gap_fills_report_immediately_even_with_reverse_data()
         if !missing.is_empty() {
             right.write_u8(9).await.unwrap();
         }
-        let ack = pair.b.output(&pair.env).await.unwrap().unwrap();
-        let report = Decoded::standalone(&ack.data, b, a, 1)
-            .unwrap()
-            .received
-            .packet;
-        assert_eq!(report.seq, 0);
-        assert_eq!(report.ack, Some(4));
-        assert_eq!(report.nacks, missing);
-        if !missing.is_empty() {
+        let mut reverse = async |pair: &mut Pair| {
+            // Reverse data carries no ACK while a hole is open.
             let data = pair.b.output(&pair.env).await.unwrap().unwrap();
             let reverse = Decoded::standalone(&data.data, b, a, 1)
                 .unwrap()
@@ -1638,6 +1823,22 @@ async fn partial_and_final_gap_fills_report_immediately_even_with_reverse_data()
             assert!(reverse.nacks.is_empty());
             pair.a.input(&mut pair.env, b, data.data).await.unwrap();
             assert!(matches!(once(left.read_u8()), Poll::Ready(Ok(9))));
+        };
+        if paced {
+            reverse(&mut pair).await;
+            assert!(pair.b.output(&pair.env).await.unwrap().is_none());
+            pair.sim.advance(follow);
+        }
+        let ack = pair.b.output(&pair.env).await.unwrap().unwrap();
+        let report = Decoded::standalone(&ack.data, b, a, 1)
+            .unwrap()
+            .received
+            .packet;
+        assert_eq!(report.seq, 0);
+        assert_eq!(report.ack, Some(4));
+        assert_eq!(report.nacks, missing);
+        if !missing.is_empty() && !paced {
+            reverse(&mut pair).await;
         }
         assert!(pair.b.output(&pair.env).await.unwrap().is_none());
     }

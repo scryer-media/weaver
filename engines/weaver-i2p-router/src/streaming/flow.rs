@@ -15,6 +15,14 @@ pub(super) const GAP_REPEAT: Duration = Duration::from_millis(500);
 /// wait for `IDLE`.
 pub(super) const QUIET: Duration = Duration::from_secs(90);
 
+/// The packets that state an unchoke. Java leaves a choke only on a packet
+/// whose delay is below 60 s (ConnectionPacketHandler.java:139-148) and
+/// states its own unchoke on its next seven packets, ACKs included
+/// (`UNCHOKES_TO_SEND`, Connection.java:118, 403-423, 1101-1110). A choked
+/// Java sender sends nothing new (Connection.java:244-247), only resends,
+/// so neither data nor time shows that the statement arrived.
+const UNCHOKES: u8 = 7;
+
 pub(super) enum Expiry {
     Reject(crate::events::ResetCause),
     Remove(StreamEnd),
@@ -128,7 +136,7 @@ impl Flow {
             // also identifies a Java peer to i2pd and changes its limits.
             Some(60_001)
         } else if self.choked
-            || self.resume_at.is_some_and(|at| at <= now)
+            || self.unchokes > 0
             || queued.is_some_and(|queued| self.tx.asks_ack(now, queued <= 1))
         {
             Some(0)
@@ -175,9 +183,21 @@ impl Flow {
         let remote = packet.receive_id;
         let mtu = usize::from(packet.mtu.unwrap_or(1730)).min(MTU);
         let requested = packet.delay == Some(0);
-        // A newly contiguous packet can close one or several reported
-        // holes. Tell the peer immediately, even if another hole remains.
         let had_gap = self.rx.has_gaps();
+        let frontier = self.rx.frontier();
+        let duplicate = !new && packet.seq > 0 && packet.seq < self.rx.next();
+        if duplicate {
+            // The peer resent what we acknowledged: our ACK was lost. A
+            // repeat of the last packet in order, or one at or below the
+            // previous duplicate, moves the ACK to the next tunnel and
+            // lease, as i2pd does (Streaming.cpp:328-337).
+            if packet.seq + 1 == self.rx.next()
+                || self.dup_mark.is_some_and(|mark| packet.seq <= mark)
+            {
+                self.ack_turn = self.ack_turn.wrapping_add(1);
+            }
+            self.dup_mark = Some(packet.seq);
+        }
         let immediate = if new {
             // Retain the reply before releasing the SYN it acknowledges.
             let immediate = self.admit(&packet, budget)?;
@@ -202,16 +222,24 @@ impl Flow {
         if !had_gap || advanced {
             self.gap_repeats = 0;
         }
-        if !immediate || self.rx.closed || self.rx.blocked {
-            // New in-order data shows progress. An old duplicate or
-            // standalone ACK does not establish that a resume arrived.
+        if self.rx.closed || self.rx.blocked {
+            self.unchokes = 0;
             self.resume_at = None;
         }
         // A standalone ACK costs a whole tunnel message. In-order data
         // gets one ACK per delay, timed from the first packet it covers;
-        // a request, gap, duplicate or full queue is answered at once.
+        // a new hole, the fill of the last one, a request or a full queue
+        // is answered at once. While a hole stays open, and for a
+        // duplicate, ACKs follow each other at most once per follow
+        // delay, as from Java (ConnectionPacketHandler.java:229-237,
+        // 260-272) and i2pd (Streaming.cpp:338-344, 385-391).
         self.unacked = self.unacked.saturating_add(1);
-        let at = if requested || immediate || had_gap || self.rx.blocked {
+        let at = if self.rx.blocked || packet.syn || packet.close || packet.seq > frontier {
+            now
+        } else if duplicate || self.rx.has_gaps() {
+            let follow = self.tx.follow_delay();
+            self.acked_at.map_or(now, |at| now.max(at + follow))
+        } else if requested || immediate || had_gap {
             now
         } else {
             now + self.tx.ack_delay()
@@ -257,6 +285,7 @@ impl Flow {
             seq: self.tx.next,
             ..Packet::default()
         };
+        let mut probe = false;
         let (kind, charge) = if self.tx.next == 0 {
             packet.syn = true;
             packet.mtu = Some(MTU as u16);
@@ -281,6 +310,9 @@ impl Flow {
             // Java's inactivity action (Connection.java:1333-1337): an
             // empty packet the peer must acknowledge. A peer that stays
             // silent is given up on through the resend limit, as data is.
+            // It asks for the ACK at once, which also ends a choke the
+            // peer still holds from us.
+            probe = true;
             (Kind::Control, None)
         } else if self.ack.is_some_and(|at| at <= now) {
             packet.seq = 0;
@@ -311,7 +343,10 @@ impl Flow {
             (packet.ack, packet.nacks) = self.rx.ack(selective);
         }
         let data = matches!(kind, Kind::Data);
-        packet.delay = self.delay(now, data.then(|| app.outgoing.len()));
+        packet.delay = match self.delay(now, data.then(|| app.outgoing.len())) {
+            None if probe => Some(0),
+            delay => delay,
+        };
         drop(app);
         if data && packet.delay == Some(0) {
             self.tx.ask_ack(now);
@@ -345,18 +380,25 @@ impl Flow {
             self.ack = (self.gap_repeats < 2).then(|| now + GAP_REPEAT * (1 << self.gap_repeats));
         }
         self.unacked = 0;
-        // A lost window update can silence the peer for the entire
-        // choke interval. Repeat it once if no data follows.
-        if self.choked && !self.rx.blocked && !self.rx.closed {
-            self.resume_at = Some(
-                now + self
-                    .tx
-                    .rto
-                    .clamp(Duration::from_millis(500), Duration::from_secs(3)),
-            );
-        } else if self.rx.blocked || self.resume_at.is_some_and(|at| at <= now) {
-            self.resume_at = None;
+        if matches!(kind, Kind::Ack) {
+            self.acked_at = Some(now);
         }
+        // Every packet sent while the unchoke is owed states it. Without
+        // other traffic the next statement goes alone after a resend
+        // interval.
+        self.unchokes = if self.rx.blocked || self.rx.closed {
+            0
+        } else if self.choked {
+            UNCHOKES - 1
+        } else {
+            self.unchokes.saturating_sub(1)
+        };
+        self.resume_at = (self.unchokes > 0).then(|| {
+            now + self
+                .tx
+                .rto
+                .clamp(Duration::from_millis(500), Duration::from_secs(3))
+        });
         self.choked = self.rx.blocked;
         if matches!(kind, Kind::Ack) {
             return;

@@ -160,6 +160,9 @@ impl Streams {
         let peer = flow.peer;
         let (from, to) = (flow.from, flow.to);
         let rto = flow.tx.rto.as_secs() as u8;
+        // Paced data takes its lane's path; the rest follows the stream's
+        // ACK turn.
+        let turn = flow.ack_turn;
         let message = if signed {
             self.signed(peer, from, to, out.packet, rto, flow.signed.clone())
                 .await
@@ -173,7 +176,7 @@ impl Streams {
                 .map(|data| Outbound {
                     peer,
                     data,
-                    turn: 0,
+                    turn,
                     _charge: charge,
                 })
                 .map_err(Error::Packet)

@@ -206,7 +206,16 @@ struct Flow {
     gap_repeats: u8,
     next_ack_request: Option<Instant>,
     choked: bool,
+    // Packets still to state the unchoke, and when the next one goes
+    // alone if nothing else does.
+    unchokes: u8,
     resume_at: Option<Instant>,
+    // When the last standalone ACK left.
+    acked_at: Option<Instant>,
+    // Moves the tunnel and lease the stream's unpaced packets take, and
+    // the last duplicate that could move it.
+    ack_turn: u8,
+    dup_mark: Option<u32>,
     timer: Option<u32>,
     backlog: Option<(Instant, u32)>,
     linger: Option<Instant>,
@@ -633,7 +642,11 @@ impl Streams {
             table_retry: None,
             held: None,
             choked: false,
+            unchokes: 0,
             resume_at: None,
+            acked_at: None,
+            ack_turn: 0,
+            dup_mark: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
             limits,
             sent_bytes: 0,
