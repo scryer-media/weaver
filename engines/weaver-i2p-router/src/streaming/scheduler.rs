@@ -28,6 +28,17 @@ pub(super) struct Scheduler {
     local: HashSet<u32>,
     remote: HashMap<DestHash, Lookup>,
     requests: BTreeSet<DestHash>,
+    // Time streams were held by each limit, until each change of limit,
+    // and streams that took a path or lost their last one, since the
+    // last report.
+    pub(super) held: [Duration; limits::Limit::COUNT],
+    pub(super) paths: [u32; 2],
+}
+
+fn hold(held: &mut [Duration; limits::Limit::COUNT], span: Option<(limits::Limit, Duration)>) {
+    if let Some((limit, spent)) = span {
+        held[limit as usize] += spent;
+    }
 }
 
 impl Streams {
@@ -110,6 +121,8 @@ impl Scheduler {
             local: HashSet::new(),
             remote: HashMap::new(),
             requests: BTreeSet::new(),
+            held: [Duration::ZERO; limits::Limit::COUNT],
+            paths: [0; 2],
         }
     }
 
@@ -185,8 +198,13 @@ impl Scheduler {
             pacing::Flight::Open
         };
         let cause = pacing.route(&mut flow.lane, flow.peer, &routes, flight, flow.id, now);
+        match (active, flow.lane.path) {
+            (None, Some(_)) => self.paths[0] = self.paths[0].saturating_add(1),
+            (Some(_), None) => self.paths[1] = self.paths[1].saturating_add(1),
+            (None, None) | (Some(_), Some(_)) => {}
+        }
         let Some(path) = flow.lane.path else {
-            flow.limit(limits::Limit::Path, now);
+            hold(&mut self.held, flow.limit(limits::Limit::Path, now));
             return Err(self.park(flow, routes.local, now));
         };
         self.remove_path_wait(flow.id, flow.peer);
@@ -217,11 +235,11 @@ impl Scheduler {
         if flow.lane.reserved.is_some_and(|at| at > now) {
             self.full.remove(flow.id);
             let held = flow.lane.held.unwrap_or(limits::Limit::Tied);
-            flow.limit(held, now);
+            hold(&mut self.held, flow.limit(held, now));
             return Err(flow.lane.reserved);
         }
         let Some(permit) = self.receipts.reserve() else {
-            flow.limit(limits::Limit::Receipts, now);
+            hold(&mut self.held, flow.limit(limits::Limit::Receipts, now));
             // Unrelated control traffic can wake a parked flow. Keep its
             // original position until a receipt slot actually opens.
             self.full.push(flow.id);
@@ -234,7 +252,7 @@ impl Scheduler {
         });
         if !pacing.reserve(&mut flow.lane, now, bytes, loss) {
             let held = flow.lane.held.unwrap_or(limits::Limit::Tied);
-            flow.limit(held, now);
+            hold(&mut self.held, flow.limit(held, now));
             return Err(flow.lane.reserved);
         }
         Ok((path, permit))
@@ -265,6 +283,15 @@ impl Scheduler {
             flow.silence_changed = !flow.silence_changed;
         }
         let decision = self.choose(flow, pacing, routes, now, ready);
+        let sent = match &decision {
+            Ok(Decision::Repeat(_, Some(_), _)) => true,
+            Ok(Decision::Fresh(packet, Some(_))) => matches!(packet.kind, Kind::Data),
+            Ok(Decision::Repeat(_, None, _) | Decision::Fresh(_, None) | Decision::Wait(_))
+            | Err(_) => false,
+        };
+        if sent {
+            hold(&mut self.held, flow.limit(limits::Limit::Sending, now));
+        }
         if let Some(limits) = &mut flow.limits {
             limits.track(flow.lane.path.map(|p| [p.via.get().get(), p.lease.tunnel]));
             match &decision {
@@ -322,12 +349,12 @@ impl Scheduler {
                 } else {
                     let size = flow.queued_data_size(now);
                     if size.is_none() {
-                        flow.limit(limits::Limit::App, now);
+                        hold(&mut self.held, flow.limit(limits::Limit::App, now));
                         pacing.app_limited(&flow.lane);
                     }
                     return size;
                 };
-                flow.limit(held, now);
+                hold(&mut self.held, flow.limit(held, now));
                 None
             });
         #[cfg(test)]
@@ -350,7 +377,7 @@ impl Scheduler {
             }
         } else {
             if size.is_some() {
-                flow.limit(limits::Limit::Path, now);
+                hold(&mut self.held, flow.limit(limits::Limit::Path, now));
             }
             self.remove(flow.id, flow.peer);
             flow.lane.reserved = None;

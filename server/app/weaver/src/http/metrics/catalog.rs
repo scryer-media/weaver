@@ -1045,6 +1045,10 @@ metric_families! {
         "I2P streams that left their tunnel or the peer's lease, by which changed and why.");
     I2P_STREAM_SIGNALS = ("weaver_i2p_router_stream_signals_total", Counter, ["router", "signal"],
         "I2P stream chokes sent and received, retransmission timeouts, tail probes, and paths that went silent or came back.");
+    I2P_STREAM_HELD_SECONDS = ("weaver_i2p_router_stream_held_seconds_total", Counter, ["router", "limit"],
+        "Time I2P streams spent with their next send held, by what held it, counted when the limit changes or the stream closes.");
+    I2P_STREAM_PATHS = ("weaver_i2p_router_stream_paths_total", Counter, ["router", "change"],
+        "I2P streams that took a tunnel and a lease with none before, or lost their path and found no other.");
     I2P_EVENT_RING_SKIPPED = ("weaver_i2p_router_event_ring_skipped_total", Counter, ["router"],
         "I2P router events left out of the diagnostics ring while a bundle was reading it.");
     I2P_FLOODFILLS = ("weaver_i2p_router_floodfills", Gauge, ["window"],

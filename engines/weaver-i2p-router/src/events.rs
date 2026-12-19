@@ -637,6 +637,44 @@ pub enum StreamSignal {
     BlackoutLeft,
 }
 
+/// What held a stream's next send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendLimit {
+    /// The application had queued nothing.
+    App,
+    /// The peer had not answered the SYN.
+    Opening,
+    /// The peer choked the stream.
+    Choke,
+    /// The path controller's cap on bytes in flight.
+    Window,
+    /// The peer accepted no sequence further past its lowest missing one.
+    Ring,
+    /// No usable outbound tunnel or lease.
+    Path,
+    /// The dispatch queue to the tunnel layer was full.
+    Receipts,
+    /// The outbound tunnel's meter.
+    Local,
+    /// The remote lease's meter.
+    Lease,
+    /// Both meters at once.
+    Tied,
+    /// A silent path admitted only its next probe.
+    Probe,
+    /// A packet was admitted, until the next limit.
+    Sending,
+}
+
+/// A stream taking a path, or losing its last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathChange {
+    /// A stream with no path took a tunnel and a lease.
+    Chosen,
+    /// A stream lost its path and found no other.
+    Left,
+}
+
 /// Upper bounds, in bytes both ways, of the size buckets closed streams
 /// are counted in. The last bucket is open.
 pub const STREAM_SIZE_BOUNDS_BYTES: [u64; 8] = [
@@ -658,7 +696,8 @@ pub const ROUND_TRIP_BOUNDS_MS: [u32; 11] = [
 
 /// The streams of one address, counted, not sent per stream: each count
 /// is sent at most once per report interval, and only while it moves. A
-/// report holds at most one event per label set.
+/// report holds at most one event per label set, and goes straight to the
+/// environment, past the event outbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stream {
     /// `count` streams ended this way, moving `bytes` of data both ways
@@ -708,21 +747,17 @@ pub enum Stream {
         cause: MoveCause,
         count: u32,
     },
+    /// Streams were held by `limit` for `ms` between them, counted until
+    /// each change of limit.
+    Held {
+        limit: SendLimit,
+        ms: u64,
+    },
+    Path {
+        change: PathChange,
+        count: u32,
+    },
 }
-
-/// The most events one stream report sends.
-pub(crate) const STREAM_REPORT_EVENTS: usize = StreamEnd::VALUES.len()
-    + STREAM_SIZE_BOUNDS_BYTES.len()
-    + 1
-    + ROUND_TRIP_BOUNDS_MS.len()
-    + 1
-    + OpenFailure::VALUES.len()
-    + ResetCause::VALUES.len()
-    + 1
-    + StreamSignal::VALUES.len()
-    + LossRule::VALUES.len()
-    + PathHalf::VALUES.len() * MoveCause::VALUES.len();
-const _: () = assert!(STREAM_REPORT_EVENTS <= Outbox::LIMIT);
 
 // ---- datagrams ---------------------------------------------------------------
 
@@ -811,6 +846,8 @@ fieldless! {
     PathHalf => [Local, Remote, Both];
     MoveCause => [Timeout, Stalled, Spread, Gone];
     StreamSignal => [ChokeSent, ChokeReceived, Timeout, TailProbe, BlackoutEntered, BlackoutLeft];
+    SendLimit => [App, Opening, Choke, Window, Ring, Path, Receipts, Local, Lease, Tied, Probe, Sending];
+    PathChange => [Chosen, Left];
     DatagramLoss => [Legacy, Unexpected, Malformed, Unbound, Full, Budget, Unreachable, Busy];
     Decline => [Probabilistic, Transient, Bandwidth, Critical];
     IssueReason => [
@@ -1014,6 +1051,8 @@ mod tests {
         dense::<PathHalf>();
         dense::<MoveCause>();
         dense::<StreamSignal>();
+        dense::<SendLimit>();
+        dense::<PathChange>();
         dense::<DatagramLoss>();
         assert_eq!(Discard::VALUES, &Discard::ALL);
         assert_eq!(FirstFragment::VALUES, &FirstFragment::ALL);

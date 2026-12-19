@@ -5,9 +5,13 @@
 
 use std::time::{Duration, Instant};
 
-use crate::events::{
-    Event, Label, LossRule, MoveCause, OpenFailure, Outbox, PathHalf, ROUND_TRIP_BOUNDS_MS,
-    ResetCause, STREAM_SIZE_BOUNDS_BYTES, Stream, StreamEnd, StreamSignal,
+use super::limits::Limit;
+use crate::{
+    Env,
+    events::{
+        Event, Label, LossRule, MoveCause, OpenFailure, PathChange, PathHalf, ROUND_TRIP_BOUNDS_MS,
+        ResetCause, STREAM_SIZE_BOUNDS_BYTES, SendLimit, Stream, StreamEnd, StreamSignal,
+    },
 };
 
 /// The shortest time between two reports of an address's stream counts.
@@ -36,6 +40,8 @@ pub(super) struct Tally {
     signals: [u32; SIGNAL],
     lost: [(u32, u64); LOSS],
     moved: [u32; MOVES],
+    held: [Duration; Limit::COUNT],
+    paths: [u32; 2],
     moved_any: bool,
     due: Option<Instant>,
 }
@@ -99,15 +105,36 @@ impl Tally {
         self.moved_any = true;
     }
 
+    /// Takes the time held by each limit.
+    pub fn held(&mut self, held: &mut [Duration; Limit::COUNT]) {
+        for (total, spent) in self.held.iter_mut().zip(held) {
+            if !spent.is_zero() {
+                *total += std::mem::take(spent);
+                self.moved_any = true;
+            }
+        }
+    }
+
+    /// Takes the counts of paths chosen and left.
+    pub fn paths(&mut self, paths: &mut [u32; 2]) {
+        for (total, count) in self.paths.iter_mut().zip(paths) {
+            if *count > 0 {
+                add(total, std::mem::take(count));
+                self.moved_any = true;
+            }
+        }
+    }
+
     /// Sends the counts that moved, at most once per [`EVERY`]. Nothing
     /// moved, nothing is sent and the interval does not start.
-    pub fn report(&mut self, now: Instant, events: &mut Outbox) {
+    pub fn report(&mut self, env: &impl Env) {
+        let now = env.now();
         if !self.moved_any || self.due.is_some_and(|at| now < at) {
             return;
         }
         self.due = Some(now + EVERY);
         self.moved_any = false;
-        let mut emit = |event| events.emit(Event::Stream(event));
+        let emit = |event| env.emit(&Event::Stream(event));
         for (&end, (count, bytes)) in StreamEnd::VALUES.iter().zip(&mut self.closed) {
             if *count > 0 {
                 emit(Stream::Closed {
@@ -181,5 +208,41 @@ impl Tally {
                 });
             }
         }
+        for (&limit, spent) in Limit::ALL.iter().zip(&mut self.held) {
+            // Whole milliseconds go; the rest waits for the next report.
+            let ms = u64::try_from(spent.as_millis()).unwrap_or(u64::MAX);
+            if ms > 0 {
+                *spent = spent.saturating_sub(Duration::from_millis(ms));
+                emit(Stream::Held {
+                    limit: send_limit(limit),
+                    ms,
+                });
+            }
+        }
+        for (&change, count) in PathChange::VALUES.iter().zip(&mut self.paths) {
+            if *count > 0 {
+                emit(Stream::Path {
+                    change,
+                    count: std::mem::take(count),
+                });
+            }
+        }
+    }
+}
+
+fn send_limit(limit: Limit) -> SendLimit {
+    match limit {
+        Limit::App => SendLimit::App,
+        Limit::Opening => SendLimit::Opening,
+        Limit::Choke => SendLimit::Choke,
+        Limit::Window => SendLimit::Window,
+        Limit::Ring => SendLimit::Ring,
+        Limit::Path => SendLimit::Path,
+        Limit::Receipts => SendLimit::Receipts,
+        Limit::Local => SendLimit::Local,
+        Limit::Lease => SendLimit::Lease,
+        Limit::Tied => SendLimit::Tied,
+        Limit::Probe => SendLimit::Probe,
+        Limit::Sending => SendLimit::Sending,
     }
 }

@@ -215,6 +215,8 @@ struct Flow {
     syn_at: Option<Instant>,
     // When to ask again for the slot table the budget refused.
     table_retry: Option<Instant>,
+    // What holds the next send, and since when.
+    held: Option<(limits::Limit, Instant)>,
     // The only distinct signed packets are the SYN (at most 540 bytes
     // with our 391-byte destination) and FIN (115). Reserve both in case
     // a queued SYN retransmission outlives its ACK. Retries share bytes.
@@ -319,8 +321,10 @@ pub struct Streams {
     transient: Arc<Charge>,
     revoked: bool,
     counts: Arc<AddressBytes>,
-    events: crate::events::Outbox,
     tally: tally::Tally,
+    // The clock of the address's last turn, where a stream that closes
+    // outside one ends the span of its last limit.
+    turn: Option<Instant>,
     _charge: Charge,
 }
 
@@ -366,8 +370,8 @@ impl Streams {
             transient,
             revoked: false,
             counts: Arc::default(),
-            events: crate::events::Outbox::default(),
             tally: tally::Tally::default(),
+            turn: None,
             _charge: charge,
         })
     }
@@ -474,6 +478,13 @@ impl Streams {
             return share.min(cap);
         }
         share
+    }
+
+    /// Send the counts that moved, at most once per report interval.
+    fn report(&mut self, env: &impl Env) {
+        self.tally.held(&mut self.scheduler.held);
+        self.tally.paths(&mut self.scheduler.paths);
+        self.tally.report(env);
     }
 
     /// Enter `flow` in its destination's list, charging the destination's
@@ -589,6 +600,7 @@ impl Streams {
             idle: env.now() + IDLE,
             syn_at: None,
             table_retry: None,
+            held: None,
             choked: false,
             resume_at: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
@@ -671,8 +683,7 @@ impl Streams {
         decoded: Decoded,
     ) -> Result<()> {
         let out = self.take(env, peer, decoded);
-        self.tally.report(env.now(), &mut self.events);
-        self.events.flush(env);
+        self.report(env);
         out
     }
 
@@ -685,6 +696,7 @@ impl Streams {
         let remote = packet.receive_id;
         let id = self.identify(peer, packet.send_id, remote, from, to)?;
         let now = env.now();
+        self.turn = Some(now);
         if let Some(id) = id {
             if packet.reset {
                 self.counts.stream(StreamEvent::ResetReceived);
@@ -855,6 +867,9 @@ impl Streams {
                 StreamEnd::Idle | StreamEnd::TimedOut => Some(ErrorKind::TimedOut),
                 StreamEnd::Invalid => Some(ErrorKind::InvalidData),
             };
+            if let (Some((limit, since)), Some(turn)) = (flow.held, self.turn) {
+                self.scheduler.held[limit as usize] += turn.saturating_duration_since(since);
+            }
             self.scheduler.remove(id, flow.peer);
             self.pacing.release(&mut flow.lane);
             if self.flows.is_empty() {

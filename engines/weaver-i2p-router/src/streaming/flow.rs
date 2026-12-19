@@ -37,9 +37,22 @@ impl Drop for Flow {
 }
 
 impl Flow {
-    pub(super) fn limit(&mut self, state: limits::Limit, now: Instant) {
+    /// Note what holds the next send. Returns the span of the limit this
+    /// one ends.
+    pub(super) fn limit(
+        &mut self,
+        state: limits::Limit,
+        now: Instant,
+    ) -> Option<(limits::Limit, std::time::Duration)> {
         if let Some(limits) = &mut self.limits {
             limits.set(state, now);
+        }
+        match self.held {
+            Some((current, _)) if current == state => None,
+            previous => {
+                self.held = Some((state, now));
+                previous.map(|(current, since)| (current, now.saturating_duration_since(since)))
+            }
         }
     }
 

@@ -53,8 +53,7 @@ impl Streams {
         routes: impl Fn(DestHash) -> Option<scheduler::Routes<'a>>,
     ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
         let out = self.output_turn(env, on_resend, routes).await;
-        self.tally.report(env.now(), &mut self.events);
-        self.events.flush(env);
+        self.report(env);
         out
     }
 
@@ -67,6 +66,7 @@ impl Streams {
         self.active()?;
         self.drain_receipts();
         let now = env.now();
+        self.turn = Some(now);
         while let Some(id) = self.timers.fire(now) {
             self.ready.push(id);
         }

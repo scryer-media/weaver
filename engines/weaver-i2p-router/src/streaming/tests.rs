@@ -2387,6 +2387,7 @@ async fn stream_counts_cover_opens_resends_answers_requests_and_resets() {
     pair.a.count_into(ours.clone());
     pair.b.count_into(theirs.clone());
     pair.b.listen(8080).unwrap();
+    let start = pair.env.now();
     let (id, left) = pair
         .a
         .open(&mut pair.env, pair.remote.clone(), 3211, 8080)
@@ -2399,6 +2400,8 @@ async fn stream_counts_cover_opens_resends_answers_requests_and_resets() {
     pair.sim.advance(retry - pair.env.now());
     assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
     let (_, _right) = pair.b.accept().unwrap();
+    // The stream waited on its answer from its first SYN to the second.
+    let opening = u64::try_from((retry - start).as_millis()).unwrap();
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(pair.a.is_established(id).unwrap());
     let events = ours.stream_events();
@@ -2458,6 +2461,10 @@ async fn stream_counts_cover_opens_resends_answers_requests_and_resets() {
                 count: 1
             },
             Typed::ResetReceived { count: 1 },
+            Typed::Held {
+                limit: crate::events::SendLimit::Opening,
+                ms: opening,
+            },
         ]
     );
     // Nothing moved since: nothing more is sent.
@@ -2613,4 +2620,87 @@ async fn a_second_address_shrinks_room_for_new_streams_and_closes_none() {
             Class::Streams
         )))
     ));
+}
+
+#[tokio::test]
+async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
+    use crate::events::{PathChange, SendLimit};
+    let via = [crate::tunnels::TunnelId::fixture(1)];
+    let grants = [(via[0], 8192)];
+    let leases = [weaver_i2p_proto::lease::Lease {
+        gateway: crate::RouterHash::new([3; 32]),
+        tunnel: 9,
+        expires: 600,
+    }];
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let mut seen = stream_events(&pair.env);
+    left.write_all(&[1; MTU]).await.unwrap();
+    let (_, token) = pair
+        .a
+        .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+        .await
+        .unwrap()
+        .unwrap();
+    token.unwrap().sent(pair.env.now());
+    // The peer's lease is gone before the next packet.
+    left.write_all(&[2; MTU]).await.unwrap();
+    let lost = pair.env.now();
+    assert!(
+        pair.a
+            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &[])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    seen.extend(stream_events(&pair.env));
+    // It comes back, and the stream takes it at its next lookup.
+    let token = loop {
+        pair.sim
+            .advance(pair.a.next_deadline().unwrap() - pair.env.now());
+        if let Some((_, Some(token))) = pair
+            .a
+            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap()
+        {
+            break token;
+        }
+    };
+    let back = pair.env.now();
+    token.sent(back);
+    seen.extend(stream_events(&pair.env));
+    pair.sim.advance(tally::EVERY);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    seen.extend(stream_events(&pair.env));
+    let mut paths = [0; 2];
+    for event in &seen {
+        if let Typed::Path { change, count } = event {
+            paths[*change as usize] += count;
+        }
+    }
+    assert_eq!(
+        (
+            paths[PathChange::Chosen as usize],
+            paths[PathChange::Left as usize]
+        ),
+        (2, 1),
+        "{seen:?}"
+    );
+    // The stream waited on a path from the loss to its return.
+    let held: u64 = seen
+        .iter()
+        .filter_map(|event| match event {
+            Typed::Held {
+                limit: SendLimit::Path,
+                ms,
+            } => Some(*ms),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(
+        held,
+        u64::try_from((back - lost).as_millis()).unwrap(),
+        "{seen:?}"
+    );
 }
