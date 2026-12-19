@@ -26,6 +26,9 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 socket2 = { workspace = true }
 libc = { workspace = true }
+# The built-in router's names table, shared with the route: a lock that does
+# not poison, so a panic while it is held does not end lookups by name.
+parking_lot = { workspace = true }
 if-addrs = "0.16.0"
 # DNS over TLS and over HTTPS, on the stream the routing layer dials.
 tokio-rustls = { workspace = true }

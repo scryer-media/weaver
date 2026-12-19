@@ -71,7 +71,7 @@ async fn shutdown_invalidates_listener_and_non_i2p_dials_never_open_the_router()
 
 struct Harness {
     network: Network,
-    names: Arc<SyncMutex<Names>>,
+    names: Arc<NamesLock>,
 }
 
 impl Harness {
@@ -80,7 +80,7 @@ impl Harness {
         let names = network.handle().names().unwrap();
         Self {
             network,
-            names: Arc::new(SyncMutex::new(names)),
+            names: Arc::new(NamesLock::new(names)),
         }
     }
 }
@@ -117,11 +117,7 @@ impl I2pNetwork for Harness {
     }
 
     fn add_name(&self, name: &str, destination: Destination) {
-        self.names
-            .lock()
-            .unwrap()
-            .set(name, destination.hash())
-            .unwrap();
+        self.names.lock().set(name, destination.hash()).unwrap();
     }
 
     fn sessions_asked(&self) -> Vec<I2pSessionOptions> {
@@ -284,11 +280,11 @@ async fn a_names_table_held_through_a_panic_still_answers_by_name() {
     let harness = Harness::new();
     let names = harness.names.clone();
     let _ = std::thread::spawn(move || {
-        let _held = names.lock().unwrap();
+        let _held = names.lock();
         panic!("held through a panic");
     })
     .join();
-    assert!(harness.names.is_poisoned());
+    assert!(!harness.names.is_locked());
     let leg = harness.leg(I2pSessionOptions::default()).leg;
     let Err(error) = leg
         .open(Peer::Name("not-known.i2p"), 80, Caller::SHARED)

@@ -254,7 +254,7 @@ impl NetworkRuntime {
             let _start = instance.starting.lock().await;
             let running = instance.running.lock().expect("router run");
             if let Some(run) = running.as_ref() {
-                applied &= edit_names(&mut run.names.lock().expect("router names"), edits);
+                applied &= edit_names(&mut run.names.lock(), edits);
             }
         }
         applied
@@ -277,13 +277,7 @@ impl NetworkRuntime {
                 .lock()
                 .expect("router run")
                 .as_ref()
-                .is_some_and(|run| {
-                    run.names
-                        .lock()
-                        .expect("router names")
-                        .resolve(name)
-                        .is_ok()
-                })
+                .is_some_and(|run| run.names.lock().resolve(name).is_ok())
         })
     }
 

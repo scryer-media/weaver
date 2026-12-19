@@ -13,13 +13,12 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use weaver_i2p_router::{
     RouteKey,
     driver::{Control, State},
-    names,
 };
 use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore, StoreFault};
 use weaver_server_net::bandwidth::limits::ClassRates;
 use weaver_tunnel::{
     TunnelProvider,
-    i2p::{I2pSessionOptions, RouterUnavailable as Unavailable},
+    i2p::{I2pSessionOptions, NamesLock, RouterUnavailable as Unavailable},
     pipe::{Dialer, NamesSlot},
 };
 
@@ -128,7 +127,7 @@ struct Running {
     /// What this generation did, counted by its environment.
     events: Arc<router::events::Events>,
     lifetime: watch::Sender<()>,
-    names: Arc<Mutex<names::Names>>,
+    names: Arc<NamesLock>,
     sockets: Arc<router::Sockets>,
     _permit: Arc<OwnedSemaphorePermit>,
 }

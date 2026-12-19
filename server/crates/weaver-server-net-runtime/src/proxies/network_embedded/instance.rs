@@ -5,7 +5,7 @@
 
 use super::{Instance, Running, Unavailable, rates::driver_config, router, storage_handle};
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::watch;
@@ -15,6 +15,7 @@ use weaver_i2p_router::{
     names,
 };
 use weaver_server_db::persistence::i2p::{NameTarget, Settings};
+use weaver_tunnel::i2p::NamesLock;
 
 // A cancelled consumer may disappear while activation is inside the store.
 // Revoke the leg immediately. The driver retains the generation permit until
@@ -248,7 +249,7 @@ impl Instance {
             discovering,
             events,
             lifetime: watch::Sender::new(()),
-            names: Arc::new(Mutex::new(names)),
+            names: Arc::new(NamesLock::new(names)),
             sockets,
             _permit: permit,
         })

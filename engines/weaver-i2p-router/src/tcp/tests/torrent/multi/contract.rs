@@ -25,7 +25,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use weaver_tunnel::i2p::{
-    BuiltInLeg, Destination, I2pSessionOptions, TunnelShape,
+    BuiltInLeg, Destination, I2pSessionOptions, NamesLock, TunnelShape,
     contract::{self, I2pNetwork, LegUnderTest, linked_router as linked},
 };
 
@@ -79,7 +79,7 @@ struct Controls {
 
 pub(crate) struct Harness {
     client: linked::address::RouterHandle,
-    names: Arc<Mutex<linked::names::Names>>,
+    names: Arc<NamesLock>,
     controls: Arc<Controls>,
     task: JoinHandle<()>,
 }
@@ -93,7 +93,7 @@ impl Drop for Harness {
 impl Harness {
     pub(crate) fn new(handle: RouterHandle) -> Self {
         let (client, mut bridge) = Bridge::bind();
-        let names = Arc::new(Mutex::new(client.names().unwrap()));
+        let names = Arc::new(NamesLock::new(client.names().unwrap()));
         let controls = Arc::new(Controls {
             hold: watch::Sender::new(false),
             ended: watch::Sender::new(()),
@@ -176,11 +176,7 @@ impl I2pNetwork for Harness {
         self.controls.available.store(available, Ordering::Release);
     }
     fn add_name(&self, name: &str, destination: Destination) {
-        self.names
-            .lock()
-            .unwrap()
-            .set(name, destination.hash())
-            .unwrap();
+        self.names.lock().set(name, destination.hash()).unwrap();
     }
     fn sessions_asked(&self) -> Vec<I2pSessionOptions> {
         self.controls

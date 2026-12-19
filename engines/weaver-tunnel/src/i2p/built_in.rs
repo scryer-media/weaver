@@ -20,7 +20,7 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
     pin::Pin,
-    sync::{Arc, Mutex as SyncMutex, PoisonError},
+    sync::Arc,
     task::{Context, Poll},
 };
 use tokio::{
@@ -53,10 +53,15 @@ fn shape(value: TunnelShape) -> Shape {
     }
 }
 
+/// The router's names table, as a leg and its route share it. It does not
+/// poison: a panic while it is held leaves it as whole as any other moment,
+/// its edits being single inserts and removals.
+pub type NamesLock = parking_lot::Mutex<Names>;
+
 #[derive(Clone)]
 pub struct BuiltInLeg {
     router: RouterHandle,
-    names: Arc<SyncMutex<Names>>,
+    names: Arc<NamesLock>,
     options: Options,
     state: watch::Sender<SessionState>,
     life: Arc<Mutex<Life>>,
@@ -290,12 +295,8 @@ impl BuiltInLeg {
             Peer::Hash(hash) => Named::Hash(hash),
             Peer::Destination(destination) => Named::Destination(destination),
             Peer::Name(name) => Named::Hash(
-                // A panic elsewhere while the table was held leaves it as
-                // whole as any other moment: its edits are single inserts
-                // and removals.
                 self.names
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
                     .resolve(name)
                     .map_err(|error| failed(error.into()))?,
             ),
@@ -303,14 +304,14 @@ impl BuiltInLeg {
     }
 
     pub fn new(router: RouterHandle, options: I2pSessionOptions) -> Result<Self, TunnelError> {
-        let names = Arc::new(SyncMutex::new(router.names().map_err(engine)?));
+        let names = Arc::new(NamesLock::new(router.names().map_err(engine)?));
         Ok(Self::with_names(router, options, names))
     }
 
     pub fn with_names(
         router: RouterHandle,
         options: I2pSessionOptions,
-        names: Arc<SyncMutex<Names>>,
+        names: Arc<NamesLock>,
     ) -> Self {
         Self {
             router,
