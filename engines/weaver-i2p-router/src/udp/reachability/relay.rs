@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     directory::Verified,
     tcp::record::{key, number},
-    udp::{Limit, record},
+    udp::{Limit, Unusable, record},
 };
 use weaver_i2p_proto::record::Mapping;
 
@@ -64,13 +64,18 @@ impl Peer {
         limit: Limit,
         observed: Option<SocketAddr>,
     ) -> Result<Self> {
-        match record::endpoint(ri, limit, observed) {
-            Ok(endpoint) => Self::bound(ri, endpoint.target.intro, Some(endpoint.addr)),
-            Err(_) if observed.is_none() => {
+        match (record::endpoint(ri, limit, observed), observed) {
+            (Ok(endpoint), _) => Self::bound(ri, endpoint.target.intro, Some(endpoint.addr)),
+            // A hidden peer publishes no host: it is reached by its
+            // introduction key alone.
+            (Err(Unusable::Absent), None) => {
                 let intro = key(hidden(ri, limit)?.get(b"i")).map_err(|_| Error::Address)?;
                 Self::bound(ri, intro, None)
             }
-            Err(_) => Err(Error::Address),
+            (
+                Err(cause @ (Unusable::Absent | Unusable::Elsewhere | Unusable::Contradictory)),
+                _,
+            ) => Err(Error::Endpoint(cause)),
         }
     }
 }

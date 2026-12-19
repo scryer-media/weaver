@@ -759,7 +759,7 @@ async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traf
     let mut b = Node::new(&sim, 2, 1280, false).await.open().await;
     assert!(matches!(
         a.hub.connect(&mut a.env, &b.info, None).await,
-        Err(Error::Address)
+        Err(Error::Endpoint(crate::udp::Unusable::Absent))
     ));
     b.hub.grant(&b.env, address(1), 77).unwrap();
     let opening = a

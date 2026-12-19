@@ -230,7 +230,7 @@ impl LinkError {
             Error::Socket => Self::Io,
             Error::Send => Self::Send,
             Error::Route => Self::Route,
-            Error::Address => Self::Address,
+            Error::Address | Error::Endpoint(_) => Self::Address,
             Error::Packet => Self::Packet,
             Error::Full => Self::Full,
             Error::Handshake => Self::Handshake,

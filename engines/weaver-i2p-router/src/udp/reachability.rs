@@ -43,6 +43,8 @@ pub enum Error {
     Route,
     #[error("invalid UDP endpoint or peer")]
     Address,
+    #[error(transparent)]
+    Endpoint(#[from] crate::udp::Unusable),
     #[error("invalid SSU2 reachability message")]
     Packet,
     #[error("bad introduction or peer-test signature")]
@@ -63,7 +65,13 @@ impl From<packet::Error> for Error {
     fn from(value: packet::Error) -> Self {
         match value {
             packet::Error::Signature => Self::Signature,
-            _ => Self::Packet,
+            packet::Error::Size
+            | packet::Error::Header
+            | packet::Error::Crypto
+            | packet::Error::Block
+            | packet::Error::Order
+            | packet::Error::Ack
+            | packet::Error::Address => Self::Packet,
         }
     }
 }
@@ -476,10 +484,14 @@ impl Controller {
                     Err(error) => error,
                 };
                 let code = match error {
-                    Error::Address => RelayCode::CharlieUnsupportedAddress,
+                    Error::Address | Error::Endpoint(_) => RelayCode::CharlieUnsupportedAddress,
                     Error::Full => RelayCode::CharlieLimit,
                     Error::Signature => RelayCode::CharlieSignature,
-                    _ => return Err(error),
+                    Error::Route
+                    | Error::Packet
+                    | Error::Expired
+                    | Error::Unexpected
+                    | Error::Budget(_) => return Err(error),
                 };
                 self.reject_relay(clock, from.peer.hash, from.peer.hash, request.nonce, code)
             }

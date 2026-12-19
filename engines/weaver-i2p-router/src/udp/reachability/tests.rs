@@ -806,3 +806,93 @@ fn hidden_record_binds_live_introducer_slots_and_family_specific_mtu() {
         Some(Error::Address)
     );
 }
+
+#[test]
+fn a_record_without_an_endpoint_says_why() {
+    use crate::{
+        directory::Verified,
+        tcp::record::I2P,
+        udp::{Limit, Unusable},
+    };
+    use base64::Engine;
+    use bytes::Bytes;
+    use weaver_i2p_proto::record::{LocalAddress, LocalRouterInfo};
+
+    let intro = I2P.encode([7; 32]);
+    let key = I2P.encode([4; 32]);
+    let other = I2P.encode([5; 32]);
+    let now = u64::from(NOW) * 1000;
+    let record = |addresses: &[LocalAddress<'_>]| {
+        let mut output = [0; crate::ROUTER_INFO_MAX];
+        let wire = LocalRouterInfo {
+            encryption_key: &[2; 32],
+            padding: &[3; 32],
+            published_ms: now,
+            addresses,
+            options: &[(b"netId", b"77")],
+        }
+        .sign(&[1; 32], &mut output)
+        .unwrap();
+        Verified::parse(Bytes::copy_from_slice(wire), now).unwrap()
+    };
+    let published = [
+        (&b"host"[..], &b"192.0.2.1"[..]),
+        (b"i", intro.as_bytes()),
+        (b"port", b"443"),
+        (b"s", key.as_bytes()),
+        (b"v", b"2"),
+    ];
+    let rekeyed = [
+        (&b"host"[..], &b"192.0.2.1"[..]),
+        (b"i", intro.as_bytes()),
+        (b"port", b"443"),
+        (b"s", other.as_bytes()),
+        (b"v", b"2"),
+    ];
+    let ssu2 = |options| LocalAddress {
+        cost: 5,
+        transport: b"SSU2",
+        options,
+    };
+    let v4 = Limit::route(Family::V4, 1472).unwrap();
+    let v6 = Limit::route(Family::V6, 1452).unwrap();
+    let here = SocketAddr::new(IpAddr::from([192, 0, 2, 1]), 443);
+
+    // A hidden record is reached by its introduction key when nothing
+    // was observed for it.
+    let unpublished = [
+        (&b"caps"[..], &b"4"[..]),
+        (b"i", intro.as_bytes()),
+        (b"s", key.as_bytes()),
+        (b"v", b"2"),
+    ];
+    let hidden = record(&[ssu2(&unpublished)]);
+    assert!(
+        Peer::from_verified(&hidden, v4, None)
+            .unwrap()
+            .endpoint
+            .is_none()
+    );
+
+    // A published host that the observed address contradicts.
+    let host = record(&[ssu2(&published)]);
+    let elsewhere = SocketAddr::new(IpAddr::from([192, 0, 2, 2]), 443);
+    assert_eq!(
+        Peer::from_verified(&host, v4, Some(elsewhere)).err(),
+        Some(Error::Endpoint(Unusable::Elsewhere))
+    );
+    // No address on the route's family.
+    assert_eq!(
+        Peer::from_verified(&host, v6, Some(here)).err(),
+        Some(Error::Endpoint(Unusable::Absent))
+    );
+    // Two published addresses with different keys fail closed, observed
+    // or not.
+    let split = record(&[ssu2(&published), ssu2(&rekeyed)]);
+    for observed in [None, Some(here)] {
+        assert_eq!(
+            Peer::from_verified(&split, v4, observed).err(),
+            Some(Error::Endpoint(Unusable::Contradictory))
+        );
+    }
+}

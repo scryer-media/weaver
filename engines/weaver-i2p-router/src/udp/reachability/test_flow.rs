@@ -197,10 +197,10 @@ impl Controller {
                 Err(error) => error,
             };
             let code = match (test.message, error) {
-                (1, Error::Address) => PeerTestCode::BobUnsupportedAddress,
+                (1, Error::Address | Error::Endpoint(_)) => PeerTestCode::BobUnsupportedAddress,
                 (1, Error::Signature) => PeerTestCode::BobSignature,
                 (1, Error::Full) => PeerTestCode::BobLimit,
-                (2, Error::Address) => PeerTestCode::CharlieUnsupportedAddress,
+                (2, Error::Address | Error::Endpoint(_)) => PeerTestCode::CharlieUnsupportedAddress,
                 (2, Error::Full) => PeerTestCode::CharlieLimit,
                 (2, Error::Signature) => PeerTestCode::CharlieSignature,
                 (2, Error::Unexpected) if other.is_none() => PeerTestCode::CharlieAliceUnknown,

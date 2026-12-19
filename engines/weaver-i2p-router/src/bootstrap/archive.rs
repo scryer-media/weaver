@@ -47,7 +47,7 @@ pub(super) struct Import {
 
 pub(super) fn verify(file: &[u8], signers: &[Signer], now_ms: u64) -> Result<Import, Failure> {
     let payload = envelope(file, signers, now_ms / 1000)?;
-    let mut pending = Vec::with_capacity(PER_FILE);
+    let mut pending = Vec::new();
     visit(payload, |expected, wire| {
         pending.push((expected, Bytes::copy_from_slice(wire)));
     })?;

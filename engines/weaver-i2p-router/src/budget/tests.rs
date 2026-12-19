@@ -273,7 +273,6 @@ fn streams_per_address_is_an_even_share_of_the_streams_class() {
         let _first = budget.address();
         let _second = budget.address();
         assert_eq!(budget.streams_per_address(), alone / 2);
-        eprintln!("STREAMS {mib} MiB: {alone} for one address");
     }
 }
 

@@ -151,8 +151,9 @@ fn short(bytes: &[u8]) -> u16 {
     u16::from_be_bytes(bytes.try_into().expect("two bytes"))
 }
 
-/// Bound the compressed input and the size its trailer declares before
-/// allocating, then require exactly that many bytes from one gzip member.
+/// Bound the compressed input and the size its trailer declares, then require
+/// exactly that many bytes from one gzip member. The body grows as output
+/// arrives, never past `MAX_BODY + 1`; the trailer only bounds the read.
 pub fn unwrap(data: &[u8]) -> Result<Envelope> {
     if !(4 + 18..=MAX_DATA).contains(&data.len())
         || u32::from_be_bytes(data[..4].try_into().expect("four bytes")) as usize != data.len() - 4
@@ -167,7 +168,7 @@ pub fn unwrap(data: &[u8]) -> Result<Envelope> {
     if size > MAX_BODY {
         return Err(Error::Size);
     }
-    let mut body = Vec::with_capacity(size);
+    let mut body = Vec::new();
     let mut reader = GzDecoder::new(&data[4..]);
     reader
         .by_ref()

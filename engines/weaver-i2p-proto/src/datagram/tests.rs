@@ -139,6 +139,13 @@ fn an_envelope_is_bounded_before_it_is_decompressed() {
     lying[end - 4..].copy_from_slice(&32u32.to_le_bytes());
     assert_eq!(unwrap(&lying).unwrap_err(), Error::Gzip);
 
+    // A trailer that overstates it, up to the bound, is refused once the
+    // member ends short; the body only grew to what arrived.
+    let mut overstated = gzipped(18, 0, 0, &[1; 64]);
+    let end = overstated.len();
+    overstated[end - 4..].copy_from_slice(&(MAX_BODY as u32).to_le_bytes());
+    assert_eq!(unwrap(&overstated).unwrap_err(), Error::Gzip);
+
     let mut long = vec![0; MAX_DATA + 1];
     reprefix(&mut long);
     assert_eq!(unwrap(&long).unwrap_err(), Error::Size);

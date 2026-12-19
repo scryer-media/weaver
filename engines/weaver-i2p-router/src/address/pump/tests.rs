@@ -246,7 +246,6 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
         replies.push(f.dial(peer).await);
     }
     let held = f.budget.used(Class::Control) - before;
-    eprintln!("IDLE dial {} bytes, {limit} dials", held / limit);
     assert_eq!(held, limit * DIAL_BYTES);
     assert!(DIAL_BYTES <= 1024);
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));

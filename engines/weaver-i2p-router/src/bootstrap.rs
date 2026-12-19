@@ -376,9 +376,9 @@ struct Gather {
 impl Gather {
     fn new(required: usize) -> Self {
         Self {
-            records: Vec::with_capacity(TARGET),
+            records: Vec::new(),
             current: 0,
-            positions: HashMap::with_capacity(TARGET),
+            positions: HashMap::new(),
             productive: HashMap::new(),
             required,
         }

@@ -14,6 +14,21 @@ use weaver_i2p_proto::{
     ssu2::{handshake::Target, packet::Block},
 };
 
+/// Why a record gives no SSU2 endpoint on this route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unusable {
+    /// No SSU2 address the route can reach, or a hidden one with no
+    /// address observed for it.
+    #[error("no SSU2 address on this route")]
+    Absent,
+    /// The address observed for the peer is not the host it publishes.
+    #[error("observed address is not the published host")]
+    Elsewhere,
+    /// Two valid addresses name different keys.
+    #[error("addresses name different keys")]
+    Contradictory,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Endpoint {
     pub addr: SocketAddr,
@@ -27,7 +42,7 @@ pub(super) fn endpoint(
     ri: &Verified,
     route: Limit,
     observed: Option<SocketAddr>,
-) -> Result<Endpoint> {
+) -> std::result::Result<Endpoint, Unusable> {
     let mut best: Option<Endpoint> = None;
     for entry in ri.view().addresses() {
         let opts = entry.options;
@@ -96,12 +111,12 @@ pub(super) fn endpoint(
         }
         // Contradictory valid identities or observed IPs still fail closed.
         if !matches_ip {
-            return Err(Error::Address);
+            return Err(Unusable::Elsewhere);
         }
         if best.is_some_and(|b| {
             b.target.static_key != target.static_key || b.target.intro != target.intro
         }) {
-            return Err(Error::Address);
+            return Err(Unusable::Contradictory);
         }
         if best.is_none_or(|b| b.target.version < target.version) {
             best = Some(Endpoint {
@@ -111,7 +126,7 @@ pub(super) fn endpoint(
             })
         }
     }
-    best.ok_or(Error::Address)
+    best.ok_or(Unusable::Absent)
 }
 
 pub(super) fn bind(
@@ -201,5 +216,10 @@ fn malformed_ssu_address_does_not_hide_a_usable_signed_peer() {
         endpoint(&ri, route, Some(addr)).unwrap().target.static_key,
         [2; 32]
     );
-    assert!(endpoint(&ri, route, Some("192.0.2.2:443".parse().unwrap())).is_err());
+    assert_eq!(
+        endpoint(&ri, route, Some("192.0.2.2:443".parse().unwrap())).err(),
+        Some(Unusable::Elsewhere)
+    );
+    let v6 = Limit::route(Family::V6, 1400).unwrap();
+    assert_eq!(endpoint(&ri, v6, None).err(), Some(Unusable::Absent));
 }

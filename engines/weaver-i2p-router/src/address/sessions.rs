@@ -2084,7 +2084,6 @@ mod tests {
             local.peers.values().map(|s| s.held).sum::<usize>()
         );
         assert!(budget.used(Class::Sessions) <= base + idle);
-        eprintln!("IDLE session {idle} bytes; most {SESSION_MAX}");
     }
 
     fn fill_replay_period(a: &mut Crypto, now: u32) {

@@ -187,7 +187,7 @@ async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagr
     let invalid = SocketAddr::new(to.ip(), 0);
     assert!(matches!(
         hub.connect(&mut env, &peer, Some((invalid, 77))).await,
-        Err(udp::Error::Address)
+        Err(udp::Error::Endpoint(udp::Unusable::Absent))
     ));
     let before = net.refused().udp;
     hub.connect(&mut env, &peer, Some((to, 77))).await.unwrap();

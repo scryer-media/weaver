@@ -10,6 +10,7 @@ pub mod data;
 pub(crate) mod fixture;
 pub mod reachability;
 mod record;
+pub use record::Unusable;
 pub(crate) use record::forwarded;
 
 pub(crate) fn dialable(ri: &crate::directory::Verified, caps: &crate::Capabilities) -> bool {
@@ -44,6 +45,8 @@ pub enum Error {
     Route,
     #[error("unsupported SSU2 address")]
     Address,
+    #[error("no usable SSU2 endpoint: {0}")]
+    Endpoint(#[from] Unusable),
     #[error("invalid SSU2 datagram")]
     Packet,
     #[error("SSU2 link capacity exhausted")]
@@ -88,6 +91,7 @@ impl Error {
             | Self::Data(data::Error::Full | data::Error::Budget(_)) => Some(Termination::Limits),
             Self::Replaced => Some(Termination::Replaced),
             Self::Address
+            | Self::Endpoint(_)
             | Self::Packet
             | Self::Handshake
             | Self::Negotiation(_)
