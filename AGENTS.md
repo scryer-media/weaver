@@ -31,7 +31,7 @@ GPL-3.0-or-later (`LICENSE`). Read to learn: ok. Copy/adapt/translate code:
 - Only routing layer dials, binds, resolves, builds HTTP clients. Use `proxies::routed_fetch`, `proxies::with_routed_client`, or leg's dialer.
 - Fail closed: proxy down/disabled -> consumer stalls. No host-address fallback unless route saves one.
 - Names resolve where route says, dialled where resolved. Else no name to host resolver.
-- Random bytes: workspace `getrandom`, fixtures too. `getrandom::fill` at OS boundary. Deterministic tests: injected randomness. OS source fails -> fail closed. Never AWS-LC or weaker generator. Private keys from these bytes; no provider call drawing own randomness.
+- Random bytes: workspace `getrandom`, fixtures too. `getrandom::fill` at OS boundary. Deterministic tests: injected randomness. OS source fails -> fail closed. Never AWS-LC or weaker generator. Scope: first-party draws only. Randomness inside a library call (ML-KEM, signing): library's, leave as is, not a finding.
 - Torrent files, trackers, peers, DHT, web seeds = attacker input: bound before parse, write only inside torrent location, delete only listed files, seed only verified data, redact credentials for callers below scope `SECURITY.md` names.
 - Operator scripts = operator's code. What script does, prints, is handed (tracker URL too) is theirs: not leak, not finding.
 
