@@ -1133,15 +1133,20 @@ connections_limit = 0
     }
 
     #[test]
-    fn webrtc_defaults_on_and_stun_accepts_only_one_host_and_port() {
+    fn webrtc_defaults_on_and_stun_accepts_only_a_short_list_of_host_and_port() {
         let config = TorrentConfig::default();
         assert!(config.webrtc);
-        assert_eq!(config.stun_server, "stun.l.google.com:19302");
+        assert_eq!(
+            config.stun_server,
+            "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+        );
         for server in [
             "",
             "stun.example:3478",
             "127.0.0.1:3478",
             "[2001:db8::1]:3478",
+            "host:34,other:34",
+            "a.example:1, b.example:2,c.example:3,[2001:db8::1]:4",
         ] {
             let checked = TorrentConfig {
                 stun_server: server.into(),
@@ -1158,7 +1163,10 @@ connections_limit = 0
             "host:65536",
             "stun://host:3478",
             "user@host:3478",
-            "host:34,other:34",
+            "host:34,",
+            "host:34,,other:34",
+            "host:34,stun://other:34",
+            "a.example:1,b.example:2,c.example:3,d.example:4,e.example:5",
             "host/path:3478",
             "host?x:3478",
             "host#x:3478",
@@ -1176,7 +1184,8 @@ connections_limit = 0
             assert!(
                 errors
                     .iter()
-                    .any(|error| error == "torrent.stun_server must be empty or one host:port"),
+                    .any(|error| error
+                        == "torrent.stun_server must be empty or up to 4 host:port entries separated by commas"),
                 "{server}"
             );
         }

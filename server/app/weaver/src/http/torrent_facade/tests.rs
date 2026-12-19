@@ -3151,7 +3151,10 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         before["dht_bootstrap_nodes"],
         "dht.transmissionbt.com:6881,dht.libtorrent.org:25401"
     );
-    assert_eq!(before["webtorrent_stun_server"], "stun.l.google.com:19302");
+    assert_eq!(
+        before["webtorrent_stun_server"],
+        "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+    );
     assert!(before.get("webrtc").is_none());
     assert_eq!(before["ip_filter_enabled"], false);
     assert_eq!(before["ip_filter_path"], "");

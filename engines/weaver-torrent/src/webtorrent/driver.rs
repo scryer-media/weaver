@@ -301,10 +301,7 @@ impl Endpoint {
             active: Arc::downgrade(&self.active),
             session: Arc::downgrade(&session),
             stop: stop.clone(),
-            stun: Arc::new(StunServer::new(
-                session.resolver.clone(),
-                self.server.clone(),
-            )),
+            stun: Arc::new(StunServer::new(session.resolver.clone(), &self.server)),
             signal: self.signal.clone(),
             metrics: self.metrics.clone(),
             handle: handle.clone(),

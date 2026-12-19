@@ -877,7 +877,9 @@ pub struct TorrentConfig {
     // libtorrent's `dht_bootstrap_nodes` reads them.
     pub dht_bootstrap_nodes: String,
     pub webrtc: bool,
-    // Empty disables STUN, even when WebRTC is enabled.
+    // `host:port` entries separated by commas, tried in order: the next
+    // serves only when the one in use fails. Empty disables STUN, even
+    // when WebRTC is enabled.
     pub stun_server: String,
     // Whether the sessions run a DHT node, local service discovery and
     // peer exchange at all (qBittorrent `DHTEnabled`, `LSDEnabled`,
@@ -975,8 +977,11 @@ impl TorrentConfig {
         if let Err(error) = self.transports.checked() {
             errors.push(error);
         }
-        if !self.stun_server.is_empty() && !valid_stun_server(&self.stun_server) {
-            errors.push("torrent.stun_server must be empty or one host:port".to_owned());
+        if !self.stun_server.is_empty() && !valid_stun_servers(&self.stun_server) {
+            errors.push(
+                "torrent.stun_server must be empty or up to 4 host:port entries separated by commas"
+                    .to_owned(),
+            );
         }
         for node in self.dht_bootstrap_nodes() {
             let port = node
@@ -1002,6 +1007,12 @@ impl TorrentConfig {
             Err(errors)
         }
     }
+}
+
+// The servers are tried in order, one at a time, so the list stays short.
+fn valid_stun_servers(servers: &str) -> bool {
+    let mut entries = servers.split(',').map(str::trim);
+    entries.clone().count() <= 4 && entries.all(valid_stun_server)
 }
 
 // Validate without resolving the host or accepting a URL, user info or path.
@@ -1048,7 +1059,9 @@ impl Default for TorrentConfig {
             // The routers the engine bootstraps from when told none.
             dht_bootstrap_nodes: weaver_torrent::dht::DHT_BOOTSTRAP.join(","),
             webrtc: true,
-            stun_server: "stun.l.google.com:19302".to_owned(),
+            stun_server:
+                "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+                    .to_owned(),
             dht: true,
             lsd: true,
             pex: true,

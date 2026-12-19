@@ -999,9 +999,12 @@ fn verify_webrtc_reopen(open: impl Fn() -> Database) {
     let written = {
         let db = open();
         let mut torrent = db.load_config().unwrap().torrent;
-        assert!(!torrent.webrtc);
-        assert_eq!(torrent.stun_server, "stun.l.google.com:19302");
-        torrent.webrtc = true;
+        assert!(torrent.webrtc);
+        assert_eq!(
+            torrent.stun_server,
+            "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+        );
+        torrent.webrtc = false;
         torrent.stun_server.clear();
         db.save_torrent_config(&torrent).unwrap();
         let file = tracker_file("revision = \"1\"\n[required]\nwebrtc = false", None);
@@ -1009,7 +1012,7 @@ fn verify_webrtc_reopen(open: impl Fn() -> Database) {
     };
     let db = open();
     let torrent = db.load_config().unwrap().torrent;
-    assert!(torrent.webrtc);
+    assert!(!torrent.webrtc);
     assert!(torrent.stun_server.is_empty());
     let mut rule = db.list_tracker_rules().unwrap().remove(0);
     assert_eq!(rule, written);
