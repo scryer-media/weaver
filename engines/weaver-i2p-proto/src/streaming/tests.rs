@@ -87,7 +87,7 @@ fn data_header_and_plain_ack_are_network_order() {
         .unwrap();
     assert_eq!(
         &data[..14],
-        &[0, 0, 0, 55, 31, 139, 8, 0, 18, 52, 186, 218, 0, 6]
+        &[0, 0, 0, 55, 31, 139, 8, 0, 18, 52, 186, 218, 2, 6]
     );
     let frame = decode(&data).unwrap();
     assert_eq!((frame.from_port, frame.to_port), (0x1234, 0xbada));
@@ -225,5 +225,28 @@ fn malformed_optional_fields_and_unsigned_close_fail_closed() {
         let frame = decode(&compressed(&wire)).unwrap();
         let hash = DestHash::new([0; 32]);
         assert!(frame.verify(hash, hash, None, 0).is_err());
+    }
+}
+
+// Java and i2pd write gzip's extra flags as 2, and no reader checks them.
+#[test]
+fn the_gzip_extra_flags_byte_is_two_and_any_value_is_read() {
+    let local = local();
+    let packet = Packet {
+        send_id: 9,
+        receive_id: 42,
+        seq: 1,
+        ack: Some(3),
+        payload: Bytes::from_static(b"data"),
+        ..Packet::default()
+    };
+    let mut data = local
+        .encode(&packet, local.hash(), 1, 2, 7)
+        .unwrap()
+        .to_vec();
+    assert_eq!(&data[4..14], &[31, 139, 8, 0, 0, 1, 0, 2, 2, 6]);
+    for xfl in [0, 2, 4] {
+        data[12] = xfl;
+        assert_eq!(decode(&data).unwrap().wire.len(), 22 + 4);
     }
 }

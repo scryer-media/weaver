@@ -18,7 +18,7 @@ use std::io::Read;
 use crate::{
     DestHash,
     record::{self, Destination, Mapping, SigningKey},
-    streaming::Local,
+    streaming::{GZIP_XFL, Local},
 };
 
 #[cfg(test)]
@@ -200,7 +200,7 @@ pub fn wrap(kind: Kind, from_port: u16, to_port: u16, body: &[u8]) -> Result<Byt
     data.extend(GZIP_MAGIC);
     data.extend(from_port.to_be_bytes());
     data.extend(to_port.to_be_bytes());
-    data.extend([0, kind.protocol(), 1]);
+    data.extend([GZIP_XFL, kind.protocol(), 1]);
     data.extend(n.to_le_bytes());
     data.extend((!n).to_le_bytes());
     data.extend(body);

@@ -77,15 +77,26 @@ fn wrap_writes_the_i2cp_gzip_header_and_one_stored_block() {
     let gzip_len = 10 + 5 + 3 + 8;
     assert_eq!(&data[..4], &(gzip_len as u32).to_be_bytes());
     // Magic, flags, source port and destination port in the mtime field,
-    // extra flags, protocol in the OS byte.
+    // extra flags 2 as Java and i2pd write them, protocol in the OS byte.
     assert_eq!(
         &data[4..14],
-        &[31, 139, 8, 0, 0x1a, 0xe0, 0x1b, 0x39, 0, 20]
+        &[31, 139, 8, 0, 0x1a, 0xe0, 0x1b, 0x39, 2, 20]
     );
     assert_eq!(&data[14..19], &[1, 3, 0, 0xfc, 0xff]);
     assert_eq!(&data[19..22], b"abc");
     assert_eq!(&data[26..], &3u32.to_le_bytes());
     assert_eq!(Kind::of(&data), Some(Kind::Datagram3));
+}
+
+// Java's readers accept extra flags 0, 2 and 4, i2pd's do not read them,
+// and neither does this one.
+#[test]
+fn any_extra_flags_byte_is_read() {
+    let mut data = wrap(Kind::Raw, 1, 2, b"payload").unwrap().to_vec();
+    for xfl in [0, 2, 4] {
+        data[12] = xfl;
+        assert_eq!(unwrap(&data).unwrap().body, b"payload");
+    }
 }
 
 #[test]

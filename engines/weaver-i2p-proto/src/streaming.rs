@@ -25,6 +25,9 @@ pub const MTU: usize = 1812;
 const HEADER: usize = 22;
 // Gzip header, one stored DEFLATE block header, CRC and original length.
 const GZIP_OVERHEAD: usize = 10 + 5 + 8;
+/// Gzip's extra flags byte, written as Java and i2pd write it. Readers on
+/// all three ignore it.
+pub(crate) const GZIP_XFL: u8 = 2;
 
 /// Encoded I2NP Data payload length for an ordinary Streaming segment,
 /// including the length prefix. Only the optional delay accompanies data.
@@ -434,7 +437,7 @@ impl Local {
         data.extend([31, 139, 8, 0]);
         data.extend(from.to_be_bytes());
         data.extend(to.to_be_bytes());
-        data.extend([0, 6, 1]);
+        data.extend([GZIP_XFL, 6, 1]);
         data.extend(n.to_le_bytes());
         data.extend((!n).to_le_bytes());
         data.extend(packet);
