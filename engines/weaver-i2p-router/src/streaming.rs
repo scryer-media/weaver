@@ -26,6 +26,7 @@ use crate::{
 
 mod dispatch;
 mod flow;
+mod limits;
 mod output;
 mod pacing;
 mod pipe;
@@ -149,6 +150,7 @@ struct Flow {
     // with our 391-byte destination) and FIN (115). Reserve both in case
     // a queued SYN retransmission outlives its ACK. Retries share bytes.
     signed: Arc<Charge>,
+    limits: Option<Box<limits::Limits>>,
     _charge: Charge,
 }
 
@@ -413,6 +415,7 @@ impl Streams {
             choked: false,
             resume_at: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
+            limits: limits::Limits::new(env.now()),
             _charge: charge,
         })
     }

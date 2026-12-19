@@ -183,6 +183,7 @@ impl Scheduler {
         };
         pacing.route(&mut flow.lane, flow.peer, &routes, flight, flow.id, now);
         let Some(path) = flow.lane.path else {
+            flow.limit(limits::Limit::Path, now);
             return Err(self.park(flow, routes.local, now));
         };
         self.remove_path_wait(flow.id, flow.peer);
@@ -203,9 +204,12 @@ impl Scheduler {
         // An ACK can wake a flow ahead of its existing booking.
         if flow.lane.reserved.is_some_and(|at| at > now) {
             self.full.remove(flow.id);
+            let held = flow.lane.held.unwrap_or(limits::Limit::Tied);
+            flow.limit(held, now);
             return Err(flow.lane.reserved);
         }
         let Some(permit) = self.receipts.reserve() else {
+            flow.limit(limits::Limit::Receipts, now);
             // Unrelated control traffic can wake a parked flow. Keep its
             // original position until a receipt slot actually opens.
             self.full.push(flow.id);
@@ -217,12 +221,39 @@ impl Scheduler {
             flow.lane.trace_id = flow.id;
         }
         if !pacing.reserve(&mut flow.lane, now, bytes, loss) {
+            let held = flow.lane.held.unwrap_or(limits::Limit::Tied);
+            flow.limit(held, now);
             return Err(flow.lane.reserved);
         }
         Ok((path, permit))
     }
 
     pub(super) fn decide<'a>(
+        &mut self,
+        flow: &mut Flow,
+        pacing: &mut pacing::Pacing,
+        routes: &impl Fn(DestHash) -> Option<Routes<'a>>,
+        now: Instant,
+        ready: &Ready,
+    ) -> Result<Decision> {
+        let decision = self.choose(flow, pacing, routes, now, ready);
+        if let Some(limits) = &mut flow.limits {
+            match &decision {
+                Ok(Decision::Repeat(_, Some(_), repair)) => limits.sent(now, *repair),
+                Ok(Decision::Fresh(packet, Some(_))) if matches!(packet.kind, Kind::Data) => {
+                    limits.sent(now, false)
+                }
+                _ => {}
+            }
+            if limits.due(now) {
+                let meters = pacing.limits_view(&flow.lane);
+                limits.report(now, flow.tx.limits_view(now), meters, false);
+            }
+        }
+        decision
+    }
+
+    fn choose<'a>(
         &mut self,
         flow: &mut Flow,
         pacing: &mut pacing::Pacing,
@@ -255,10 +286,19 @@ impl Scheduler {
             .map(|(_, msg)| msg.data.len())
             .or_else(|| repair.map(|r| r.bytes))
             .or_else(|| {
-                if flow.remote == 0 || !flow.tx.room(now) {
-                    return None;
-                }
-                flow.queued_data_size(now)
+                let held = if flow.remote == 0 {
+                    limits::Limit::Opening
+                } else if !flow.tx.room(now) {
+                    flow.tx.held(now)
+                } else {
+                    let size = flow.queued_data_size(now);
+                    if size.is_none() {
+                        flow.limit(limits::Limit::App, now);
+                    }
+                    return size;
+                };
+                flow.limit(held, now);
+                None
             });
         #[cfg(test)]
         let mut candidates = None;
@@ -279,6 +319,9 @@ impl Scheduler {
                 }
             }
         } else {
+            if size.is_some() {
+                flow.limit(limits::Limit::Path, now);
+            }
             self.remove(flow.id, flow.peer);
             flow.lane.reserved = None;
             None

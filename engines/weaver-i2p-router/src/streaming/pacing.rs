@@ -449,6 +449,8 @@ pub(super) struct Lane {
     // it has given each of its meters in that interval.
     delivery: Option<(Instant, u64)>,
     grown: [u64; 2],
+    // Which clock held the last booking that had to wait.
+    pub held: Option<super::limits::Limit>,
 }
 
 impl Lane {
@@ -773,6 +775,15 @@ impl Pacing {
         )
     }
 
+    pub fn limits_view(&self, lane: &Lane) -> super::limits::MeterView {
+        let hops = lane.hops()?;
+        Some(hops.map(|hop| {
+            self.meters
+                .get(&hop)
+                .map_or((0, false), |m| (m.rate, m.loss.is_some()))
+        }))
+    }
+
     pub fn reserve(
         &mut self,
         lane: &mut Lane,
@@ -846,6 +857,18 @@ impl Pacing {
             due[i] = due[i].max(meter.dispatch).max(meter.probe);
         }
         let at = due[0].max(due[1]);
+        if at > now {
+            use super::limits::Limit;
+            lane.held = Some(if at == probe && probe > due[0].min(due[1]) {
+                Limit::Probe
+            } else {
+                match due[0].cmp(&due[1]) {
+                    std::cmp::Ordering::Greater => Limit::Local,
+                    std::cmp::Ordering::Less => Limit::Lease,
+                    std::cmp::Ordering::Equal => Limit::Tied,
+                }
+            });
+        }
         #[cfg(test)]
         trace::record(lane.trace_id, now, |bin| {
             // Clocks run concurrently. Report only the limiting wait and

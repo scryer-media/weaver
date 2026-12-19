@@ -470,6 +470,33 @@ impl SendWindow {
         }
     }
 
+    /// Why [`Self::room`] is false.
+    pub fn held(&self, now: Instant) -> super::limits::Limit {
+        use super::limits::Limit;
+        if self.finished {
+            Limit::App
+        } else if self.pause.is_some_and(|until| until > now) {
+            Limit::Choke
+        } else if self.count >= self.window {
+            Limit::Window
+        } else {
+            Limit::Ring
+        }
+    }
+
+    pub fn limits_view(&self, now: Instant) -> super::limits::WindowView {
+        let ms = |d: Option<Duration>| d.map_or(0, |d| d.as_millis() as u64);
+        [
+            self.window as u64,
+            self.count as u64,
+            self.threshold as u64,
+            ms(self.smoothed),
+            ms(self.min_rtt(now)),
+            ms(Some(self.rto)),
+            ms(self.ack_wait()),
+        ]
+    }
+
     pub fn change_path(&mut self, local: bool, remote: bool) {
         self.path_start = self.next;
         self.min_rtt = None;
