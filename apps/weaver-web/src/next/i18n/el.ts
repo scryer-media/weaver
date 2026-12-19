@@ -3644,6 +3644,8 @@ export const nextEl: LocaleDictionary = {
     "Επιλέξτε από 1 έως {{max}} διαφορετικούς διακομιστές.",
   "next.posting.refusal.POSTING_DISABLED":
     "Η δημοσίευση είναι απενεργοποιημένη. Ενεργοποιήστε τη στις Ρυθμίσεις.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Οι tracker UDP στο I2P χρειάζονται τον ενσωματωμένο δρομολογητή I2P στη διαδρομή όπου γίνεται seed αυτό το torrent.",
 
   // Posting
   "next.nav.upload": "Αποστολές",

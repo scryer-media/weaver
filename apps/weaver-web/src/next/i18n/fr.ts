@@ -3620,6 +3620,8 @@ export const nextFr: LocaleDictionary = {
     "Choisissez entre 1 et {{max}} serveurs différents.",
   "next.posting.refusal.POSTING_DISABLED":
     "La publication est désactivée. Activez-la dans les paramètres.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Les trackers UDP sur I2P nécessitent le routeur I2P intégré sur la route où ce torrent est partagé.",
 
   // Posting
   "next.nav.upload": "Téléversements",

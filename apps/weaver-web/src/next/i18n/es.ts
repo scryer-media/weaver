@@ -3593,6 +3593,8 @@ export const nextEs: LocaleDictionary = {
     "Elige entre 1 y {{max}} servidores distintos.",
   "next.posting.refusal.POSTING_DISABLED":
     "La publicación está desactivada. Actívala en Ajustes.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Los trackers UDP en I2P necesitan el enrutador I2P integrado en la ruta por la que se siembra este torrent.",
 
   // Posting
   "next.nav.upload": "Subidas",

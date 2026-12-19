@@ -3566,6 +3566,8 @@ export const nextSr: LocaleDictionary = {
     "Изаберите између 1 и {{max}} различитих сервера.",
   "next.posting.refusal.POSTING_DISABLED":
     "Објављивање је искључено. Укључите га у подешавањима.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "UDP трекерима на I2P потребан је уграђени I2P рутер на рути на којој се овај торент дели.",
 
   // Posting
   "next.nav.upload": "Отпремање",

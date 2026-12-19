@@ -3657,6 +3657,8 @@ export const nextRo: LocaleDictionary = {
     "Alegeți între 1 și {{max}} servere diferite.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postarea este dezactivată. Activați-o în Setări.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Trackerele UDP pe I2P au nevoie de routerul I2P integrat pe ruta pe care acest torrent face seed.",
 
   // Posting
   "next.nav.upload": "Încărcări",

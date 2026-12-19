@@ -3595,6 +3595,8 @@ export const nextIt: LocaleDictionary = {
     "Scegli tra 1 e {{max}} server diversi.",
   "next.posting.refusal.POSTING_DISABLED":
     "La pubblicazione è disattivata. Attivala nelle Impostazioni.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I tracker UDP su I2P richiedono il router I2P integrato sul percorso su cui questo torrent fa seeding.",
 
   // Posting
   "next.nav.upload": "Upload",

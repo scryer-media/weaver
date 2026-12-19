@@ -3675,6 +3675,8 @@ export const nextUk: LocaleDictionary = {
     "Виберіть від 1 до {{max}} різних серверів.",
   "next.posting.refusal.POSTING_DISABLED":
     "Публікацію вимкнено. Увімкніть її в налаштуваннях.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Для UDP-трекерів в I2P потрібен вбудований маршрутизатор I2P на маршруті, яким роздається цей торент.",
 
   // Posting
   "next.nav.upload": "Відвантаження",

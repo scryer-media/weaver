@@ -3631,6 +3631,8 @@ export const nextRu: LocaleDictionary = {
     "Выберите от 1 до {{max}} разных серверов.",
   "next.posting.refusal.POSTING_DISABLED":
     "Публикация отключена. Включите её в настройках.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Для UDP-трекеров в I2P нужен встроенный маршрутизатор I2P на маршруте, по которому раздаётся этот торрент.",
 
   // Posting
   "next.nav.upload": "Публикация",

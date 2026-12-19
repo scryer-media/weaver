@@ -3557,6 +3557,8 @@ export const nextJa: LocaleDictionary = {
     "異なるサーバーを 1〜{{max}} 件選んでください。",
   "next.posting.refusal.POSTING_DISABLED":
     "投稿はオフです。設定でオンにしてください。",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P 上の UDP トラッカーには、このトレントをシードするルートに内蔵 I2P ルーターが必要です。",
 
   // Posting
   "next.nav.upload": "アップロード",

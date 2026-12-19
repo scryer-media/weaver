@@ -27,6 +27,7 @@ import {
   refusedNumbers,
   type PostingSettingsLayer,
 } from "../src/next/features/posting/data.ts";
+import { postingRefusal } from "../src/next/features/posting/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 
@@ -275,10 +276,20 @@ test("I2P creation keeps ordinary web seeds out and marks the request for server
   assert.deepEqual(badUrlLines(trackers, true), []);
   assert.deepEqual(
     badUrlLines(
-      "http://tracker.i2p.example/\nhttp://tracker.i2p@example.org/\nhttp://bad.b32.i2p/\nudp://tracker.i2p/",
+      "http://tracker.i2p.example/\nhttp://tracker.i2p@example.org/\nhttp://bad.b32.i2p/\nhttps://tracker.i2p/announce",
       true,
     ),
     [1, 2, 3, 4],
+  );
+  // UDP trackers on I2P, as the server takes them: a name in any case, a
+  // hash in lower case only.
+  const hash = "b".repeat(51) + "q";
+  assert.deepEqual(
+    badUrlLines(
+      `udp://tracker.i2p:6969/announce\nudp://Tracker.I2P/\nudp://${hash}.b32.i2p/\nudp://${hash.toUpperCase()}.b32.i2p/\nudp://${hash}.B32.I2P/\nudp://tracker.i2p.example/`,
+      true,
+    ),
+    [4, 5, 6],
   );
   const input = torrentInput({
     ...EMPTY_TORRENT_DRAFT,
@@ -300,4 +311,22 @@ test("a tracker or web seed line that is not a URL is named by its line", () => 
     [3],
   );
   assert.deepEqual(badUrlLines("files\nhttps://files.example/"), [1]);
+});
+
+test("a UDP tracker the route's I2P cannot carry reads by its reason, whatever the daemon's message says", () => {
+  const refused = (message: string, reason: string) => ({
+    message: `[GraphQL] ${message}`,
+    graphQLErrors: [{ message, extensions: { code: "INVALID_INPUT", reason } }],
+  });
+  for (const message of ["needs the built-in router", "reworded later"]) {
+    assert.equal(
+      postingRefusal(englishTranslate, refused(message, "I2P_UDP_UNSUPPORTED")),
+      nextEn["next.posting.refusal.I2P_UDP_UNSUPPORTED"],
+    );
+  }
+  // A reason with no sentence here keeps the daemon's words.
+  assert.equal(
+    postingRefusal(englishTranslate, refused("no I2P", "I2P_UNAVAILABLE")),
+    "no I2P",
+  );
 });

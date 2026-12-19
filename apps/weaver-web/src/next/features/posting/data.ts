@@ -708,7 +708,9 @@ export function parseLines(text: string): string[] {
 
 /**
  * The lines, counted from 1 as shown, whose text is not a URL the server
- * takes. Blank lines are skipped, not counted out.
+ * takes. Blank lines are skipped, not counted out. An I2P-only torrent takes
+ * I2P trackers over HTTP or UDP; a `udp:` host keeps its case, and the server
+ * reads a name in any case but a `.b32.i2p` hash in lower case only.
  */
 export function badUrlLines(text: string, i2pOnly = false): number[] {
   const bad: number[] = [];
@@ -719,13 +721,14 @@ export function badUrlLines(text: string, i2pOnly = false): number[] {
       const parsed = new URL(url);
       if (
         i2pOnly &&
-        (!/^https?:$/.test(parsed.protocol) ||
+        (!/^(?:http|udp):$/.test(parsed.protocol) ||
           parsed.username ||
           parsed.password ||
-          !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+i2p$/.test(
+          parsed.hostname.length > 255 ||
+          !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+i2p$/i.test(
             parsed.hostname,
           ) ||
-          (/(^|\.)b32\.i2p$/.test(parsed.hostname) &&
+          (/(^|\.)b32\.i2p$/i.test(parsed.hostname) &&
             !/^[a-z2-7]{51}[aq]\.b32\.i2p$/.test(parsed.hostname)))
       )
         bad.push(at + 1);

@@ -3578,6 +3578,8 @@ export const nextFi: LocaleDictionary = {
     "Valitse 1–{{max}} eri palvelinta.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postaus on pois päältä. Ota se käyttöön Asetuksissa.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P:n UDP-seurantapalvelimet tarvitsevat sisäänrakennetun I2P-reitittimen reitillä, jolla tätä torrenttia jaetaan.",
 
   // Posting
   "next.nav.upload": "Lähetykset",

@@ -3524,6 +3524,8 @@ export const nextNb: LocaleDictionary = {
     "Velg mellom 1 og {{max}} forskjellige servere.",
   "next.posting.refusal.POSTING_DISABLED":
     "Posting er slått av. Slå det på under Innstillinger.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "UDP-sporere på I2P krever den innebygde I2P-ruteren på ruten denne torrenten seeder på.",
 
   // Posting
   "next.nav.upload": "Opplastinger",

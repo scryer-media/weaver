@@ -3561,6 +3561,8 @@ export const nextCs: LocaleDictionary = {
     "Vyberte 1 až {{max}} různých serverů.",
   "next.posting.refusal.POSTING_DISABLED":
     "Publikování je vypnuté. Zapněte je v Nastavení.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Trackery UDP na I2P potřebují vestavěný směrovač I2P na trase, po které se tento torrent seeduje.",
 
   // Posting
   "next.nav.upload": "Odesílání",

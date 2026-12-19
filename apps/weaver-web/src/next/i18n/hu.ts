@@ -3576,6 +3576,8 @@ export const nextHu: LocaleDictionary = {
     "Válasszon 1 és {{max}} közötti számú különböző szervert.",
   "next.posting.refusal.POSTING_DISABLED":
     "A posztolás ki van kapcsolva. Kapcsolja be a Beállításokban.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Az I2P-n lévő UDP-trackerekhez a beépített I2P-útválasztó kell azon az útvonalon, amelyen ez a torrent seedel.",
 
   // Posting
   "next.nav.upload": "Feltöltések",

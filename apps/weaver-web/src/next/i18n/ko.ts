@@ -3476,6 +3476,8 @@ export const nextKo: LocaleDictionary = {
     "서로 다른 서버를 1~{{max}}개 선택하세요.",
   "next.posting.refusal.POSTING_DISABLED":
     "게시가 꺼져 있습니다. 설정에서 켜세요.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P의 UDP 트래커를 쓰려면 이 토렌트를 시드하는 경로에 내장 I2P 라우터가 필요합니다.",
 
   // Posting
   "next.nav.upload": "업로드",

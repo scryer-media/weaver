@@ -3295,6 +3295,8 @@ export const nextZhHk: LocaleDictionary = {
     "請選擇 1 至 {{max}} 部不同的伺服器。",
   "next.posting.refusal.POSTING_DISABLED":
     "發佈功能已關閉。請在「設定」中開啟。",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P 上的 UDP 追蹤器需要此種子做種的路由使用內置 I2P 路由器。",
 
   // Posting
   "next.nav.upload": "上載",

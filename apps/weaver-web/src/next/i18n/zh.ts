@@ -3274,6 +3274,8 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "请选择 1 到 {{max}} 台不同的服务器。",
   "next.posting.refusal.POSTING_DISABLED": "发帖已关闭。请在设置中开启。",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P 上的 UDP Tracker 需要此种子做种的路由使用内置 I2P 路由器。",
 
   // Posting
   "next.nav.upload": "上传",
