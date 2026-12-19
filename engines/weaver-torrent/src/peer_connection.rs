@@ -573,18 +573,23 @@ pub(crate) struct PeerConnection<H> {
     ssl: Option<Arc<SslTorrent>>,
 }
 
-// The timers connections set: a test reads how many a run of one sets.
+// The timers and timeouts connections set and make on this thread: a test
+// on a runtime of one thread reads how many a run of one sets, whatever
+// other tests' connections set at the same time.
 #[cfg(test)]
-static TIMERS_SET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static TIMERS_SET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TIMEOUTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 pub(crate) fn timers_set() -> usize {
-    TIMERS_SET.load(std::sync::atomic::Ordering::Relaxed)
+    TIMERS_SET.with(std::cell::Cell::get)
 }
 
 pub(crate) fn timer_set() {
     #[cfg(test)]
-    TIMERS_SET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    TIMERS_SET.with(|set| set.set(set.get() + 1));
 }
 
 // A timeout's timer is set when what it bounds first waits: tokio's
@@ -608,13 +613,10 @@ fn counted<F: std::future::Future>(fut: F) -> F {
     fut
 }
 
-// The timeouts connections make, set or not.
-#[cfg(test)]
-static TIMEOUTS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
+// The timeouts connections make on this thread, set or not.
 #[cfg(test)]
 pub(crate) fn timeouts_made() -> usize {
-    TIMEOUTS_MADE.load(std::sync::atomic::Ordering::Relaxed)
+    TIMEOUTS_MADE.with(std::cell::Cell::get)
 }
 
 pub(crate) async fn with_timeout<T>(
@@ -623,7 +625,7 @@ pub(crate) async fn with_timeout<T>(
     fut: impl std::future::Future<Output = Result<T>>,
 ) -> crate::Result<T> {
     #[cfg(test)]
-    TIMEOUTS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    TIMEOUTS_MADE.with(|made| made.set(made.get() + 1));
     match timeout(timeout_value, counted(fut)).await {
         Ok(v) => v,
         Err(_) => Err(Error::Timeout(name)),

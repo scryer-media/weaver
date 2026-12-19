@@ -937,19 +937,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_vectored_send_is_one_datagram() {
-        use std::sync::atomic::Ordering;
-
         let receiver = crate::test_support::loopback_kernel_udp();
         let sender = crate::test_support::loopback_kernel_udp();
         let to = receiver.bind_addr();
         let parts = [IoSlice::new(b"ab"), IoSlice::new(b"cde")];
-        let before = crate::network::VECTORED_SENDS.load(Ordering::Relaxed);
+        let before = crate::network::VECTORED_SENDS.with(std::cell::Cell::get);
         let sent = std::future::poll_fn(|cx| sender.poll_send_to_vectored(cx, &parts, to))
             .await
             .unwrap();
         assert_eq!(sent, 5);
-        // Sent from the slices by the kernel socket itself.
-        assert!(crate::network::VECTORED_SENDS.load(Ordering::Relaxed) > before);
+        // Sent from the slices by the kernel socket itself, once.
+        assert_eq!(
+            crate::network::VECTORED_SENDS.with(std::cell::Cell::get) - before,
+            1
+        );
         let mut buf = [0u8; 16];
         let (len, from) = receiver.recv_from(&mut buf).await.unwrap();
         assert_eq!((&buf[..len], from), (&b"abcde"[..], sender.bind_addr()));

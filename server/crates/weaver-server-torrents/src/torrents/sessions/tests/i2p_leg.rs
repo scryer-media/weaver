@@ -211,22 +211,11 @@ async fn answer_announce(
     let _ = stream.shutdown().await;
 }
 
-// Every name the host's resolver answered or held for the routing layer.
-fn host_lookups() -> u64 {
-    let metrics = weaver_tunnel::metrics::snapshot();
-    let resolved: u64 = metrics
-        .resolutions
-        .iter()
-        .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-        .map(|(_, ok, failed)| ok + failed)
-        .sum();
-    let held: u64 = metrics
-        .cache
-        .iter()
-        .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-        .map(|(.., count)| count)
-        .sum();
-    resolved + held
+// How often the host's resolver was asked for any of `names`, from any
+// thread or task. Each test here names its trackers and seeds apart from
+// every other test's, so the count is its own sessions' alone.
+fn host_asked(names: &[String]) -> u64 {
+    weaver_tunnel::resolution::host_asked::count(|host| names.iter().any(|name| name == host))
 }
 
 // The outgoing connections a session tried over IP, TCP and uTP.
@@ -256,11 +245,10 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
     use weaver_torrent::{AddTorrent, AddTorrentOptions, CreateTorrentOptions};
     use weaver_tunnel::TunnelProvider;
 
-    let lookups = host_lookups();
     let bridge = SamBridgeDouble::new();
     let (seeder_port, leecher_port) = (bridge.listen().await, bridge.listen().await);
 
-    // The tracker: a session of its own on the router, named tracker.i2p.
+    // The tracker: a session of its own on the router, named swarm-tracker.i2p.
     let tracker = I2pTunnelProvider::new(
         SamBridge {
             host: "127.0.0.1".into(),
@@ -270,7 +258,7 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
         bridge.transport(),
     );
     tracker.prepare().await.unwrap();
-    bridge.add_name("tracker.i2p", tracker.local_destination().unwrap());
+    bridge.add_name("swarm-tracker.i2p", tracker.local_destination().unwrap());
     let announced = Arc::new(tokio::sync::watch::Sender::new(Vec::new()));
     let serving = serve_tracker(
         I2pLeg::listen(&tracker).await.unwrap(),
@@ -289,7 +277,7 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
         CreateTorrentOptions {
             format: weaver_torrent::TorrentFormat::V1,
             meta: weaver_torrent::TorrentMeta {
-                trackers: vec![vec!["http://tracker.i2p/announce".into()]],
+                trackers: vec![vec!["http://swarm-tracker.i2p/announce".into()]],
                 ..Default::default()
             },
             piece_length: Some(16 * 1024),
@@ -354,9 +342,16 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
         assert!(side.session.get_dht().is_none());
         assert_eq!(ip_attempts(&side.session), 0);
     }
-    assert_eq!(host_lookups(), lookups);
+    // No name it was handed, the tracker's or a peer's, reached the host.
+    let mut named: Vec<String> = announced
+        .borrow()
+        .iter()
+        .map(DestinationHash::b32_host)
+        .collect();
+    named.push("swarm-tracker.i2p".into());
+    assert_eq!(host_asked(&named), 0, "{named:?}");
     // Each route reached only the router's SAM bridge, at its own port, and
-    // named the tracker to it as `tracker.i2p`.
+    // named the tracker to it as `swarm-tracker.i2p`.
     let (seeder_at, leecher_at) = (seeder_port.addr, leecher_port.addr);
     bridge.state(|state| {
         for (host, port) in state.connects() {
@@ -372,7 +367,8 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
             .commands()
             .iter()
             .filter(|line| {
-                line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=tracker.i2p")
+                line.starts_with("STREAM CONNECT ")
+                    && line.ends_with(" DESTINATION=swarm-tracker.i2p")
             })
             .count();
         assert!(named >= 2, "{named}");
@@ -411,7 +407,7 @@ async fn a_torrent_naming_by_its_route_announces_to_its_i2p_tracker() {
         bridge.transport(),
     );
     tracker.prepare().await.unwrap();
-    bridge.add_name("tracker.i2p", tracker.local_destination().unwrap());
+    bridge.add_name("route-tracker.i2p", tracker.local_destination().unwrap());
     let announced = Arc::new(tokio::sync::watch::Sender::new(Vec::new()));
     let serving = serve_tracker(
         I2pLeg::listen(&tracker).await.unwrap(),
@@ -427,7 +423,7 @@ async fn a_torrent_naming_by_its_route_announces_to_its_i2p_tracker() {
         CreateTorrentOptions {
             format: weaver_torrent::TorrentFormat::V1,
             meta: weaver_torrent::TorrentMeta {
-                trackers: vec![vec!["http://tracker.i2p/announce".into()]],
+                trackers: vec![vec!["http://route-tracker.i2p/announce".into()]],
                 ..Default::default()
             },
             piece_length: Some(16 * 1024),
@@ -475,9 +471,10 @@ async fn a_torrent_naming_by_its_route_announces_to_its_i2p_tracker() {
         answered.err().map(|error| (error.kind, error.message))
     );
     assert_eq!(ip_attempts(&side.session), 0);
+    assert_eq!(host_asked(&["route-tracker.i2p".into()]), 0);
     bridge.state(|state| {
         assert!(state.commands().iter().any(|line| {
-            line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=tracker.i2p")
+            line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=route-tracker.i2p")
         }));
     });
 
@@ -544,7 +541,6 @@ async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
     use weaver_tunnel::TunnelProvider;
 
     const PIECES: usize = 4;
-    let lookups = host_lookups();
     let bridge = SamBridgeDouble::new();
     let port = bridge.listen().await;
     let site = I2pTunnelProvider::new(
@@ -556,7 +552,7 @@ async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
         bridge.transport(),
     );
     site.prepare().await.unwrap();
-    bridge.add_name("files.i2p", site.local_destination().unwrap());
+    bridge.add_name("seed-files.i2p", site.local_destination().unwrap());
 
     let content = tempfile::tempdir().unwrap();
     let file = content.path().join("payload.bin");
@@ -591,8 +587,8 @@ async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
         CreateTorrentOptions {
             format: weaver_torrent::TorrentFormat::V1,
             meta: weaver_torrent::TorrentMeta {
-                trackers: vec![vec!["http://tracker.i2p/announce".into()]],
-                web_seeds: vec![off_i2p_url, "http://files.i2p/payload.bin".into()],
+                trackers: vec![vec!["http://seed-tracker.i2p/announce".into()]],
+                web_seeds: vec![off_i2p_url, "http://seed-files.i2p/payload.bin".into()],
                 ..Default::default()
             },
             piece_length: Some(16 * 1024),
@@ -626,13 +622,16 @@ async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
     );
     assert!(asked.load(Ordering::SeqCst) >= 1);
     assert_eq!(handle.web_seeds().len(), 2);
-    assert_eq!(host_lookups(), lookups);
+    assert_eq!(
+        host_asked(&["seed-tracker.i2p".into(), "seed-files.i2p".into()]),
+        0
+    );
     // A connection made to the address off I2P would be there to take.
     let waiting = off_i2p.into_std().unwrap().accept();
     assert_eq!(waiting.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     bridge.state(|state| {
         assert!(state.commands().iter().any(|line| {
-            line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=files.i2p")
+            line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=seed-files.i2p")
         }));
     });
 

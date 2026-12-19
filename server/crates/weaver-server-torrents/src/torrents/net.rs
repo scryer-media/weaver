@@ -3399,22 +3399,9 @@ mod tests {
             Resolved::Addresses(vec![SocketAddr::new(answer, 6881)])
         );
 
-        let host_lookups = || {
-            let metrics = weaver_tunnel::metrics::snapshot();
-            let resolved: u64 = metrics
-                .resolutions
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(_, ok, failed)| ok + failed)
-                .sum();
-            let held: u64 = metrics
-                .cache
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(.., count)| count)
-                .sum();
-            resolved + held
-        };
+        // Counted on this thread, the test's runtime's only one.
+        let host_lookups =
+            || weaver_tunnel::metrics::resolved_here(weaver_tunnel::metrics::Resolver::Host);
         let before = host_lookups();
         let resolver = LegNames(Arc::new(Naming(None)));
         assert_eq!(
@@ -3695,14 +3682,9 @@ mod tests {
             LegKind::System,
             system_dialer(),
         );
-        let host_lookups = || {
-            weaver_tunnel::metrics::snapshot()
-                .resolutions
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(_, ok, failed)| ok + failed)
-                .sum::<u64>()
-        };
+        // Counted on this thread, the test's runtime's only one.
+        let host_lookups =
+            || weaver_tunnel::metrics::resolved_here(weaver_tunnel::metrics::Resolver::Host);
         for shape in [ClientShape::FETCH, ClientShape::GATEWAY] {
             let before = host_lookups();
             let client = clients.client(None, &shape).unwrap();

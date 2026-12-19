@@ -1536,10 +1536,13 @@ async fn gated_send_to(
         .await
 }
 
-/// Datagrams the kernel sockets sent from slices, each in one system call.
 #[cfg(test)]
-pub(crate) static VECTORED_SENDS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Datagrams the kernel sockets sent from slices on this thread, each
+    /// in one system call.
+    pub(crate) static VECTORED_SENDS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 impl KernelSockets {
@@ -1650,7 +1653,7 @@ impl DatagramSocket for KernelUdp {
                 sent => {
                     #[cfg(test)]
                     if sent.is_ok() {
-                        VECTORED_SENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        VECTORED_SENDS.with(|sent| sent.set(sent.get() + 1));
                     }
                     return Poll::Ready(sent);
                 }

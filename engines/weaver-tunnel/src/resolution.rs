@@ -553,6 +553,40 @@ pub(crate) fn host_lookup_blocking(host: &str) -> io::Result<Vec<IpAddr>> {
 fn asking_host(host: &str) {
     if host.parse::<IpAddr>().is_err() {
         record::asking(host, record::Asker::host);
+        #[cfg(any(test, feature = "test-support"))]
+        host_asked::note(host);
+    }
+}
+
+// Every name the host's own DNS was asked for, answered or held, and how
+// often, whichever thread or task asked. A test that hands its sessions
+// names of its own reads them here, whatever other tests ask at the same
+// time.
+#[cfg(any(test, feature = "test-support"))]
+pub mod host_asked {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
+
+    static ASKED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
+    pub(super) fn note(host: &str) {
+        let mut asked = ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *asked.entry(host.to_owned()).or_default() += 1;
+    }
+
+    // How often the host's own DNS was asked for a name `named` takes.
+    pub fn count(named: impl Fn(&str) -> bool) -> u64 {
+        ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(host, _)| named(host))
+            .map(|(_, asked)| asked)
+            .sum()
     }
 }
 
