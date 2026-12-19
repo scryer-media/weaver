@@ -777,6 +777,144 @@ fn a_tracker_named_by_its_base64_destination_is_read_by_its_hash() {
     }
 }
 
+// The heads of the next `answers.len()` requests made at `listener`, each
+// answered with its answer in turn.
+fn heads(
+    listener: tokio::net::TcpListener,
+    answers: Vec<String>,
+) -> tokio::task::JoinHandle<Vec<String>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    tokio::spawn(async move {
+        let mut heads = Vec::new();
+        for answer in answers {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0u8; 1];
+                socket.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            heads.push(String::from_utf8(head).unwrap());
+        }
+        heads
+    })
+}
+
+// A tracker named by its whole destination is dialled at the destination's
+// hash, and its announce names the host as written in its request line and
+// `Host` header, as libtorrent names the host it read from the URL
+// (src/http_connection.cpp:195-197): the tracker reads what it reads from a
+// tracker named by any other name, with that host. So does a redirect to a
+// URL so named.
+#[tokio::test]
+async fn a_tracker_named_by_its_destination_reads_that_name_as_its_host() {
+    use crate::tracker::AnnounceShape;
+    use crate::tracker::qbittorrent;
+    use crate::tracker::tracker_comms_http::get;
+
+    let empty = "d8:intervali1800e5:peers0:e";
+    let ok = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{empty}",
+        empty.len()
+    );
+    let b32 = format!("{THEBLAND_B32}.b32.i2p");
+    let named = format!("{THEBLAND}.i2p");
+    let reachable: super::Reachable = Arc::new(|_| Ok(()));
+    for shape in [&qbittorrent::SHAPE, &AnnounceShape::WEAVER] {
+        let listener = listener().await;
+        let route = I2pRoute {
+            tracker: listener.local_addr().unwrap(),
+            asked: Mutex::default(),
+        };
+        let port = 6969;
+        let read = heads(listener, vec![ok.clone(), ok.clone()]);
+        for host in ["short.i2p", named.as_str()] {
+            let raw = format!("http://{host}:{port}/announce?passkey=Ab");
+            get(
+                &route,
+                &Counting::default(),
+                &reachable,
+                &crate::tracker_url(&raw).unwrap(),
+                crate::core::net::destination_host(&raw),
+                crate::NamedBy::Operator,
+                None,
+                "info_hash=x",
+                "Weaver/0.18.0",
+                shape,
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        let heads = read.await.unwrap();
+        let host_line = |head: &str| {
+            head.lines()
+                .find(|line| line.to_ascii_lowercase().starts_with("host: "))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(host_line(&heads[1])[6..], format!("{named}:{port}"));
+        let mut short: Vec<String> = heads[0]
+            .replace("short.i2p", &named)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let mut long: Vec<String> = heads[1].lines().map(str::to_owned).collect();
+        // The request line is the same, and so is every header.
+        assert_eq!(short[0], long[0]);
+        if shape.title_case {
+            // libtorrent's shape places its own `Host`.
+            assert_eq!(short, long);
+        }
+        short.sort();
+        long.sort();
+        assert_eq!(short, long);
+        let asked: Vec<String> = route.asked.lock().iter().map(|a| a.0.clone()).collect();
+        assert_eq!(asked, ["short.i2p".to_owned(), b32.clone()]);
+    }
+
+    // A redirect to the destination's URL is followed to its hash, and named
+    // as written.
+    let listener = listener().await;
+    let route = I2pRoute {
+        tracker: listener.local_addr().unwrap(),
+        asked: Mutex::default(),
+    };
+    let moved = format!(
+        "HTTP/1.1 302 Found\r\nLocation: http://{named}/moved\r\nContent-Length: 0\r\n\r\n"
+    );
+    let read = heads(listener, vec![moved, ok.clone()]);
+    get(
+        &route,
+        &Counting::default(),
+        &reachable,
+        &Url::parse("http://short.i2p/announce").unwrap(),
+        None,
+        crate::NamedBy::Operator,
+        None,
+        "info_hash=x",
+        "Weaver/0.18.0",
+        &qbittorrent::SHAPE,
+        false,
+    )
+    .await
+    .unwrap();
+    let heads = read.await.unwrap();
+    assert!(
+        heads[1].starts_with("GET /moved HTTP/1.1\r\nHost: "),
+        "{}",
+        heads[1]
+    );
+    assert!(
+        heads[1].contains(&format!("\r\nHost: {named}\r\n")),
+        "{}",
+        heads[1]
+    );
+    let asked: Vec<String> = route.asked.lock().iter().map(|a| a.0.clone()).collect();
+    assert_eq!(asked, ["short.i2p".to_owned(), b32]);
+}
+
 // A tracker on I2P is spoken to over plain HTTP alone: not over TLS, and
 // never over UDP, whose name would be looked up off I2P (libtorrent 2.0.15
 // src/udp_tracker_connection.cpp:98-108).
@@ -926,6 +1064,7 @@ async fn a_redirect_on_or_off_i2p_is_refused() {
         &resolver,
         &reach,
         &tracker,
+        None,
         crate::core::net::NamedBy::Torrent,
         None,
         "info_hash=%01",

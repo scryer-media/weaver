@@ -47,8 +47,9 @@ pub struct PeerSources {
 pub const WEB_SEED_SCHEMES: [&str; 3] = ["http", "https", "ftp"];
 
 /// A web seed URL the operator names, read as qBittorrent's
-/// `validateWebSeedUrl` reads it: percent-decoded, then parsed strictly,
-/// its scheme one of `WEB_SEED_SCHEMES`. The URL as parsed, or the refusal,
+/// `validateWebSeedUrl` reads it: percent-decoded, then parsed strictly as
+/// `tracker_url` parses it, its scheme one of `WEB_SEED_SCHEMES`. The URL
+/// as parsed, or the refusal,
 /// in qBittorrent's words; the refusal names the URL without its user
 /// name, password, query and fragment.
 pub fn web_seed_url(url: &str) -> Result<String, String> {
@@ -56,7 +57,9 @@ pub fn web_seed_url(url: &str) -> Result<String, String> {
     let strict = !decoded
         .chars()
         .any(|ch| ch.is_whitespace() || ch.is_control() || "<>\"{}|\\^`".contains(ch));
-    let parsed = weaver_torrent::Url::parse(&decoded).ok().filter(|_| strict);
+    let parsed = weaver_torrent::tracker_url(&decoded)
+        .ok()
+        .filter(|_| strict);
     let Some(parsed) = parsed else {
         let shown = web_seed_without_secrets(&decoded).unwrap_or_else(|| {
             decoded
@@ -269,10 +272,14 @@ fn pending_edited(
     Ok((next != pending).then_some(next))
 }
 
-// `trackers` without those whose URL is one of `urls`, trimmed.
+// `trackers` without those whose URL is one of `urls`, trimmed: the same
+// URL once each is read as `tracker_url` reads it, or the same text when
+// one does not parse.
 pub fn without_urls(mut trackers: Vec<TrackerEntry>, urls: &[String]) -> Vec<TrackerEntry> {
-    let gone: HashSet<&str> = urls.iter().map(|url| url.trim()).collect();
-    trackers.retain(|tracker| !gone.contains(tracker.url.as_str()));
+    let read =
+        |url: &str| weaver_torrent::tracker_url(url).map_or_else(|_| url.to_owned(), String::from);
+    let gone: HashSet<String> = urls.iter().map(|url| read(url.trim())).collect();
+    trackers.retain(|tracker| !gone.contains(&read(&tracker.url)));
     trackers
 }
 

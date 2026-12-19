@@ -1533,7 +1533,8 @@ fn test_merge_tracker_tiers() {
         url("http://extra.test/announce"),
         // Already one of the torrent's own trackers: keeps its own place.
         url("http://b1.test/announce"),
-    ];
+    ]
+    .map(Tracker::operator);
 
     // The extra trackers are the operator's.
     let mut merged = own_tiers();

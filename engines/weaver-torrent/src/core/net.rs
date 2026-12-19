@@ -426,15 +426,55 @@ pub fn is_i2p_name(host: &str) -> bool {
 /// (RFC 1928), which a destination passes. The hash names the same
 /// destination, on either router.
 pub fn tracker_url(raw: &str) -> Result<url::Url, url::ParseError> {
-    match destination_host_as_hash(raw) {
-        Some(hashed) => url::Url::parse(&hashed),
+    match destination_in(raw) {
+        Some((start, host, destination)) => url::Url::parse(&format!(
+            "{}{}{}",
+            &raw[..start],
+            destination.hash().b32_host(),
+            &raw[start + host.len()..]
+        )),
         None => url::Url::parse(raw),
     }
 }
 
-// `raw` with its host, a whole I2P destination, put as its `.b32.i2p` name;
-// None when the host is anything else.
-fn destination_host_as_hash(raw: &str) -> Option<String> {
+/// The host `raw` names, as written, when it is a whole I2P destination,
+/// which [`tracker_url`] reads by its hash; None for any other host. A
+/// request to the URL is dialled at the hash and names this host in its
+/// `Host` header, as libtorrent's `http_connection::get` names the host it
+/// read from the URL (src/http_connection.cpp:195-197).
+pub fn destination_host(raw: &str) -> Option<&str> {
+    destination_in(raw).map(|(_, host, _)| host)
+}
+
+/// Where a redirect from `base`, whose host is named `host` as
+/// [`destination_host`] gives it, to `location` points: read as
+/// [`tracker_url`] reads a URL when `location` names its own host, and
+/// joined to `base` otherwise. With it, the host the target names when that
+/// is a whole I2P destination; a location on `base`'s host keeps `host`.
+pub fn redirect_url(
+    base: &url::Url,
+    host: Option<&str>,
+    location: &str,
+) -> Result<(url::Url, Option<String>), url::ParseError> {
+    let absolute = match location.strip_prefix("//") {
+        Some(_) => Some(format!("{}:{location}", base.scheme())),
+        None => url::Url::parse(location)
+            .is_ok()
+            .then(|| location.to_owned()),
+    };
+    match absolute {
+        Some(absolute) => Ok((
+            tracker_url(&absolute)?,
+            destination_host(&absolute).map(str::to_owned),
+        )),
+        None => Ok((base.join(location)?, host.map(str::to_owned))),
+    }
+}
+
+// Where in `raw` its host starts, the host as written (its port left out),
+// and the destination it is, when the host, `<base64>.i2p` or bare, is a
+// whole I2P destination.
+fn destination_in(raw: &str) -> Option<(usize, &str, weaver_tunnel::i2p::Destination)> {
     let (scheme, rest) = raw.split_once("://")?;
     let authority = &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())];
     let host_at = authority.rfind('@').map_or(0, |at| at + 1);
@@ -450,13 +490,7 @@ fn destination_host_as_hash(raw: &str) -> Option<String> {
         return None;
     }
     let destination = weaver_tunnel::i2p::Destination::from_base64(bare).ok()?;
-    let start = scheme.len() + "://".len() + host_at;
-    Some(format!(
-        "{}{}{}",
-        &raw[..start],
-        destination.hash().b32_host(),
-        &raw[start + host.len()..]
-    ))
+    Some((scheme.len() + "://".len() + host_at, host, destination))
 }
 
 /// A name only I2P resolves ([`is_i2p_name`]), asked of a route with no

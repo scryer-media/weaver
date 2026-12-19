@@ -285,27 +285,24 @@ pub fn trackers(
             })
             .collect()
     } else {
-        // The run names a tracker by its parsed URL. A URL listed twice is
-        // in the tier, and as whoever, it was first listed in.
-        let mut tiers: HashMap<String, (u32, NamedBy)> = HashMap::with_capacity(listed.len());
+        // The run names a tracker by its URL as `tracker_url` reads it, and
+        // is listed by the URL the torrent lists. A URL listed twice is in
+        // the tier, and as whoever, it was first listed in.
+        let mut tiers: HashMap<String, TrackerEntry> = HashMap::with_capacity(listed.len());
         for entry in listed {
-            if let Ok(url) = weaver_torrent::Url::parse(&entry.url) {
-                tiers
-                    .entry(url.into())
-                    .or_insert((entry.tier, entry.named_by));
+            if let Ok(url) = weaver_torrent::tracker_url(&entry.url) {
+                tiers.entry(url.into()).or_insert(entry);
             }
         }
         announces
             .iter()
-            .map(|announce| {
-                let (tier, named_by) = tiers
-                    .get(announce.url.as_str())
-                    .copied()
-                    .unwrap_or((0, NamedBy::Torrent));
-                TorrentTracker {
-                    named_by,
-                    ..tracker_view(tier, announce)
-                }
+            .map(|announce| match tiers.get(announce.url.as_str()) {
+                Some(entry) => TorrentTracker {
+                    url: entry.url.clone(),
+                    named_by: entry.named_by,
+                    ..tracker_view(entry.tier, announce)
+                },
+                None => tracker_view(0, announce),
             })
             .collect()
     };
@@ -319,7 +316,10 @@ pub fn trackers(
 /// Who resolves the host `url` names, on a route whose names `names`
 /// resolves: no one for an address, which is dialled as it stands.
 pub fn resolved_by(url: &str, names: Option<ResolvedBy>) -> Option<ResolvedBy> {
-    let host = weaver_torrent::Url::parse(url).ok()?.host_str()?.to_owned();
+    let host = weaver_torrent::tracker_url(url)
+        .ok()?
+        .host_str()?
+        .to_owned();
     let address = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -978,8 +978,9 @@ mod tests {
             ]
         );
 
-        // The run names each tracker by its parsed URL, and one the torrent
-        // does not list came with its magnet.
+        // The run names each tracker by its parsed URL, and lists it as the
+        // torrent lists it; one the torrent does not list came with its
+        // magnet.
         let run = [
             TrackerAnnounce {
                 url: "udp://backup.invalid:80".into(),
@@ -1015,7 +1016,7 @@ mod tests {
                     false,
                     NamedBy::Torrent
                 ),
-                (0, "http://tracker.invalid/".into(), true, NamedBy::Torrent),
+                (0, "http://tracker.invalid".into(), true, NamedBy::Torrent),
                 (
                     1,
                     "udp://backup.invalid:80".into(),
@@ -1056,7 +1057,7 @@ mod tests {
         let tiers: Vec<(String, u32, NamedBy)> = listed
             .iter()
             .filter_map(|entry| {
-                let url = weaver_torrent::Url::parse(&entry.url).ok()?.into();
+                let url = weaver_torrent::tracker_url(&entry.url).ok()?.into();
                 Some((url, entry.tier, entry.named_by))
             })
             .collect();

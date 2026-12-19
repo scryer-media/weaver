@@ -450,7 +450,7 @@ pub fn tidy_trackers(trackers: Vec<TrackerEntry>) -> Vec<TrackerEntry> {
         std::collections::HashSet::with_capacity(trackers.len());
     for entry in trackers {
         let url = entry.url.trim();
-        if weaver_torrent::Url::parse(url).is_err() {
+        if weaver_torrent::tracker_url(url).is_err() {
             continue;
         }
         if seen.insert(url.to_owned()) {
@@ -495,12 +495,8 @@ fn on_i2p(trackers: &[TrackerEntry]) -> bool {
 fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<Tracker>> {
     let mut tiers: Vec<(u32, Vec<Tracker>)> = Vec::new();
     for entry in trackers {
-        let Ok(url) = weaver_torrent::tracker_url(&entry.url) else {
+        let Ok(tracker) = Tracker::parse(&entry.url, entry.named_by) else {
             continue;
-        };
-        let tracker = Tracker {
-            url,
-            named_by: entry.named_by,
         };
         match tiers.last_mut() {
             Some((tier, named)) if *tier == entry.tier => named.push(tracker),

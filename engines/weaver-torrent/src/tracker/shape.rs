@@ -249,20 +249,35 @@ impl AnnounceShape {
         }
     }
 
-    /// The headers a GET of `url` sets, in order.
-    pub(crate) fn headers(&self, url: &url::Url, user_agent: &str) -> anyhow::Result<HeaderMap> {
-        let mut headers = HeaderMap::with_capacity(self.headers.len());
+    /// The headers a GET of `url` sets, in order. `named`, the host the
+    /// URL names as written when `url` reads it by a destination's hash
+    /// ([`crate::core::net::destination_host`]), is the host the `Host`
+    /// header names; a shape that sets no `Host` of its own sets that one
+    /// last, as the client would set `url`'s.
+    pub(crate) fn headers(
+        &self,
+        url: &url::Url,
+        named: Option<&str>,
+        user_agent: &str,
+    ) -> anyhow::Result<HeaderMap> {
+        let host = || -> anyhow::Result<HeaderValue> {
+            let mut host = match named {
+                Some(named) => named.to_owned(),
+                None => url
+                    .host_str()
+                    .context("the tracker URL has no host")?
+                    .to_owned(),
+            };
+            if let Some(port) = url.port() {
+                write!(host, ":{port}").unwrap();
+            }
+            Ok(HeaderValue::from_str(&host)?)
+        };
+        let mut headers = HeaderMap::with_capacity(self.headers.len() + 1);
         for h in self.headers {
             match h {
                 Header::Host => {
-                    let mut host = url
-                        .host_str()
-                        .context("the tracker URL has no host")?
-                        .to_owned();
-                    if let Some(port) = url.port() {
-                        write!(host, ":{port}").unwrap();
-                    }
-                    headers.insert(header::HOST, HeaderValue::from_str(&host)?);
+                    headers.insert(header::HOST, host()?);
                 }
                 Header::UserAgent => {
                     headers.insert(header::USER_AGENT, HeaderValue::from_str(user_agent)?);
@@ -274,6 +289,9 @@ impl AnnounceShape {
                     headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
                 }
             }
+        }
+        if named.is_some() && !headers.contains_key(header::HOST) {
+            headers.insert(header::HOST, host()?);
         }
         Ok(headers)
     }

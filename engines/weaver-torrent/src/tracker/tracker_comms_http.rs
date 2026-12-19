@@ -653,13 +653,17 @@ fn moved_by_a_public_tracker(endpoint: Option<IpAddr>, addrs: &[IpAddr]) -> bool
 /// completion timeout, over the whole request, as libtorrent's
 /// `http_connection` has no other: a tracker may pause between bytes for
 /// as long as that allows. `shape` places the URL's own query and names
-/// the headers set.
+/// the headers set. `host` is the host the URL names, as written, when
+/// `tracker` reads it by a whole I2P destination's hash: the GET is dialled
+/// at the hash and names `host` in its `Host` header, as a redirect to a
+/// URL so named, or on the same host, does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn get(
     clients: &dyn HttpClients,
     resolver: &dyn Resolver,
     reachable: &Reachable,
     tracker: &url::Url,
+    host: Option<&str>,
     mut named_by: NamedBy,
     family: Option<Family>,
     query: &str,
@@ -668,6 +672,7 @@ pub(crate) async fn get(
     allow_idna: bool,
 ) -> anyhow::Result<Answer> {
     let mut url = tracker.clone();
+    let mut host = host.map(str::to_owned);
     if tracker.query().is_some_and(has_tracker_query) {
         anyhow::bail!("SSRF mitigation: the tracker URL's query names an announce argument")
     }
@@ -684,9 +689,10 @@ pub(crate) async fn get(
         }
         let (client, addrs) =
             reach(clients, &url, named_by, family, resolver, reachable, shape).await?;
-        let request = client
-            .get(url.clone())
-            .headers(shape.headers(&url, user_agent)?);
+        let request =
+            client
+                .get(url.clone())
+                .headers(shape.headers(&url, host.as_deref(), user_agent)?);
         let response = request.send().await?;
         if !response.status().is_redirection() || redirects == MAX_REDIRECTS {
             break (client, response);
@@ -696,8 +702,7 @@ pub(crate) async fn get(
             .get(reqwest::header::LOCATION)
             .and_then(|l| l.to_str().ok())
             .context("the tracker redirected without a location")?;
-        url = url
-            .join(location)
+        (url, host) = crate::core::net::redirect_url(&url, host.as_deref(), location)
             .context("the tracker redirected to no URL")?;
         // A tracker on I2P stays on I2P, and one off it stays off it: a hop
         // across would ask the route's I2P for a name off it, or leave an
@@ -1278,6 +1283,7 @@ mod tests {
             &crate::core::net::NoNames,
             &reachable,
             &tracker,
+            None,
             NamedBy::Operator,
             None,
             query,
@@ -1737,6 +1743,7 @@ mod tests {
             resolver,
             &reachable,
             tracker,
+            None,
             NamedBy::Operator,
             None,
             "info_hash=x",

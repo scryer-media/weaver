@@ -312,6 +312,9 @@ struct SupportedTracker {
     url: Url,
     protocol: Arc<dyn TrackerProtocol>,
     named_by: NamedBy,
+    /// The host its URL names when that is a whole I2P destination
+    /// ([`Tracker::host`]).
+    host: Option<String>,
 }
 
 impl PartialEq for SupportedTracker {
@@ -335,7 +338,14 @@ impl SupportedTracker {
 
     /// The tracker, spoken to over the protocol `protocols` has for its
     /// scheme; None when it has none.
-    fn new(Tracker { url, named_by }: Tracker, protocols: &TrackerProtocols) -> Option<Self> {
+    fn new(
+        Tracker {
+            url,
+            named_by,
+            host,
+        }: Tracker,
+        protocols: &TrackerProtocols,
+    ) -> Option<Self> {
         let Some(protocol) = protocols.of(&url) else {
             debug!(
                 "unsupported tracker URL: {}",
@@ -347,6 +357,7 @@ impl SupportedTracker {
             protocol: protocol.clone(),
             url,
             named_by,
+            host,
         })
     }
 }
@@ -358,10 +369,10 @@ impl std::fmt::Debug for SupportedTracker {
 }
 
 /// A tracker as logs and read-only views show it: its scheme, host and
-/// port. Its user, path and query, where a private tracker puts the
-/// passkey, are left out.
+/// port, its URL read by [`tracker_url`]. Its user, path and query, where a
+/// private tracker puts the passkey, are left out.
 pub fn redacted_tracker_url(url: &str) -> String {
-    let Ok(url) = Url::parse(url) else {
+    let Ok(url) = crate::core::net::tracker_url(url) else {
         return "…".to_owned();
     };
     let (scheme, host) = (url.scheme(), url.host_str().unwrap_or_default());
@@ -3358,6 +3369,7 @@ impl HttpTracker {
                     self.names.resolver(),
                     &self.reachable,
                     tracker_url,
+                    tracker.host.as_deref(),
                     tracker.named_by,
                     *family,
                     query,

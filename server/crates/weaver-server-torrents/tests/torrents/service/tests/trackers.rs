@@ -2336,6 +2336,64 @@ fn a_removal_leaves_what_the_search_left() {
     assert_eq!(left, by_search);
 }
 
+// A tracker the operator names by its whole destination, `<base64>.i2p`,
+// is announced to by the destination's hash, and listed as the operator
+// named it, in its own tier and as the operator's, while it runs: the URL
+// listed is the one that removes it, and its redacted form names the hash.
+#[test]
+fn a_tracker_named_by_its_destination_lists_and_removes_as_named() {
+    use crate::torrents::service::trackers::without_urls;
+    use crate::torrents::status::trackers;
+    let destination = weaver_tunnel::i2p::fixture::destination(7);
+    let named = format!("http://{}.i2p/announce?passkey=Ab", destination.as_base64());
+    let hashed = format!(
+        "http://{}/announce?passkey=Ab",
+        destination.hash().b32_host()
+    );
+    assert_eq!(
+        weaver_torrent::tracker_url(&named).unwrap().as_str(),
+        hashed
+    );
+    let entry = |tier: u32, url: &str, named_by| TrackerEntry {
+        tier,
+        url: url.to_owned(),
+        named_by,
+    };
+    let own = "http://a.invalid/announce";
+    let listed = tidy_trackers(vec![
+        entry(0, own, NamedBy::Torrent),
+        entry(1, &named, NamedBy::Operator),
+    ]);
+    assert_eq!(listed.len(), 2);
+    // The run's rows, as its session names its trackers.
+    let announces: Vec<TrackerAnnounce> = [own, hashed.as_str()]
+        .into_iter()
+        .map(|url| TrackerAnnounce {
+            url: url.to_owned(),
+            ..Default::default()
+        })
+        .collect();
+    let shown: Vec<(u32, String, NamedBy)> = trackers(listed.clone(), &announces, None)
+        .into_iter()
+        .map(|tracker| (tracker.tier, tracker.url, tracker.named_by))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (0, own.to_owned(), NamedBy::Torrent),
+            (1, named.clone(), NamedBy::Operator)
+        ]
+    );
+    assert_eq!(
+        without_urls(listed.clone(), &[shown[1].1.clone()]),
+        [entry(0, own, NamedBy::Torrent)]
+    );
+    assert_eq!(
+        weaver_torrent::tracker::redacted_tracker_url(&named),
+        weaver_torrent::tracker::redacted_tracker_url(&hashed)
+    );
+}
+
 // A private tracker's URL is sealed at rest, and a restart opens it: the
 // torrent comes back with its tracker, and its announce carries the URL as
 // the torrent was added with it, passkey and all.

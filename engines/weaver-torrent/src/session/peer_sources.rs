@@ -30,9 +30,9 @@ use super::peer_finder::{self, PeerAsk, TrackerAsk};
 use super::ports::AnnouncePort;
 use super::{PeerRxTorrentInfo, Session};
 
-fn parse_tracker_url(tracker: &[u8]) -> Option<url::Url> {
+fn parse_tracker_url(tracker: &[u8]) -> Option<Tracker> {
     match std::str::from_utf8(tracker) {
-        Ok(url) => crate::core::net::tracker_url(url).ok(),
+        Ok(url) => Tracker::parse(url, crate::core::net::NamedBy::Torrent).ok(),
         Err(_) => {
             warn!("cannot parse tracker url as utf-8, ignoring");
             None
@@ -50,7 +50,6 @@ pub(super) fn metainfo_tracker_tiers(meta: &TorrentMetaV1Owned) -> Vec<Vec<Track
             .map(|tier| {
                 tier.iter()
                     .filter_map(|t| parse_tracker_url(t.as_ref()))
-                    .map(Tracker::torrent)
                     .collect()
             })
             .collect()
@@ -58,7 +57,7 @@ pub(super) fn metainfo_tracker_tiers(meta: &TorrentMetaV1Owned) -> Vec<Vec<Track
         meta.announce
             .iter()
             .filter_map(|t| parse_tracker_url(t.as_ref()))
-            .map(|t| vec![Tracker::torrent(t)])
+            .map(|t| vec![t])
             .collect()
     }
 }
@@ -414,10 +413,10 @@ pub(super) async fn follow_fetch(
 /// empty tiers are dropped.
 pub(super) fn merge_tracker_tiers(
     own: Vec<Vec<Tracker>>,
-    extra: impl IntoIterator<Item = url::Url>,
+    extra: impl IntoIterator<Item = Tracker>,
     private: bool,
 ) -> Vec<Vec<Tracker>> {
-    let extra = (!private).then(|| extra.into_iter().map(|t| vec![Tracker::operator(t)]));
+    let extra = (!private).then(|| extra.into_iter().map(|t| vec![t]));
     crate::tracker::tidy_tiers(own.into_iter().chain(extra.into_iter().flatten()))
 }
 
@@ -503,7 +502,7 @@ impl Session {
         }
         let mut tiers = merge_tracker_tiers(
             tracker_tiers,
-            self.trackers.iter().cloned(),
+            self.trackers.iter().cloned().map(Tracker::operator),
             !networks.session_trackers(),
         );
         let hosts = networks.trackers();
