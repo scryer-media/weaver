@@ -503,7 +503,9 @@ impl Links {
     /// Ends a dial to `peer` that `tried` did not complete. A first dial
     /// moves on to the other transport. True when no transport is left
     /// and the router is to be backed off, which is also the case for a
-    /// dial whose entry has already aged out.
+    /// dial whose entry has already aged out. A router with a link up,
+    /// such as one that connected in while the dial ran, is not backed
+    /// off and needs no other transport.
     pub fn dial_failed(
         &mut self,
         peer: RouterHash,
@@ -513,6 +515,9 @@ impl Links {
         let dial = self.connecting.remove(&peer);
         if let Some(dial) = dial {
             metrics.dialed(tried, dial.fallback, false);
+        }
+        if self.ports.contains_key(&peer) {
+            return false;
         }
         match dial {
             Some(Dial { last: false, .. }) => {

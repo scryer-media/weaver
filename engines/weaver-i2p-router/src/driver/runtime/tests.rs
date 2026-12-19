@@ -1016,6 +1016,104 @@ async fn a_dial_that_fails_after_its_entry_aged_out_still_backs_the_router_off()
 }
 
 #[tokio::test]
+async fn an_ntcp2_dial_that_fails_after_the_router_connected_in_backs_nothing_off() {
+    let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let peer = RouterHash::new([9; 32]);
+    let mut state = StateLoop::new(clock.now());
+    state.links.connecting.insert(
+        peer,
+        links::Dial {
+            since: clock.now(),
+            last: true,
+            fallback: false,
+        },
+    );
+    // The router connects in while our dial to it runs.
+    state.connected(peer, &clock);
+    let port = Port::new(&active, peer, None).unwrap();
+    state.links.ports.insert(peer, port);
+    let failed = Event::Open(Some(peer), Box::new(Err(tcp::Error::Closed)));
+    state.event(&mut active, &mut clock, failed).await.unwrap();
+    // It stays selectable for paths and hops, and no attempt is charged.
+    assert!(!state.links.banned(peer, clock.now()));
+    assert!(!state.links.attempts.contains_key(&peer));
+    assert!(state.links.fallback.is_empty());
+    assert!(state.links.ports.contains_key(&peer));
+}
+
+/// Dials a router whose SSU2 does not answer, as its last transport, and
+/// lets the handshake time out; with `linked` the router connects in
+/// first. Whether the router is then backed off.
+async fn ssu2_dial_times_out(linked: bool) -> bool {
+    let (sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), true);
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = clock.now();
+    let (_, slot) = network::Network::open(&mut active, Family::V4, now)
+        .unwrap()
+        .unwrap()
+        .await;
+    let mut hubs = [slot, None];
+    let peer = two_transport_peer(&sim, &mut clock, 10, false).await;
+    let ms = tcp::wall(&clock).unwrap();
+    let record = Verified::parse(peer.record.clone(), ms).unwrap();
+    active.directory().bootstrap(record).unwrap();
+    active
+        .directory()
+        .link_worked(&peer.hash, crate::directory::Transport::Ssu2);
+    let mut state = StateLoop::new(now);
+    state.dial(&active, &mut clock, &mut hubs, vec![peer.hash]);
+    hubs[0]
+        .as_mut()
+        .unwrap()
+        .hub
+        .flush(&mut clock)
+        .await
+        .unwrap();
+    poll_jobs(&mut state);
+    assert_eq!(state.links.pending.len(), 1);
+    state.links.connecting.get_mut(&peer.hash).unwrap().last = true;
+    if linked {
+        state.connected(peer.hash, &clock);
+        let port = Port::new(&active, peer.hash, None).unwrap();
+        state.links.ports.insert(peer.hash, port);
+    }
+    sim.advance(Duration::from_secs(16));
+    while !state.links.pending.is_empty() {
+        let event = network::next(&mut hubs[0], clock.clone()).await;
+        network::Network::handle(&mut hubs[0], &mut active, &mut state, &mut clock, event).await;
+    }
+    assert!(state.links.fallback.is_empty());
+    assert_eq!(linked, state.links.ports.contains_key(&peer.hash));
+    let banned = state.links.banned(peer.hash, clock.now());
+    assert_eq!(banned, state.links.attempts.contains_key(&peer.hash));
+    banned
+}
+
+#[tokio::test]
+async fn an_ssu2_dial_that_fails_after_the_router_connected_in_backs_nothing_off() {
+    assert!(!ssu2_dial_times_out(true).await);
+    // With no link the failed last dial still backs the router off.
+    assert!(ssu2_dial_times_out(false).await);
+}
+
+#[tokio::test]
 async fn fallback_dials_past_the_cap_wait_for_the_next_pass() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
     let active = configured
