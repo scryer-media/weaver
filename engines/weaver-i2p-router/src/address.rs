@@ -71,12 +71,26 @@ pub enum Error {
     /// Why an open or a connect to a destination failed.
     #[error("I2P destination unreachable: {0}")]
     Open(Unreached),
-    #[error("I2P listener unavailable")]
-    Listener,
+    #[error("I2P listener unavailable: {0}")]
+    Listener(ListenerCause),
     #[error("random source unavailable")]
     Random,
     #[error(transparent)]
     Name(#[from] names::Error),
+}
+
+/// Why an address has no listener to give.
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ListenerCause {
+    /// The datagram port asked for is bound already.
+    #[error("the port is bound already")]
+    PortTaken,
+    /// The listener's channel closed.
+    #[error("the listener was closed")]
+    ChannelClosed,
+    /// The address's streams took no listener.
+    #[error("the address took no listener")]
+    ListenFailed,
 }
 
 pub use weaver_i2p_proto::session::{LeaseSetType, Refusal, Unreached};
@@ -99,7 +113,7 @@ impl Dropped {
             Error::Settings
             | Error::Unreachable
             | Error::Open(_)
-            | Error::Listener
+            | Error::Listener(_)
             | Error::Name(_) => reason,
         };
         Self { error, reason }
@@ -437,7 +451,7 @@ impl Listener {
         tokio::select! {
             biased;
             _=self.owner.closed()=>Err(self.owner.ended()),
-            item=self.incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Listener)},
+            item=self.incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Listener(ListenerCause::ChannelClosed))},
         }
     }
 }

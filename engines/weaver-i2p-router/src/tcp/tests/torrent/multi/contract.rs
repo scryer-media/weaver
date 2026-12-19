@@ -217,7 +217,11 @@ fn error(value: address::Error) -> Error {
         address::Error::Busy | address::Error::Sessions | address::Error::Records => Error::Busy,
         address::Error::Down | address::Error::Closed | address::Error::Random => Error::Down,
         address::Error::Settings => Error::Settings,
-        address::Error::Listener => Error::Listener,
+        address::Error::Listener(cause) => Error::Listener(match cause {
+            address::ListenerCause::PortTaken => linked::address::ListenerCause::PortTaken,
+            address::ListenerCause::ChannelClosed => linked::address::ListenerCause::ChannelClosed,
+            address::ListenerCause::ListenFailed => linked::address::ListenerCause::ListenFailed,
+        }),
         address::Error::Unreachable | address::Error::Open(_) => Error::Unreachable,
         address::Error::Name(_) => panic!("validated hashes do not require name resolution"),
     }

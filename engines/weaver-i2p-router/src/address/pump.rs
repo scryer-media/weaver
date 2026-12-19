@@ -559,7 +559,10 @@ impl<E: Env + Sync> Pump<E> {
                 if self.incoming.as_ref().is_some_and(mpsc::Sender::is_closed) {
                     self.close_listener()
                 }
-                let result = self.streams.listen(0).map_err(|_| Error::Listener);
+                let result = self
+                    .streams
+                    .listen(0)
+                    .map_err(|_| Error::Listener(ListenerCause::ListenFailed));
                 if result.is_ok() {
                     self.incoming = Some(incoming);
                     self.listening.send_replace(true);

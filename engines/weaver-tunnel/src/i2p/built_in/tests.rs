@@ -237,12 +237,25 @@ fn a_full_router_names_its_table() {
         (Error::Sessions, Table::Sessions),
         (Error::Records, Table::Records),
         (Error::Name(names::Error::Full), Table::Names),
-        (Error::Listener, Table::Ports),
+        (Error::Listener(ListenerCause::PortTaken), Table::Ports),
     ] {
         assert!(
             matches!(failed(error), DialError::I2p(Fault::Busy(named)) if named == table),
             "{error}"
         );
+    }
+}
+
+// Of the router's listener causes only a port bound already is busy; a
+// listener let go is the address's listening ended.
+#[test]
+fn only_a_taken_port_is_a_busy_listener() {
+    for (cause, expected) in [
+        (ListenerCause::PortTaken, Fault::Busy(Table::Ports)),
+        (ListenerCause::ChannelClosed, Fault::Lost(Lost::Closed)),
+        (ListenerCause::ListenFailed, Fault::Lost(Lost::Closed)),
+    ] {
+        assert_eq!(fault(Error::Listener(cause)), expected, "{cause:?}");
     }
 }
 
@@ -261,7 +274,7 @@ async fn a_datagram_port_bound_twice_is_busy_as_the_router_says_it() {
     );
     // One mapping for the router's answer, wherever it comes from.
     assert!(matches!(
-        failed(Error::Listener),
+        failed(Error::Listener(ListenerCause::PortTaken)),
         DialError::I2p(Fault::Busy(Table::Ports))
     ));
 }

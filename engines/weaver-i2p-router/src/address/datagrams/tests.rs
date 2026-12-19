@@ -78,7 +78,10 @@ fn a_port_binds_once_within_the_cap_and_frees_when_dropped() {
         receivers.push(rx);
     }
     let (tx, _rx) = mpsc::channel(QUEUE);
-    assert_eq!(ports.bind(1, tx.clone(), &mut outbox), Err(Error::Listener));
+    assert_eq!(
+        ports.bind(1, tx.clone(), &mut outbox),
+        Err(Error::Listener(ListenerCause::PortTaken))
+    );
     assert_eq!(ports.bind(99, tx.clone(), &mut outbox), Err(Error::Busy));
     assert_eq!(events(&mut outbox), [Event::Bound; PORTS]);
     drop(receivers.remove(0));

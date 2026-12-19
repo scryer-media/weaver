@@ -35,8 +35,8 @@ use weaver_i2p_proto::session::{
 use weaver_i2p_router::{
     Opened, Stream,
     address::{
-        self as router_address, AddressHandle, DatagramPort, Error, Listener, Options,
-        RouterHandle, Shape, Unreached,
+        self as router_address, AddressHandle, DatagramPort, Error, Listener, ListenerCause,
+        Options, RouterHandle, Shape, Unreached,
     },
     driver::Reason,
     names::{self, Names},
@@ -242,10 +242,13 @@ fn fault(error: Error) -> Fault {
         Error::Name(names::Error::Full) => Fault::Busy(Table::Names),
         Error::Unreachable => Fault::Unreached(Unreached::Session),
         Error::Open(cause) => Fault::Unreached(cause),
-        // The router says this of a port bound already or a listener it
-        // cannot add; a closed listener is answered by `accept`, which
-        // carries the router's error whole.
-        Error::Listener => Fault::Busy(Table::Ports),
+        Error::Listener(ListenerCause::PortTaken) => Fault::Busy(Table::Ports),
+        // Only `listen` and `accept` meet these, and they carry the
+        // router's error whole. Both are the address's listening let go:
+        // its listener closed, or its streams were let go.
+        Error::Listener(ListenerCause::ChannelClosed | ListenerCause::ListenFailed) => {
+            Fault::Lost(Lost::Closed)
+        }
         Error::Random => Fault::Random,
         Error::Name(names::Error::UnknownName) => Fault::Name(NameFault::Unknown),
         Error::Name(names::Error::Invalid) => Fault::Name(NameFault::Invalid),

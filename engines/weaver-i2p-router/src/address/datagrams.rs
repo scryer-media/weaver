@@ -10,7 +10,7 @@
 //! rest as Datagram3, and as i2pd's `DatagramDestination`, which hands a
 //! raw datagram to the receiver bound to its to-port.
 
-use super::{AddressHandle, Command, Error, Result, admission};
+use super::{AddressHandle, Command, Error, ListenerCause, Result, admission};
 use crate::{
     DestHash,
     budget::{Budget, Charge, Class},
@@ -235,7 +235,7 @@ impl Ports {
     ) -> Result<()> {
         self.prune(events);
         if self.bound.iter().any(|bound| bound.port == port) {
-            return Err(Error::Listener);
+            return Err(Error::Listener(ListenerCause::PortTaken));
         }
         if self.bound.len() >= PORTS {
             return Err(Error::Busy);
