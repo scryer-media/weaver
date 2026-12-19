@@ -83,6 +83,53 @@ async fn relay_requires_both_route_capabilities_and_binds_on_the_saved_generatio
     assert!(matches!(active.relay(), Err(Error::Route)));
 }
 
+/// Seed from both signed fixtures `age_ms` after the archive's time and
+/// return what the operator's status reads.
+async fn reseed_at(age_ms: u64) -> crate::driver::Diagnostics {
+    let mut lab = Lab::new();
+    lab.sim
+        .advance(Duration::from_millis(NOW - super::NOW * 1000 + age_ms));
+    let mut router = driver(&lab, &[1, 2], lab.db.clone());
+    let mut active = router
+        .start(&mut lab.env, Limits::default(), false)
+        .await
+        .unwrap();
+    assert!(matches!(
+        active.seed(&lab.env, &[signer()]).await.unwrap(),
+        Seed::Imported { added: 2, .. }
+    ));
+    active.diagnostics(crate::tunnels::Owner::Router)
+}
+
+#[tokio::test]
+async fn a_reseed_is_imported_and_counted_whether_its_records_are_fresh_or_days_old() {
+    use crate::driver::SeedPass;
+    // A reseed file is old by nature; two days is well within its window.
+    for age_ms in [0, 2 * 86_400_000] {
+        let status = reseed_at(age_ms).await;
+        assert_eq!(status.known_routers, 2, "{age_ms}");
+        let totals = status.bootstrap;
+        assert_eq!(
+            (totals.succeeded, totals.failed, totals.imported),
+            (1, 0, 2),
+            "{age_ms}"
+        );
+        assert_eq!(
+            status.last_seed,
+            Some(SeedPass {
+                succeeded: true,
+                imported: 2,
+                report: bootstrap::Report {
+                    tried: 2,
+                    productive: 2,
+                    skipped: bootstrap::Skipped::default(),
+                },
+            }),
+            "{age_ms}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
     let mut lab = Lab::new();

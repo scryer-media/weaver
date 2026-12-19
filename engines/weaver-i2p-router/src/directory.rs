@@ -259,8 +259,14 @@ impl Records {
     }
 
     fn insert(&mut self, record: Verified, source: Source) -> Result<bool> {
-        // Only our own store may bring back a record older than a day.
-        if source != Source::Restored && !record.recent {
+        // A peer must hand over a current record. A reseed and our own
+        // store hold records by nature older than a day: their age was
+        // judged once, at verification.
+        let from_peer = match source {
+            Source::Direct | Source::RouterLookup | Source::Address(_) => true,
+            Source::Bootstrap | Source::Restored => false,
+        };
+        if from_peer && !record.recent {
             return Err(Error::Date);
         }
         let hash = record.hash;

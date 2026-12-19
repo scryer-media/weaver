@@ -4,7 +4,7 @@
 use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
     BootstrapTotals, Builds, Class, Diagnostics, Memory, MessageBytes, Reason, RelayCounters,
-    Snapshot, State, Usage,
+    Skipped, Snapshot, State, Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -83,12 +83,20 @@ pub(super) fn sample_i2p() -> Snapshot {
             outbound: 30,
         },
         source_issues: Default::default(),
+        last_seed: None,
         bootstrap: BootstrapTotals {
             succeeded: 31,
             failed: 32,
             source_failures: 33,
             imported: 34,
             single_source: 1,
+            skipped: Skipped {
+                malformed: 35,
+                network: 36,
+                age: 37,
+                name: 38,
+                refused: 39,
+            },
         },
         memory: Memory {
             classes: std::array::from_fn(|i| Usage {

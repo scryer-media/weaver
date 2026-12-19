@@ -86,7 +86,7 @@ fn signed_record_accepts_two_minutes_of_clock_skew_without_extending_maximum_age
 }
 
 #[test]
-fn only_our_own_store_brings_back_a_record_older_than_twenty_seven_hours() {
+fn a_peer_record_must_be_current_while_a_reseed_and_our_store_bring_back_old_ones() {
     let published = 300_000;
     let at = |seed, age_ms: u64| {
         let record = peer(seed, published, b"X");
@@ -97,9 +97,9 @@ fn only_our_own_store_brings_back_a_record_older_than_twenty_seven_hours() {
     assert!(dir.direct(at(1, limit)).unwrap());
     assert!(dir.bootstrap(at(2, limit)).unwrap());
     assert!(matches!(dir.direct(at(3, limit + 1)), Err(Error::Date)));
-    assert!(matches!(dir.bootstrap(at(4, limit + 1)), Err(Error::Date)));
+    assert!(dir.bootstrap(at(4, MAX_AGE_SECS * 1000)).unwrap());
     dir.restore(at(5, MAX_AGE_SECS * 1000)).unwrap();
-    assert_eq!(dir.len(), 3);
+    assert_eq!(dir.len(), 4);
     assert!(dir.contains(&peer(5, published, b"X").hash()));
 }
 

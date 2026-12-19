@@ -4,7 +4,7 @@
 //! Signed, in-memory reseed archives. A member name identifies a router.
 //! No member name is ever used as a filesystem path.
 
-use super::{Failure, MAX_RESEED_BYTES, PER_FILE, Signer, Verified, su3};
+use super::{Failure, MAX_RESEED_BYTES, PER_FILE, Signer, Skip, Skipped, Verified, su3};
 use crate::{ROUTER_INFO_MAX, RouterHash, tcp::record::I2P};
 use base64::Engine;
 use bytes::Bytes;
@@ -41,6 +41,7 @@ pub(super) const VERIFY_BATCH: usize = 8;
 pub(super) struct Import {
     pending: std::vec::IntoIter<(RouterHash, Bytes)>,
     verified: Vec<Verified>,
+    skipped: Skipped,
     now_ms: u64,
 }
 
@@ -53,6 +54,7 @@ pub(super) fn verify(file: &[u8], signers: &[Signer], now_ms: u64) -> Result<Imp
     let mut import = Import {
         verified: Vec::with_capacity(pending.len()),
         pending: pending.into_iter(),
+        skipped: Skipped::default(),
         now_ms,
     };
     import.advance();
@@ -60,14 +62,27 @@ pub(super) fn verify(file: &[u8], signers: &[Signer], now_ms: u64) -> Result<Imp
 }
 
 impl Import {
+    /// Members as if read from an authenticated archive.
+    #[cfg(test)]
+    pub(super) fn members(pending: Vec<(RouterHash, Bytes)>, now_ms: u64) -> Self {
+        Self {
+            verified: Vec::with_capacity(pending.len()),
+            pending: pending.into_iter(),
+            skipped: Skipped::default(),
+            now_ms,
+        }
+    }
+
     // Share even a single verification thread with renewals, handshakes
-    // and streaming control without yielding after every signature.
+    // and streaming control without yielding after every signature. This
+    // is the one place a reseed record's age is judged; the directory
+    // applies no second age rule to it.
     pub(super) fn advance(&mut self) {
         for (expected, wire) in self.pending.by_ref().take(VERIFY_BATCH) {
-            if let Ok(record) = Verified::parse(wire, self.now_ms)
-                && record.hash() == expected
-            {
-                self.verified.push(record);
+            match Verified::parse(wire, self.now_ms) {
+                Ok(record) if record.hash() == expected => self.verified.push(record),
+                Ok(_) => self.skipped.add(Skip::Name),
+                Err(error) => self.skipped.add(Skip::of(&error)),
             }
         }
     }
@@ -76,11 +91,16 @@ impl Import {
         self.pending.len() != 0
     }
 
-    pub(super) fn finish(self) -> Result<Vec<Verified>, Failure> {
-        if self.pending() || self.verified.is_empty() {
-            return Err(Failure::Empty);
-        }
-        Ok(self.verified)
+    pub(super) fn finish(self) -> (Result<Vec<Verified>, Failure>, Skipped) {
+        let skipped = self.skipped;
+        let rows = if self.pending() {
+            Err(Failure::Empty)
+        } else if !self.verified.is_empty() {
+            Ok(self.verified)
+        } else {
+            Err(Failure::Empty)
+        };
+        (rows, skipped)
     }
 }
 

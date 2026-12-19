@@ -79,8 +79,8 @@ fn zip_options(method: zip::CompressionMethod) -> zip::write::SimpleFileOptions 
         .unix_permissions(0o600)
 }
 
-/// A signed record whose identity is set by `id`.
-fn signed(id: u32) -> Verified {
+/// The wire of a signed record whose identity is set by `id`.
+fn wire(id: u32, published_ms: u64) -> Bytes {
     use weaver_i2p_proto::record::LocalRouterInfo;
     let mut buf = [0; crate::ROUTER_INFO_MAX];
     let mut seed = [0; 32];
@@ -89,12 +89,17 @@ fn signed(id: u32) -> Verified {
         padding: &[20; 32],
         encryption_key: &[21; 32],
         addresses: &[],
-        published_ms: NOW,
+        published_ms,
         options: &[(b"caps", b"Xf"), (b"netId", b"77")],
     }
     .sign(&seed, &mut buf)
     .unwrap();
-    Verified::parse(Bytes::copy_from_slice(wire), NOW).unwrap()
+    Bytes::copy_from_slice(wire)
+}
+
+/// A signed record whose identity is set by `id`.
+fn signed(id: u32) -> Verified {
+    Verified::parse(wire(id, NOW), NOW).unwrap()
 }
 
 fn signed_range(ids: std::ops::Range<u32>) -> Vec<Verified> {
@@ -227,6 +232,47 @@ impl Bootstrap for FullArchive {
     }
 }
 
+/// An archive member: the identity its name claims and its wire.
+fn member(id: u32, published_ms: u64) -> (RouterHash, Bytes) {
+    let wire = wire(id, published_ms);
+    let hash = Verified::parse(wire.clone(), published_ms).unwrap().hash();
+    (hash, wire)
+}
+
+fn verify_all(mut import: archive::Import) -> (Result<Vec<Verified>, Failure>, Skipped) {
+    while import.pending() {
+        import.advance();
+    }
+    import.finish()
+}
+
+#[test]
+fn a_skipped_record_in_the_middle_of_an_archive_leaves_the_rest_imported_and_counted() {
+    let day = 86_400_000;
+    let old = NOW - 2 * day;
+    let stale = NOW - (crate::directory::MAX_AGE_SECS * 1000 + 1);
+    let misnamed = (member(9, NOW).0, wire(4, NOW));
+    let members = vec![
+        member(1, NOW),
+        member(2, stale),
+        // Older than a day is still a current reseed record.
+        member(3, old),
+        misnamed,
+        member(5, NOW),
+    ];
+    let (rows, skipped) = verify_all(archive::Import::members(members.clone(), NOW));
+    let kept: Vec<_> = rows.unwrap().iter().map(Verified::hash).collect();
+    assert_eq!(kept, [members[0].0, members[2].0, members[4].0]);
+    assert_eq!(
+        skipped,
+        Skipped {
+            age: 1,
+            name: 1,
+            ..Skipped::default()
+        }
+    );
+}
+
 #[test]
 fn batched_reseed_rejects_partial_results_and_preserves_archive_order_on_retry() {
     let (file, trusted, expected) = full_archive();
@@ -242,7 +288,7 @@ fn batched_reseed_rejects_partial_results_and_preserves_archive_order_on_retry()
             partial.advance();
         }
         assert!(partial.pending());
-        assert!(partial.finish().is_err());
+        assert!(partial.finish().0.is_err());
     }
     let mut complete = begin();
     for _ in 1..turns {
@@ -250,7 +296,7 @@ fn batched_reseed_rejects_partial_results_and_preserves_archive_order_on_retry()
         complete.advance();
     }
     assert!(!complete.pending());
-    let records = complete.finish().unwrap();
+    let records = complete.finish().0.unwrap();
     assert_eq!(records.len(), expected.len());
     for (actual, original) in records.iter().zip(expected) {
         assert_eq!(actual.hash(), original.hash());
@@ -421,6 +467,14 @@ async fn signed_records_from_two_distinct_sources_and_one_failure() {
     let batch = result.value;
     assert_eq!(batch.len(), 2);
     assert!(!batch.single_source);
+    assert_eq!(
+        batch.report,
+        Report {
+            tried: 3,
+            productive: 2,
+            skipped: Skipped::default(),
+        }
+    );
     assert!(matches!(
         batch.failures.as_slice(),
         [(SourceId(0), Failure::Fetch(BootstrapError::Certificate))]

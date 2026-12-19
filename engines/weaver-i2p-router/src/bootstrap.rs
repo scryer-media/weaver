@@ -71,6 +71,98 @@ pub enum Failure {
     Duplicate,
 }
 
+/// Why one record of a reseed was not imported. A skipped record never
+/// ends its source or its pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// Malformed, or its signature does not verify.
+    Malformed,
+    Network,
+    /// Outside the freshness window: too old, or published in the future.
+    Age,
+    /// Signed by a router other than the one its archive member names.
+    Name,
+    /// The directory refused it (capacity or memory).
+    Refused,
+}
+
+impl Skip {
+    pub(crate) fn of(error: &crate::directory::Error) -> Self {
+        use crate::directory::Error;
+        match error {
+            Error::Record => Self::Malformed,
+            Error::Network => Self::Network,
+            Error::Date => Self::Age,
+            Error::Budget(_)
+            | Error::Full
+            | Error::Link(_)
+            | Error::Selection
+            | Error::Unsolicited
+            | Error::Route
+            | Error::Worker => Self::Refused,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    pub malformed: u64,
+    pub network: u64,
+    pub age: u64,
+    pub name: u64,
+    pub refused: u64,
+}
+
+impl Skipped {
+    pub fn add(&mut self, skip: Skip) {
+        let count = match skip {
+            Skip::Malformed => &mut self.malformed,
+            Skip::Network => &mut self.network,
+            Skip::Age => &mut self.age,
+            Skip::Name => &mut self.name,
+            Skip::Refused => &mut self.refused,
+        };
+        *count = count.saturating_add(1);
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.malformed = self.malformed.saturating_add(other.malformed);
+        self.network = self.network.saturating_add(other.network);
+        self.age = self.age.saturating_add(other.age);
+        self.name = self.name.saturating_add(other.name);
+        self.refused = self.refused.saturating_add(other.refused);
+    }
+
+    pub fn total(&self) -> u64 {
+        [
+            self.malformed,
+            self.network,
+            self.age,
+            self.name,
+            self.refused,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
+    }
+}
+
+/// What one finished pass did with its sources and records.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// Sources fetched, whatever their outcome.
+    pub tried: usize,
+    /// Sources that added at least one record.
+    pub productive: usize,
+    pub skipped: Skipped,
+}
+
+/// A pass that ended without enough productive sources.
+#[derive(Debug)]
+pub struct Rejected {
+    pub failures: Vec<(SourceId, Failure)>,
+    pub report: Report,
+}
+
 // Keep the port's nested I/O error (which may contain a URL) out of logs.
 impl std::fmt::Debug for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,7 +179,7 @@ pub enum Error {
     #[error("bootstrap route unavailable or changed")]
     Route,
     #[error("insufficient successful bootstrap sources")]
-    Failed(Vec<(SourceId, Failure)>),
+    Failed(Rejected),
     #[error(transparent)]
     Budget(#[from] crate::budget::Error),
     #[error(transparent)]
@@ -98,6 +190,7 @@ pub struct Batch {
     records: Vec<Verified>,
     pub failures: Vec<(SourceId, Failure)>,
     pub single_source: bool,
+    pub report: Report,
     /// What the kept records hold: each source's verification charge
     /// passes on only the bytes of the records it added.
     _charge: Option<Charge>,
@@ -163,6 +256,7 @@ pub(crate) async fn fetch(
     let single = sources.iter().all(|&id| port.group(id) == first);
     let mut kept = Gather::new(if single { 1 } else { 2 });
     let mut failures = Vec::new();
+    let mut report = Report::default();
     let mut charge: Option<Charge> = None;
     let pass = Pass {
         port,
@@ -177,7 +271,7 @@ pub(crate) async fn fetch(
         if kept.room(group) == 0 {
             continue;
         }
-        let result = tokio::select! {
+        let (result, skipped) = tokio::select! {
             biased;
             _ = caps.wait_for(changed) => return Err(Error::Route),
             result = pass.load(source) => result?,
@@ -185,6 +279,8 @@ pub(crate) async fn fetch(
         if changed(&caps.borrow()) || caps.has_changed().is_err() {
             return Err(Error::Route);
         }
+        report.tried += 1;
+        report.skipped.merge(skipped);
         let mut staged = match result {
             Ok(ok) => ok,
             Err(error) => {
@@ -197,6 +293,7 @@ pub(crate) async fn fetch(
             failures.push((source, Failure::Duplicate));
             continue;
         }
+        report.productive += 1;
         let held = staged.charge.take(added * RECORD_BYTES)?;
         match &mut charge {
             Some(charge) => charge.merge(held)?,
@@ -210,7 +307,7 @@ pub(crate) async fn fetch(
         return Err(Error::Route);
     }
     if !kept.enough_sources() {
-        return Err(Error::Failed(failures));
+        return Err(Error::Failed(Rejected { failures, report }));
     }
     Ok(Routed {
         generation,
@@ -218,6 +315,7 @@ pub(crate) async fn fetch(
             records: kept.records,
             failures,
             single_source: single,
+            report,
             _charge: charge,
         },
     })
@@ -287,7 +385,8 @@ struct Staged {
 impl Pass<'_> {
     // A source failure leaves the rest of the pass usable. A failed
     // reservation, worker or route invalidates the entire pass.
-    async fn load(&self, source: SourceId) -> Result<Result<Staged, Failure>, Error> {
+    // Skips are counted for a source that fails as well as one that loads.
+    async fn load(&self, source: SourceId) -> Result<(Result<Staged, Failure>, Skipped), Error> {
         let Self {
             generation,
             now_ms,
@@ -297,12 +396,12 @@ impl Pass<'_> {
         } = *self;
         let download = budget.reseed(Class::Control, MAX_RESEED_BYTES)?;
         let file = match self.port.fetch(source, MAX_RESEED_BYTES).await {
-            Err(error) => return Ok(Err(Failure::Fetch(error))),
+            Err(error) => return Ok((Err(Failure::Fetch(error)), Skipped::default())),
             Ok(file) if file.generation != generation => return Err(Error::Route),
             Ok(file) => file.value,
         };
         if file.len() > MAX_RESEED_BYTES {
-            return Ok(Err(Failure::Limit));
+            return Ok((Err(Failure::Limit), Skipped::default()));
         }
         let trusted = self.trusted.clone();
         let staging = budget.reseed(Class::Directory, PER_FILE * RECORD_BYTES)?;
@@ -315,7 +414,7 @@ impl Pass<'_> {
             .await?;
         let (mut import, mut staging) = match result.value {
             Ok(pair) => pair,
-            Err(error) => return Ok(Err(error)),
+            Err(error) => return Ok((Err(error), Skipped::default())),
         };
         while import.pending() {
             // The preceding worker has already returned its scratch.
@@ -329,10 +428,14 @@ impl Pass<'_> {
                 .await?
                 .value;
         }
-        Ok(import.finish().map(|rows| Staged {
-            rows,
-            charge: staging,
-        }))
+        let (rows, skipped) = import.finish();
+        Ok((
+            rows.map(|rows| Staged {
+                rows,
+                charge: staging,
+            }),
+            skipped,
+        ))
     }
 }
 

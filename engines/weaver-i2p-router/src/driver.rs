@@ -514,16 +514,14 @@ impl<'a> Active<'a> {
         };
         let single_source = batch.single_source;
         let failures = std::mem::take(&mut batch.failures);
-        let mut added = Ok(0);
-        batch.apply(|record| {
-            if let Ok(count) = added {
-                added = self
-                    .directory
-                    .bootstrap(record)
-                    .map(|changed| count + usize::from(changed));
-            }
+        let mut report = batch.report;
+        // A record the directory refuses is skipped and counted; it never
+        // ends the import of the records after it.
+        let mut added = 0;
+        batch.apply(|record| match self.directory.bootstrap(record) {
+            Ok(changed) => added += usize::from(changed),
+            Err(error) => report.skipped.add(bootstrap::Skip::of(&error)),
         });
-        let added = added?;
         check(&self.caps, self.generation)?;
         self.retry = Retry {
             complete: true,
@@ -532,8 +530,13 @@ impl<'a> Active<'a> {
                 .then(|| env.now() + Duration::from_secs(300)),
             ..Default::default()
         };
-        self.progress
-            .imported(added, &failures, single_source, self.owner.port.sources());
+        self.progress.imported(
+            added,
+            report,
+            &failures,
+            single_source,
+            self.owner.port.sources(),
+        );
         Ok((added, single_source))
     }
 

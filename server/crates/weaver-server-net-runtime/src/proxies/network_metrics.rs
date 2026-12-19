@@ -24,6 +24,7 @@ pub use weaver_tunnel::metrics as tunnel;
 /// Only the router's redacted, per-generation aggregates reach the exporter.
 pub mod i2p {
     pub use weaver_i2p_router::{
+        bootstrap::Skipped,
         budget::{Class, Snapshot as Memory, Usage},
         driver::{BootstrapTotals, Diagnostics, MessageBytes, Reason, State},
         relay::Counters as RelayCounters,

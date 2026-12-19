@@ -92,6 +92,16 @@ pub struct BootstrapTotals {
     pub source_failures: u64,
     pub imported: u64,
     pub single_source: u64,
+    /// Reseed records not imported, by reason, over every finished pass.
+    pub skipped: bootstrap::Skipped,
+}
+
+/// The most recent finished reseed pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeedPass {
+    pub succeeded: bool,
+    pub imported: u64,
+    pub report: bootstrap::Report,
 }
 
 /// Why one accepted source failed its last pass. Carries no authority,
@@ -179,6 +189,7 @@ pub(super) struct Progress {
     pub blocked: Option<Reason>,
     pub seeds: BootstrapTotals,
     pub issues: Arc<[SourceIssue]>,
+    pub last: Option<SeedPass>,
     pub wakeups: u64,
     pub selection_misses: u64,
 }
@@ -195,9 +206,15 @@ impl Progress {
                 self.issues = Arc::default();
                 Some(Reason::InvalidSources)
             }
-            Error::Failed(failures) => {
-                self.issues = source_issues(order, failures);
-                self.seeds.source_failures += failures.len() as u64;
+            Error::Failed(rejected) => {
+                self.issues = source_issues(order, &rejected.failures);
+                self.seeds.source_failures += rejected.failures.len() as u64;
+                self.seeds.skipped.merge(rejected.report.skipped);
+                self.last = Some(SeedPass {
+                    succeeded: false,
+                    imported: 0,
+                    report: rejected.report,
+                });
                 Some(Reason::BootstrapFailed)
             }
             // An interrupted pass gives no new verdict on the sources and
@@ -209,6 +226,7 @@ impl Progress {
     pub fn imported(
         &mut self,
         added: usize,
+        report: bootstrap::Report,
         failures: &[(SourceId, bootstrap::Failure)],
         single: bool,
         order: Vec<SourceId>,
@@ -217,6 +235,12 @@ impl Progress {
         self.blocked = None;
         self.seeds.succeeded += 1;
         self.seeds.imported += added as u64;
+        self.seeds.skipped.merge(report.skipped);
+        self.last = Some(SeedPass {
+            succeeded: true,
+            imported: added as u64,
+            report,
+        });
         self.seeds.source_failures += failures.len() as u64;
         self.seeds.single_source += u64::from(single);
     }
@@ -229,7 +253,10 @@ fn bootstrap_issues_hide_transport_details_and_expire_on_success() {
     let problem =
         bootstrap::Failure::Fetch(BootstrapError::Connect(std::io::Error::other("sensitive")));
     progress.failed(
-        &bootstrap::Error::Failed(vec![(SourceId(7), problem)]),
+        &bootstrap::Error::Failed(bootstrap::Rejected {
+            failures: vec![(SourceId(7), problem)],
+            report: bootstrap::Report::default(),
+        }),
         order.clone(),
     );
     assert_eq!(
@@ -258,12 +285,13 @@ fn bootstrap_issues_hide_transport_details_and_expire_on_success() {
     assert_eq!(progress.blocked, Some(Reason::InvalidSources));
     progress.imported(
         4,
+        bootstrap::Report::default(),
         &[(SourceId(55), bootstrap::Failure::Empty)],
         false,
         order.clone(),
     );
     assert_eq!(progress.issues[0].position, 1);
-    progress.imported(4, &[], false, order);
+    progress.imported(4, bootstrap::Report::default(), &[], false, order);
     assert!(progress.issues.is_empty());
     assert_eq!(progress.seeds.source_failures, 2);
 }
