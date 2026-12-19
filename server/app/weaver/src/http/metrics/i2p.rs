@@ -42,6 +42,7 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         Reason::UnreadableIdentity => "unreadable_identity",
         Reason::NoTransport => "no_transport",
         Reason::Storage => "storage",
+        Reason::RandomUnavailable => "random_unavailable",
     });
 
     let Some(d) = diagnostics else { return };

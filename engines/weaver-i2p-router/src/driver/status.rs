@@ -62,6 +62,7 @@ impl State {
             }
             Error::Bootstrap(bootstrap::Error::Failed(_)) => Self::Blocked(Reason::BootstrapFailed),
             Error::Relay(crate::relay::Error::Route) => Self::Blocked(Reason::NoTransport),
+            Error::Random => Self::Blocked(Reason::RandomUnavailable),
             _ => Self::Degraded,
         }
     }

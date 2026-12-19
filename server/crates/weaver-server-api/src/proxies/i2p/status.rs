@@ -31,6 +31,7 @@ enum I2pBlockedReason {
     UnreadableIdentity,
     NoTransport,
     Storage,
+    RandomUnavailable,
 }
 
 impl From<Reason> for I2pBlockedReason {
@@ -42,6 +43,7 @@ impl From<Reason> for I2pBlockedReason {
             Reason::UnreadableIdentity => Self::UnreadableIdentity,
             Reason::NoTransport => Self::NoTransport,
             Reason::Storage => Self::Storage,
+            Reason::RandomUnavailable => Self::RandomUnavailable,
         }
     }
 }
@@ -308,5 +310,32 @@ impl I2pRouterCounters {
                 refusals: usage.refusals,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::I2pRouterStatus;
+    use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
+    use weaver_i2p_router::driver::{Error, State};
+
+    struct Failed;
+
+    #[Object]
+    impl Failed {
+        #[graphql(name = "i2pRouterStatus")]
+        async fn i2p_router_status(&self) -> I2pRouterStatus {
+            I2pRouterStatus::new((State::failure(&Error::Random), None), false, false, false)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_random_source_is_served_as_blocked_with_its_own_reason() {
+        let schema = Schema::new(Failed, EmptyMutation, EmptySubscription);
+        let result = schema.execute("{i2pRouterStatus {state reason}}").await;
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let status = &result.data.into_json().unwrap()["i2pRouterStatus"];
+        assert_eq!(status["state"], "BLOCKED");
+        assert_eq!(status["reason"], "RANDOM_UNAVAILABLE");
     }
 }

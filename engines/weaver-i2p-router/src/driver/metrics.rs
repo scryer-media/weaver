@@ -81,6 +81,8 @@ pub enum Reason {
     UnreadableIdentity,
     NoTransport,
     Storage,
+    /// The operating system's random source failed a draw.
+    RandomUnavailable,
 }
 
 #[derive(Clone, Copy, Default, Debug)]

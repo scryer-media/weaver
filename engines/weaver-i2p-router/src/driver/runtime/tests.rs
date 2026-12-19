@@ -266,7 +266,7 @@ async fn a_failed_random_source_stops_the_router_with_its_own_error_and_no_panic
     failed.store(true, std::sync::atomic::Ordering::Relaxed);
     port.release.notify_one();
     status
-        .wait_for(|s| s.state == State::failure(&Error::Random))
+        .wait_for(|s| s.state == State::Blocked(crate::driver::Reason::RandomUnavailable))
         .await
         .unwrap();
     assert!(matches!(control.shutdown().await, Err(Error::Random)));

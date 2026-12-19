@@ -1254,6 +1254,7 @@ fn router_health(
                 Reason::InvalidSources => "invalid bootstrap sources",
                 Reason::BootstrapFailed => "bootstrap failed",
                 Reason::UnreadableIdentity => "unreadable identity",
+                Reason::RandomUnavailable => "random source unavailable",
                 Reason::NoTransport => "no usable transport",
                 Reason::Storage => "storage unavailable",
             },
