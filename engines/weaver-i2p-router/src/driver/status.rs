@@ -82,6 +82,9 @@ pub struct Diagnostics {
     /// neither verified inbound nor configured for outbound-only use.
     pub outbound_only: bool,
     pub known_routers: usize,
+    /// The known routers published within the age the network treats
+    /// as current.
+    pub current_routers: usize,
     pub tcp_links: usize,
     pub udp_links: usize,
     pub sent_bytes: u64,
@@ -138,8 +141,8 @@ impl Active<'_> {
             State::Stopping
         } else if let Some(reason) = self.progress.blocked {
             State::Blocked(reason)
-        } else if !self.directory.has_direct_floodfill()
-            || (self.known() < MIN_KNOWN && !self.retry.complete)
+        } else if !self.directory.has_current_direct_floodfill()
+            || (self.current() < MIN_KNOWN && !self.retry.complete)
         {
             State::Bootstrapping
         } else if tcp_links + udp_links == 0 {
@@ -166,6 +169,7 @@ impl Active<'_> {
             inbound: valid && self.reachable && self.listener.is_some() && !self.relay.draining(),
             outbound_only: self.tier.is_none(),
             known_routers: self.known(),
+            current_routers: self.current(),
             tcp_links,
             udp_links,
             sent_bytes: self.tcp.sent_bytes(),

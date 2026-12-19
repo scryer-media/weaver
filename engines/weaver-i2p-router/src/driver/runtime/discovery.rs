@@ -53,7 +53,7 @@ impl StateLoop {
         });
         // A sparse directory is urgent only while serving demand. Keep
         // idle exploration on the normal cadence even below the target.
-        let urgent = self.idle.is_none() && (a.known() < MIN_KNOWN || !self.wanted.is_empty());
+        let urgent = self.idle.is_none() && (a.current() < MIN_KNOWN || !self.wanted.is_empty());
         self.explore = now + Duration::from_secs(if urgent { 3 } else { 45 });
         if self.lookups.len() >= 16 || a.known() == 0 {
             return Ok(());

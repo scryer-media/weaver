@@ -23,7 +23,8 @@ const SOURCES: usize = 32;
 /// The most records one source, or one operator's sources together, may
 /// give a pass.
 const PER_FILE: usize = 400;
-/// A pass stops once it holds this many records from enough sources.
+/// A pass stops once it holds this many current records from enough
+/// sources.
 const TARGET: usize = 100;
 // One archive at a time. The read buffer, bounded ZIP metadata/decoder
 // and output survive cancellation for as long as the worker owns them.
@@ -31,7 +32,8 @@ const WORK_BYTES: usize = 2 * 1024 * 1024;
 const RECORD_BYTES: usize = crate::ROUTER_INFO_MAX + size_of::<Verified>() + 256;
 pub(crate) const CONTROL_BYTES: usize = MAX_RESEED_BYTES + WORK_BYTES;
 // A source is loaded only while the pass holds at most PER_FILE records
-// (fewer than TARGET, or all from one operator), and it verifies at most
+// (no more than PER_FILE once enough operators gave some, or all from one
+// operator), and it verifies at most
 // PER_FILE more: the kept records and the one being verified fit in two.
 pub(crate) const DIRECTORY_BYTES: usize = 2 * PER_FILE * RECORD_BYTES;
 
@@ -327,9 +329,14 @@ pub(crate) async fn fetch(
 /// The records a pass keeps and the sources that gave them. Each source
 /// gives at most [`PER_FILE`], counted per operator since several
 /// accepted URLs may be served by one; the pass stops once it holds
-/// [`TARGET`] records from `required` operators.
+/// [`TARGET`] current records from `required` operators. Older records
+/// are kept but do not end the pass: it goes on to the next source
+/// until it holds more than [`PER_FILE`] records, which keeps the kept
+/// records and the source being verified within [`DIRECTORY_BYTES`].
 struct Gather {
     records: Vec<Verified>,
+    // How many of the records were published within NETWORK_AGE_SECS.
+    current: usize,
     positions: HashMap<RouterHash, usize>,
     productive: HashMap<SourceId, usize>,
     required: usize,
@@ -339,6 +346,7 @@ impl Gather {
     fn new(required: usize) -> Self {
         Self {
             records: Vec::with_capacity(TARGET),
+            current: 0,
             positions: HashMap::with_capacity(TARGET),
             productive: HashMap::new(),
             required,
@@ -354,7 +362,7 @@ impl Gather {
     }
 
     fn done(&self) -> bool {
-        self.records.len() >= TARGET && self.enough_sources()
+        self.enough_sources() && (self.current >= TARGET || self.records.len() > PER_FILE)
     }
 
     /// Keeps what `group` adds within its room and returns how many
@@ -362,7 +370,7 @@ impl Gather {
     fn add(&mut self, group: SourceId, rows: Vec<Verified>) -> usize {
         let before = self.records.len();
         let limit = before + self.room(group);
-        merge(&mut self.records, &mut self.positions, rows, limit);
+        self.current += merge(&mut self.records, &mut self.positions, rows, limit);
         let added = self.records.len() - before;
         if added != 0 {
             *self.productive.entry(group).or_insert(0) += added;
@@ -447,16 +455,21 @@ fn merge(
     positions: &mut HashMap<RouterHash, usize>,
     rows: Vec<Verified>,
     limit: usize,
-) {
+) -> usize {
+    // A newer copy of a record is current whenever the older one was.
+    let mut current = 0;
     for record in rows {
         let key = record.hash();
         if let Some(&index) = positions.get(&key) {
             if records[index].published_ms() < record.published_ms() {
+                current += usize::from(record.recent() && !records[index].recent());
                 records[index] = record;
             }
         } else if records.len() < limit {
+            current += usize::from(record.recent());
             positions.insert(key, records.len());
             records.push(record);
         }
     }
+    current
 }

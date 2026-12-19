@@ -130,6 +130,36 @@ async fn a_reseed_is_imported_and_counted_whether_its_records_are_fresh_or_days_
     }
 }
 
+/// What a seed attempt does once the directory holds sixty dialable
+/// floodfills published `age_ms` ago.
+async fn seed_after_records_aged(age_ms: u64) -> (Seed, crate::driver::Diagnostics) {
+    let mut lab = Lab::new();
+    lab.sim
+        .advance(Duration::from_millis(NOW - super::NOW * 1000));
+    let mut router = driver(&lab, &[1, 2], lab.db.clone());
+    let mut active = router
+        .start(&mut lab.env, Limits::default(), false)
+        .await
+        .unwrap();
+    for seed in 1..=60 {
+        let record = crate::directory::tests::floodfill_at(seed, NOW - age_ms, NOW);
+        assert!(active.directory().bootstrap(record).unwrap());
+    }
+    let seed = active.seed(&lab.env, &[signer()]).await.unwrap();
+    (seed, active.diagnostics(crate::tunnels::Owner::Router))
+}
+
+#[tokio::test]
+async fn a_directory_of_only_twenty_day_old_records_still_asks_a_source() {
+    let (seed, status) = seed_after_records_aged(20 * 86_400_000).await;
+    assert!(matches!(seed, Seed::Imported { added: 2, .. }), "{seed:?}");
+    assert_eq!((status.known_routers, status.current_routers), (62, 2));
+    // The same records an hour old are enough: no source is asked.
+    let (seed, status) = seed_after_records_aged(3_600_000).await;
+    assert!(matches!(seed, Seed::Ready), "{seed:?}");
+    assert_eq!((status.known_routers, status.current_routers), (60, 60));
+}
+
 #[tokio::test]
 async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
     let mut lab = Lab::new();

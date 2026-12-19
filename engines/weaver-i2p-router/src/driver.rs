@@ -210,7 +210,7 @@ impl Router {
         run.restore(&mut directory, env).await?;
         check(&caps, generation)?;
         let needs_sources = self.settings.is_some()
-            && (directory.len() < MIN_KNOWN || !directory.has_direct_floodfill())
+            && (directory.current() < MIN_KNOWN || !directory.has_current_direct_floodfill())
             && self.port.sources().is_empty();
         let tcp = Tcp::with_workers(
             self.net.clone(),
@@ -421,8 +421,15 @@ impl<'a> Active<'a> {
     pub fn known(&self) -> usize {
         self.directory.len()
     }
+    /// The known routers published within the age the network treats as
+    /// current. Only these count towards having enough routers.
+    pub fn current(&self) -> usize {
+        self.directory.current()
+    }
+    // Older records stay usable, but only current ones end a reseed:
+    // a batch of old records must not hold off a further source or pass.
     fn needs_seed(&self) -> bool {
-        self.known() < MIN_KNOWN || !self.directory.has_direct_floodfill()
+        self.current() < MIN_KNOWN || !self.directory.has_current_direct_floodfill()
     }
     #[cfg(test)]
     pub(crate) fn workers(&self) -> Arc<Workers> {
@@ -488,7 +495,9 @@ impl<'a> Active<'a> {
         self.directory.expire(now_ms);
         if !self.seed_due(env.now(), false) {
             return Ok(match self.retry.at {
-                Some(at) if !self.retry.complete || !self.directory.has_direct_floodfill() => {
+                Some(at)
+                    if !self.retry.complete || !self.directory.has_current_direct_floodfill() =>
+                {
                     Seed::Waiting(at)
                 }
                 _ => Seed::Ready,

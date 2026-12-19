@@ -194,9 +194,9 @@ impl StateLoop {
             _ => due,
         }
     }
-    fn resume_demand(&mut self, now: Instant, known: usize) {
+    fn resume_demand(&mut self, now: Instant, current: usize) {
         if self.idle.take().is_some() {
-            if known < MIN_KNOWN || !self.wanted.is_empty() {
+            if current < MIN_KNOWN || !self.wanted.is_empty() {
                 self.explore = self.explore.min(now + Duration::from_secs(3));
             }
             if let Some(router) = self.owners.get_mut(&Owner::Router) {
@@ -548,9 +548,10 @@ impl Active<'_> {
                     }
                     Some(idle)
                 } else {
-                    state.resume_demand(now, self.known());
+                    state.resume_demand(now, self.current());
                     None
                 };
+                self.directory.age(ms);
                 let stalled = !no_sources && state.directory_stalled(now);
                 if self.seed_due(now, stalled) && !state.seeding {
                     if no_sources {

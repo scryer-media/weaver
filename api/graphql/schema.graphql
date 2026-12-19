@@ -2091,6 +2091,10 @@ type I2pRouterCounters {
 	udpMaxLinks: Int!
 	maxDestinations: Int!
 	knownRouters: Int!
+	"""
+	Known routers whose records are within the network's age limit.
+	"""
+	currentRouters: Int!
 	tcpLinks: Int!
 	udpLinks: Int!
 	sentBytes: Int!

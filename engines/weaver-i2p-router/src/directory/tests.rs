@@ -9,6 +9,16 @@ fn peer(seed: u8, ms: u64, caps: &[u8]) -> Verified {
 }
 
 fn signed(seed: u8, ms: u64, caps: &[u8], addresses: &[LocalAddress<'_>]) -> Verified {
+    signed_at(seed, ms, ms, caps, addresses)
+}
+
+fn signed_at(
+    seed: u8,
+    ms: u64,
+    now_ms: u64,
+    caps: &[u8],
+    addresses: &[LocalAddress<'_>],
+) -> Verified {
     let wire = LocalRouterInfo {
         padding: &[20; 32],
         encryption_key: &[21; 32],
@@ -19,10 +29,15 @@ fn signed(seed: u8, ms: u64, caps: &[u8], addresses: &[LocalAddress<'_>]) -> Ver
     .sign(&[seed; 32], &mut [0; ROUTER_INFO_MAX])
     .map(Bytes::copy_from_slice)
     .unwrap();
-    Verified::parse(wire, ms).unwrap()
+    Verified::parse(wire, now_ms).unwrap()
 }
 
 pub(super) fn floodfill(seed: u8, ms: u64) -> Verified {
+    floodfill_at(seed, ms, ms)
+}
+
+/// A dialable floodfill published at `ms` and verified at `now_ms`.
+pub(crate) fn floodfill_at(seed: u8, ms: u64, now_ms: u64) -> Verified {
     use crate::tcp::record::I2P;
     use base64::Engine;
 
@@ -39,7 +54,7 @@ pub(super) fn floodfill(seed: u8, ms: u64) -> Verified {
             (b"v", b"2"),
         ],
     };
-    signed(seed, ms, b"Xf", &[addr])
+    signed_at(seed, ms, now_ms, b"Xf", &[addr])
 }
 
 pub(super) fn ipv4(generation: Generation) -> crate::Capabilities {
@@ -227,4 +242,88 @@ fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
     }
     assert!(dir.0.remove(dir.0.floodfills[0]));
     assert!(!dir.has_direct_floodfill());
+}
+
+fn assert_current_index(dir: &Directory) {
+    let records = &dir.0;
+    for (i, hash) in records.current_floodfills.iter().enumerate() {
+        let row = &records.rows[hash];
+        assert!(row.current);
+        assert_eq!(row.current_index, Some(i));
+        assert_eq!(row.direct_floodfill, i < records.current_direct);
+    }
+    let current = records.rows.values().filter(|row| row.current).count();
+    assert_eq!(current, records.current.len());
+}
+
+#[test]
+fn old_records_stay_usable_while_lookups_lead_with_current_ones_and_only_those_count() {
+    let budget = Budget::configured(64).unwrap();
+    let mut dir = Directory::routed(budget, ipv4(Generation(1))).unwrap();
+    let hour = 3_600_000;
+    let now_ms = 40 * 24 * hour;
+    let now = UnixSeconds(now_ms / 1000);
+    let target = [33; 32];
+    // A reseed of twenty-day-old records, and three current ones.
+    for seed in 1..=8 {
+        dir.bootstrap(floodfill_at(seed, now_ms - 20 * 24 * hour, now_ms))
+            .unwrap();
+    }
+    let current: Vec<_> = (100..=102)
+        .map(|seed| {
+            let record = floodfill_at(seed, now_ms - hour, now_ms);
+            let hash = record.hash();
+            dir.bootstrap(record).unwrap();
+            hash
+        })
+        .collect();
+    assert_eq!((dir.len(), dir.current()), (11, 3));
+    assert!(dir.has_direct_floodfill() && dir.has_current_direct_floodfill());
+    assert_current_index(&dir);
+    let hashes: Vec<_> = dir.iter().map(Verified::hash).collect();
+    let nearest = routing::closest(&target, now.0, &hashes, 3).unwrap();
+    // The nearest three of all eleven include an old record, so the
+    // order below is the preference, not the distance.
+    assert!(nearest.iter().any(|hash| !current.contains(hash)));
+
+    let first = dir.closest(&target, now, 3).unwrap();
+    assert_eq!(
+        first,
+        routing::closest(&target, now.0, &current, 3).unwrap()
+    );
+    let six = dir.closest(&target, now, 6).unwrap();
+    assert_eq!(six[..3], first[..]);
+    let old: Vec<_> = hashes
+        .iter()
+        .copied()
+        .filter(|hash| !current.contains(hash))
+        .collect();
+    assert_eq!(
+        six[3..],
+        routing::closest(&target, now.0, &old, 3).unwrap()[..]
+    );
+    assert_eq!(
+        dir.exploration_peers(&target, now, 3, |_| false).unwrap(),
+        first
+    );
+
+    // A day later the three are old too: every record still answers a
+    // lookup, by distance alone, and none counts as current.
+    dir.age(now_ms + 27 * hour);
+    assert_eq!((dir.len(), dir.current()), (11, 0));
+    assert!(dir.has_direct_floodfill() && !dir.has_current_direct_floodfill());
+    assert_current_index(&dir);
+    let later = UnixSeconds(now.0 + 27 * 3600);
+    let all = routing::closest(&target, later.0, &hashes, 6).unwrap();
+    assert_eq!(dir.closest(&target, later, 6).unwrap(), all);
+
+    // A newer record of an old router is current again.
+    dir.bootstrap(floodfill_at(1, now_ms + 26 * hour, now_ms + 27 * hour))
+        .unwrap();
+    assert_eq!(dir.current(), 1);
+    assert_current_index(&dir);
+    let fresh = dir.0.current_floodfills[0];
+    assert!(dir.0.remove(fresh));
+    assert_eq!(dir.current(), 0);
+    assert_current_index(&dir);
 }

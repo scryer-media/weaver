@@ -278,8 +278,7 @@ impl AddressDirectory {
         count: usize,
     ) -> Result<Vec<RouterHash>> {
         self.records.expire(seconds.saturating_mul(1000));
-        weaver_i2p_proto::routing::closest(target, seconds, &self.records.floodfills, count)
-            .map_err(|_| Error::Selection)
+        self.records.closest(target, seconds, count, false)
     }
 
     pub fn tunnel_lookup(

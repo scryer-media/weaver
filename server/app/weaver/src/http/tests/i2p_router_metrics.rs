@@ -15,6 +15,7 @@ pub(super) fn sample_i2p() -> Snapshot {
         inbound: false,
         outbound_only: true,
         known_routers: 101,
+        current_routers: 99,
         tcp_links: 2,
         udp_links: 3,
         sent_bytes: 4,
@@ -220,6 +221,7 @@ fn every_router_sample_has_only_fixed_labels_and_aggregate_values() {
     let mut expected = status("ready", None);
     expected.extend(
         r#"known_routers 101
+current_routers 99
 links{transport="tcp"} 2
 links{transport="udp"} 3
 link_limit{transport="tcp"} 47

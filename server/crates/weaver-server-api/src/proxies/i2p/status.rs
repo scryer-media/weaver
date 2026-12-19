@@ -174,6 +174,8 @@ struct I2pRouterCounters {
     udp_max_links: u16,
     max_destinations: u8,
     known_routers: u64,
+    /// Known routers whose records are within the network's age limit.
+    current_routers: u64,
     tcp_links: u64,
     udp_links: u64,
     sent_bytes: u64,
@@ -258,6 +260,7 @@ impl From<Diagnostics> for I2pRouterCounters {
             udp_max_links: d.settings.udp_links,
             max_destinations: d.settings.addresses,
             known_routers: d.known_routers as u64,
+            current_routers: d.current_routers as u64,
             tcp_links: d.tcp_links as u64,
             udp_links: d.udp_links as u64,
             sent_bytes: d.sent_bytes,

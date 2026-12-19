@@ -945,6 +945,8 @@ metric_families! {
         "Reason the built-in I2P router is blocked (all zero when unblocked).");
     I2P_KNOWN_ROUTERS = ("weaver_i2p_router_known_routers", Gauge, [],
         "Routers known to the built-in I2P router.");
+    I2P_CURRENT_ROUTERS = ("weaver_i2p_router_current_routers", Gauge, [],
+        "Known routers whose records are within the network's age limit.");
     I2P_LINKS = ("weaver_i2p_router_links", Gauge, ["transport"],
         "Established I2P links by transport.");
     I2P_LINK_LIMIT = ("weaver_i2p_router_link_limit", Gauge, ["transport"],

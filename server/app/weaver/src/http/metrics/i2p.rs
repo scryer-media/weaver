@@ -47,6 +47,7 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
 
     let Some(d) = diagnostics else { return };
     out.sample(&f::I2P_KNOWN_ROUTERS, &[], d.known_routers);
+    out.sample(&f::I2P_CURRENT_ROUTERS, &[], d.current_routers);
     out.sample(&f::I2P_LINKS, &[("transport", "tcp")], d.tcp_links);
     out.sample(&f::I2P_LINKS, &[("transport", "udp")], d.udp_links);
     out.sample(

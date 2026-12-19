@@ -130,6 +130,10 @@ impl Verified {
     pub fn is_floodfill(&self) -> bool {
         self.floodfill
     }
+    /// Published within NETWORK_AGE_SECS when it was verified.
+    pub(crate) fn recent(&self) -> bool {
+        self.recent
+    }
     pub fn wire(&self) -> &Bytes {
         self.info.wire()
     }
@@ -168,6 +172,10 @@ struct Entry {
     source: Source,
     floodfill_index: Option<usize>,
     direct_floodfill: bool,
+    // Published within NETWORK_AGE_SECS, as of the last age sweep.
+    current: bool,
+    // The index in the current floodfill list, for a current floodfill.
+    current_index: Option<usize>,
     // Admission order, in memory only. A newer record of the same router
     // keeps the order of the first; an evicted router is admitted afresh.
     admitted: u64,
@@ -194,6 +202,13 @@ struct Records {
     floodfills: Vec<RouterHash>,
     route: Option<crate::Capabilities>,
     direct_floodfills: usize,
+    // The records published within NETWORK_AGE_SECS. Records leave as
+    // they age past it, oldest first, so the sweep never scans.
+    current: BTreeSet<(u64, RouterHash)>,
+    // The current floodfills, ordered as floodfills: the first
+    // current_direct entries are dialable on this generation.
+    current_floodfills: Vec<RouterHash>,
+    current_direct: usize,
     peers: Vec<RouterHash>,
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
@@ -227,6 +242,9 @@ impl Records {
             lookup: lookup::State::new(route.is_some()),
             route,
             direct_floodfills: 0,
+            current: BTreeSet::new(),
+            current_floodfills: Vec::new(),
+            current_direct: 0,
             peers: Vec::with_capacity(limit),
             removed: HashSet::new(),
             dirty: HashSet::new(),
@@ -234,14 +252,104 @@ impl Records {
         })
     }
 
-    fn move_floodfill(&mut self, from: usize, to: usize) {
-        if from != to {
-            self.floodfills.swap(from, to);
-            self.rows
-                .get_mut(&self.floodfills[to])
-                .expect("indexed peer")
-                .floodfill_index = Some(to);
+    fn reindex(&mut self, list: List, moved: impl IntoIterator<Item = (RouterHash, usize)>) {
+        for (hash, i) in moved {
+            let entry = self.rows.get_mut(&hash).expect("indexed peer");
+            match list {
+                List::All => entry.floodfill_index = Some(i),
+                List::Current => entry.current_index = Some(i),
+            }
         }
+    }
+
+    fn list(&mut self, list: List) -> (&mut Vec<RouterHash>, &mut usize) {
+        match list {
+            List::All => (&mut self.floodfills, &mut self.direct_floodfills),
+            List::Current => (&mut self.current_floodfills, &mut self.current_direct),
+        }
+    }
+
+    // Adds a floodfill whose own row is not yet present, keeping the
+    // dialable ones first, and returns its index.
+    fn add_floodfill(&mut self, list: List, hash: RouterHash, direct: bool) -> usize {
+        let (hashes, front) = self.list(list);
+        let last = hashes.len();
+        hashes.push(hash);
+        if !direct {
+            return last;
+        }
+        let i = *front;
+        *front += 1;
+        hashes.swap(i, last);
+        let moved = (i != last).then(|| (hashes[last], last));
+        self.reindex(list, moved);
+        i
+    }
+
+    // Removes the floodfill at `i` after its own row has left.
+    fn remove_floodfill(&mut self, list: List, mut i: usize, direct: bool) {
+        let (hashes, front) = self.list(list);
+        let mut moved = [None, None];
+        if direct {
+            *front -= 1;
+            if *front != i {
+                hashes.swap(*front, i);
+                moved[0] = Some((hashes[i], i));
+            }
+            i = *front;
+        }
+        hashes.swap_remove(i);
+        moved[1] = hashes.get(i).map(|&hash| (hash, i));
+        self.reindex(list, moved.into_iter().flatten());
+    }
+
+    // Demotes the records that aged past NETWORK_AGE_SECS, oldest first.
+    fn age(&mut self, now_ms: u64) {
+        let cutoff = now_ms.saturating_sub(NETWORK_AGE_SECS * 1000);
+        while let Some(&(date, id)) = self.current.first() {
+            if date >= cutoff {
+                break;
+            }
+            self.current.pop_first();
+            let entry = self.rows.get_mut(&id).expect("current row");
+            entry.current = false;
+            let direct = entry.direct_floodfill;
+            if let Some(i) = entry.current_index.take() {
+                self.remove_floodfill(List::Current, i, direct);
+            }
+        }
+    }
+
+    // The nearest floodfills, current ones before any older one. The
+    // older ones only fill what the current ones cannot.
+    fn closest(
+        &self,
+        target: &[u8; 32],
+        seconds: u64,
+        count: usize,
+        direct: bool,
+    ) -> Result<Vec<RouterHash>> {
+        let (current, all) = if direct {
+            (
+                &self.current_floodfills[..self.current_direct],
+                &self.floodfills[..self.direct_floodfills],
+            )
+        } else {
+            (&self.current_floodfills[..], &self.floodfills[..])
+        };
+        let mut peers =
+            routing::closest(target, seconds, current, count).map_err(|_| Error::Selection)?;
+        if peers.len() < count && all.len() > current.len() {
+            let more =
+                routing::closest(target, seconds, all, count).map_err(|_| Error::Selection)?;
+            let room = count - peers.len();
+            peers.extend(
+                more.into_iter()
+                    .filter(|hash| !self.rows[hash].current)
+                    .take(room),
+            );
+        }
+        Ok(peers)
     }
 
     fn remove(&mut self, hash: RouterHash) -> bool {
@@ -256,19 +364,14 @@ impl Records {
         if let Some(moved) = self.peers.get(entry.position) {
             self.rows.get_mut(moved).expect("peer index").position = entry.position;
         }
-        if let Some(mut i) = entry.floodfill_index {
-            if entry.direct_floodfill {
-                self.direct_floodfills -= 1;
-                self.move_floodfill(self.direct_floodfills, i);
-                i = self.direct_floodfills;
-            }
-            self.floodfills.swap_remove(i);
-            if let Some(moved) = self.floodfills.get(i) {
-                self.rows
-                    .get_mut(moved)
-                    .expect("indexed peer")
-                    .floodfill_index = Some(i);
-            }
+        if let Some(i) = entry.floodfill_index {
+            self.remove_floodfill(List::All, i, entry.direct_floodfill);
+        }
+        if entry.current {
+            self.current.remove(&(entry.record.published_ms, hash));
+        }
+        if let Some(i) = entry.current_index {
+            self.remove_floodfill(List::Current, i, entry.direct_floodfill);
         }
         self.dirty.remove(&hash);
         if entry.persisted {
@@ -364,17 +467,17 @@ impl Records {
         if dirty {
             self.dirty.insert(hash);
         }
-        let floodfill_index = record.floodfill.then(|| {
-            let last = self.floodfills.len();
-            self.floodfills.push(hash);
-            if !direct_floodfill {
-                return last;
-            }
-            let i = self.direct_floodfills;
-            self.move_floodfill(i, last);
-            self.direct_floodfills += 1;
-            i
-        });
+        let floodfill_index = record
+            .floodfill
+            .then(|| self.add_floodfill(List::All, hash, direct_floodfill));
+        // Judged at verification; the next age sweep demotes it if it has
+        // aged since.
+        let current = record.recent;
+        let current_index = (current && record.floodfill)
+            .then(|| self.add_floodfill(List::Current, hash, direct_floodfill));
+        if current {
+            self.current.insert(age_key);
+        }
         self.oldest.insert(age_key);
         self.peers.push(hash);
         let admitted = admitted.unwrap_or_else(|| {
@@ -392,6 +495,8 @@ impl Records {
                 persisted,
                 floodfill_index,
                 direct_floodfill,
+                current,
+                current_index,
                 bytes: charge,
             },
         );
@@ -407,7 +512,14 @@ impl Records {
             }
             self.remove(id);
         }
+        self.age(now_ms);
     }
+}
+
+#[derive(Clone, Copy)]
+enum List {
+    All,
+    Current,
 }
 
 /// Persistable router records. There is deliberately no generic public
@@ -427,8 +539,23 @@ impl Directory {
     pub(crate) fn has_direct_floodfill(&self) -> bool {
         self.0.direct_floodfills != 0
     }
+    /// A floodfill dialable on this route and published within
+    /// NETWORK_AGE_SECS, as of the last age sweep.
+    pub(crate) fn has_current_direct_floodfill(&self) -> bool {
+        self.0.current_direct != 0
+    }
     pub fn len(&self) -> usize {
         self.0.rows.len()
+    }
+    /// The routers published within NETWORK_AGE_SECS, as of the last age
+    /// sweep.
+    pub fn current(&self) -> usize {
+        self.0.current.len()
+    }
+    /// Demotes the records that aged past NETWORK_AGE_SECS. Nothing is
+    /// removed or written.
+    pub(crate) fn age(&mut self, now_ms: u64) {
+        self.0.age(now_ms)
     }
     pub fn iter(&self) -> impl Iterator<Item = &Verified> {
         self.0.rows.values().map(|entry| &entry.record)
@@ -482,7 +609,7 @@ impl Directory {
         count: usize,
     ) -> Result<Vec<RouterHash>> {
         self.0.expire(now.0.saturating_mul(1000));
-        routing::closest(target, now.0, &self.0.floodfills, count).map_err(|_| Error::Selection)
+        self.0.closest(target, now.0, count, false)
     }
     pub(crate) fn exploration_peers(
         &mut self,
@@ -497,8 +624,7 @@ impl Directory {
             return Ok(peers);
         }
         // The nearest floodfills can all be unreachable on this route.
-        let direct = &self.0.floodfills[..self.0.direct_floodfills];
-        routing::closest(target, now.0, direct, count).map_err(|_| Error::Selection)
+        self.0.closest(target, now.0, count, true)
     }
     pub fn expire(&mut self, now_ms: u64) {
         self.0.expire(now_ms)
@@ -566,6 +692,9 @@ impl Directory {
         self.0.oldest.clear();
         self.0.floodfills.clear();
         self.0.direct_floodfills = 0;
+        self.0.current.clear();
+        self.0.current_floodfills.clear();
+        self.0.current_direct = 0;
         self.0.peers.clear();
         self.0.dirty.clear();
         self.0.lookup.clear();
@@ -599,4 +728,4 @@ impl AddressDirectory {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -152,6 +152,42 @@ fn a_pass_keeps_up_to_four_hundred_per_source_and_stops_at_one_hundred_from_two(
     assert!(kept.done());
 }
 
+#[test]
+fn twenty_day_old_records_are_kept_but_a_pass_goes_on_to_the_next_source() {
+    let (one, two, three) = (SourceId(1), SourceId(2), SourceId(3));
+    let old = |ids: std::ops::Range<u32>| -> Vec<Verified> {
+        ids.map(|id| Verified::parse(wire(id, NOW - 20 * 86_400_000), NOW).unwrap())
+            .collect()
+    };
+    // 150 and 30 old records from two operators are kept, and the pass
+    // asks the next source.
+    let mut kept = Gather::new(2);
+    assert_eq!(kept.add(one, old(0..150)), 150);
+    assert_eq!(kept.add(two, old(1000..1030)), 30);
+    assert!(kept.enough_sources() && !kept.done());
+    assert_eq!(kept.add(three, signed_range(3000..3099)), 99);
+    assert!(!kept.done());
+    // A current copy of a kept old record counts once it replaces it.
+    assert_eq!(kept.add(three, signed_range(0..1)), 0);
+    assert_eq!((kept.records.len(), kept.current), (279, 100));
+    assert!(kept.done());
+
+    // Old records alone end a pass only past what one source may give,
+    // so the kept records and the next source still fit the reservation.
+    let mut kept = Gather::new(2);
+    assert_eq!(kept.add(one, old(0..PER_FILE as u32)), PER_FILE);
+    assert_eq!(kept.add(two, old(1000..1000 + PER_FILE as u32)), PER_FILE);
+    assert!(kept.done() && kept.current == 0);
+    let mut kept = Gather::new(2);
+    kept.add(one, old(0..PER_FILE as u32));
+    kept.add(two, old(1000..1001));
+    assert!(kept.done());
+    let mut kept = Gather::new(2);
+    kept.add(one, old(0..PER_FILE as u32 - 1));
+    kept.add(two, old(1000..1001));
+    assert!(!kept.done());
+}
+
 // Rebuild the signed fixture from stable record bytes and ZIP32 metadata
 // instead of embedding hundreds of kilobytes of archived records.
 fn full_archive() -> (FullArchive, [Signer; 1], Vec<Verified>) {

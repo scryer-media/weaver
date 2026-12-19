@@ -24,7 +24,7 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
     let schema = schema();
     for document in [
         "{ i2pRouterSettings { inheritInbound inboundKib outboundKib memoryMib tcpMaxLinks udpMaxLinks maxAddresses socketCeiling ipv4 ipv6 listenPort reachability publicEndpoint dnsProfileId relay {family sharePercent maxTunnels stopAfterMs} } }",
-        "{ i2pRouterStatus {state reason supported outboundOnly sourceIssues {position reason} counters {knownRouters tcpLinks udpLinks sentBytes acceptedBytes discardedBytes memory {class highWaterBytes refusals}}} }",
+        "{ i2pRouterStatus {state reason supported outboundOnly sourceIssues {position reason} counters {knownRouters currentRouters tcpLinks udpLinks sentBytes acceptedBytes discardedBytes memory {class highWaterBytes refusals}}} }",
         "{ i2pBootstrap { sources su3Sha256 signers {name modulusBase64 addedAt} } }",
         "{ i2pNames(limit:8){items {name addressBase64} more} }",
         r#"{ previewI2pList(json:"{}") {sha256} }"#,
