@@ -325,8 +325,10 @@ impl StateLoop {
                         a.retry.failed(env.now())
                     }
                 } else if self.directory_stalled(env.now()) {
-                    // A valid import may contain only the same offline peers.
-                    a.retry.at = Some(env.now() + Duration::from_secs(300));
+                    // A valid import may contain only the same offline
+                    // peers; a longer failure back-off is kept.
+                    let stalled = env.now() + Duration::from_secs(300);
+                    a.retry.at = a.retry.at.max(Some(stalled));
                 }
             }
         }

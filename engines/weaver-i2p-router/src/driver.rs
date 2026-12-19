@@ -530,18 +530,29 @@ impl<'a> Active<'a> {
         // A record the directory refuses is skipped and counted; it never
         // ends the import of the records after it.
         let mut added = 0;
+        let current = self.current();
         batch.apply(|record| match self.directory.bootstrap(record) {
             Ok(changed) => added += usize::from(changed),
             Err(error) => report.skipped.add(bootstrap::Skip::of(&error)),
         });
         check(&self.caps, self.generation)?;
-        self.retry = Retry {
-            complete: true,
-            at: self
-                .needs_seed()
-                .then(|| env.now() + Duration::from_secs(300)),
-            ..Default::default()
-        };
+        if !self.needs_seed() {
+            self.retry = Retry {
+                complete: true,
+                ..Default::default()
+            };
+        } else if self.current() > current {
+            self.retry = Retry {
+                complete: true,
+                at: Some(env.now() + Duration::from_secs(300)),
+                ..Default::default()
+            };
+        } else {
+            // A pass that adds no current record is not progress: the
+            // sources are asked again on the failure back-off.
+            self.retry.complete = true;
+            self.retry.failed(env.now());
+        }
         self.progress.imported(
             added,
             report,

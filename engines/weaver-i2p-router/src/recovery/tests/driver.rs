@@ -130,6 +130,46 @@ async fn a_reseed_is_imported_and_counted_whether_its_records_are_fresh_or_days_
     }
 }
 
+/// The wait a reseed pass leaves before the next one, seeded `age_ms`
+/// after the archive's time, over `passes` passes.
+async fn reseed_waits(age_ms: u64, passes: usize) -> Vec<Duration> {
+    let mut lab = Lab::new();
+    lab.sim
+        .advance(Duration::from_millis(NOW - super::NOW * 1000 + age_ms));
+    let mut router = driver(&lab, &[1, 2], lab.db.clone());
+    let mut active = router
+        .start(&mut lab.env, Limits::default(), false)
+        .await
+        .unwrap();
+    let mut waits = Vec::new();
+    for _ in 0..passes {
+        assert!(matches!(
+            active.seed(&lab.env, &[signer()]).await.unwrap(),
+            Seed::Imported { .. }
+        ));
+        let now = crate::Env::now(&lab.env);
+        let Seed::Waiting(at) = active.seed(&lab.env, &[signer()]).await.unwrap() else {
+            panic!("no wait after a pass");
+        };
+        waits.push(at - now);
+        lab.sim.advance(at - now);
+    }
+    waits
+}
+
+#[tokio::test]
+async fn a_reseed_that_adds_no_current_record_backs_off_until_one_does() {
+    // Two-day-old records are kept but are not current: each pass waits
+    // twice as long as the one before, up to thirty minutes.
+    let waits = reseed_waits(2 * 86_400_000, 8).await;
+    let expected = [30, 60, 120, 240, 480, 960, 1800, 1800];
+    assert_eq!(waits, expected.map(Duration::from_secs));
+    // A pass that adds current records waits the usual five minutes and
+    // starts the back-off over; the same records again add nothing.
+    let expected = [300, 30, 60, 120];
+    assert_eq!(reseed_waits(0, 4).await, expected.map(Duration::from_secs));
+}
+
 /// What a seed attempt does once the directory holds sixty dialable
 /// floodfills published `age_ms` ago.
 async fn seed_after_records_aged(age_ms: u64) -> (Seed, crate::driver::Diagnostics) {
