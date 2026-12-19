@@ -361,20 +361,7 @@ pub enum Source {
 }
 
 /// The transport a dial to a router uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Transport {
-    Ntcp2,
-    Ssu2,
-}
-
-impl Transport {
-    pub(crate) fn other(self) -> Self {
-        match self {
-            Self::Ntcp2 => Self::Ssu2,
-            Self::Ssu2 => Self::Ntcp2,
-        }
-    }
-}
+pub(crate) use crate::events::Transport;
 
 struct Entry {
     record: Verified,
@@ -848,9 +835,17 @@ impl Directory {
     pub(crate) fn current_floodfills(&self) -> usize {
         self.0.floodfills[List::Current as usize].any.len()
     }
+    /// Every known floodfill, current or not.
+    pub fn floodfills(&self) -> usize {
+        self.0.floodfills[List::All as usize].any.len()
+    }
     /// The oldest publication date hop selection draws from.
     pub(crate) fn hop_cutoff(&self) -> u64 {
         self.0.window.hops_ms
+    }
+    /// The oldest publication date a floodfill lookup prefers.
+    pub(crate) fn floodfill_cutoff(&self) -> u64 {
+        self.0.window.floodfills_ms
     }
     /// Demotes the records that aged past NETWORK_AGE_SECS. Nothing is
     /// removed or written.

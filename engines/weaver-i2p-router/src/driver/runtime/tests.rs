@@ -36,6 +36,33 @@ impl Env for Clock {
     fn fill(&mut self, out: &mut [u8]) {
         self.0.lock().unwrap().fill(out)
     }
+    fn emit(&self, event: &crate::events::Event) {
+        self.0.lock().unwrap().emit(event)
+    }
+}
+
+impl Clock {
+    /// Each dial that ended since the last call: transport, attempt and
+    /// whether it linked.
+    fn dials(&self) -> Vec<(crate::events::Transport, crate::events::Attempt, bool)> {
+        use crate::events::{Dial, Event, Link};
+        let events = self.0.lock().unwrap().events();
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Link(Link::Dialed {
+                    transport,
+                    attempt,
+                    result,
+                    ..
+                }) => Some((transport, attempt, result == Dial::Linked)),
+                Event::Link(Link::Dialing { .. } | Link::Ended { .. })
+                | Event::Reseed(_)
+                | Event::NetDb(_)
+                | Event::Build(_) => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -249,9 +276,9 @@ impl Env for Sourceless {
             self.clock.fill(out);
         }
     }
-    fn check_random(&mut self) -> std::io::Result<()> {
+    fn check_random(&mut self) -> std::result::Result<(), crate::RandomUnavailable> {
         if self.random_failed() {
-            return Err(std::io::Error::other("no source"));
+            return Err(crate::RandomUnavailable);
         }
         Ok(())
     }
@@ -1008,9 +1035,10 @@ async fn a_link_dial_never_shapes_hop_history() {
     // The failed dial backs the dialer off the peer and is no tunnel
     // failure.
     assert!(state.links.connecting.is_empty());
-    let dials = active.tcp.shared.metrics.dials();
-    assert_eq!(dials.ntcp2.first_failed, 1);
-    assert_eq!(dials.ntcp2.first_succeeded + dials.ssu2.first_failed, 0);
+    {
+        use crate::events::{Attempt::First, Transport::Ntcp2};
+        assert_eq!(clock.dials(), [(Ntcp2, First, false)]);
+    }
     assert!(state.links.banned(peer, clock.now()));
     assert_eq!(active.run.profile(&peer, seconds(&clock)), None);
     // A link that comes up clears the back-off and is no tunnel success.
@@ -1069,7 +1097,7 @@ async fn a_dial_that_fails_after_its_entry_aged_out_still_backs_the_router_off()
         assert!(
             state
                 .links
-                .dial_failed(peer, transport, &active.tcp.shared.metrics)
+                .dial_failed(peer, transport, crate::events::LinkError::Closed, &clock)
         );
     }
 }
@@ -1634,13 +1662,16 @@ async fn a_router_with_dead_ssu2_is_reached_over_ntcp2_on_fallback_and_then_dire
         active.directory().worked(&peer.hash),
         Some(crate::directory::Transport::Ntcp2)
     );
-    let dials = active.tcp.shared.metrics.dials();
-    assert_eq!(dials.ssu2.first_failed, 1);
-    assert_eq!(dials.ntcp2.fallback_succeeded, 1);
-    assert_eq!(
-        dials.ssu2.first_succeeded + dials.ntcp2.first_succeeded + dials.ntcp2.fallback_failed,
-        0
-    );
+    {
+        use crate::events::{
+            Attempt::{Fallback, First},
+            Transport::{Ntcp2, Ssu2},
+        };
+        assert_eq!(
+            clock.dials(),
+            [(Ssu2, First, false), (Ntcp2, Fallback, true)]
+        );
+    }
     // The next dial goes straight to NTCP2 and sends nothing over SSU2.
     let mut state = StateLoop::new(clock.now());
     state.dial(&active, &mut clock, &mut hubs, vec![peer.hash]);

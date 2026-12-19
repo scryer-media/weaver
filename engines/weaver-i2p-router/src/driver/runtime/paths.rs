@@ -9,13 +9,6 @@ mod deferred;
 mod probes;
 
 const RENEW: Duration = Duration::from_secs(90);
-/// With `WEAVER_I2P_TRACE_BUILDS=1` each finished tunnel build prints one
-/// line: direction, pool, hop count, the transport of the hop next to us,
-/// how long it took, and whether it was built, refused (each refusing
-/// hop's position and class) or went unanswered. No router is named.
-static TRACE_BUILDS: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| std::env::var("WEAVER_I2P_TRACE_BUILDS").as_deref() == Ok("1"));
-
 /// Sample only this address's traffic, separately by direction. Builds
 /// in one renewal burst share a sample but get independent wire options.
 struct Demand {
@@ -57,6 +50,7 @@ struct Build {
     started: Instant,
     hops: Vec<RouterHash>,
     refused: Option<recovery::Replies>,
+    near: crate::events::Near,
 }
 
 impl Build {
@@ -95,44 +89,40 @@ impl Build {
         }
     }
 
-    /// Each hop that refused an unbuilt tunnel, and its refusal's class.
-    /// A tunnel that timed out names no hop.
-    fn trace(
-        &self,
-        built: bool,
-        ms: u32,
-        exploratory: bool,
-        directory: &crate::directory::Directory,
-    ) {
-        use std::fmt::Write;
-        let near = if self.inbound {
-            self.hops.last()
-        } else {
-            self.hops.first()
-        };
-        let mut outcome = String::new();
-        if built {
-            outcome.push_str("built");
+    /// What the build came to, as an event.
+    fn event(&self, built: bool, ms: u32, pool: crate::events::Pool) -> crate::events::Event {
+        let result = if built {
+            crate::events::Built::Built
         } else if let Some(replies) = self.refused {
-            outcome.push_str("refused");
-            for (hop, class) in replies.refusals() {
-                let at = self
-                    .hops
-                    .iter()
-                    .position(|h| *h == hop)
-                    .map_or(0, |i| i + 1);
-                let _ = write!(outcome, " hop{at}={class:?}");
-            }
+            // The first refusal in path order.
+            replies
+                .refusals()
+                .filter_map(|(hop, class)| {
+                    let at = self.hops.iter().position(|h| *h == hop)?;
+                    Some((at, class))
+                })
+                .min_by_key(|&(at, _)| at)
+                .map_or(crate::events::Built::Unanswered, |(at, class)| {
+                    crate::events::Built::Refused {
+                        at: u8::try_from(at + 1).unwrap_or(u8::MAX),
+                        class,
+                    }
+                })
         } else {
-            outcome.push_str("unanswered");
-        }
-        eprintln!(
-            "i2p build {} {} hops={} near={:?} ms={ms} {outcome}",
-            if self.inbound { "inbound" } else { "outbound" },
-            if exploratory { "exploratory" } else { "client" },
-            self.hops.len(),
-            near.and_then(|h| directory.worked(h)),
-        );
+            crate::events::Built::Unanswered
+        };
+        crate::events::Event::Build(crate::events::Build {
+            direction: if self.inbound {
+                crate::events::Direction::Inbound
+            } else {
+                crate::events::Direction::Outbound
+            },
+            pool,
+            hops: u8::try_from(self.hops.len()).unwrap_or(u8::MAX),
+            near: self.near,
+            ms,
+            result,
+        })
     }
 
     fn declined(&self, built: bool) -> impl Iterator<Item = (RouterHash, recovery::Decline)> {
@@ -174,6 +164,8 @@ struct Selection {
     hops: Vec<RouterHash>,
     inbound: bool,
     expires: Instant,
+    /// The hop next to us had no link when it was chosen.
+    dialled: bool,
 }
 pub(super) struct Paths {
     pub address: Option<Address>,
@@ -341,9 +333,15 @@ impl Paths {
                 .saturating_duration_since(b.started)
                 .as_millis()
                 .min(u32::MAX as u128) as u32;
-            if *TRACE_BUILDS {
-                b.trace(success, elapsed, self.owner == Owner::Router, &a.directory);
-            }
+            env.emit(&b.event(
+                success,
+                elapsed,
+                if self.owner == Owner::Router {
+                    crate::events::Pool::Exploratory
+                } else {
+                    crate::events::Pool::Client
+                },
+            ));
             for (hop, outcome) in b.outcomes(success, elapsed) {
                 a.run.observe(&a.directory, hop, seconds, outcome)?;
             }
@@ -555,7 +553,9 @@ impl Paths {
                 a.progress.selection_misses = a.progress.selection_misses.saturating_add(1);
                 return Ok(());
             };
+            let near = if inbound { peers.last() } else { peers.first() };
             self.selected = Some(Selection {
+                dialled: near.is_some_and(|p| !links.ports.contains_key(&p.hash())),
                 hops: peers.iter().map(|p| p.hash()).collect(),
                 inbound,
                 expires: now + Duration::from_secs(30),
@@ -600,12 +600,22 @@ impl Paths {
             .tunnels
             .build_routed(env, self.owner, &peers, route, &mut link, demand)
         {
+            let near = if inbound { last } else { first };
+            let near = match links.ports.get(&near) {
+                _ if selection.dialled => crate::events::Near::Dialled,
+                Some(port) if port.udp.is_some() => {
+                    crate::events::Near::Linked(crate::events::Transport::Ssu2)
+                }
+                Some(_) => crate::events::Near::Linked(crate::events::Transport::Ntcp2),
+                None => crate::events::Near::Dialled,
+            };
             self.builds.push(Build {
                 id,
                 inbound,
                 hops: selection.hops,
                 refused: None,
                 started: now,
+                near,
             });
             self.due = now + Duration::from_millis(250);
         }
@@ -783,6 +793,7 @@ fn a_build_credits_every_hop_a_refusal_one_hop_and_silence_a_share_of_each() {
         started: Instant::now(),
         hops: vec![a, b, c],
         refused: None,
+        near: crate::events::Near::Dialled,
     };
     use recovery::Decline::{Bandwidth, Critical};
     let built = Outcome::Built { ms: 40 };

@@ -36,8 +36,6 @@ pub(crate) struct Links {
     resend_bytes: AtomicU64,
     handshake_resends: AtomicU64,
     handshake_resend_bytes: AtomicU64,
-    // Indexed by `dial_slot`.
-    dials: [AtomicU64; 8],
     tcp_framing: AtomicU64,
     udp_framing: AtomicU64,
     pub(crate) direct_directory: Totals,
@@ -67,27 +65,6 @@ impl Links {
             self.handshake_resends.load(Relaxed),
             self.handshake_resend_bytes.load(Relaxed),
         )
-    }
-    /// A dial on `transport` ended. `fallback` is a dial made after the
-    /// other transport failed.
-    pub(crate) fn dialed(&self, transport: crate::directory::Transport, fallback: bool, ok: bool) {
-        self.dials[dial_slot(transport, fallback, ok)].fetch_add(1, Relaxed);
-    }
-    pub(crate) fn dials(&self) -> Dials {
-        use crate::directory::Transport;
-        let read = |transport| {
-            let at = |fallback, ok| self.dials[dial_slot(transport, fallback, ok)].load(Relaxed);
-            DialOutcomes {
-                first_succeeded: at(false, true),
-                first_failed: at(false, false),
-                fallback_succeeded: at(true, true),
-                fallback_failed: at(true, false),
-            }
-        };
-        Dials {
-            ntcp2: read(Transport::Ntcp2),
-            ssu2: read(Transport::Ssu2),
-        }
     }
     // Count bytes added by sealing at the frame boundary, even when a
     // later write fails. Never infer overhead from unrelated wire totals.
@@ -235,7 +212,13 @@ impl IssueReason {
             },
             Failure::Envelope(Su3::Expired) => Self::Expired,
             Failure::Envelope(Su3::WrongSigner) => Self::WrongSigner,
-            Failure::Envelope(_) => Self::InvalidEnvelope,
+            Failure::Envelope(
+                Su3::TooLarge
+                | Su3::InvalidHeader
+                | Su3::InvalidLength
+                | Su3::InvalidSignature
+                | Su3::InvalidTimestamp,
+            ) => Self::InvalidEnvelope,
             Failure::Archive => Self::InvalidArchive,
             Failure::Limit => Self::Limit,
             Failure::Empty => Self::Empty,
@@ -629,23 +612,6 @@ impl BuildRefusals {
     }
 }
 
-/// How the dials on one transport ended.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct DialOutcomes {
-    /// A router's first dial in a pass, on this transport.
-    pub first_succeeded: u64,
-    pub first_failed: u64,
-    /// The dial on this transport after the other one failed.
-    pub fallback_succeeded: u64,
-    pub fallback_failed: u64,
-}
-
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Dials {
-    pub ntcp2: DialOutcomes,
-    pub ssu2: DialOutcomes,
-}
-
 /// What a destination's lease set lookups and publications came to.
 /// Lookups count each floodfill query; publications count each round of
 /// stores, which one acknowledgement confirms.
@@ -883,14 +849,6 @@ impl Totals {
             discarded: self.discarded.load(Relaxed),
         }
     }
-}
-
-fn dial_slot(transport: crate::directory::Transport, fallback: bool, ok: bool) -> usize {
-    let transport = match transport {
-        crate::directory::Transport::Ntcp2 => 0,
-        crate::directory::Transport::Ssu2 => 4,
-    };
-    transport + usize::from(fallback) * 2 + usize::from(ok)
 }
 
 /// One step of a lease set lookup or publication.

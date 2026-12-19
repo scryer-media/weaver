@@ -253,7 +253,7 @@ pub(super) enum Event {
         Box<std::result::Result<Link, tcp::Error>>,
     ),
     Read(RouterHash, Box<Socket>, Option<Input>),
-    Closed(RouterHash),
+    Closed(RouterHash, crate::events::LinkError),
     Verified(usize, Option<(Verified, Charge)>),
     Lookup(RouterHash, usize, Option<lookup::Checked<lookup::Direct>>),
     Seed(std::result::Result<crate::Routed<bootstrap::Batch>, bootstrap::Error>),
@@ -269,16 +269,21 @@ pub(super) struct Socket {
 }
 
 impl Socket {
-    async fn turn(&mut self, env: &impl Env) -> Result<Option<Input>> {
+    /// The next frame, or why the link ended.
+    async fn turn(
+        &mut self,
+        env: &impl Env,
+    ) -> std::result::Result<Option<Input>, crate::events::LinkError> {
+        use crate::events::{LinkError, Termination};
         loop {
             let deadline = self.last + Duration::from_secs(180);
             let writing = self.link.writing();
             let wake = self.write_deadline.unwrap_or(self.ping).min(deadline);
             if writing && env.now() >= wake {
-                return Err(tcp::Error::Expired.into());
+                return Err(LinkError::Expired);
             }
             if env.now() >= deadline {
-                return Err(tcp::Error::Expired.into());
+                return Err(LinkError::Idle);
             }
             let paused = !self.backlog.is_empty();
             tokio::select! {
@@ -290,29 +295,36 @@ impl Socket {
                         self.link.progress_frame(env, true).await
                     }
                 }, if !paused || writing => {
-                    let frame = result?;
+                    let frame = result.map_err(|e| LinkError::of_tcp(&e))?;
                     match &frame {
-                        Some((body, _)) if body.terminated() => return Err(tcp::Error::Closed.into()),
+                        Some((body, _)) if body.terminated() => {
+                            return Err(LinkError::Terminated(
+                                body.termination().unwrap_or(Termination::Normal),
+                            ));
+                        }
                         None => self.write_deadline = None,
                         _ => {}
                     }
                     return Ok(frame)
                 }
                 _=self.port.wake.notified(),if !writing=>{},
-                _=wait(env.now(),Some(wake))=>{if writing {return Err(tcp::Error::Expired.into());}}
+                _=wait(env.now(),Some(wake))=>{if writing {return Err(LinkError::Expired);}}
             }
-            if self.port.queue_tcp(&mut self.link, env.now())? {
+            if self
+                .port
+                .queue_tcp(&mut self.link, env.now())
+                .map_err(|_| LinkError::Route)?
+            {
                 self.last = env.now();
             } else if env.now() >= self.ping {
-                if let Err(error) = self
-                    .link
-                    .queue(&[Block::DateTime((tcp::wall(env)? / 1000) as u32)])
-                {
+                if let Err(error) = self.link.queue(&[Block::DateTime(
+                    (tcp::wall(env).map_err(|_| LinkError::Date)? / 1000) as u32,
+                )]) {
                     if matches!(error, tcp::Error::Budget(_)) {
                         self.ping = env.now() + Duration::from_secs(15);
                         continue;
                     }
-                    return Err(error.into());
+                    return Err(LinkError::of_tcp(&error));
                 }
             } else {
                 continue;
@@ -463,13 +475,38 @@ pub(super) struct Dial {
     pub fallback: bool,
 }
 
+impl Dial {
+    fn attempt(self) -> crate::events::Attempt {
+        if self.fallback {
+            crate::events::Attempt::Fallback
+        } else {
+            crate::events::Attempt::First
+        }
+    }
+    /// The dial ended on `transport`.
+    pub(super) fn ended(
+        self,
+        transport: crate::directory::Transport,
+        result: crate::events::Dial,
+        env: &impl Env,
+    ) {
+        let ms = env.now().saturating_duration_since(self.since).as_millis();
+        env.emit(&crate::events::Event::Link(crate::events::Link::Dialed {
+            transport,
+            attempt: self.attempt(),
+            ms: u32::try_from(ms).unwrap_or(u32::MAX),
+            result,
+        }));
+    }
+}
+
 impl Links {
     pub fn resume<E: Env + Sync>(&self, mut socket: Box<Socket>, env: E) {
         self.jobs.push(Box::pin(async move {
             let peer = socket.link.peer();
             match socket.turn(&env).await {
                 Ok(items) => Event::Read(peer, socket, items),
-                Err(_) => Event::Closed(peer),
+                Err(reason) => Event::Closed(peer, reason),
             }
         }))
     }
@@ -594,11 +631,12 @@ impl Links {
         &mut self,
         peer: RouterHash,
         tried: crate::directory::Transport,
-        metrics: &crate::driver::metrics::Links,
+        reason: crate::events::LinkError,
+        env: &impl Env,
     ) -> bool {
         let dial = self.connecting.remove(&peer);
         if let Some(dial) = dial {
-            metrics.dialed(tried, dial.fallback, false);
+            dial.ended(tried, crate::events::Dial::Failed(reason), env);
         }
         if self.ports.contains_key(&peer) {
             return false;
@@ -616,11 +654,25 @@ impl Links {
         &self,
         peer: &RouterHash,
         transport: crate::directory::Transport,
-        metrics: &crate::driver::metrics::Links,
+        env: &impl Env,
     ) {
         if let Some(dial) = self.connecting.get(peer) {
-            metrics.dialed(transport, dial.fallback, true);
+            dial.ended(transport, crate::events::Dial::Linked, env);
         }
+    }
+    /// Starts a dial to `peer` on `transport`.
+    pub fn dialing(
+        &mut self,
+        peer: RouterHash,
+        dial: Dial,
+        transport: crate::directory::Transport,
+        env: &impl Env,
+    ) {
+        self.connecting.insert(peer, dial);
+        env.emit(&crate::events::Event::Link(crate::events::Link::Dialing {
+            transport,
+            attempt: dial.attempt(),
+        }));
     }
     pub fn banned(&self, peer: RouterHash, now: Instant) -> bool {
         self.attempts

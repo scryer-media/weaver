@@ -19,6 +19,7 @@
 pub(super) mod catalog;
 pub(super) mod encode;
 mod i2p;
+mod i2p_events;
 mod render;
 mod torrent_services;
 mod torrent_swarm;
@@ -39,6 +40,8 @@ use weaver_server_core::{Database, SchedulerHandle};
 
 #[cfg(test)]
 pub(super) use encode::{Encoder, escape_prometheus_label_value};
+#[cfg(test)]
+pub(super) use i2p_events::FAMILIES as I2P_EVENT_FAMILIES;
 pub(super) use render::PrometheusRenderInput;
 #[cfg(test)]
 pub(super) use render::{

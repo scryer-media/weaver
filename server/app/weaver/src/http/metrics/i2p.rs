@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{catalog as f, encode::Encoder};
+use super::{catalog as f, encode::Encoder, i2p_events::render_events};
+use weaver_server_core::proxies::network_metrics::i2p::events;
 use weaver_server_core::proxies::network_metrics::i2p::{
-    Class, DialOutcomes, Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment,
-    Reason, Snapshot, Ssu2Discard, State,
+    Class, Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, Reason, Snapshot,
+    Ssu2Discard, State,
 };
 
 // Derive the full label set and the exhaustive match together. A new router
@@ -36,7 +37,15 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     });
     let reason = match *state {
         State::Blocked(reason) => Some(reason),
-        _ => None,
+        State::Off
+        | State::Idle
+        | State::Bootstrapping
+        | State::Connecting
+        | State::Building
+        | State::Ready
+        | State::Degraded
+        | State::RouteDown
+        | State::Stopping => None,
     };
     indicator!(out, &f::I2P_BLOCKED_REASON, "reason", reason, {
         Reason::NeedsSources => "needs_sources",
@@ -48,9 +57,27 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         Reason::RandomUnavailable => "random_unavailable",
     });
 
+    render_events(out, &events::EVENTS);
+
     let Some(d) = diagnostics else { return };
     out.sample(&f::I2P_KNOWN_ROUTERS, &[], d.known_routers);
     out.sample(&f::I2P_CURRENT_ROUTERS, &[], d.current_routers);
+    out.sample(&f::I2P_FLOODFILLS, &[("window", "all")], d.floodfills);
+    out.sample(
+        &f::I2P_FLOODFILLS,
+        &[("window", "current")],
+        d.current_floodfills,
+    );
+    out.sample(
+        &f::I2P_SELECTION_CUTOFF,
+        &[("list", "hops")],
+        d.hop_cutoff_ms / 1000,
+    );
+    out.sample(
+        &f::I2P_SELECTION_CUTOFF,
+        &[("list", "floodfills")],
+        d.floodfill_cutoff_ms / 1000,
+    );
     out.sample(&f::I2P_LINKS, &[("transport", "tcp")], d.tcp_links);
     out.sample(&f::I2P_LINKS, &[("transport", "udp")], d.udp_links);
     out.sample(
@@ -158,30 +185,6 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
             &[("reason", label)],
             d.ssu2_discards.get(reason),
         );
-    }
-    for (transport, dials) in [("ntcp2", &d.dials.ntcp2), ("ssu2", &d.dials.ssu2)] {
-        let DialOutcomes {
-            first_succeeded,
-            first_failed,
-            fallback_succeeded,
-            fallback_failed,
-        } = *dials;
-        for (attempt, result, count) in [
-            ("first", "success", first_succeeded),
-            ("first", "failed", first_failed),
-            ("fallback", "success", fallback_succeeded),
-            ("fallback", "failed", fallback_failed),
-        ] {
-            out.sample(
-                &f::I2P_DIALS,
-                &[
-                    ("transport", transport),
-                    ("attempt", attempt),
-                    ("result", result),
-                ],
-                count,
-            );
-        }
     }
     out.sample(&f::I2P_MAINTENANCE_WAKEUPS, &[], d.maintenance_wakeups);
 

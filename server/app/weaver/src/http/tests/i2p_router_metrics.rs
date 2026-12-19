@@ -3,9 +3,9 @@
 
 use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
-    BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, DialOutcomes, Dials, Discards,
-    Drops, FragmentExpiries, Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters,
-    Skipped, Snapshot, Ssu2Discards, State, StreamEvents, Usage,
+    BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, Discards, Drops, FragmentExpiries,
+    Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot,
+    Ssu2Discards, State, StreamEvents, Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -17,6 +17,10 @@ pub(super) fn sample_i2p() -> Snapshot {
         outbound_only: true,
         known_routers: 101,
         current_routers: 99,
+        floodfills: 61,
+        current_floodfills: 58,
+        hop_cutoff_ms: 1_700_000_000_999,
+        floodfill_cutoff_ms: 1_700_000_500_000,
         tcp_links: 2,
         udp_links: 3,
         sent_bytes: 4,
@@ -36,20 +40,6 @@ pub(super) fn sample_i2p() -> Snapshot {
             std::array::from_fn(|i| 401 + i as u64),
             std::array::from_fn(|i| 421 + i as u64),
         )),
-        dials: Dials {
-            ntcp2: DialOutcomes {
-                first_succeeded: 221,
-                first_failed: 222,
-                fallback_succeeded: 223,
-                fallback_failed: 224,
-            },
-            ssu2: DialOutcomes {
-                first_succeeded: 225,
-                first_failed: 226,
-                fallback_succeeded: 227,
-                fallback_failed: 228,
-            },
-        },
         build_refusals: BuildRefusals {
             probabilistic: 231,
             transient: 232,
@@ -193,8 +183,15 @@ fn samples(router: Option<&Snapshot>) -> Vec<String> {
     input.i2p = router;
     let rendered = metrics::render_prometheus_metrics_input(&input);
     assert_valid_prometheus_exposition(&rendered);
+    // The event families count the process's router and have their own
+    // tests; these compare the snapshot's series.
     rendered
         .lines()
+        .filter(|line| {
+            !metrics::I2P_EVENT_FAMILIES
+                .iter()
+                .any(|family| line.starts_with(family.name))
+        })
         .filter_map(|line| line.strip_prefix("weaver_i2p_router_"))
         .map(str::to_owned)
         .collect()
@@ -289,6 +286,10 @@ fn every_router_sample_has_only_fixed_labels_and_aggregate_values() {
     expected.extend(
         r#"known_routers 101
 current_routers 99
+floodfills{window="all"} 61
+floodfills{window="current"} 58
+selection_cutoff_seconds{list="hops"} 1700000000
+selection_cutoff_seconds{list="floodfills"} 1700000500
 links{transport="tcp"} 2
 links{transport="udp"} 3
 link_limit{transport="tcp"} 47
@@ -348,14 +349,6 @@ ssu2_fragment_discards_total{reason="expired"} 441
 ssu2_fragment_discards_total{reason="displaced"} 442
 ssu2_fragment_discards_total{reason="memory"} 443
 ssu2_fragment_discards_total{reason="invalid"} 444
-dials_total{transport="ntcp2",attempt="first",result="success"} 221
-dials_total{transport="ntcp2",attempt="first",result="failed"} 222
-dials_total{transport="ntcp2",attempt="fallback",result="success"} 223
-dials_total{transport="ntcp2",attempt="fallback",result="failed"} 224
-dials_total{transport="ssu2",attempt="first",result="success"} 225
-dials_total{transport="ssu2",attempt="first",result="failed"} 226
-dials_total{transport="ssu2",attempt="fallback",result="success"} 227
-dials_total{transport="ssu2",attempt="fallback",result="failed"} 228
 maintenance_wakeups_total 9
 relayed_tunnels 10
 relay_requests_total{result="accepted"} 11

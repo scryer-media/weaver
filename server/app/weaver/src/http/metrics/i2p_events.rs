@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The built-in router's events, as the host counted them. Each label value
+// is spelled by one exhaustive match, so a new event variant cannot be
+// exported until it has a public spelling. Every series is written, zero
+// or not, so the set of series never depends on what happened.
+
+use super::{catalog as f, encode::Encoder};
+use weaver_server_core::proxies::network_metrics::i2p::events::{
+    Admission, Attempt, Built, DURATION_BOUNDS_MS, Decline, Dial, Direction, Events, Histogram,
+    IssueReason, Label, LinkError, Lookup, LookupKind, Near, Pass, Pool, RecordSource, Refusal,
+    Termination, Transport, admissions, build_results, dial_results, lookup_results,
+};
+
+pub(super) fn transport(value: Transport) -> &'static str {
+    match value {
+        Transport::Ntcp2 => "ntcp2",
+        Transport::Ssu2 => "ssu2",
+    }
+}
+
+pub(super) fn attempt(value: Attempt) -> &'static str {
+    match value {
+        Attempt::First => "first",
+        Attempt::Fallback => "fallback",
+    }
+}
+
+pub(super) fn termination(value: Termination) -> &'static str {
+    match value {
+        Termination::Normal => "terminated_normal",
+        Termination::Received => "terminated_received",
+        Termination::Idle => "terminated_idle",
+        Termination::Shutdown => "terminated_shutdown",
+        Termination::DataAead => "terminated_data_aead",
+        Termination::Options => "terminated_options",
+        Termination::SignatureType => "terminated_signature_type",
+        Termination::ClockSkew => "terminated_clock_skew",
+        Termination::Padding => "terminated_padding",
+        Termination::Framing => "terminated_framing",
+        Termination::Payload => "terminated_payload",
+        Termination::Request => "terminated_request",
+        Termination::Created => "terminated_created",
+        Termination::Confirmed => "terminated_confirmed",
+        Termination::Timeout => "terminated_timeout",
+        Termination::RecordSignature => "terminated_record_signature",
+        Termination::StaticKey => "terminated_static_key",
+        Termination::Banned => "terminated_banned",
+        Termination::Token => "terminated_token",
+        Termination::Limits => "terminated_limits",
+        Termination::Version => "terminated_version",
+        Termination::Network => "terminated_network",
+        Termination::Replaced => "terminated_replaced",
+        Termination::Unknown(_) => "terminated_unknown",
+    }
+}
+
+pub(super) fn link_error(value: LinkError) -> &'static str {
+    match value {
+        LinkError::Route => "route",
+        LinkError::Address => "address",
+        LinkError::Busy => "busy",
+        LinkError::Worker => "worker",
+        LinkError::Budget => "budget",
+        LinkError::Expired => "expired",
+        LinkError::Closed => "closed",
+        LinkError::Io => "io",
+        LinkError::Limits => "limits",
+        LinkError::Signature => "signature",
+        LinkError::Identity => "identity",
+        LinkError::Network => "network",
+        LinkError::Date => "date",
+        LinkError::Replay => "replay",
+        LinkError::EarlyData => "early_data",
+        LinkError::Handshake => "handshake",
+        LinkError::Frame => "frame",
+        LinkError::Send => "send",
+        LinkError::Packet => "packet",
+        LinkError::Full => "full",
+        LinkError::Negotiation => "negotiation",
+        LinkError::Data => "data",
+        LinkError::Unstarted => "unstarted",
+        LinkError::Introduction => "introduction",
+        LinkError::Idle => "idle",
+        LinkError::Replaced => "replaced",
+        LinkError::Shutdown => "shutdown",
+        LinkError::Terminated(reason) => termination(reason),
+    }
+}
+
+pub(super) fn dial(value: Dial) -> &'static str {
+    match value {
+        Dial::Linked => "linked",
+        Dial::Failed(error) => link_error(error),
+    }
+}
+
+pub(super) fn lookup_kind(value: LookupKind) -> &'static str {
+    match value {
+        LookupKind::Router => "router",
+        LookupKind::Exploratory => "exploratory",
+    }
+}
+
+pub(super) fn refusal(value: Refusal) -> &'static str {
+    match value {
+        Refusal::Record => "refused_record",
+        Refusal::Network => "refused_network",
+        Refusal::Date => "refused_date",
+        Refusal::Full => "refused_full",
+        Refusal::Budget => "refused_budget",
+        Refusal::Unsolicited => "refused_unsolicited",
+        Refusal::Unavailable => "refused_unavailable",
+    }
+}
+
+pub(super) fn lookup(value: Lookup) -> &'static str {
+    match value {
+        Lookup::Found => "found",
+        Lookup::Referred => "referred",
+        Lookup::TimedOut => "timed_out",
+        Lookup::Refused(reason) => refusal(reason),
+    }
+}
+
+pub(super) fn record_source(value: RecordSource) -> &'static str {
+    match value {
+        RecordSource::Direct => "direct",
+        RecordSource::Lookup => "lookup",
+        RecordSource::Reseed => "reseed",
+    }
+}
+
+pub(super) fn admission(value: Admission) -> &'static str {
+    match value {
+        Admission::Added => "added",
+        Admission::Unchanged => "unchanged",
+        Admission::Refused(reason) => refusal(reason),
+    }
+}
+
+pub(super) fn direction(value: Direction) -> &'static str {
+    match value {
+        Direction::Inbound => "inbound",
+        Direction::Outbound => "outbound",
+    }
+}
+
+pub(super) fn pool(value: Pool) -> &'static str {
+    match value {
+        Pool::Exploratory => "exploratory",
+        Pool::Client => "client",
+    }
+}
+
+pub(super) fn near(value: Near) -> &'static str {
+    match value {
+        Near::Linked(Transport::Ntcp2) => "linked_ntcp2",
+        Near::Linked(Transport::Ssu2) => "linked_ssu2",
+        Near::Dialled => "dialled",
+    }
+}
+
+pub(super) fn built(value: Built) -> &'static str {
+    match value {
+        Built::Built => "built",
+        Built::Unanswered => "unanswered",
+        Built::Refused { at: _, class } => match class {
+            Decline::Probabilistic => "refused_probabilistic",
+            Decline::Transient => "refused_transient",
+            Decline::Bandwidth => "refused_bandwidth",
+            Decline::Critical => "refused_critical",
+        },
+    }
+}
+
+pub(super) fn pass(value: Pass) -> &'static str {
+    match value {
+        Pass::Imported => "imported",
+        Pass::Failed => "failed",
+    }
+}
+
+pub(super) fn issue(value: IssueReason) -> &'static str {
+    match value {
+        IssueReason::UnknownSource => "unknown_source",
+        IssueReason::RouteDown => "route_down",
+        IssueReason::Name => "name",
+        IssueReason::NoSuchName => "no_such_name",
+        IssueReason::NoAddress => "no_address",
+        IssueReason::LookupTimedOut => "lookup_timed_out",
+        IssueReason::NotValidated => "not_validated",
+        IssueReason::AddressRefused => "address_refused",
+        IssueReason::AddressFamily => "address_family",
+        IssueReason::Connect => "connect",
+        IssueReason::Certificate => "certificate",
+        IssueReason::Status => "status",
+        IssueReason::Redirected => "redirected",
+        IssueReason::TooLarge => "too_large",
+        IssueReason::Read => "read",
+        IssueReason::Expired => "expired",
+        IssueReason::Stale => "stale",
+        IssueReason::WrongSigner => "wrong_signer",
+        IssueReason::InvalidEnvelope => "invalid_envelope",
+        IssueReason::InvalidArchive => "invalid_archive",
+        IssueReason::Limit => "limit",
+        IssueReason::Empty => "empty",
+        IssueReason::Duplicate => "duplicate",
+    }
+}
+
+const BOUNDS_SECONDS: [f64; DURATION_BOUNDS_MS.len()] = {
+    let mut out = [0.0; DURATION_BOUNDS_MS.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = DURATION_BOUNDS_MS[i] as f64 / 1000.0;
+        i += 1;
+    }
+    out
+};
+
+fn histogram(
+    out: &mut Encoder,
+    family: &'static super::encode::MetricFamily,
+    labels: &[(&str, &str)],
+    h: Histogram,
+) {
+    out.histogram(
+        family,
+        labels,
+        &BOUNDS_SECONDS,
+        &h.buckets,
+        h.sum_ms as f64 / 1000.0,
+        h.count(),
+    );
+}
+
+/// Every family [`render_events`] writes.
+pub(crate) static FAMILIES: [&super::encode::MetricFamily; 14] = [
+    &f::I2P_DIALS_STARTED,
+    &f::I2P_DIALS,
+    &f::I2P_DIAL_DURATION,
+    &f::I2P_LINKS_ENDED,
+    &f::I2P_NETDB_LOOKUPS_SENT,
+    &f::I2P_NETDB_LOOKUPS,
+    &f::I2P_NETDB_LOOKUP_DURATION,
+    &f::I2P_NETDB_RECORDS,
+    &f::I2P_BUILDS,
+    &f::I2P_BUILD_DURATION,
+    &f::I2P_RESEED_SOURCE_FAILURES,
+    &f::I2P_RESEED_PASSES,
+    &f::I2P_RESEED_IMPORTED,
+    &f::I2P_EVENT_RING_SKIPPED,
+];
+
+pub(super) fn render_events(out: &mut Encoder, events: &Events) {
+    for &t in Transport::VALUES {
+        for &a in Attempt::VALUES {
+            let labels = [("transport", transport(t)), ("attempt", attempt(a))];
+            out.sample(&f::I2P_DIALS_STARTED, &labels, events.dials_started(t, a));
+            for result in dial_results() {
+                out.sample(
+                    &f::I2P_DIALS,
+                    &[labels[0], labels[1], ("result", dial(result))],
+                    events.dials(t, a, result),
+                );
+            }
+        }
+        for (linked, result) in [(true, "linked"), (false, "failed")] {
+            histogram(
+                out,
+                &f::I2P_DIAL_DURATION,
+                &[("transport", transport(t)), ("result", result)],
+                events.dial_ms(t, linked),
+            );
+        }
+        for &reason in LinkError::VALUES {
+            out.sample(
+                &f::I2P_LINKS_ENDED,
+                &[("transport", transport(t)), ("reason", link_error(reason))],
+                events.links_ended(t, reason),
+            );
+        }
+    }
+    for &kind in LookupKind::VALUES {
+        let labels = [("kind", lookup_kind(kind))];
+        out.sample(
+            &f::I2P_NETDB_LOOKUPS_SENT,
+            &labels,
+            events.lookups_sent(kind),
+        );
+        for result in lookup_results() {
+            out.sample(
+                &f::I2P_NETDB_LOOKUPS,
+                &[labels[0], ("result", lookup(result))],
+                events.lookups(kind, result),
+            );
+        }
+        histogram(
+            out,
+            &f::I2P_NETDB_LOOKUP_DURATION,
+            &labels,
+            events.lookup_ms(kind),
+        );
+    }
+    for &source in RecordSource::VALUES {
+        for result in admissions() {
+            out.sample(
+                &f::I2P_NETDB_RECORDS,
+                &[
+                    ("source", record_source(source)),
+                    ("result", admission(result)),
+                ],
+                events.records(source, result),
+            );
+        }
+    }
+    for &d in Direction::VALUES {
+        for &p in Pool::VALUES {
+            let labels = [("direction", direction(d)), ("pool", pool(p))];
+            for &n in Near::VALUES {
+                for result in build_results() {
+                    out.sample(
+                        &f::I2P_BUILDS,
+                        &[
+                            labels[0],
+                            labels[1],
+                            ("near", near(n)),
+                            ("result", built(result)),
+                        ],
+                        events.builds(d, p, n, result),
+                    );
+                }
+            }
+            histogram(out, &f::I2P_BUILD_DURATION, &labels, events.build_ms(d, p));
+        }
+    }
+    for &reason in IssueReason::VALUES {
+        out.sample(
+            &f::I2P_RESEED_SOURCE_FAILURES,
+            &[("reason", issue(reason))],
+            events.reseed_failures(reason),
+        );
+    }
+    for &outcome in Pass::VALUES {
+        out.sample(
+            &f::I2P_RESEED_PASSES,
+            &[("outcome", pass(outcome))],
+            events.reseed_passes(outcome),
+        );
+    }
+    out.sample(&f::I2P_RESEED_IMPORTED, &[], events.reseed_imported());
+    out.sample(&f::I2P_EVENT_RING_SKIPPED, &[], events.ring_skipped());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn distinct<T: Copy>(values: impl IntoIterator<Item = T>, spell: fn(T) -> &'static str) {
+        let mut seen = HashSet::new();
+        for value in values {
+            let label = spell(value);
+            assert!(
+                label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "{label}"
+            );
+            assert!(seen.insert(label), "{label} is spelled twice");
+        }
+    }
+
+    #[test]
+    fn every_event_label_value_has_one_public_spelling() {
+        distinct(Transport::VALUES.iter().copied(), transport);
+        distinct(Attempt::VALUES.iter().copied(), attempt);
+        distinct(dial_results(), dial);
+        distinct(LinkError::VALUES.iter().copied(), link_error);
+        distinct(LookupKind::VALUES.iter().copied(), lookup_kind);
+        distinct(lookup_results(), lookup);
+        distinct(RecordSource::VALUES.iter().copied(), record_source);
+        distinct(admissions(), admission);
+        distinct(Direction::VALUES.iter().copied(), direction);
+        distinct(Pool::VALUES.iter().copied(), pool);
+        distinct(Near::VALUES.iter().copied(), near);
+        distinct(build_results(), built);
+        distinct(Pass::VALUES.iter().copied(), pass);
+        distinct(IssueReason::VALUES.iter().copied(), issue);
+    }
+
+    #[test]
+    fn every_event_family_is_in_the_catalog_with_the_labels_it_writes() {
+        let mut out = Encoder::new();
+        render_events(&mut out, &Events::new());
+        let text = out.finish();
+        let catalog = super::super::catalog::metric_catalog();
+        for family in FAMILIES {
+            assert!(catalog.iter().any(|listed| std::ptr::eq(*listed, family)));
+            let series = text
+                .lines()
+                .filter(|line| line.starts_with(family.name) && !line.starts_with('#'))
+                .count();
+            assert!(series > 0, "{} wrote nothing", family.name);
+        }
+        // One series per label combination: 2 transports, 2 attempts and
+        // every dial result.
+        let dials = text
+            .lines()
+            .filter(|line| line.starts_with("weaver_i2p_router_dials_total{"))
+            .count();
+        assert_eq!(dials, 2 * 2 * dial_results().count());
+    }
+}

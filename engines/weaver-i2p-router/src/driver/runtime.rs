@@ -109,7 +109,7 @@ struct StateLoop {
     signed: Option<recovery::Publication>,
     links: Links,
     owners: owners::Owners,
-    lookups: HashMap<RouterHash, (lookup::Direct, Instant)>,
+    lookups: HashMap<RouterHash, (lookup::Direct, Instant, crate::events::LookupKind)>,
     wanted: VecDeque<RouterHash>,
     explore: Instant,
     // The next referral fetch while serving demand.

@@ -121,7 +121,7 @@ impl StateLoop {
                     hash: port.peer(),
                     generation: a.generation,
                 };
-                if let Some((request, _)) = self.lookups.get_mut(&target)
+                if let Some((request, _, _)) = self.lookups.get_mut(&target)
                     && let Ok(reply) = request.reply(peer, a.hash(), wire, ms)
                 {
                     let workers = a.owner.workers.clone();
@@ -258,11 +258,8 @@ impl StateLoop {
                         if let Some(peer) = target {
                             a.directory
                                 .link_worked(&peer, crate::directory::Transport::Ntcp2);
-                            self.links.dial_worked(
-                                &peer,
-                                crate::directory::Transport::Ntcp2,
-                                &a.tcp.shared.metrics,
-                            );
+                            self.links
+                                .dial_worked(&peer, crate::directory::Transport::Ntcp2, env);
                         }
                         self.connected(link.peer(), env);
                         let _ = self.links.install(a, link, env.clone());
@@ -277,7 +274,8 @@ impl StateLoop {
                             } else if self.links.dial_failed(
                                 peer,
                                 crate::directory::Transport::Ntcp2,
-                                &a.tcp.shared.metrics,
+                                crate::events::LinkError::of_tcp(&err),
+                                env,
                             ) {
                                 // A dial is not a tunnel. Only build results
                                 // shape hop history.
@@ -287,7 +285,11 @@ impl StateLoop {
                     }
                 }
             }
-            Event::Closed(hash) => {
+            Event::Closed(hash, reason) => {
+                env.emit(&crate::events::Event::Link(crate::events::Link::Ended {
+                    transport: crate::directory::Transport::Ntcp2,
+                    reason,
+                }));
                 self.links.closed(hash, None);
             }
             Event::Read(peer, mut socket, input) => {
@@ -318,35 +320,69 @@ impl StateLoop {
                 }
             }
             Event::Verified(bytes, ri) => {
+                use crate::events::{Admission, NetDb, RecordSource, Refusal};
                 self.links.checks -= 1;
-                if ri.is_none_or(|(record, _charge)| a.directory.direct(record).is_err()) {
+                let result = match ri.map(|(record, _charge)| a.directory.direct(record)) {
+                    Some(Ok(true)) => Admission::Added,
+                    Some(Ok(false)) => Admission::Unchanged,
+                    Some(Err(error)) => Admission::Refused(Refusal::of(&error)),
+                    None => Admission::Refused(Refusal::Record),
+                };
+                if let Admission::Refused(_) = result {
                     a.tcp.shared.metrics.direct_directory.discarded(bytes);
                 }
+                env.emit(&crate::events::Event::NetDb(NetDb::Record {
+                    source: RecordSource::Direct,
+                    result,
+                }));
             }
             Event::Lookup(target, bytes, result) => {
-                let Some((request, _)) = self.lookups.remove(&target) else {
+                use crate::events::{Lookup, Refusal};
+                let Some((request, expires, kind)) = self.lookups.remove(&target) else {
                     a.tcp.shared.metrics.direct_directory.discarded(bytes);
                     return Ok(());
                 };
-                let outcome = result
-                    .and_then(|reply| a.directory.finish_lookup(reply, a.generation, ms).ok());
-                if outcome.is_some() {
+                let outcome = result.ok_or(Refusal::Record).and_then(|reply| {
+                    a.directory
+                        .finish_lookup(reply, a.generation, ms)
+                        .map_err(|error| Refusal::of(&error))
+                });
+                if outcome.is_ok() {
                     self.unanswered_since = None;
                 }
-                match outcome {
-                    Some(lookup::Outcome::Referrals(peers)) => {
+                let ended = match outcome {
+                    Ok(lookup::Outcome::Referrals(peers)) => {
                         for hash in peers {
                             if hash != a.hash() && !a.directory.contains(&hash) {
                                 self.want(hash)
                             }
                         }
+                        Lookup::Referred
                     }
-                    None => {
+                    Ok(lookup::Outcome::Stored { changed }) => {
+                        use crate::events::{Admission, NetDb, RecordSource};
+                        env.emit(&crate::events::Event::NetDb(NetDb::Record {
+                            source: RecordSource::Lookup,
+                            result: if changed {
+                                Admission::Added
+                            } else {
+                                Admission::Unchanged
+                            },
+                        }));
+                        Lookup::Found
+                    }
+                    Err(refusal) => {
                         a.tcp.shared.metrics.direct_directory.discarded(bytes);
                         let _ = a.directory.cancel_lookup(&request);
+                        Lookup::Refused(refusal)
                     }
-                    _ => {}
-                }
+                };
+                env.emit(&super::discovery::lookup_ended(
+                    kind,
+                    expires,
+                    env.now(),
+                    ended,
+                ));
             }
             Event::Seed(result) => {
                 self.seeding = false;

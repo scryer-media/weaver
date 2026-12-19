@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! What the router did, as one closed set of typed events handed to the
+//! host through [`Env::emit`](crate::Env::emit). An event names no router,
+//! destination or tunnel: at most a direction, a transport, a position, a
+//! count or a duration. Paths that run per packet emit nothing; they count.
+
+pub use crate::{driver::IssueReason, recovery::Decline};
+pub use weaver_i2p_proto::termination::Termination;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Reseed(Reseed),
+    Link(Link),
+    NetDb(NetDb),
+    Build(Build),
+}
+
+// ---- reseed --------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reseed {
+    /// One source failed in a pass. `position` is its one-based place in
+    /// the accepted list.
+    SourceFailed { position: u8, reason: IssueReason },
+    /// A pass ended.
+    Finished {
+        outcome: Pass,
+        /// Sources fetched, whatever their outcome.
+        tried: u16,
+        /// Sources that added at least one record.
+        productive: u16,
+        /// Records added or changed.
+        imported: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    Imported,
+    /// Too few sources gave records.
+    Failed,
+}
+
+// ---- links ---------------------------------------------------------------
+
+/// The transport of a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Transport {
+    Ntcp2,
+    Ssu2,
+}
+
+impl Transport {
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::Ntcp2 => Self::Ssu2,
+            Self::Ssu2 => Self::Ntcp2,
+        }
+    }
+}
+
+/// Whether a dial was the first to a router or the one made after the
+/// other transport failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Attempt {
+    First,
+    Fallback,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// A dial started.
+    Dialing {
+        transport: Transport,
+        attempt: Attempt,
+    },
+    /// A dial ended. `ms` runs from its start.
+    Dialed {
+        transport: Transport,
+        attempt: Attempt,
+        ms: u32,
+        result: Dial,
+    },
+    /// A link that was up ended.
+    Ended {
+        transport: Transport,
+        reason: LinkError,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dial {
+    Linked,
+    Failed(LinkError),
+}
+
+/// Why a dial failed or a link ended, for either transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LinkError {
+    /// The route beneath the router is down or changed.
+    Route,
+    /// No usable address.
+    Address,
+    /// The link admission limit was reached.
+    Busy,
+    /// Verification work was unavailable.
+    Worker,
+    /// A memory budget refused.
+    Budget,
+    /// The handshake ran out of time.
+    Expired,
+    /// The peer closed without a reason.
+    Closed,
+    /// The socket failed.
+    Io,
+    /// NTCP2: the router limits were invalid.
+    Limits,
+    /// NTCP2: the peer's record or signature was invalid.
+    Signature,
+    /// NTCP2: the peer was not the router dialled.
+    Identity,
+    /// NTCP2: the peer is on another network.
+    Network,
+    /// NTCP2: the clock or the record's date was out of range.
+    Date,
+    /// NTCP2: a handshake was replayed.
+    Replay,
+    /// NTCP2: data arrived before the handshake ended.
+    EarlyData,
+    /// NTCP2: the handshake failed.
+    Handshake,
+    /// NTCP2: a frame was invalid.
+    Frame,
+    /// SSU2: a datagram send failed.
+    Send,
+    /// SSU2: a datagram was invalid.
+    Packet,
+    /// SSU2: link capacity was exhausted.
+    Full,
+    /// SSU2: negotiation failed.
+    Negotiation,
+    /// SSU2: the data phase failed.
+    Data,
+    /// SSU2: no socket could start the dial.
+    Unstarted,
+    /// SSU2: no introducer relayed the dial.
+    Introduction,
+    /// The peer sent a Termination.
+    Terminated(Termination),
+    /// No traffic for the idle limit.
+    Idle,
+    /// An authenticated link from the same router replaced it.
+    Replaced,
+    /// The router stopped.
+    Shutdown,
+}
+
+impl LinkError {
+    pub(crate) fn of_tcp(error: &crate::tcp::Error) -> Self {
+        use crate::tcp::Error;
+        match error {
+            Error::Limits => Self::Limits,
+            Error::Route => Self::Route,
+            Error::Address => Self::Address,
+            Error::Signature => Self::Signature,
+            Error::Identity => Self::Identity,
+            Error::Network => Self::Network,
+            Error::Date => Self::Date,
+            Error::Replay => Self::Replay,
+            Error::EarlyData => Self::EarlyData,
+            Error::Busy => Self::Busy,
+            Error::Worker => Self::Worker,
+            Error::Closed => Self::Closed,
+            Error::Expired => Self::Expired,
+            Error::Io(_) => Self::Io,
+            Error::Budget(_) => Self::Budget,
+            Error::Handshake(_) => Self::Handshake,
+            Error::Frame(_) => Self::Frame,
+        }
+    }
+
+    pub(crate) fn of_udp(error: &crate::udp::Error) -> Self {
+        use crate::udp::Error;
+        match error {
+            Error::Socket => Self::Io,
+            Error::Send => Self::Send,
+            Error::Route => Self::Route,
+            Error::Address => Self::Address,
+            Error::Packet => Self::Packet,
+            Error::Full => Self::Full,
+            Error::Handshake => Self::Handshake,
+            Error::Negotiation(_) => Self::Negotiation,
+            Error::Data(_) => Self::Data,
+            Error::Closed(reason) => Self::Terminated(*reason),
+            Error::Expired => Self::Expired,
+            Error::Idle => Self::Idle,
+            Error::Replaced => Self::Replaced,
+            Error::Worker => Self::Worker,
+            Error::Shutdown => Self::Shutdown,
+            Error::Budget(_) => Self::Budget,
+        }
+    }
+}
+
+// ---- netDb ---------------------------------------------------------------
+
+/// What a lookup asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LookupKind {
+    /// A router record named by a referral.
+    Router,
+    /// A random key, for the routers near it.
+    Exploratory,
+}
+
+/// Where a router record came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecordSource {
+    /// Sent to us over a link.
+    Direct,
+    /// The answer to one of our lookups.
+    Lookup,
+    /// A reseed file.
+    Reseed,
+}
+
+/// Why a router record was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// Malformed or badly signed.
+    Record,
+    /// Another network's.
+    Network,
+    /// Outside the freshness window.
+    Date,
+    /// The directory is full.
+    Full,
+    /// A memory budget refused.
+    Budget,
+    /// No request was waiting for it.
+    Unsolicited,
+    /// Verification work was unavailable, or the route changed.
+    Unavailable,
+}
+
+impl Refusal {
+    pub(crate) fn of(error: &crate::directory::Error) -> Self {
+        use crate::directory::Error;
+        match error {
+            Error::Record | Error::Link(_) => Self::Record,
+            Error::Network => Self::Network,
+            Error::Date => Self::Date,
+            Error::Full | Error::Selection => Self::Full,
+            Error::Budget(_) => Self::Budget,
+            Error::Unsolicited => Self::Unsolicited,
+            Error::Route | Error::Worker => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetDb {
+    /// A lookup was sent to a floodfill.
+    LookupSent { kind: LookupKind },
+    /// A lookup ended. `ms` runs from its send.
+    LookupEnded {
+        kind: LookupKind,
+        ms: u32,
+        result: Lookup,
+    },
+    /// A router record arrived.
+    Record {
+        source: RecordSource,
+        result: Admission,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    /// The record came back.
+    Found,
+    /// The floodfill named other floodfills instead.
+    Referred,
+    /// The answer was unusable.
+    Refused(Refusal),
+    /// No answer in time.
+    TimedOut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// A new or newer record.
+    Added,
+    /// A record no newer than the one held.
+    Unchanged,
+    Refused(Refusal),
+}
+
+// ---- tunnel builds -------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Inbound,
+    Outbound,
+}
+
+/// Which pool a tunnel serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pool {
+    /// The router's own: lookups, tests and building.
+    Exploratory,
+    /// A destination's.
+    Client,
+}
+
+/// The hop next to us, the one our build request leaves on or arrives
+/// from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Near {
+    /// Already linked when the build was sent, on this transport.
+    Linked(Transport),
+    /// Dialled for the build.
+    Dialled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Build {
+    pub direction: Direction,
+    pub pool: Pool,
+    pub hops: u8,
+    pub near: Near,
+    /// From send to reply, or to giving up.
+    pub ms: u32,
+    pub result: Built,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Built {
+    Built,
+    /// The first hop, in path order from 1, that refused, and its class.
+    Refused {
+        at: u8,
+        class: Decline,
+    },
+    /// No reply in time.
+    Unanswered,
+}
+
+// ---- label sets ----------------------------------------------------------
+
+/// A closed set of label values. `VALUES` lists every value once, in id
+/// order, so a host can size a counter array by `VALUES.len()` and index
+/// it by `id`. Values that carry a number the host does not label (an
+/// unnamed termination code) share one id.
+pub trait Label: Copy + Sized + 'static {
+    const VALUES: &'static [Self];
+    fn id(self) -> usize;
+}
+
+macro_rules! fieldless {
+    ($($ty:ty => [$($value:ident),+ $(,)?];)+) => {$(
+        impl Label for $ty {
+            const VALUES: &'static [Self] = &[$(<$ty>::$value),+];
+            fn id(self) -> usize {
+                self as usize
+            }
+        }
+    )+};
+}
+
+fieldless! {
+    Transport => [Ntcp2, Ssu2];
+    Attempt => [First, Fallback];
+    LookupKind => [Router, Exploratory];
+    RecordSource => [Direct, Lookup, Reseed];
+    Refusal => [Record, Network, Date, Full, Budget, Unsolicited, Unavailable];
+    Direction => [Inbound, Outbound];
+    Pool => [Exploratory, Client];
+    Pass => [Imported, Failed];
+    Decline => [Probabilistic, Transient, Bandwidth, Critical];
+    IssueReason => [
+        UnknownSource, RouteDown, Name, NoSuchName, NoAddress, LookupTimedOut, NotValidated,
+        AddressRefused, AddressFamily, Connect, Certificate, Status, Redirected, TooLarge, Read,
+        Expired, Stale, WrongSigner, InvalidEnvelope, InvalidArchive, Limit, Empty, Duplicate,
+    ];
+}
+
+impl Label for Termination {
+    const VALUES: &'static [Self] = &[
+        Self::Normal,
+        Self::Received,
+        Self::Idle,
+        Self::Shutdown,
+        Self::DataAead,
+        Self::Options,
+        Self::SignatureType,
+        Self::ClockSkew,
+        Self::Padding,
+        Self::Framing,
+        Self::Payload,
+        Self::Request,
+        Self::Created,
+        Self::Confirmed,
+        Self::Timeout,
+        Self::RecordSignature,
+        Self::StaticKey,
+        Self::Banned,
+        Self::Token,
+        Self::Limits,
+        Self::Version,
+        Self::Network,
+        Self::Replaced,
+        Self::Unknown(0),
+    ];
+    fn id(self) -> usize {
+        match self {
+            Self::Normal => 0,
+            Self::Received => 1,
+            Self::Idle => 2,
+            Self::Shutdown => 3,
+            Self::DataAead => 4,
+            Self::Options => 5,
+            Self::SignatureType => 6,
+            Self::ClockSkew => 7,
+            Self::Padding => 8,
+            Self::Framing => 9,
+            Self::Payload => 10,
+            Self::Request => 11,
+            Self::Created => 12,
+            Self::Confirmed => 13,
+            Self::Timeout => 14,
+            Self::RecordSignature => 15,
+            Self::StaticKey => 16,
+            Self::Banned => 17,
+            Self::Token => 18,
+            Self::Limits => 19,
+            Self::Version => 20,
+            Self::Network => 21,
+            Self::Replaced => 22,
+            Self::Unknown(_) => 23,
+        }
+    }
+}
+
+/// The link errors other than a received termination, in id order.
+const LINK_ERRORS: usize = 27;
+const TERMINATIONS: usize = Termination::VALUES.len();
+
+impl Label for LinkError {
+    const VALUES: &'static [Self] = &{
+        let mut out = [Self::Route; LINK_ERRORS + TERMINATIONS];
+        let plain = [
+            Self::Route,
+            Self::Address,
+            Self::Busy,
+            Self::Worker,
+            Self::Budget,
+            Self::Expired,
+            Self::Closed,
+            Self::Io,
+            Self::Limits,
+            Self::Signature,
+            Self::Identity,
+            Self::Network,
+            Self::Date,
+            Self::Replay,
+            Self::EarlyData,
+            Self::Handshake,
+            Self::Frame,
+            Self::Send,
+            Self::Packet,
+            Self::Full,
+            Self::Negotiation,
+            Self::Data,
+            Self::Unstarted,
+            Self::Introduction,
+            Self::Idle,
+            Self::Replaced,
+            Self::Shutdown,
+        ];
+        let mut i = 0;
+        while i < LINK_ERRORS {
+            out[i] = plain[i];
+            i += 1;
+        }
+        let mut t = 0;
+        while t < TERMINATIONS {
+            out[LINK_ERRORS + t] = Self::Terminated(Termination::VALUES[t]);
+            t += 1;
+        }
+        out
+    };
+    fn id(self) -> usize {
+        match self {
+            Self::Route => 0,
+            Self::Address => 1,
+            Self::Busy => 2,
+            Self::Worker => 3,
+            Self::Budget => 4,
+            Self::Expired => 5,
+            Self::Closed => 6,
+            Self::Io => 7,
+            Self::Limits => 8,
+            Self::Signature => 9,
+            Self::Identity => 10,
+            Self::Network => 11,
+            Self::Date => 12,
+            Self::Replay => 13,
+            Self::EarlyData => 14,
+            Self::Handshake => 15,
+            Self::Frame => 16,
+            Self::Send => 17,
+            Self::Packet => 18,
+            Self::Full => 19,
+            Self::Negotiation => 20,
+            Self::Data => 21,
+            Self::Unstarted => 22,
+            Self::Introduction => 23,
+            Self::Idle => 24,
+            Self::Replaced => 25,
+            Self::Shutdown => 26,
+            Self::Terminated(reason) => LINK_ERRORS + reason.id(),
+        }
+    }
+}
+
+impl Label for Near {
+    const VALUES: &'static [Self] = &[
+        Self::Linked(Transport::Ntcp2),
+        Self::Linked(Transport::Ssu2),
+        Self::Dialled,
+    ];
+    fn id(self) -> usize {
+        match self {
+            Self::Linked(transport) => transport.id(),
+            Self::Dialled => Transport::VALUES.len(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dense<T: Label + std::fmt::Debug>() {
+        for (i, value) in T::VALUES.iter().enumerate() {
+            assert_eq!(value.id(), i, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn every_label_set_lists_each_value_once_at_its_id() {
+        dense::<Transport>();
+        dense::<Attempt>();
+        dense::<LookupKind>();
+        dense::<RecordSource>();
+        dense::<Refusal>();
+        dense::<Direction>();
+        dense::<Pool>();
+        dense::<Pass>();
+        dense::<Decline>();
+        dense::<IssueReason>();
+        dense::<Termination>();
+        dense::<LinkError>();
+        dense::<Near>();
+        assert_eq!(Termination::Unknown(200).id(), Termination::Unknown(0).id());
+    }
+}

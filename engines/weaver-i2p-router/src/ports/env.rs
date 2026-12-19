@@ -5,6 +5,11 @@
 
 use std::time::{Instant, SystemTime};
 
+/// The random source failed a draw, now or earlier in the process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("random source unavailable")]
+pub struct RandomUnavailable;
+
 /// Time and randomness, real in production and simulated in tests.
 ///
 /// It is read per packet, so the router takes it as a type parameter and
@@ -42,9 +47,9 @@ pub trait Env: Send + 'static {
     /// failed, so this fails whenever [`Env::random_failed`] holds.
     /// Nothing is taken from the stream `fill` returns, so a
     /// deterministic environment keeps its sequence.
-    fn check_random(&mut self) -> std::io::Result<()> {
+    fn check_random(&mut self) -> Result<(), RandomUnavailable> {
         if self.random_failed() {
-            return Err(std::io::Error::other("random source unavailable"));
+            return Err(RandomUnavailable);
         }
         Ok(())
     }
@@ -58,4 +63,8 @@ pub trait Env: Send + 'static {
     fn random_failed(&self) -> bool {
         false
     }
+
+    /// Receives what the router did. The default drops it. Called on the
+    /// router's own turn, never per packet: keep it cheap and never block.
+    fn emit(&self, _event: &crate::events::Event) {}
 }
