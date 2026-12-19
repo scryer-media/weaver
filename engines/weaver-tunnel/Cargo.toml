@@ -42,6 +42,7 @@ h2 = "0.4"
 # DNSSEC validation of the replies the listed servers send. No I/O of its own.
 weaver-dnssec = { path = "../weaver-dnssec" }
 weaver-i2p-router = { path = "../weaver-i2p-router" }
+weaver-i2p-proto = { path = "../weaver-i2p-proto" }
 
 # Reuse the approved HTTP/3 stack for local fixtures; absent from product builds.
 bytes = { workspace = true, optional = true }

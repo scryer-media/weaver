@@ -41,55 +41,7 @@ pub(crate) fn connection(stream: Box<dyn TunnelStream>) -> Connection {
     BufReader::with_capacity(READ_BUFFER, stream)
 }
 
-/// A RESULT other than OK, as libtorrent's `i2p_error` names them.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SamResult {
-    #[error("CANT_REACH_PEER")]
-    CantReachPeer,
-    #[error("I2P_ERROR")]
-    I2pError,
-    #[error("INVALID_KEY")]
-    InvalidKey,
-    #[error("INVALID_ID")]
-    InvalidId,
-    #[error("TIMEOUT")]
-    Timeout,
-    #[error("KEY_NOT_FOUND")]
-    KeyNotFound,
-    #[error("DUPLICATED_ID")]
-    DuplicatedId,
-    #[error("DUPLICATED_DEST")]
-    DuplicatedDest,
-    #[error("PEER_NOT_FOUND")]
-    PeerNotFound,
-    #[error("LEASESET_NOT_FOUND")]
-    LeasesetNotFound,
-    #[error("NOVERSION")]
-    NoVersion,
-    /// Any other RESULT.
-    #[error("an unknown result")]
-    Unknown,
-}
-
-impl SamResult {
-    fn of(result: &str) -> Option<Self> {
-        Some(match result {
-            "OK" => return None,
-            "CANT_REACH_PEER" => Self::CantReachPeer,
-            "I2P_ERROR" => Self::I2pError,
-            "INVALID_KEY" => Self::InvalidKey,
-            "INVALID_ID" => Self::InvalidId,
-            "TIMEOUT" => Self::Timeout,
-            "KEY_NOT_FOUND" => Self::KeyNotFound,
-            "DUPLICATED_ID" => Self::DuplicatedId,
-            "DUPLICATED_DEST" => Self::DuplicatedDest,
-            "PEER_NOT_FOUND" => Self::PeerNotFound,
-            "LEASESET_NOT_FOUND" => Self::LeasesetNotFound,
-            "NOVERSION" => Self::NoVersion,
-            _ => Self::Unknown,
-        })
-    }
-}
+pub use weaver_i2p_proto::session::SamResult;
 
 // How a bridge exchange failed. No variant carries a reply line: the
 // `SESSION STATUS` line holds the session's private keys.

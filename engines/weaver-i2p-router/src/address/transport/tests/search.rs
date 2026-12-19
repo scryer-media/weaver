@@ -829,7 +829,7 @@ async fn an_unsupported_lease_set_type_ends_the_lookup_at_once() {
     assert!(f.next().is_none());
     assert!(matches!(
         results.try_recv(),
-        Ok(Input::Lookup(t, Err(Error::Open(Unreached::Refused(Refusal::Format(1)))))) if t == target
+        Ok(Input::Lookup(t, Err(Error::Open(Unreached::Refused(Refusal::Format(crate::address::LeaseSetType::Original)))))) if t == target
     ));
     assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
 }

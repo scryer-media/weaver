@@ -151,7 +151,7 @@ fn an_open_failure_names_its_cause_in_the_dial_error() {
         failed(Error::Open(Unreached::Unanswered)),
         DialError::Timeout { stage } if stage == "I2P stream open"
     ));
-    let DialError::Destination(cause) = failed(Error::Open(Unreached::Refused(Refusal::Format(1))))
+    let DialError::Destination(cause) = failed(Error::Open(Unreached::Refused(Refusal::Format(weaver_i2p_router::address::LeaseSetType::Original))))
     else {
         panic!("not a destination failure")
     };

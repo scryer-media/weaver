@@ -24,6 +24,7 @@ pub mod ratchet;
 pub mod record;
 pub mod router_store;
 pub mod routing;
+pub mod session;
 pub mod signature;
 pub mod ssu2;
 pub mod streaming;

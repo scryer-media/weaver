@@ -60,36 +60,7 @@ pub enum Error {
     Name(#[from] names::Error),
 }
 
-/// The cause of a failed connect, from the stage that ended it.
-#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
-pub enum Unreached {
-    #[error("no floodfill asked holds its lease set")]
-    NotFound,
-    #[error("no floodfill answered the lease set lookup")]
-    NoReply,
-    #[error("its lease set was refused: {0}")]
-    Refused(Refusal),
-    #[error("no tunnels to send the lease set lookup")]
-    NoTunnels,
-    #[error("the stream open was not answered")]
-    Unanswered,
-}
-
-/// Why a lease set a floodfill returned cannot be used.
-#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
-pub enum Refusal {
-    /// A lease set of a type other than LeaseSet2: the original lease set
-    /// (1), an encrypted (5) or a meta (7) lease set.
-    #[error("lease set type {0} is not supported")]
-    Format(u8),
-    /// No X25519 or hybrid encryption key, such as an ElGamal key alone.
-    #[error("no supported encryption key")]
-    Keys,
-    #[error("failed verification")]
-    Invalid,
-    #[error("every lease has ended")]
-    Expired,
-}
+pub use weaver_i2p_proto::session::{LeaseSetType, Refusal, Unreached};
 
 pub type Result<T> = std::result::Result<T, Error>;
 

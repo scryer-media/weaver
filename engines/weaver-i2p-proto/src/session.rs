@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! What a session on an I2P router answers its user: why a destination
+//! was not reached, why a name was not, what the router cannot do, and how
+//! a session ended. The built-in router and an external one answer with
+//! these same causes. No value here names a destination, a hash or a name.
+
+use std::fmt;
+
+/// Why a stream to a destination was not opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreached {
+    /// The floodfills asked answered that they hold no lease set for it.
+    NotFound,
+    /// No floodfill answered the lease-set lookup.
+    NoReply,
+    /// A lease set came back that cannot be used.
+    Refused(Refusal),
+    /// The session had no tunnels to send the lease-set lookup through.
+    NoTunnels,
+    /// The lease set was found, and the stream's SYN was not answered.
+    Unanswered,
+}
+
+impl fmt::Display for Unreached {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("no floodfill asked holds its lease set"),
+            Self::NoReply => f.write_str("no floodfill answered the lease set lookup"),
+            Self::Refused(refusal) => write!(f, "its lease set was refused: {refusal}"),
+            Self::NoTunnels => f.write_str("no tunnels to send the lease set lookup"),
+            Self::Unanswered => f.write_str("the stream open was not answered"),
+        }
+    }
+}
+
+impl std::error::Error for Unreached {}
+
+/// Why a lease set a floodfill returned cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A lease set of a type other than LeaseSet2.
+    Format(LeaseSetType),
+    /// No X25519 or hybrid encryption key, such as an ElGamal key alone.
+    Keys,
+    /// It failed verification.
+    Invalid,
+    /// Every lease has ended.
+    Expired,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Format(kind) => write!(f, "lease set type {} is not supported", kind.code()),
+            Self::Keys => f.write_str("no supported encryption key"),
+            Self::Invalid => f.write_str("failed verification"),
+            Self::Expired => f.write_str("every lease has ended"),
+        }
+    }
+}
+
+/// The type of a lease set, as a database store names it in its low four
+/// bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseSetType {
+    /// The original lease set (1).
+    Original,
+    /// LeaseSet2 (3), the one a router uses.
+    LeaseSet2,
+    /// An encrypted lease set (5).
+    Encrypted,
+    /// A meta lease set (7).
+    Meta,
+    /// Any other type.
+    Unknown(u8),
+}
+
+impl LeaseSetType {
+    /// The type `code` names.
+    pub const fn of(code: u8) -> Self {
+        match code {
+            1 => Self::Original,
+            3 => Self::LeaseSet2,
+            5 => Self::Encrypted,
+            7 => Self::Meta,
+            code => Self::Unknown(code),
+        }
+    }
+
+    /// The code that names the type.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Original => 1,
+            Self::LeaseSet2 => 3,
+            Self::Encrypted => 5,
+            Self::Meta => 7,
+            Self::Unknown(code) => code,
+        }
+    }
+}
+
+/// Why a name was not turned into a destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameFault {
+    /// The router knows no destination by that name.
+    Unknown,
+    /// It is not a name the router reads: not an I2P host, a `.b32.i2p`
+    /// name or a destination.
+    Invalid,
+    /// It is longer than [`MAX_NAME`], and was not looked up.
+    TooLong,
+}
+
+impl fmt::Display for NameFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unknown => "unknown I2P name",
+            Self::Invalid => "not an I2P name",
+            Self::TooLong => "the I2P name is too long",
+        })
+    }
+}
+
+/// The longest name looked up, in bytes: a DNS name's limit.
+pub const MAX_NAME: usize = 253;
+
+/// The kinds of datagram a session sends and receives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DatagramKind {
+    /// Raw: no sender, no signature.
+    Raw,
+    /// Datagram2: the sender's destination, signed, replayable-checked.
+    Datagram2,
+    /// Datagram3: the sender's hash, unsigned.
+    Datagram3,
+}
+
+impl DatagramKind {
+    /// Every kind.
+    pub const ALL: [Self; 3] = [Self::Raw, Self::Datagram2, Self::Datagram3];
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Raw => 1,
+            Self::Datagram2 => 2,
+            Self::Datagram3 => 4,
+        }
+    }
+}
+
+impl fmt::Display for DatagramKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Raw => "raw datagrams",
+            Self::Datagram2 => "Datagram2",
+            Self::Datagram3 => "Datagram3",
+        })
+    }
+}
+
+/// A set of datagram kinds.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct DatagramKinds(u8);
+
+impl DatagramKinds {
+    /// No kind.
+    pub const NONE: Self = Self(0);
+
+    /// This set with `kind`.
+    pub const fn with(self, kind: DatagramKind) -> Self {
+        Self(self.0 | kind.bit())
+    }
+
+    /// Whether `kind` is in the set.
+    pub const fn has(self, kind: DatagramKind) -> bool {
+        self.0 & kind.bit() != 0
+    }
+}
+
+impl fmt::Debug for DatagramKinds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set()
+            .entries(DatagramKind::ALL.into_iter().filter(|kind| self.has(*kind)))
+            .finish()
+    }
+}
+
+/// What a session on a router can do beyond streams and names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// The datagram kinds it sends and receives.
+    pub datagrams: DatagramKinds,
+}
+
+/// What a router does not do, asked of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// Datagrams of this kind.
+    Datagrams(DatagramKind),
+    /// HTTPS to an I2P host.
+    Https,
+}
+
+impl fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Datagrams(kind) => write!(f, "{kind} are not supported on this I2P route"),
+            Self::Https => f.write_str("HTTPS to an I2P host is not supported"),
+        }
+    }
+}
+
+/// A RESULT other than OK in a SAM v3 reply, as libtorrent's `i2p_error`
+/// names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SamResult {
+    CantReachPeer,
+    I2pError,
+    InvalidKey,
+    InvalidId,
+    Timeout,
+    KeyNotFound,
+    DuplicatedId,
+    DuplicatedDest,
+    PeerNotFound,
+    LeasesetNotFound,
+    NoVersion,
+    /// Any other RESULT.
+    Unknown,
+}
+
+impl SamResult {
+    /// The result a reply's `RESULT=` value names; None for OK.
+    pub fn of(result: &str) -> Option<Self> {
+        Some(match result {
+            "OK" => return None,
+            "CANT_REACH_PEER" => Self::CantReachPeer,
+            "I2P_ERROR" => Self::I2pError,
+            "INVALID_KEY" => Self::InvalidKey,
+            "INVALID_ID" => Self::InvalidId,
+            "TIMEOUT" => Self::Timeout,
+            "KEY_NOT_FOUND" => Self::KeyNotFound,
+            "DUPLICATED_ID" => Self::DuplicatedId,
+            "DUPLICATED_DEST" => Self::DuplicatedDest,
+            "PEER_NOT_FOUND" => Self::PeerNotFound,
+            "LEASESET_NOT_FOUND" => Self::LeasesetNotFound,
+            "NOVERSION" => Self::NoVersion,
+            _ => Self::Unknown,
+        })
+    }
+
+    /// The `RESULT=` value that names it; None for one not known.
+    pub const fn code(self) -> Option<&'static str> {
+        Some(match self {
+            Self::CantReachPeer => "CANT_REACH_PEER",
+            Self::I2pError => "I2P_ERROR",
+            Self::InvalidKey => "INVALID_KEY",
+            Self::InvalidId => "INVALID_ID",
+            Self::Timeout => "TIMEOUT",
+            Self::KeyNotFound => "KEY_NOT_FOUND",
+            Self::DuplicatedId => "DUPLICATED_ID",
+            Self::DuplicatedDest => "DUPLICATED_DEST",
+            Self::PeerNotFound => "PEER_NOT_FOUND",
+            Self::LeasesetNotFound => "LEASESET_NOT_FOUND",
+            Self::NoVersion => "NOVERSION",
+            Self::Unknown => return None,
+        })
+    }
+}
+
+impl fmt::Display for SamResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code().unwrap_or("an unknown result"))
+    }
+}
+
+/// How an exchange with an external router failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouterFault {
+    /// It answered a RESULT other than OK.
+    Sam(SamResult),
+    /// It broke its protocol.
+    Protocol(Protocol),
+    /// The connection to it failed.
+    Transport(std::io::ErrorKind),
+}
+
+impl fmt::Display for RouterFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sam(result) => write!(f, "the SAM bridge answered {result}"),
+            Self::Protocol(protocol) => write!(f, "{protocol}"),
+            Self::Transport(kind) => write!(f, "the SAM bridge connection failed: {kind}"),
+        }
+    }
+}
+
+/// How an external router broke its protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    /// It closed the connection.
+    Closed,
+    /// It sent a line past the bound on one.
+    LineTooLong,
+    /// It sent a reply that does not parse.
+    Malformed,
+    /// A command to it would be past the bound on one.
+    CommandTooLong,
+    /// It named a peer that is not an I2P destination.
+    NotADestination,
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Closed => "the SAM bridge closed the connection",
+            Self::LineTooLong => "the SAM bridge sent a line that is too long",
+            Self::Malformed => "the SAM bridge sent a malformed reply",
+            Self::CommandTooLong => "the SAM command would be too long",
+            Self::NotADestination => "the SAM bridge named a peer that is not an I2P destination",
+        })
+    }
+}
+
+/// How a session ended. A session that ended stays ended: the next one is
+/// a new generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// The router stopped.
+    RouterDown,
+    /// The router closed the session.
+    Closed,
+    /// The route let the session go.
+    Revoked,
+    /// The external router's control connection failed.
+    Control(RouterFault),
+}
+
+impl fmt::Display for Lost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterDown => f.write_str("the I2P router stopped"),
+            Self::Closed => f.write_str("the I2P session was closed"),
+            Self::Revoked => f.write_str("the route let the I2P session go"),
+            Self::Control(fault) => write!(f, "the I2P session was lost: {fault}"),
+        }
+    }
+}
+
+/// Why a session operation failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The destination was not reached.
+    Unreached(Unreached),
+    /// The name was not turned into a destination.
+    Name(NameFault),
+    /// The session is still opening.
+    NotReady,
+    /// The session ended.
+    Lost(Lost),
+    /// The router has no room for another session, stream or listener.
+    Busy,
+    /// The session's settings are not ones the router takes.
+    Settings,
+    /// The random source failed.
+    Random,
+    /// The router does not do it.
+    Unsupported(Unsupported),
+    /// A datagram past the largest a session sends.
+    DatagramTooLarge { max: usize },
+    /// The external router failed.
+    Router(RouterFault),
+}
+
+impl Fault {
+    /// Whether the far side is at fault: the destination or its name, not
+    /// the router or the route.
+    pub const fn is_destinations(&self) -> bool {
+        matches!(self, Self::Unreached(_) | Self::Name(_))
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreached(cause) => write!(f, "I2P destination unreachable: {cause}"),
+            Self::Name(fault) => write!(f, "{fault}"),
+            Self::NotReady => f.write_str("the I2P session is still opening"),
+            Self::Lost(lost) => write!(f, "{lost}"),
+            Self::Busy => f.write_str("the I2P router is at capacity"),
+            Self::Settings => f.write_str("invalid I2P tunnel settings"),
+            Self::Random => f.write_str("random source unavailable"),
+            Self::Unsupported(what) => write!(f, "{what}"),
+            Self::DatagramTooLarge { max } => {
+                write!(f, "an I2P datagram is at most {max} bytes")
+            }
+            Self::Router(fault) => write!(f, "{fault}"),
+        }
+    }
+}
+
+impl std::error::Error for Fault {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lease_set_type_reads_back_as_its_code() {
+        for code in 0..16 {
+            assert_eq!(LeaseSetType::of(code).code(), code);
+        }
+        assert_eq!(LeaseSetType::of(5), LeaseSetType::Encrypted);
+    }
+
+    #[test]
+    fn a_sam_result_reads_back_as_its_code() {
+        for code in [
+            "CANT_REACH_PEER",
+            "I2P_ERROR",
+            "INVALID_KEY",
+            "INVALID_ID",
+            "TIMEOUT",
+            "KEY_NOT_FOUND",
+            "DUPLICATED_ID",
+            "DUPLICATED_DEST",
+            "PEER_NOT_FOUND",
+            "LEASESET_NOT_FOUND",
+            "NOVERSION",
+        ] {
+            assert_eq!(SamResult::of(code).unwrap().code(), Some(code));
+        }
+        assert_eq!(SamResult::of("OK"), None);
+        assert_eq!(SamResult::of("SOMETHING"), Some(SamResult::Unknown));
+        assert_eq!(SamResult::Unknown.code(), None);
+    }
+
+    #[test]
+    fn a_set_of_datagram_kinds_holds_what_it_was_given() {
+        let set = DatagramKinds::NONE.with(DatagramKind::Datagram3);
+        assert!(set.has(DatagramKind::Datagram3));
+        assert!(!set.has(DatagramKind::Raw));
+        assert_eq!(format!("{set:?}"), "{Datagram3}");
+    }
+}

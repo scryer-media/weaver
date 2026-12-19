@@ -71,6 +71,7 @@ weaver-model = { path = "../../shared/crates/weaver-model", default-features = f
 weaver-utp = { workspace = true }
 weaver-log-throttle = { workspace = true }
 weaver-tunnel = { path = "../weaver-tunnel" }
+weaver-i2p-proto = { path = "../weaver-i2p-proto" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32", "Win32_System", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Networking_WinSock"] }
