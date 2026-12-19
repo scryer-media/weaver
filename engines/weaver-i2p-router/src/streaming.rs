@@ -176,6 +176,47 @@ struct Reply {
     cause: crate::events::ResetCause,
 }
 
+/// A remote destination gaining its first live stream on this address, or
+/// losing its last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Liveness {
+    First,
+    Last,
+}
+
+/// Changes of [`Liveness`] not yet taken, at most one per destination: a
+/// change undone before it is taken (a `First` then its `Last`) cancels,
+/// so the queue holds no more entries than destinations that changed
+/// since the last drain.
+#[derive(Default)]
+struct PeerChanges {
+    order: VecDeque<DestHash>,
+    // `None` marks a change cancelled while its place in `order` remains.
+    pending: HashMap<DestHash, Option<Liveness>>,
+}
+
+impl PeerChanges {
+    fn push(&mut self, peer: DestHash, change: Liveness) {
+        match self.pending.get_mut(&peer) {
+            Some(slot @ Some(_)) => *slot = None,
+            Some(slot @ None) => *slot = Some(change),
+            None => {
+                self.pending.insert(peer, Some(change));
+                self.order.push_back(peer);
+            }
+        }
+    }
+
+    fn pop(&mut self) -> Option<(DestHash, Liveness)> {
+        while let Some(peer) = self.order.pop_front() {
+            if let Some(Some(change)) = self.pending.remove(&peer) {
+                return Some((peer, change));
+            }
+        }
+        None
+    }
+}
+
 pub struct Streams {
     local: Arc<Local>,
     budget: Budget,
@@ -186,6 +227,7 @@ pub struct Streams {
     // Retired flows release their charge even when the map retains its buckets.
     flows: HashMap<u32, Box<Flow>>,
     per_peer: HashMap<DestHash, Vec<u32>>,
+    peer_changes: PeerChanges,
     // Bytes each destination's streams hold ahead of their holes.
     held: HashMap<DestHash, Arc<std::sync::atomic::AtomicUsize>>,
     unreported: HashSet<u32>,
@@ -235,6 +277,7 @@ impl Streams {
             listener: None,
             flows: HashMap::new(),
             per_peer: HashMap::new(),
+            peer_changes: PeerChanges::default(),
             held: HashMap::new(),
             unreported: HashSet::new(),
             completed: VecDeque::new(),
@@ -357,6 +400,9 @@ impl Streams {
         self.unreported.insert(id);
         let mut flow = flow;
         let ids = self.per_peer.entry(flow.peer).or_default();
+        if ids.is_empty() {
+            self.peer_changes.push(flow.peer, Liveness::First);
+        }
         flow.peer_slot = ids.len();
         ids.push(id);
         self.held
@@ -365,6 +411,12 @@ impl Streams {
         self.flows.insert(id, Box::new(flow));
         self.ready.push(id);
         Ok((id, handle))
+    }
+
+    /// The next destination that gained its first live stream or lost its
+    /// last, in order. O(1) amortised.
+    pub fn peer_changes(&mut self) -> Option<(DestHash, Liveness)> {
+        self.peer_changes.pop()
     }
 
     /// Each outgoing open reserves a completion slot until the driver
@@ -641,6 +693,9 @@ impl Streams {
             self.backlog.insert((now, id));
             self.incoming.insert((peer, remote), id);
             let ids = self.per_peer.entry(peer).or_default();
+            if ids.is_empty() {
+                self.peer_changes.push(peer, Liveness::First);
+            }
             flow.peer_slot = ids.len();
             ids.push(id);
             self.held
@@ -720,6 +775,7 @@ impl Streams {
             if ids.is_empty() {
                 self.per_peer.remove(&flow.peer);
                 self.held.remove(&flow.peer);
+                self.peer_changes.push(flow.peer, Liveness::Last);
             }
             if flow.remote == 0 {
                 self.completed.push_back(id);
@@ -753,7 +809,9 @@ impl Streams {
         }
         self.backlog.clear();
         self.incoming.clear();
-        self.per_peer.clear();
+        for (peer, _) in self.per_peer.drain() {
+            self.peer_changes.push(peer, Liveness::Last);
+        }
         self.ready.notify.notify_one();
     }
 }
