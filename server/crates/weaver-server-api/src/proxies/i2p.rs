@@ -200,13 +200,21 @@ fn apply_list_change(runtime: &Arc<ProxyRuntime>, change: io::Result<store::List
 
 async fn save_list(
     ctx: &Context<'_>,
-    accepted: store::Bootstrap,
+    mut accepted: store::Bootstrap,
     names: Vec<store::Name>,
     upload: Option<Vec<u8>>,
 ) -> Result<bool> {
     mutate(runtime(ctx)?, move |runtime| async move {
         let guard = runtime.mutations.lock().await;
         let db = runtime.network.i2p_store().map_err(unavailable)?;
+        if accepted
+            .sources
+            .iter()
+            .any(|s| s.kind == store::SourceKind::Https && s.operator.is_none())
+        {
+            let saved = db.source_operators().await.map_err(unavailable)?;
+            accepted::list::keep_operators(&mut accepted, &saved);
+        }
         if accepted
             .sources
             .iter()

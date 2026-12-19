@@ -356,3 +356,124 @@ async fn a_reset_is_pending_while_it_runs_and_reports_a_failed_clear() {
     assert_ne!(recovered["state"], "BLOCKED");
     runtime.stop_all().await;
 }
+
+// The list screen resubmits an edited list as plain URLs. A URL the saved or
+// built-in list labels keeps its operator; a new URL has none.
+#[tokio::test]
+async fn an_edited_list_keeps_the_operators_of_the_sources_it_keeps() {
+    use async_graphql::{Request, Variables};
+    use serde_json::{Value, json};
+    use weaver_server_core::i2p_starter::PROPOSED;
+
+    use weaver_server_core::proxies::{
+        DnsProfile, DnsProfileKind, DnsTrust, DnsWho, ProxiesDnsPersistenceQueries,
+    };
+
+    let Admin {
+        schema,
+        runtime,
+        db,
+    } = admin();
+    // HTTPS sources need a proxy name profile for the router's lookups.
+    let profile = tokio::task::spawn_blocking(move || {
+        db.save_dns_profile(
+            DnsProfile {
+                id: 0,
+                name: "Host".into(),
+                kind: DnsProfileKind::ProxyName,
+                who: DnsWho::System,
+                transit: None,
+                trust: DnsTrust::AsSent,
+                server_list_id: None,
+                system_fallback: false,
+            },
+            true,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    runtime.reload().await.unwrap();
+    let dns = schema
+        .execute(format!(
+            "mutation {{saveI2pRouterSettings(input:{{dnsProfileId:{}}})}}",
+            profile.id
+        ))
+        .await;
+    assert!(dns.errors.is_empty(), "{:?}", dns.errors);
+    settle(&runtime).await;
+    let accept = |doc: Value| {
+        let schema = &schema;
+        async move {
+            let text = doc.to_string();
+            let preview = schema
+                .execute(
+                    Request::new("query($t:String!){previewI2pList(json:$t){sha256}}")
+                        .variables(Variables::from_json(json!({ "t": text }))),
+                )
+                .await;
+            assert!(preview.errors.is_empty(), "{:?}", preview.errors);
+            let hash = preview.data.into_json().unwrap()["previewI2pList"]["sha256"].clone();
+            let saved = schema
+                .execute(
+                    Request::new(
+                        "mutation($t:String!,$h:String!){acceptI2pList(json:$t,sha256:$h,trusted:true)}",
+                    )
+                    .variables(Variables::from_json(json!({ "t": text, "h": hash }))),
+                )
+                .await;
+            assert!(saved.errors.is_empty(), "{:?}", saved.errors);
+        }
+    };
+    let built_in: Value = serde_json::from_str(PROPOSED).unwrap();
+    let label = |url: &str| -> Option<String> {
+        built_in["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|s| (s["url"] == url).then(|| s["operator"].as_str().unwrap().to_owned()))
+    };
+    let urls: Vec<String> = built_in["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["url"].as_str().unwrap().to_owned())
+        .collect();
+    let added = "https://added-seed.invalid/i2pseeds.su3";
+    // Remove the first source and add one, as the screen sends it.
+    let mut edited: Vec<String> = urls[1..].to_vec();
+    edited.push(added.into());
+    let mut doc = built_in.clone();
+    doc["sources"] = json!(edited);
+    accept(doc.clone()).await;
+    settle(&runtime).await;
+    let store = runtime.network.i2p_store().unwrap();
+    let saved = store.bootstrap().await.unwrap().sources;
+    let locations: Vec<_> = saved.iter().map(|s| s.location.as_str()).collect();
+    assert_eq!(locations, edited);
+    for source in &saved[..saved.len() - 1] {
+        assert_eq!(
+            source.operator,
+            label(&source.location),
+            "{}",
+            source.location
+        );
+        assert!(source.operator.is_some());
+    }
+    assert_eq!(saved.last().unwrap().operator, None);
+    assert!(!locations.contains(&urls[0].as_str()));
+
+    // A label the saved list holds wins over the built-in one, and a plain
+    // resubmission keeps it.
+    let mut labelled = doc.clone();
+    labelled["sources"][0] = json!({"url": edited[0], "operator": "saved label"});
+    accept(labelled).await;
+    settle(&runtime).await;
+    accept(doc).await;
+    settle(&runtime).await;
+    let saved = store.bootstrap().await.unwrap().sources;
+    assert_eq!(saved[0].operator.as_deref(), Some("saved label"));
+    assert_eq!(saved[1].operator, label(&edited[1]));
+    assert_eq!(saved.last().unwrap().operator, None);
+    runtime.stop_all().await;
+}

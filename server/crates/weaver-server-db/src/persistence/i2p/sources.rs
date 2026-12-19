@@ -591,6 +591,29 @@ impl SqlRouterStore {
         Ok((urls, digest, signers))
     }
 
+    /// Each saved source that declares an operator, as its location and
+    /// that label, in list order.
+    pub async fn source_operators(&self) -> io::Result<Vec<(String, String)>> {
+        let (sources, _) = self
+            .bootstrap_rows(
+                Some(
+                    "SELECT location, operator FROM i2p_bootstrap_source
+                  WHERE operator IS NOT NULL ORDER BY position LIMIT {}",
+                ),
+                None,
+            )
+            .await?;
+        sources
+            .into_iter()
+            .map(|row| {
+                Ok((
+                    row.text("location").map_err(storage)?,
+                    row.text("operator").map_err(storage)?,
+                ))
+            })
+            .collect()
+    }
+
     /// The source list and its trust anchors belong to one snapshot.
     pub async fn bootstrap(&self) -> io::Result<Bootstrap> {
         let (sources, signers) = self

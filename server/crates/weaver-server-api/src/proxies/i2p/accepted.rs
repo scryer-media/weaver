@@ -69,7 +69,8 @@ struct I2pSignerInput {
 }
 
 impl I2pBootstrapInput {
-    /// Sources entered here declare no operator: each counts as its own.
+    /// Sources entered here declare no operator. Saving gives a URL the
+    /// saved or built-in list labels that label; any other counts as its own.
     pub(super) fn accepted(self, added_at: UnixSeconds) -> Result<store::Bootstrap> {
         self.with_upload(&[], added_at, None)
     }

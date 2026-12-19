@@ -10,7 +10,12 @@ use serde::{
     de::{MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
 };
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fmt, marker::PhantomData};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    marker::PhantomData,
+    sync::OnceLock,
+};
 
 use weaver_server_core::i2p_starter::MAX_BYTES;
 
@@ -74,6 +79,42 @@ impl<'de> Deserialize<'de> for SourceEntry {
             }
         }
         d.deserialize_any(Entry)
+    }
+}
+
+/// Each built-in source's location and operator label, read once.
+fn built_in_operators() -> &'static HashMap<String, String> {
+    static LABELS: OnceLock<HashMap<String, String>> = OnceLock::new();
+    LABELS.get_or_init(|| {
+        #[derive(Deserialize)]
+        struct Sources {
+            sources: Vec<SourceEntry>,
+        }
+        let list: Sources = serde_json::from_str(weaver_server_core::i2p_starter::PROPOSED)
+            .expect("built-in I2P list");
+        list.sources
+            .into_iter()
+            .filter_map(|entry| Some((entry.url, entry.operator?)))
+            .collect()
+    })
+}
+
+/// A submitted source that declares no operator takes the label of the same
+/// URL in the saved list, else in the built-in list, so an edit that keeps a
+/// source keeps who runs it. A source neither list holds stays unlabelled.
+pub(in crate::proxies::i2p) fn keep_operators(
+    accepted: &mut store::Bootstrap,
+    saved: &[(String, String)],
+) {
+    let mut known: HashMap<&str, &str> = built_in_operators()
+        .iter()
+        .map(|(url, operator)| (url.as_str(), operator.as_str()))
+        .collect();
+    known.extend(saved.iter().map(|(url, op)| (url.as_str(), op.as_str())));
+    for source in &mut accepted.sources {
+        if source.kind == store::SourceKind::Https && source.operator.is_none() {
+            source.operator = known.get(source.location.as_str()).map(|&op| op.into());
+        }
     }
 }
 
