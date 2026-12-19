@@ -7,8 +7,13 @@ Run lab.py up, then the ignored interop test, then lab.py down. Use lab.py
 refresh before rerunning with a new RouterInfo from the same running peers.
 The test controls a transient peer through lab.py peer java or lab.py peer i2pd.
 Use up-udp to also enable SSU2 and udp [java|i2pd] for framed datagrams.
+up-multi-tcp starts the up-multi routers with NTCP2 only.
+up-load and up-load-tcp raise every router's bandwidth to 64 MiB/s.
 Set WEAVER_I2P_TRACE_DROPS=1 for both up-multi and the origin comparison
 to count stock Java transit drops during each measured echo interval.
+Set WEAVER_I2P_TRACE_BUILDS=1 with up to log Java's transit refusals.
+Set WEAVER_I2P_TRACE_STREAMS=1 with up to log Java's streaming at DEBUG and
+run the lab's own i2pd at debug.
 """
 
 import base64
@@ -189,14 +194,25 @@ def up(udp=False, multi=False, load=False):
     java, _ = owned("java")
     daemon = I2PD
     router = JAVA
+    records = []
     if multi and not load and os.getenv("WEAVER_I2P_TRACE_DROPS") == "1":
+        records.append("logger.record.net.i2p.router.tunnel.TunnelDispatcher=INFO")
+    if os.getenv("WEAVER_I2P_TRACE_BUILDS") == "1":
+        # Log each transit request Java drops or refuses, with its hops.
+        records += ["logger.record.net.i2p.router.tunnel.pool.BuildHandler=INFO",
+                    "logger.record.net.i2p.router.RouterThrottleImpl=INFO"]
+    streams = os.getenv("WEAVER_I2P_TRACE_STREAMS") == "1"
+    if streams:
+        # Keep one file per run: every packet of a bulk stream is a record.
+        records += ["logger.record.net.i2p.client.streaming=DEBUG", "logger.logFileSize=512m"]
+    if records:
         router = """set -eu
 mkdir -p /tmp/interop
 (umask 077; cat > /tmp/interop/logger.config <<EOF
 logger.dropDuplicates=false
 logger.dropOnOverflow=false
 logger.flushInterval=0
-logger.record.net.i2p.router.tunnel.TunnelDispatcher=INFO
+""" + "\n".join(records) + """
 EOF
 )
 """ + router
@@ -260,7 +276,8 @@ i2np.udp.ipv6=false""")
                     seed(other, name, "i2pd")
             podman("exec", "-d", identity, "sh", "-c", pid + daemon.replace("10.77.190.2", ip))
             refresh((name,), udp)
-    podman("exec", "-d", i2pd, "sh", "-c", pid + daemon)
+    podman("exec", "-d", i2pd, "sh", "-c", pid + (daemon.replace("loglevel=info", "loglevel=debug")
+                                                  if streams else daemon))
     refresh(udp=udp)
 
 
@@ -390,7 +407,9 @@ if __name__ == "__main__":
         target = sys.stdin.buffer.readline(54).strip()
         if not re.fullmatch(rb"[a-z2-7]{52}", target):
             sys.exit("invalid test destination")
-        names = ("i2pd", *HOPS) if sys.argv[1] == "published-multi" else ("i2pd",)
+        # A multi lab's destination may store its record at any floodfill hop.
+        multi = sys.argv[1] == "published-multi" or all((STATE / f"{hop}.id").exists() for hop in HOPS)
+        names = ("i2pd", *HOPS) if multi else ("i2pd",)
         await_publication(names, target)
         sys.exit(0)
     if (len(sys.argv) == 3 and sys.argv[1] in ("peer", "udp")
@@ -401,7 +420,9 @@ if __name__ == "__main__":
                             (HERE / f"{sys.argv[1]}.py").read_text(), sys.argv[2]])
     actions = {"up": up, "up-udp": lambda: up(udp=True), "refresh": refresh, "down": down}
     actions["up-multi"] = lambda: up(udp=True, multi=True)
+    actions["up-multi-tcp"] = lambda: up(multi=True)
     actions["up-load"] = lambda: up(udp=True, multi=True, load=True)
+    actions["up-load-tcp"] = lambda: up(multi=True, load=True)
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
-        sys.exit("expected up, up-udp, up-multi, up-load, refresh, down or (peer|udp) [java|i2pd]")
+        sys.exit("expected up, up-udp, up-multi, up-multi-tcp, up-load, up-load-tcp, refresh, down or (peer|udp) [java|i2pd]")
     actions[sys.argv[1]]()

@@ -243,7 +243,7 @@ async fn compare(
                 .unwrap();
             peer.tx.write_all(waves.as_bytes()).await.unwrap();
             peer.ready().await;
-            let stream = address.connect_hash(hash, 0).await.unwrap();
+            let stream = address.connect_hash(hash, 0).await.unwrap().stream;
             let (mut rx, mut tx) = tokio::io::split(stream);
             transfer(role, endpoint, count, &mut tx, &mut rx).await;
             peer.ready().await;
@@ -374,7 +374,7 @@ fn stream_pool<const STREAMS: usize, const WAVES: usize>(quantity: u8, pinned: b
             let mut streams = Vec::with_capacity(STREAMS);
             for _ in 0..STREAMS {
                 peer.ready().await;
-                streams.push(address.connect_hash(target, 0).await.unwrap());
+                streams.push(address.connect_hash(target, 0).await.unwrap().stream);
             }
             let mut sampler = Helper::new("compare.py", "weaver");
             for (start, count) in [(0, WARMUP), (WARMUP, WAVES)] {
@@ -463,7 +463,7 @@ fn private_default_renewal() {
             let start = status.wait_for(|s| full(&s.builds)).await.unwrap().builds;
             peer.tx.write_all(b"RENEW\n").await.unwrap();
             peer.ready().await;
-            let mut stream = address.connect_hash(target, 0).await.unwrap();
+            let mut stream = address.connect_hash(target, 0).await.unwrap().stream;
             let mut data = payload();
             let mut echo = vec![0; WAVE];
             let began = Instant::now();

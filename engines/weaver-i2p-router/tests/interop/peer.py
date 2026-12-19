@@ -19,6 +19,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 from urllib.parse import unquote_to_bytes
 
 PEERS = {"i2pd": "10.77.190.2", "java": "10.77.190.3"}
@@ -101,44 +102,176 @@ def tracker(stream, peer, expected=INFO_HASH):
 
 
 BLOCK = 16384
-CONTENT = (b"A" * BLOCK, b"B" * BLOCK)
-ENGINE_INFO = (b"d6:lengthi32768e4:name8:lab.data12:piece lengthi16384e6:pieces40:"
-               + b"".join(hashlib.sha1(piece).digest() for piece in CONTENT) + b"e")
-ENGINE_HASH = hashlib.sha1(ENGINE_INFO).digest()
+WINDOW = 64
 
 
-def engine_peer(stream, seed):
-    header = HANDSHAKE[:28] + ENGINE_HASH
+def content(offset, size):
+    # The engine test derives the same bytes: SHA-256 of a label and the
+    # big-endian index of each 32-byte chunk.
+    require(offset % 32 == 0 and size % 32 == 0, "unaligned payload range")
+    first = offset // 32
+    return b"".join(hashlib.sha256(b"weaver-lab" + struct.pack(">Q", first + k)).digest()
+                    for k in range(size // 32))
+
+
+class Shape:
+    def __init__(self, length=2 * BLOCK, piece=BLOCK):
+        require(0 < length <= 1 << 30 and piece % BLOCK == 0 and BLOCK <= piece <= 1 << 24
+                and length % 32 == 0, "invalid payload shape")
+        self.length = length
+        self.piece = piece
+        self.count = -(-length // piece)
+        self.pieces = [content(i * piece, self.size(i)) for i in range(self.count)]
+        self.hashes = [hashlib.sha1(data).digest() for data in self.pieces]
+        hashes = b"".join(self.hashes)
+        info = (b"d6:lengthi%de4:name8:lab.data12:piece lengthi%de6:pieces%d:"
+                % (length, piece, len(hashes)) + hashes + b"e")
+        self.hash = hashlib.sha1(info).digest()
+
+    def size(self, index):
+        return min(self.piece, self.length - index * self.piece)
+
+    def blocks(self):
+        return [(index, begin, min(BLOCK, self.size(index) - begin))
+                for index in range(self.count) for begin in range(0, self.size(index), BLOCK)]
+
+
+def bulk_header(stream):
+    header = exact(stream, 9)
+    size = struct.unpack(">Q", header[1:])[0]
+    require(header[:1] in (b"W", b"R") and 0 < size <= 1 << 30 and size % 32 == 0, "bad bulk header")
+    return header[:1], size
+
+
+def bulk_sink(stream):
+    # W: the origin writes `size` bytes and waits for "+". R: this side
+    # writes them and waits for "+".
+    op, size = bulk_header(stream)
+    data = content(0, size)
+    if op == b"W":
+        got = 0
+        while got < size:
+            chunk = stream.read1(size - got)
+            require(chunk == data[got:got + len(chunk)] and chunk, "bulk bytes differ")
+            got += len(chunk)
+        stream.write(b"+")
+        stream.flush()
+    else:
+        stream.write(data)
+        stream.flush()
+        require(exact(stream, 1) == b"+", "missing bulk acknowledgment")
+    return op
+
+
+def bulk_connect(host, handle, op, size, remote):
+    data = content(0, size)
+    with closing(sam(host)) as stream:
+        request(stream, b"STREAM CONNECT " + handle + b" SILENT=false DESTINATION=" + remote, b"STREAM STATUS")
+        started = time.monotonic()
+        stream.write(op + struct.pack(">Q", size))
+        if op == b"W":
+            stream.write(data)
+            stream.flush()
+            require(exact(stream, 1) == b"+", "missing bulk acknowledgment")
+        else:
+            stream.flush()
+            require(exact(stream, size) == data, "bulk bytes differ")
+            stream.write(b"+")
+            stream.flush()
+        return time.monotonic() - started
+
+
+def bulk_origin(host, op, size, remote, hops):
+    # A separate session: three-hop tunnels as the engine's address, or
+    # zero-hop tunnels as this peer's torrent sessions.
+    handle = b"ID=lab" + secrets.token_hex(8).encode("ascii")
+    shape = (b"inbound.length=3 outbound.length=3 inbound.quantity=3 outbound.quantity=3 " if hops == 3 else
+             b"inbound.length=0 outbound.length=0 inbound.quantity=1 outbound.quantity=1 "
+             b"inbound.allowZeroHop=true outbound.allowZeroHop=true ")
+    with closing(sam(host)) as control:
+        request(control, b"SESSION CREATE STYLE=STREAM " + handle + b" DESTINATION=TRANSIENT SIGNATURE_TYPE=7 "
+                + shape + b"inbound.lengthVariance=0 outbound.lengthVariance=0 "
+                b"i2cp.leaseSetType=3 i2cp.leaseSetEncType=6,4",
+                b"SESSION STATUS")
+        return bulk_connect(host, handle, op, size, remote)
+
+
+def engine_peer(stream, seed, shape):
+    header = HANDSHAKE[:28] + shape.hash
     stream.write(header + PEER_ID)
     stream.flush()
     hello = exact(stream, 68)
-    require(hello[:20] == header[:20] and hello[28:48] == ENGINE_HASH, "wrong engine handshake")
+    require(hello[:20] == header[:20] and hello[28:48] == shape.hash, "wrong engine handshake")
 
     def send(body):
         stream.write(struct.pack(">I", len(body)) + body)
         stream.flush()
 
-    send(b"\x05\xc0" if seed else b"\x05\x00")
+    bits = bytearray(-(-shape.count // 8))
+    if seed:
+        for index in range(shape.count):
+            bits[index // 8] |= 0x80 >> (index % 8)
+    send(b"\x05" + bytes(bits))
     send(b"\x01" if seed else b"\x02")
-    done = set()
-    for _ in range(128):
+    blocks = shape.blocks()
+    known = set(blocks)
+    pending = list(reversed(blocks))
+    asked = set()
+    served = set()
+    received = {}
+    verified = {}
+    left = {index: shape.size(index) for index in range(shape.count)}
+    unchoked = False
+
+    def refill():
+        while unchoked and pending and len(asked) < WINDOW:
+            block = pending.pop()
+            asked.add(block)
+            send(struct.pack(">BIII", 6, *block))
+
+    for _ in range(4 * len(blocks) + 256):
         size = struct.unpack(">I", exact(stream, 4))[0]
-        require(size <= BLOCK + 9, "oversize peer message")
+        require(size <= BLOCK + 9 + len(bits), "oversize peer message")
         msg = exact(stream, size)
         if not seed and msg == b"\x01":
-            for index in range(2):
-                send(struct.pack(">BIII", 6, index, 0, BLOCK))
+            unchoked = True
+            refill()
+        elif not seed and msg == b"\x00":
+            # A choke drops every outstanding request.
+            unchoked = False
+            pending.extend(asked)
+            asked.clear()
         elif seed and msg[:1] == b"\x06":
             index, begin, length = struct.unpack(">III", msg[1:])
-            require(index < 2 and begin == 0 and length == BLOCK, "bad block request")
-            send(struct.pack(">BII", 7, index, 0) + CONTENT[index])
-            done.add(index)
+            require((index, begin, length) in known, "bad block request")
+            send(struct.pack(">BII", 7, index, begin) + shape.pieces[index][begin:begin + length])
+            served.add((index, begin, length))
+            if len(served) == len(blocks):
+                return None
         elif not seed and msg[:1] == b"\x07":
             index, begin = struct.unpack(">II", msg[1:9])
-            require(index < 2 and begin == 0 and msg[9:] == CONTENT[index], "bad seed data")
-            done.add(index)
-        if len(done) == 2:
-            return
+            block = (index, begin, len(msg) - 9)
+            require(block in known, "unrequested block")
+            if index in verified or (index, begin) in received:
+                continue
+            # A block requested before a choke may still arrive after it.
+            asked.discard(block)
+            if block in pending:
+                pending.remove(block)
+            received[(index, begin)] = msg[9:]
+            left[index] -= block[2]
+            if not left[index]:
+                data = b"".join(received.pop((index, begin))
+                                for begin in range(0, shape.size(index), BLOCK))
+                require(hashlib.sha1(data).digest() == shape.hashes[index], "piece hash mismatch")
+                verified[index] = data
+                del left[index]
+            if not left:
+                whole = hashlib.sha256()
+                for index in range(shape.count):
+                    whole.update(verified.pop(index))
+                return whole.hexdigest()
+            refill()
     raise SystemExit("piece transfer incomplete")
 
 
@@ -191,13 +324,35 @@ def serve(host):
         address = request(control, b"NAMING LOOKUP NAME=ME", b"NAMING REPLY")[b"VALUE"]
         peer = destination(address)
         print("READY", address.decode("ascii"), flush=True)
+        shape = Shape()
         while True:
             command = commands.get()
             if command == b"QUIT\n":
                 return
             op, _, remote = command.rstrip(b"\n").partition(b" ")
+            if op == b"ORIGIN":
+                fields = remote.split(b" ")
+                require(len(fields) in (3, 4) and fields[0] in (b"W", b"R") and fields[1].isdigit()
+                        and fields[3:] in ([], [b"0"], [b"3"], [b"M"]),
+                        "expected ORIGIN W|R bytes destination [0|3|M]")
+                destination(fields[2])
+                if fields[3:] == [b"M"]:
+                    # This peer's own session, which already holds the
+                    # remote's lease set from a stream it accepted.
+                    secs = bulk_connect(host, session, fields[0], int(fields[1]), fields[2])
+                else:
+                    hops = int(fields[3]) if len(fields) == 4 else 3
+                    secs = bulk_origin(host, fields[0], int(fields[1]), fields[2], hops)
+                print("MOVED %.1f" % secs, flush=True)
+                continue
+            if op == b"SHAPE":
+                fields = remote.split(b" ")
+                require(len(fields) == 2 and all(f.isdigit() for f in fields), "expected SHAPE length piece")
+                shape = Shape(int(fields[0]), int(fields[1]))
+                print("OK", flush=True)
+                continue
             with closing(sam(host)) as stream:
-                if op == b"ANNOUNCE" or (op in (b"TRACKER", b"PEER", b"SEED") and not remote):
+                if op == b"ANNOUNCE" or (op in (b"TRACKER", b"PEER", b"SEED", b"SINK") and not remote):
                     request(stream, b"STREAM ACCEPT " + session + b" SILENT=false", b"STREAM STATUS")
                     print("ACCEPTING", flush=True)
                     destination(line(stream).split(b" ")[0])
@@ -205,16 +360,20 @@ def serve(host):
                     destination(remote)
                     request(stream, b"STREAM CONNECT " + session + b" SILENT=false DESTINATION=" + remote, b"STREAM STATUS")
                 else:
-                    raise SystemExit("expected TRACKER, PEER, CALL or QUIT")
+                    raise SystemExit("expected SHAPE, ORIGIN, SINK, TRACKER, PEER, CALL or QUIT")
                 if op == b"TRACKER":
                     tracker(stream, peer)
                 elif op == b"ANNOUNCE":
-                    values = tracker(stream, destination(remote) if remote else b"", ENGINE_HASH)
+                    values = tracker(stream, destination(remote) if remote else b"", shape.hash)
                     event = values.get(b"event", b"")
                     require(event in (b"started", b"completed", b"stopped"), "unexpected event")
                     print("EVENT", event.decode("ascii"), int(values[b"left"]), flush=True)
-                elif op in (b"SEED", b"FETCH"):
-                    engine_peer(stream, op == b"SEED")
+                elif op == b"SINK":
+                    print("SUNK", bulk_sink(stream).decode("ascii"), flush=True)
+                elif op == b"SEED":
+                    engine_peer(stream, True, shape)
+                elif op == b"FETCH":
+                    print("FETCHED", engine_peer(stream, False, shape), flush=True)
                 else:
                     torrent(stream)
             print("OK", flush=True)
@@ -232,3 +391,6 @@ if __name__ == "__main__":
         serve(PEERS[sys.argv[1]])
     except KeyboardInterrupt:
         pass
+    except SystemExit as error:
+        # Name the router whose SAM peer failed.
+        raise SystemExit(f"{sys.argv[1]} peer: {error.code}") from None

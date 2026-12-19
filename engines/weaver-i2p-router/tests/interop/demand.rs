@@ -104,7 +104,7 @@ async fn seeding_and_an_unanswered_stop_keep_the_address_until_idle_then_reopen(
         .unwrap();
         let torrent = session
             .add_torrent(
-                AddTorrent::from_bytes(metainfo()),
+                AddTorrent::from_bytes(SMALL.metainfo()),
                 Some(AddTorrentOptions {
                     overwrite: true,
                     ..Default::default()
