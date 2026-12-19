@@ -26,7 +26,7 @@ use crate::{
 
 mod dispatch;
 mod flow;
-mod limits;
+pub mod limits;
 mod output;
 mod pacing;
 mod pipe;

@@ -107,6 +107,8 @@ impl Probes {
         }
         true
     }
+    /// Runs a probe round when one is due. Returns the tunnels that
+    /// failed their tests; the caller retires them.
     pub fn update(
         &mut self,
         owner: Owner,
@@ -115,14 +117,14 @@ impl Probes {
         links: &Links,
         env: &mut impl Env,
         requests: &mut Vec<RouterHash>,
-    ) -> bool {
+    ) -> Vec<TunnelId> {
+        let mut failed = Vec::new();
         let now = env.now();
         if now < self.deadline() {
-            return false;
+            return failed;
         }
         // A path used in multiple probes in a single round receives at
         // most one strike. A good reply on any pairing outweighs a loss.
-        let mut retired = false;
         if self.expires.is_some_and(|at| at <= now) {
             self.expires = None;
             let mut tried = HashSet::new();
@@ -133,14 +135,13 @@ impl Probes {
                         && !self.confirmed.contains(&id)
                         && !self.missed.insert(id)
                     {
-                        pool.remove(id);
-                        retired = true;
+                        failed.push(id);
                     }
                 }
             }
         }
         if now < self.next {
-            return retired;
+            return failed;
         }
         self.confirmed.clear();
         self.next = now + Duration::from_secs(40 + u64::from(random(env) % 14));
@@ -150,10 +151,10 @@ impl Probes {
         let used = std::mem::take(&mut self.flowed);
         self.busiest = 0;
         if ins.is_empty() || outs.is_empty() {
-            return retired;
+            return failed;
         }
         let Ok(ms) = tcp::wall(env) else {
-            return retired;
+            return failed;
         };
         for index in 0..ins.len().max(outs.len()) {
             let inbound = ins[(index + self.rotation) % ins.len()];
@@ -204,7 +205,7 @@ impl Probes {
             }
         }
         self.rotation = self.rotation.wrapping_add(1);
-        retired
+        failed
     }
 }
 

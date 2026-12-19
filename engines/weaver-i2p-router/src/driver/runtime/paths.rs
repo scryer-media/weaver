@@ -9,6 +9,12 @@ mod deferred;
 mod probes;
 
 const RENEW: Duration = Duration::from_secs(90);
+/// With `WEAVER_I2P_TRACE_BUILDS=1` each finished tunnel build prints one
+/// line: direction, pool, hop count, the transport of the hop next to us,
+/// how long it took, and whether it was built, refused (each refusing
+/// hop's position and class) or went unanswered. No router is named.
+static TRACE_BUILDS: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("WEAVER_I2P_TRACE_BUILDS").as_deref() == Ok("1"));
 
 /// Sample only this address's traffic, separately by direction. Builds
 /// in one renewal burst share a sample but get independent wire options.
@@ -91,6 +97,44 @@ impl Build {
 
     /// Each hop that refused an unbuilt tunnel, and its refusal's class.
     /// A tunnel that timed out names no hop.
+    fn trace(
+        &self,
+        built: bool,
+        ms: u32,
+        exploratory: bool,
+        directory: &crate::directory::Directory,
+    ) {
+        use std::fmt::Write;
+        let near = if self.inbound {
+            self.hops.last()
+        } else {
+            self.hops.first()
+        };
+        let mut outcome = String::new();
+        if built {
+            outcome.push_str("built");
+        } else if let Some(replies) = self.refused {
+            outcome.push_str("refused");
+            for (hop, class) in replies.refusals() {
+                let at = self
+                    .hops
+                    .iter()
+                    .position(|h| *h == hop)
+                    .map_or(0, |i| i + 1);
+                let _ = write!(outcome, " hop{at}={class:?}");
+            }
+        } else {
+            outcome.push_str("unanswered");
+        }
+        eprintln!(
+            "i2p build {} {} hops={} near={:?} ms={ms} {outcome}",
+            if self.inbound { "inbound" } else { "outbound" },
+            if exploratory { "exploratory" } else { "client" },
+            self.hops.len(),
+            near.and_then(|h| directory.worked(h)),
+        );
+    }
+
     fn declined(&self, built: bool) -> impl Iterator<Item = (RouterHash, recovery::Decline)> {
         self.refused
             .filter(|_| !built)
@@ -98,6 +142,34 @@ impl Build {
             .flat_map(recovery::Replies::refusals)
     }
 }
+/// Takes tunnels that failed their tests out of the pool's live set, so
+/// the next lease set leaves them out. An inbound one keeps receiving
+/// until its own expiry, as a surplus tunnel drains: its relays hold it
+/// that long anyway, and a sender may still hold the previous lease set.
+/// `drain` keeps it receiving and says whether it could; the rest are
+/// removed. Returns whether the live set changed.
+fn retire<C>(
+    live: &mut [Vec<TunnelId>; 2],
+    failed: &[TunnelId],
+    context: &mut C,
+    mut drain: impl FnMut(&mut C, TunnelId) -> bool,
+    mut remove: impl FnMut(&mut C, TunnelId),
+) -> bool {
+    let mut changed = false;
+    for &id in failed {
+        let inbound = live[0].contains(&id);
+        for ids in live.iter_mut() {
+            let before = ids.len();
+            ids.retain(|&x| x != id);
+            changed |= ids.len() != before;
+        }
+        if !(inbound && drain(context, id)) {
+            remove(context, id);
+        }
+    }
+    changed
+}
+
 struct Selection {
     hops: Vec<RouterHash>,
     inbound: bool,
@@ -269,6 +341,9 @@ impl Paths {
                 .saturating_duration_since(b.started)
                 .as_millis()
                 .min(u32::MAX as u128) as u32;
+            if *TRACE_BUILDS {
+                b.trace(success, elapsed, self.owner == Owner::Router, &a.directory);
+            }
             for (hop, outcome) in b.outcomes(success, elapsed) {
                 a.run.observe(&a.directory, hop, seconds, outcome)?;
             }
@@ -290,12 +365,23 @@ impl Paths {
                 self.due = now + self.failed_build(retry)
             }
         }
-        if self
-            .probes
-            .update(self.owner, &self.live, &mut a.tunnels, links, env, requests)
-        {
+        let failed =
+            self.probes
+                .update(self.owner, &self.live, &mut a.tunnels, links, env, requests);
+        if !failed.is_empty() {
             self.due = now;
         }
+        self.dirty |= retire(
+            &mut self.live,
+            &failed,
+            &mut (&mut self.address, &mut a.tunnels),
+            |(address, tunnels), id| {
+                address
+                    .as_mut()
+                    .is_some_and(|addr| addr.drain_inbound(tunnels, id, now))
+            },
+            |(_, tunnels), id| tunnels.remove(id),
+        );
         let mut renew = now + Duration::from_secs(510);
         let mut needs = [false; 2];
         for (i, ids) in self.live.iter_mut().enumerate() {
@@ -423,6 +509,18 @@ impl Paths {
                     .filter(|b| b.inbound == inbound)
                     .filter_map(|b| b.hops.first().copied()),
             );
+            let avoid = tunnels::select::Avoid {
+                opposite,
+                occupied: &occupied,
+                cooling: |h| links.banned(h, now),
+                direction: if inbound {
+                    tunnels::select::Direction::Inbound
+                } else {
+                    tunnels::select::Direction::Outbound
+                },
+                client: self.owner != Owner::Router,
+                fixed: None,
+            };
             let candidates = if inbound && count == 1 && !opposite.is_empty() {
                 tunnels::select::one_hop_inbound(
                     &a.directory,
@@ -434,28 +532,27 @@ impl Paths {
                         .take(128)
                         .copied()
                         .filter(|h| !links.banned(*h, now)),
-                    opposite,
-                    &occupied,
+                    &avoid,
                     |h| a.run.standing(&h, seconds, now).declined,
                 )
             } else {
-                tunnels::select::choose_avoiding(
+                tunnels::select::choose_near(
                     &a.directory,
                     a.hash(),
                     count.into(),
                     env,
                     &a.owner.budget,
                     |h| a.run.standing(&h, seconds, now),
-                    tunnels::select::Avoid {
-                        opposite,
-                        occupied: &occupied,
-                        cooling: |h| links.banned(h, now),
-                        direction: if inbound {
-                            tunnels::select::Direction::Inbound
-                        } else {
-                            tunnels::select::Direction::Outbound
+                    (
+                        avoid,
+                        tunnels::select::Linked {
+                            held: links.ports.len(),
+                            hashes: links.ports.keys().copied(),
+                            usable: |h| {
+                                !links.banned(h, now) && !a.run.standing(&h, seconds, now).declined
+                            },
                         },
-                    },
+                    ),
                 )
             };
             let Ok(peers) = candidates else {
@@ -723,4 +820,34 @@ fn a_build_credits_every_hop_a_refusal_one_hop_and_silence_a_share_of_each() {
         build.outcomes(true, 40),
         [(a, built), (b, built), (c, built)]
     );
+}
+
+#[test]
+fn a_failed_inbound_tunnel_leaves_the_live_set_and_drains_while_an_outbound_one_is_removed() {
+    let [i1, i2, o1, o2] = [1, 2, 3, 4].map(TunnelId::fixture);
+    let mut live = [vec![i1, i2], vec![o1, o2]];
+    let mut seen = (Vec::new(), Vec::new());
+    assert!(retire(
+        &mut live,
+        &[i1, o1],
+        &mut seen,
+        |(drained, _), id| {
+            drained.push(id);
+            true
+        },
+        |(_, removed), id| removed.push(id),
+    ));
+    // The next lease set is built from the live set alone.
+    assert!(live == [vec![i2], vec![o2]]);
+    assert!(seen == (vec![i1], vec![o1]));
+    // With no room to drain, or no address, it is removed.
+    let mut removed = Vec::new();
+    assert!(retire(
+        &mut live,
+        &[i2],
+        &mut removed,
+        |_, _| false,
+        |removed, id| removed.push(id)
+    ));
+    assert!(removed == [i2]);
 }

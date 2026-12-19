@@ -1,28 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! What held each stream's next send, when `WEAVER_I2P_TRACE_LIMITS=1`.
-//! Each stream keeps the time spent in each state and prints one line per
-//! second of activity and one when it ends. Streams are numbered in open
-//! order; no wire id or path identity is printed. Off, a stream holds no
-//! record and pays one branch per decision.
+//! What held each stream's next send. A stream keeps the time spent in
+//! each [`Limit`] and hands a [`LimitSample`] to the installed sink once per
+//! second of activity and once when it ends. Streams are numbered in open
+//! order; a sample carries no wire id or path identity. With no sink
+//! installed a stream holds no record and pays one branch per decision.
 use std::{
+    fmt,
     sync::{
-        LazyLock,
+        OnceLock,
         atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
 
-static ON: LazyLock<bool> =
-    LazyLock::new(|| std::env::var("WEAVER_I2P_TRACE_LIMITS").as_deref() == Ok("1"));
+/// Receives every [`LimitSample`]. Installed once per process.
+pub type LimitSink = Box<dyn Fn(&LimitSample) + Send + Sync>;
+
+static SINK: OnceLock<LimitSink> = OnceLock::new();
 static OPENED: AtomicU32 = AtomicU32::new(0);
-// The first stream's open, so lines of different streams line up.
-static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+// The first stream's open, so samples of different streams line up.
+static EPOCH: OnceLock<Instant> = OnceLock::new();
 const REPORT: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Limit {
+/// Install the sink for send-limit samples. Streams opened before this
+/// call are not sampled. Returns the sink back when one is installed.
+pub fn set_limit_sink(sink: LimitSink) -> Result<(), LimitSink> {
+    SINK.set(sink)
+}
+
+/// What held a stream's next send.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Limit {
     /// The application has queued nothing.
     App,
     /// The peer has not answered the SYN.
@@ -49,19 +59,152 @@ pub(super) enum Limit {
     Sending,
 }
 
-const STATES: usize = Limit::Sending as usize + 1;
-const NAMES: [&str; STATES] = [
-    "app", "opening", "choke", "window", "ring", "path", "receipts", "local", "lease", "tied",
-    "probe", "sending",
-];
+impl Limit {
+    pub const COUNT: usize = Limit::Sending as usize + 1;
+    pub const ALL: [Limit; Limit::COUNT] = [
+        Limit::App,
+        Limit::Opening,
+        Limit::Choke,
+        Limit::Window,
+        Limit::Ring,
+        Limit::Path,
+        Limit::Receipts,
+        Limit::Local,
+        Limit::Lease,
+        Limit::Tied,
+        Limit::Probe,
+        Limit::Sending,
+    ];
 
-/// The sender's state at a report: congestion window, packets in flight,
-/// slow-start threshold, and smoothed round trip, shortest round trip,
-/// retransmission timer and the peer's ACK wait in milliseconds.
-pub(super) type WindowView = [u64; 7];
-/// Each meter's rate and ceiling in bytes per second, whether it is in
-/// loss and whether its ceiling is a hop's bandwidth grant.
-pub(super) type MeterView = Option<[(u64, bool, u64, bool); 2]>;
+    /// Display name only.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Limit::App => "app",
+            Limit::Opening => "opening",
+            Limit::Choke => "choke",
+            Limit::Window => "window",
+            Limit::Ring => "ring",
+            Limit::Path => "path",
+            Limit::Receipts => "receipts",
+            Limit::Local => "local",
+            Limit::Lease => "lease",
+            Limit::Tied => "tied",
+            Limit::Probe => "probe",
+            Limit::Sending => "sending",
+        }
+    }
+}
+
+/// The sender's window at a sample.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct WindowSample {
+    /// Congestion window, in packets.
+    pub window: u32,
+    /// Packets in flight.
+    pub flight: u32,
+    /// Slow-start threshold, in packets.
+    pub threshold: u32,
+    pub smoothed_rtt: Option<Duration>,
+    pub min_rtt: Option<Duration>,
+    pub rto: Duration,
+    /// The peer's ACK delay.
+    pub ack_wait: Option<Duration>,
+}
+
+/// One hop meter at a sample.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MeterSample {
+    /// Bytes per second.
+    pub rate: u64,
+    pub loss: bool,
+    /// Bytes per second.
+    pub ceiling: u64,
+    /// The ceiling is the hop's tunnel-build bandwidth grant.
+    pub granted: bool,
+}
+
+/// The outbound tunnel's and the remote lease's meters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MeterPair {
+    pub local: MeterSample,
+    pub lease: MeterSample,
+}
+
+/// One stream's send limits over an interval.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LimitSample {
+    /// Open-order ordinal within the process.
+    pub stream: u32,
+    /// Since the first sampled stream opened.
+    pub at: Duration,
+    /// Since this stream opened.
+    pub age: Duration,
+    /// The stream ended with this sample.
+    pub end: bool,
+    /// Time each limit held the stream in the interval, by [`Limit`].
+    pub spent: [Duration; Limit::COUNT],
+    pub sent: u32,
+    pub resent: u32,
+    /// Packets heard from the peer.
+    pub heard: u32,
+    /// Of those, packets that acknowledged new data.
+    pub advanced: u32,
+    pub window: WindowSample,
+    /// Absent when the stream has no path.
+    pub meters: Option<MeterPair>,
+    /// Changes of outbound tunnel.
+    pub via_moves: u32,
+    /// Changes of remote lease.
+    pub lease_moves: u32,
+}
+
+impl LimitSample {
+    pub fn spent(&self, limit: Limit) -> Duration {
+        self.spent[limit as usize]
+    }
+}
+
+impl fmt::Display for LimitSample {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ms = |d: Option<Duration>| d.map_or(0, |d| d.as_millis());
+        let w = self.window;
+        let m = self.meters.unwrap_or_default();
+        write!(
+            f,
+            "limits stream={} at_ms={} t_ms={} end={} sent={} resent={} heard={} advanced={} cwnd={} flight={} threshold={} srtt_ms={} min_rtt_ms={} rto_ms={} ack_wait_ms={} local_Bps={} local_cap_Bps={} granted={} local_loss={} via_moves={} lease_moves={} lease_Bps={} lease_loss={}",
+            self.stream,
+            self.at.as_millis(),
+            self.age.as_millis(),
+            self.end,
+            self.sent,
+            self.resent,
+            self.heard,
+            self.advanced,
+            w.window,
+            w.flight,
+            w.threshold,
+            ms(w.smoothed_rtt),
+            ms(w.min_rtt),
+            w.rto.as_millis(),
+            ms(w.ack_wait),
+            m.local.rate,
+            m.local.ceiling,
+            m.local.granted,
+            m.local.loss,
+            self.via_moves,
+            self.lease_moves,
+            m.lease.rate,
+            m.lease.loss,
+        )?;
+        for limit in Limit::ALL {
+            let spent = self.spent(limit);
+            if !spent.is_zero() {
+                write!(f, " {}_ms={}", limit.name(), spent.as_millis())?;
+            }
+        }
+        Ok(())
+    }
+}
 
 pub(super) struct Limits {
     stream: u32,
@@ -69,7 +212,7 @@ pub(super) struct Limits {
     since: Instant,
     start: Instant,
     reported: Instant,
-    spent: [Duration; STATES],
+    spent: [Duration; Limit::COUNT],
     sent: u32,
     resent: u32,
     heard: u32,
@@ -80,23 +223,25 @@ pub(super) struct Limits {
 
 impl Limits {
     pub fn new(now: Instant) -> Option<Box<Self>> {
-        ON.then(|| {
-            EPOCH.get_or_init(|| now);
-            Box::new(Self {
-                stream: OPENED.fetch_add(1, Ordering::Relaxed),
-                state: Limit::App,
-                since: now,
-                start: now,
-                reported: now,
-                spent: [Duration::ZERO; STATES],
-                sent: 0,
-                resent: 0,
-                heard: 0,
-                advanced: 0,
-                path: [0; 2],
-                moves: [0; 2],
-            })
-        })
+        SINK.get().map(|_| Box::new(Self::started(now)))
+    }
+
+    fn started(now: Instant) -> Self {
+        EPOCH.get_or_init(|| now);
+        Self {
+            stream: OPENED.fetch_add(1, Ordering::Relaxed),
+            state: Limit::App,
+            since: now,
+            start: now,
+            reported: now,
+            spent: [Duration::ZERO; Limit::COUNT],
+            sent: 0,
+            resent: 0,
+            heard: 0,
+            advanced: 0,
+            path: [0; 2],
+            moves: [0; 2],
+        }
     }
 
     pub fn set(&mut self, state: Limit, now: Instant) {
@@ -120,7 +265,7 @@ impl Limits {
         self.since
     }
 
-    pub fn end(&mut self, window: WindowView) {
+    pub fn end(&mut self, window: WindowSample) {
         self.report(self.since, window, None, true);
     }
 
@@ -149,80 +294,92 @@ impl Limits {
         now.saturating_duration_since(self.reported) >= REPORT
     }
 
-    pub fn report(&mut self, now: Instant, window: WindowView, meters: MeterView, end: bool) {
+    pub fn report(
+        &mut self,
+        now: Instant,
+        window: WindowSample,
+        meters: Option<MeterPair>,
+        end: bool,
+    ) {
+        let sample = self.sample(now, window, meters, end);
+        if let Some(sink) = SINK.get() {
+            sink(&sample);
+        }
+    }
+
+    fn sample(
+        &mut self,
+        now: Instant,
+        window: WindowSample,
+        meters: Option<MeterPair>,
+        end: bool,
+    ) -> LimitSample {
         self.set(self.state, now);
-        let [cwnd, flight, threshold, srtt, min_rtt, rto, ack_wait] = window;
-        let [
-            (local, local_loss, local_cap, granted),
-            (lease, lease_loss, ..),
-        ] = meters.unwrap_or_default();
-        let [via_moves, lease_moves] = self.moves;
-        let spent = NAMES
-            .iter()
-            .zip(self.spent)
-            .filter(|(_, spent)| !spent.is_zero())
-            .map(|(name, spent)| format!(" {name}_ms={}", spent.as_millis()))
-            .collect::<String>();
-        eprintln!(
-            "limits stream={} at_ms={} t_ms={} end={end} sent={} resent={} heard={} advanced={} cwnd={cwnd} flight={flight} threshold={threshold} srtt_ms={srtt} min_rtt_ms={min_rtt} rto_ms={rto} ack_wait_ms={ack_wait} local_Bps={local} local_cap_Bps={local_cap} granted={granted} local_loss={local_loss} via_moves={via_moves} lease_moves={lease_moves} lease_Bps={lease} lease_loss={lease_loss}{spent}",
-            self.stream,
-            EPOCH
-                .get()
-                .map_or(0, |epoch| now.saturating_duration_since(*epoch).as_millis()),
-            now.saturating_duration_since(self.start).as_millis(),
-            self.sent,
-            self.resent,
-            self.heard,
-            self.advanced,
-        );
-        self.spent = [Duration::ZERO; STATES];
+        let sample = LimitSample {
+            stream: self.stream,
+            at: EPOCH.get().map_or(Duration::ZERO, |epoch| {
+                now.saturating_duration_since(*epoch)
+            }),
+            age: now.saturating_duration_since(self.start),
+            end,
+            spent: self.spent,
+            sent: self.sent,
+            resent: self.resent,
+            heard: self.heard,
+            advanced: self.advanced,
+            window,
+            meters,
+            via_moves: self.moves[0],
+            lease_moves: self.moves[1],
+        };
+        self.spent = [Duration::ZERO; Limit::COUNT];
         self.sent = 0;
         self.resent = 0;
         self.heard = 0;
         self.advanced = 0;
         self.moves = [0; 2];
         self.reported = now;
+        sample
     }
 }
 
 #[test]
 fn time_is_charged_to_the_state_that_held_it() {
     let now = Instant::now();
-    let mut limits = Limits {
-        stream: 0,
-        state: Limit::App,
-        since: now,
-        start: now,
-        reported: now,
-        spent: [Duration::ZERO; STATES],
-        sent: 0,
-        resent: 0,
-        heard: 0,
-        advanced: 0,
-        path: [0; 2],
-        moves: [0; 2],
-    };
+    let mut limits = Limits::started(now);
     limits.set(Limit::Window, now + Duration::from_millis(5));
     limits.sent(now + Duration::from_millis(25), false);
     limits.set(Limit::Lease, now + Duration::from_millis(26));
     limits.set(Limit::Lease, now + Duration::from_millis(40));
-    assert_eq!(limits.spent[Limit::App as usize], Duration::from_millis(5));
-    assert_eq!(
-        limits.spent[Limit::Window as usize],
-        Duration::from_millis(20)
-    );
-    assert_eq!(
-        limits.spent[Limit::Sending as usize],
-        Duration::from_millis(1)
-    );
-    assert_eq!(
-        limits.spent[Limit::Lease as usize],
-        Duration::from_millis(14)
-    );
-    assert_eq!(limits.sent, 1);
+    limits.track(Some([3, 7]));
+    limits.track(Some([4, 7]));
+    limits.heard();
     assert!(!limits.due(now + Duration::from_millis(999)));
     assert!(limits.due(now + REPORT));
-    limits.report(now + REPORT, [0; 7], None, false);
-    assert!(limits.spent.iter().all(Duration::is_zero));
+    let sample = limits.sample(now + REPORT, WindowSample::default(), None, false);
+    assert_eq!(sample.spent(Limit::App), Duration::from_millis(5));
+    assert_eq!(sample.spent(Limit::Window), Duration::from_millis(20));
+    assert_eq!(sample.spent(Limit::Sending), Duration::from_millis(1));
+    assert_eq!(
+        sample.spent(Limit::Lease),
+        REPORT - Duration::from_millis(26)
+    );
+    assert_eq!((sample.sent, sample.resent, sample.heard), (1, 0, 1));
+    assert_eq!((sample.via_moves, sample.lease_moves), (1, 0));
+    assert_eq!(sample.age, REPORT);
+    assert!(!sample.end);
+    let next = limits.sample(now + REPORT, WindowSample::default(), None, true);
+    assert!(next.spent.iter().all(Duration::is_zero));
+    assert_eq!((next.sent, next.heard, next.via_moves), (0, 0, 0));
+    assert!(next.end);
     assert_eq!(limits.reported, now + REPORT);
+}
+
+#[test]
+fn every_limit_has_its_own_slot_and_name() {
+    for (slot, limit) in Limit::ALL.into_iter().enumerate() {
+        assert_eq!(limit as usize, slot);
+    }
+    let names: std::collections::HashSet<_> = Limit::ALL.map(Limit::name).into();
+    assert_eq!(names.len(), Limit::COUNT);
 }

@@ -21,6 +21,16 @@ pub const MAX_AGE_SECS: u64 = 30 * 86400;
 /// The oldest record accepted from any other source.
 pub const NETWORK_AGE_SECS: u64 = 27 * 3600;
 const ROUTERS: usize = routing::MAX_PEERS;
+/// i2pd's `NETDB_MIN_ROUTERS` and `NETDB_MIN_FLOODFILLS`: the window never
+/// leaves fewer routers or floodfills than these to select from.
+const WINDOW_ROUTERS: usize = 90;
+const WINDOW_FLOODFILLS: usize = 5;
+/// i2pd's `NETDB_MIN_EXPIRATION_TIMEOUT`, and the uptime before the window
+/// narrows (`SSU2_TO_INTRODUCER_SESSION_DURATION`).
+const WINDOW_MIN_SECS: u64 = 90 * 60;
+const WINDOW_UPTIME_SECS: u64 = 3600;
+/// How often the window is worked out again, as i2pd's netDb pass.
+const WINDOW_EVERY_MS: u64 = 60_000;
 const ADDRESS_ROUTERS: usize = 256;
 const FORMAT: u32 = 1;
 
@@ -236,6 +246,7 @@ pub struct Verified {
     floodfill: bool,
     low_bandwidth: bool,
     severe_congestion: bool,
+    moderate_congestion: bool,
     transports: Transports,
     // Published within NETWORK_AGE_SECS of verification.
     recent: bool,
@@ -252,6 +263,7 @@ impl Verified {
             floodfill: self.floodfill,
             low_bandwidth: self.low_bandwidth,
             severe_congestion: self.severe_congestion,
+            moderate_congestion: self.moderate_congestion,
             transports: self.transports,
             recent: self.recent,
             info: self.info.clone(),
@@ -299,6 +311,7 @@ impl Verified {
             floodfill,
             low_bandwidth: caps.contains(&b'K'),
             severe_congestion: caps.contains(&b'E'),
+            moderate_congestion: caps.contains(&b'D'),
             transports,
             recent: now_ms.saturating_sub(published_ms) <= NETWORK_AGE_SECS * 1000,
             info: ri.retain(),
@@ -306,8 +319,11 @@ impl Verified {
     }
 
     /// Avoid reparsing signed records for every peer in a bounded draw.
-    pub(crate) fn constrained(&self, now_ms: u64) -> bool {
+    /// As i2pd's `IsHighCongestion`: a D router is congested for a client
+    /// tunnel only, an E router while its record is under 15 minutes old.
+    pub(crate) fn constrained(&self, now_ms: u64, client: bool) -> bool {
         self.low_bandwidth
+            || client && self.moderate_congestion
             || self.severe_congestion && now_ms.saturating_sub(self.published_ms) < 15 * 60 * 1000
     }
 
@@ -408,6 +424,23 @@ struct Records {
     lookup: lookup::State,
     // The admission sequence the next new router receives.
     admissions: u64,
+    // The first age sweep, taken as the router's start.
+    started_ms: Option<u64>,
+    window: Window,
+}
+
+/// The records hop and floodfill selection draw from: published since a
+/// cutoff that narrows as the directory grows, as i2pd's netDb expiry
+/// (`NetDb.cpp:682-770`). Until an hour of uptime, or with 90 routers or
+/// fewer, it is NETWORK_AGE_SECS. It never leaves fewer than 90 routers
+/// or 5 floodfills: the cutoff stops at the 90th newest router and the 5th
+/// newest floodfill. Stored records stay for the full MAX_AGE_SECS, so a
+/// restart can still seed from them.
+#[derive(Clone, Copy, Default)]
+struct Window {
+    hops_ms: u64,
+    floodfills_ms: u64,
+    due_ms: u64,
 }
 
 impl Records {
@@ -442,6 +475,8 @@ impl Records {
             removed: HashSet::new(),
             dirty: HashSet::new(),
             admissions: 0,
+            started_ms: None,
+            window: Window::default(),
         })
     }
 
@@ -496,8 +531,46 @@ impl Records {
         self.reindex(list, moved.into_iter().flatten());
     }
 
+    // Works out the selection window, at most once a minute. Bounded: the
+    // 90 newest rows and one pass over the floodfills.
+    fn narrow(&mut self, now_ms: u64) {
+        let started = *self.started_ms.get_or_insert(now_ms);
+        if now_ms < self.window.due_ms {
+            return;
+        }
+        let total = self.rows.len() as u64;
+        let span = if total > WINDOW_ROUTERS as u64
+            && now_ms.saturating_sub(started) > WINDOW_UPTIME_SECS * 1000
+        {
+            WINDOW_MIN_SECS + (NETWORK_AGE_SECS - WINDOW_MIN_SECS) * WINDOW_ROUTERS as u64 / total
+        } else {
+            NETWORK_AGE_SECS
+        };
+        let cutoff = now_ms.saturating_sub(span * 1000);
+        let routers = self
+            .oldest
+            .iter()
+            .rev()
+            .nth(WINDOW_ROUTERS - 1)
+            .map_or(0, |&(date, _)| date);
+        let mut newest = [0u64; WINDOW_FLOODFILLS];
+        for hash in &self.floodfills {
+            let date = self.rows[hash].record.published_ms;
+            if date > newest[WINDOW_FLOODFILLS - 1] {
+                newest[WINDOW_FLOODFILLS - 1] = date;
+                newest.sort_unstable_by(|a, b| b.cmp(a));
+            }
+        }
+        self.window = Window {
+            hops_ms: cutoff.min(routers),
+            floodfills_ms: cutoff.min(newest[WINDOW_FLOODFILLS - 1]),
+            due_ms: now_ms.saturating_add(WINDOW_EVERY_MS),
+        };
+    }
+
     // Demotes the records that aged past NETWORK_AGE_SECS, oldest first.
     fn age(&mut self, now_ms: u64) {
+        self.narrow(now_ms);
         let cutoff = now_ms.saturating_sub(NETWORK_AGE_SECS * 1000);
         while let Some(&(date, id)) = self.current.first() {
             if date >= cutoff {
@@ -530,17 +603,38 @@ impl Records {
         } else {
             (&self.current_floodfills[..], &self.floodfills[..])
         };
+        // Inside the window first, then the rest of the current ones, then
+        // the older ones, each by distance.
+        let cutoff = self.window.floodfills_ms;
+        let windowed: Vec<RouterHash>;
+        let first = if current
+            .iter()
+            .any(|hash| self.rows[hash].record.published_ms < cutoff)
+        {
+            windowed = current
+                .iter()
+                .copied()
+                .filter(|hash| self.rows[hash].record.published_ms >= cutoff)
+                .collect();
+            &windowed[..]
+        } else {
+            current
+        };
         let mut peers =
-            routing::closest(target, seconds, current, count).map_err(|_| Error::Selection)?;
-        if peers.len() < count && all.len() > current.len() {
+            routing::closest(target, seconds, first, count).map_err(|_| Error::Selection)?;
+        for (more, seen) in [(current, first.len()), (all, current.len())] {
+            if peers.len() >= count || more.len() <= seen {
+                continue;
+            }
             let more =
-                routing::closest(target, seconds, all, count).map_err(|_| Error::Selection)?;
+                routing::closest(target, seconds, more, count).map_err(|_| Error::Selection)?;
             let room = count - peers.len();
-            peers.extend(
-                more.into_iter()
-                    .filter(|hash| !self.rows[hash].current)
-                    .take(room),
-            );
+            let fresh: Vec<_> = more
+                .into_iter()
+                .filter(|hash| !peers.contains(hash))
+                .take(room)
+                .collect();
+            peers.extend(fresh);
         }
         Ok(peers)
     }
@@ -749,6 +843,10 @@ impl Directory {
     pub(crate) fn current_floodfills(&self) -> usize {
         self.0.current_floodfills.len()
     }
+    /// The oldest publication date hop selection draws from.
+    pub(crate) fn hop_cutoff(&self) -> u64 {
+        self.0.window.hops_ms
+    }
     /// Demotes the records that aged past NETWORK_AGE_SECS. Nothing is
     /// removed or written.
     pub(crate) fn age(&mut self, now_ms: u64) {
@@ -874,6 +972,7 @@ impl Directory {
             self.0.rows.get_mut(&hash).expect("dirty row").persisted = true;
         }
         self.0.removed.clear();
+        self.0.window = Window::default();
     }
     pub(crate) fn retry(&mut self, written: Vec<RouterHash>, removed: Vec<RouterHash>) {
         let rows = &self.0.rows;
