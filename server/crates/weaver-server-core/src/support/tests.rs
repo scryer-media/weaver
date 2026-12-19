@@ -706,6 +706,7 @@ fn held_torrent(
             next_announce_ms: Some(now_ms + 60_000),
             min_announce_ms: None,
             message: Some(format!("passkey {SENTINEL} not authorized")),
+            i2p_cause: None,
             seeders: Some(4),
             leechers: Some(2),
             downloaded: Some(9),

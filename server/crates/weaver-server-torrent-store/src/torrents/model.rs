@@ -626,6 +626,68 @@ pub enum TrackerStatus {
     Unsupported,
 }
 
+/// Why the last announce to a tracker on I2P failed, as the route's router
+/// answered it: one cause per thing the operator does about it, so causes
+/// that call for the same action share one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackerI2pCause {
+    /// The tracker's destination was not found, or did not answer: it is
+    /// offline, or not yet published.
+    TrackerUnreached,
+    /// The tracker's lease set is of a type, or has keys, this router does
+    /// not use, or failed verification.
+    TrackerIncompatible,
+    /// The route's session has no tunnels to look the tracker up through.
+    NoTunnels,
+    /// The router knows no destination by the tracker's name.
+    NameUnknown,
+    /// The tracker's host is not a name the router reads.
+    NameInvalid,
+    /// The route's session is still opening.
+    SessionStarting,
+    /// No session is up on the route: none was opened, or the router or
+    /// the route ended it.
+    NoSession,
+    /// The router is not running, stopped, or is stopping.
+    RouterStopped,
+    /// The router failed to start, or to take new settings.
+    RouterFailed,
+    /// The router cannot start: it has no bootstrap sources.
+    RouterNeedsSources,
+    /// The router cannot start: its bootstrap sources are invalid.
+    RouterInvalidSources,
+    /// The router cannot start: bootstrapping failed.
+    RouterBootstrapFailed,
+    /// The router cannot start: its identity cannot be read.
+    RouterUnreadableIdentity,
+    /// The router cannot start: it has no transport to use.
+    RouterNoTransport,
+    /// The router cannot start: its storage is unavailable.
+    RouterStorage,
+    /// The router has no room for another stream, lookup, garlic session
+    /// or peer record.
+    RouterFull,
+    /// The router's name table is full.
+    NamesFull,
+    /// The datagram port the tracker's requests use is bound already.
+    PortInUse,
+    /// The router does not take the session's settings.
+    SessionSettings,
+    /// The random source failed.
+    RandomUnavailable,
+    /// The route's router does not do UDP to a tracker on I2P.
+    UdpUnsupported,
+    /// HTTPS to a tracker on I2P is not supported.
+    HttpsUnsupported,
+    /// A request was past the largest datagram the session sends.
+    DatagramTooLarge,
+    /// The external router's SAM bridge could not be reached, or its
+    /// connection failed.
+    SamUnreachable,
+    /// The external router's SAM bridge refused, or broke its protocol.
+    SamError,
+}
+
 /// A tracker the torrent names, its place in the announce list, and who
 /// named it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -726,6 +788,9 @@ pub struct TorrentTracker {
     pub min_announce_ms: Option<i64>,
     /// The tracker's warning, or why the last announce failed.
     pub message: Option<String>,
+    /// The cause of the last announce's failure, when the route's I2P
+    /// router answered it. Read off the run, never stored.
+    pub i2p_cause: Option<TrackerI2pCause>,
     pub seeders: Option<u32>,
     pub leechers: Option<u32>,
     /// Downloads the tracker has seen finish.

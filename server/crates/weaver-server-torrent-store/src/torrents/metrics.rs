@@ -678,6 +678,7 @@ mod tests {
             next_announce_ms: Some(i64::from(tier) * 2000),
             min_announce_ms: None,
             message: None,
+            i2p_cause: None,
             seeders: Some(tier + 10),
             leechers: Some(tier + 20),
             downloaded: Some(tier + 30),
