@@ -114,7 +114,7 @@ impl SqlRouterStore {
     }
 
     pub(super) async fn write_identity(&self, id: &Identity) -> io::Result<()> {
-        self.durable_identity_write(SAVE, self.seal(id)?).await
+        Ok(self.durable_identity_write(SAVE, self.seal(id)?).await?)
     }
 
     fn seal(&self, id: &Identity) -> io::Result<Vec<Arg>> {
@@ -125,8 +125,7 @@ impl SqlRouterStore {
         let published = id.published.map(address).transpose()?;
         let mut plain = Zeroizing::new(metadata(id, published.as_deref()));
         plain.extend_from_slice(&id.keys);
-        let sealed = encrypt_bytes(&self.key, &plain)
-            .map_err(|_| io::Error::other("could not protect I2P identity"))?;
+        let sealed = encrypt_bytes(&self.key, &plain).map_err(|_| StoreFault::Seal)?;
         Ok(vec![
             Arg::Bytes(id.route.0.to_vec()),
             Arg::I64(id.format_version.into()),
@@ -142,7 +141,7 @@ impl SqlRouterStore {
         &self,
         sql: &'static str,
         args: Vec<Arg>,
-    ) -> io::Result<()> {
+    ) -> Result<(), StoreFault> {
         let args = Arc::new(args);
         Sql::run_durable_transaction(&self.db, "i2p_commit_identity", move |tx| {
             let args = args.clone();
@@ -152,6 +151,6 @@ impl SqlRouterStore {
             })
         })
         .await
-        .map_err(storage)
+        .map_err(unavailable)
     }
 }

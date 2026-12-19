@@ -15,7 +15,7 @@ use weaver_i2p_router::{
     driver::{Control, State},
     names,
 };
-use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore};
+use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore, StoreFault};
 use weaver_server_net::bandwidth::limits::ClassRates;
 use weaver_tunnel::{
     TunnelProvider,
@@ -46,9 +46,7 @@ fn storage_handle(slot: &Store, db: &NetDb) -> std::io::Result<Arc<SqlRouterStor
     if let Some(store) = guard.as_ref() {
         return Ok(store.clone());
     }
-    let key = db
-        .encryption_key()
-        .ok_or_else(|| std::io::Error::other("missing instance key"))?;
+    let key = db.encryption_key().ok_or(StoreFault::EphemeralKey)?;
     let store = Arc::new(SqlRouterStore::new(db.datastore(), key)?);
     *guard = Some(store.clone());
     Ok(store)

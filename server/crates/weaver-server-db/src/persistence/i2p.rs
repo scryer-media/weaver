@@ -52,13 +52,63 @@ struct Writer {
     revision: AtomicU64,
 }
 
-fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid I2P router state")
+/// Why the router store failed, by cause. The router's port takes an I/O
+/// error: this rides inside one, so no cause travels as text. What it says
+/// names no SQL value, URL or key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StoreFault {
+    /// The identity was reset after this view of the store was made.
+    #[error("the I2P identity was reset")]
+    Reset,
+    /// The instance has no persistent key: none, or one that lives only for
+    /// this run.
+    #[error("the I2P router needs a persistent instance key")]
+    EphemeralKey,
+    /// A value to save, or a saved row, is not valid router state.
+    #[error("the I2P router state is invalid")]
+    Invalid,
+    /// The database did not answer or refused the statement.
+    #[error("the I2P router storage is unavailable")]
+    Unavailable,
+    /// The identity's keys could not be sealed with the instance key.
+    #[error("the I2P identity could not be sealed")]
+    Seal,
 }
 
-fn storage(_: StateError) -> io::Error {
-    // A database error may include SQL values or a rejected URL.
-    io::Error::other("I2P router storage failed")
+impl StoreFault {
+    /// The fault an I/O error from this store carries, if any.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    fn kind(self) -> io::ErrorKind {
+        match self {
+            Self::Invalid => io::ErrorKind::InvalidData,
+            Self::Reset | Self::EphemeralKey | Self::Unavailable | Self::Seal => {
+                io::ErrorKind::Other
+            }
+        }
+    }
+}
+
+impl From<StoreFault> for io::Error {
+    fn from(fault: StoreFault) -> Self {
+        io::Error::new(fault.kind(), fault)
+    }
+}
+
+fn invalid() -> io::Error {
+    StoreFault::Invalid.into()
+}
+
+// A database error may include SQL values or a rejected URL: none of it is
+// kept.
+fn unavailable(_: StateError) -> StoreFault {
+    StoreFault::Unavailable
+}
+
+fn storage(error: StateError) -> io::Error {
+    unavailable(error).into()
 }
 
 fn seconds(time: UnixSeconds) -> io::Result<i64> {
@@ -77,11 +127,9 @@ fn bounded_page_size(limit: usize, maximum: usize) -> io::Result<usize> {
 }
 
 impl SqlRouterStore {
-    pub fn new(datastore: StoreDatastore, key: &EncryptionKey) -> io::Result<Self> {
+    pub fn new(datastore: StoreDatastore, key: &EncryptionKey) -> Result<Self, StoreFault> {
         if key.is_ephemeral() {
-            return Err(io::Error::other(
-                "I2P router requires a persistent encryption key",
-            ));
+            return Err(StoreFault::EphemeralKey);
         }
         Ok(Self {
             db: datastore,
@@ -111,18 +159,18 @@ impl SqlRouterStore {
         generation == self.writer.generation.load(Ordering::Acquire)
     }
 
-    pub async fn reset_identity(&self) -> io::Result<()> {
+    pub async fn reset_identity(&self) -> Result<(), StoreFault> {
         let _guard = self.writer.gate.lock().await;
         self.writer.generation.fetch_add(1, Ordering::AcqRel);
         self.durable_identity_write("DELETE FROM i2p_router WHERE router_id = 1", Vec::new())
             .await
     }
 
-    pub async fn clear_routers(&self) -> io::Result<()> {
+    pub async fn clear_routers(&self) -> Result<(), StoreFault> {
         self.clear(directory::INFO).await
     }
 
-    pub async fn clear_history(&self) -> io::Result<()> {
+    pub async fn clear_history(&self) -> Result<(), StoreFault> {
         self.clear(directory::HISTORY).await
     }
 }
@@ -134,7 +182,7 @@ impl RouterStore for SqlRouterStore {
             // A view created during reset must wait for the durable delete.
             let _guard = self.writer.gate.lock().await;
             if !self.current(generation) {
-                return Err(io::Error::other("I2P identity was reset").into());
+                return Err(io::Error::from(StoreFault::Reset).into());
             }
             self.read_identity().await
         })
@@ -145,7 +193,7 @@ impl RouterStore for SqlRouterStore {
         Box::pin(async move {
             let _guard = self.writer.gate.lock().await;
             if !self.current(generation) {
-                return Err(io::Error::other("I2P identity was reset"));
+                return Err(StoreFault::Reset.into());
             }
             self.write_identity(identity).await
         })
