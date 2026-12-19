@@ -246,13 +246,13 @@ const ROW_BYTES: usize = (size_of::<Peer>() + size_of::<DestHash>()) * 8 / 7
 // validated.
 const _: () = assert!(4 * PEER_BYTES + lease::MAX_BYTES <= crate::budget::ADDRESS_DIRECTORY);
 
-/// The peer records one address holds, at most `limit` rows. A row whose
+/// The peer records one address holds, at most the limit read from its
+/// share at each admission; a smaller limit only refuses room. A row whose
 /// peer has a live stream is pinned: it leaves at its expiry, never for
 /// room. The others leave for room unsolicited first, then least
 /// recently used.
 pub(super) struct Cache {
     rows: HashMap<DestHash, Peer>,
-    limit: usize,
     peak: usize,
     // Unpinned rows by eviction rank.
     order: BTreeSet<((bool, u64), DestHash)>,
@@ -262,10 +262,9 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub fn new(limit: usize) -> Self {
+    pub fn new() -> Self {
         Self {
             rows: HashMap::new(),
-            limit,
             peak: 0,
             order: BTreeSet::new(),
             expiry: BTreeSet::new(),
@@ -311,8 +310,8 @@ impl Cache {
 
     // Make room for one more solicited row: below the limit none is
     // needed, else the first unpinned row leaves.
-    fn room(&mut self) -> Result<()> {
-        if self.rows.len() < self.limit {
+    fn room(&mut self, limit: usize) -> Result<()> {
+        if self.rows.len() < limit {
             return Ok(());
         }
         let &(_, oldest) = self.order.first().ok_or(Error::Records)?;
@@ -393,7 +392,13 @@ impl Cache {
         (true, true)
     }
 
-    pub fn accept(&mut self, expected: DestHash, record: Validated, now: u32) -> Result<Bytes> {
+    pub fn accept(
+        &mut self,
+        expected: DestHash,
+        record: Validated,
+        now: u32,
+        limit: usize,
+    ) -> Result<Bytes> {
         if expected != record.target {
             return Err(Error::Open(Unreached::Refused(Refusal::Invalid)));
         }
@@ -408,7 +413,7 @@ impl Cache {
             return Ok(dest);
         }
         drop(self.remove(expected));
-        self.room()?;
+        self.room(limit)?;
         let destination = record.peer.destination.clone();
         self.install(expected, record.peer);
         Ok(destination)
@@ -444,15 +449,14 @@ impl Cache {
         }
         // Reuse the charge across a renewal or replacement. A competing
         // destination cannot take the released space in between.
-        // Reuse the charge across a renewal or replacement. A competing
-        // destination cannot take the released space in between.
         let need = Peer::held(record);
+        let limit = budget.lease_rows_per_address();
         let mut charge = self.remove(hash).filter(|charge| charge.bytes() >= need);
         let charge = loop {
             if let Some(charge) = charge.take() {
                 break charge;
             }
-            if self.rows.len() < self.limit
+            if self.rows.len() < limit
                 && let Ok(charge) = budget.address_record(need)
             {
                 break charge;
@@ -492,7 +496,7 @@ fn a_destination_from_a_failed_draw_is_never_built() {
 fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
     use std::collections::BTreeSet;
     const N: usize = 512;
-    let mut cache = Cache::new(N);
+    let mut cache = Cache::new();
     let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(73);
     let keys = Keys::generate(&mut env).unwrap();
     let now = 1_800_000_000;
@@ -602,7 +606,7 @@ fn a_full_router_directory_leaves_each_address_its_own_floor() {
     };
     // Without a floor, nothing can be learned.
     assert!(matches!(
-        Cache::new(8).learn(&budget, &record(0), now, false),
+        Cache::new().learn(&budget, &record(0), now, false),
         Err(Error::Records)
     ));
     // Four destinations per 64 MiB have floors the router cannot charge.
@@ -611,7 +615,7 @@ fn a_full_router_directory_leaves_each_address_its_own_floor() {
         .collect();
     assert!(budget.clone().with_address_directory().is_err());
     for address in &addresses {
-        let mut cache = Cache::new(8);
+        let mut cache = Cache::new();
         for i in 0..5 {
             cache.learn(address, &record(i), now, false).unwrap();
         }
@@ -666,7 +670,7 @@ fn an_address_holds_its_share_of_peer_records_and_keeps_pinned_ones() {
         limit,
         budget.general_limit(Class::Directory) / 2 / PEER_BYTES
     );
-    let mut cache = Cache::new(limit);
+    let mut cache = Cache::new();
     let mut held = Vec::new();
     for _ in 0..limit {
         let wire = signed(&mut env, now, 1);
@@ -711,7 +715,7 @@ fn a_peer_record_is_charged_what_it_holds() {
     let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(76);
     let now = 1_800_000_000;
     let budget = Budget::configured(64).unwrap();
-    let mut cache = Cache::new(budget.lease_rows_per_address());
+    let mut cache = Cache::new();
     let before = budget.used(Class::Directory);
     let wire = signed(&mut env, now, 2);
     let record = lease::LeaseSet::parse(&wire).unwrap().verify(now).unwrap();

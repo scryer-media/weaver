@@ -68,6 +68,10 @@ pub(crate) const ADDRESS_DIRECTORY: usize = 16 * 1024;
 /// table: what an idle stream holds as its destination's only stream.
 /// What a stream buffers is charged as it is held.
 pub(crate) const STREAM_BYTES: usize = crate::streaming::IDLE_STREAM_BYTES;
+/// Pending dials may hold this fraction of the general Control bytes, so
+/// the other Control users leave them room and the table's limit, not a
+/// failed charge, is what refuses a dial. Nothing is reserved for them.
+const DIAL_SHARE: usize = 16;
 
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.
@@ -409,6 +413,22 @@ impl Budget {
     /// own rows leave by default, and always at least one.
     pub(crate) fn lease_rows_per_address(&self) -> usize {
         self.share(Class::Directory, 2 * crate::address::PEER_BYTES)
+            .max(1)
+    }
+
+    /// The dials one address may hold pending: its even share of the
+    /// dials' part of the general Control bytes, at `DIAL_BYTES` each, and
+    /// always at least one.
+    pub(crate) fn dials_per_address(&self) -> usize {
+        self.share(Class::Control, DIAL_SHARE * crate::address::DIAL_BYTES)
+            .max(1)
+    }
+
+    /// The datagrams one address may hold, waiting to be sent or read:
+    /// its even share of the general Streams bytes at the largest
+    /// payload, and always at least one.
+    pub(crate) fn datagrams_per_address(&self) -> usize {
+        self.share(Class::Streams, crate::address::MAX_PAYLOAD)
             .max(1)
     }
 

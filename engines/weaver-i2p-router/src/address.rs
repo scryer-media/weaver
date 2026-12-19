@@ -30,6 +30,7 @@ mod datagrams;
 mod pump;
 mod records;
 mod sessions;
+pub(crate) use pump::DIAL_BYTES;
 pub(crate) use records::PEER_BYTES;
 pub(crate) use sessions::DESTINATION_RESERVE;
 pub(crate) mod transport;
@@ -214,6 +215,8 @@ pub(crate) enum Command {
         peer: DestHash,
         port: u16,
         reply: oneshot::Sender<Result<Opened>>,
+        /// Closes when the caller stops waiting.
+        gone: oneshot::Receiver<()>,
     },
     Listen {
         incoming: mpsc::Sender<(DestHash, Opened)>,
@@ -244,6 +247,9 @@ pub struct AddressHandle {
     budget: Budget,
     _charge: Arc<Charge>,
 }
+
+/// Accepted streams in the listener's channel, waiting to be taken.
+const HANDOFF: usize = 1;
 
 pub struct Listener {
     owner: AddressHandle,
@@ -381,8 +387,15 @@ impl AddressHandle {
     pub async fn connect_hash(&self, peer: DestHash, port: u16) -> Result<Opened> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
+        // Held until this call returns or is dropped.
+        let (_waiting, gone) = oneshot::channel();
         self.tx
-            .try_send(Command::Connect { peer, port, reply })
+            .try_send(Command::Connect {
+                peer,
+                port,
+                reply,
+                gone,
+            })
             .map_err(admission)?;
         tokio::select! {
             result=self.receive(rx)=>result,
@@ -396,11 +409,11 @@ impl AddressHandle {
     pub async fn listen(&self) -> Result<Listener> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
-        // Streams handed over and not yet taken, scaled with the stream
-        // table; past them the pump holds the rest in its backlog.
-        let (incoming, accepted) = mpsc::channel(crate::streaming::per_limit(
-            self.budget.streams_per_address(),
-        ));
+        // One stream handed over at a time. The rest wait in the stream
+        // table's backlog, which grows on use and is bounded by the live
+        // Streams share at each accept, so no capacity here is fixed from
+        // the share at listen time.
+        let (incoming, accepted) = mpsc::channel(HANDOFF);
         self.tx
             .try_send(Command::Listen { incoming, reply })
             .map_err(admission)?;

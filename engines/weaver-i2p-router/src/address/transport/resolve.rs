@@ -282,10 +282,10 @@ impl Resolver {
         let (workers, generation, budget, input) = transport;
         let charge = budget
             .address_record(super::super::records::PEER_BYTES)
-            .map_err(|_| Error::Busy)?;
+            .map_err(|_| Error::Records)?;
         let scratch = budget
             .address_record(record.len())
-            .map_err(|_| Error::Busy)?;
+            .map_err(|_| Error::Records)?;
         let workers = workers.clone();
         let input = input.clone();
         let wire = Bytes::copy_from_slice(record);
