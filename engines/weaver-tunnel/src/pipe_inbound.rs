@@ -81,7 +81,7 @@ pub trait Inbound: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerIdentity {
     /// The hash of the peer's I2P destination.
-    I2p(crate::i2p::DestinationHash),
+    I2p(crate::i2p::DestHash),
 }
 
 #[async_trait::async_trait]
@@ -156,7 +156,7 @@ impl crate::i2p::I2pLeg for HopI2p {
     async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
         self.hop.dial_i2p(self.leg.connect(destination)).await
     }
-    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: crate::i2p::DestHash) -> Result<Dialed, DialError> {
         self.hop.dial_i2p(self.leg.connect_hash(hash)).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
@@ -235,7 +235,7 @@ impl crate::i2p::I2pLeg for RungI2p {
     async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
         self.opened(self.leg.connect(destination).await)
     }
-    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: crate::i2p::DestHash) -> Result<Dialed, DialError> {
         self.opened(self.leg.connect_hash(hash).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {

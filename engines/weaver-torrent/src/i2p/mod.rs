@@ -31,7 +31,7 @@ use tracing::debug;
 use url::Url;
 
 use crate::Error;
-use crate::network::{I2pEndpoint, I2pHash, I2pLocal};
+use crate::network::{DestHash, I2pEndpoint, I2pLocal};
 use crate::peer_book::{Endpoint, PeerBook};
 use crate::peer_handle::{Network, PeerHandle};
 use crate::stream_connect::{ConnectionKind, Link, PeerTransport, Tally, Transports};
@@ -72,7 +72,7 @@ impl I2pTransport {
 
     /// The handle of the peer at `hash`, entered in the book; None for our
     /// own destination, and when the book has no room.
-    pub fn intern(&self, hash: I2pHash) -> Option<PeerHandle> {
+    pub fn intern(&self, hash: DestHash) -> Option<PeerHandle> {
         if self.local.borrow().as_ref().is_some_and(|l| l.hash == hash) {
             return None;
         }

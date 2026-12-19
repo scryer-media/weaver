@@ -15,16 +15,16 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
 
-use crate::network::{BoxFuture, I2pEndpoint, I2pHash, I2pLocal};
+use crate::network::{BoxFuture, DestHash, I2pEndpoint, I2pLocal};
 use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 
 type Halves = (BoxAsyncReadVectored, BoxAsyncWrite);
-type Incoming = (tokio::io::DuplexStream, I2pHash);
+type Incoming = (tokio::io::DuplexStream, DestHash);
 
 /// The fake network endpoints reach each other on.
 #[derive(Default, Clone)]
 pub(crate) struct FakeI2p {
-    listening: Arc<Mutex<HashMap<I2pHash, mpsc::UnboundedSender<Incoming>>>>,
+    listening: Arc<Mutex<HashMap<DestHash, mpsc::UnboundedSender<Incoming>>>>,
 }
 
 /// One endpoint of the network.
@@ -83,7 +83,7 @@ impl FakeEndpoint {
         I2pLocal {
             generation,
             destination: format!("dest{seed}~gen{generation}-AAAA").into(),
-            hash: I2pHash(hash),
+            hash: DestHash::new(hash),
         }
     }
 
@@ -106,7 +106,7 @@ impl FakeEndpoint {
     }
 
     /// Its destination now.
-    pub fn hash(&self) -> Option<I2pHash> {
+    pub fn hash(&self) -> Option<DestHash> {
         self.local.borrow().as_ref().map(|l| l.hash)
     }
 
@@ -151,7 +151,7 @@ impl I2pEndpoint for FakeEndpoint {
         self.local.subscribe()
     }
 
-    fn connect(&self, to: I2pHash) -> BoxFuture<'_, io::Result<Halves>> {
+    fn connect(&self, to: DestHash) -> BoxFuture<'_, io::Result<Halves>> {
         Box::pin(async move {
             self.connects.fetch_add(1, Ordering::Relaxed);
             let mut gate = self.gate.subscribe();
@@ -187,7 +187,7 @@ impl I2pEndpoint for FakeEndpoint {
         })
     }
 
-    fn accept(&self) -> BoxFuture<'_, io::Result<(Halves, I2pHash)>> {
+    fn accept(&self) -> BoxFuture<'_, io::Result<(Halves, DestHash)>> {
         Box::pin(async move {
             let (stream, from) = self
                 .incoming

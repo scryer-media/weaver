@@ -116,7 +116,7 @@ impl I2pNetwork for Harness {
         self.names
             .lock()
             .unwrap()
-            .set(name, DestHash::new(destination.hash().0))
+            .set(name, destination.hash())
             .unwrap();
     }
 
@@ -131,12 +131,12 @@ impl I2pNetwork for Harness {
             .collect()
     }
 
-    async fn accepting(&self, hash: DestinationHash) {
-        self.network.accepting(DestHash::new(hash.0), true).await;
+    async fn accepting(&self, hash: DestHash) {
+        self.network.accepting(hash, true).await;
     }
 
-    async fn not_accepting(&self, hash: DestinationHash) {
-        self.network.accepting(DestHash::new(hash.0), false).await;
+    async fn not_accepting(&self, hash: DestHash) {
+        self.network.accepting(hash, false).await;
     }
 
     fn end_sessions(&self) {
@@ -151,8 +151,9 @@ fn an_open_failure_names_its_cause_in_the_dial_error() {
         failed(Error::Open(Unreached::Unanswered)),
         DialError::Timeout { stage } if stage == "I2P stream open"
     ));
-    let DialError::Destination(cause) = failed(Error::Open(Unreached::Refused(Refusal::Format(weaver_i2p_router::address::LeaseSetType::Original))))
-    else {
+    let DialError::Destination(cause) = failed(Error::Open(Unreached::Refused(Refusal::Format(
+        weaver_i2p_router::address::LeaseSetType::Original,
+    )))) else {
         panic!("not a destination failure")
     };
     assert!(

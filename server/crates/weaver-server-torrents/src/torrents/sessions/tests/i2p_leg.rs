@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use weaver_tunnel::i2p::fixture::SamBridgeDouble;
 use weaver_tunnel::i2p::{
-    Destination, DestinationHash, I2pLeg, I2pSessionOptions, I2pTunnelProvider, SamBridge,
+    B32Host, DestHash, Destination, I2pLeg, I2pSessionOptions, I2pTunnelProvider, SamBridge,
 };
 
 use super::{FakeRoutes, any_port, env, ladder, loopback_proxy};
@@ -149,7 +149,7 @@ async fn i2p_side(bridge: std::net::SocketAddr) -> I2pSide {
 // names in `ip=`, and answers each announce with all but the asker's.
 fn serve_tracker(
     listener: Box<dyn weaver_tunnel::pipe::InboundListener>,
-    announced: Arc<tokio::sync::watch::Sender<Vec<DestinationHash>>>,
+    announced: Arc<tokio::sync::watch::Sender<Vec<DestHash>>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Ok(accepted) = listener.accept().await {
@@ -164,7 +164,7 @@ fn serve_tracker(
 
 async fn answer_announce(
     mut stream: Box<dyn weaver_tunnel::TunnelStream>,
-    announced: Arc<tokio::sync::watch::Sender<Vec<DestinationHash>>>,
+    announced: Arc<tokio::sync::watch::Sender<Vec<DestHash>>>,
 ) {
     let mut head = Vec::new();
     let mut buf = [0u8; 4096];
@@ -196,7 +196,7 @@ async fn answer_announce(
         .borrow()
         .iter()
         .filter(|hash| Some(**hash) != asker)
-        .flat_map(|hash| hash.0)
+        .flat_map(|hash| *hash.as_bytes())
         .collect();
     body.extend_from_slice(format!("{}:", peers.len()).as_bytes());
     body.extend_from_slice(&peers);
@@ -346,7 +346,7 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
     let mut named: Vec<String> = announced
         .borrow()
         .iter()
-        .map(DestinationHash::b32_host)
+        .map(|hash| hash.b32_host())
         .collect();
     named.push("swarm-tracker.i2p".into());
     assert_eq!(host_asked(&named), 0, "{named:?}");

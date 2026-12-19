@@ -119,7 +119,7 @@ const KEYS_LEN: usize = 384;
 #[derive(Clone, PartialEq, Eq)]
 pub struct Destination {
     base64: String,
-    hash: DestinationHash,
+    hash: DestHash,
 }
 
 impl Destination {
@@ -140,7 +140,7 @@ impl Destination {
         }
         Ok(Self {
             base64: base64_encode(bytes),
-            hash: DestinationHash(sha256(bytes)),
+            hash: DestHash::new(sha256(bytes)),
         })
     }
 
@@ -151,7 +151,7 @@ impl Destination {
 
     /// The SHA-256 of the destination's bytes: what its `.b32.i2p` name
     /// encodes and what I2P trackers list in compact peer lists.
-    pub fn hash(&self) -> DestinationHash {
+    pub fn hash(&self) -> DestHash {
         self.hash
     }
 }
@@ -163,30 +163,24 @@ impl std::fmt::Debug for Destination {
     }
 }
 
-/// The SHA-256 of a destination's bytes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DestinationHash(pub [u8; 32]);
+pub use weaver_i2p_proto::DestHash;
 
-impl DestinationHash {
+/// The `.b32.i2p` name of a destination's hash.
+pub trait B32Host {
     /// The `<52 base32 characters>.b32.i2p` name of the destination.
-    pub fn b32_host(&self) -> String {
-        format!("{}.b32.i2p", base32_encode(&self.0))
-    }
+    fn b32_host(&self) -> String;
+}
 
-    /// The hash a `.b32.i2p` name stands for, when it is one of 52
-    /// characters.
-    pub fn from_b32_host(host: &str) -> Option<Self> {
-        let label = strip_suffix_ignore_case(host, ".b32.i2p")?;
-        base32_decode_hash(label).map(Self)
+impl B32Host for DestHash {
+    fn b32_host(&self) -> String {
+        format!("{}.b32.i2p", base32_encode(self.as_bytes()))
     }
 }
 
-// Enough of the name to tell sessions apart in a log line.
-impl std::fmt::Debug for DestinationHash {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let b32 = base32_encode(&self.0);
-        write!(f, "{}….b32.i2p", &b32[..8])
-    }
+/// The hash a `.b32.i2p` name stands for, when it is one of 52 characters.
+pub fn hash_of_b32_host(host: &str) -> Option<DestHash> {
+    let label = strip_suffix_ignore_case(host, ".b32.i2p")?;
+    base32_decode_hash(label).map(DestHash::new)
 }
 
 pub(crate) fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {

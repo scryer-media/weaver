@@ -1053,7 +1053,11 @@ impl Transport {
                     // the floodfills hold it, and the others hold the same.
                     let kind = inner.payload[32] & 15;
                     if kind != 3 {
-                        self.refused(tag, Some(Refusal::Format(super::LeaseSetType::of(kind))), env.now());
+                        self.refused(
+                            tag,
+                            Some(Refusal::Format(super::LeaseSetType::of(kind))),
+                            env.now(),
+                        );
                         self.counts
                             .directory
                             .received(msg.payload.len() + Header::Standard.size());

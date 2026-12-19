@@ -10,15 +10,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{mpsc, watch};
 use weaver_torrent::network::{
-    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, I2pEndpoint, I2pHash, I2pLocal,
+    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DestHash, I2pEndpoint, I2pLocal,
 };
-use weaver_tunnel::i2p::{DestinationHash, I2pLeg, SESSION_RETRY_FIRST, SessionState};
+use weaver_tunnel::i2p::{I2pLeg, SESSION_RETRY_FIRST, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, InboundListener, PeerIdentity, cooldown_from};
 
 use super::{Abort, Counted, halves};
 
 type Halves = (BoxAsyncReadVectored, BoxAsyncWrite);
-type Accepted = (Halves, I2pHash);
+type Accepted = (Halves, DestHash);
 
 /// The I2P endpoint of a leg whose exit is an I2P hop. It follows the
 /// leg's session as the engine's `local`, dials peers by the hash of their
@@ -80,7 +80,7 @@ impl LegI2p {
 #[derive(Default)]
 struct Follower {
     generation: u64,
-    current: Option<(u64, DestinationHash)>,
+    current: Option<(u64, DestHash)>,
 }
 
 impl Follower {
@@ -98,7 +98,7 @@ impl Follower {
         Some(I2pLocal {
             generation: self.generation,
             destination: session.destination.as_base64().into(),
-            hash: I2pHash(hash.0),
+            hash,
         })
     }
 
@@ -197,11 +197,7 @@ async fn serve(
             tracing::debug!("closing an I2P stream that names no peer");
             continue;
         };
-        if handing
-            .send((counted(dialed), I2pHash(hash.0)))
-            .await
-            .is_err()
-        {
+        if handing.send((counted(dialed), hash)).await.is_err() {
             return Served::Unwanted;
         }
     }
@@ -264,14 +260,12 @@ impl I2pEndpoint for LegI2p {
         self.local.clone()
     }
 
-    fn connect(&self, to: I2pHash) -> BoxFuture<'_, io::Result<Halves>> {
+    fn connect(&self, to: DestHash) -> BoxFuture<'_, io::Result<Halves>> {
         Box::pin(async move {
             // The dial runs as a task of its own: its future is not Sync,
             // and the session's are.
             let leg = Arc::clone(&self.leg);
-            let mut dial = Abort(tokio::spawn(async move {
-                leg.connect_hash(DestinationHash(to.0)).await
-            }));
+            let mut dial = Abort(tokio::spawn(async move { leg.connect_hash(to).await }));
             let dialed = (&mut dial.0)
                 .await
                 .map_err(io::Error::other)?

@@ -1671,7 +1671,7 @@ mod tests {
     fn a_peer_on_i2p_is_listed_by_its_b32_name() {
         let peer = PeerInfo {
             addr: weaver_server_core::torrents::PeerAddress::I2p(
-                weaver_server_core::torrents::I2pHash([0; 32]),
+                weaver_server_core::torrents::DestHash::new([0; 32]),
             ),
             client: "i2psnark".to_owned(),
             peer_id: "00".repeat(20).parse().unwrap(),

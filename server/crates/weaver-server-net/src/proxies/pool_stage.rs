@@ -19,7 +19,7 @@ use weaver_nntp::{
     candidate_plan::{Attempt, CandidatePlan, PlanSnapshot},
 };
 use weaver_tunnel::{
-    i2p::{Destination, DestinationHash, I2pLeg, SessionState},
+    i2p::{DestHash, Destination, I2pLeg, SessionState},
     pipe::{DialError, Dialed, Dialer, InboundListener, Names, Resolution, SetupHandle, Target},
     resolution::record::Recording,
 };
@@ -1229,7 +1229,7 @@ impl I2pLeg for PinnedI2p {
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
         self.open(|| self.leg.connect(destination)).await
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
         self.open(|| self.leg.connect_hash(hash)).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, weaver_tunnel::TunnelError> {

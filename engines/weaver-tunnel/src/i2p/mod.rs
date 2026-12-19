@@ -25,8 +25,8 @@ mod tests;
 pub use built_in::BuiltInLeg;
 pub(crate) use codec::strip_suffix_ignore_case;
 pub use codec::{
-    Destination, DestinationError, DestinationHash, base32_decode_hash, base32_encode,
-    base64_decode, base64_encode, sha256,
+    B32Host, DestHash, Destination, DestinationError, base32_decode_hash, base32_encode,
+    base64_decode, base64_encode, hash_of_b32_host, sha256,
 };
 pub use leg::{I2pLeg, UnknownTrackerName};
 pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelShape};

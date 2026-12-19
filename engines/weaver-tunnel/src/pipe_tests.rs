@@ -4836,7 +4836,13 @@ async fn typed_i2p_peers_use_the_session_and_keep_sam_and_revocation_semantics()
             .map(|command| command.rsplit_once("DESTINATION=").unwrap().1.to_owned())
             .collect::<Vec<_>>()
     });
-    assert_eq!(sent, [peer.as_base64().to_owned(), peer.hash().b32_host()]);
+    assert_eq!(
+        sent,
+        [
+            peer.as_base64().to_owned(),
+            crate::i2p::B32Host::b32_host(&peer.hash())
+        ]
+    );
     server.shutdown().await;
 }
 

@@ -207,7 +207,7 @@ fn the_list_takes_only_the_kinds_its_networks_hold() {
 fn i2p_endpoint(i: u32) -> crate::peer_book::Endpoint {
     let mut hash = [0; 32];
     hash[..4].copy_from_slice(&i.to_le_bytes());
-    crate::peer_book::Endpoint::I2p(crate::peer_book::I2pHash(hash))
+    crate::peer_book::Endpoint::I2p(crate::peer_book::DestHash::new(hash))
 }
 
 // Each I2P peer the list takes holds its entry in the session's book, a

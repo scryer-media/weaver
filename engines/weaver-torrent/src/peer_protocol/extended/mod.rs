@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn an_i2p_pex_message_is_judged_read_and_written_as_libtorrent_does() {
         use super::{MY_EXTENDED_I2P_PEX, i2p_pex::I2pPex};
-        use crate::peer_book::I2pHash;
+        use crate::peer_book::DestHash;
         use crate::peer_protocol::Message;
         let read = |payload: &[u8], advertised: &PeerExtendedMessageIds| {
             let frame = extended_frame(MY_EXTENDED_I2P_PEX, payload);
@@ -830,7 +830,7 @@ mod tests {
             assert!(matches!(read(payload, &tcp), Ok(None)));
         }
 
-        let msg = I2pPex::new([I2pHash([5; 32])], []);
+        let msg = I2pPex::new([DestHash::new([5; 32])], []);
         let msg = Message::Extended(ExtendedMessage::I2pPex(msg.as_borrowed()));
         let mut out = [0u8; 128];
         let peer = PeerExtendedMessageIds {

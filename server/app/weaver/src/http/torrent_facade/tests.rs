@@ -4562,7 +4562,7 @@ fn a_listed_peer_shows_its_letters_connection_and_contribution() {
     // `SyncController::torrentPeersAction`).
     let on_i2p = PeerInfo {
         addr: weaver_server_core::torrents::PeerAddress::I2p(
-            weaver_server_core::torrents::I2pHash([0; 32]),
+            weaver_server_core::torrents::DestHash::new([0; 32]),
         ),
         connection: ConnectionKind::I2p,
         ..quiet

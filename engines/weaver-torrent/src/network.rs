@@ -217,7 +217,7 @@ pub trait SocketFactory: Send + Sync + 'static {
     }
 }
 
-pub use crate::peer_book::I2pHash;
+pub use crate::peer_book::DestHash;
 
 /// This side of an I2P session: what peers dial to reach it. A new session
 /// (a restart of the router's, or a new route) has a new generation.
@@ -229,7 +229,7 @@ pub struct I2pLocal {
     /// told in `ip=`.
     pub destination: Arc<str>,
     /// The destination's hash: what peers are told of it.
-    pub hash: I2pHash,
+    pub hash: DestHash,
 }
 
 // A destination is never written: a log names its generation.
@@ -251,12 +251,13 @@ pub trait I2pEndpoint: Send + Sync + 'static {
     /// A stream to the destination whose hash is `to`.
     fn connect(
         &self,
-        to: I2pHash,
+        to: DestHash,
     ) -> BoxFuture<'_, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>>;
 
     /// The next stream a peer opened, with the hash of its destination.
-    fn accept(&self)
-    -> BoxFuture<'_, io::Result<((BoxAsyncReadVectored, BoxAsyncWrite), I2pHash)>>;
+    fn accept(
+        &self,
+    ) -> BoxFuture<'_, io::Result<((BoxAsyncReadVectored, BoxAsyncWrite), DestHash)>>;
 }
 
 impl std::fmt::Debug for dyn SocketFactory {

@@ -28,9 +28,10 @@ use tokio::{
 
 use super::{
     I2pSessionOptions,
-    codec::{Destination, DestinationHash, strip_suffix_ignore_case},
+    codec::{DestHash, Destination, strip_suffix_ignore_case},
     sam::{self, Connection, SamError},
 };
+use crate::i2p::B32Host;
 use crate::{
     ReadMark, TunnelError, TunnelProvider, TunnelStream,
     bridge::ConnectionOutcome,
@@ -305,7 +306,7 @@ impl I2pTunnelProvider {
     }
 
     /// The hash of the session's own destination, while it is up.
-    pub fn local_hash(&self) -> Option<DestinationHash> {
+    pub fn local_hash(&self) -> Option<DestHash> {
         self.local_destination().map(|me| me.hash())
     }
 
@@ -347,16 +348,13 @@ impl I2pTunnelProvider {
 
     /// Opens a stream to the destination whose hash is `hash`, by its
     /// `.b32.i2p` name, which the router resolves.
-    pub async fn connect_hash(
-        &self,
-        hash: DestinationHash,
-    ) -> Result<Box<dyn TunnelStream>, TunnelError> {
+    pub async fn connect_hash(&self, hash: DestHash) -> Result<Box<dyn TunnelStream>, TunnelError> {
         Ok(Box::new(self.connect_hash_stream(hash).await?))
     }
 
     pub(super) async fn connect_hash_stream(
         &self,
-        hash: DestinationHash,
+        hash: DestHash,
     ) -> Result<I2pStream, TunnelError> {
         self.shared.connect(&hash.b32_host(), 0).await
     }
@@ -651,7 +649,7 @@ impl Shared {
             .map_err(|error| self.stream_error(name, port, error))?;
         // A `.b32.i2p` name is the hash of its destination: an answer that
         // does not hash to it is not that destination.
-        if let Some(expected) = DestinationHash::from_b32_host(name)
+        if let Some(expected) = crate::i2p::hash_of_b32_host(name)
             && destination.hash() != expected
         {
             return Err(self.bridge_error(SamError::Malformed));
@@ -751,7 +749,7 @@ fn take_down(state: &watch::Sender<SessionState>, generation: u64) {
 struct Ended {
     state: watch::Sender<SessionState>,
     generation: u64,
-    me: DestinationHash,
+    me: DestHash,
 }
 
 impl Drop for Ended {

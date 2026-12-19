@@ -25,7 +25,8 @@ pub use weaver_i2p_router as linked_router;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{Destination, DestinationHash, I2pLeg, I2pSessionOptions, SessionState, TunnelShape};
+use super::{DestHash, Destination, I2pLeg, I2pSessionOptions, SessionState, TunnelShape};
+use crate::i2p::B32Host;
 use crate::{
     TunnelError, TunnelProvider,
     pipe::{DialError, InboundListener, PeerIdentity},
@@ -69,9 +70,9 @@ pub trait I2pNetwork: Send + Sync {
     fn sessions_asked(&self) -> Vec<I2pSessionOptions>;
     /// Until a listener at the destination whose hash is `hash` waits for a
     /// peer.
-    async fn accepting(&self, hash: DestinationHash);
+    async fn accepting(&self, hash: DestHash);
     /// Until no listener at that destination waits for a peer.
-    async fn not_accepting(&self, hash: DestinationHash);
+    async fn not_accepting(&self, hash: DestHash);
     /// Ends every session from the router's side.
     fn end_sessions(&self);
 }
@@ -111,7 +112,7 @@ async fn down(leg: &LegUnderTest) {
 async fn carries(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     listener: &dyn InboundListener,
-    dialer: DestinationHash,
+    dialer: DestHash,
 ) {
     let mut outgoing = stream;
     outgoing.write_all(b"ping").await.unwrap();
@@ -383,7 +384,7 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
     }
     assert!(network.sessions_asked().is_empty());
     assert_eq!(*idle.leg.session_state().borrow(), SessionState::Down);
-    let refused = idle.leg.connect_hash(DestinationHash([7; 32])).await;
+    let refused = idle.leg.connect_hash(DestHash::new([7; 32])).await;
     assert!(
         matches!(refused, Err(DialError::Egress(_))),
         "{}",

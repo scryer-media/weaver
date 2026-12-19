@@ -20,7 +20,7 @@ use tokio::{
 };
 
 use super::{
-    Destination, DestinationHash, I2pSessionOptions, I2pTunnelProvider, SamBridge, TunnelShape,
+    DestHash, Destination, I2pSessionOptions, I2pTunnelProvider, SamBridge, TunnelShape,
     base64_encode,
     contract::{I2pNetwork, LegUnderTest},
 };
@@ -148,7 +148,7 @@ impl BridgeState {
             .map(|session| session.private_keys.clone())
     }
     /// STREAM ACCEPTs waiting on the session whose destination is `hash`.
-    pub fn waiting_accepts(&self, hash: DestinationHash) -> usize {
+    pub fn waiting_accepts(&self, hash: DestHash) -> usize {
         self.sessions
             .values()
             .find(|session| session.destination.hash() == hash)
@@ -169,7 +169,7 @@ impl BridgeState {
         if let Some(destination) = self.names.get(&name) {
             return Some(destination.clone());
         }
-        let hash = DestinationHash::from_b32_host(&name)?;
+        let hash = crate::i2p::hash_of_b32_host(&name)?;
         self.sessions
             .values()
             .map(|session| &session.destination)
@@ -766,12 +766,12 @@ impl I2pNetwork for SamNetwork {
                 .collect()
         })
     }
-    async fn accepting(&self, hash: DestinationHash) {
+    async fn accepting(&self, hash: DestHash) {
         self.bridge
             .wait_for(|state| state.waiting_accepts(hash) > 0)
             .await;
     }
-    async fn not_accepting(&self, hash: DestinationHash) {
+    async fn not_accepting(&self, hash: DestHash) {
         self.bridge
             .wait_for(|state| state.waiting_accepts(hash) == 0)
             .await;

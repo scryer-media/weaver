@@ -8,8 +8,8 @@ use crate::{
     TunnelError, TunnelProvider, TunnelStream,
     endpoint::DatagramSocket,
     i2p::{
-        Destination, DestinationHash, I2pLeg, I2pSessionOptions, LocalSession, SessionState,
-        TunnelShape, base64_decode,
+        Destination, I2pLeg, I2pSessionOptions, LocalSession, SessionState, TunnelShape,
+        base64_decode,
     },
     pipe::{
         DialError, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity, PortForwarding,
@@ -313,12 +313,9 @@ impl I2pLeg for BuiltInLeg {
         Ok(dialed(opened, users))
     }
 
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
         let (address, users) = self.current().await.map_err(failed)?;
-        let opened = address
-            .connect_hash(DestHash::new(hash.0), 0)
-            .await
-            .map_err(failed)?;
+        let opened = address.connect_hash(hash, 0).await.map_err(failed)?;
         Ok(dialed(opened, users))
     }
 
@@ -368,7 +365,7 @@ impl InboundListener for Incoming {
 
     async fn accept_identified(&self) -> Result<(Dialed, Option<PeerIdentity>), TunnelError> {
         let (peer, opened) = self.listener.lock().await.accept().await.map_err(engine)?;
-        let identity = PeerIdentity::I2p(DestinationHash(*peer.as_bytes()));
+        let identity = PeerIdentity::I2p(peer);
         Ok((dialed(opened, self.users.clone()), Some(identity)))
     }
 }

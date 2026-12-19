@@ -1679,7 +1679,7 @@ impl weaver_tunnel::i2p::I2pLeg for I2pOnly {
     }
     async fn connect_hash(
         &self,
-        _: weaver_tunnel::i2p::DestinationHash,
+        _: weaver_tunnel::i2p::DestHash,
     ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
         panic!("a speed test never opens an I2P stream")
     }

@@ -5,7 +5,7 @@
 
 use std::net::SocketAddr;
 
-use crate::peer_book::I2pHash;
+use crate::peer_book::DestHash;
 
 /// A peer a tracker's answer names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -17,7 +17,7 @@ pub(crate) enum TrackerPeer {
     /// peer's destination (libtorrent 2.0 `parse_tracker_response`,
     /// src/http_tracker_connection.cpp:602-609, reads the `peers` string of
     /// an I2P announce 32 bytes at a time).
-    I2p(I2pHash),
+    I2p(DestHash),
     /// A WebTorrent offer or answer a WebSocket tracker relays.
     #[expect(dead_code, reason = "no WebSocket tracker answer is read yet")]
     Rtc(RtcSignal),
@@ -72,7 +72,7 @@ mod tests {
             Some(PeerHandle::from(addr))
         );
         assert_eq!(TrackerPeer::from(addr).addr(), Some(addr));
-        let i2p = TrackerPeer::I2p(I2pHash([7; 32]));
+        let i2p = TrackerPeer::I2p(DestHash::new([7; 32]));
         assert_eq!(none.handle(i2p), None);
         assert_eq!(i2p.addr(), None);
         assert_eq!(

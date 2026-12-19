@@ -11,7 +11,7 @@ use futures::FutureExt;
 use super::i2p_pex::{hash, on_i2p};
 use super::*;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
-use crate::network::{I2pEndpoint, I2pHash};
+use crate::network::{DestHash, I2pEndpoint};
 use crate::peer_protocol::Handshake;
 
 impl Harness {
@@ -19,14 +19,14 @@ impl Harness {
     /// over, with its slot; and the peer's end of it.
     fn i2p_incoming(
         &self,
-        from: I2pHash,
+        from: DestHash,
     ) -> (
         CheckedIncomingConnection,
         crate::connection_slots::ConnectionSlot,
         tokio::io::DuplexStream,
     ) {
         let (mut checked, slot, theirs) =
-            self.incoming_as("192.0.2.1:6881", Id20::new([from.0[8]; 20]));
+            self.incoming_as("192.0.2.1:6881", Id20::new([from.as_bytes()[8]; 20]));
         checked.kind = ConnectionKind::I2p;
         checked.peer = self.i2p_handle(from).unwrap();
         (checked, slot, theirs)
@@ -56,7 +56,7 @@ impl Harness {
     /// Our dial to `to`, run as the torrent runs it, its place held.
     fn spawn_dial(
         &self,
-        to: I2pHash,
+        to: DestHash,
     ) -> (
         PeerHandle,
         peer::ConnectionNo,
@@ -80,7 +80,7 @@ fn asked_to_close(rx: &mut PeerRx) -> bool {
 }
 
 /// The hash of the destination the fake network gives endpoint `seed`.
-fn destination(seed: u8) -> I2pHash {
+fn destination(seed: u8) -> DestHash {
     FakeEndpoint::local_at(seed, 1).hash
 }
 
@@ -130,7 +130,7 @@ async fn a_peer_on_i2p_is_listed_by_its_destination() {
     assert_eq!(info.connection, ConnectionKind::I2p);
     assert!(!info.outgoing);
     assert_eq!(
-        PeerAddress::I2p(I2pHash([0; 32])).to_string(),
+        PeerAddress::I2p(DestHash::new([0; 32])).to_string(),
         format!("{}.b32.i2p", "a".repeat(52))
     );
     assert_eq!(info.addr.i2p_host(), Some(info.addr.to_string()));
@@ -391,8 +391,8 @@ fn a_second_i2p_link_settles_by_direction_then_by_the_two_hashes() {
     use peers::{I2pEnds, SecondLink, second_i2p_link};
     let ends = |ours, theirs| {
         Some(I2pEnds {
-            ours: I2pHash([ours; 32]),
-            theirs: I2pHash([theirs; 32]),
+            ours: DestHash::new([ours; 32]),
+            theirs: DestHash::new([theirs; 32]),
         })
     };
     let (smaller, larger) = (ends(1, 2), ends(2, 1));

@@ -700,7 +700,7 @@ mod tests {
         }
         fn connect(
             &self,
-            _: weaver_torrent::network::I2pHash,
+            _: weaver_torrent::network::DestHash,
         ) -> BoxFuture<'_, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
             Box::pin(async { Err(io::Error::other("no dial in this test")) })
         }
@@ -710,7 +710,7 @@ mod tests {
             '_,
             io::Result<(
                 (BoxAsyncReadVectored, BoxAsyncWrite),
-                weaver_torrent::network::I2pHash,
+                weaver_torrent::network::DestHash,
             )>,
         > {
             Box::pin(std::future::pending())

@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use weaver_i2p_router::driver::{Reason, State};
 use weaver_tunnel::{
     TunnelError, TunnelProvider, TunnelStream,
-    i2p::{BuiltInLeg, Destination, DestinationHash, I2pLeg, I2pSessionOptions, SessionState},
+    i2p::{BuiltInLeg, DestHash, Destination, I2pLeg, I2pSessionOptions, SessionState},
     metrics::TunnelKind,
     pipe::{DialError, Dialed, InboundListener},
 };
@@ -197,7 +197,7 @@ impl I2pLeg for Provider {
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
         self.leg().await.map_err(egress)?.connect(destination).await
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
         self.leg().await.map_err(egress)?.connect_hash(hash).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {

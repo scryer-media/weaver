@@ -29,7 +29,7 @@ use tracing::warn;
 
 use crate::{
     mse::Encryption,
-    peer_book::{BookEntry, Endpoint, I2pHash, PeerBook},
+    peer_book::{BookEntry, DestHash, Endpoint, PeerBook},
     peer_connection::{DEFAULT_HANDSHAKE_TIMEOUT, WriterRequest},
     peer_protocol::{
         Message,
@@ -731,7 +731,7 @@ enum SecondLinks {
     Refused,
     // On I2P, settled as [`second_i2p_link`] says, with our destination's
     // hash now, None while we have none.
-    Settled(Option<I2pHash>),
+    Settled(Option<DestHash>),
 }
 
 /// How long after it goes live a dial of ours to an I2P peer still settles
@@ -748,8 +748,8 @@ pub(crate) fn i2p_dial_settles() -> std::time::Duration {
 /// the peer's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct I2pEnds {
-    pub ours: I2pHash,
-    pub theirs: I2pHash,
+    pub ours: DestHash,
+    pub theirs: DestHash,
 }
 
 /// How a second link to an I2P peer settles against the link `held` the
@@ -795,7 +795,7 @@ pub(crate) fn second_i2p_link(
         return SecondLink::Refused;
     }
     match ends {
-        Some(ends) if held_ours && settling && ends.ours.0 < ends.theirs.0 => SecondLink::Refused,
+        Some(ends) if held_ours && settling && ends.ours < ends.theirs => SecondLink::Refused,
         _ => SecondLink::Replaces,
     }
 }
@@ -1647,7 +1647,7 @@ impl PeerStates {
         tx: PeerTx,
         kind: ConnectionKind,
         our_port: u16,
-        our_i2p: Option<I2pHash>,
+        our_i2p: Option<DestHash>,
     ) -> Result<Attached, IncomingRefused> {
         self.take_incoming(
             addr,
@@ -1774,7 +1774,7 @@ impl PeerStates {
     }
 
     // The hash of the I2P destination at `handle`, from the book.
-    pub(crate) fn i2p_hash_of(&self, handle: PeerHandle) -> Option<I2pHash> {
+    pub(crate) fn i2p_hash_of(&self, handle: PeerHandle) -> Option<DestHash> {
         match self.book.as_ref()?.endpoint(handle)? {
             Endpoint::I2p(hash) => Some(hash),
             _ => None,
@@ -2521,7 +2521,7 @@ impl PeerStates {
     /// that named its listen port on its own link. A peer another source
     /// named does not count by that alone. In the order the live peers
     /// stand.
-    pub(crate) fn i2p_pex_listed(&self) -> Vec<I2pHash> {
+    pub(crate) fn i2p_pex_listed(&self) -> Vec<DestHash> {
         let Some(book) = &self.book else {
             return Vec::new();
         };

@@ -7,7 +7,7 @@ use crate::network::{
     BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pEndpoint, SocketFactory,
     StreamListener,
 };
-use crate::peer_book::I2pHash;
+use crate::peer_book::DestHash;
 use crate::peer_protocol::extended::MY_EXTENDED_I2P_PEX;
 use crate::peer_protocol::extended::i2p_pex::I2pPex;
 use crate::torrent_state::live::i2p_pex::{
@@ -45,8 +45,8 @@ impl SocketFactory for OnI2p {
 }
 
 /// The hash of the I2P peer `n`.
-pub(super) fn hash(n: u8) -> I2pHash {
-    I2pHash([n; 32])
+pub(super) fn hash(n: u8) -> DestHash {
+    DestHash::new([n; 32])
 }
 
 /// A live torrent on I2P, private when `private` holds, in a session whose
@@ -92,10 +92,13 @@ pub(super) async fn on_i2p(
 impl Harness {
     /// A live I2P peer at `hash`, connected to us, and the queue of what we
     /// send it. It named its listen port on the link when `listens` holds.
-    pub(super) fn i2p_peer(&self, hash: I2pHash, listens: bool) -> (PeerHandler, PeerRx) {
+    pub(super) fn i2p_peer(&self, hash: DestHash, listens: bool) -> (PeerHandler, PeerRx) {
         let handle = self.i2p_handle(hash).unwrap();
-        let (handler, rx) =
-            self.new_peer_at(handle, Id20::new([hash.0[0]; 20]), ConnectionKind::I2p);
+        let (handler, rx) = self.new_peer_at(
+            handle,
+            Id20::new([hash.as_bytes()[0]; 20]),
+            ConnectionKind::I2p,
+        );
         if listens {
             self.peers.told_listen_port(handle, handler.connection);
         }
@@ -107,7 +110,7 @@ impl Harness {
     /// number.
     pub(super) fn i2p_dial(
         &self,
-        hash: I2pHash,
+        hash: DestHash,
     ) -> (PeerHandle, PeerRx, PeerTx, peer::ConnectionNo) {
         let handle = self.i2p_handle(hash).unwrap();
         self.peers.add_peer(handle, PeerSourceFlag::Tracker);
@@ -121,12 +124,16 @@ impl Harness {
 
     /// A live link we made to the I2P peer at `hash`, and the queue of what
     /// we send it.
-    pub(super) fn i2p_dialled(&self, hash: I2pHash) -> (PeerHandler, PeerRx) {
+    pub(super) fn i2p_dialled(&self, hash: DestHash) -> (PeerHandler, PeerRx) {
         let (handle, rx, tx, _) = self.i2p_dial(hash);
         self.peers
             .with_peer_mut(handle, "test", |p| {
-                p.connecting_to_live(Id20::new([hash.0[0]; 20]), &self.peers, ConnectionKind::I2p)
-                    .map(drop)
+                p.connecting_to_live(
+                    Id20::new([hash.as_bytes()[0]; 20]),
+                    &self.peers,
+                    ConnectionKind::I2p,
+                )
+                .map(drop)
             })
             .flatten()
             .unwrap();
@@ -134,12 +141,12 @@ impl Harness {
     }
 
     /// The handle of the I2P peer at `hash`; None for our own destination.
-    pub(super) fn i2p_handle(&self, hash: I2pHash) -> Option<PeerHandle> {
+    pub(super) fn i2p_handle(&self, hash: DestHash) -> Option<PeerHandle> {
         self.shared.connector.i2p().unwrap().intern(hash)
     }
 
     /// Whether the peer list holds the I2P peer at `hash`.
-    fn knows_i2p(&self, hash: I2pHash) -> bool {
+    fn knows_i2p(&self, hash: DestHash) -> bool {
         self.i2p_handle(hash)
             .is_some_and(|handle| self.peers.with_peer(handle, |_| ()).is_some())
     }
@@ -285,7 +292,7 @@ async fn the_peers_listed_are_those_dialled_or_that_named_their_port() {
     let h = on_i2p("i2p_pex_listed", &net.endpoint(1), false, false).await;
     let listed = |h: &Harness| {
         let mut listed = h.peers.i2p_pex_listed();
-        listed.sort_by_key(|hash| hash.0);
+        listed.sort();
         listed
     };
     let (_a, _ra) = h.i2p_peer(hash(2), true);
@@ -382,7 +389,7 @@ async fn the_whole_list_goes_first_then_the_torrents_message_a_minute_apart() {
 // there, the 51st counted as listed and those after it as dropped.
 #[test]
 fn a_message_adds_at_most_fifty_peers() {
-    let listed: Vec<I2pHash> = (0..60).map(hash).collect();
+    let listed: Vec<DestHash> = (0..60).map(hash).collect();
     assert_eq!(whole_list(listed.clone()).counts(), (MAX_I2P_PEX_ADDED, 0));
 
     let diff = I2pPexDiff::default();
@@ -411,7 +418,7 @@ fn a_message_adds_at_most_fifty_peers() {
         msg,
         I2pPex::new(listed[5..55].iter().copied(), dropped.iter().copied())
     );
-    dropped.sort_by_key(|h| h.0);
+    dropped.sort();
     assert_eq!(dropped, listed[..5]);
     // The 51st was counted as listed, so is not added later.
     diff.tick(1, || now.clone());
@@ -440,8 +447,8 @@ fn a_message_adds_at_most_fifty_peers() {
 // build before, however many.
 #[test]
 fn a_message_drops_every_peer_that_left() {
-    let listed: Vec<I2pHash> = (0..500u32)
-        .map(|n| I2pHash(n.to_be_bytes().repeat(8).try_into().unwrap()))
+    let listed: Vec<DestHash> = (0..500u32)
+        .map(|n| DestHash::new(n.to_be_bytes().repeat(8).try_into().unwrap()))
         .collect();
     let diff = I2pPexDiff::default();
     // Each build adds fifty, and counts the 51st as listed, until one
@@ -457,7 +464,7 @@ fn a_message_drops_every_peer_that_left() {
 }
 
 /// The peers `msg` drops, in its order.
-fn msg_dropped(msg: &I2pPex<ByteBufOwned>) -> Vec<I2pHash> {
+fn msg_dropped(msg: &I2pPex<ByteBufOwned>) -> Vec<DestHash> {
     let mut body = Vec::new();
     crate::bencode::bencode_serialize_to_writer(msg.as_borrowed(), &mut body).unwrap();
     let at = body.windows(7).position(|w| w == b"dropped").unwrap() + 7;
@@ -466,6 +473,6 @@ fn msg_dropped(msg: &I2pPex<ByteBufOwned>) -> Vec<I2pHash> {
         .as_chunks::<32>()
         .0
         .iter()
-        .map(|c| I2pHash(*c))
+        .map(|c| DestHash::new(*c))
         .collect()
 }

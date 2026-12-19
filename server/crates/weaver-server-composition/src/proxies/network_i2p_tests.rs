@@ -1226,7 +1226,7 @@ async fn a_built_in_i2p_proxy_without_sources_never_uses_sam() {
     let handle = leg.i2p().unwrap();
     assert!(
         handle
-            .connect_hash(weaver_tunnel::i2p::DestinationHash([8; 32]))
+            .connect_hash(weaver_tunnel::i2p::DestHash::new([8; 32]))
             .await
             .is_err()
     );
@@ -1339,7 +1339,10 @@ async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
 
     let connects = commands_like(&fixture.bridge, "STREAM CONNECT");
     assert_eq!(connects.len(), 2, "{connects:?}");
-    assert!(connects[0].contains(&format!("DESTINATION={}", destination.hash().b32_host())));
+    assert!(connects[0].contains(&format!(
+        "DESTINATION={}",
+        weaver_tunnel::i2p::B32Host::b32_host(&destination.hash())
+    )));
     assert!(connects[1].contains(&format!("DESTINATION={}", destination.as_base64())));
     assert!(
         commands_like(&fixture.bridge, "NAMING LOOKUP")

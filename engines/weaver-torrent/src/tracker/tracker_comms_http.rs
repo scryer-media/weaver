@@ -291,7 +291,7 @@ impl<P> TrackerResponse<'_, P> {
 /// compact. `peers6` names no I2P peer.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct I2pPeers {
-    pub hashes: Vec<crate::peer_book::I2pHash>,
+    pub hashes: Vec<crate::peer_book::DestHash>,
     pub named: usize,
 }
 
@@ -308,7 +308,7 @@ impl I2pPeers {
                 .as_chunks::<I2P_HASH_LEN>()
                 .0
                 .iter()
-                .map(|hash| crate::peer_book::I2pHash(*hash))
+                .map(|hash| crate::peer_book::DestHash::new(*hash))
                 .collect(),
             named: 0,
         }
@@ -317,7 +317,7 @@ impl I2pPeers {
 
 /// One entry of a listed answer's `peers`.
 enum I2pEntry {
-    Hash(crate::peer_book::I2pHash),
+    Hash(crate::peer_book::DestHash),
     /// Named by a `.i2p` name, which no lookup here resolves.
     Named,
     Other,
@@ -329,8 +329,8 @@ impl I2pEntry {
         let Ok(ip) = std::str::from_utf8(ip) else {
             return Self::Other;
         };
-        if let Some(hash) = weaver_tunnel::i2p::DestinationHash::from_b32_host(ip) {
-            return Self::Hash(crate::peer_book::I2pHash(hash.0));
+        if let Some(hash) = weaver_tunnel::i2p::hash_of_b32_host(ip) {
+            return Self::Hash(hash);
         }
         let bare = ip
             .len()
@@ -340,7 +340,7 @@ impl I2pEntry {
         if bare.len() >= weaver_tunnel::i2p::FULL_DESTINATION
             && let Ok(destination) = weaver_tunnel::i2p::Destination::from_base64(bare)
         {
-            return Self::Hash(crate::peer_book::I2pHash(destination.hash().0));
+            return Self::Hash(destination.hash());
         }
         if is_i2p_name(ip) {
             Self::Named
@@ -362,7 +362,7 @@ impl<'de> serde::de::Deserialize<'de> for I2pEntry {
 
             fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<I2pEntry, E> {
                 Ok(match <[u8; I2P_HASH_LEN]>::try_from(v) {
-                    Ok(hash) => I2pEntry::Hash(crate::peer_book::I2pHash(hash)),
+                    Ok(hash) => I2pEntry::Hash(crate::peer_book::DestHash::new(hash)),
                     Err(_) => I2pEntry::Other,
                 })
             }

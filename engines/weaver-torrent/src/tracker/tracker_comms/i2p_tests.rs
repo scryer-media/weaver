@@ -27,7 +27,7 @@ use super::{
 use crate::core::net::{BoxFuture, ClientShape, HttpClients, HttpTarget, Resolved, Resolver};
 use crate::i2p::I2pTransport;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
-use crate::network::{I2pEndpoint, I2pHash};
+use crate::network::{DestHash, I2pEndpoint};
 use crate::peer_book::{Endpoint, PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_handle::PeerHandle;
 use crate::tracker::tracker_comms_http::I2pPeers;
@@ -197,15 +197,15 @@ async fn listener() -> tokio::net::TcpListener {
 const HEAD: &str = "info_hash=%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01\
                     &peer_id=%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02";
 
-fn hash(n: u8) -> I2pHash {
-    I2pHash([n; 32])
+fn hash(n: u8) -> DestHash {
+    DestHash::new([n; 32])
 }
 
 /// An answer naming `hashes` compactly, with `extra` bytes after them.
-fn compact(hashes: &[I2pHash], extra: usize) -> Vec<u8> {
+fn compact(hashes: &[DestHash], extra: usize) -> Vec<u8> {
     let mut peers = Vec::new();
     for h in hashes {
-        peers.extend_from_slice(&h.0);
+        peers.extend_from_slice(h.as_bytes());
     }
     peers.extend(std::iter::repeat_n(0xee, extra));
     let mut body = format!("d8:intervali1800e5:peers{}:", peers.len()).into_bytes();
@@ -715,10 +715,9 @@ const THEBLAND: &str = concat!(
 /// Its hash, as i2psnark's list of known trackers names it.
 const THEBLAND_B32: &str = "s5ikrdyjwbcgxmqetxb3nyheizftms7euacuub2hic7defkh3xhq";
 
-fn thebland() -> I2pHash {
-    let hash =
-        weaver_tunnel::i2p::DestinationHash::from_b32_host(&format!("{THEBLAND_B32}.b32.i2p"));
-    I2pHash(hash.unwrap().0)
+fn thebland() -> DestHash {
+    let hash = weaver_tunnel::i2p::hash_of_b32_host(&format!("{THEBLAND_B32}.b32.i2p"));
+    hash.unwrap()
 }
 
 fn listed(entries: &[Vec<u8>]) -> Vec<u8> {
@@ -776,10 +775,10 @@ fn an_i2p_trackers_listed_peers_are_taken_by_hash() {
         }
     );
     let hashes = listed(&[
-        string(&hash(1).0),
+        string(hash(1).as_bytes()),
         string(&[2; 31]),
         b"i5e".to_vec(),
-        string(&hash(3).0),
+        string(hash(3).as_bytes()),
         peer_dict(THEBLAND),
     ]);
     assert_eq!(read(&hashes).hashes, [hash(1), hash(3), thebland()]);
@@ -790,7 +789,9 @@ fn an_i2p_trackers_listed_peers_are_taken_by_hash() {
 fn an_i2p_trackers_list_is_bounded_as_its_compact_answer_is() {
     use crate::tracker::tracker_comms_http::{MAX_I2P_PEERS, MAX_RESPONSE_LENGTH};
     assert_eq!(MAX_I2P_PEERS, MAX_RESPONSE_LENGTH / 32);
-    let entries: Vec<_> = (0..=MAX_I2P_PEERS).map(|_| string(&hash(9).0)).collect();
+    let entries: Vec<_> = (0..=MAX_I2P_PEERS)
+        .map(|_| string(hash(9).as_bytes()))
+        .collect();
     let peers = crate::bencode::from_bytes::<
         crate::tracker::tracker_comms_http::TrackerResponse<'_, I2pPeers>,
     >(&listed(&entries))

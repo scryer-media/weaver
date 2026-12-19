@@ -5,7 +5,7 @@ use std::io;
 
 use tokio::sync::watch;
 
-use super::{Destination, DestinationHash, I2pTunnelProvider, SessionState, provider::I2pStream};
+use super::{DestHash, Destination, I2pTunnelProvider, SessionState, provider::I2pStream};
 use crate::{
     TunnelError,
     pipe::{DialError, Dialed, DialedStream, Inbound, InboundListener},
@@ -36,7 +36,7 @@ pub trait I2pLeg: Send + Sync {
     /// Opens a stream to `destination`.
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError>;
     /// Opens a stream to the destination whose hash is `hash`.
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError>;
+    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError>;
     /// Listens at the session's destination. Each accepted stream comes with
     /// the hash of the peer's destination.
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError>;
@@ -53,7 +53,7 @@ impl I2pLeg for I2pTunnelProvider {
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
         opened(self.connect_stream(destination).await)
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
         opened(self.connect_hash_stream(hash).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {

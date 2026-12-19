@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 use tokio::time::Instant;
 
 use crate::buffers::ByteBufOwned;
-use crate::peer_book::I2pHash;
+use crate::peer_book::DestHash;
 use crate::peer_connection::WriterRequest;
 use crate::peer_protocol::extended::i2p_pex::I2pPex;
 use crate::type_aliases::PeerSourceFlag;
@@ -44,7 +44,7 @@ pub(crate) struct I2pPexDiff {
 #[derive(Default)]
 struct Built {
     // The peers the last build listed (`m_old_peers`).
-    old: HashSet<I2pHash>,
+    old: HashSet<DestHash>,
     // The message (`m_i2p_pex_msg`), and how many peers it adds and drops
     // (`m_peers_in_message`).
     message: I2pPex<ByteBufOwned>,
@@ -56,7 +56,7 @@ impl I2pPexDiff {
     /// src/i2p_pex.cpp:86-148): the message is built again from `listed`,
     /// the peers to list, while the torrent has `connections`, open or
     /// opening. With none it keeps the message it had (src/i2p_pex.cpp:94).
-    pub(crate) fn tick(&self, connections: usize, listed: impl FnOnce() -> Vec<I2pHash>) {
+    pub(crate) fn tick(&self, connections: usize, listed: impl FnOnce() -> Vec<DestHash>) {
         if connections > 0 {
             let listed = listed();
             self.built.lock().build(listed);
@@ -77,7 +77,7 @@ impl Built {
     // not listed now is dropped, however many. At the 51st new peer the
     // walk stops: that peer counts as listed though it was not added, and
     // the peers past it count as dropped (src/i2p_pex.cpp:116-122).
-    fn build(&mut self, listed: Vec<I2pHash>) {
+    fn build(&mut self, listed: Vec<DestHash>) {
         let mut dropped = std::mem::take(&mut self.old);
         let mut added = Vec::new();
         for hash in listed {
@@ -97,7 +97,7 @@ impl Built {
 /// The whole list, sent as a connection's first message (libtorrent
 /// `send_i2p_peer_list`, src/i2p_pex.cpp:339-387): at most
 /// MAX_I2P_PEX_ADDED peers, none dropped.
-pub(crate) fn whole_list(listed: Vec<I2pHash>) -> I2pPex<ByteBufOwned> {
+pub(crate) fn whole_list(listed: Vec<DestHash>) -> I2pPex<ByteBufOwned> {
     I2pPex::new(listed.into_iter().take(MAX_I2P_PEX_ADDED), [])
 }
 

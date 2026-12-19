@@ -111,16 +111,16 @@ fn a_destination_hashes_to_its_b32_name() {
     let host = "y7oyormm55jvgxlerssqufiocx3u7ntnhgcmb3udsyaol64ps7la.b32.i2p";
     assert_eq!(destination.hash().b32_host(), host);
     assert_eq!(
-        DestinationHash::from_b32_host(&host.to_uppercase()),
+        crate::i2p::hash_of_b32_host(&host.to_uppercase()),
         Some(destination.hash())
     );
     assert_eq!(
         Destination::from_base64(destination.as_base64()).unwrap(),
         destination
     );
-    // Logs see the start of the name, never the destination.
+    // Logs see neither the name nor the destination.
     let shown = format!("{destination:?}");
-    assert!(shown.contains("y7oyormm"), "{shown}");
+    assert!(!shown.contains("y7oyormm"), "{shown}");
     assert!(!shown.contains(destination.as_base64()), "{shown}");
 }
 

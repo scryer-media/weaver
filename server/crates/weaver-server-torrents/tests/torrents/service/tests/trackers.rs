@@ -2364,7 +2364,7 @@ fn a_tracker_named_by_its_destination_lists_and_removes_as_named() {
     let named = format!("http://{}.i2p/announce?passkey=Ab", destination.as_base64());
     let hashed = format!(
         "http://{}/announce?passkey=Ab",
-        destination.hash().b32_host()
+        weaver_tunnel::i2p::B32Host::b32_host(&destination.hash())
     );
     assert_eq!(
         weaver_torrent::tracker_url(&named).unwrap().as_str(),

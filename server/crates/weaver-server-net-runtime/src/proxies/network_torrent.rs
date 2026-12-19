@@ -10,7 +10,7 @@ use weaver_tunnel::{
     TunnelError, TunnelStream,
     bridge::{Bridge, ConnectionOutcome},
     endpoint::DatagramTransport,
-    i2p::{Destination, DestinationHash, I2pLeg, SessionState},
+    i2p::{DestHash, Destination, I2pLeg, SessionState},
     pipe::{Dialed, Inbound, InboundListener, PeerIdentity, Purpose, Resolution},
 };
 
@@ -464,7 +464,7 @@ impl I2pLeg for CarriedI2p {
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
         self.counted(self.leg.connect(destination).await)
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
         self.counted(self.leg.connect_hash(hash).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
@@ -502,7 +502,7 @@ impl I2pLeg for PinnedMemberI2p {
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
         self.current()?.connect(destination).await
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
         self.current()?.connect_hash(hash).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {

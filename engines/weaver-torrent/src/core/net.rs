@@ -430,7 +430,7 @@ pub fn tracker_url(raw: &str) -> Result<url::Url, url::ParseError> {
         Some((start, host, destination)) => url::Url::parse(&format!(
             "{}{}{}",
             &raw[..start],
-            destination.hash().b32_host(),
+            weaver_tunnel::i2p::B32Host::b32_host(&destination.hash()),
             &raw[start + host.len()..]
         )),
         None => url::Url::parse(raw),

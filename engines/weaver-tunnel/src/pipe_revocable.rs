@@ -337,7 +337,7 @@ impl crate::i2p::I2pLeg for RevocableI2p {
     async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
         self.held.open(self.leg.connect(destination)).await
     }
-    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: crate::i2p::DestHash) -> Result<Dialed, DialError> {
         self.held.open(self.leg.connect_hash(hash)).await
     }
     async fn listen(&self) -> Result<Box<dyn super::InboundListener>, TunnelError> {

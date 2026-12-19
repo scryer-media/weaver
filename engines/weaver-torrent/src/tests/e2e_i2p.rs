@@ -19,7 +19,7 @@ use super::embedder_util::{MemoryStorageFactory, TestTorrent};
 use crate::core::net::{ClientShape, HttpClients, HttpTarget};
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::network::{
-    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pEndpoint, I2pHash,
+    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, DestHash, I2pEndpoint,
     SocketFactory, StreamListener,
 };
 use crate::peer_protocol::Handshake;
@@ -101,11 +101,11 @@ impl HttpClients for ToTracker {
 }
 
 /// A tracker that answers every announce with `seeder`'s destination hash.
-async fn tracker(seeder: I2pHash) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+async fn tracker(seeder: DestHash) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut body = b"d8:intervali1800e5:peers32:".to_vec();
-    body.extend_from_slice(&seeder.0);
+    body.extend_from_slice(seeder.as_bytes());
     body.push(b'e');
     let task = tokio::spawn(async move {
         while let Ok((conn, _)) = read_announce_query(&listener).await {
@@ -164,7 +164,7 @@ async fn add(
 /// with a plain handshake reads back before the link closes.
 async fn greeted(
     from: &FakeEndpoint,
-    to: I2pHash,
+    to: DestHash,
     info_hash: crate::core::hash_id::Id20,
 ) -> Vec<u8> {
     let (mut read, mut write) = from.connect(to).await.unwrap();
@@ -433,7 +433,7 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
         let (dir_a, dir_b) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let a = session(&dir_a, &route(&end_a), &clients(tracker_a)).await;
         let b = session(&dir_b, &route(&end_b), &clients(tracker_b)).await;
-        let (smaller, larger) = if hash_a.0 < hash_b.0 {
+        let (smaller, larger) = if hash_a < hash_b {
             (&end_a, &end_b)
         } else {
             (&end_b, &end_a)
@@ -482,7 +482,7 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
         one_live_link(&live_small).await;
         one_live_link(&live_large).await;
 
-        let held = |live: &crate::torrent_state::TorrentStateLive, other: I2pHash| {
+        let held = |live: &crate::torrent_state::TorrentStateLive, other: DestHash| {
             let handle = live.shared.connector.i2p().unwrap().intern(other).unwrap();
             live.peer_states().with_peer(handle, |p| p.held()).flatten()
         };

@@ -9,11 +9,11 @@ use std::task::Poll;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use tokio::time::Instant;
-use weaver_torrent::network::{I2pEndpoint, I2pHash};
+use weaver_torrent::network::{DestHash, I2pEndpoint};
 use weaver_tunnel::TunnelError;
 use weaver_tunnel::i2p::fixture::destination;
 use weaver_tunnel::i2p::{
-    Destination, DestinationHash, I2pLeg, LocalSession, SESSION_RETRY_FIRST, SessionState,
+    B32Host, Destination, I2pLeg, LocalSession, SESSION_RETRY_FIRST, SessionState,
 };
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity};
 
@@ -34,7 +34,7 @@ struct Controls {
     incoming: Arc<AsyncMutex<mpsc::UnboundedReceiver<Arrival>>>,
     // One clone per open listener.
     open: Arc<()>,
-    dialled: std::sync::Mutex<Vec<DestinationHash>>,
+    dialled: std::sync::Mutex<Vec<DestHash>>,
 }
 
 impl Controls {
@@ -174,9 +174,9 @@ impl I2pLeg for FakeLeg {
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
         self.connect_hash(destination.hash()).await
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
         self.controls.dialled.lock().unwrap().push(hash);
-        if hash == DestinationHash([9; 32]) {
+        if hash == DestHash::new([9; 32]) {
             return Err(DialError::Destination(std::io::Error::other(
                 hash.b32_host(),
             )));
@@ -228,7 +228,7 @@ impl InboundListener for FakeListener {
     }
 }
 
-fn i2p(hash: DestinationHash) -> Option<PeerIdentity> {
+fn i2p(hash: DestHash) -> Option<PeerIdentity> {
     Some(PeerIdentity::I2p(hash))
 }
 
@@ -263,7 +263,7 @@ async fn local_takes_a_new_generation_for_each_session() {
         .unwrap();
     assert_eq!(seen.generation, 1);
     assert_eq!(&*seen.destination, first.as_base64());
-    assert_eq!(seen.hash, I2pHash(first.hash().0));
+    assert_eq!(seen.hash, first.hash());
 
     controls.state.send_replace(SessionState::Creating);
     local.wait_for(Option::is_none).await.unwrap();
@@ -275,7 +275,7 @@ async fn local_takes_a_new_generation_for_each_session() {
         .clone()
         .unwrap();
     assert_eq!(seen.generation, 2);
-    assert_eq!(seen.hash, I2pHash(second.hash().0));
+    assert_eq!(seen.hash, second.hash());
 
     // Another router's session of the same number, with no down between.
     let generation = controls.generations.load(Ordering::SeqCst);
@@ -292,7 +292,7 @@ async fn local_takes_a_new_generation_for_each_session() {
         .clone()
         .unwrap();
     assert_eq!(seen.generation, 3);
-    assert_eq!(seen.hash, I2pHash(third.hash().0));
+    assert_eq!(seen.hash, third.hash());
 
     // The same session told again is not a new one.
     controls.state.send_modify(|_| {});
@@ -307,17 +307,21 @@ async fn a_peer_is_dialled_by_its_hash_and_a_failure_names_none() {
     let controls = Controls::new();
     let (leg, _) = fake(&controls, false);
     let endpoint = LegI2p::new(leg);
-    let (mut read, _write) = endpoint.connect(I2pHash([4; 32])).await.unwrap();
+    let (mut read, _write) = endpoint.connect(DestHash::new([4; 32])).await.unwrap();
     let mut hello = [0; 5];
     read.read_exact(&mut hello).await.unwrap();
     assert_eq!(&hello, b"hello");
 
-    let refused = endpoint.connect(I2pHash([9; 32])).await.err().unwrap();
+    let refused = endpoint
+        .connect(DestHash::new([9; 32]))
+        .await
+        .err()
+        .unwrap();
     assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
     assert!(!refused.to_string().contains(".b32.i2p"), "{refused}");
     assert_eq!(
         *controls.dialled.lock().unwrap(),
-        vec![DestinationHash([4; 32]), DestinationHash([9; 32])]
+        vec![DestHash::new([4; 32]), DestHash::new([9; 32])]
     );
 }
 
@@ -353,10 +357,10 @@ async fn a_session_that_goes_down_is_brought_up_again_by_the_listener() {
         .unwrap();
     assert_ne!(second.hash, first.hash);
 
-    let peer = DestinationHash([5; 32]);
+    let peer = DestHash::new([5; 32]);
     let mut theirs = controls.arrive(i2p(peer));
     let ((mut read, _write), from) = endpoint.accept().await.unwrap();
-    assert_eq!(from, I2pHash(peer.0));
+    assert_eq!(from, peer);
     theirs.write_all(b"ping").await.unwrap();
     let mut ping = [0; 4];
     read.read_exact(&mut ping).await.unwrap();
@@ -376,7 +380,7 @@ async fn a_dropped_accept_loses_no_stream() {
     controls.listened(1).await;
 
     let mut nameless = controls.arrive(None);
-    let peer = DestinationHash([6; 32]);
+    let peer = DestHash::new([6; 32]);
     let _theirs = controls.arrive(i2p(peer));
     // The first accept is polled while both arrive, and dropped.
     poll_once(endpoint.accept()).await;
@@ -384,7 +388,7 @@ async fn a_dropped_accept_loses_no_stream() {
     assert_eq!(nameless.read_to_end(&mut rest).await.unwrap(), 0);
 
     let (_, from) = endpoint.accept().await.unwrap();
-    assert_eq!(from, I2pHash(peer.0));
+    assert_eq!(from, peer);
     assert_eq!(controls.listens.borrow().len(), 1);
 }
 
@@ -418,10 +422,10 @@ async fn a_failed_listener_is_opened_again_after_the_legs_wait() {
         .send(Err(TunnelError::Engine("the leg was revoked".into())));
     let asked = controls.listened(5).await;
     assert_eq!(asked[4] - asked[3], SESSION_RETRY_FIRST);
-    let peer = DestinationHash([7; 32]);
+    let peer = DestHash::new([7; 32]);
     let _theirs = controls.arrive(i2p(peer));
     let (_, from) = endpoint.accept().await.unwrap();
-    assert_eq!(from, I2pHash(peer.0));
+    assert_eq!(from, peer);
     assert_eq!(controls.open_listeners(), 1);
 }
 
