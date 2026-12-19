@@ -91,7 +91,7 @@ async fn taken(endpoint: &FakeEndpoint) -> (BoxAsyncReadVectored, BoxAsyncWrite)
 async fn an_i2p_handshake_unanswered_ends_at_four_times_the_handshake_timeout() {
     for (encryption, step) in [
         (EncryptionPolicy::Disabled, "reading"),
-        (EncryptionPolicy::Require, "encryption handshake"),
+        (EncryptionPolicy::Require, "reading"),
     ] {
         let (a, b) = FakeI2p::pair();
         let connection = over_i2p(&a, &b, encryption).await;
@@ -198,13 +198,13 @@ async fn extension_handshake(read: &mut BoxAsyncReadVectored) -> Vec<u8> {
     }
 }
 
-// An I2P link takes the encryption policy as TCP does: a plain handshake
-// when encryption is off, the MSE handshake when it is required (libtorrent
-// 2.0.15 turns MSE off only for SSL sockets, src/bt_peer_connection.cpp:
-// 217-222). Our extension handshake names no `yourip` on an I2P link
+// An I2P link we open sends the plain handshake under every policy: I2P
+// encrypts the stream end to end, and i2psnark bans a destination whose
+// first bytes are not the protocol string (PeerAcceptor.java:101-135). Our
+// extension handshake names no `yourip` on an I2P link
 // (src/bt_peer_connection.cpp:2455-2459), and does on a TCP one.
 #[tokio::test(start_paused = true)]
-async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
+async fn an_i2p_link_is_plain_and_tells_no_yourip() {
     const PLAIN: &[u8] = b"\x13BitTorrent protocol";
     let (a, b) = FakeI2p::pair();
     let plain = over_i2p(&a, &b, EncryptionPolicy::Disabled).await;
@@ -219,7 +219,7 @@ async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
     let (a, b) = FakeI2p::pair();
     let required = over_i2p(&a, &b, EncryptionPolicy::Require).await;
     let (first, _) = first_bytes(required, &b, false).await;
-    assert!(!first.starts_with(PLAIN));
+    assert!(first.starts_with(PLAIN));
 
     let (tcp, mut dialed) = connection(EncryptionPolicy::Disabled).await;
     let (_tx, rx) = mpsc::unbounded_channel();
@@ -241,9 +241,8 @@ async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
     );
 }
 
-// Where the policy lets either handshake go first, an I2P link to a peer
-// with no handshake completed sends the plain one; required encryption
-// still sends MSE. A TCP link is unchanged: plain under Allow, MSE under
+// An I2P link sends the plain handshake under every policy, required
+// encryption included. A TCP link is unchanged: plain under Allow, MSE under
 // Prefer (libtorrent `bt_peer_connection::on_connected`,
 // src/bt_peer_connection.cpp:217-222 and 240-270, tries encryption first by
 // `pe_support` over every link but SSL).
@@ -253,7 +252,7 @@ async fn an_i2p_link_tries_the_plain_handshake_first() {
     for (policy, plain) in [
         (EncryptionPolicy::Allow, true),
         (EncryptionPolicy::Prefer, true),
-        (EncryptionPolicy::Require, false),
+        (EncryptionPolicy::Require, true),
     ] {
         let (a, b) = FakeI2p::pair();
         let connection = over_i2p(&a, &b, policy).await;
@@ -350,7 +349,8 @@ async fn an_i2p_pex_message_longer_than_the_writers_buffer_goes_out_whole() {
     write.write_all(theirs).await.unwrap();
     named.notified().await;
 
-    let peer = |n: u32| crate::peer_book::I2pHash(n.to_be_bytes().repeat(8).try_into().unwrap());
+    let peer =
+        |n: u32| crate::peer_book::DestHash::new(n.to_be_bytes().repeat(8).try_into().unwrap());
     let long = I2pPex::new((0..50).map(peer), (1000..3000).map(peer));
     assert!(
         long.frame_len()
