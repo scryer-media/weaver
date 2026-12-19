@@ -340,6 +340,52 @@ async fn a_tracker_off_i2p_hears_the_same_announce_with_or_without_i2p() {
     assert_eq!(query_param(&heard[0], "port"), Some("6881"));
 }
 
+// On a route with no I2P, nothing is sent to an I2P tracker and no name is
+// looked up: the announce fails with its own reason, that the route has no
+// I2P (libtorrent `no_i2p_router`, src/http_connection.cpp:160-167), apart
+// from the wait for a destination, and is tried again on the backoff.
+#[tokio::test]
+async fn an_i2p_tracker_on_a_route_with_no_i2p_says_so_and_sends_nothing() {
+    let listener = listener().await;
+    let route = Arc::new(I2pRoute {
+        tracker: listener.local_addr().unwrap(),
+        asked: Mutex::default(),
+    });
+    let resolver = Arc::new(Counting::default());
+    let stats = manual();
+    let stopped = StoppedAnnounces::default();
+    let token = CancellationToken::new();
+    let tracker: Url = "http://tracker.i2p/announce".parse().unwrap();
+    let (peers, status) = start(
+        &tracker,
+        route.clone(),
+        None,
+        resolver.clone(),
+        &stats,
+        &stopped,
+        &token,
+    )
+    .await;
+    let mut table = status.subscribe();
+    let failed: TrackerAnnounce = table
+        .wait_for(|rows| rows.iter().any(|r| r.fails > 0))
+        .await
+        .unwrap()[0]
+        .clone();
+    assert_eq!(failed.fails, 1);
+    assert!(failed.next_announce.is_some());
+    let error = failed.last.unwrap().result.unwrap_err();
+    assert_eq!(
+        (error.kind, error.message.as_str()),
+        (AnnounceErrorKind::NoI2p, "the route has no I2P")
+    );
+    assert!(route.asked.lock().is_empty());
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
+    assert!(listener.accept().now_or_never().is_none());
+    peers.stop().await;
+    token.cancel();
+}
+
 // While the session has no destination, nothing is sent to an I2P tracker,
 // and the announce fails as libtorrent 2.0.15 fails it: a failure counted,
 // tried again after the longer of 5 s and the backoff

@@ -615,7 +615,8 @@ pub enum TrackerStatus {
     /// The tracker gave a failure reason (libtorrent `errors::tracker_failure`).
     TrackerError,
     /// No address of the tracker can be reached over the session's
-    /// families (libtorrent `errors::announce_skipped`).
+    /// families (libtorrent `errors::announce_skipped`), or the tracker is on
+    /// I2P and the torrent's route has no I2P.
     Unreachable,
     Disabled,
 }

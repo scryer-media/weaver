@@ -1411,8 +1411,12 @@ pub enum AnnounceErrorKind {
     /// (libtorrent `errors::announce_skipped`).
     Skipped,
     /// Anything else: no answer, an answer that does not parse, a filtered
-    /// address.
+    /// address, a tracker on I2P while the route's I2P has no destination
+    /// yet.
     Failed,
+    /// The tracker is on I2P and the session's route has no I2P, so it is
+    /// never asked (libtorrent `errors::no_i2p_router`).
+    NoI2p,
 }
 
 /// An announce that was not accepted.
@@ -1434,8 +1438,10 @@ impl From<&anyhow::Error> for AnnounceError {
         let skipped = e
             .chain()
             .any(|c| c.downcast_ref::<Unreachable>() == Some(&Unreachable::Family));
+        let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
         Self {
             kind: match (refused, skipped) {
+                _ if no_i2p => AnnounceErrorKind::NoI2p,
                 (Some(r), _) if r.failure => AnnounceErrorKind::Refused,
                 (_, true) => AnnounceErrorKind::Skipped,
                 _ => AnnounceErrorKind::Failed,
@@ -3195,6 +3201,9 @@ impl HttpTracker {
         // A tracker on I2P is asked over the route's I2P alone, by its name,
         // and its announce names our destination, not an address.
         let i2p = protocol::on_i2p(tracker_url);
+        if i2p && !self.contributions.reaches(tracker_url) {
+            return Err(crate::core::net::NoI2p.into());
+        }
         if i2p && !self.contributions.may_announce(tracker_url) {
             return Err(Uncarried.into());
         }

@@ -124,6 +124,12 @@ pub(crate) trait AnnounceContribution: Send + Sync {
         false
     }
 
+    /// Whether this transport is the one that reaches `tracker`, whether
+    /// or not it [`carries`](Self::carries) an announce to it now.
+    fn takes(&self, _tracker: &Url) -> bool {
+        false
+    }
+
     /// The arguments it adds to an HTTP announce to `tracker`, after the
     /// shape's own.
     fn http_args(&self, _tracker: &Url, _args: &mut AnnounceArgs<'_>) {}
@@ -182,6 +188,14 @@ impl AnnounceContributions {
     /// 175-179); any other tracker may.
     pub(crate) fn may_announce(&self, tracker: &Url) -> bool {
         !on_i2p(tracker) || self.0.iter().any(|c| c.carries(tracker))
+    }
+
+    /// Whether any transport reaches `tracker`: false for a tracker on I2P
+    /// when the session's route has no I2P, so no announce to it ever goes
+    /// out (libtorrent `no_i2p_router`, src/http_connection.cpp:160-167 at
+    /// v2.0.15).
+    pub(crate) fn reaches(&self, tracker: &Url) -> bool {
+        !on_i2p(tracker) || self.0.iter().any(|c| c.takes(tracker))
     }
 
     /// The handle of `peer`, a peer a tracker named: one at an address as

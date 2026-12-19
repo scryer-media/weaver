@@ -412,12 +412,30 @@ pub trait Resolver: Send + Sync + 'static {
 /// Whether `host` is a name only I2P resolves: `i2p`, or a name under it.
 /// Case is ignored, and so is one trailing dot; libtorrent's `is_i2p_url`
 /// (src/string_util.cpp:446-454 at v2.0.15) takes a host that ends `.i2p`.
-pub(crate) fn is_i2p_name(host: &str) -> bool {
+pub fn is_i2p_name(host: &str) -> bool {
     let host = host.trim_suffix('.');
     host.rsplit('.')
         .next()
         .is_some_and(|tld| tld.eq_ignore_ascii_case("i2p"))
 }
+
+/// A name only I2P resolves ([`is_i2p_name`]), asked of a route with no
+/// I2P: refused before any name is looked up or any address dialled, for a
+/// tracker, a web seed or any other request. libtorrent fails an I2P URL
+/// with `no_i2p_router` when the session has no SAM connection
+/// (`http_connection::get`, src/http_connection.cpp:160-167 at v2.0.15),
+/// apart from `no_i2p_endpoint` while the connection has no destination
+/// yet (src/http_tracker_connection.cpp:160-166).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoI2p;
+
+impl std::fmt::Display for NoI2p {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the route has no I2P")
+    }
+}
+
+impl std::error::Error for NoI2p {}
 
 /// `host` looked up with `resolver`, every address found carrying `port`;
 /// a name only I2P resolves ([`is_i2p_name`]) is refused and never reaches

@@ -1770,6 +1770,14 @@ where
         target: Option<HttpTarget<'_>>,
         shape: &ClientShape,
     ) -> anyhow::Result<reqwest::ClientBuilder> {
+        // A name on I2P goes to the leg's I2P alone. A leg with none refuses
+        // it for every use, as a tracker on I2P is refused, before a
+        // builder, resolver or dialer is reached.
+        if target.is_some_and(|target| weaver_torrent::network::is_i2p_name(target.host))
+            && Arc::clone(&self.dialer).i2p().is_none()
+        {
+            return Err(weaver_torrent::network::NoI2p.into());
+        }
         if shape.used_for == ClientUse::Gateway {
             // The port mapper asks the gateway whatever the leg's own
             // settings make of its builder. A leg held to a device has no
@@ -1791,10 +1799,10 @@ where
                     .dns_resolver(Arc::new(NoLookups { _keep: None })),
             );
         }
-        let builder = (self.base)().map_err(anyhow::Error::msg)?;
         let (host, port, addrs) = target.map_or(("", 0, &[][..]), |target| {
             (target.host, target.port, target.addrs)
         });
+        let builder = (self.base)().map_err(anyhow::Error::msg)?;
         // A web seed's client rides the leg's seed bridge, any other the
         // bridge its trackers and metainfo ride.
         let seed;
@@ -1817,10 +1825,16 @@ where
         };
         // A client on a bridge that is let go once unheld holds it up for as
         // long as the client lives. Through the bridge the client hands it
-        // every name, so its own resolver is never asked.
+        // every name, so its own resolver is never asked. A target with no
+        // checked address and no bridge is not looked up by the host either:
+        // its name is the exit's to resolve, or no one's.
         let keep = self.bridge.as_ref().and_then(|bridge| bridge.keep.clone());
+        let unchecked = addrs.is_empty() && bridge.is_none();
         shape.apply(match (target, keep) {
             (None, keep) => builder.dns_resolver(Arc::new(NoLookups { _keep: keep })),
+            (Some(_), None) if unchecked => builder
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(NoLookups { _keep: None })),
             (Some(_), None) => builder.redirect(reqwest::redirect::Policy::none()),
             (Some(_), keep) => builder
                 .redirect(reqwest::redirect::Policy::none())
@@ -1982,6 +1996,10 @@ fn bound_to(_: reqwest::ClientBuilder, _: &str) -> Result<reqwest::ClientBuilder
 #[cfg(test)]
 #[path = "net/carried_tests.rs"]
 mod carried_tests;
+
+#[cfg(test)]
+#[path = "net/no_i2p_tests.rs"]
+mod no_i2p_tests;
 
 #[cfg(test)]
 mod tests {

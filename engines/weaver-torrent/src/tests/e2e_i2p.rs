@@ -368,16 +368,11 @@ async fn a_torrent_on_i2p_moved_to_a_route_without_i2p_reaches_nothing() {
         rows.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
         vec![TRACKER]
     );
+    // The route has no I2P, which is not the wait for a destination.
+    let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
     assert_eq!(
-        rows[0]
-            .last
-            .as_ref()
-            .unwrap()
-            .result
-            .as_ref()
-            .unwrap_err()
-            .message,
-        "waiting for an I2P destination to announce"
+        (error.kind, error.message.as_str()),
+        (crate::AnnounceErrorKind::NoI2p, "the route has no I2P")
     );
     assert!(clients.asked.lock().is_empty());
     let live = handle.live().unwrap();
