@@ -393,9 +393,10 @@ pub(super) struct SendWindow {
     min_rtt: Option<(Duration, Instant)>,
     variance: Duration,
     // How long past the shortest round trip the peer has held an ACK for
-    // the oldest packet it covers, as a decaying maximum. None until a
-    // data packet's ACK is seen.
-    ack_wait: Option<Duration>,
+    // the oldest packet it covers, and when that longest hold was seen.
+    // It holds for MIN_RTT_WINDOW, as the minimum does. None until a data
+    // packet's ACK is seen.
+    ack_wait: Option<(Duration, Instant)>,
     // When a data packet last asked the peer for an immediate ACK.
     asked: Option<Instant>,
     pub rto: Duration,
@@ -560,15 +561,27 @@ impl SendWindow {
         // The timer runs from the oldest packet in flight, which the peer
         // may ACK only after its own delay. Never fire before that delay
         // would end, with the jitter allowance i2pd adds to its own.
-        let floor = mean + self.variance * 2 + self.ack_wait.unwrap_or(ASSUMED_ACK_WAIT);
+        let floor = mean + self.variance * 2 + self.ack_wait().unwrap_or(ASSUMED_ACK_WAIT);
         self.rto = (mean + self.variance * 4)
             .max(floor)
             .clamp(MIN_RTO, MAX_RTO);
     }
 
-    fn observe_ack_wait(&mut self, wait: Duration) {
+    fn ack_wait(&self) -> Option<Duration> {
+        self.ack_wait.map(|(wait, _)| wait)
+    }
+
+    // A peer that ACKs at once when asked and on its own timer otherwise
+    // (Java holds an unrequested ACK up to 500 ms) gives many short waits
+    // between its long ones. The longest wait holds for MIN_RTT_WINDOW
+    // after it was seen, whatever ACKs come between; a later wait replaces
+    // it only once that window has passed.
+    fn observe_ack_wait(&mut self, wait: Duration, now: Instant) {
         let wait = wait.min(MAX_ACK_WAIT);
-        self.ack_wait = Some(self.ack_wait.map_or(wait, |old| wait.max(old - old / 8)));
+        let held = self
+            .ack_wait
+            .filter(|&(old, at)| wait < old && now.saturating_duration_since(at) < MIN_RTT_WINDOW);
+        self.ack_wait = Some(held.unwrap_or((wait, now)));
     }
 
     /// Whether the next data packet asks the peer to ACK at once: when it
@@ -752,7 +765,10 @@ impl SendWindow {
         if let Some(stamp) = oldest
             && let Some(min) = self.min_rtt(now)
         {
-            self.observe_ack_wait(now.saturating_duration_since(stamp).saturating_sub(min));
+            self.observe_ack_wait(
+                now.saturating_duration_since(stamp).saturating_sub(min),
+                now,
+            );
         }
         if sample.is_some()
             && let Some(mean) = self.smoothed
@@ -794,6 +810,7 @@ impl SendWindow {
         self.observe_ack_wait(
             now.saturating_duration_since(flight.original)
                 .saturating_sub(rtt),
+            now,
         );
         self.rto = flight.prior_rto;
         if let Some(mean) = self.smoothed {
@@ -1280,7 +1297,37 @@ mod tests {
         tx.remember(message(), start + rtt, false);
         tx.acknowledge(&ack(1), start + rtt * 2 + Duration::from_secs(3))
             .unwrap();
-        assert_eq!(tx.ack_wait, Some(MAX_ACK_WAIT));
+        assert_eq!(tx.ack_wait(), Some(MAX_ACK_WAIT));
+    }
+
+    #[test]
+    fn a_long_ack_hold_keeps_the_timer_above_it_between_prompt_acks() {
+        let start = Instant::now();
+        let rtt = Duration::from_millis(5);
+        let hold = Duration::from_millis(500);
+        let mut tx = SendWindow::new();
+        tx.remember(message(), start, false);
+        tx.acknowledge(&ack(0), start + rtt).unwrap();
+        // One packet the peer ACKs on its own 500 ms timer.
+        let mut now = start + rtt;
+        tx.remember(message(), now, false);
+        now += rtt + hold;
+        tx.acknowledge(&ack(1), now).unwrap();
+        assert!(tx.rto > hold);
+        // Forty packets it ACKs at once, as asked.
+        for seq in 2..42 {
+            tx.remember(message(), now, false);
+            now += rtt;
+            tx.acknowledge(&ack(seq), now).unwrap();
+        }
+        assert!(tx.rto > hold, "{:?}", tx.rto);
+        assert_eq!(tx.ack_wait(), Some(hold));
+        // Once the window has passed with no long hold, prompt ACKs set it.
+        now += MIN_RTT_WINDOW;
+        tx.remember(message(), now, false);
+        now += rtt;
+        tx.acknowledge(&ack(42), now).unwrap();
+        assert!(tx.ack_wait() < Some(hold));
     }
 
     #[test]
