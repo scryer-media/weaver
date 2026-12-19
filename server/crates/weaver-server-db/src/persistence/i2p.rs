@@ -15,8 +15,8 @@ mod tests;
 
 pub use settings::{Automatic, Reachability, Settings};
 pub use sources::{
-    Bootstrap, ListChange, ListNameChange, Name, NameOrigin, NameTarget, Signer, SignerFields,
-    SignerView, Source, SourceKind,
+    Bootstrap, CheckedName, ListChange, ListNameChange, Name, NameOrigin, NameRefusal, NameTarget,
+    Signer, SignerFields, SignerView, Source, SourceKind, canonical,
 };
 
 use super::{

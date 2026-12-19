@@ -411,7 +411,7 @@ impl I2pMutation {
 
     #[graphql(name = "setI2pName", guard = "AdminGuard")]
     async fn set_name(&self, ctx: &Context<'_>, input: I2pNameInput) -> Result<bool> {
-        let entry = input.entry()?;
+        let entry = input.entry()?.into_entry();
         mutate(runtime(ctx)?, move |runtime| async move {
             let db = runtime.network.i2p_store().map_err(unavailable)?;
             let change = db.set_name(&entry).await;

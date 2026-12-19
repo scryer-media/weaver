@@ -16,9 +16,14 @@ pub const LIMIT: usize = 2 * names::MAX_NAMES;
 
 pub(super) fn encode(address: &[u8], hash: DestHash) -> [Arg; 2] {
     [
-        Arg::Text(I2P.encode(address)),
+        Arg::Text(destination_text(address)),
         Arg::Text(I2P.encode(hash.as_bytes())),
     ]
+}
+
+/// A destination as its `destination` column holds it.
+pub(super) fn destination_text(address: &[u8]) -> String {
+    I2P.encode(address)
 }
 
 fn target(name: String, text: &str) -> io::Result<NameTarget> {

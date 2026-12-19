@@ -4,6 +4,10 @@
 use super::*;
 use weaver_i2p_router::names::destination;
 
+fn checked(entries: &[Name]) -> Vec<CheckedName> {
+    entries.iter().map(|e| e.clone().check().unwrap()).collect()
+}
+
 fn sample() -> Vec<u8> {
     let mut address = vec![255; 387];
     address[384..].fill(0);
@@ -139,7 +143,7 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
         named("new.i2p", 3),
     ];
     assert_eq!(
-        s.list_changes(&second).await.unwrap(),
+        s.list_changes(&checked(&second)).await.unwrap(),
         [
             ListNameChange::KeptEdited,
             ListNameChange::KeptRemoved,
@@ -178,7 +182,7 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
         Some(named("mine.i2p", 9).address)
     );
     assert_eq!(
-        s.list_changes(&second).await.unwrap(),
+        s.list_changes(&checked(&second)).await.unwrap(),
         [
             ListNameChange::KeptEdited,
             ListNameChange::KeptRemoved,

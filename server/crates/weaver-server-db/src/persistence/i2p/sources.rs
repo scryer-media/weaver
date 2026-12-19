@@ -55,6 +55,56 @@ pub struct Name {
     pub address: Vec<u8>,
 }
 
+/// Why a name entry is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameRefusal {
+    /// Not a local `.i2p` name.
+    Name,
+    /// Not a complete destination.
+    Destination,
+}
+
+/// The canonical key of a local name.
+pub fn canonical(name: &str) -> Result<String, NameRefusal> {
+    names::normalize(name).map_err(|_| NameRefusal::Name)
+}
+
+/// A name entry that passed `Name::check`: its canonical key, its
+/// destination and that destination's hash.
+#[derive(Clone)]
+pub struct CheckedName {
+    entry: Name,
+    hash: DestHash,
+}
+
+impl CheckedName {
+    pub fn name(&self) -> &str {
+        &self.entry.name
+    }
+    pub fn address(&self) -> &[u8] {
+        &self.entry.address
+    }
+    pub fn into_entry(self) -> Name {
+        self.entry
+    }
+}
+
+impl Name {
+    /// The one check for a name entry, wherever it comes from: a list
+    /// being previewed or accepted, or the operator's own edit.
+    pub fn check(self) -> Result<CheckedName, NameRefusal> {
+        let name = canonical(&self.name)?;
+        let hash = names::destination(&self.address).map_err(|_| NameRefusal::Destination)?;
+        Ok(CheckedName {
+            entry: Name {
+                name,
+                address: self.address,
+            },
+            hash,
+        })
+    }
+}
+
 /// A canonical key and the hash obtained when validating its destination.
 pub struct NameTarget {
     pub name: String,
@@ -656,13 +706,12 @@ impl SqlRouterStore {
                 let mut keys = HashMap::with_capacity(entries.len());
                 let mut args = Vec::with_capacity(entries.len() * 3);
                 for entry in entries {
-                    let name = names::normalize(&entry.name).map_err(|_| invalid())?;
-                    let target = names::destination(&entry.address).map_err(|_| invalid())?;
-                    if keys.insert(name.clone(), target).is_some() {
+                    let CheckedName { entry, hash } = entry.check().map_err(|_| invalid())?;
+                    if keys.insert(entry.name.clone(), hash).is_some() {
                         return Err(invalid());
                     }
-                    args.push(Arg::Text(name));
-                    args.extend(name_storage::encode(&entry.address, target));
+                    args.push(Arg::Text(entry.name));
+                    args.extend(name_storage::encode(&entry.address, hash));
                 }
                 Ok((args, keys))
             })
@@ -867,9 +916,11 @@ impl SqlRouterStore {
     }
 
     pub async fn set_name(&self, entry: &Name) -> io::Result<ListChange> {
-        let name = names::normalize(&entry.name).map_err(|_| invalid())?;
-        let target = names::destination(&entry.address).map_err(|_| invalid())?;
-        let [destination, hash] = name_storage::encode(&entry.address, target);
+        let CheckedName {
+            entry: Name { name, address },
+            hash: target,
+        } = entry.clone().check().map_err(|_| invalid())?;
+        let [destination, hash] = name_storage::encode(&address, target);
         let args = Arc::new((
             [Arg::Text(name.clone()), destination, hash],
             HashMap::from([(name, target)]),
@@ -939,8 +990,12 @@ impl SqlRouterStore {
     }
 
     /// What accepting `entries` would do to each, in order. One read of at
-    /// most `MAX_NAMES` keys, by primary key.
-    pub async fn list_changes(&self, entries: &[Name]) -> io::Result<Vec<ListNameChange>> {
+    /// most `MAX_NAMES` keys, by primary key. The entries were checked by
+    /// `Name::check`, so every error here is storage.
+    pub async fn list_changes(
+        &self,
+        entries: &[CheckedName],
+    ) -> io::Result<Vec<ListNameChange>> {
         if entries.len() > names::MAX_NAMES {
             return Err(invalid());
         }
@@ -948,23 +1003,17 @@ impl SqlRouterStore {
             return Ok(Vec::new());
         }
         let entries = entries.to_vec();
-        let (keys, wanted) = tokio::task::spawn_blocking(move || {
-            let mut keys = Vec::with_capacity(entries.len());
-            let mut wanted = Vec::with_capacity(entries.len());
-            for entry in entries {
-                let name = names::normalize(&entry.name).map_err(|_| invalid())?;
-                let target = names::destination(&entry.address).map_err(|_| invalid())?;
-                let [Arg::Text(destination), _] = name_storage::encode(&entry.address, target)
-                else {
-                    return Err(invalid());
-                };
-                keys.push(Arg::Text(name.clone()));
-                wanted.push((name, destination));
-            }
-            Ok((keys, wanted))
+        let (keys, wanted): (Vec<_>, Vec<_>) = tokio::task::spawn_blocking(move || {
+            entries
+                .into_iter()
+                .map(|CheckedName { entry, .. }| {
+                    let destination = name_storage::destination_text(&entry.address);
+                    (Arg::Text(entry.name.clone()), (entry.name, destination))
+                })
+                .unzip()
         })
         .await
-        .map_err(|_| io::Error::other("I2P list validation failed"))??;
+        .map_err(|_| io::Error::other("I2P list encoding failed"))?;
         let list = std::iter::repeat_n("{}", keys.len())
             .collect::<Vec<_>>()
             .join(",");

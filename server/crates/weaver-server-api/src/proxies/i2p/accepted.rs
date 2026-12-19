@@ -141,7 +141,7 @@ pub(super) struct I2pNameInput {
 }
 
 impl I2pNameInput {
-    pub(super) fn entry(self) -> Result<store::Name> {
+    pub(super) fn entry(self) -> Result<store::CheckedName> {
         let name = canonical(&self.name)?;
         if self.address_base64.len() > 524 {
             return Err(invalid_input("I2P destination too long."));
@@ -149,13 +149,24 @@ impl I2pNameInput {
         let address = DESTINATION
             .decode(self.address_base64)
             .map_err(|_| invalid_input("Invalid I2P Base64."))?;
-        names::destination(&address).map_err(|_| invalid_input("Invalid I2P destination."))?;
-        Ok(store::Name { name, address })
+        store::Name { name, address }.check().map_err(refused)
     }
 }
 
 pub(super) fn canonical(name: &str) -> Result<String> {
-    names::normalize(name).map_err(|_| invalid_input("Enter a local .i2p name."))
+    store::canonical(name).map_err(refused)
+}
+
+/// `INVALID_INPUT`, with the refusal under `reason`.
+fn refused(refusal: store::NameRefusal) -> async_graphql::Error {
+    use async_graphql::ErrorExtensions;
+    let (message, reason) = match refusal {
+        store::NameRefusal::Name => ("Enter a local .i2p name.", "I2P_NAME_INVALID"),
+        store::NameRefusal::Destination => {
+            ("Invalid I2P destination.", "I2P_DESTINATION_INVALID")
+        }
+    };
+    invalid_input(message).extend_with(|_, extensions| extensions.set("reason", reason))
 }
 
 #[derive(SimpleObject)]
@@ -264,8 +275,8 @@ mod tests {
         }
         .entry()
         .unwrap();
-        assert_eq!(entry.name, "test.i2p");
-        assert_eq!(entry.address, wire);
+        assert_eq!(entry.name(), "test.i2p");
+        assert_eq!(entry.address(), wire);
         assert!(
             I2pNameInput {
                 name: "tracker.i2p".into(),

@@ -1014,7 +1014,14 @@ fn a_backup_keeps_which_i2p_names_are_the_operators() {
     run.block_on(async {
         let s = store(&target);
         assert_eq!(
-            s.list_changes(&entries).await.unwrap(),
+            s.list_changes(
+                &entries
+                    .iter()
+                    .map(|e| e.clone().check().unwrap())
+                    .collect::<Vec<_>>()
+            )
+            .await
+            .unwrap(),
             [
                 ListNameChange::Unchanged,
                 ListNameChange::KeptEdited,

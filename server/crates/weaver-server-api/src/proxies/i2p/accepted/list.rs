@@ -22,7 +22,7 @@ struct Document {
     #[serde(default, rename = "su3Base64", deserialize_with = "upload_text")]
     su3_base64: Option<String>,
     signers: Bounded<Fields<I2pSignerInput>, 32>,
-    names: Bounded<Fields<I2pNameInput>, 1000>,
+    names: Bounded<Fields<I2pNameInput>, { names::MAX_NAMES }>,
 }
 
 // Only an omitted upload selects HTTPS. Reject an explicit null.
@@ -137,7 +137,7 @@ struct I2pSignerPreview {
 pub(in crate::proxies::i2p) struct Parsed {
     sha256: String,
     accepted: store::Bootstrap,
-    names: Vec<store::Name>,
+    names: Vec<store::CheckedName>,
     upload: Option<Vec<u8>>,
 }
 
@@ -193,7 +193,7 @@ impl Parsed {
         let mut names = Vec::with_capacity(doc.names.0.len());
         for Fields(item) in doc.names.0 {
             let entry = item.entry()?;
-            if !seen.insert(entry.name.clone()) {
+            if !seen.insert(entry.name().to_owned()) {
                 return Err(invalid_input("Duplicate local I2P name."));
             }
             names.push(entry);
@@ -215,7 +215,7 @@ impl Parsed {
             .map_err(|_| crate::auth::internal_error("I2P list validation unavailable"))?
     }
 
-    pub(in crate::proxies::i2p) fn names(&self) -> &[store::Name] {
+    pub(in crate::proxies::i2p) fn names(&self) -> &[store::CheckedName] {
         &self.names
     }
 
@@ -230,7 +230,7 @@ impl Parsed {
                 .iter()
                 .zip(changes)
                 .map(|(entry, change)| I2pListNameChange {
-                    name: entry.name.clone(),
+                    name: entry.name().to_owned(),
                     change: change.into(),
                 })
                 .collect(),
@@ -259,7 +259,7 @@ impl Parsed {
                     fingerprint_sha256: hex::encode(Sha256::digest(s.modulus)),
                 })
                 .collect(),
-            names: self.names.into_iter().map(|n| n.name).collect(),
+            names: self.names.into_iter().map(|n| n.into_entry().name).collect(),
         }
     }
 
@@ -273,7 +273,8 @@ impl Parsed {
                 "Preview this exact I2P list and confirm that you trust it.",
             ));
         }
-        Ok((self.accepted, self.names, self.upload))
+        let names = self.names.into_iter().map(store::CheckedName::into_entry);
+        Ok((self.accepted, names.collect(), self.upload))
     }
 }
 
@@ -442,10 +443,10 @@ mod tests {
         let parsed = Parsed::parse(PROPOSED, UnixSeconds(1_800_000_000)).unwrap();
         let budget = weaver_i2p_router::budget::Budget::new(64).unwrap();
         let table = names::Names::new(&budget).unwrap();
-        let shipped: Vec<_> = parsed.names.iter().map(|n| n.name.as_str()).collect();
+        let shipped: Vec<_> = parsed.names.iter().map(|n| n.name()).collect();
         assert_eq!(shipped, TRACKERS.map(|(name, _)| name));
         for (entry, (name, b32)) in parsed.names.iter().zip(TRACKERS) {
-            let target = names::destination(&entry.address).unwrap();
+            let target = names::destination(entry.address()).unwrap();
             if let Some(b32) = b32 {
                 assert_eq!(
                     table.resolve(&format!("{b32}.b32.i2p")),
@@ -454,6 +455,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_name_the_check_refuses_is_invalid_input_with_its_reason() {
+        let refusal = |doc: serde_json::Value| {
+            let error = Parsed::parse(&doc.to_string(), UnixSeconds(5))
+                .err()
+                .expect("refused");
+            let extensions = error.extensions.expect("extensions");
+            let text = |key| match extensions.get(key) {
+                Some(async_graphql::Value::String(text)) => text.clone(),
+                other => panic!("{key}: {other:?}"),
+            };
+            (text("code"), text("reason"))
+        };
+        let mut doc = fixture();
+        doc["names"][0]["name"] = json!("tracker.example");
+        assert_eq!(
+            refusal(doc),
+            ("INVALID_INPUT".into(), "I2P_NAME_INVALID".into())
+        );
+        let mut doc = fixture();
+        doc["names"][0]["addressBase64"] = json!(DESTINATION.encode([0; 391]));
+        assert_eq!(
+            refusal(doc),
+            ("INVALID_INPUT".into(), "I2P_DESTINATION_INVALID".into())
+        );
     }
 
     #[test]
