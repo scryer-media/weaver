@@ -114,3 +114,24 @@ fn published_addressbook_signatures_verify_for_ed25519_and_dsa() {
     }
     assert_eq!(kinds, ["dsa", "ed25519"]);
 }
+
+#[test]
+fn names_are_charged_as_accepted_and_given_back_as_they_leave() {
+    let budget = Budget::new(64).unwrap();
+    let mut names = Names::new(&budget).unwrap();
+    assert_eq!(budget.used(Class::Directory), 0);
+    for n in 0..100 {
+        names
+            .set(&format!("n{n}.i2p"), DestHash::new([n; 32]))
+            .unwrap();
+    }
+    assert_eq!(budget.used(Class::Directory), 100 * NAME_BYTES);
+    // A new target for a name it holds charges nothing more.
+    names.set("n0.i2p", DestHash::new([7; 32])).unwrap();
+    assert_eq!(budget.used(Class::Directory), 100 * NAME_BYTES);
+    for n in 0..100 {
+        assert!(names.remove(&format!("n{n}.i2p")).unwrap());
+    }
+    assert_eq!(budget.used(Class::Directory), 0);
+    assert_eq!(names.entries.capacity(), 0);
+}

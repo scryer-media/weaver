@@ -20,6 +20,9 @@ pub const BASE64: base64::engine::GeneralPurpose = I2P;
 /// Maximum number of accepted names per router, including persisted entries.
 pub const MAX_NAMES: usize = 1000;
 const MAX_DEST: usize = 391;
+// What one name holds in the table: the key, its target and the table
+// slot with slack.
+const NAME_BYTES: usize = 416;
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -31,9 +34,11 @@ pub enum Error {
     Full,
 }
 
+/// Each name is charged as it is accepted and given back as it leaves; the
+/// table shrinks once a quarter or less of it is used.
 pub struct Names {
-    entries: HashMap<String, DestHash>,
-    _charge: Charge,
+    entries: HashMap<String, (DestHash, Charge)>,
+    budget: Budget,
 }
 
 /// Canonical key for a local name in memory and in persistent storage.
@@ -59,26 +64,35 @@ pub fn normalize(name: &str) -> Result<String, Error> {
 
 impl Names {
     pub fn new(budget: &Budget) -> Result<Self, Error> {
-        let charge = budget
-            .charge(Class::Directory, MAX_NAMES * 416)
-            .map_err(|_| Error::Full)?;
         Ok(Self {
-            entries: HashMap::with_capacity(MAX_NAMES),
-            _charge: charge,
+            entries: HashMap::new(),
+            budget: budget.clone(),
         })
     }
 
     pub fn set(&mut self, name: &str, target: DestHash) -> Result<(), Error> {
         let name = normalize(name)?;
-        if self.entries.len() >= MAX_NAMES && !self.entries.contains_key(&name) {
+        if let Some(entry) = self.entries.get_mut(&name) {
+            entry.0 = target;
+            return Ok(());
+        }
+        if self.entries.len() >= MAX_NAMES {
             return Err(Error::Full);
         }
-        self.entries.insert(name, target);
+        let charge = self
+            .budget
+            .charge(Class::Directory, NAME_BYTES)
+            .map_err(|_| Error::Full)?;
+        self.entries.insert(name, (target, charge));
         Ok(())
     }
 
     pub fn remove(&mut self, name: &str) -> Result<bool, Error> {
-        Ok(self.entries.remove(&normalize(name)?).is_some())
+        let removed = self.entries.remove(&normalize(name)?).is_some();
+        if self.entries.len() * 4 <= self.entries.capacity() {
+            self.entries.shrink_to(self.entries.len() * 2);
+        }
+        Ok(removed)
     }
 
     pub fn resolve(&self, host: &str) -> Result<DestHash, Error> {
@@ -110,7 +124,7 @@ impl Names {
         }
         self.entries
             .get(&normalize(host)?)
-            .copied()
+            .map(|entry| entry.0)
             .ok_or(Error::UnknownName)
     }
 }
