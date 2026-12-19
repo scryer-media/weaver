@@ -16,28 +16,98 @@ const BUILD_WINDOW: Duration = Duration::from_secs(14 * 60);
 pub(crate) const ENDPOINT_WORDS: usize = 128 * 1024;
 /// What the own-endpoint filter charges: both arrays and the key.
 pub(crate) const ENDPOINT_BYTES: usize = ENDPOINT_WORDS * 16 + 1024;
-/// The fewest keys an inbound tunnel may record per second at the
-/// endpoint filter, however many tunnels share its rate.
-pub(crate) const TUNNEL_FLOOR: u32 = 8;
 
-/// Keys recorded in the current second, against a limit.
+/// One key in a credit, which counts in 1/65536 of a key.
+const KEY: u128 = 1 << 16;
+const NANOS: u128 = 1_000_000_000;
+
+/// Adds to `credit` what `per_second` divided by `shares` accrued since
+/// `last`, and moves `last` past only the time that was counted, so a
+/// fraction too small to count waits for a later call. The credit stays
+/// under `cap` and one more key: no more than `cap` whole keys are held,
+/// and the fraction toward the next is kept.
+fn accrue(
+    last: &mut Instant,
+    credit: u128,
+    now: Instant,
+    per_second: u128,
+    shares: u128,
+    cap: u128,
+) -> u128 {
+    let elapsed = now.saturating_duration_since(*last).as_nanos();
+    let added = elapsed * per_second / (shares * NANOS);
+    if added == 0 {
+        return credit;
+    }
+    let total = credit + added;
+    let limit = cap + KEY - 1;
+    if total >= limit {
+        *last = now;
+        return limit;
+    }
+    // Rounded up, so the credit never runs ahead of the time.
+    let used = (added * shares * NANOS).div_ceil(per_second);
+    *last += Duration::from_nanos(used as u64);
+    total
+}
+
+/// An inbound tunnel's credit at the endpoint filter, and when it was
+/// last refilled. It accrues at the filter's rate divided by
+/// the live inbound tunnels, so all tunnels together accrue at most the
+/// rate; with more tunnels than the rate a tunnel accrues less than a
+/// key a second. It holds at most the whole keys of one second's worth,
+/// or one key when that is less, and starts with that much, so a new
+/// tunnel records its first packets at once.
 #[derive(Default)]
 pub(crate) struct Allowance(Option<(Instant, u32)>);
 
 impl Allowance {
-    /// Whether one more key fits this second, starting a new second when
-    /// the last has passed.
-    fn room(&mut self, now: Instant, limit: u32) -> bool {
-        let (start, used) = self.0.get_or_insert((now, 0));
-        if now.saturating_duration_since(*start) >= Duration::from_secs(1) {
-            *start = now;
-            *used = 0;
+    /// Refills from the time since the last refill, then whether one key
+    /// is held.
+    fn room(&mut self, now: Instant, rate: u32, tunnels: u32) -> bool {
+        let tunnels = u128::from(tunnels.max(1));
+        let per_second = u128::from(rate) * KEY;
+        if per_second == 0 {
+            return false;
         }
-        *used < limit
+        let cap = (u128::from(rate) / tunnels).max(1) * KEY;
+        let cap = cap.min(u128::from(u32::MAX) - KEY);
+        let (last, credit) = self.0.get_or_insert((now, cap as u32));
+        let credit_now = accrue(last, u128::from(*credit), now, per_second, tunnels, cap);
+        // More live tunnels shrink the cap, credit held from before too.
+        *credit = credit_now.min(cap + KEY - 1) as u32;
+        u128::from(*credit) >= KEY
     }
     fn spend(&mut self) {
-        if let Some((_, used)) = &mut self.0 {
-            *used += 1;
+        if let Some((_, credit)) = &mut self.0 {
+            *credit = credit.saturating_sub(KEY as u32);
+        }
+    }
+}
+
+/// The filter's credit for all keys, and when it was last refilled. It
+/// starts with one second's worth, accrues at the rate and holds at most
+/// one second's whole keys, so any span records at most the rate over it
+/// and one second more, which the arrays are sized for, and the tunnels'
+/// shares, which together accrue at the rate, are not refused.
+#[derive(Default)]
+struct Second(Option<(Instant, u64)>);
+
+impl Second {
+    /// Refills from the time since the last refill, then whether one key
+    /// is held.
+    fn room(&mut self, now: Instant, rate: u32) -> bool {
+        let per_second = u128::from(rate) * KEY;
+        if per_second == 0 {
+            return false;
+        }
+        let (last, credit) = self.0.get_or_insert((now, per_second as u64));
+        *credit = accrue(last, u128::from(*credit), now, per_second, 1, per_second) as u64;
+        u128::from(*credit) >= KEY
+    }
+    fn spend(&mut self) {
+        if let Some((_, credit)) = &mut self.0 {
+            *credit = credit.saturating_sub(KEY as u64);
         }
     }
 }
@@ -47,7 +117,7 @@ impl Allowance {
 pub(crate) enum Refused {
     /// Seen within the window.
     Replay,
-    /// New, but this second's recording slots are spent.
+    /// New, but its tunnel's credit or the filter's is spent.
     Full,
     /// The filter has no key: its draw failed.
     Random,
@@ -71,8 +141,9 @@ impl Keyed<'_> {
     /// A TunnelData body at one of this router's own inbound endpoints,
     /// under the key a relayed one is checked with. `tunnel` is the
     /// allowance of the inbound tunnel it arrived on, one of `tunnels`
-    /// live ones: each records at most its equal share of the filter's
-    /// rate, and never fewer than `TUNNEL_FLOOR` keys a second.
+    /// live ones: each accrues its equal share of the filter's rate, as a
+    /// fraction of a key when there are more tunnels than the rate, so the
+    /// shares never sum past the rate and every tunnel keeps recording.
     pub(crate) fn packet(
         &mut self,
         now: Instant,
@@ -80,12 +151,9 @@ impl Keyed<'_> {
         tunnel: &mut Allowance,
         tunnels: usize,
     ) -> std::result::Result<(), Refused> {
-        let share = self.0.per_second.map(|rate| {
-            let tunnels = u32::try_from(tunnels.max(1)).unwrap_or(u32::MAX);
-            (rate / tunnels).max(TUNNEL_FLOOR)
-        });
-        let share = share.map(|limit| (tunnel, limit));
-        self.0.check_at(now, 0, &packet_key(body), share)
+        let tunnels = u32::try_from(tunnels.max(1)).unwrap_or(u32::MAX);
+        self.0
+            .check_at(now, 0, &packet_key(body), Some((tunnel, tunnels)))
     }
 }
 
@@ -101,7 +169,7 @@ pub(crate) struct Filter {
     epoch: Option<Instant>,
     window: Duration,
     per_second: Option<u32>,
-    second: Allowance,
+    second: Second,
     key: Option<hmac::Key>,
     _permit: Charge,
 }
@@ -163,7 +231,7 @@ impl Filter {
             epoch: None,
             window,
             per_second,
-            second: Allowance::default(),
+            second: Second::default(),
             key: None,
             _permit: permit,
         }
@@ -265,7 +333,7 @@ impl Filter {
             let mut share = share;
             let tunnel_room = share
                 .as_mut()
-                .is_none_or(|(tunnel, limit)| tunnel.room(now, *limit));
+                .is_none_or(|(tunnel, tunnels)| tunnel.room(now, rate, *tunnels));
             if !tunnel_room || !self.second.room(now, rate) {
                 return Err(Refused::Full);
             }
@@ -317,13 +385,8 @@ mod tests {
     }
 
     #[test]
-    fn each_tunnel_records_its_equal_share_and_never_below_the_floor() {
+    fn each_tunnel_records_its_equal_share_and_the_shares_never_sum_past_the_rate() {
         let budget = Budget::new(64).unwrap();
-        let mut env = Simulation::new(UNIX_EPOCH).env(97);
-        let now = env.now();
-        let mut filter = Filter::endpoints(&budget, Class::Control).unwrap();
-        let rate = filter.per_second.unwrap();
-        let mut keyed = filter.keyed(&mut env).unwrap();
         let mut next = 0u32;
         let mut body = || {
             next += 1;
@@ -331,24 +394,60 @@ mod tests {
             body[..4].copy_from_slice(&next.to_be_bytes());
             body
         };
-        // One of four tunnels records a quarter of the rate.
-        let mut quarter = Allowance::default();
-        for _ in 0..rate / 4 {
-            assert_eq!(keyed.packet(now, &body(), &mut quarter, 4), Ok(()));
+        // By live inbound tunnels: the keys a new tunnel records at once,
+        // its share's whole keys or one, and the keys it records over the
+        // next ten seconds at 872 a second shared equally: 79.3, 17.4,
+        // 10, 9.99 and 2.13 accrue, and a key is recorded only once whole.
+        for (tunnels, first, keys) in [
+            (110, 7, 79),
+            (500, 1, 17),
+            (872, 1, 10),
+            (873, 1, 9),
+            (4096, 1, 2),
+        ] {
+            let mut env = Simulation::new(UNIX_EPOCH).env(97);
+            let start = env.now();
+            let mut filter = Filter::endpoints(&budget, Class::Control).unwrap();
+            assert_eq!(filter.per_second, Some(872));
+
+            let mut keyed = filter.keyed(&mut env).unwrap();
+            // Tunnel `i` is first seen `i` 872ths of a second in, as built
+            // tunnels arrive spread out, and offers new packets every
+            // 250 ms until one is not recorded, to ten seconds after it was
+            // first seen. Offers run in time order across tunnels.
+            let mut offers: Vec<_> = (0..tunnels)
+                .flat_map(|i| {
+                    let first = Duration::from_nanos(i as u64 * 1_000_000_000 / 872);
+                    (0..=40u64)
+                        .map(move |step| (first + Duration::from_millis(250 * step), step, i))
+                })
+                .collect();
+            offers.sort_unstable();
+            let mut allowances: Vec<_> = (0..tunnels).map(|_| Allowance::default()).collect();
+            let mut at_once = vec![0u32; tunnels];
+            let mut recorded = vec![0u32; tunnels];
+            for (at, step, i) in offers {
+                let count = if step == 0 {
+                    &mut at_once
+                } else {
+                    &mut recorded
+                };
+                while keyed.packet(start + at, &body(), &mut allowances[i], tunnels) == Ok(()) {
+                    count[i] += 1;
+                }
+            }
+            assert!(
+                at_once.iter().all(|&n| n == first),
+                "{tunnels}: {at_once:?}"
+            );
+            assert!(
+                recorded.iter().all(|&n| n == keys),
+                "{tunnels}: {recorded:?}"
+            );
+            assert!(recorded.iter().sum::<u32>() <= 872 * 10);
         }
-        assert_eq!(
-            keyed.packet(now, &body(), &mut quarter, 4),
-            Err(Refused::Full)
-        );
-        // Among more tunnels than the rate can share, each keeps the floor.
-        let mut floor = Allowance::default();
-        for _ in 0..TUNNEL_FLOOR {
-            assert_eq!(keyed.packet(now, &body(), &mut floor, 4096), Ok(()));
-        }
-        assert_eq!(
-            keyed.packet(now, &body(), &mut floor, 4096),
-            Err(Refused::Full)
-        );
+        // Each live inbound tunnel's entry carries one of these.
+        println!("size_of::<Allowance>() = {}", size_of::<Allowance>());
     }
 
     #[test]
