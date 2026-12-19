@@ -361,11 +361,13 @@ fn router_defaults_follow_the_selected_profile_and_platform() {
     let large = machine(16, 64);
     for (profile, memory_mib, workers, links, udp_links, addresses) in [
         (HardwareProfile::Efficient, 64, 1, 32, 64, 4),
-        (HardwareProfile::Balanced, 128, 2, 64, 128, 8),
-        (HardwareProfile::Performance, 256, 4, 128, 256, 16),
+        (HardwareProfile::Balanced, 256, 4, 128, 256, 16),
+        (HardwareProfile::Performance, 512, 8, 256, 512, 32),
     ] {
         let desktop = I2pAllowance {
             memory_mib,
+            profile_mib: memory_mib,
+            held_mib: None,
             workers,
             links,
             udp_links,
@@ -384,6 +386,87 @@ fn router_defaults_follow_the_selected_profile_and_platform() {
     }
 }
 
+// The automatic router size is memory / 32 under each profile's cap, never
+// under 64 MiB; Android stays at 64 MiB.
+#[test]
+fn the_automatic_router_size_follows_memory_up_to_each_profiles_cap() {
+    for (memory_gib, efficient, balanced, performance) in [
+        (4, 64, 128, 128),
+        (8, 64, 256, 256),
+        (16, 64, 256, 512),
+        (64, 64, 256, 512),
+    ] {
+        for (profile, expected) in [
+            (HardwareProfile::Efficient, efficient),
+            (HardwareProfile::Balanced, balanced),
+            (HardwareProfile::Performance, performance),
+        ] {
+            let cap = profile.row().i2p_cap_mib;
+            let desktop = I2pAllowance::automatic(memory_gib * GIB, 16, cap, false);
+            assert_eq!(
+                (desktop.memory_mib, desktop.profile_mib),
+                (expected, expected)
+            );
+            let android = I2pAllowance::automatic(memory_gib * GIB, 16, cap, true);
+            assert_eq!(android.memory_mib, 64);
+        }
+    }
+}
+
+// The router's other limits at each profile cap's size: workers are half
+// the cores, at most one per 64 MiB, and the rest scale with them.
+#[test]
+fn the_routers_other_limits_follow_its_size_and_cores() {
+    for (cores, mib, workers) in [
+        (8, 64, 1),
+        (8, 256, 4),
+        (8, 512, 4),
+        (16, 64, 1),
+        (16, 256, 4),
+        (16, 512, 8),
+    ] {
+        let limits = I2pAllowance::sized(mib, cores / 2);
+        assert_eq!(
+            (
+                limits.workers,
+                limits.links,
+                limits.udp_links,
+                limits.addresses
+            ),
+            (
+                workers,
+                u16::from(workers) * 32,
+                u16::from(workers) * 64,
+                workers * 4
+            )
+        );
+    }
+}
+
+// A manual size is the router's ask in place of the profile's, above or
+// below it, whatever the profile.
+#[test]
+fn a_manual_router_size_is_the_ask() {
+    let large = machine(16, 64);
+    for profile in HardwareProfile::ALL {
+        let automatic = profile.tuning(&large).i2p;
+        for mib in [64, 100, 1024, 4096] {
+            assert_eq!(
+                I2pMemory::Manual(mib).bytes(automatic),
+                u64::from(mib) * MIB
+            );
+            let tuning = profile.tuning_with_i2p(&large, I2pMemory::Manual(mib));
+            assert_eq!(tuning.memory_plan.i2p_bytes, u64::from(mib) * MIB);
+            assert_eq!(tuning.i2p.ceiling_mib(mib), mib);
+        }
+        assert_eq!(
+            I2pMemory::Automatic.bytes(automatic),
+            u64::from(automatic.profile_mib) * MIB
+        );
+        assert_eq!(I2pMemory::Disabled.bytes(automatic), 0);
+    }
+}
+
 #[test]
 fn router_defaults_honour_the_process_cpu_and_memory_limits() {
     use HardwareProfile::{Balanced, Efficient, Performance};
@@ -393,7 +476,11 @@ fn router_defaults_honour_the_process_cpu_and_memory_limits() {
     assert_eq!(HardwareProfile::resolve(None, &pod), Balanced);
     assert_eq!(HardwareProfile::resolve(Some(Performance), &pod), Balanced);
     assert_eq!(HardwareProfile::resolve(Some(Efficient), &pod), Efficient);
-    assert_eq!(Balanced.tuning(&pod).i2p, I2pAllowance::default());
+    // A 4 GiB limit asks a thirty-second of it, under the profile's cap.
+    let balanced = Balanced.tuning(&pod).i2p;
+    if !cfg!(target_os = "android") {
+        assert_eq!((balanced.memory_mib, balanced.workers), (128, 2));
+    }
 
     pod.memory.cgroup_limit = Some(16 * GIB);
     pod.cpu.cgroup_limit = Some(4.5);

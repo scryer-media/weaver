@@ -96,12 +96,13 @@ impl Pipeline {
         }
     }
 
-    // A saved route can add or release a router reservation. Refit only
-    // when the shared amount actually changed.
+    // A saved route can add or release a router reservation, and the
+    // operator can change its memory choice. Refit only when the choice the
+    // plan was fitted for changed.
     pub(super) fn refresh_i2p_memory(&mut self) {
         let tuning = self.tuner.profile_tuning();
         if let Some(runtime) = self.shared_state.proxy_runtime()
-            && runtime.network.i2p_memory().bytes(tuning.i2p) != tuning.memory_plan.i2p_bytes
+            && runtime.network.i2p_memory() != tuning.i2p_memory
         {
             self.apply_hardware_profile_in_force();
         }

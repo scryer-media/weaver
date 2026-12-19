@@ -2130,6 +2130,10 @@ type I2pRouterCounters {
 	sourceFailures: Int!
 	routersImported: Int!
 	singleSourceImports: Int!
+	"""
+	The bytes the router holds charged now, across every class.
+	"""
+	memoryUsedBytes: Int!
 	memory: [I2pMemoryUsage!]!
 }
 

@@ -261,36 +261,157 @@ fn the_holds_default_is_a_sixteenth_of_memory_within_its_bounds() {
     );
 }
 
+// The router's ceiling is fitted with the other fitted limits: where
+// everything fits it is what the choice asks; where it does not, it
+// shrinks with them, never under its floor or above any ask, and the plan
+// stays within half of memory unless every fitted limit stands at its
+// floor.
 #[test]
-fn only_the_effective_embedded_router_allowance_counts_once() {
+fn the_router_ceiling_is_fitted_with_the_others() {
     use crate::runtime::hardware_profile::I2pMemory;
 
     for machine in machines() {
         for profile in HardwareProfile::available(&machine) {
             let disabled = profile.tuning(&machine);
             assert_eq!(disabled.memory_plan.i2p_bytes, 0);
-            for (choice, expected) in [
-                (
-                    I2pMemory::Automatic,
-                    u64::from(disabled.i2p.memory_mib) * MIB,
-                ),
-                (I2pMemory::Manual(64), 64 * MIB),
-                (I2pMemory::Manual(512), 512 * MIB),
+            for choice in [
+                I2pMemory::Automatic,
+                I2pMemory::Manual(64),
+                I2pMemory::Manual(512),
+                I2pMemory::Manual(2048),
             ] {
                 let tuning = profile.tuning_with_i2p(&machine, choice);
                 let plan = tuning.memory_plan;
-                assert_eq!(tuning.i2p, disabled.i2p);
-                assert_eq!(plan.i2p_bytes, expected);
+                let asked = choice.bytes(disabled.i2p);
+                assert_eq!(tuning.i2p_memory, choice);
+                assert!(plan.i2p_bytes <= asked, "{plan:?}");
+                assert!(plan.i2p_bytes >= I2P_FLOOR_BYTES, "{plan:?}");
+                assert_eq!(plan.i2p_bytes % MIB, 0);
                 assert_eq!(
-                    plan.counted_bytes(),
-                    disabled.memory_plan.counted_bytes() + expected
+                    u64::from(tuning.i2p.ceiling_mib((asked / MIB) as u32)) * MIB,
+                    plan.i2p_bytes
                 );
-                assert!(plan.fitted_bytes() <= disabled.memory_plan.fitted_bytes());
-                if plan.planned_bytes() > plan.limit_bytes() {
-                    assert_eq!(plan.archive_bytes, ARCHIVE_FLOOR_BYTES);
-                    assert_eq!(plan.repair_bytes, REPAIR_FLOOR_BYTES);
-                }
+                assert_eq!(tuning.i2p.profile_mib, disabled.i2p.profile_mib);
+                assert!(tuning.i2p.memory_mib <= disabled.i2p.memory_mib);
+                assert!(tuning.i2p.workers <= disabled.i2p.workers);
+                assert!(tuning.i2p.links <= disabled.i2p.links);
+                assert!(tuning.i2p.udp_links <= disabled.i2p.udp_links);
+                assert!(tuning.i2p.addresses <= disabled.i2p.addresses);
+                assert_eq!(plan.counted_bytes(), disabled.memory_plan.counted_bytes());
+                assert!(plan.archive_bytes <= disabled.memory_plan.archive_bytes);
+                assert!(plan.window_bytes <= disabled.memory_plan.window_bytes);
+                assert!(plan.repair_bytes <= disabled.memory_plan.repair_bytes);
+                assert!(plan.archive_bytes >= ARCHIVE_FLOOR_BYTES);
+                assert!(plan.window_bytes >= WINDOW_FLOOR_BYTES);
+                assert!(plan.repair_bytes >= REPAIR_FLOOR_BYTES);
+                let every_floor = (plan.archive_bytes, plan.repair_bytes, plan.i2p_bytes)
+                    == (ARCHIVE_FLOOR_BYTES, REPAIR_FLOOR_BYTES, I2P_FLOOR_BYTES);
+                assert!(
+                    plan.planned_bytes() <= plan.limit_bytes() || every_floor,
+                    "{profile:?} {choice:?} on {:?}: {plan:?}",
+                    machine.memory
+                );
             }
+        }
+    }
+}
+
+// On a large machine every profile's router gets what it asks, the
+// automatic ask and a manual one alike, and the other fitted limits keep
+// theirs.
+#[test]
+fn a_large_machine_gives_the_router_its_ask() {
+    use crate::runtime::hardware_profile::I2pMemory;
+
+    let machine = host(16, 64 * GIB, None, StorageClass::Ssd);
+    for profile in HardwareProfile::ALL {
+        let disabled = profile.tuning(&machine);
+        let automatic = profile.tuning_with_i2p(&machine, I2pMemory::Automatic);
+        assert_eq!(
+            automatic.memory_plan.i2p_bytes,
+            u64::from(disabled.i2p.profile_mib) * MIB
+        );
+        let manual = profile.tuning_with_i2p(&machine, I2pMemory::Manual(1024));
+        assert_eq!(manual.memory_plan.i2p_bytes, 1024 * MIB);
+        assert_eq!(manual.i2p.ceiling_mib(1024), 1024);
+        for tuning in [automatic, manual] {
+            assert_eq!(tuning.i2p, disabled.i2p);
+            assert_eq!(tuning.i2p.held_mib, None);
+            assert_eq!(
+                tuning.memory_plan.archive_bytes,
+                disabled.memory_plan.archive_bytes
+            );
+            assert_eq!(
+                tuning.memory_plan.window_bytes,
+                disabled.memory_plan.window_bytes
+            );
+            assert_eq!(
+                tuning.memory_plan.repair_bytes,
+                disabled.memory_plan.repair_bytes
+            );
+        }
+    }
+}
+
+// On 1 GiB and 2 GiB the router does not fit beside the others. On 2 GiB
+// a 512 MiB router shrinks together with the archive allowance, its window
+// and the repairs, each below its ask and above its floor, within half of
+// memory; a 2048 MiB one holds the others at their floors and takes the
+// rest. On 1 GiB the floors alone pass half, the router off as well, so
+// every fitted limit stands at its floor.
+#[test]
+fn on_a_small_machine_the_router_shrinks_with_the_others() {
+    use crate::runtime::hardware_profile::I2pMemory;
+
+    // Efficient asks these on 2 GiB: its archive allowance and window, and
+    // a sixteenth of memory for each repair.
+    let (archive, window, repair) = (512 * MIB, 256 * MIB, 2 * GIB / 16);
+    for (memory_gib, mib) in [(1, 512), (1, 2048), (2, 512), (2, 2048)] {
+        let machine = host(4, memory_gib * GIB, None, StorageClass::Ssd);
+        let disabled = HardwareProfile::Efficient.tuning(&machine);
+        let tuning = HardwareProfile::Efficient.tuning_with_i2p(&machine, I2pMemory::Manual(mib));
+        let plan = tuning.memory_plan;
+        let floors = (ARCHIVE_FLOOR_BYTES, WINDOW_FLOOR_BYTES, REPAIR_FLOOR_BYTES);
+        let fitted = (plan.archive_bytes, plan.window_bytes, plan.repair_bytes);
+        assert_eq!(tuning.i2p.held_mib, Some((plan.i2p_bytes / MIB) as u32));
+        assert!(plan.i2p_bytes < u64::from(mib) * MIB, "{plan:?}");
+        assert!(plan.i2p_bytes >= I2P_FLOOR_BYTES, "{plan:?}");
+        match (memory_gib, mib) {
+            (1, _) => {
+                assert!(disabled.memory_plan.planned_bytes() > disabled.memory_plan.limit_bytes());
+                assert_eq!(fitted, floors, "{plan:?}");
+                assert_eq!(plan.i2p_bytes, I2P_FLOOR_BYTES);
+            }
+            (_, 512) => {
+                assert!(plan.planned_bytes() <= plan.limit_bytes(), "{plan:?}");
+                assert!(fitted.0 > floors.0 && fitted.0 < archive, "{plan:?}");
+                assert!(fitted.1 > floors.1 && fitted.1 < window, "{plan:?}");
+                assert!(fitted.2 > floors.2 && fitted.2 < repair, "{plan:?}");
+                assert!(plan.i2p_bytes > I2P_FLOOR_BYTES, "{plan:?}");
+            }
+            _ => {
+                assert!(plan.planned_bytes() <= plan.limit_bytes(), "{plan:?}");
+                assert_eq!(fitted, floors, "{plan:?}");
+                assert!(plan.i2p_bytes > I2P_FLOOR_BYTES, "{plan:?}");
+            }
+        }
+    }
+}
+
+// With the router disabled nothing is fitted for it and its limits are
+// the profile's own, on every machine and profile.
+// `with_the_router_off_the_plan_is_the_released_fit` pins the plan's values.
+#[test]
+fn a_disabled_router_leaves_the_plan_as_it_was() {
+    use crate::runtime::hardware_profile::I2pMemory;
+
+    for machine in machines() {
+        for profile in HardwareProfile::available(&machine) {
+            let disabled = profile.tuning_with_i2p(&machine, I2pMemory::Disabled);
+            assert_eq!(disabled, profile.tuning(&machine));
+            assert_eq!(disabled.memory_plan.i2p_bytes, 0);
+            assert_eq!(disabled.i2p.held_mib, None);
+            assert_eq!(disabled.i2p.memory_mib, disabled.i2p.profile_mib);
         }
     }
 }
@@ -305,7 +426,7 @@ fn a_small_pod_can_fund_the_router_and_both_repairs_at_their_floor() {
         .memory_plan;
     assert_eq!(plan.i2p_bytes, 64 * MIB);
     assert_eq!(plan.repair_slots, 2);
-    assert_eq!(plan.repair_bytes, REPAIR_FLOOR_BYTES);
+    assert!(plan.repair_bytes >= REPAIR_FLOOR_BYTES);
     assert!(plan.archive_bytes > ARCHIVE_FLOOR_BYTES);
     assert!(plan.planned_bytes() <= plan.limit_bytes(), "{plan:?}");
 }

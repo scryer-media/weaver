@@ -35,6 +35,7 @@ import {
   SecondaryButton,
 } from "@/next/components/controls";
 import { Dialog } from "@/next/components/Dialog";
+import { formatSize } from "@/next/data/format";
 import { useVisibleInterval } from "@/next/data/timers";
 import { useProxyNameProfiles } from "@/next/features/networking/dns-choices";
 import { countLabel } from "@/next/i18n/labels";
@@ -66,6 +67,9 @@ function RouterStatus({ status }: { status: I2pStatus }) {
           {t("next.proxies.i2pInboundQuantity")} {c.inboundTunnels} ·{" "}
           {t("next.proxies.i2pOutboundQuantity")} {c.outboundTunnels} ·{" "}
           {t("next.i2p.relay")} {c.relayedTunnels}
+          <br />
+          {t("next.system.memory")} {formatSize(c.memoryUsedBytes)} /{" "}
+          {formatSize(c.memoryMib * 1024 * 1024)}
         </p>
       )}
       {status.sourceIssues?.map((issue) => (

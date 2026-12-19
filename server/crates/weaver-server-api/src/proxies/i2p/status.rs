@@ -313,6 +313,15 @@ impl From<Diagnostics> for I2pRouterCounters {
 
 #[ComplexObject]
 impl I2pRouterCounters {
+    /// The bytes the router holds charged now, across every class.
+    async fn memory_used_bytes(&self) -> u64 {
+        self.snapshot
+            .classes
+            .iter()
+            .map(|usage| usage.used as u64)
+            .sum()
+    }
+
     async fn memory(&self) -> Vec<I2pMemoryUsage> {
         self.snapshot
             .classes

@@ -62,6 +62,8 @@ export const I2P_STATUS_QUERY = gql`
         inboundTunnels
         outboundTunnels
         relayedTunnels
+        memoryMib
+        memoryUsedBytes
       }
     }
   }

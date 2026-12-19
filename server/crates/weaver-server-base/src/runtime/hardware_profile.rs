@@ -22,7 +22,14 @@ const GIB: u64 = 1024 * MIB;
 /// The caller resolves any explicit settings over these automatic limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct I2pAllowance {
+    /// The automatic choice's ceiling in force: the profile's ask, held to
+    /// what the memory plan fitted. The limits below are sized from it.
     pub memory_mib: u32,
+    /// What the profile asks for the router, before the plan fits it.
+    pub profile_mib: u32,
+    /// The ceiling the memory plan fitted when it held the router below
+    /// the ask it was fitted for; `None` when it gave the whole ask.
+    pub held_mib: Option<u32>,
     pub workers: u8,
     pub links: u16,
     pub udp_links: u16,
@@ -31,6 +38,8 @@ pub struct I2pAllowance {
 
 impl I2pAllowance {
     const MIN_MIB: u32 = 64;
+    // Beneath the profile's cap, the router asks memory / this.
+    const MEMORY_DIVISOR: u64 = 32;
 
     fn automatic(memory: u64, cores: usize, cap_mib: u32, android: bool) -> Self {
         // The minimum is the router's tested startup budget. Android stays
@@ -38,7 +47,8 @@ impl I2pAllowance {
         let memory_mib = if android {
             Self::MIN_MIB
         } else {
-            (memory / MIB / 64).clamp(u64::from(Self::MIN_MIB), u64::from(cap_mib)) as u32
+            (memory / MIB / Self::MEMORY_DIVISOR)
+                .clamp(u64::from(Self::MIN_MIB), u64::from(cap_mib)) as u32
         };
         // Leave cores for other work. Bound verification and socket demand
         // together, retaining one worker even under a fractional quota.
@@ -49,6 +59,8 @@ impl I2pAllowance {
         let workers = worker_cap.min((memory_mib / Self::MIN_MIB).max(1) as usize) as u8;
         Self {
             memory_mib,
+            profile_mib: memory_mib,
+            held_mib: None,
             workers,
             links: u16::from(workers) * 32,
             udp_links: u16::from(workers) * 64,
@@ -59,10 +71,19 @@ impl I2pAllowance {
     /// Apply the saved memory choice without raising any other profile limit.
     pub fn with_memory(self, memory_mib: u32) -> Self {
         let mut limits = Self::sized(memory_mib, usize::from(self.workers));
+        limits.profile_mib = self.profile_mib;
+        limits.held_mib = self.held_mib;
         limits.links = limits.links.min(self.links);
         limits.udp_links = limits.udp_links.min(self.udp_links);
         limits.addresses = limits.addresses.min(self.addresses);
         limits
+    }
+
+    /// The ceiling in force for a router asking `asked_mib`: the ask, held
+    /// to what the memory plan fitted. A manual ask the plan has not fitted
+    /// yet stands whole until the refit it causes arrives.
+    pub fn ceiling_mib(self, asked_mib: u32) -> u32 {
+        self.held_mib.map_or(asked_mib, |held| asked_mib.min(held))
     }
 }
 
@@ -83,10 +104,11 @@ pub enum I2pMemory {
 }
 
 impl I2pMemory {
+    /// The router's ceiling this choice asks the memory plan for.
     pub fn bytes(self, allowance: I2pAllowance) -> u64 {
         let mib = match self {
             Self::Disabled => 0,
-            Self::Automatic => allowance.memory_mib,
+            Self::Automatic => allowance.profile_mib,
             Self::Manual(mib) => mib,
         };
         u64::from(mib) * MIB
@@ -132,9 +154,11 @@ pub struct ProfileTuning {
     // the memory the process may use. The archive decoding allowance, its
     // window and the repair workspace above are this plan's.
     pub memory_plan: MemoryPlan,
-    // Automatic limits even when the router is disabled. The memory plan
-    // counts the effective choice, including a manual memory override.
+    // Automatic limits even when the router is disabled, held to the
+    // ceiling the plan fitted for the choice below.
     pub i2p: I2pAllowance,
+    // The router memory choice the plan was fitted for.
+    pub i2p_memory: I2pMemory,
     // A cap on the CPU workers PAR3 repair may run at once. `None` leaves
     // repair every core but one, as the widest profile wants; the smaller
     // profiles hold it to their post-processing thread count so a repair
@@ -252,7 +276,7 @@ const TABLE: [ProfileRow; 3] = [
         },
         direct_store_resident_default_cap_bytes: None,
         wireguard_usenet_receive_bytes: MIB as usize,
-        i2p_cap_mib: 128,
+        i2p_cap_mib: 256,
         over_limit: OverLimit::ScratchThenRam,
     },
     ProfileRow {
@@ -270,7 +294,7 @@ const TABLE: [ProfileRow; 3] = [
         },
         direct_store_resident_default_cap_bytes: None,
         wireguard_usenet_receive_bytes: 2 * MIB as usize,
-        i2p_cap_mib: 256,
+        i2p_cap_mib: 512,
         over_limit: OverLimit::ScratchThenRam,
     },
 ];
@@ -426,8 +450,19 @@ impl HardwareProfile {
                 i2p_bytes: router.bytes(i2p),
             },
         );
+        // A ceiling below the ask only lowers the router's other limits.
+        let i2p = if memory_plan.i2p_bytes < router.bytes(i2p) {
+            let held = (memory_plan.i2p_bytes / MIB) as u32;
+            I2pAllowance {
+                held_mib: Some(held),
+                ..i2p.with_memory(i2p.memory_mib.min(held))
+            }
+        } else {
+            i2p
+        };
         ProfileTuning {
             i2p,
+            i2p_memory: router,
             sevenz_decode_memory_bytes: memory_plan.archive_bytes,
             decode_window_bytes: memory_plan.window_bytes,
             extraction_memory_bytes: memory / row.extraction_memory_divisor,

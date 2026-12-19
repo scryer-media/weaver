@@ -237,6 +237,8 @@ export interface I2pStatus {
     inboundTunnels: number;
     outboundTunnels: number;
     relayedTunnels: number;
+    memoryMib: number;
+    memoryUsedBytes: number;
   } | null;
 }
 

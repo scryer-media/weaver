@@ -903,6 +903,8 @@ async fn built_in_hardware_changes_resize_only_automatic_limits_and_retain_ident
 
     let policy = I2pAllowance {
         memory_mib: 256,
+        profile_mib: 256,
+        held_mib: None,
         workers: 2,
         links: 64,
         udp_links: 128,

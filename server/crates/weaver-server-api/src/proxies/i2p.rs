@@ -253,13 +253,19 @@ impl I2pQuery {
         let store = runtime.network.i2p_store().map_err(unavailable)?;
         let saved = store.settings().await.map_err(unavailable)?;
         let policy = runtime.network.i2p_allowance();
-        let effective = saved.with_allowance(policy);
+        let mut effective = saved.with_allowance(policy);
         // Automatic network limits follow a lower manual memory budget. The
-        // memory toggle itself always offers the unmodified profile budget.
+        // memory toggle itself always offers the profile's own ask.
         let mut profile = store::Settings::default()
             .with_allowance(policy.with_memory(effective.router.memory_mib))
             .router;
-        profile.memory_mib = policy.memory_mib;
+        profile.memory_mib = policy.profile_mib;
+        // The settings read the ask; the status has the ceiling in force.
+        effective.router.memory_mib = if saved.automatic.memory {
+            policy.profile_mib
+        } else {
+            saved.router.memory_mib
+        };
         Ok(I2pRouterSettings::new(effective, profile))
     }
 

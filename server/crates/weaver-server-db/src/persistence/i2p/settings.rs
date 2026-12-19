@@ -107,11 +107,12 @@ impl Settings {
     }
 
     /// Resolve on a copy so changing profiles never persists a derived value.
+    /// A manual budget is held to the ceiling the memory plan fitted.
     pub fn with_allowance(mut self, policy: I2pAllowance) -> Self {
         let policy = if self.automatic.memory {
             policy
         } else {
-            policy.with_memory(self.router.memory_mib)
+            policy.with_memory(policy.ceiling_mib(self.router.memory_mib))
         };
         self.router.memory_mib = policy.memory_mib;
         if self.automatic.tcp {

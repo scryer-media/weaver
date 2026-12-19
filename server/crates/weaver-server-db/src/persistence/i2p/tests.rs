@@ -525,6 +525,8 @@ fn manual_memory_only_reduces_automatic_router_limits() {
 
     let profile = I2pAllowance {
         memory_mib: 256,
+        profile_mib: 256,
+        held_mib: None,
         workers: 4,
         links: 128,
         udp_links: 192,
@@ -541,6 +543,8 @@ fn manual_memory_only_reduces_automatic_router_limits() {
     saved.router.udp_links = 120;
     assert_eq!(saved.with_allowance(profile).router.udp_links, 120);
 
+    // A manual budget above the profile's stands whole where the plan gave
+    // the whole ask, and never raises the other limits.
     saved.router.memory_mib = 512;
     saved.automatic.udp = true;
     let high = saved.with_allowance(profile).router;
@@ -549,6 +553,36 @@ fn manual_memory_only_reduces_automatic_router_limits() {
         (512, 4, 16)
     );
     assert_eq!((high.limits.links, high.udp_links), (128, 192));
+
+    // Where the plan held the router lower, it gets the ceiling in force,
+    // automatic or manual.
+    let shrunk = I2pAllowance {
+        held_mib: Some(192),
+        ..profile.with_memory(192)
+    };
+    let held = saved.with_allowance(shrunk).router;
+    assert_eq!((held.memory_mib, held.workers), (192, 3));
+    saved.automatic.memory = true;
+    let held = saved.with_allowance(shrunk).router;
+    assert_eq!((held.memory_mib, held.workers), (192, 3));
+}
+
+// A manual size outside the router's valid range is refused, whatever the
+// profile would fit.
+#[test]
+fn a_manual_size_outside_the_routers_range_is_refused() {
+    let max = weaver_i2p_router::budget::MAX_MEMORY_MIB;
+    let mut saved = Settings::default();
+    saved.automatic.memory = false;
+    for mib in [64, max] {
+        saved.router.memory_mib = mib;
+        assert!(saved.validate().is_ok());
+    }
+    for mib in [0, 63, max + 1] {
+        saved.router.memory_mib = mib;
+        let refused = saved.validate().unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    }
 }
 
 async fn check_settings(s: &SqlRouterStore) {
@@ -561,6 +595,8 @@ async fn check_settings(s: &SqlRouterStore) {
     );
     let policy = I2pAllowance {
         memory_mib: 64,
+        profile_mib: 64,
+        held_mib: None,
         links: 32,
         udp_links: 64,
         addresses: 4,

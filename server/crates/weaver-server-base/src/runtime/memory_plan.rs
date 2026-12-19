@@ -11,13 +11,12 @@
 // back, and articles already in flight when pressure stops new requests.
 //
 // The plan counts the decode backlog, decoded bytes waiting for disk,
-// resident holds, NNTP read buffers and an enabled embedded I2P router
-// at their effective limits. The profile's fixed sizes give way:
-// the archive decoding allowance, its window, and each repair's workspace.
-// When the whole asks for more than half, those three shrink together;
-// with the router on, a shortfall left when one hits its floor is
-// redistributed to the others. Where
-// everything fits, every value is the one the profile names.
+// resident holds and NNTP read buffers at their effective limits. What
+// gives way are the archive decoding allowance, its window, each repair's
+// workspace and an enabled embedded I2P router's ceiling. When the whole
+// asks for more than half, those shrink together; with the router on, a
+// share held at its floor leaves the others the rest of the room. Where
+// everything fits, every value is the one asked for.
 
 use crate::runtime::backlog_sizing::{self, BacklogSizing};
 use crate::runtime::system_profile::{StorageClass, SystemProfile};
@@ -47,6 +46,8 @@ pub const NNTP_READ_BUDGET_MAX_BYTES: u64 = 256 * MIB;
 pub const ARCHIVE_FLOOR_BYTES: u64 = 128 * MIB;
 pub const WINDOW_FLOOR_BYTES: u64 = 64 * MIB;
 pub const REPAIR_FLOOR_BYTES: u64 = 32 * MIB;
+// The router's least valid budget.
+pub const I2P_FLOOR_BYTES: u64 = 64 * MIB;
 
 // The holds' derived resident limit: a sixteenth of memory, between these.
 const HOLDS_RESIDENT_FLOOR_BYTES: u64 = 64 * MIB;
@@ -81,7 +82,8 @@ pub struct Asked {
     pub repair_slots: usize,
     // The profile's cap on the holds' derived resident limit.
     pub holds_cap_bytes: Option<u64>,
-    // One allowance for the entire embedded router, zero when disabled.
+    // The ceiling asked for the entire embedded router, zero when
+    // disabled.
     pub i2p_bytes: u64,
 }
 
@@ -94,8 +96,8 @@ pub struct MemoryPlan {
     pub waiting_for_disk_bytes: u64,
     pub holds_resident_bytes: u64,
     pub nntp_read_bytes: u64,
+    // Fitted. The router's ceiling is whole mebibytes.
     pub i2p_bytes: u64,
-    // Fitted.
     pub archive_bytes: u64,
     pub window_bytes: u64,
     pub repair_bytes: u64,
@@ -172,18 +174,29 @@ impl MemoryPlan {
             plan.window_bytes =
                 shrink(asked.window_bytes, WINDOW_FLOOR_BYTES).min(plan.archive_bytes);
             plan.repair_bytes = shrink(asked.repair_bytes, REPAIR_FLOOR_BYTES);
-            // With the router funded, a proportional share that hits its
-            // floor makes the other pool give up the difference. Only the
+            // With the router funded, a share that hits its floor is held
+            // there and the others split what room is left. Only the
             // floors themselves may overrun.
             if asked.i2p_bytes != 0 {
-                let slots = asked.repair_slots as u64;
-                let repairs = slots.saturating_mul(asked.repair_bytes.min(REPAIR_FLOOR_BYTES));
-                plan.archive_bytes = plan
-                    .archive_bytes
-                    .min(room.saturating_sub(repairs).max(ARCHIVE_FLOOR_BYTES));
-                plan.window_bytes = plan.window_bytes.min(plan.archive_bytes);
-                let per_slot = room.saturating_sub(plan.archive_bytes) / slots.max(1);
-                plan.repair_bytes = plan.repair_bytes.min(per_slot.max(REPAIR_FLOOR_BYTES));
+                let [archive, repair, i2p] = shared(
+                    room,
+                    [
+                        (asked.archive_bytes, ARCHIVE_FLOOR_BYTES, 1),
+                        (
+                            asked.repair_bytes,
+                            REPAIR_FLOOR_BYTES,
+                            asked.repair_slots as u64,
+                        ),
+                        (asked.i2p_bytes, I2P_FLOOR_BYTES, 1),
+                    ],
+                );
+                plan.archive_bytes = archive;
+                plan.window_bytes = (scaled(asked.window_bytes, archive, asked.archive_bytes)
+                    .max(WINDOW_FLOOR_BYTES))
+                .min(asked.window_bytes)
+                .min(archive);
+                plan.repair_bytes = repair;
+                plan.i2p_bytes = (i2p / MIB * MIB).max(I2P_FLOOR_BYTES.min(asked.i2p_bytes));
             }
         }
         plan
@@ -200,16 +213,16 @@ impl MemoryPlan {
             .saturating_add(self.waiting_for_disk_bytes)
             .saturating_add(self.holds_resident_bytes)
             .saturating_add(self.nntp_read_bytes)
-            .saturating_add(self.i2p_bytes)
     }
 
-    // What the fitted limits claim: the archive decoding pool, and every
-    // repair that may run at once.
+    // What the fitted limits claim: the archive decoding pool, every
+    // repair that may run at once, and the router's ceiling.
     pub fn fitted_bytes(&self) -> u64 {
         self.archive_bytes
             .max(self.window_bytes)
             .saturating_add(RUN_OVERHEAD_BYTES)
             .saturating_add((self.repair_slots as u64).saturating_mul(self.repair_bytes))
+            .saturating_add(self.i2p_bytes)
     }
 
     // Everything the plan counts.
@@ -223,6 +236,47 @@ impl MemoryPlan {
         self.archive_bytes == ARCHIVE_FLOOR_BYTES
             || self.window_bytes == WINDOW_FLOOR_BYTES
             || self.repair_bytes == REPAIR_FLOOR_BYTES
+            || self.i2p_bytes == I2P_FLOOR_BYTES
+    }
+}
+
+// `value` scaled by `to / from`.
+fn scaled(value: u64, to: u64, from: u64) -> u64 {
+    (u128::from(value) * u128::from(to) / u128::from(from.max(1))) as u64
+}
+
+// Each share's value when `room` is split in proportion to what each asks,
+// a share counting `weight` times: none above its ask, and none below its
+// floor, a share held there leaving the rest to the others.
+fn shared<const N: usize>(room: u64, shares: [(u64, u64, u64); N]) -> [u64; N] {
+    let floors = shares.map(|(asked, floor, _)| floor.min(asked));
+    let mut held = [false; N];
+    loop {
+        let mut taken = 0u64;
+        let mut wanted = 0u64;
+        for (i, &(asked, _, weight)) in shares.iter().enumerate() {
+            if held[i] {
+                taken = taken.saturating_add(floors[i].saturating_mul(weight));
+            } else {
+                wanted = wanted.saturating_add(asked.saturating_mul(weight));
+            }
+        }
+        let left = room.saturating_sub(taken);
+        let value = |asked: u64| scaled(asked, left, wanted).min(asked);
+        let mut more = false;
+        for (i, &(asked, _, _)) in shares.iter().enumerate() {
+            if !held[i] && value(asked) < floors[i] {
+                held[i] = true;
+                more = true;
+            }
+        }
+        if !more {
+            let mut out = [0; N];
+            for (i, &(asked, _, _)) in shares.iter().enumerate() {
+                out[i] = if held[i] { floors[i] } else { value(asked) };
+            }
+            return out;
+        }
     }
 }
 
