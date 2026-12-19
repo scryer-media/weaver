@@ -1230,6 +1230,30 @@ async fn fill_until_choked(pair: &mut Pair, left: &mut Stream) -> usize {
     sent
 }
 
+// Not 61000: i2pd caps a sender at 64 packets for the whole routing
+// session on that value (i2pd Streaming.cpp:507-513, 1063-1064).
+#[tokio::test]
+async fn a_choke_weaver_sends_carries_60001() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let mut delays = Vec::new();
+    while !pair.b.flows.values().next().unwrap().rx.blocked {
+        left.write_all(&[0; MTU]).await.unwrap();
+        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        while let Some(out) = pair.b.output(&pair.env).await.unwrap() {
+            let packet =
+                Decoded::standalone(&out.data, pair.b.local.hash(), pair.a.local.hash(), 1)
+                    .unwrap()
+                    .received
+                    .packet;
+            delays.extend(packet.delay);
+            let peer = pair.b.local.hash();
+            pair.a.input(&mut pair.env, peer, out.data).await.unwrap();
+        }
+    }
+    assert_eq!(delays, [60_001]);
+}
+
 // Reads that leave the receiver holding no more than half its bound.
 fn reads_to_reopen(sent: usize) -> usize {
     let cost = MTU + window::RECEIVE_OVERHEAD;
