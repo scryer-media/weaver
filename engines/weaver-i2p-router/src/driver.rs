@@ -9,7 +9,7 @@ mod settings;
 pub use settings::{Configured, Settings};
 mod status;
 use crate::{
-    Bootstrap, Capabilities, Env, Generation, RouterHash, RouterNet, RouterStore,
+    Bootstrap, Capabilities, Env, Generation, RouterHash, RouterNet, RouterStore, SourceId,
     bootstrap::{self, Signer},
     budget::{self, Budget},
     directory::{self, Directory},
@@ -475,10 +475,13 @@ impl<'a> Active<'a> {
         self.retry.at.is_none_or(|at| at <= now)
     }
 
+    /// One reseed pass over the accepted sources, asked in `sources`'s
+    /// order.
     fn fetch_seed(
         &mut self,
         now_ms: u64,
         signers: Arc<Vec<Signer>>,
+        sources: Vec<SourceId>,
     ) -> impl Future<Output = SeedResult> + use<> {
         self.retry.at = None;
         let net = self.owner.net.clone();
@@ -489,6 +492,7 @@ impl<'a> Active<'a> {
             bootstrap::fetch(
                 net.as_ref(),
                 port.as_ref(),
+                sources,
                 &signers,
                 &workers,
                 &budget,
@@ -513,7 +517,12 @@ impl<'a> Active<'a> {
                 _ => Seed::Ready,
             });
         }
-        let fetched = self.fetch_seed(now_ms, Arc::new(signers.to_vec())).await;
+        // In the operator's order, so these tests know which source is
+        // asked first; the runtime shuffles it for each pass.
+        let sources = self.owner.port.sources();
+        let fetched = self
+            .fetch_seed(now_ms, Arc::new(signers.to_vec()), sources)
+            .await;
         let (added, single_source) = self.import_seed(env, fetched)?;
         Ok(Seed::Imported {
             added,

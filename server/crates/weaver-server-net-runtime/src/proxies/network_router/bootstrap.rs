@@ -77,11 +77,20 @@ impl Sockets {
         }
         let mut order = Vec::new();
         let mut accepted = HashMap::new();
-        let mut hosts = HashMap::new();
+        // Sources that declare one operator share a group, and so do
+        // sources on one host: another path or port does not add trust.
+        // A source that declares no operator is its own unless it shares
+        // a host. The keys are an operator label or a host.
+        let mut owners: HashMap<(bool, String), SourceId> = HashMap::new();
         let mut groups = HashMap::new();
         for source in sources {
             let id = source.id;
+            let operator = source.operator.clone();
             let location = location(source)?;
+            let mut keys = Vec::with_capacity(2);
+            if let Some(operator) = operator {
+                keys.push((true, operator));
+            }
             if let Location::Https(url) = &location {
                 // URL parsing normalized case and international names. A
                 // trailing DNS root dot and a different port do not add trust.
@@ -94,12 +103,27 @@ impl Sockets {
                     .parse::<IpAddr>()
                     .map(|ip| ip.to_canonical().to_string())
                     .unwrap_or_else(|_| host.to_owned());
-                groups.insert(id, *hosts.entry(key).or_insert(id));
+                keys.push((false, key));
             }
             if accepted.insert(id, location).is_some() {
                 return Err(Error::UnknownSource);
             }
             order.push(id);
+            // A source whose label and host belong to two groups joins
+            // them. At most 32 sources, so a merge walks both maps.
+            let found: Vec<SourceId> = keys.iter().filter_map(|k| owners.get(k).copied()).collect();
+            let group = found.first().copied().unwrap_or(id);
+            for &other in found.iter().filter(|&&g| g != group) {
+                for g in groups.values_mut().chain(owners.values_mut()) {
+                    if *g == other {
+                        *g = group;
+                    }
+                }
+            }
+            for key in keys {
+                owners.insert(key, group);
+            }
+            groups.insert(id, group);
         }
         Ok(Arc::new(Sources {
             sockets: self.clone(),
@@ -543,6 +567,7 @@ mod tests {
             id: SourceId(1),
             kind: SourceKind::Https,
             location: "https://source.example/seeds/".into(),
+            operator: None,
         })
         .unwrap() else {
             panic!()

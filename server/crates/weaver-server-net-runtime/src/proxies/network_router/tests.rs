@@ -889,6 +889,7 @@ async fn only_accepted_bounded_files_and_https_sources_are_available() {
         id: SourceId(4),
         kind,
         location: location.to_owned(),
+        operator: None,
     };
     let paths = [
         "https://SOURCE.example/seeds/",
@@ -905,6 +906,36 @@ async fn only_accepted_bounded_files_and_https_sources_are_available() {
     let paths = sockets.bootstrap(names.clone(), paths).unwrap();
     assert_eq!(paths.group(SourceId(1)), paths.group(SourceId(2)));
     assert_ne!(paths.group(SourceId(1)), paths.group(SourceId(3)));
+    // Two hosts that declare one operator are one; a host with no label is
+    // its own, and a label shared through a host joins both groups.
+    let labelled = [
+        ("https://reseed-fr.i2pd.xyz/", Some("r4sas")),
+        ("https://reseed-pl.i2pd.xyz/", Some("r4sas")),
+        ("https://reseed.example/", None),
+        ("https://other.example/", Some("other")),
+        ("https://third.example/", Some("third")),
+        ("https://other.example:8443/", Some("third")),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (url, operator))| Source {
+        id: SourceId(index as u32 + 1),
+        operator: operator.map(Into::into),
+        ..source(SourceKind::Https, url)
+    })
+    .collect();
+    let labelled = sockets.bootstrap(names.clone(), labelled).unwrap();
+    let group = |id| labelled.group(SourceId(id));
+    assert_eq!(group(1), group(2));
+    assert_ne!(group(1), group(3));
+    assert_ne!(group(1), group(4));
+    assert_ne!(group(3), group(4));
+    assert_eq!(group(4), group(5));
+    assert_eq!(group(4), group(6));
+    assert_eq!(
+        labelled.sources(),
+        (1..=6).map(SourceId).collect::<Vec<_>>()
+    );
     for url in [
         "http://example.org/",
         "https://10.0.0.1/",

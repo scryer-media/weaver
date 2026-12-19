@@ -69,11 +69,19 @@ struct I2pSignerInput {
 }
 
 impl I2pBootstrapInput {
+    /// Sources entered here declare no operator: each counts as its own.
     pub(super) fn accepted(self, added_at: UnixSeconds) -> Result<store::Bootstrap> {
-        self.with_upload(added_at, None)
+        self.with_upload(&[], added_at, None)
     }
 
-    fn with_upload(self, added_at: UnixSeconds, upload: Option<&[u8]>) -> Result<store::Bootstrap> {
+    /// `operators` holds each source's declared operator, in order, or is
+    /// empty when none declares one.
+    fn with_upload(
+        self,
+        operators: &[Option<String>],
+        added_at: UnixSeconds,
+        upload: Option<&[u8]>,
+    ) -> Result<store::Bootstrap> {
         if (self.sources.is_empty() && upload.is_none()) != self.signers.is_empty()
             || (upload.is_some() && !self.sources.is_empty())
             || self.sources.len() > 32
@@ -91,6 +99,7 @@ impl I2pBootstrapInput {
                 id: SourceId(pos as u32),
                 kind: store::SourceKind::Https,
                 location,
+                operator: operators.get(pos).cloned().flatten(),
             })
             .collect();
         if let Some(bytes) = upload {
@@ -99,6 +108,7 @@ impl I2pBootstrapInput {
                 id: SourceId(0),
                 kind: store::SourceKind::Upload,
                 location: hex::encode(Sha256::digest(bytes)),
+                operator: None,
             });
         }
         let mut signers = Vec::with_capacity(self.signers.len());
@@ -162,9 +172,7 @@ fn refused(refusal: store::NameRefusal) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
     let (message, reason) = match refusal {
         store::NameRefusal::Name => ("Enter a local .i2p name.", "I2P_NAME_INVALID"),
-        store::NameRefusal::Destination => {
-            ("Invalid I2P destination.", "I2P_DESTINATION_INVALID")
-        }
+        store::NameRefusal::Destination => ("Invalid I2P destination.", "I2P_DESTINATION_INVALID"),
     };
     invalid_input(message).extend_with(|_, extensions| extensions.set("reason", reason))
 }

@@ -462,7 +462,7 @@ async fn full_reseed_worker_profile() {
         let ((batch, end), samples) = tokio::join!(
             biased;
             async {
-                let batch = fetch(&net, &file, &trusted, &workers, &budget, NOW).await.unwrap();
+                let batch = fetch(&net, &file, file.sources(), &trusted, &workers, &budget, NOW).await.unwrap();
                 (batch, Instant::now())
             },
             async {
@@ -506,6 +506,7 @@ async fn signed_records_from_two_distinct_sources_and_one_failure() {
     let result = fetch(
         &net(),
         &Files(&[1, 0, 2]),
+        Files(&[1, 0, 2]).sources(),
         &[signer()],
         &workers,
         &budget,
@@ -542,7 +543,9 @@ async fn no_source_single_source_and_insufficient_diversity() {
     let workers = Workers::new(budget.clone()).unwrap();
     let net = net();
     let signers = [signer()];
-    let run = async |port: &Files| fetch(&net, port, &signers, &workers, &budget, NOW).await;
+    let run = async |port: &Files| {
+        fetch(&net, port, port.sources(), &signers, &workers, &budget, NOW).await
+    };
     assert!(matches!(run(&Files(&[])).await, Err(Error::NoSources)));
     let one = run(&Files(&[1])).await.unwrap().value;
     assert!(one.single_source);
@@ -592,10 +595,18 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
         assert!(futures::poll!(job).is_pending());
     }
     for sources in [&[1][..], &[1, 2][..]] {
-        let batch = fetch(&net(), &Files(sources), &[signer()], &workers, &budget, NOW)
-            .await
-            .unwrap()
-            .value;
+        let batch = fetch(
+            &net(),
+            &Files(sources),
+            Files(sources).sources(),
+            &[signer()],
+            &workers,
+            &budget,
+            NOW,
+        )
+        .await
+        .unwrap()
+        .value;
         assert_eq!(batch.len(), sources.len());
     }
     for class in [Class::Control, Class::Directory] {
@@ -626,7 +637,15 @@ async fn route_cutover_cancels_pending_download_and_releases_budget() {
     let workers = Workers::new(budget.clone()).unwrap();
     let net = net();
     let signers = [signer()];
-    let mut pending = std::pin::pin!(fetch(&net, &Files(&[4]), &signers, &workers, &budget, NOW));
+    let mut pending = std::pin::pin!(fetch(
+        &net,
+        &Files(&[4]),
+        vec![SourceId(4)],
+        &signers,
+        &workers,
+        &budget,
+        NOW,
+    ));
     tokio::select! {
         biased;
         _ = &mut pending => panic!("download should remain pending"),
@@ -723,4 +742,60 @@ fn the_end_record_is_found_from_the_end_when_data_and_comment_hold_its_signature
     let mut trailing = payload.clone();
     trailing.push(0);
     assert!(check_zip(&trailing).is_err());
+}
+
+#[test]
+fn each_pass_draws_its_own_order_of_every_source() {
+    let accepted: Vec<_> = (0..18).map(SourceId).collect();
+    let sim = Simulation::new(UNIX_EPOCH);
+    let mut env = sim.env(41);
+    let mut orders = HashSet::new();
+    let mut first = HashSet::new();
+    for _ in 0..64 {
+        let order = shuffled(accepted.clone(), &mut env);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, accepted);
+        first.insert(order[0]);
+        orders.insert(order);
+    }
+    // 64 draws of 18! orders: a repeat, or a first source that never
+    // changes, would mean the order is not drawn.
+    assert_eq!(orders.len(), 64);
+    assert!(first.len() > 1);
+    // Another router's draws give other orders.
+    let mut other = sim.env(42);
+    assert_ne!(
+        shuffled(accepted.clone(), &mut other),
+        shuffled(accepted.clone(), &mut sim.env(41))
+    );
+    // A failed source yields zeros; the draw still ends with every source.
+    let mut failed = crate::sim::Failed(sim.env(43));
+    let mut order = shuffled(accepted.clone(), &mut failed);
+    order.sort_unstable();
+    assert_eq!(order, accepted);
+    assert!(shuffled(Vec::new(), &mut env).is_empty());
+}
+
+#[test]
+fn a_draw_below_n_takes_each_value_equally_often() {
+    // Draws fed in turn, so each result can be named.
+    struct Words(Vec<u64>);
+    impl Env for Words {
+        fn now(&self) -> std::time::Instant {
+            unreachable!()
+        }
+        fn wall(&self) -> std::time::SystemTime {
+            unreachable!()
+        }
+        fn fill(&mut self, bytes: &mut [u8]) {
+            bytes.copy_from_slice(&self.0.remove(0).to_le_bytes());
+        }
+    }
+    // 2^64 mod 3 is 1: the one product with a low half of 0 is drawn again.
+    assert_eq!(below(&mut Words(vec![0, u64::MAX]), 3), 2);
+    assert_eq!(below(&mut Words(vec![1]), 3), 0);
+    assert_eq!(below(&mut Words(vec![u64::MAX / 3 + 1]), 3), 1);
+    assert_eq!(below(&mut Words(vec![u64::MAX]), 3), 2);
+    assert_eq!(below(&mut Words(vec![12345]), 1), 0);
 }

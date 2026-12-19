@@ -195,6 +195,7 @@ async fn a_change_answers_before_its_refresh_and_a_second_change_conflicts() {
                 id: SourceId(0),
                 kind: SourceKind::Https,
                 location: "https://seed.invalid/list".into(),
+                operator: None,
             }],
             ..Default::default()
         })

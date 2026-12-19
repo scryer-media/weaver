@@ -30,6 +30,10 @@ pub struct Source {
     pub id: SourceId,
     pub kind: SourceKind,
     pub location: String,
+    /// Who runs the source, as the accepted list declares it. Sources that
+    /// name one operator count as one toward a reseed pass; a source that
+    /// names none counts as its own.
+    pub operator: Option<String>,
 }
 
 #[derive(Clone)]
@@ -186,6 +190,11 @@ impl Source {
         if !(1..=2048).contains(&raw.len())
             || raw.trim() != raw
             || raw.chars().any(char::is_control)
+            || self.operator.as_deref().is_some_and(|operator| {
+                !(1..=64).contains(&operator.len())
+                    || operator.trim() != operator
+                    || operator.chars().any(char::is_control)
+            })
         {
             return Err(invalid());
         }
@@ -384,10 +393,13 @@ impl Bootstrap {
                 .is_none());
         }
         let cap = [Arg::I64((MAX_ENTRIES + 1) as i64)];
-        let sources = tx.fetch_all(
-            "SELECT source_id, kind, location FROM i2p_bootstrap_source ORDER BY position LIMIT {}",
-            &cap,
-        ).await?;
+        let sources = tx
+            .fetch_all(
+                "SELECT source_id, kind, location, operator FROM i2p_bootstrap_source
+                ORDER BY position LIMIT {}",
+                &cap,
+            )
+            .await?;
         if sources.len() != self.sources.len() {
             return Ok(false);
         }
@@ -395,6 +407,7 @@ impl Bootstrap {
             if row.i64("source_id")? != i64::from(source.id.0)
                 || row.text("kind")? != source.stored_kind()
                 || row.text("location")? != source.location
+                || row.opt_text("operator")? != source.operator
             {
                 return Ok(false);
             }
@@ -583,7 +596,7 @@ impl SqlRouterStore {
         let (sources, signers) = self
             .bootstrap_rows(
                 Some(
-                    "SELECT source_id, kind, location FROM i2p_bootstrap_source
+                    "SELECT source_id, kind, location, operator FROM i2p_bootstrap_source
                   ORDER BY position LIMIT {}",
                 ),
                 Some(SignerFields {
@@ -611,6 +624,7 @@ impl SqlRouterStore {
                         _ => return Err(invalid()),
                     },
                     location,
+                    operator: row.opt_text("operator").map_err(storage)?,
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -718,7 +732,7 @@ impl SqlRouterStore {
             .await
             .map_err(|_| io::Error::other("I2P list validation failed"))??
         };
-        // At most 128 and 96 binds. Validate and encode before taking the writer gate.
+        // At most 160 and 96 binds. Validate and encode before taking the writer gate.
         let mut sources = Vec::new();
         for (position, source) in accepted.sources.iter().enumerate() {
             sources.extend([
@@ -726,6 +740,7 @@ impl SqlRouterStore {
                 Arg::I64(position as i64),
                 Arg::Text(source.stored_kind().to_owned()),
                 Arg::Text(source.location.clone()),
+                Arg::OptText(source.operator.clone()),
             ]);
         }
         let mut signers = Vec::new();
@@ -763,12 +778,12 @@ impl SqlRouterStore {
                     tx.execute("DELETE FROM i2p_bootstrap_signer", &[]).await?;
                 }
                 if replaced && !sources.is_empty() {
-                    let values = std::iter::repeat_n("({}, {}, {}, {})", sources.len() / 4)
+                    let values = std::iter::repeat_n("({}, {}, {}, {}, {})", sources.len() / 5)
                         .collect::<Vec<_>>()
                         .join(",");
                     let sql = format!(
                         "INSERT INTO i2p_bootstrap_source
-                            (source_id, position, kind, location) VALUES {values}"
+                            (source_id, position, kind, location, operator) VALUES {values}"
                     );
                     tx.execute(&sql, sources).await?;
                 }
@@ -992,10 +1007,7 @@ impl SqlRouterStore {
     /// What accepting `entries` would do to each, in order. One read of at
     /// most `MAX_NAMES` keys, by primary key. The entries were checked by
     /// `Name::check`, so every error here is storage.
-    pub async fn list_changes(
-        &self,
-        entries: &[CheckedName],
-    ) -> io::Result<Vec<ListNameChange>> {
+    pub async fn list_changes(&self, entries: &[CheckedName]) -> io::Result<Vec<ListNameChange>> {
         if entries.len() > names::MAX_NAMES {
             return Err(invalid());
         }

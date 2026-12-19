@@ -567,7 +567,7 @@ impl Active<'_> {
                             )
                             .await;
                     }
-                    state.seed(self, ms, &signers)
+                    state.seed(self, env, ms, &signers)
                 }
                 if !state.parked(self.known()) {
                     state.explore(self, env, &mut dial)?;

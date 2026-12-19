@@ -18,7 +18,7 @@ use weaver_server_core::i2p_starter::MAX_BYTES;
 #[serde(deny_unknown_fields)]
 struct Document {
     version: u8,
-    sources: Bounded<String, 32>,
+    sources: Bounded<SourceEntry, 32>,
     #[serde(default, rename = "su3Base64", deserialize_with = "upload_text")]
     su3_base64: Option<String>,
     signers: Bounded<Fields<I2pSignerInput>, 32>,
@@ -28,6 +28,53 @@ struct Document {
 // Only an omitted upload selects HTTPS. Reject an explicit null.
 fn upload_text<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
+}
+
+/// A source is its HTTPS URL, or an object with `url` and `operator`, the
+/// label of who runs it. Sources that name one operator count as one; a
+/// source that names none counts as its own.
+struct SourceEntry {
+    url: String,
+    operator: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for SourceEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Labelled {
+            url: String,
+            operator: String,
+        }
+        struct Entry;
+        impl<'de> Visitor<'de> for Entry {
+            type Value = SourceEntry;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an HTTPS URL, or an object with url and operator")
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                url: &str,
+            ) -> std::result::Result<SourceEntry, E> {
+                Ok(SourceEntry {
+                    url: url.to_owned(),
+                    operator: None,
+                })
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<SourceEntry, A::Error> {
+                let Labelled { url, operator } =
+                    Labelled::deserialize(MapAccessDeserializer::new(map))?;
+                Ok(SourceEntry {
+                    url,
+                    operator: Some(operator),
+                })
+            }
+        }
+        d.deserialize_any(Entry)
+    }
 }
 
 // Struct deserialization can otherwise accept positional JSON arrays too.
@@ -174,11 +221,17 @@ impl Parsed {
                 Ok(bytes)
             })
             .transpose()?;
+        let (sources, operators): (Vec<_>, Vec<_>) = doc
+            .sources
+            .0
+            .into_iter()
+            .map(|entry| (entry.url, entry.operator))
+            .unzip();
         let accepted = I2pBootstrapInput {
-            sources: doc.sources.0,
+            sources,
             signers: doc.signers.0.into_iter().map(|Fields(v)| v).collect(),
         }
-        .with_upload(now, upload.as_deref())?;
+        .with_upload(&operators, now, upload.as_deref())?;
         if let Some(file) = upload.as_ref() {
             let trusted = accepted
                 .signers
@@ -259,7 +312,11 @@ impl Parsed {
                     fingerprint_sha256: hex::encode(Sha256::digest(s.modulus)),
                 })
                 .collect(),
-            names: self.names.into_iter().map(|n| n.into_entry().name).collect(),
+            names: self
+                .names
+                .into_iter()
+                .map(|n| n.into_entry().name)
+                .collect(),
         }
     }
 
@@ -394,6 +451,26 @@ mod tests {
                 source.location
             );
         }
+        // Every built-in source declares who runs it, and the hosts of one
+        // operator share the label: i2pd.xyz, skhron.eu and StormyCloud
+        // run two each.
+        let sources = &parsed.accepted.sources;
+        assert!(sources.iter().all(|s| s.operator.is_some()));
+        let operator = |host: &str| {
+            let source = sources.iter().find(|s| s.location.contains(host));
+            source.unwrap().operator.clone()
+        };
+        assert_eq!(
+            operator("reseed-fr.i2pd.xyz"),
+            operator("reseed-pl.i2pd.xyz")
+        );
+        assert_eq!(operator("sto01.i2p-reseed"), operator("waw01.i2p-reseed"));
+        assert_eq!(
+            operator("reseed.stormycloud.org"),
+            operator("reseed2.i2pgit.org")
+        );
+        let operators: HashSet<_> = sources.iter().map(|s| &s.operator).collect();
+        assert_eq!(operators.len(), I2PD_HOSTS - 3);
         assert_eq!(parsed.accepted.signers.len(), I2PD_SIGNERS);
         for signer in &parsed.accepted.signers {
             assert!(signer.trusted().is_ok(), "{}", signer.name);
@@ -482,6 +559,46 @@ mod tests {
             refusal(doc),
             ("INVALID_INPUT".into(), "I2P_DESTINATION_INVALID".into())
         );
+    }
+
+    #[test]
+    fn a_source_is_a_url_or_a_url_with_its_operator() {
+        let mut doc = fixture();
+        doc["sources"] = json!([
+            "https://seed.invalid/fetch",
+            {"url": "https://second.invalid/", "operator": "seed operator"},
+        ]);
+        let parsed = Parsed::parse(&doc.to_string(), UnixSeconds(0)).unwrap();
+        let sources = &parsed.accepted.sources;
+        assert_eq!(sources[0].operator, None);
+        assert_eq!(sources[1].location, "https://second.invalid/");
+        assert_eq!(sources[1].operator.as_deref(), Some("seed operator"));
+        assert_eq!(
+            parsed.preview(None).sources,
+            ["https://seed.invalid/fetch", "https://second.invalid/"]
+        );
+        for entry in [
+            json!({"url": "https://second.invalid/"}),
+            json!({"url": "https://second.invalid/", "operator": ""}),
+            json!({"url": "https://second.invalid/", "operator": " padded"}),
+            json!({"url": "https://second.invalid/", "operator": "x".repeat(65)}),
+            json!({"url": "https://second.invalid/", "operator": null}),
+            json!({"url": "https://second.invalid/", "operator": "a", "extra": 1}),
+            json!(["https://second.invalid/", "a"]),
+        ] {
+            let mut doc = fixture();
+            doc["sources"] = json!([entry]);
+            assert!(
+                Parsed::parse(&doc.to_string(), UnixSeconds(0)).is_err(),
+                "{entry}"
+            );
+        }
+        let twice = fixture().to_string().replace(
+            r#"["https://seed.invalid/fetch"]"#,
+            r#"[{"url":"https://second.invalid/","operator":"a","operator":"b"}]"#,
+        );
+        assert!(twice.contains(r#""operator":"a","operator":"b""#));
+        assert!(Parsed::parse(&twice, UnixSeconds(0)).is_err());
     }
 
     #[test]

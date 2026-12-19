@@ -67,7 +67,10 @@ CREATE TABLE i2p_bootstrap_source (
     source_id BIGINT PRIMARY KEY NOT NULL CHECK (source_id BETWEEN 0 AND 4294967295),
     position BIGINT UNIQUE NOT NULL CHECK (position BETWEEN 0 AND 31),
     kind TEXT NOT NULL CHECK (kind IN ('https','file')),
-    location TEXT NOT NULL CHECK (length(location) BETWEEN 1 AND 2048)
+    location TEXT NOT NULL CHECK (length(location) BETWEEN 1 AND 2048),
+    -- Who runs the source, as the list declares it. Sources that name one
+    -- operator count as one, and a source with none counts as its own.
+    operator TEXT CHECK (operator IS NULL OR length(operator) BETWEEN 1 AND 64)
 );
 
 CREATE TABLE i2p_bootstrap_signer (

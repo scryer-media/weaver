@@ -11,7 +11,7 @@ pub(crate) mod tests;
 pub use archive::{check_zip, envelope};
 
 use crate::{
-    Bootstrap, BootstrapError, Routed, RouterHash, RouterNet, SourceId,
+    Bootstrap, BootstrapError, Env, Routed, RouterHash, RouterNet, SourceId,
     budget::{Budget, Charge, Class},
     directory::Verified,
     worker::{self, Workers},
@@ -221,12 +221,44 @@ impl Batch {
     }
 }
 
+/// The accepted sources in the order one pass asks them, drawn afresh for
+/// each pass by an unbiased shuffle, so no source is the first asked by
+/// every router that accepted the same list.
+pub(crate) fn shuffled(mut sources: Vec<SourceId>, env: &mut impl Env) -> Vec<SourceId> {
+    for i in (1..sources.len()).rev() {
+        let j = below(env, i as u64 + 1);
+        sources.swap(i, j as usize);
+    }
+    sources
+}
+
+/// A uniform draw from `0..n`, for `n` at least 1. A product whose low
+/// half falls under `2^64 mod n` would favour the small results, so it
+/// is drawn again. The chance of that is under `n / 2^64` for each draw;
+/// only a source that repeats itself, such as one that failed and
+/// yields zeros, reaches the fourth draw, which is then kept.
+fn below(env: &mut impl Env, n: u64) -> u64 {
+    let floor = n.wrapping_neg() % n;
+    let mut product = 0;
+    for _ in 0..4 {
+        let mut bytes = [0; 8];
+        env.fill(&mut bytes);
+        product = u128::from(u64::from_le_bytes(bytes)) * u128::from(n);
+        if product as u64 >= floor {
+            break;
+        }
+    }
+    (product >> 64) as u64
+}
+
 /// Use one trusted signer set across all accepted sources. A route change
 /// cancels the current fetch or verification wait and discards the whole pass.
 /// Check the returned generation again before importing into the directory.
+/// `sources` are the port's sources in the order this pass asks them.
 pub(crate) async fn fetch(
     net: &dyn RouterNet,
     port: &dyn Bootstrap,
+    sources: Vec<SourceId>,
     signers: &[Signer],
     workers: &Workers,
     budget: &Budget,
@@ -236,7 +268,6 @@ pub(crate) async fn fetch(
     let initial = caps.borrow_and_update().clone();
     let generation = initial.generation;
     let changed = |c: &crate::Capabilities| c.route != initial.route || c.generation != generation;
-    let sources = port.sources();
     if sources.is_empty() {
         return Err(Error::NoSources);
     }

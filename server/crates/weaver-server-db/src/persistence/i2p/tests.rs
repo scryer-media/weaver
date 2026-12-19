@@ -642,6 +642,7 @@ async fn check_upload(s: &SqlRouterStore) {
             id: SourceId(0),
             kind: SourceKind::Upload,
             location: digest.clone(),
+            operator: None,
         }],
         signers: vec![Signer {
             name: "fixture".into(),
@@ -753,6 +754,7 @@ async fn check_sources(s: &SqlRouterStore) {
                 id: SourceId(n),
                 kind: SourceKind::Https,
                 location: format!("https://seed.invalid/source{n}"),
+                operator: None,
             })
             .collect(),
         signers: vec![Signer {
@@ -932,6 +934,7 @@ async fn check_accept_list(s: &SqlRouterStore) {
             id: SourceId(3),
             kind: SourceKind::Https,
             location: "https://seed.invalid/source".into(),
+            operator: None,
         }],
         signers: vec![Signer {
             name: "fixture".into(),
@@ -983,4 +986,30 @@ async fn check_accept_list(s: &SqlRouterStore) {
     let restored = s.bootstrap().await.unwrap();
     assert_eq!(restored.signers[0].name, "fixture");
     assert_eq!(restored.sources[0].location, "https://seed.invalid/source");
+    assert_eq!(restored.sources[0].operator, None);
+    // A source's declared operator is saved with it, and a new label is a
+    // new list.
+    let mut labelled = restored;
+    labelled.sources[0].operator = Some("seed operator".into());
+    assert!(matches!(
+        s.accept_with_upload(&labelled, Vec::new(), None)
+            .await
+            .unwrap(),
+        ListChange::Bootstrap
+    ));
+    let restored = s.bootstrap().await.unwrap();
+    assert_eq!(
+        restored.sources[0].operator.as_deref(),
+        Some("seed operator")
+    );
+    assert!(matches!(
+        s.accept_with_upload(&labelled, Vec::new(), None)
+            .await
+            .unwrap(),
+        ListChange::Unchanged
+    ));
+    for bad in ["", " padded", "\u{7}", "x".repeat(65).as_str()] {
+        labelled.sources[0].operator = Some(bad.into());
+        assert!(labelled.validate().is_err(), "{bad:?}");
+    }
 }

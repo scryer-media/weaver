@@ -98,6 +98,7 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
             id: SourceId(3),
             kind: SourceKind::Https,
             location: "https://seed.invalid/source".into(),
+            operator: None,
         }],
         signers: vec![Signer {
             name: "fixture".into(),

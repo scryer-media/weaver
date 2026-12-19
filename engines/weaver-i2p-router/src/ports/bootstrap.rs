@@ -23,8 +23,9 @@ pub trait Bootstrap: Send + Sync + 'static {
     /// operator accepts a list.
     fn sources(&self) -> Vec<SourceId>;
 
-    /// Paths or ports on one HTTPS host share one contribution to the
-    /// starter set. File sources remain independent operator choices.
+    /// Sources that declare one operator, and paths or ports on one HTTPS
+    /// host, share one contribution to the starter set. A source that
+    /// declares no operator and shares no host is its own.
     fn group(&self, source: SourceId) -> SourceId {
         source
     }

@@ -103,9 +103,16 @@ impl StateLoop {
         self.want(target);
         Ok(())
     }
-    pub(super) fn seed(&mut self, a: &mut Active<'_>, now_ms: u64, signers: &Arc<Vec<Signer>>) {
+    pub(super) fn seed(
+        &mut self,
+        a: &mut Active<'_>,
+        env: &mut impl Env,
+        now_ms: u64,
+        signers: &Arc<Vec<Signer>>,
+    ) {
         self.seeding = true;
-        let fetch = a.fetch_seed(now_ms, signers.clone());
+        let sources = bootstrap::shuffled(a.owner.port.sources(), env);
+        let fetch = a.fetch_seed(now_ms, signers.clone(), sources);
         self.links
             .jobs
             .push(Box::pin(async move { Event::Seed(fetch.await) }))

@@ -1047,6 +1047,7 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
             id: SourceId(1),
             kind: SourceKind::File,
             location: file.path().to_str().unwrap().into(),
+            operator: None,
         }],
         ..Default::default()
     };
