@@ -60,6 +60,8 @@ MARK_COLOR="$script_dir/weaver-mark-color.svg"
 MARK_DARK="$script_dir/weaver-mark-dark.svg"
 MARK_WHITE="$script_dir/weaver-mark-white.svg"
 LOCKUP_COLOR="$script_dir/weaver-lockup-color.svg"
+DOCUMENT="$script_dir/weaver-document.svg"
+DOCUMENT_SMALL="$script_dir/weaver-document-small.svg"
 
 # A copy of a source whose viewBox is its own ink box, cached per source.
 #
@@ -139,6 +141,29 @@ emit_icon() {
   magick "${frames[@]}" -type TrueColorAlpha -depth 8 -strip "$out"
 }
 
+# emit_document_icon <repo-relative output> <size>...
+#
+# The document icon for the files Weaver opens. Unlike the mark, the page
+# carries its own margins, so each frame is the whole canvas rather than the
+# ink. Below 32px the small drawing is used, with a heavier outline and a
+# larger mark.
+emit_document_icon() {
+  local out="$destination/$1"
+  shift
+  local frames=()
+  local size source
+  for size in "$@"; do
+    source="$DOCUMENT"
+    if [ "$size" -lt 32 ]; then
+      source="$DOCUMENT_SMALL"
+    fi
+    rsvg-convert -w "$size" -h "$size" "$source" -o "$work/document-$size.png"
+    frames+=("$work/document-$size.png")
+  done
+  mkdir -p "$(dirname "$out")"
+  magick "${frames[@]}" -type TrueColorAlpha -depth 8 -strip "$out"
+}
+
 web="apps/weaver-web/public"
 macos="server/app/weaver/resources/macos"
 windows="server/app/weaver/resources/windows"
@@ -202,6 +227,11 @@ emit "$MARK_WHITE" 36 94 none "$macos/menubar-dark@2x.png"
 # show.
 emit_icon "$MARK_COLOR" "$windows/weaver.ico" 16 20 24 32 40 48 64 96 128 256
 
+# The icon Explorer draws for the .nzb and .torrent files Weaver opens. The
+# installer places it beside the executables and names it from each file
+# type's registration.
+emit_document_icon "$windows/document.ico" 16 20 24 32 40 48 64 96 128 256
+
 # --- documentation ----------------------------------------------------------
 emit_to "$MARK_COLOR" 400 80 "#323232" "$work/hero.png"
 mkdir -p "$destination/docs/img"
@@ -238,5 +268,6 @@ if [ "$check_only" = true ]; then
 fi
 
 echo "regenerated the brand assets under $web, $macos, $windows and docs/img."
-echo "weaver.icns is derived from $web/app-icon-dark-512.png:"
+echo "weaver.icns is derived from $web/app-icon-dark-512.png, and document.icns from"
+echo "the weaver-document sources here:"
 echo "  packaging/macos/assets/generate-assets.sh"

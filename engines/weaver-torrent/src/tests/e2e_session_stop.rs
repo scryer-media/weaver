@@ -123,6 +123,10 @@ impl WatchedUdp {
 }
 
 impl SocketFactory for WatchedUdp {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,

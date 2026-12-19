@@ -704,6 +704,7 @@ async fn a_public_tracker_may_not_move_an_announce_to_a_private_address() {
             vec![vec![Tracker {
                 url: url.clone(),
                 named_by,
+                host: None,
             }]],
             clients.clone(),
             names,
@@ -754,6 +755,7 @@ async fn a_tracker_answering_at_its_local_address_may_move_an_announce_to_a_priv
         vec![vec![Tracker {
             url,
             named_by: NamedBy::Operator,
+            host: None,
         }]],
         clients.clone(),
         names,
@@ -814,6 +816,7 @@ async fn an_operators_tracker_resolved_at_the_exit_may_not_move_an_announce_to_a
         tiers: vec![vec![Tracker {
             url: url.clone(),
             named_by: NamedBy::Operator,
+            host: None,
         }]],
         stats: Box::new(()),
         force_interval: None,
@@ -921,7 +924,10 @@ async fn test_udp_tracker_hostname_through_custom_resolver() {
         tracker.send_to(&reply, from).await.unwrap();
     };
 
-    let (connection_id, ()) = tokio::join!(client.get_connection_id(addr), fake_tracker);
+    let (connection_id, ()) = tokio::join!(
+        client.get_connection_id(addr, super::RECEIVE_TIMEOUT),
+        fake_tracker
+    );
     assert_eq!(connection_id.unwrap(), CONNECTION_ID);
     token.cancel();
 }
@@ -1676,16 +1682,31 @@ mod golden {
             r = rx.wait_for(|a| a.iter().all(|a| a.last.is_some())) => { r.unwrap(); }
         }
         drop(peers);
+        // Every datagram up to the `stopped` announce (event 3, at bytes
+        // 80..84), as the tracker reads them, with no deadline: the
+        // `stopped` bound cannot decide what was heard.
+        let mut datagrams = Vec::new();
+        loop {
+            let datagram = heard.recv().await.expect("the tracker serves on");
+            let stopped_announce = datagram.len() >= 84 && datagram[80..84] == 3u32.to_be_bytes();
+            datagrams.push(datagram);
+            if stopped_announce {
+                break;
+            }
+        }
         stopped.wait_idle().await;
         serve.abort();
         token.cancel();
+        while let Ok(datagram) = heard.try_recv() {
+            datagrams.push(datagram);
+        }
 
         let mut connect = Vec::new();
         connect.extend_from_slice(&CONNECTION_ID_MAGIC.to_be_bytes());
         connect.extend_from_slice(&ACTION_CONNECT.to_be_bytes());
         connect.extend_from_slice(&[0; 4]); // transaction id, masked
         let mut announces = Vec::new();
-        while let Ok(mut datagram) = heard.try_recv() {
+        for mut datagram in datagrams {
             datagram[12..16].fill(0);
             if datagram.len() == 16 {
                 assert_eq!(datagram, connect);

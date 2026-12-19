@@ -23,6 +23,7 @@ use crate::{
     Error,
     connection_slots::{ConnectionSlot, ConnectionSlots},
     limits::LimitKind,
+    link_poll::{First, first_of},
     peer_connection::{
         AnswerBacklog, DEFAULT_CONNECT_TIMEOUT, PeerConnection, PeerConnectionOptions, Resumed,
         WriterRequest,
@@ -215,6 +216,8 @@ impl TorrentStateLive {
             disk: Default::default(),
             upload: Default::default(),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.cancellation_token.child_token(),
             client_name_and_version: self.shared.client_name_and_version().to_owned(),
         }));
@@ -259,14 +262,16 @@ impl TorrentStateLive {
             self.shared.spawner.clone(),
             self.shared.connector.clone(),
         );
-        let requester = handler.task_peer_chunk_requester();
-        let replaced = self.link_replaced(handler.addr, handler.connection);
-
-        let res = tokio::select! {
-            biased;
-            () = replaced => Ok(()),
-            r = requester => {r}
-            r = peer_connection.manage_peer_resumed(rx, checked_peer, resumed) => {r.map(drop)}
+        let res = {
+            let requester = std::pin::pin!(handler.task_peer_chunk_requester());
+            let replaced = std::pin::pin!(self.link_replaced(handler.addr, handler.connection));
+            let managed =
+                std::pin::pin!(peer_connection.manage_peer_resumed(rx, checked_peer, resumed));
+            match first_of(replaced, requester, managed).await {
+                First::A(()) => Ok(()),
+                First::B(r) => r,
+                First::C(r) => r.map(drop),
+            }
         };
 
         match res {
@@ -324,6 +329,8 @@ impl TorrentStateLive {
             disk: Default::default(),
             upload: Default::default(),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: state.cancellation_token.child_token(),
             client_name_and_version: state.shared.client_name_and_version().to_owned(),
         };
@@ -353,16 +360,16 @@ impl TorrentStateLive {
                     .instrument(debug_span!("chunk_requester"))
             );
             tokio::pin!(requester);
-            let connecting = aframe!(
+            let connecting = std::pin::pin!(aframe!(
                 peer_connection
                     .connect_outgoing()
                     .instrument(debug_span!("peer_connection"))
-            );
-            tokio::select! {
-                biased;
-                () = &mut replaced => Ran::Ended(Ok(())),
-                r = &mut requester => Ran::Ended(r),
-                r = connecting => match r {
+            ));
+            let first = first_of(replaced.as_mut(), requester.as_mut(), connecting).await;
+            match first {
+                First::A(()) => Ran::Ended(Ok(())),
+                First::B(r) => Ran::Ended(r),
+                First::C(r) => match r {
                     // A uTP stream runs on a thread of its own: the
                     // connection moves there, so the stream and the peer
                     // that reads and writes it hand bytes to one another
@@ -372,16 +379,15 @@ impl TorrentStateLive {
                     }
                     Ok(connected) => {
                         let rx = rx.take().expect("the connection's queue is taken once");
-                        let managed = aframe!(
+                        let managed = std::pin::pin!(aframe!(
                             peer_connection
                                 .manage_connected(connected, rx)
                                 .instrument(debug_span!("peer_connection"))
-                        );
-                        Ran::Ended(tokio::select! {
-                            biased;
-                            () = &mut replaced => Ok(()),
-                            r = &mut requester => r,
-                            r = managed => r,
+                        ));
+                        Ran::Ended(match first_of(replaced, requester, managed).await {
+                            First::A(()) => Ok(()),
+                            First::B(r) => r,
+                            First::C(r) => r,
                         })
                     }
                     Err(e) => Ran::Ended(Err(e)),
@@ -405,23 +411,24 @@ impl TorrentStateLive {
         let moved = async move {
             let _token_guard = token_guard;
             let _held = _held;
-            let replaced = run.link_replaced(addr, connection);
             let peer_connection = run.outgoing_connection(addr, &handler, options, transports);
-            let requester = aframe!(
-                handler
-                    .task_peer_chunk_requester()
-                    .instrument(debug_span!("chunk_requester"))
-            );
-            let managed = aframe!(
-                peer_connection
-                    .manage_connected(connected, rx)
-                    .instrument(debug_span!("peer_connection"))
-            );
-            let res = tokio::select! {
-                biased;
-                () = replaced => Ok(()),
-                r = requester => r,
-                r = managed => r,
+            let res = {
+                let replaced = std::pin::pin!(run.link_replaced(addr, connection));
+                let requester = std::pin::pin!(aframe!(
+                    handler
+                        .task_peer_chunk_requester()
+                        .instrument(debug_span!("chunk_requester"))
+                ));
+                let managed = std::pin::pin!(aframe!(
+                    peer_connection
+                        .manage_connected(connected, rx)
+                        .instrument(debug_span!("peer_connection"))
+                ));
+                match first_of(replaced, requester, managed).await {
+                    First::A(()) => Ok(()),
+                    First::B(r) => r,
+                    First::C(r) => r,
+                }
             };
             drop(peer_connection);
             peer_ended(handler, res)

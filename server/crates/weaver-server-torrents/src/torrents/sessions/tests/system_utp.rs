@@ -60,6 +60,10 @@ impl NotingKernel {
 }
 
 impl SocketFactory for NotingKernel {
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        self.kernel.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,

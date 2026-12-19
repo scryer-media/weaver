@@ -599,6 +599,9 @@ pub struct Dialed {
     pub peer: Option<SocketAddr>,
     pub source: Option<SocketAddr>,
     pub setup: Option<SetupHandle>,
+    // The stream's read mark, when its bytes reach a socket that takes one
+    // unchanged.
+    pub read_mark: Option<crate::ReadMark>,
 }
 impl Dialed {
     // Preserve outcome ownership when adapting a pipe to a tunnel consumer.
@@ -1016,10 +1019,10 @@ pub trait Dialer: Send + Sync {
         None
     }
     // The I2P leg a dial through this stage ends at, when it ends at one:
-    // the hop at the top of its path, as `inbound` finds it.
-    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
-        None
-    }
+    // the hop at the top of its path, as `inbound` finds it. Every stage
+    // says: a stage that wraps another answers as it does, so no wrapper
+    // drops the leg's I2P.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>>;
     // A datagram socket a direct leg's consumer sends from itself, bound on
     // this stage's egress at `local`'s port. Only an egress binds one: past
     // a proxy, the consumer's datagrams ride the stage.
@@ -1225,6 +1228,7 @@ impl Egress {
             peer: Some(peer),
             source,
             setup: None,
+            read_mark: None,
         })
     }
 }
@@ -1240,6 +1244,10 @@ impl UdpSocketFactory for Egress {
 
 #[async_trait::async_trait]
 impl Dialer for Egress {
+    // An egress is no I2P leg.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
         let endpoint = matches!(target.purpose, Purpose::ProxyEndpoint { .. });
@@ -1441,6 +1449,10 @@ impl TransportHop {
 
 #[async_trait::async_trait]
 impl Dialer for TransportHop {
+    // A dial through a proxy hop ends at the proxy, as `inbound` finds no listener here.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let endpoint = Target {
             host: self.spec.host.clone(),
@@ -1516,7 +1528,16 @@ impl Dialer for TransportHop {
             match negotiated {
                 Ok(()) => {
                     // A negotiated socket carries proxy framing and cannot use NNTP's raw TCP fast path.
-                    dialed.stream = DialedStream::Tunnel(dialed.stream.into_tunnel());
+                    // Past the negotiation its bytes are the destination's
+                    // as they came, so the socket takes the stream's mark.
+                    dialed.stream = match dialed.stream {
+                        DialedStream::Socket(socket) => {
+                            let (socket, mark) = crate::marked(socket);
+                            dialed.read_mark = mark;
+                            DialedStream::Tunnel(socket)
+                        }
+                        stream => DialedStream::Tunnel(stream.into_tunnel()),
+                    };
                     dialed.path.proxies.push(self.id);
                     if let Ok(ip) = destination.parse() {
                         record::connected(&target.host, ip);
@@ -1621,9 +1642,8 @@ pub struct InnerTransport {
     pub names: Arc<NamesSlot>,
 }
 
-#[async_trait::async_trait]
-impl EndpointTransport for InnerTransport {
-    async fn connect(&self, host: &str, port: u16) -> Result<EndpointStream, TunnelError> {
+impl InnerTransport {
+    async fn dial(&self, host: &str, port: u16) -> Result<Dialed, TunnelError> {
         let target = Target {
             host: host.into(),
             port,
@@ -1644,16 +1664,54 @@ impl EndpointTransport for InnerTransport {
                 error => TunnelError::Engine(error.to_string()),
             })?;
         *self.connected.lock().expect("inner path") =
-            Some((dialed.path, dialed.peer, dialed.source));
-        Ok(EndpointStream {
-            source: dialed.source,
-            stream: Box::new(OutcomeStream::new(
-                dialed.stream,
-                dialed.outcome,
-                None,
-                None,
-            )),
-        })
+            Some((dialed.path.clone(), dialed.peer, dialed.source));
+        Ok(dialed)
+    }
+}
+
+fn endpoint_stream(
+    stream: DialedStream,
+    outcome: Arc<ConnectionOutcome>,
+    source: Option<SocketAddr>,
+) -> EndpointStream {
+    EndpointStream {
+        source,
+        stream: Box::new(OutcomeStream::new(stream, outcome, None, None)),
+    }
+}
+
+#[async_trait::async_trait]
+impl EndpointTransport for InnerTransport {
+    async fn connect(&self, host: &str, port: u16) -> Result<EndpointStream, TunnelError> {
+        let dialed = self.dial(host, port).await?;
+        Ok(endpoint_stream(
+            dialed.stream,
+            dialed.outcome,
+            dialed.source,
+        ))
+    }
+    // The stage beneath hands its stream on as it came: a socket takes the
+    // stream's mark, and a stream that has one keeps it.
+    async fn connect_marked(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<(EndpointStream, Option<crate::ReadMark>), TunnelError> {
+        let Dialed {
+            stream,
+            outcome,
+            source,
+            read_mark,
+            ..
+        } = self.dial(host, port).await?;
+        let (stream, mark) = match stream {
+            DialedStream::Socket(socket) => {
+                let (socket, mark) = crate::marked(socket);
+                (DialedStream::Tunnel(socket), mark)
+            }
+            stream => (stream, read_mark),
+        };
+        Ok((endpoint_stream(stream, outcome, source), mark))
     }
 }
 
@@ -2077,7 +2135,7 @@ impl SessionHop {
                     .await
                     .map_err(|error| DialError::hop(self.id, error))?;
                 match open.await {
-                    Ok(peer) => Ok(peer.stream.into_tunnel()),
+                    Ok(peer) => Ok((peer.stream.into_tunnel(), peer.read_mark)),
                     Err(DialError::Egress(error)) => {
                         let source = error.downcast::<TunnelError>().unwrap_or_else(|_| {
                             TunnelError::Engine("I2P session unavailable".into())
@@ -2096,7 +2154,7 @@ impl SessionHop {
                     // Reserve part of the remaining budget for every other address.
                     connected = tokio::time::timeout(
                         remaining() / (destinations.len() - index) as u32,
-                        provider.dial_sized(
+                        provider.dial_marked(
                             destination,
                             target.port,
                             outcome.clone(),
@@ -2125,10 +2183,10 @@ impl SessionHop {
         // A wait on a session that answered lately is the destination's, and
         // says nothing new of the session.
         let waited = matches!(&connected, Err(error) if ran_out(error)) && self.failure.alive();
-        let stream = match connected {
-            Ok(stream) => {
+        let (stream, read_mark) = match connected {
+            Ok(opened) => {
                 self.failure.clear();
-                stream
+                opened
             }
             Err(error) => {
                 let error = if waited {
@@ -2199,6 +2257,7 @@ impl SessionHop {
             peer,
             source,
             setup: None,
+            read_mark,
         })
     }
 }

@@ -184,11 +184,12 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
         // The state is read off the last outcome; an announce in flight is
         // told apart by `updating`.
         status: match last.map(|last| last.result.as_ref()) {
+            _ if announce.unannounced.is_some() => TrackerStatus::Unsupported,
             None => TrackerStatus::NotContacted,
             Some(Ok(_)) => TrackerStatus::Working,
             Some(Err(error)) => match error.kind {
                 AnnounceErrorKind::Refused => TrackerStatus::TrackerError,
-                AnnounceErrorKind::Skipped => TrackerStatus::Unreachable,
+                AnnounceErrorKind::Skipped | AnnounceErrorKind::NoI2p => TrackerStatus::Unreachable,
                 AnnounceErrorKind::UnknownI2pName | AnnounceErrorKind::Failed => {
                     TrackerStatus::NotWorking
                 }
@@ -286,27 +287,24 @@ pub fn trackers(
             })
             .collect()
     } else {
-        // The run names a tracker by its parsed URL. A URL listed twice is
-        // in the tier, and as whoever, it was first listed in.
-        let mut tiers: HashMap<String, (u32, NamedBy)> = HashMap::with_capacity(listed.len());
+        // The run names a tracker by its URL as `tracker_url` reads it, and
+        // is listed by the URL the torrent lists. A URL listed twice is in
+        // the tier, and as whoever, it was first listed in.
+        let mut tiers: HashMap<String, TrackerEntry> = HashMap::with_capacity(listed.len());
         for entry in listed {
-            if let Ok(url) = weaver_torrent::Url::parse(&entry.url) {
-                tiers
-                    .entry(url.into())
-                    .or_insert((entry.tier, entry.named_by));
+            if let Ok(url) = weaver_torrent::tracker_url(&entry.url) {
+                tiers.entry(url.into()).or_insert(entry);
             }
         }
         announces
             .iter()
-            .map(|announce| {
-                let (tier, named_by) = tiers
-                    .get(announce.url.as_str())
-                    .copied()
-                    .unwrap_or((0, NamedBy::Torrent));
-                TorrentTracker {
-                    named_by,
-                    ..tracker_view(tier, announce)
-                }
+            .map(|announce| match tiers.get(announce.url.as_str()) {
+                Some(entry) => TorrentTracker {
+                    url: entry.url.clone(),
+                    named_by: entry.named_by,
+                    ..tracker_view(entry.tier, announce)
+                },
+                None => tracker_view(0, announce),
             })
             .collect()
     };
@@ -320,7 +318,10 @@ pub fn trackers(
 /// Who resolves the host `url` names, on a route whose names `names`
 /// resolves: no one for an address, which is dialled as it stands.
 pub fn resolved_by(url: &str, names: Option<ResolvedBy>) -> Option<ResolvedBy> {
-    let host = weaver_torrent::Url::parse(url).ok()?.host_str()?.to_owned();
+    let host = weaver_torrent::tracker_url(url)
+        .ok()?
+        .host_str()?
+        .to_owned();
     let address = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -711,6 +712,7 @@ mod tests {
             last: last.map(|result| LastAnnounce { at, result }),
             fails,
             next_announce: next,
+            unannounced: None,
         }
     }
 
@@ -790,6 +792,7 @@ mod tests {
             (AnnounceErrorKind::Skipped, TrackerStatus::Unreachable),
             (AnnounceErrorKind::UnknownI2pName, TrackerStatus::NotWorking),
             (AnnounceErrorKind::Failed, TrackerStatus::NotWorking),
+            (AnnounceErrorKind::NoI2p, TrackerStatus::Unreachable),
         ] {
             let failed = tracker_view(0, &announce(false, Some(Err(refused(kind)))));
             assert_eq!(failed.status, status);
@@ -805,6 +808,42 @@ mod tests {
                 (None, None, Some(1_017_000), 1)
             );
         }
+    }
+
+    // A tracker the run lists and never announces to, such as UDP to a
+    // tracker on I2P, keeps its tier and reads as unsupported.
+    #[test]
+    fn a_tracker_never_announced_to_is_listed_as_unsupported() {
+        let entry = |tier, url: &str| TrackerEntry {
+            tier,
+            url: url.into(),
+            named_by: NamedBy::Torrent,
+        };
+        let http = "http://tracker.i2p/announce";
+        let udp = "udp://tracker.i2p:6969/announce";
+        let listed = vec![entry(0, udp), entry(1, http)];
+        let announces = [
+            TrackerAnnounce {
+                url: http.into(),
+                ..announce(false, Some(Ok(accepted(1800, 60))))
+            },
+            TrackerAnnounce {
+                url: udp.into(),
+                unannounced: Some(weaver_torrent::Unannounced::UnsupportedProtocol),
+                ..Default::default()
+            },
+        ];
+        let shown: Vec<_> = trackers(listed, &announces, None)
+            .into_iter()
+            .map(|t| (t.tier, t.url, t.status, t.updating, t.fails))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (0, udp.to_owned(), TrackerStatus::Unsupported, false, 0),
+                (1, http.to_owned(), TrackerStatus::Working, false, 0),
+            ]
+        );
     }
 
     #[test]
@@ -942,8 +981,9 @@ mod tests {
             ]
         );
 
-        // The run names each tracker by its parsed URL, and one the torrent
-        // does not list came with its magnet.
+        // The run names each tracker by its parsed URL, and lists it as the
+        // torrent lists it; one the torrent does not list came with its
+        // magnet.
         let run = [
             TrackerAnnounce {
                 url: "udp://backup.invalid:80".into(),
@@ -979,7 +1019,7 @@ mod tests {
                     false,
                     NamedBy::Torrent
                 ),
-                (0, "http://tracker.invalid/".into(), true, NamedBy::Torrent),
+                (0, "http://tracker.invalid".into(), true, NamedBy::Torrent),
                 (
                     1,
                     "udp://backup.invalid:80".into(),
@@ -1020,7 +1060,7 @@ mod tests {
         let tiers: Vec<(String, u32, NamedBy)> = listed
             .iter()
             .filter_map(|entry| {
-                let url = weaver_torrent::Url::parse(&entry.url).ok()?.into();
+                let url = weaver_torrent::tracker_url(&entry.url).ok()?.into();
                 Some((url, entry.tier, entry.named_by))
             })
             .collect();

@@ -278,6 +278,10 @@ struct NoI2p {
 }
 
 impl SocketFactory for NoI2p {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -368,16 +372,11 @@ async fn a_torrent_on_i2p_moved_to_a_route_without_i2p_reaches_nothing() {
         rows.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
         vec![TRACKER]
     );
+    // The route has no I2P, which is not the wait for a destination.
+    let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
     assert_eq!(
-        rows[0]
-            .last
-            .as_ref()
-            .unwrap()
-            .result
-            .as_ref()
-            .unwrap_err()
-            .message,
-        "waiting for an I2P destination to announce"
+        (error.kind, error.message.as_str()),
+        (crate::AnnounceErrorKind::NoI2p, "the route has no I2P")
     );
     assert!(clients.asked.lock().is_empty());
     let live = handle.live().unwrap();
@@ -506,4 +505,64 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
         task_a.abort();
         task_b.abort();
     }
+}
+
+// An I2P stream is encrypted by I2P, so the connection we make over it
+// opens with the plain BitTorrent handshake under every encryption policy,
+// Require and Prefer included: a peer that reads the first bytes for the
+// protocol string (i2psnark bans a destination whose first bytes are not
+// it) reads it on every link we open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_we_make_over_i2p_opens_with_the_plain_handshake_under_every_policy() {
+    use crate::mse::EncryptionPolicy;
+    let net = FakeI2p::default();
+    let probe = net.endpoint(3);
+    let probe_hash = probe.hash().unwrap();
+    let (tracker_addr, tracker_task) = tracker(probe_hash).await;
+    for (seed, policy) in [
+        (4, EncryptionPolicy::Require),
+        (5, EncryptionPolicy::Prefer),
+        (6, EncryptionPolicy::Allow),
+    ] {
+        let leecher_end = net.endpoint(seed);
+        let route = Arc::new(I2pRoute {
+            endpoint: Arc::clone(&leecher_end),
+            connect_tcp: AtomicUsize::new(0),
+        });
+        let clients = Arc::new(ToTracker {
+            tracker: tracker_addr,
+            asked: Mutex::default(),
+        });
+        let dir = TempDir::new().unwrap();
+        let leecher = session(&dir, &route, &clients).await;
+        leecher.set_encryption(policy);
+        let torrent = TestTorrent::new("e2e_i2p_plain_first_bytes", 16 * 1024, 1024)
+            .await
+            .unwrap();
+        let fetched = MemoryStorageFactory::default();
+        let _leeching = add(
+            &leecher,
+            &torrent,
+            &fetched,
+            AddTorrentOptions {
+                trackers: Some(vec![TRACKER.to_owned()]),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // A link a session of an earlier policy made may still be queued.
+        let (mut read, _write) = loop {
+            let (halves, from) = probe.accept().await.unwrap();
+            if Some(from) == leecher_end.hash() {
+                break halves;
+            }
+        };
+        let mut first = [0; 20];
+        read.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"\x13BitTorrent protocol", "{policy:?}");
+
+        leecher.stop().await;
+    }
+    tracker_task.abort();
 }

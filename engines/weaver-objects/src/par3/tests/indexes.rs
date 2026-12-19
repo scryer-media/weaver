@@ -12,10 +12,11 @@ use par3_rs::Fingerprint;
 use par3_rs::layout::{BlockLayout, FileLayout};
 use par3_rs::runtime::ExecutionOptions;
 use weaver_graph::recovery::MemberAccess;
-use weaver_graph::{ByteRange, Member, MemberId, Namespace, ObjectId, Provenance};
+use weaver_graph::{ByteRange, MemberId, Namespace, ObjectId, Provenance};
 
+use super::super::binding::Binding;
 use super::super::identity::{self, Eligible, eligible};
-use super::super::{ByName, Described, Fitting, Par3, Unnamed, absent, by_name, scan, sets};
+use super::super::{Fitting, Par3, Unnamed, absent, scan, sets};
 use crate::testing::{Store, par3_set, payload};
 
 // A small deterministic generator, so every shape is the same on every run.
@@ -31,32 +32,31 @@ impl Seeded {
     }
 }
 
-fn as_described(files: &[(String, String, u64)]) -> Vec<Described<'_>> {
-    files
-        .iter()
-        .map(|(path, name, size)| Described {
-            path,
-            name,
-            size: *size,
-        })
-        .collect()
-}
-
 const OWN: ObjectId = ObjectId(11);
 
-fn others<'n>(namespace: &'n Namespace) -> impl Fn() -> std::vec::IntoIter<&'n Member> + 'n {
-    move || {
-        namespace
-            .members()
-            .filter(|member| member.bound_to != Some(OWN))
-            .collect::<Vec<_>>()
-            .into_iter()
+// Binding as a whole bind first finds it: every file read, every member
+// weighed once, and each path asked what binds it. What it looked at.
+fn bind_whole(files: &[(String, String, u64)], namespace: &Namespace) -> (Binding, usize) {
+    let mut binding = Binding::default();
+    binding.read(
+        files
+            .iter()
+            .map(|(path, name, size)| (path.as_str(), name.as_str(), *size)),
+    );
+    let mut keys = BTreeSet::new();
+    for member in namespace.members() {
+        binding.weigh(namespace, OWN, member.id, &mut keys);
     }
+    let bound = files
+        .iter()
+        .filter(|(path, _, _)| binding.answer(path).0.is_some())
+        .count();
+    (binding, bound)
 }
 
 // With as many members as files, each named by a file's path, by its bare
-// name or by neither, those named are bound, and the index looks at each
-// file and member a bounded number of times.
+// name or by neither, those named are bound, and each member is weighed
+// once.
 #[test]
 fn par3_binding_by_name_grows_with_the_files_and_members_not_their_product() {
     let case = |n: u64| {
@@ -76,24 +76,14 @@ fn par3_binding_by_name_grows_with_the_files_and_members_not_their_product() {
                 .coverage
                 .write(ByteRange::new(0, 100 + at % 7), Provenance::Fresh);
         }
-        let described = as_described(&files);
-        let mut work = 0;
-        let ByName { bound, .. } = by_name(&described, others(&namespace), &mut work);
-        assert_eq!(
-            bound.len() as u64,
-            (0..n).filter(|at| at % 3 != 2).count() as u64
-        );
-        work
+        let (binding, bound) = bind_whole(&files, &namespace);
+        assert_eq!(bound as u64, (0..n).filter(|at| at % 3 != 2).count() as u64);
+        assert_eq!(binding.weighed, n);
     };
-    let small_work = case(64);
-    let large_work = case(256);
-    // Four times the files and members: the index takes four times the
-    // looks.
-    assert!(large_work <= 4 * small_work, "{small_work} -> {large_work}");
-    // Thousands of files and members none of whose names answer: each is
-    // looked at no more than twice: each file once for the names it
-    // answers to and once to bind, each member once for its name and once
-    // to find it unnamed.
+    case(64);
+    case(256);
+    // Thousands of files and members none of whose names answer: none
+    // binds, and each member is weighed once.
     let n = 4_096;
     let files: Vec<(String, String, u64)> = (0..n)
         .map(|at| (format!("{at}.bin"), format!("{at}.bin"), 100))
@@ -102,9 +92,9 @@ fn par3_binding_by_name_grows_with_the_files_and_members_not_their_product() {
     for at in 0..n {
         namespace.announce(&format!("{at:016x}"), Some(100));
     }
-    let mut work = 0;
-    by_name(&as_described(&files), others(&namespace), &mut work);
-    assert_eq!(work, 4 * n, "{work} looks for {n} files and members");
+    let (binding, bound) = bind_whole(&files, &namespace);
+    assert_eq!(bound, 0);
+    assert_eq!(binding.weighed, n);
 }
 
 // With as many unnamed members as files, none of them fitting, every file

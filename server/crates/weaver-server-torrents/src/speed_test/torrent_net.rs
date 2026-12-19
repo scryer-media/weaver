@@ -603,6 +603,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Path {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
             Err(DialError::Skipped("names only".into()))
         }
@@ -636,6 +639,10 @@ mod tests {
     struct Held(Arc<()>);
 
     impl SocketFactory for Held {
+        // The leg reaches no I2P.
+        fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
+            None
+        }
         fn tcp_room(&self) -> TcpRoom {
             TcpRoom::Crowded(weaver_torrent::network::TcpWant::new(self.0.clone()))
         }

@@ -56,6 +56,7 @@ pub use provider::{
     ED25519_ONLY_PRIVATE_KEY_MESSAGE, NoopTunnelObserver, TunnelObserver, TunnelProvider,
     TunnelSpec, TunnelStream,
 };
+pub use proxy_tunnels::{ReadMark, marked};
 pub use ssh::{SshTunnelProvider, validate_private_key};
 pub use wireguard::{
     DEFAULT_WIREGUARD_KEEPALIVE, DEFAULT_WIREGUARD_MTU, IpCidr, MAX_WIREGUARD_MTU,

@@ -380,6 +380,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Beneath {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
             Err(DialError::Skipped("beneath".into()))
         }

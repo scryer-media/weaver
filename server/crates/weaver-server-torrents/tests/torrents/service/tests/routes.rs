@@ -872,6 +872,14 @@ async fn a_new_listen_port_reaches_the_route_without_waiting_for_the_tick() {
     let before = session_of(&rig.service, job_id).await;
     assert_eq!(before.listen_addr().map(|listen| listen.port()), Some(6881));
 
+    // The clock stands still until the turn is seen: a task on the blocking
+    // pool keeps the paused clock from moving on its own while the turn
+    // waits on its sockets, so the tick's interval cannot come due, and a
+    // turn that runs was woken.
+    let (release, still) = std::sync::mpsc::channel::<()>();
+    let clock_held = tokio::task::spawn_blocking(move || {
+        let _ = still.recv();
+    });
     let changed = tokio::time::Instant::now();
     let base = *ticks.borrow_and_update();
     let mut settings = rig.service.settings();
@@ -879,6 +887,8 @@ async fn a_new_listen_port_reaches_the_route_without_waiting_for_the_tick() {
     rig.service.set_settings(settings).await;
     ticks.wait_for(|ticks| *ticks > base).await.unwrap();
     assert!(tokio::time::Instant::now() < changed + TICK);
+    release.send(()).unwrap();
+    clock_held.await.unwrap();
     let after = session_of(&rig.service, job_id).await;
     assert!(!Arc::ptr_eq(&before, &after));
     assert_eq!(
@@ -1031,6 +1041,10 @@ struct Watched {
 }
 
 impl weaver_torrent::SocketFactory for Watched {
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: std::net::SocketAddr,

@@ -15,6 +15,8 @@ pub mod setup;
 pub use weaver_server_db::persistence::sql_runtime;
 pub(crate) mod sql_services;
 pub(crate) mod sqlite_writer;
+#[cfg(any(test, feature = "test-support"))]
+pub use weaver_server_db::persistence::test_postgres;
 pub(crate) mod wal_checkpoint;
 
 pub use connection::ArchiveNews;

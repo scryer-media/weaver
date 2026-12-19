@@ -177,7 +177,9 @@ DHT and local discovery), `FETCH_WAITING` (no peer named that may serve it).
 
 Tracker `status`: `NOT_CONTACTED`, `WORKING`, `NOT_WORKING`,
 `TRACKER_ERROR` (the tracker answered with an error; see `message`),
-`UNREACHABLE`, `DISABLED`. `fails` counts failures in a row.
+`UNREACHABLE`, `DISABLED`, `UNSUPPORTED` (listed, never announced to: the
+route speaks no protocol for its URL, such as UDP to a tracker on I2P).
+`fails` counts failures in a row.
 
 A private torrent uses its trackers only: no DHT, no peer exchange, no local
 discovery. For the others, Settings → Torrents has a **DHT**, **PEX** and

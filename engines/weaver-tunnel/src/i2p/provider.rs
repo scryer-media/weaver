@@ -32,7 +32,7 @@ use super::{
     sam::{self, Connection, SamError},
 };
 use crate::{
-    TunnelError, TunnelProvider, TunnelStream,
+    ReadMark, TunnelError, TunnelProvider, TunnelStream,
     bridge::ConnectionOutcome,
     endpoint::{DatagramSocket, EndpointTransport},
     pipe::{
@@ -335,6 +335,13 @@ impl I2pTunnelProvider {
         &self,
         destination: &Destination,
     ) -> Result<Box<dyn TunnelStream>, TunnelError> {
+        Ok(Box::new(self.connect_stream(destination).await?))
+    }
+
+    pub(super) async fn connect_stream(
+        &self,
+        destination: &Destination,
+    ) -> Result<I2pStream, TunnelError> {
         self.shared.connect(destination.as_base64(), 0).await
     }
 
@@ -344,6 +351,13 @@ impl I2pTunnelProvider {
         &self,
         hash: DestinationHash,
     ) -> Result<Box<dyn TunnelStream>, TunnelError> {
+        Ok(Box::new(self.connect_hash_stream(hash).await?))
+    }
+
+    pub(super) async fn connect_hash_stream(
+        &self,
+        hash: DestinationHash,
+    ) -> Result<I2pStream, TunnelError> {
         self.shared.connect(&hash.b32_host(), 0).await
     }
 }
@@ -417,11 +431,13 @@ impl Shared {
         }
     }
 
-    // A bridge connection past its HELLO.
-    async fn open(&self) -> Result<Connection, TunnelError> {
-        let opened = self
+    // A bridge connection past its HELLO, and the read mark of the stream
+    // it reaches the bridge by, which a STREAM CONNECT or ACCEPT on it
+    // makes the I2P stream's own.
+    async fn open(&self) -> Result<(Connection, Option<ReadMark>), TunnelError> {
+        let (opened, mark) = self
             .transport
-            .connect(&self.bridge.host, self.bridge.port)
+            .connect_marked(&self.bridge.host, self.bridge.port)
             .await
             .map_err(|error| {
                 TunnelError::Engine(format!(
@@ -434,7 +450,7 @@ impl Shared {
         sam::exchange(&mut conn, sam::HELLO, ("HELLO", "REPLY"))
             .await
             .map_err(|error| self.bridge_error(error))?;
-        Ok(conn)
+        Ok((conn, mark))
     }
 
     // Brings a session up, or waits on the one being created. Every caller
@@ -536,7 +552,7 @@ impl Shared {
         getrandom::fill(&mut bytes).map_err(|_| {
             Attempt::Open(TunnelError::Engine("OS random source unavailable".into()))
         })?;
-        let mut conn = self.open().await.map_err(Attempt::Open)?;
+        let (mut conn, _) = self.open().await.map_err(Attempt::Open)?;
         let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         sam::exchange(
             &mut conn,
@@ -647,7 +663,7 @@ impl Shared {
     // connection is the stream. `target` is a whole destination or a name
     // the router resolves. Each dial has its own connection and waits on
     // no other.
-    async fn connect(&self, target: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
+    async fn connect(&self, target: &str, port: u16) -> Result<I2pStream, TunnelError> {
         let session = self.live()?;
         // A command past the cap is refused before a connection is opened.
         let command = sam::stream_connect(&session.id, target);
@@ -659,17 +675,17 @@ impl Shared {
             });
         }
         let opened = async {
-            let mut conn = self.open().await?;
+            let (mut conn, mark) = self.open().await?;
             sam::exchange(&mut conn, &command, ("STREAM", "STATUS"))
                 .await
                 .map_err(|error| self.stream_error(target, port, error))?;
-            Ok::<_, TunnelError>(conn)
+            Ok::<_, TunnelError>((conn, mark))
         };
-        let conn = tokio::select! {
+        let (conn, mark) = tokio::select! {
             opened = opened => opened?,
             () = session.closed() => return Err(self.not_up()),
         };
-        Ok(Box::new(I2pStream::new(conn, self.users.clone())))
+        Ok(I2pStream::new(conn, mark, self.users.clone()))
     }
 
     // STREAM ACCEPT on a bridge connection of its own, then the wait for a
@@ -677,7 +693,7 @@ impl Shared {
     async fn accept(&self) -> Result<(I2pStream, Destination), AcceptFailure> {
         let session = self.up().await.map_err(AcceptFailure::Session)?;
         let waited = async {
-            let mut conn = self.open().await.map_err(AcceptFailure::Bridge)?;
+            let (mut conn, mark) = self.open().await.map_err(AcceptFailure::Bridge)?;
             let bridge = |error| AcceptFailure::Bridge(self.bridge_error(error));
             sam::exchange(
                 &mut conn,
@@ -691,7 +707,7 @@ impl Shared {
                 SamError::Destination(_) => AcceptFailure::Peer(error),
                 error => bridge(error),
             })?;
-            Ok((I2pStream::new(conn, self.users.clone()), peer))
+            Ok((I2pStream::new(conn, mark, self.users.clone()), peer))
         };
         tokio::select! {
             accepted = waited => accepted,
@@ -783,22 +799,35 @@ async fn control(
 // took past that line, then the connection itself. Reads go straight to the
 // connection once those are given out, so the stream adds no copy and no
 // buffer of its own.
-struct I2pStream {
+pub(super) struct I2pStream {
     early: Box<[u8]>,
     at: usize,
     inner: Box<dyn TunnelStream>,
+    // The bridge connection's read mark: after STREAM CONNECT or ACCEPT
+    // the connection carries the stream's bytes as they are, so its mark
+    // is the stream's.
+    mark: Option<ReadMark>,
     // Keeps the session from being retired while the stream is open.
     _user: Arc<()>,
 }
 
 impl I2pStream {
-    fn new(conn: Connection, user: Arc<()>) -> Self {
+    fn new(conn: Connection, mark: Option<ReadMark>, user: Arc<()>) -> Self {
         Self {
             early: conn.buffer().into(),
             at: 0,
             inner: conn.into_inner(),
+            mark,
             _user: user,
         }
+    }
+
+    /// The stream's read mark, when its bridge connection has one. The
+    /// bytes read past the reply line are given out before the connection
+    /// is read, whatever the mark, so a mark never waits on bytes the
+    /// stream already holds.
+    pub(crate) fn read_mark(&self) -> Option<ReadMark> {
+        self.mark.clone()
     }
 }
 
@@ -884,7 +913,21 @@ impl TunnelProvider for I2pTunnelProvider {
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
         let target = connect_target(host, port)?;
         self.shared.prepare().await?;
-        self.shared.connect(&target, port).await
+        Ok(Box::new(self.shared.connect(&target, port).await?))
+    }
+    async fn dial_marked(
+        &self,
+        host: &str,
+        port: u16,
+        _outcome: Arc<ConnectionOutcome>,
+        _buffers: Option<crate::wireguard::TcpBuffers>,
+        _socket: &mut crate::pipe::StreamSocket,
+    ) -> Result<(Box<dyn TunnelStream>, Option<ReadMark>), TunnelError> {
+        let target = connect_target(host, port)?;
+        self.shared.prepare().await?;
+        let stream = self.shared.connect(&target, port).await?;
+        let mark = stream.read_mark();
+        Ok((Box::new(stream), mark))
     }
     fn kind(&self) -> Option<crate::metrics::TunnelKind> {
         Some(crate::metrics::TunnelKind::I2p)
@@ -1006,6 +1049,7 @@ impl InboundListener for I2pListener {
                     // The next accept waits before this stream is handed on.
                     pending.failures = 0;
                     pending.task = Some(self.spawn_accept(Duration::ZERO));
+                    let read_mark = stream.read_mark();
                     let dialed = Dialed {
                         stream: DialedStream::Tunnel(Box::new(stream)),
                         outcome: Arc::new(ConnectionOutcome::default()),
@@ -1013,6 +1057,7 @@ impl InboundListener for I2pListener {
                         peer: None,
                         source: None,
                         setup: None,
+                        read_mark,
                     };
                     return Ok((dialed, Some(PeerIdentity::I2p(peer.hash()))));
                 }
@@ -1037,5 +1082,72 @@ impl InboundListener for I2pListener {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod read_mark_tests {
+    use std::os::fd::{AsRawFd, RawFd};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    // What the socket holds that no read has taken.
+    fn unread(fd: RawFd) -> usize {
+        let mut held: libc::c_int = 0;
+        // SAFETY: `fd` is a socket the test holds open; FIONREAD writes a c_int.
+        let got = unsafe { libc::ioctl(fd, libc::FIONREAD, std::ptr::from_mut(&mut held)) };
+        assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
+        usize::try_from(held).unwrap()
+    }
+
+    // The bytes the bridge sent past its reply line are the stream's
+    // first, given out from memory whatever the mark: a mark set for the
+    // whole frame while they are held does not wait on the socket, which
+    // holds none of them. The reader's next mark, lowered by what it took,
+    // is the one the socket waits on.
+    #[tokio::test]
+    async fn bytes_held_past_the_reply_are_read_whatever_the_mark() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ours, theirs) = tokio::join!(
+            crate::test_support::loopback::connect(addr),
+            listener.accept()
+        );
+        let (ours, mut theirs) = (ours.unwrap(), theirs.unwrap().0);
+        let fd = ours.as_raw_fd();
+        let (stream, mark) = crate::marked(ours);
+        let early: Vec<u8> = (0..100).collect();
+        let reply = b"STREAM STATUS RESULT=OK\n";
+        theirs
+            .write_all(&[&reply[..], &early].concat())
+            .await
+            .unwrap();
+        while unread(fd) < reply.len() + early.len() {
+            tokio::task::yield_now().await;
+        }
+        let mut conn = sam::connection(stream);
+        sam::read_line(&mut conn).await.unwrap();
+        assert_eq!(conn.buffer(), &early[..], "the reply's read took the rest");
+        assert_eq!(unread(fd), 0);
+
+        let mut stream = I2pStream::new(conn, mark, Arc::new(()));
+        let mark = stream.read_mark().expect("the bridge connection's mark");
+        const FRAME: usize = 4 + 9 + 16 * 1024;
+        mark.set(FRAME);
+        let mut storage = vec![0; FRAME];
+        let mut buf = ReadBuf::new(&mut storage);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let polled = Pin::new(&mut stream).poll_read(&mut cx, &mut buf);
+        assert!(matches!(polled, Poll::Ready(Ok(()))), "{polled:?}");
+        assert_eq!(buf.filled(), &early[..]);
+
+        mark.set(FRAME - early.len());
+        let rest: Vec<u8> = (0..FRAME - early.len()).map(|i| (i % 251) as u8).collect();
+        theirs.write_all(&rest).await.unwrap();
+        let mut got = vec![0; rest.len()];
+        stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, rest);
     }
 }

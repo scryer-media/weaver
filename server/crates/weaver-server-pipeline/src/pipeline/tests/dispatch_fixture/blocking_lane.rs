@@ -177,6 +177,7 @@ pub async fn lane_guard(temp_dir: &TempDir, port: u16, job_id: JobId, segments: 
         pressure_clear: true,
         repeated: None,
         works,
+        hashing: None,
     };
     LaneGuard {
         pipeline,

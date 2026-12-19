@@ -8,11 +8,11 @@
 use crate::EncryptionPolicy;
 use crate::buffers::ByteBuf;
 use crate::core::net::{
-    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_i2p_name,
-    is_idna, is_public,
+    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, Opened, Resolved, Resolver,
+    is_i2p_name, is_idna, is_public,
 };
 use crate::tracker::shape::AnnounceShape;
-use crate::tracker::tracker_comms::{NotPublic, Reachable, only_reachable};
+use crate::tracker::tracker_comms::{NotPublic, Reachable, Unanswered, only_reachable};
 use anyhow::Context;
 use either::Either;
 use futures::StreamExt;
@@ -23,6 +23,7 @@ use std::{
     net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6},
     time::Duration,
 };
+use tokio::time::Instant;
 
 use crate::core::{
     compact_ip::{CompactListInBuffer, CompactSerialize, CompactSerializeFixedLen},
@@ -274,11 +275,20 @@ impl<P> TrackerResponse<'_, P> {
 }
 
 /// The `peers` of a tracker on I2P's answer. A string is the hash of each
-/// peer's destination, 32 bytes apiece, a short one at its end left out
-/// (libtorrent 2.0.15 `parse_tracker_response`,
-/// src/http_tracker_connection.cpp:602-611). A list names its peers by
-/// destination name; those are counted in `named` and not taken, and its
-/// entries of any other kind are left out. `peers6` names no I2P peer.
+/// peer's destination, 32 bytes apiece, a short one at its end left out;
+/// libtorrent 2.1 refuses a string whose length is not a multiple of 32
+/// (`parse_tracker_response`, src/http_tracker_connection.cpp:46-50,
+/// 605-609). A list holds dictionaries
+/// whose `ip` is a whole destination in I2P base64, with or without
+/// `.i2p`, or a `.b32.i2p` name, or holds 32-byte hashes (i2psnark
+/// `TrackerInfo.getPeers`, `PeerID(Map)`; libtorrent `torrent::tracker_response`
+/// hands the destination to SAM). Either is taken as the destination's
+/// hash, computed here, so either router dials it as it dials a compact
+/// entry. A dictionary naming its peer by any other `.i2p` name is counted
+/// in `named` and not taken, and an entry of any other kind is left out.
+/// A compact answer is bounded by the longest length read, and a listed
+/// one gives at most [`MAX_I2P_PEERS`], as many as that length could hold
+/// compact. `peers6` names no I2P peer.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct I2pPeers {
     pub hashes: Vec<crate::peer_book::I2pHash>,
@@ -287,6 +297,9 @@ pub struct I2pPeers {
 
 /// The length of an I2P destination's hash.
 const I2P_HASH_LEN: usize = 32;
+
+/// The most I2P peers one answer gives.
+pub(crate) const MAX_I2P_PEERS: usize = MAX_RESPONSE_LENGTH / I2P_HASH_LEN;
 
 impl I2pPeers {
     fn of_compact(bytes: &[u8]) -> Self {
@@ -302,15 +315,102 @@ impl I2pPeers {
     }
 }
 
+/// One entry of a listed answer's `peers`.
+enum I2pEntry {
+    Hash(crate::peer_book::I2pHash),
+    /// Named by a `.i2p` name, which no lookup here resolves.
+    Named,
+    Other,
+}
+
+impl I2pEntry {
+    /// An entry's `ip`: a destination, a `.b32.i2p` name, or another name.
+    fn of_ip(ip: &[u8]) -> Self {
+        let Ok(ip) = std::str::from_utf8(ip) else {
+            return Self::Other;
+        };
+        if let Some(hash) = weaver_tunnel::i2p::DestinationHash::from_b32_host(ip) {
+            return Self::Hash(crate::peer_book::I2pHash(hash.0));
+        }
+        let bare = ip
+            .len()
+            .checked_sub(4)
+            .filter(|&at| ip.is_char_boundary(at) && ip[at..].eq_ignore_ascii_case(".i2p"))
+            .map_or(ip, |at| &ip[..at]);
+        if bare.len() >= weaver_tunnel::i2p::FULL_DESTINATION
+            && let Ok(destination) = weaver_tunnel::i2p::Destination::from_base64(bare)
+        {
+            return Self::Hash(crate::peer_book::I2pHash(destination.hash().0));
+        }
+        if is_i2p_name(ip) {
+            Self::Named
+        } else {
+            Self::Other
+        }
+    }
+}
+
+impl<'de> serde::de::Deserialize<'de> for I2pEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = I2pEntry;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an I2P peer")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<I2pEntry, E> {
+                Ok(match <[u8; I2P_HASH_LEN]>::try_from(v) {
+                    Ok(hash) => I2pEntry::Hash(crate::peer_book::I2pHash(hash)),
+                    Err(_) => I2pEntry::Other,
+                })
+            }
+
+            fn visit_borrowed_bytes<E: serde::de::Error>(
+                self,
+                v: &'de [u8],
+            ) -> Result<I2pEntry, E> {
+                self.visit_bytes(v)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<I2pEntry, A::Error> {
+                let mut entry = I2pEntry::Other;
+                while let Some(key) = map.next_key::<ByteBuf<'de>>()? {
+                    if key.as_ref() == b"ip" {
+                        entry = I2pEntry::of_ip(map.next_value::<ByteBuf<'de>>()?.as_ref());
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(entry)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<I2pEntry, E> {
+                Ok(I2pEntry::Other)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<I2pEntry, E> {
+                Ok(I2pEntry::Other)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<I2pEntry, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(I2pEntry::Other)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 impl<'de> serde::de::Deserialize<'de> for I2pPeers {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // A dictionary entry's `ip`, whatever else it holds.
-        #[derive(Deserialize)]
-        struct Named<'a> {
-            #[serde(borrow)]
-            ip: Option<ByteBuf<'a>>,
-        }
-
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
             type Value = I2pPeers;
@@ -334,17 +434,17 @@ impl<'de> serde::de::Deserialize<'de> for I2pPeers {
                 self,
                 mut seq: A,
             ) -> Result<I2pPeers, A::Error> {
-                let mut named = 0;
-                while let Some(peer) = seq.next_element::<Named<'de>>()? {
-                    let on_i2p = peer.ip.is_some_and(|ip| {
-                        std::str::from_utf8(ip.as_ref()).is_ok_and(crate::core::net::is_i2p_name)
-                    });
-                    named += usize::from(on_i2p);
+                let mut peers = I2pPeers::default();
+                while let Some(entry) = seq.next_element::<I2pEntry>()? {
+                    match entry {
+                        I2pEntry::Hash(hash) if peers.hashes.len() < MAX_I2P_PEERS => {
+                            peers.hashes.push(hash);
+                        }
+                        I2pEntry::Hash(_) | I2pEntry::Other => {}
+                        I2pEntry::Named => peers.named += 1,
+                    }
                 }
-                Ok(I2pPeers {
-                    hashes: Vec::new(),
-                    named,
-                })
+                Ok(peers)
             }
         }
         deserializer.deserialize_any(Visitor)
@@ -368,10 +468,6 @@ impl TrackerRequest<'_> {
         shape.query(self)
     }
 }
-
-/// How long a tracker may go without sending a byte (libtorrent
-/// `settings_pack::tracker_receive_timeout`).
-pub(crate) const RECEIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The most bytes a tracker's answer may hold, counted after decompression
 /// (libtorrent `settings_pack::tracker_maximum_response_length`).
@@ -553,25 +649,33 @@ fn moved_by_a_public_tracker(endpoint: Option<IpAddr>, addrs: &[IpAddr]) -> bool
 /// one whose name was resolved at the network's exit, moves the GET to
 /// public addresses only,
 /// as a tracker that came with the torrent is held, whoever named the
-/// first. The answer fails when the tracker sends nothing for
-/// [`RECEIVE_TIMEOUT`], the status is not a success, or the body passes
-/// [`MAX_RESPONSE_LENGTH`]. The bounds are the engine's own, so they hold
-/// whatever client is used. `shape` places the URL's own query and names
-/// the headers set.
+/// first. The answer fails when the status is not a success or the body
+/// passes [`MAX_RESPONSE_LENGTH`], a bound of the engine's own, so it holds
+/// whatever client is used. How long each part of each hop may take is
+/// [`Phases::of`] the tracker, with `completion` the announce's completion
+/// timeout. `shape` places the URL's own query and names
+/// the headers set. `host` is the host the URL names, as written, when
+/// `tracker` reads it by a whole I2P destination's hash: the GET is dialled
+/// at the hash and names `host` in its `Host` header, as a redirect to a
+/// URL so named, or on the same host, does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn get(
     clients: &dyn HttpClients,
     resolver: &dyn Resolver,
     reachable: &Reachable,
     tracker: &url::Url,
+    host: Option<&str>,
     mut named_by: NamedBy,
     family: Option<Family>,
     query: &str,
     user_agent: &str,
     shape: &AnnounceShape,
     allow_idna: bool,
+    completion: Duration,
 ) -> anyhow::Result<Answer> {
+    let phases = Phases::of(tracker, completion);
     let mut url = tracker.clone();
+    let mut host = host.map(str::to_owned);
     if tracker.query().is_some_and(has_tracker_query) {
         anyhow::bail!("SSRF mitigation: the tracker URL's query names an announce argument")
     }
@@ -579,31 +683,38 @@ pub(crate) async fn get(
     let mut redirects = 0;
     // The client is kept until the body is read: what it rides may end with
     // it, and a response does not hold its client.
-    let (_client, response) = loop {
+    let (_client, response, connecting, opened) = loop {
+        let began = Instant::now();
         // Every hop, before its name is looked up (libtorrent
         // `http_tracker_connection::on_filter_hostname`, which
         // `http_connection::get` runs on the first URL and each redirect).
         if !allow_idna && url.host_str().is_some_and(is_idna) {
             anyhow::bail!("blocked by IDNA: the tracker's host has an internationalized name");
         }
-        let (client, addrs) =
-            reach(clients, &url, named_by, family, resolver, reachable, shape).await?;
-        let request = client
-            .get(url.clone())
-            .headers(shape.headers(&url, user_agent)?);
-        let response = tokio::time::timeout(RECEIVE_TIMEOUT, request.send())
-            .await
-            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {RECEIVE_TIMEOUT:?}"))??;
+        let (client, addrs) = by(
+            || phases.found(began),
+            reach(clients, &url, named_by, family, resolver, reachable, shape),
+        )
+        .await?;
+        let request =
+            client
+                .get(url.clone())
+                .headers(shape.headers(&url, host.as_deref(), user_agent)?);
+        let connecting = phases.connecting(began, Instant::now());
+        let opened = Opened::default();
+        let response = headers(phases, connecting, &opened, async {
+            Ok(request.send().await?)
+        })
+        .await?;
         if !response.status().is_redirection() || redirects == MAX_REDIRECTS {
-            break (client, response);
+            break (client, response, connecting, opened.at());
         }
         let location = response
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|l| l.to_str().ok())
             .context("the tracker redirected without a location")?;
-        url = url
-            .join(location)
+        (url, host) = crate::core::net::redirect_url(&url, host.as_deref(), location)
             .context("the tracker redirected to no URL")?;
         // A tracker on I2P stays on I2P, and one off it stays off it: a hop
         // across would ask the route's I2P for a name off it, or leave an
@@ -630,9 +741,163 @@ pub(crate) async fn get(
         Ok(response.chunk().await?.map(|chunk| (chunk, response)))
     });
     Ok(Answer {
-        body: read_body(chunks).await?,
+        body: read_body(timed(phases, connecting, opened, chunks)).await?,
         from,
     })
+}
+
+/// How long a tracker on I2P may take to be looked up, connected to and
+/// sent the request, together, and then to send its answer's headers
+/// (i2psnark `I2PSnarkUtil.EEPGET_CONNECT_TIMEOUT`, I2PSnarkUtil.java:95,
+/// handed to `EepGet.fetch` as its header timeout, I2PSnarkUtil.java:586;
+/// EepGet's `SocketTimeout` is made before the request is sent and reset
+/// once it is, EepGet.java:678-700).
+pub(crate) const I2P_HEADER_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// How long a tracker on I2P may pause between reads of its answer's body
+/// (EepGet's default inactivity timeout, EepGet.java:103, 755-780).
+pub(crate) const I2P_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long each part of one hop of a GET to a tracker may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phases {
+    /// libtorrent 2.1 `http_connection` (src/http_connection.cpp): the
+    /// name's lookup may take twice `completion` from the start (399-408).
+    /// The clock starts again once the name is found (512), and the
+    /// connection may take `completion` to open; it starts again once the
+    /// connection opens (622-623), and the request and the whole answer
+    /// may take `completion` (410-436).
+    Clearnet { completion: Duration },
+    /// i2psnark over EepGet: [`I2P_HEADER_TIMEOUT`] for the lookup, the
+    /// connect and the send together, as long again from the send for the
+    /// headers, then [`I2P_INACTIVITY_TIMEOUT`] between reads of the body,
+    /// with no bound on the whole (SocketTimeout.java:48-70, 93-100).
+    I2p,
+}
+
+impl Phases {
+    /// The phases of a GET of `tracker`, whose announce's completion
+    /// timeout is `completion`.
+    pub(crate) fn of(tracker: &url::Url, completion: Duration) -> Self {
+        match tracker.host_str().is_some_and(is_i2p_name) {
+            true => Self::I2p,
+            false => Self::Clearnet { completion },
+        }
+    }
+
+    /// By when the hop that began at `began` must have its client, the
+    /// tracker's name found.
+    fn found(self, began: Instant) -> Deadline {
+        match self {
+            Self::Clearnet { completion } => Deadline::after(began, completion * 2),
+            Self::I2p => Deadline::after(began, I2P_HEADER_TIMEOUT),
+        }
+    }
+
+    /// When the time to open the connection is counted from, the hop having
+    /// begun at `began` and found its client at `found`.
+    fn connecting(self, began: Instant, found: Instant) -> Instant {
+        match self {
+            Self::Clearnet { .. } => found,
+            Self::I2p => began,
+        }
+    }
+
+    /// By when the answer's headers must arrive: the connection began to
+    /// be made at `connecting`, and opened at `opened` once it has.
+    fn headers(self, connecting: Instant, opened: Option<Instant>) -> Deadline {
+        let bound = match self {
+            Self::Clearnet { completion } => completion,
+            Self::I2p => I2P_HEADER_TIMEOUT,
+        };
+        Deadline::after(opened.unwrap_or(connecting), bound)
+    }
+
+    /// By when the body's next bytes must arrive, the last having arrived
+    /// at `last`.
+    fn body(self, connecting: Instant, opened: Option<Instant>, last: Instant) -> Deadline {
+        match self {
+            Self::Clearnet { completion } => {
+                Deadline::after(opened.unwrap_or(connecting), completion)
+            }
+            Self::I2p => Deadline::after(last, I2P_INACTIVITY_TIMEOUT),
+        }
+    }
+}
+
+/// When a part of a GET must be done by, and the bound it was given.
+#[derive(Clone, Copy, Debug)]
+struct Deadline {
+    at: Instant,
+    bound: Duration,
+}
+
+impl Deadline {
+    fn after(from: Instant, bound: Duration) -> Self {
+        Self {
+            at: from + bound,
+            bound,
+        }
+    }
+}
+
+/// `work`, given up as unanswered once the deadline `due` gives has passed.
+/// `due` is read again when the deadline it gave passes, as what it counts
+/// from may have moved since.
+async fn by<T>(
+    due: impl Fn() -> Deadline,
+    work: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        let deadline = due();
+        tokio::select! {
+            biased;
+            done = &mut work => return done,
+            () = tokio::time::sleep_until(deadline.at) => {
+                let deadline = due();
+                if deadline.at <= Instant::now() {
+                    return Err(Unanswered(deadline.bound).into());
+                }
+            }
+        }
+    }
+}
+
+/// The answer's headers, from `send`, under `phases`: the connection
+/// `send` opens is stamped in `opened`, which starts the time the headers
+/// are given.
+async fn headers<R>(
+    phases: Phases,
+    connecting: Instant,
+    opened: &Opened,
+    send: impl std::future::Future<Output = anyhow::Result<R>>,
+) -> anyhow::Result<R> {
+    by(
+        || phases.headers(connecting, opened.at()),
+        opened.during(send),
+    )
+    .await
+}
+
+/// `chunks`, each given up as unanswered once `phases` says the body's
+/// next bytes are late.
+fn timed(
+    phases: Phases,
+    connecting: Instant,
+    opened: Option<Instant>,
+    chunks: impl futures::Stream<Item = anyhow::Result<bytes::Bytes>>,
+) -> impl futures::Stream<Item = anyhow::Result<bytes::Bytes>> {
+    futures::stream::try_unfold(
+        (Box::pin(chunks), Instant::now()),
+        move |(mut chunks, last)| async move {
+            let next = by(|| phases.body(connecting, opened, last), async {
+                chunks.next().await.transpose()
+            })
+            .await?;
+            Ok(next.map(|chunk| (chunk, (chunks, Instant::now()))))
+        },
+    )
 }
 
 /// A tracker's answer to a GET.
@@ -642,19 +907,15 @@ pub(crate) struct Answer {
     pub(crate) from: Option<IpAddr>,
 }
 
-/// Collects a body from `chunks` within [`RECEIVE_TIMEOUT`] per chunk and
-/// [`MAX_RESPONSE_LENGTH`] in all (libtorrent `timeout_handler`'s read
-/// timeout, `http_connection::on_read`'s size limit).
+/// Collects a body from `chunks`, [`MAX_RESPONSE_LENGTH`] in all
+/// (libtorrent `http_connection::on_read`'s size limit).
 async fn read_body(
     chunks: impl futures::Stream<Item = anyhow::Result<bytes::Bytes>>,
 ) -> anyhow::Result<Vec<u8>> {
     let mut chunks = std::pin::pin!(chunks);
     let mut body = Vec::new();
     loop {
-        let chunk = tokio::time::timeout(RECEIVE_TIMEOUT, chunks.next())
-            .await
-            .map_err(|_| anyhow::anyhow!("the tracker sent nothing for {RECEIVE_TIMEOUT:?}"))?;
-        let Some(chunk) = chunk.transpose()? else {
+        let Some(chunk) = chunks.next().await.transpose()? else {
             return Ok(body);
         };
         if body.len() + chunk.len() > MAX_RESPONSE_LENGTH {
@@ -1188,12 +1449,14 @@ mod tests {
             &crate::core::net::NoNames,
             &reachable,
             &tracker,
+            None,
             NamedBy::Operator,
             None,
             query,
             user_agent,
             shape,
             false,
+            crate::tracker::tracker_comms::COMPLETION_TIMEOUT,
         )
         .await
         .unwrap();
@@ -1597,19 +1860,228 @@ mod tests {
         assert!(format!("{e:#}").contains("longer than"), "{e:#}");
     }
 
+    // The longest answer read holds fewer than MAX_I2P_PEERS compact I2P
+    // peers: the shortest answer that holds that many is refused before it
+    // is parsed, so the length cap is what bounds a compact answer.
     #[tokio::test(start_paused = true)]
-    async fn a_tracker_may_pause_between_bytes_up_to_the_receive_timeout() {
-        let gap = RECEIVE_TIMEOUT - Duration::from_secs(1);
+    async fn the_length_cap_bounds_a_compact_i2p_answer() {
+        let answer = |hashes: usize| {
+            let mut body = format!("d5:peers{}:", hashes * I2P_HASH_LEN).into_bytes();
+            body.resize(body.len() + hashes * I2P_HASH_LEN, 7);
+            body.push(b'e');
+            body
+        };
+        let longest = (0..MAX_I2P_PEERS)
+            .rev()
+            .find(|&hashes| answer(hashes).len() <= MAX_RESPONSE_LENGTH)
+            .unwrap();
+        let body = read_body(trickle(vec![answer(longest)], Duration::ZERO))
+            .await
+            .unwrap();
+        let read = crate::bencode::from_bytes::<TrackerResponse<'_, I2pPeers>>(&body)
+            .unwrap()
+            .peers;
+        assert_eq!(read.hashes.len(), longest);
+        assert!(longest < MAX_I2P_PEERS);
+        for hashes in [longest + 1, MAX_I2P_PEERS] {
+            let e = read_body(trickle(vec![answer(hashes)], Duration::ZERO))
+                .await
+                .unwrap_err();
+            assert!(format!("{e:#}").contains("longer than"), "{e:#}");
+        }
+    }
+
+    // libtorrent's `http_connection` bounds a GET by its completion timeout
+    // alone: a tracker that pauses between bytes for longer than the
+    // receive timeout of a UDP tracker still has its answer read.
+    #[tokio::test(start_paused = true)]
+    async fn a_tracker_may_pause_between_bytes_past_the_receive_timeout() {
+        let gap = crate::tracker::tracker_comms::RECEIVE_TIMEOUT * 4;
         let body = read_body(trickle(vec![b"d".to_vec(), b"e".to_vec()], gap))
             .await
             .unwrap();
         assert_eq!(body, b"de");
+    }
 
-        // Silent for the whole receive timeout: refused, whatever came before.
-        let silent = futures::stream::iter([Ok(bytes::Bytes::from_static(b"d"))])
-            .chain(futures::stream::pending());
-        let e = read_body(silent).await.unwrap_err();
-        assert!(format!("{e:#}").contains("sent nothing"), "{e:#}");
+    // A connector whose connection opens `after` it is asked for.
+    #[derive(Clone)]
+    struct OpensAfter(Duration);
+
+    impl tower_service::Service<()> for OpensAfter {
+        type Response = ();
+        type Error = anyhow::Error;
+        type Future =
+            std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send>>;
+
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<anyhow::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, (): ()) -> Self::Future {
+            let after = self.0;
+            Box::pin(async move {
+                tokio::time::sleep(after).await;
+                Ok(())
+            })
+        }
+    }
+
+    // One hop of a GET under `phases`, its connection made through the
+    // tracker clients' stamping layer: the name is found `lookup` after the
+    // hop begins, the connection opens `open` after that, the headers come
+    // `head` after it opens, and each of `gaps` passes before a byte of the
+    // body. The body read, or the bound it was given up at.
+    async fn hop(
+        phases: Phases,
+        lookup: Duration,
+        open: Duration,
+        head: Duration,
+        gaps: &[Duration],
+    ) -> Result<Vec<u8>, Duration> {
+        let given_up = |e: anyhow::Error| e.downcast::<Unanswered>().unwrap().0;
+        let began = Instant::now();
+        by(|| phases.found(began), async {
+            tokio::time::sleep(lookup).await;
+            Ok(())
+        })
+        .await
+        .map_err(given_up)?;
+        let connecting = phases.connecting(began, Instant::now());
+        let opened = Opened::default();
+        let mut connector =
+            tower_layer::Layer::layer(&crate::core::net::StampsOpened, OpensAfter(open));
+        headers(phases, connecting, &opened, async {
+            tower_service::Service::call(&mut connector, ()).await?;
+            tokio::time::sleep(head).await;
+            Ok(())
+        })
+        .await
+        .map_err(given_up)?;
+        let chunks = futures::stream::iter(gaps.to_vec()).then(|gap| async move {
+            tokio::time::sleep(gap).await;
+            Ok(bytes::Bytes::from_static(b"x"))
+        });
+        read_body(timed(phases, connecting, opened.at(), chunks))
+            .await
+            .map_err(given_up)
+    }
+
+    const fn secs(secs: u64) -> Duration {
+        Duration::from_secs(secs)
+    }
+
+    // i2psnark gives the lookup, connect and send of a GET to an I2P tracker
+    // 45 s together, the headers 45 s from the send, and the body 60 s
+    // between reads with no bound on the whole.
+    #[tokio::test(start_paused = true)]
+    async fn an_i2p_tracker_has_45_s_to_open_45_s_to_answer_and_60_s_between_reads() {
+        let i2p = Phases::I2p;
+        let slow = [secs(59), secs(59), secs(59)];
+        assert_eq!(
+            hop(i2p, secs(0), secs(40), secs(40), &slow).await,
+            Ok(b"xxx".to_vec())
+        );
+        assert_eq!(
+            hop(i2p, secs(0), secs(46), secs(0), &[]).await,
+            Err(I2P_HEADER_TIMEOUT),
+            "a connection that opens 46 s in"
+        );
+        assert_eq!(
+            hop(i2p, secs(20), secs(26), secs(0), &[]).await,
+            Err(I2P_HEADER_TIMEOUT),
+            "the lookup counts toward the 45 s"
+        );
+        assert_eq!(
+            hop(i2p, secs(0), secs(1), secs(46), &[]).await,
+            Err(I2P_HEADER_TIMEOUT),
+            "headers 46 s after the send"
+        );
+        assert_eq!(
+            hop(i2p, secs(0), secs(1), secs(1), &[secs(59), secs(61)]).await,
+            Err(I2P_INACTIVITY_TIMEOUT),
+            "a 61 s pause in the body"
+        );
+    }
+
+    // libtorrent 2.1 gives a GET off I2P twice the completion timeout for
+    // its lookup, the completion timeout again to open the connection, and
+    // the completion timeout from the open for the rest
+    // (src/http_connection.cpp:399-436, 512, 622-623).
+    #[tokio::test(start_paused = true)]
+    async fn a_tracker_off_i2p_has_its_lookup_its_connect_and_its_answer_timed_apart() {
+        let completion = crate::tracker::tracker_comms::COMPLETION_TIMEOUT;
+        assert_eq!(completion, secs(30));
+        let clearnet = Phases::Clearnet { completion };
+        assert_eq!(
+            hop(clearnet, secs(59), secs(29), secs(10), &[secs(10), secs(9)]).await,
+            Ok(b"xx".to_vec())
+        );
+        assert_eq!(
+            hop(clearnet, secs(61), secs(0), secs(0), &[]).await,
+            Err(completion * 2),
+            "a lookup past twice the completion timeout"
+        );
+        assert_eq!(
+            hop(clearnet, secs(0), secs(31), secs(0), &[]).await,
+            Err(completion),
+            "a connection that opens 31 s after the lookup"
+        );
+        assert_eq!(
+            hop(clearnet, secs(0), secs(1), secs(10), &[secs(10), secs(11)]).await,
+            Err(completion),
+            "an answer that ends 31 s after the open"
+        );
+    }
+
+    // Which phases a tracker's GET is timed by: i2psnark's on I2P,
+    // libtorrent's off it.
+    #[test]
+    fn a_get_is_timed_as_its_trackers_network_has_it() {
+        let completion = secs(30);
+        let of = |url: &str| Phases::of(&url.parse().unwrap(), completion);
+        assert_eq!(of("http://tracker.i2p/announce"), Phases::I2p);
+        assert_eq!(
+            of("http://tracker.example.org/announce"),
+            Phases::Clearnet { completion }
+        );
+    }
+
+    // The connection a tracker's client opens is stamped in the slot of the
+    // request sent; a fetch client's is not.
+    #[tokio::test]
+    async fn a_tracker_clients_connection_is_stamped_as_opened() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/announce", listener.local_addr().unwrap());
+        let serve = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0u8; 1];
+                    socket.read_exact(&mut byte).await.unwrap();
+                    head.push(byte[0]);
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        let tracker = ClientShape::of(ClientUse::Tracker { title_case: false });
+        for (shape, stamped) in [(tracker, true), (ClientShape::FETCH, false)] {
+            let client =
+                crate::test_support::client(reqwest::Client::builder().no_proxy(), None, &shape)
+                    .unwrap();
+            let opened = Opened::default();
+            let response = opened.during(client.get(&url).send()).await.unwrap();
+            assert!(response.status().is_success());
+            assert_eq!(opened.at().is_some(), stamped, "{shape:?}");
+        }
+        serve.await.unwrap();
     }
 
     #[test]
@@ -1650,12 +2122,14 @@ mod tests {
             resolver,
             &reachable,
             tracker,
+            None,
             NamedBy::Operator,
             None,
             "info_hash=x",
             "Weaver",
             &AnnounceShape::WEAVER,
             allow_idna,
+            crate::tracker::tracker_comms::COMPLETION_TIMEOUT,
         )
         .await
     }

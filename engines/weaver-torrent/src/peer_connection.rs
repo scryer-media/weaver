@@ -167,6 +167,17 @@ pub trait PeerConnectionHandler {
     /// the blocks the connection queued for it (libtorrent's `bw_disk`
     /// state). A handler that queues nothing never waits.
     async fn disk_room(&self) {}
+    /// Where the connection's reads stand, for a handler whose second tick
+    /// times them out: a read then takes no timer. A handler with none
+    /// gives each read a timer of its own.
+    fn read_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        None
+    }
+    /// Where the connection's writes stand, as [`Self::read_watch`] has
+    /// its reads: a write that waits then takes no timer either.
+    fn write_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        None
+    }
     fn on_uploaded_bytes(&self, bytes: u32);
     /// One write handed the connection's writer `bytes` of block payload,
     /// each block already told to [`Self::on_uploaded_bytes`]. Told once per
@@ -562,12 +573,60 @@ pub(crate) struct PeerConnection<H> {
     ssl: Option<Arc<SslTorrent>>,
 }
 
+// The timers and timeouts connections set and make on this thread: a test
+// on a runtime of one thread reads how many a run of one sets, whatever
+// other tests' connections set at the same time.
+#[cfg(test)]
+thread_local! {
+    static TIMERS_SET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TIMEOUTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn timers_set() -> usize {
+    TIMERS_SET.with(std::cell::Cell::get)
+}
+
+pub(crate) fn timer_set() {
+    #[cfg(test)]
+    TIMERS_SET.with(|set| set.set(set.get() + 1));
+}
+
+// A timeout's timer is set when what it bounds first waits: tokio's
+// `Timeout` polls it before its timer, and a timer is set on its first
+// poll.
+#[cfg(test)]
+fn counted<T>(fut: impl std::future::Future<Output = T>) -> impl std::future::Future<Output = T> {
+    let mut fut = Box::pin(fut);
+    let mut waited = false;
+    std::future::poll_fn(move |cx| {
+        let polled = fut.as_mut().poll(cx);
+        if polled.is_pending() && !std::mem::replace(&mut waited, true) {
+            timer_set();
+        }
+        polled
+    })
+}
+
+#[cfg(not(test))]
+fn counted<F: std::future::Future>(fut: F) -> F {
+    fut
+}
+
+// The timeouts connections make on this thread, set or not.
+#[cfg(test)]
+pub(crate) fn timeouts_made() -> usize {
+    TIMEOUTS_MADE.with(std::cell::Cell::get)
+}
+
 pub(crate) async fn with_timeout<T>(
     name: &'static str,
     timeout_value: Duration,
     fut: impl std::future::Future<Output = Result<T>>,
 ) -> crate::Result<T> {
-    match timeout(timeout_value, fut).await {
+    #[cfg(test)]
+    TIMEOUTS_MADE.with(|made| made.set(made.get() + 1));
+    match timeout(timeout_value, counted(fut)).await {
         Ok(v) => v,
         Err(_) => Err(Error::Timeout(name)),
     }
@@ -980,11 +1039,13 @@ async fn send<H: PeerConnectionHandler>(
     quota: &mut Quota<'_, H>,
     write: &mut crate::mse::Outbound,
     buf: &mut [u8],
-    what: &'static str,
-    timeout: Duration,
+    what: crate::read_buf::IoWait,
+    timeout: crate::read_buf::IoTimeout<'_>,
 ) -> Result<()> {
     quota.reserve(buf.len() as u64).await;
-    with_timeout(what, timeout, write.write_all(buf).map_err(Error::Write)).await
+    timeout
+        .bound(what, write.write_all(buf).map_err(Error::Write))
+        .await
 }
 
 /// The bytes received and not yet read as a message. However the connection
@@ -1372,6 +1433,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
         let link_kind = opened.kind;
         let rwtimeout = self.options.read_write_timeout_over(link_kind);
+        let read_timeout = match self.handler.read_watch() {
+            Some(watch) => crate::read_buf::IoTimeout::Watched(watch, rwtimeout),
+            None => crate::read_buf::IoTimeout::Timer(rwtimeout),
+        };
+        let write_timeout = match self.handler.write_watch() {
+            Some(watch) => crate::read_buf::IoTimeout::Watched(watch, rwtimeout),
+            None => crate::read_buf::IoTimeout::Timer(rwtimeout),
+        };
 
         // The handshakes, and the encryption handshake before them, crossed
         // already: protocol bytes, and a debt each quota pays first. On a
@@ -1453,8 +1522,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 &mut up,
                 &mut write,
                 &mut write_buf[..esz],
-                "writing extended handshake",
-                rwtimeout,
+                crate::read_buf::IoWait::WritingExtendedHandshake,
+                write_timeout,
             )
             .await?;
             self.handler.on_protocol_bytes(Channel::Upload, esz as u64);
@@ -1534,8 +1603,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     &mut up,
                     &mut write,
                     &mut write_buf[..len],
-                    "writing bitfield",
-                    rwtimeout,
+                    crate::read_buf::IoWait::WritingBitfield,
+                    write_timeout,
                 )
                 .await?;
                 stats.sent(transport);
@@ -1557,16 +1626,34 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             // Asked to hand over: the reader has stopped, and what is queued
             // goes out before the writing half does.
             let mut draining = false;
+            // One timer for the connection's keepalives, not one for each
+            // wait: it is set again only when it goes off before a
+            // keepalive is due.
+            timer_set();
+            let mut keep_alive = std::pin::pin!(tokio::time::sleep(keep_alive_interval));
             loop {
                 let first = match carried.take() {
                     Some(req) => req,
-                    None => match timeout(keep_alive_interval, outgoing_chan.recv()).await {
-                        Ok(Some(msg)) => msg,
-                        Ok(None) => {
-                            return Err(Error::TorrentIsNotLive);
+                    None => {
+                        let due = tokio::time::Instant::now().checked_add(keep_alive_interval);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                msg = outgoing_chan.recv() => match msg {
+                                    Some(msg) => break msg,
+                                    None => return Err(Error::TorrentIsNotLive),
+                                },
+                                () = keep_alive.as_mut(), if due.is_some() => {
+                                    let due = due.expect("a keepalive is due");
+                                    if tokio::time::Instant::now() >= due {
+                                        break WriterRequest::Message(Message::KeepAlive);
+                                    }
+                                    timer_set();
+                                    keep_alive.as_mut().reset(due);
+                                }
+                            }
                         }
-                        Err(_) => WriterRequest::Message(Message::KeepAlive),
-                    },
+                    }
                 };
 
                 // The rest of the connection runs once this task has run its
@@ -1638,8 +1725,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                                 &mut up,
                                 &mut write,
                                 &mut own[..framed.len],
-                                "writing i2p pex",
-                                rwtimeout,
+                                crate::read_buf::IoWait::WritingI2pPex,
+                                write_timeout,
                             )
                             .await?;
                             stats.sent(transport);
@@ -1868,8 +1955,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         &mut up,
                         &mut write,
                         &mut buf[..filled],
-                        "writing",
-                        rwtimeout,
+                        crate::read_buf::IoWait::Writing,
+                        write_timeout,
                     )
                     .await?;
                     stats.sent(transport);
@@ -1971,7 +2058,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 let next = tokio::select! {
                     biased;
                     () = stop.notified() => None,
-                    next = reading.read_next(&mut read, rwtimeout, num_pieces, &mut down) => Some(next),
+                    next = reading.read_next(&mut read, read_timeout, num_pieces, &mut down) => Some(next),
                 };
                 let Some(next) = next else {
                     stopped.notify_one();
@@ -2056,38 +2143,60 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let ended = {
             let mut reader = std::pin::pin!(reader);
             let mut writer = std::pin::pin!(writer);
-            let first = tokio::select! {
-                r = &mut reader => Err(r),
-                r = &mut writer => Ok(r),
-            };
-            match first {
-                // The reader stopped for a hand-over: the writer writes what
-                // is queued and gives its half back.
-                Err(Ok(read)) => match writer.await {
-                    Ok((write, outgoing_chan)) => {
-                        drop(outgoing_chan);
-                        Ok((read, write))
+            use std::task::Poll;
+            // The reader and the writer, each with a waker of its own, so
+            // what one does for the other is done in the same poll.
+            let mut links = crate::link_poll::LinkPoll::<2>::new();
+            // The half that ended first, Ok; the other runs on.
+            let mut read_half = None;
+            let mut write_half = None;
+            std::future::poll_fn(|cx| {
+                links.poll(cx, |turn| {
+                    if read_half.is_none()
+                        && let Poll::Ready(r) = turn.poll(0, reader.as_mut())
+                    {
+                        match r {
+                            // The reader stopped for a hand-over: the writer
+                            // writes what is queued and gives its half back.
+                            Ok(read) => match write_half.take() {
+                                Some((write, outgoing_chan)) => {
+                                    drop(outgoing_chan);
+                                    return Poll::Ready(Ok((read, write)));
+                                }
+                                None => read_half = Some(read),
+                            },
+                            Err(e) => {
+                                if write_half.is_none() {
+                                    trace!("reader finished with error: {e:#}");
+                                }
+                                return Poll::Ready(Err(e));
+                            }
+                        }
                     }
-                    Err(e) => {
-                        trace!("writer finished with error: {e:#}");
-                        Err(e)
+                    if write_half.is_none()
+                        && let Poll::Ready(r) = turn.poll(1, writer.as_mut())
+                    {
+                        match r {
+                            Ok((write, outgoing_chan)) => match read_half.take() {
+                                Some(read) => {
+                                    drop(outgoing_chan);
+                                    return Poll::Ready(Ok((read, write)));
+                                }
+                                None => {
+                                    stop.notify_one();
+                                    write_half = Some((write, outgoing_chan));
+                                }
+                            },
+                            Err(e) => {
+                                trace!("writer finished with error: {e:#}");
+                                return Poll::Ready(Err(e));
+                            }
+                        }
                     }
-                },
-                Err(Err(e)) => {
-                    trace!("reader finished with error: {e:#}");
-                    Err(e)
-                }
-                Ok(Err(e)) => {
-                    trace!("writer finished with error: {e:#}");
-                    Err(e)
-                }
-                Ok(Ok((write, outgoing_chan))) => {
-                    stop.notify_one();
-                    let read = reader.await;
-                    drop(outgoing_chan);
-                    read.map(|read| (read, write))
-                }
-            }
+                    Poll::Pending
+                })
+            })
+            .await
         };
         // Payload bytes copied on their way to a block buffer: the headers
         // a read cut short, and what followed a block a read guessed wrong.
@@ -2263,6 +2372,10 @@ mod tests {
     struct Unanswered;
 
     impl SocketFactory for Unanswered {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+            None
+        }
+
         fn connect_tcp<'a>(
             &'a self,
             _addr: SocketAddr,

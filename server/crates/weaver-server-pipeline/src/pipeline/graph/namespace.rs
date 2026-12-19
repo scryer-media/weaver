@@ -81,6 +81,13 @@ impl Arrival {
     }
 }
 
+// What the root sets' hashers made of an article of a root member, as the
+// decoder hashed it.
+struct HashedArrival {
+    member: MemberId,
+    hashes: Box<crate::pipeline::ArticleHashes>,
+}
+
 // What a write places, carried with it down the tree. New bytes reach the
 // sets over every member that takes them, at any depth, once; bytes placed
 // again from where they went reach none twice.
@@ -474,6 +481,13 @@ pub struct NamespaceWriter {
     // The set whose repair is being acknowledged: only its certified writes
     // retain its settled ruling.
     pub acknowledging: Option<Acknowledging>,
+    // What the root sets' hashers made of the article being delivered, for
+    // the delivery that places it fresh where it was hashed, and no other.
+    hashed: Option<HashedArrival>,
+    // The root's sets visited since the job last asked, whose hashing
+    // version it compares: each fed a root member's bytes, bound, or taken
+    // back from loan. Repeats next to each other are kept once.
+    hashing_touched: Vec<NodeId>,
     // A repair's return being applied a slice at a time, until its reader
     // is done.
     applying: Option<Applying>,
@@ -698,6 +712,8 @@ impl NamespaceWriter {
             segments: Vec::new(),
             effects: Vec::new(),
             acknowledging: None,
+            hashed: None,
+            hashing_touched: Vec::new(),
             applying: None,
             tail: None,
             release_owed: None,
@@ -801,6 +817,63 @@ impl NamespaceWriter {
         self.envelopes
             .write_through(Some(Arc::clone(disk.working())));
         self.disk = Some(disk);
+    }
+
+    // The article about to be delivered to the root's `member` was hashed
+    // as it was decoded: what was made of it goes to each set right after
+    // the set is fed those bytes, fresh, at the offset they were hashed at
+    // (`NamespaceWriter::feed`). Whatever no such feed takes is dropped at
+    // `hashed_arrival_done`.
+    pub fn hashed_arrival(
+        &mut self,
+        member: MemberId,
+        hashes: Option<Box<crate::pipeline::ArticleHashes>>,
+    ) {
+        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+        HASHED_ARRIVALS.with(|count| count.set(count.get() + usize::from(hashes.is_some())));
+        self.hashed = hashes.map(|hashes| HashedArrival { member, hashes });
+    }
+
+    pub fn hashed_arrival_done(&mut self) {
+        self.hashed = None;
+    }
+
+    // A set whose hashing version may have moved: the job compares it.
+    pub(super) fn touch_hashing(&mut self, set: NodeId) {
+        if self.hashing_touched.last() != Some(&set) {
+            self.hashing_touched.push(set);
+        }
+    }
+
+    // The sets touched since the last call, onto `out`, which keeps its
+    // allocation between calls.
+    pub fn take_hashing_touched(&mut self, out: &mut Vec<NodeId>) {
+        out.append(&mut self.hashing_touched);
+    }
+
+    // Hand the set what its hasher made of the fresh bytes of `arrival`,
+    // when they are the bytes it hashed, where it hashed them.
+    fn hand_hashed(&mut self, tree: &mut Tree, set: NodeId, arrival: &Arrival) {
+        let Some(hashed) = self.hashed.as_mut() else {
+            return;
+        };
+        if arrival.node != NodeId::ROOT
+            || arrival.member != hashed.member
+            || arrival.provenance != Provenance::Fresh
+            || arrival.offset != hashed.hashes.offset
+            || arrival.bytes.len() as u64 != hashed.hashes.len
+        {
+            return;
+        }
+        // In the order they were hashed: an article decoded in several
+        // pieces is taken piece after piece.
+        for (_, member_hashed, range, made) in
+            hashed.hashes.results.extract_if(.., |(to, ..)| *to == set)
+        {
+            if member_hashed == arrival.member {
+                tree.hashed(set, member_hashed, range, made);
+            }
+        }
     }
 
     // Before the next piece an object asked for is said again, or the next
@@ -1410,7 +1483,10 @@ impl NamespaceWriter {
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
         let write = Write::new(&arrival, LoopSite::LeafWrite);
-        self.arrive(tree, builder, segments, write, arrival, out)?;
+        let arrived = self.arrive(tree, builder, segments, write, arrival, out);
+        // Bytes released from a hold are not the article's fresh bytes.
+        self.hashed = None;
+        arrived?;
         self.release_held(tree, builder, segments, out)
     }
 
@@ -5943,4 +6019,15 @@ pub mod hooks {
             });
         }
     }
+}
+
+// Articles that reached the root with hashed results, on this thread.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+thread_local! {
+    static HASHED_ARRIVALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
+pub(in crate::pipeline) fn hashed_arrivals() -> usize {
+    HASHED_ARRIVALS.with(std::cell::Cell::get)
 }

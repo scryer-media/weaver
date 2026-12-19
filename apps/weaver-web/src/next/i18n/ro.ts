@@ -907,6 +907,10 @@ export const nextRo: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver caută o versiune nouă la fiecare șase ore.",
   "next.general.checkNow": "Verifică acum",
+  "next.general.defaultApp": "Aplicația implicită pentru fișiere .nzb",
+  "next.general.defaultAppTorrents":
+    "Aplicația implicită pentru .nzb, .torrent și linkuri magnet",
+  "next.general.makeDefault": "Setează ca implicită",
   "next.general.checking": "Se verifică…",
   "next.general.updateFound": "v{{version}} este disponibilă",
   "next.general.upToDate": "La zi · ultima verificare {{time}}",
@@ -3013,6 +3017,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Dezactivat",
   "next.torrent.tracker.TRACKER_ERROR": "Eroare de tracker",
   "next.torrent.tracker.UNREACHABLE": "Inaccesibil",
+  "next.torrent.tracker.UNSUPPORTED": "Neacceptat",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Adăugat",
   "next.torrent.addTrackers": "Adaugă trackere",

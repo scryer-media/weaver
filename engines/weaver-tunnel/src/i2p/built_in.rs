@@ -375,7 +375,6 @@ impl InboundListener for Incoming {
 
 fn dialed(opened: Opened, users: Arc<()>) -> Dialed {
     let Opened { stream, read_mark } = opened;
-    drop(read_mark);
     Dialed {
         stream: DialedStream::Tunnel(Box::new(Held {
             stream,
@@ -386,6 +385,9 @@ fn dialed(opened: Opened, users: Arc<()>) -> Dialed {
         peer: None,
         source: None,
         setup: None,
+        read_mark: Some(proxy_tunnels::ReadMark::new(move |bytes| {
+            read_mark.set(bytes)
+        })),
     }
 }
 

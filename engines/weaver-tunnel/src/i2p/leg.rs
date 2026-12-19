@@ -5,9 +5,9 @@ use std::io;
 
 use tokio::sync::watch;
 
-use super::{Destination, DestinationHash, I2pTunnelProvider, SessionState};
+use super::{Destination, DestinationHash, I2pTunnelProvider, SessionState, provider::I2pStream};
 use crate::{
-    TunnelError, TunnelStream,
+    TunnelError,
     pipe::{DialError, Dialed, DialedStream, Inbound, InboundListener},
 };
 
@@ -51,27 +51,29 @@ impl I2pLeg for I2pTunnelProvider {
         I2pTunnelProvider::session_state(self)
     }
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        opened(I2pTunnelProvider::connect(self, destination).await)
+        opened(self.connect_stream(destination).await)
     }
     async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
-        opened(I2pTunnelProvider::connect_hash(self, hash).await)
+        opened(self.connect_hash_stream(hash).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Inbound::listen(self, 0, false).await
     }
 }
 
-fn opened(stream: Result<Box<dyn TunnelStream>, TunnelError>) -> Result<Dialed, DialError> {
+fn opened(stream: Result<I2pStream, TunnelError>) -> Result<Dialed, DialError> {
     let stream = stream.map_err(|error| match error {
         TunnelError::Dial { .. } => DialError::Destination(io::Error::other(error)),
         error => DialError::Egress(io::Error::other(error)),
     })?;
+    let read_mark = stream.read_mark();
     Ok(Dialed {
-        stream: DialedStream::Tunnel(stream),
+        stream: DialedStream::Tunnel(Box::new(stream)),
         outcome: Default::default(),
         path: Default::default(),
         peer: None,
         source: None,
         setup: None,
+        read_mark,
     })
 }

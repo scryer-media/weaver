@@ -869,7 +869,7 @@ metric_families! {
         ["route", "type"], "DHT queries from other nodes the session's node answered since it started, by what they ask.");
     TORRENT_DHT_IGNORED = ("weaver_torrent_dht_datagrams_ignored_total", Counter,
         ["route", "reason"],
-        "Datagrams that reached the DHT node and were not acted on, by reason: malformed, source_limit (the source sends too many), unmatched (a reply to no waiting query; one whose transaction id is not ours in shape is malformed) or no_budget (a query that came while the node's send budget was spent).");
+        "Datagrams that reached the DHT node and were not acted on, by reason: malformed, filtered (the IP filter blocks the source), source_limit (the source sends too many), unmatched (a reply to no waiting query; one whose transaction id is not ours in shape is malformed) or no_budget (a query that came while the node's send budget was spent).");
     TORRENT_DHT_PEERS_FOUND = ("weaver_torrent_dht_peers_found_total", Counter,
         ["route"], "Peers the replies to the node's searches named since it started, repeats included.");
     TORRENT_INCOMING_CONNECTIONS = ("weaver_torrent_incoming_connections_total", Counter,

@@ -17,7 +17,7 @@ import {
   type NetworkRoute,
   type TorrentConsumerKind,
 } from "@/lib/networking";
-import { proxyLabels } from "@/lib/proxies";
+import { proxyLabel } from "@/lib/proxies";
 import { proxyTestSentence } from "@/lib/proxy-fault";
 import { refusalMessage } from "@/lib/refusal";
 import { exposureValues } from "@/lib/torrents";
@@ -243,7 +243,7 @@ export function TestViaDialog({
       "proxy" in subject
         ? data.proxyProfiles.find((profile) => profile.id === subject.proxy)
         : data.proxyPools.find((pool) => pool.id === subject.pool);
-    return tested ? `${tested.name} · ${proxyLabels[tested.kind]}` : undefined;
+    return tested ? `${tested.name} · ${proxyLabel(t, tested)}` : undefined;
   })();
 
   const run = async () => {

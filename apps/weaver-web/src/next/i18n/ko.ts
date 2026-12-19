@@ -846,6 +846,9 @@ export const nextKo: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver는 6시간마다 새 릴리스를 확인합니다.",
   "next.general.checkNow": "지금 확인",
+  "next.general.defaultApp": ".nzb 파일의 기본 앱",
+  "next.general.defaultAppTorrents": ".nzb, .torrent 및 마그넷 링크의 기본 앱",
+  "next.general.makeDefault": "기본으로 설정",
   "next.general.checking": "확인 중…",
   "next.general.updateFound": "v{{version}} 사용 가능",
   "next.general.upToDate": "최신 상태 · 마지막 확인 {{time}}",
@@ -2846,6 +2849,7 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "비활성화됨",
   "next.torrent.tracker.TRACKER_ERROR": "트래커 오류",
   "next.torrent.tracker.UNREACHABLE": "연결할 수 없음",
+  "next.torrent.tracker.UNSUPPORTED": "지원되지 않음",
   "next.torrent.trackerSource.TORRENT": "토렌트",
   "next.torrent.trackerSource.OPERATOR": "추가됨",
   "next.torrent.addTrackers": "트래커 추가",

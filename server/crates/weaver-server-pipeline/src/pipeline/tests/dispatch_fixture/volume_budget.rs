@@ -70,6 +70,7 @@ fn arrived(
             yenc_name: filename,
             checkpoint_plan: weaver_yenc::CheckpointPlan::None,
             segments: Vec::new(),
+            hashed: Default::default(),
         })),
         attempts: Vec::new(),
         lane_observation: None,

@@ -96,6 +96,8 @@ impl Harness {
             disk: Default::default(),
             upload: Default::default(),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
         };
@@ -678,6 +680,8 @@ impl Harness {
             disk: Default::default(),
             upload: Default::default(),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
         }

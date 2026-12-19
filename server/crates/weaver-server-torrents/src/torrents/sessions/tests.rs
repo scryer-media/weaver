@@ -520,6 +520,10 @@ async fn a_route_shows_where_it_listens_and_how_its_ports_are_mapped() {
 struct NoUdp;
 
 impl SocketFactory for NoUdp {
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -2545,6 +2549,10 @@ impl DatagramSocket for Logged {
 }
 
 impl SocketFactory for LoggedDht {
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -3108,6 +3116,10 @@ struct Counted {
 }
 
 impl SocketFactory for Counted {
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        self.sockets.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -3537,6 +3549,9 @@ type Noted = (
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for Noting {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     async fn dial(
         &self,
         target: &weaver_tunnel::pipe::Target,

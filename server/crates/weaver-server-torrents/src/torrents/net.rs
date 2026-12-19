@@ -295,9 +295,49 @@ impl AsyncReadVectored for Counted {
         }
         polled
     }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.read.set_read_mark(bytes);
+    }
 }
 
-fn halves(stream: DialedStream) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
+// A tunnel stream's read half whose read mark goes to the socket beneath
+// it through the handle the stream was dialled with.
+struct Marking {
+    read: BoxAsyncReadVectored,
+    mark: weaver_tunnel::ReadMark,
+}
+
+impl AsyncRead for Marking {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncReadVectored for Marking {
+    fn poll_read_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        vec: &mut [IoSliceMut<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.read).poll_read_vectored(cx, vec)
+    }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.mark.set(bytes);
+    }
+}
+
+// A kernel socket takes its read mark itself; a tunnel stream takes one
+// through `mark`, when it was dialled with one.
+fn halves(
+    stream: DialedStream,
+    mark: Option<weaver_tunnel::ReadMark>,
+) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
     match stream {
         DialedStream::Socket(socket) => {
             let (read, write) = socket.into_split();
@@ -305,7 +345,12 @@ fn halves(stream: DialedStream) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
         }
         DialedStream::Tunnel(stream) => {
             let (read, write) = tokio::io::split(stream);
-            (Box::new(read.into_vectored_compat()), Box::new(write))
+            let read: BoxAsyncReadVectored = Box::new(read.into_vectored_compat());
+            let read: BoxAsyncReadVectored = match mark {
+                Some(mark) => Box::new(Marking { read, mark }),
+                None => read,
+            };
+            (read, Box::new(write))
         }
     }
 }
@@ -438,7 +483,7 @@ impl SocketFactory for LegSockets {
                 .map_err(io::Error::other)?
                 .map_err(|error| io::Error::other(error.to_string()))?;
             let rides = self.tunnels.hold(addr, &dialed.path);
-            let (read, write) = halves(dialed.stream);
+            let (read, write) = halves(dialed.stream, dialed.read_mark);
             let read = Counted {
                 read,
                 outcome: dialed.outcome,
@@ -1513,7 +1558,7 @@ impl StreamListener for Arriving {
                 .peer
                 .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
             let rides = self.tunnels.hold(peer, &accepted.path);
-            let (read, write) = halves(accepted.stream);
+            let (read, write) = halves(accepted.stream, accepted.read_mark);
             let read = Counted {
                 read,
                 outcome: accepted.outcome,
@@ -1770,6 +1815,14 @@ where
         target: Option<HttpTarget<'_>>,
         shape: &ClientShape,
     ) -> anyhow::Result<reqwest::ClientBuilder> {
+        // A name on I2P goes to the leg's I2P alone. A leg with none refuses
+        // it for every use, as a tracker on I2P is refused, before a
+        // builder, resolver or dialer is reached.
+        if target.is_some_and(|target| weaver_torrent::network::is_i2p_name(target.host))
+            && Arc::clone(&self.dialer).i2p().is_none()
+        {
+            return Err(weaver_torrent::network::NoI2p.into());
+        }
         if shape.used_for == ClientUse::Gateway {
             // The port mapper asks the gateway whatever the leg's own
             // settings make of its builder. A leg held to a device has no
@@ -1791,10 +1844,10 @@ where
                     .dns_resolver(Arc::new(NoLookups { _keep: None })),
             );
         }
-        let builder = (self.base)().map_err(anyhow::Error::msg)?;
         let (host, port, addrs) = target.map_or(("", 0, &[][..]), |target| {
             (target.host, target.port, target.addrs)
         });
+        let builder = (self.base)().map_err(anyhow::Error::msg)?;
         // A web seed's client rides the leg's seed bridge, any other the
         // bridge its trackers and metainfo ride.
         let seed;
@@ -1817,10 +1870,16 @@ where
         };
         // A client on a bridge that is let go once unheld holds it up for as
         // long as the client lives. Through the bridge the client hands it
-        // every name, so its own resolver is never asked.
+        // every name, so its own resolver is never asked. A target with no
+        // checked address and no bridge is not looked up by the host either:
+        // its name is the exit's to resolve, or no one's.
         let keep = self.bridge.as_ref().and_then(|bridge| bridge.keep.clone());
+        let unchecked = addrs.is_empty() && bridge.is_none();
         shape.apply(match (target, keep) {
             (None, keep) => builder.dns_resolver(Arc::new(NoLookups { _keep: keep })),
+            (Some(_), None) if unchecked => builder
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(NoLookups { _keep: None })),
             (Some(_), None) => builder.redirect(reqwest::redirect::Policy::none()),
             (Some(_), keep) => builder
                 .redirect(reqwest::redirect::Policy::none())
@@ -1991,6 +2050,14 @@ fn bound_to(_: reqwest::ClientBuilder, _: &str) -> Result<reqwest::ClientBuilder
 #[cfg(test)]
 #[path = "net/carried_tests.rs"]
 mod carried_tests;
+
+#[cfg(test)]
+#[path = "net/no_i2p_tests.rs"]
+mod no_i2p_tests;
+
+#[cfg(all(test, unix))]
+#[path = "net/read_mark_tests.rs"]
+mod read_mark_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2429,6 +2496,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Carrying {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
@@ -2617,11 +2687,15 @@ mod tests {
                 peer: Some(peer),
                 source: Some(self.local_addr()),
                 setup: None,
+                read_mark: None,
             })
         }
     }
     #[async_trait::async_trait]
     impl Dialer for Accepting {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
@@ -3117,6 +3191,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for ForwardingLeg {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
@@ -3297,6 +3374,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Naming {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
@@ -3328,22 +3408,9 @@ mod tests {
             Resolved::Addresses(vec![SocketAddr::new(answer, 6881)])
         );
 
-        let host_lookups = || {
-            let metrics = weaver_tunnel::metrics::snapshot();
-            let resolved: u64 = metrics
-                .resolutions
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(_, ok, failed)| ok + failed)
-                .sum();
-            let held: u64 = metrics
-                .cache
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(.., count)| count)
-                .sum();
-            resolved + held
-        };
+        // Counted on this thread, the test's runtime's only one.
+        let host_lookups =
+            || weaver_tunnel::metrics::resolved_here(weaver_tunnel::metrics::Resolver::Host);
         let before = host_lookups();
         let resolver = LegNames(Arc::new(Naming(None)));
         assert_eq!(
@@ -3624,14 +3691,9 @@ mod tests {
             LegKind::System,
             system_dialer(),
         );
-        let host_lookups = || {
-            weaver_tunnel::metrics::snapshot()
-                .resolutions
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(_, ok, failed)| ok + failed)
-                .sum::<u64>()
-        };
+        // Counted on this thread, the test's runtime's only one.
+        let host_lookups =
+            || weaver_tunnel::metrics::resolved_here(weaver_tunnel::metrics::Resolver::Host);
         for shape in [ClientShape::FETCH, ClientShape::GATEWAY] {
             let before = host_lookups();
             let client = clients.client(None, &shape).unwrap();

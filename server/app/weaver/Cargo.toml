@@ -130,6 +130,9 @@ windows-sys = { workspace = true, features = [
   # ignore-Ctrl+C flag inherited from the upgrade helper, so the server still
   # answers the console interrupt it is stopped with.
   "Win32_System_Console",
+  # `COPYDATASTRUCT`, which a second `--open` sends its target to the running
+  # tray in.
+  "Win32_System_DataExchange",
   # `CreateMutexW`, `RegCreateKeyExW` and `CreateFileW` take
   # `SECURITY_ATTRIBUTES`, whose type this feature defines. Another crate in
   # the graph currently enables it too, but this crate must not compile only by
@@ -191,6 +194,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSDictionary",
     "NSDistributedNotificationCenter",
     "NSEnumerator",
+    "NSError",
     "NSGeometry",
     "NSNotification",
     "NSObjCRuntime",
@@ -255,7 +259,11 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationDelegate",
     "WKNavigationResponse",
     "WKOpenPanelParameters",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
     "WKUIDelegate",
+    "WKUserContentController",
+    "WKUserScript",
     "WKWebView",
     "WKWebViewConfiguration",
     "WKWindowFeatures",

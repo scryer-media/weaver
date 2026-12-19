@@ -615,9 +615,14 @@ pub enum TrackerStatus {
     /// The tracker gave a failure reason (libtorrent `errors::tracker_failure`).
     TrackerError,
     /// No address of the tracker can be reached over the session's
-    /// families (libtorrent `errors::announce_skipped`).
+    /// families (libtorrent `errors::announce_skipped`), or the tracker is on
+    /// I2P and the torrent's route has no I2P.
     Unreachable,
     Disabled,
+    /// The session speaks no protocol for its URL, such as UDP to a tracker
+    /// on I2P: listed, never announced to (libtorrent
+    /// `errors::unsupported_url_protocol`).
+    Unsupported,
 }
 
 /// A tracker the torrent names, its place in the announce list, and who
@@ -635,12 +640,8 @@ pub fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<weaver_torrent::track
 
     let mut tiers: Vec<(u32, Vec<Tracker>)> = Vec::new();
     for entry in trackers {
-        let Ok(url) = weaver_torrent::Url::parse(&entry.url) else {
+        let Ok(tracker) = Tracker::parse(&entry.url, entry.named_by) else {
             continue;
-        };
-        let tracker = Tracker {
-            url,
-            named_by: entry.named_by,
         };
         match tiers.last_mut() {
             Some((tier, named)) if *tier == entry.tier => named.push(tracker),

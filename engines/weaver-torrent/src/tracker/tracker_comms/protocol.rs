@@ -24,7 +24,7 @@ use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
 use super::{
     Announced, Events, HttpAnnounces, HttpTracker, Leg, ListenPort, Reachable, SupportedTracker,
-    TrackerCommsStats, TrackerPeer, UdpTracker,
+    TrackerCommsStats, TrackerPeer, TrackerTimeouts, UdpTracker,
 };
 
 /// A turn an announce holds while it is out, handed on once dropped.
@@ -44,6 +44,12 @@ pub(super) trait TrackerProtocol: Send + Sync {
 
     /// One announce, over every leg its events name, as one answer.
     fn announce<'a>(&'a self, ask: AnnounceAsk<'a>) -> BoxFuture<'a, anyhow::Result<Announced>>;
+
+    /// Whether its announces bound each of their own parts; when not, an
+    /// announce is bound whole by its completion timeout.
+    fn times_its_parts(&self) -> bool {
+        false
+    }
 
     /// What a cause of a failed request is counted as, when it is one of
     /// this protocol's own; None leaves it to the causes every protocol
@@ -69,6 +75,8 @@ pub(super) struct AnnounceAsk<'a> {
     /// The corrupt and redundant bytes counted when each tracker last heard
     /// `started` over each leg.
     pub started_at: &'a Mutex<StartedAt>,
+    /// The session's completion timeout for an announce.
+    pub completion: std::time::Duration,
 }
 
 impl AnnounceAsk<'_> {
@@ -106,6 +114,8 @@ pub struct TrackerNet {
     pub allow_idna: bool,
     /// What the session's peer transports add to its announces.
     pub(crate) contributions: AnnounceContributions,
+    /// How long its announces may take.
+    pub(crate) timeouts: TrackerTimeouts,
 }
 
 /// What a peer transport adds to an announce: an I2P transport its
@@ -119,6 +129,12 @@ pub(crate) trait AnnounceContribution: Send + Sync {
     /// [`AnnounceContributions::may_announce`]), may go out over this one
     /// now.
     fn carries(&self, _tracker: &Url) -> bool {
+        false
+    }
+
+    /// Whether this transport is the one that reaches `tracker`, whether
+    /// or not it [`carries`](Self::carries) an announce to it now.
+    fn takes(&self, _tracker: &Url) -> bool {
         false
     }
 
@@ -182,6 +198,14 @@ impl AnnounceContributions {
         !on_i2p(tracker) || self.0.iter().any(|c| c.carries(tracker))
     }
 
+    /// Whether any transport reaches `tracker`: false for a tracker on I2P
+    /// when the session's route has no I2P, so no announce to it ever goes
+    /// out (libtorrent `no_i2p_router`, src/http_connection.cpp:160-167 at
+    /// v2.0.15).
+    pub(crate) fn reaches(&self, tracker: &Url) -> bool {
+        !on_i2p(tracker) || self.0.iter().any(|c| c.takes(tracker))
+    }
+
     /// The handle of `peer`, a peer a tracker named: one at an address as
     /// the session names it, one of a transport's kind as that transport
     /// takes it; None when no transport takes it.
@@ -236,6 +260,8 @@ pub struct TrackerProtocols {
     /// What the session's peer transports add to its announces, and how
     /// they take the peers of their kinds that trackers name.
     contributions: AnnounceContributions,
+    /// How long its announces may take.
+    timeouts: TrackerTimeouts,
 }
 
 /// Whether `tracker`'s host is on I2P (libtorrent 2.0.15 `is_i2p_url`).
@@ -268,6 +294,7 @@ impl TrackerProtocols {
         Self {
             http_clients: Some(clients),
             contributions: net.contributions,
+            timeouts: net.timeouts,
             ..Self::from_rows(rows)
         }
     }
@@ -277,7 +304,13 @@ impl TrackerProtocols {
             rows: rows.into(),
             http_clients: None,
             contributions: Default::default(),
+            timeouts: TrackerTimeouts::default(),
         }
+    }
+
+    /// How long its announces may take.
+    pub(super) fn timeouts(&self) -> TrackerTimeouts {
+        self.timeouts
     }
 
     /// Its table with `contributions` in place of none.
@@ -303,9 +336,9 @@ impl TrackerProtocols {
 
     /// The protocol `tracker` is spoken to over, None when the session
     /// speaks none for its scheme. A tracker on I2P is spoken to over HTTP
-    /// alone, never TLS, and never UDP (libtorrent 2.0.15 fails a UDP
-    /// tracker on I2P rather than look its name up,
-    /// src/udp_tracker_connection.cpp:98-108).
+    /// alone, never TLS, and never UDP (libtorrent 2.1 fails a UDP tracker
+    /// on I2P with `unsupported_url_protocol` rather than look its name up,
+    /// src/udp_tracker_connection.cpp:76-87).
     pub(super) fn of(&self, tracker: &Url) -> Option<&Arc<dyn TrackerProtocol>> {
         let scheme = tracker.scheme();
         if on_i2p(tracker) && scheme != "http" {

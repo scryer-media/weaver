@@ -450,7 +450,7 @@ pub fn tidy_trackers(trackers: Vec<TrackerEntry>) -> Vec<TrackerEntry> {
         std::collections::HashSet::with_capacity(trackers.len());
     for entry in trackers {
         let url = entry.url.trim();
-        if weaver_torrent::Url::parse(url).is_err() {
+        if weaver_torrent::tracker_url(url).is_err() {
             continue;
         }
         if seen.insert(url.to_owned()) {

@@ -72,9 +72,12 @@ fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> (Vec<u64>, [u64; 2]
     if let Some(shape) = &plan.par2 {
         let critical = critical_bytes(posted, shape);
         let slice = PACKET_HEADER + RECOVERY_BODY + shape.slice_bytes;
-        sizes.push(critical + CREATOR);
+        // The BLAKE3 index, once in every file of the set, counted as if it
+        // is written: par2-rs leaves it out of a set it does not cover.
+        let index = shape.blake3_index_bytes(posted.len());
+        sizes.push(critical + CREATOR + index);
         sizes.extend(shape.volumes.iter().map(|&blocks| {
-            critical_copies(blocks) * critical + CREATOR + u64::from(blocks) * slice
+            critical_copies(blocks) * critical + CREATOR + index + u64::from(blocks) * slice
         }));
     }
     let mut staged = [sizes.iter().sum(), 0];
@@ -343,6 +346,7 @@ mod tests {
                 name: name.clone(),
                 size: 4096,
                 blake3: [0; 32],
+                par2_blake3_pin: None,
             });
         }
         assert_eq!(staging_left(&plan, Some(&checkpoint), dir), 0);

@@ -110,6 +110,13 @@ impl AsyncReadVectored for DecryptingReader {
         }
         Poll::Ready(Ok(n))
     }
+
+    // The cipher keeps each byte's length, so a mark on the ciphertext is
+    // the same mark on what the reader is given; held prefix bytes are
+    // returned first, without a wait.
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.inner.set_read_mark(bytes);
+    }
 }
 
 /// The writing half of a connection, and the RC4 cipher its bytes go under

@@ -614,6 +614,11 @@ impl ProfilesMutation {
         } else if renamed {
             refresh(ctx).await?;
         }
+        // Turning I2P on for the first time adds a tracker rule, which the
+        // torrents take once its route is loaded.
+        if !unchanged && profile.kind == proxies::ProxyKind::I2p && profile.enabled {
+            crate::torrents::reload_tracker_rules(ctx).await?;
+        }
         Ok(profile.into())
     }
     #[graphql(guard = "AdminGuard")]

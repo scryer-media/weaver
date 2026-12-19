@@ -53,8 +53,14 @@ async fn get_torrent(app: Router, uri: &str, key: Option<&str>) -> axum::respons
         .unwrap()
 }
 
-// A created torrent job whose .torrent at `path` is recorded as `bytes`.
-fn created_job(store: &PostingStore<Database>, path: &std::path::Path, bytes: &[u8]) -> u64 {
+// A created torrent job whose .torrent `made` is kept at `path` as `kept`:
+// the record holds the .torrent's length and the kept file's hash.
+fn created_job(
+    store: &PostingStore<Database>,
+    path: &std::path::Path,
+    made: &[u8],
+    kept: &[u8],
+) -> u64 {
     let id = store
         .create_torrent(
             NewUploadJob {
@@ -98,8 +104,8 @@ fn created_job(store: &PostingStore<Database>, path: &std::path::Path, bytes: &[
             },
             Some(MadeTorrent {
                 path: path.to_string_lossy().into_owned(),
-                len: bytes.len() as u64,
-                blake3: *blake3::hash(bytes).as_bytes(),
+                len: made.len() as u64,
+                blake3: *blake3::hash(kept).as_bytes(),
                 info_hash_v1: None,
                 info_hash_v2: None,
             }),
@@ -125,7 +131,7 @@ async fn a_made_torrent_is_read_with_a_control_key() {
     .unwrap();
     std::fs::write(&path, &sealed).unwrap();
     let store = PostingStore::new(db.clone());
-    let id = created_job(&store, &path, &sealed);
+    let id = created_job(&store, &path, MADE, &sealed);
     let app = upload_torrent_router(db);
     let uri = format!("/api/uploads/{id}/torrent");
 

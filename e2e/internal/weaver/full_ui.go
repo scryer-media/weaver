@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/scryer-media/weaver/e2e/internal/containerengine"
+	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
 )
 
 type fullPhaseContext struct {
@@ -108,12 +109,13 @@ var fullPhaseDefinitions = []fullPhaseDefinition{
 	{name: "Torrents", command: "release-gate", slug: "torrents", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{"torrents"}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "244"}},
 	{name: "UNIT3D Tracker", command: "release-gate", slug: "tracker-unit3d", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{"tracker-unit3d"}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "243"}},
 	{name: "Public Swarm", command: "release-gate", slug: "swarm-public", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{swarmFlowName}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "242"}},
+	{name: "I2P Swarm", command: "release-gate", slug: "swarm-i2p", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{swarmI2PFlowName}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "240"}},
 	{name: "Torrent Upload", command: "release-gate", slug: "torrent-upload", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{torrentUploadFlow}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "241"}},
 }
 
 // fullOwnRowReleaseFlows are the release gate's flows a full run gives
 // phases of their own, out of the Product Behavior Gate.
-var fullOwnRowReleaseFlows = []string{"torrents", "tracker-unit3d", swarmFlowName, torrentUploadFlow}
+var fullOwnRowReleaseFlows = []string{"torrents", "tracker-unit3d", swarmFlowName, swarmI2PFlowName, torrentUploadFlow}
 
 // functionalFullPhase selects the fast iteration loop: the SQLite functional
 // phase alone. Postgres is deliberately excluded — it runs the same corpus
@@ -161,49 +163,33 @@ func fullPhasesShareFlowImages(phases []*fullPhaseContext) bool {
 
 // Start the one Linux image preparation in the parent process. Container
 // phases are separate child processes and would otherwise race to rebuild the
-// same fixed tag when a source fingerprint changes. Other phases keep seeding
-// and waiting on the native release build while Docker/BuildKit works.
+// same fixed tag when a source fingerprint changes. Phases seed and wait on
+// the native release build while Docker/BuildKit works, but no phase starts
+// its own stack until the preparation has ended (fullRunImages.await).
 //
 // With more than one phase process running flows, the Playwright and
 // torrent peer images are built here too: each of those processes would
-// otherwise build them.
-func prepareFullSuiteWeaverImage(phases []*fullPhaseContext) func() error {
-	if !fullPhasesShareFlowImages(phases) {
-		return prepareFullSuiteWeaverImageWith(phases, ensureLocalWeaverImage)
+// otherwise build them. The tracker rig's own images that the run's flows
+// need and the engine does not hold are built here last (rig, from
+// fullRunRigImages).
+func prepareFullSuiteImages(phases []*fullPhaseContext, rig *trackerrig.LocalImages) *fullRunImages {
+	shared := fullPhasesShareFlowImages(phases)
+	var buildRig func() error
+	if rig != nil && len(rig.Missing) > 0 {
+		buildRig = rig.Build
 	}
-	return prepareFullSuiteWeaverImageWith(phases, func() error {
+	return startFullRunImages(phases, func() error {
 		if err := ensureLocalWeaverImage(); err != nil {
 			return err
+		}
+		if !shared {
+			return nil
 		}
 		if err := ensureLocalWeaverPlaywrightImage(); err != nil {
 			return err
 		}
 		return ensureTorrentPeerImage()
-	})
-}
-
-func prepareFullSuiteWeaverImageWith(phases []*fullPhaseContext, prepare func() error) func() error {
-	needed := false
-	for _, phase := range phases {
-		if fullPhaseNeedsLocalWeaverImage(phase) {
-			needed = true
-			break
-		}
-	}
-	if !needed {
-		return nil
-	}
-
-	ready := make(chan struct{})
-	var imageErr error
-	go func() {
-		imageErr = prepare()
-		close(ready)
-	}()
-	return func() error {
-		<-ready
-		return imageErr
-	}
+	}, buildRig)
 }
 
 type lineTail struct {
@@ -904,6 +890,14 @@ func runParallelFullSuiteWithOptions(options fullSuiteOptions) {
 		log.Printf("warning: cleanup abandoned full runs: %v", err)
 	}
 
+	// The tracker rig images the flows need are checked before anything
+	// else: a missing one that cannot be built ends the run here, before
+	// fixtures, seeding or any phase.
+	rigImages, err := fullRunRigImages(context.Background(), tempRoot, phases)
+	if err != nil {
+		log.Fatalf("prepare full suite: %v", err)
+	}
+
 	// Fixtures first, before the dashboard takes the terminal: a fetch or a
 	// generation is minutes to an hour of plain log lines, and every phase
 	// below seeds from the tree it produces.
@@ -933,7 +927,7 @@ func runParallelFullSuiteWithOptions(options fullSuiteOptions) {
 			log.Printf("warning: background weaver e2e build failed: %v", err)
 		}
 	}()
-	awaitWeaverImage := prepareFullSuiteWeaverImage(phases)
+	images := prepareFullSuiteImages(phases, rigImages)
 	dashboard.setSeedDetail("running", "checking NNTP cache while Weaver builds")
 
 	if err := ensureLocalWeaverNNTPImage(); err != nil {
@@ -957,7 +951,7 @@ func runParallelFullSuiteWithOptions(options fullSuiteOptions) {
 	keepStacks := envBool("E2E_KEEP_STACKS", false)
 	var cleanupErrors []error
 
-	seedResults, phaseResults := runFullPipeline(ctx, phases, dashboard, keepStacks, awaitWeaverImage)
+	seedResults, phaseResults := runFullPipeline(ctx, phases, dashboard, keepStacks, images)
 	seedFailed := false
 	for _, result := range seedResults {
 		if result.Err != nil {
@@ -1323,7 +1317,7 @@ func runFullPipeline(
 	phases []*fullPhaseContext,
 	dashboard *fullDashboard,
 	keepStacks bool,
-	awaitWeaverImage func() error,
+	images *fullRunImages,
 ) ([]childRunResult, []childRunResult) {
 	seedResults := make(chan childRunResult, len(phases))
 	phaseResults := make(chan childRunResult, len(phases))
@@ -1356,7 +1350,7 @@ func runFullPipeline(
 				go func(phase *fullPhaseContext) {
 					defer wg.Done()
 					defer func() { <-slot }()
-					runFullPhase(ctx, phase, dashboard, keepStacks, awaitWeaverImage, seedResults, phaseResults)
+					runFullPhase(ctx, phase, dashboard, keepStacks, images, seedResults, phaseResults)
 				}(phase)
 			}
 		}(slot, queue)
@@ -1385,7 +1379,7 @@ func runFullPhase(
 	phase *fullPhaseContext,
 	dashboard *fullDashboard,
 	keepStacks bool,
-	awaitWeaverImage func() error,
+	images *fullRunImages,
 	seedResults, phaseResults chan<- childRunResult,
 ) {
 	defer func() {
@@ -1418,12 +1412,13 @@ func runFullPhase(
 		}
 		phase.WeaverBin = weaverBin
 	}
-	if fullPhaseNeedsLocalWeaverImage(phase) && awaitWeaverImage != nil {
+	if images != nil {
+		// No phase starts its stack while the run's images are still being
+		// built, whichever images it uses.
 		setupStarted = time.Now()
-		dashboard.setPhaseDetail(phase.Name, "waiting for Weaver image")
-		if err := awaitWeaverImage(); err != nil {
-			setupErr := fmt.Errorf("prepare local Weaver image: %w", err)
-			phaseResults <- recordPhaseSetupFailure(phase, phase.Command, setupStarted, setupErr)
+		dashboard.setPhaseDetail(phase.Name, "waiting for images")
+		if err := images.await(phase); err != nil {
+			phaseResults <- recordPhaseSetupFailure(phase, phase.Command, setupStarted, err)
 			dashboard.markPhaseResult(phase.Name, "fail")
 			return
 		}

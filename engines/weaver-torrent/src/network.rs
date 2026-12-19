@@ -29,8 +29,8 @@ pub use weaver_utp::{
 };
 
 pub use crate::core::net::{
-    BoxFuture, DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, NoNames,
-    RecordsDeparture, Resolved, Resolver, TorrentNaming,
+    BoxFuture, DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, NoI2p, NoNames,
+    RecordsDeparture, Resolved, Resolver, TorrentNaming, is_i2p_name, tracker_url,
 };
 pub use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 pub use crate::vectored_traits::{
@@ -197,10 +197,9 @@ pub trait SocketFactory: Send + Sync + 'static {
 
     /// The I2P endpoint of this route: the session's I2P peers are dialled
     /// and accepted through it, and the engine reaches I2P no other way.
-    /// None for a route with no I2P.
-    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
-        None
-    }
+    /// None for a route with no I2P. Every factory says: one that wraps
+    /// another answers as it does, so no wrapper drops the route's I2P.
+    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>>;
 
     /// A datagram socket bound at `local` on the network the gateway is
     /// reached on: the one a port mapper asks the gateway from. A route with
@@ -790,6 +789,11 @@ fn bind_pair<T>(
 }
 
 impl SocketFactory for KernelSockets {
+    // The host's own sockets reach no I2P.
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -1532,10 +1536,13 @@ async fn gated_send_to(
         .await
 }
 
-/// Datagrams the kernel sockets sent from slices, each in one system call.
 #[cfg(test)]
-pub(crate) static VECTORED_SENDS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Datagrams the kernel sockets sent from slices on this thread, each
+    /// in one system call.
+    pub(crate) static VECTORED_SENDS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 impl KernelSockets {
@@ -1646,7 +1653,7 @@ impl DatagramSocket for KernelUdp {
                 sent => {
                     #[cfg(test)]
                     if sent.is_ok() {
-                        VECTORED_SENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        VECTORED_SENDS.with(|sent| sent.set(sent.get() + 1));
                     }
                     return Poll::Ready(sent);
                 }

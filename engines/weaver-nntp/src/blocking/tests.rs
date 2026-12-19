@@ -424,9 +424,6 @@ fn spawn_blocking_pipelined_setup_server(
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
         socket.write_all(b"200 ready\r\n").unwrap();
         let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
         for (prefix, response) in auth {
@@ -462,6 +459,10 @@ fn spawn_blocking_pipelined_setup_server(
     (port, handle)
 }
 
+// A bound no fake server's answer meets: the fake servers here answer, or
+// close, and a test whose claim is a timeout sets its own.
+const UNREACHED_TIMEOUT: Duration = Duration::from_secs(3600);
+
 fn blocking_pipelined_setup_config(port: u16) -> ServerConfig {
     ServerConfig {
         host: "127.0.0.1".into(),
@@ -470,8 +471,8 @@ fn blocking_pipelined_setup_config(port: u16) -> ServerConfig {
         username: Some("user".into()),
         password: Some("pass".into()),
         pipelining: crate::connection::PipeliningCapability::Known(true),
-        connect_timeout: Duration::from_secs(1),
-        command_timeout: Duration::from_secs(1),
+        connect_timeout: UNREACHED_TIMEOUT,
+        command_timeout: UNREACHED_TIMEOUT,
         ..Default::default()
     }
 }
@@ -513,9 +514,6 @@ fn spawn_probe_server_asking_login(
     let recorder = Arc::clone(&seen);
     let handle = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
         socket.write_all(b"200 ready\r\n").unwrap();
         let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
         let mut logged_in = false;
@@ -1430,8 +1428,8 @@ fn assert_blocking_known_pipelining_skips_capabilities_probe(supports_pipelining
         host: "127.0.0.1".into(),
         port,
         tls: false,
-        connect_timeout: Duration::from_secs(1),
-        command_timeout: Duration::from_secs(1),
+        connect_timeout: UNREACHED_TIMEOUT,
+        command_timeout: UNREACHED_TIMEOUT,
         pipelining: crate::connection::PipeliningCapability::Known(supports_pipelining),
         ..Default::default()
     };
@@ -1691,27 +1689,31 @@ fn blocking_rustls_delayed_initial_consumes_active_budget() {
     let _ = std::fs::remove_file(ca_path);
 }
 
+// The budget and the rate wait read one clock that moves only across rate
+// waits: the waits add up to far more than the budget, and the I/O between
+// them counts for nothing, so only the rate wait could spend the budget.
 #[test]
 fn blocking_rustls_rate_wait_is_excluded_from_active_budget() {
     const BODY_LEN: usize = 2_000;
-    const ACTIVE_BUDGET: Duration = Duration::from_millis(500);
+    const ACTIVE_BUDGET: Duration = Duration::from_secs(60);
+    let clock = crate::transfer::TransferClock::WAITS_ONLY;
 
     let (config, handle, ca_path) = spawn_tls_nntp_server(vec![(
         "<rate-wait@test>",
         TestArticle::Body(vec![b'A'; BODY_LEN]),
     )]);
     let mut conn = connect_with_backend(&config, NntpTlsBackend::ManualRustls);
-    let control = crate::transfer::ServerTransferRegistry::new().configure(
+    let control = crate::transfer::ServerTransferRegistry::with_clock(clock).configure(
         StableServerId(104),
         crate::transfer::ServerTransferConfig {
             closed: false,
-            rate_bytes_per_sec: 1_000,
+            rate_bytes_per_sec: 1,
             quota: None,
         },
     );
     conn.set_transfer_control(Some(control));
     conn.select_group("alt.test").unwrap();
-    let mut budget = ActiveTransferBudget::new(ACTIVE_BUDGET);
+    let mut budget = ActiveTransferBudget::with_clock(clock, ACTIVE_BUDGET);
 
     let article = conn
         .stream_yenc_article_with_active_budget("<rate-wait@test>", 0, &mut budget)
@@ -2356,8 +2358,7 @@ fn spawn_session_expiry_server(
 #[test]
 fn a_480_mid_batch_is_a_session_expiry_not_an_auth_failure() {
     let (port, seen, handle) = spawn_session_expiry_server(yenc_body(&[0x55; 256]));
-    let mut config = blocking_pipelined_setup_config(port);
-    config.command_timeout = Duration::from_secs(5);
+    let config = blocking_pipelined_setup_config(port);
     crate::server_caps::forget(&config.host, config.port);
 
     let mut conn = BlockingNntpConnection::connect(&config).unwrap();
@@ -2474,9 +2475,7 @@ fn spawn_reauth_server(
 }
 
 fn reauth_config(port: u16) -> ServerConfig {
-    let mut config = blocking_pipelined_setup_config(port);
-    // Generous, so a loaded runner never turns a reply into a timeout.
-    config.command_timeout = Duration::from_secs(30);
+    let config = blocking_pipelined_setup_config(port);
     crate::server_caps::forget(&config.host, config.port);
     config
 }

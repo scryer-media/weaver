@@ -23,10 +23,12 @@
 // empty-file paths, and a read path only for a job's one file below its
 // base; a plan of format 3 has no read paths: each of its files is read from
 // its name. Before format 5 a file is posted under its set name. The checkpoint: the magic `WPJC`, a u16
-// format version (2), the files the job made in staging (name, size and
-// BLAKE3 hash each, once whole), then per posted file: delivered bitmap,
-// exceptions, the time its first article was accepted, its ship mark, and
-// its whole-file CRC32 and BLAKE3 once known; then, as an option, how far a
+// format version (4), the files the job made in staging (name, size, BLAKE3
+// hash and, as an option, the BLAKE3 index pin of a PAR2 set's index file,
+// each once whole), then per posted file: delivered bitmap, exceptions, the
+// time its first article was accepted, its ship mark, its whole-file CRC32
+// and BLAKE3 once known, and its owed checks by server; then, as an option,
+// how far a
 // 7z archive is written, after its own format tag (1): the LZMA2 folders
 // coded with their entries, the archive's length once predicted, and the
 // writer's records over the stored members with the one open. Any other
@@ -73,11 +75,12 @@ pub const PLAN_FORMAT_VERSION: u16 = 6;
 // The plan formats a saved plan is read in.
 pub const PLAN_FORMATS_READ: [u16; 4] = [3, 4, 5, PLAN_FORMAT_VERSION];
 // Checkpoint 3: each file lists, by the server that accepted them, the
-// parts that still owe a check. A checkpoint 2 lists none: its checks go to
-// any server.
-pub const CHECKPOINT_FORMAT_VERSION: u16 = 3;
+// parts that still owe a check.
+// 4: a PAR2 set's index file saves the pin of the BLAKE3 index packet the set
+// was written with.
+pub const CHECKPOINT_FORMAT_VERSION: u16 = 4;
 // The checkpoint formats a saved checkpoint is read in.
-pub const CHECKPOINT_FORMATS_READ: [u16; 2] = [2, CHECKPOINT_FORMAT_VERSION];
+pub const CHECKPOINT_FORMATS_READ: [u16; 1] = [CHECKPOINT_FORMAT_VERSION];
 
 // The format tag of a checkpoint's archive section.
 const ARCHIVE_FORMAT_TAG: u8 = 1;
@@ -92,8 +95,8 @@ pub const MAX_RESUME_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
 
 // The most owed checks a checkpoint lists, over all its files: 4 MiB of
-// parts. Past it, a check is saved as a checkpoint 2 saved every check, for
-// any server.
+// parts. Past it, a check is saved with no server, and on resume any
+// server is asked.
 pub const MAX_OWED_CHECKS: usize = 1 << 20;
 
 // The longest id a server may name (RFC 5536).
@@ -105,6 +108,10 @@ pub struct RecoveryFile {
     pub name: String,
     pub size: u64,
     pub blake3: [u8; 32],
+    // The PAR2 set's index file, written with the BLAKE3 index packet: the
+    // packet's pin, which the NZB carries. Without it a resumed run that
+    // keeps the set it staged could not name the pin.
+    pub par2_blake3_pin: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -251,14 +258,24 @@ impl PostCheckpoint {
     // A checkpoint of the job `plan` describes: a try past the plan's
     // reposts is refused.
     pub fn decode(bytes: &[u8], plan: &JobPlan) -> Result<Self, ResumeError> {
-        let (mut input, version) = Reader::open(
+        let (mut input, _) = Reader::open(
             bytes,
             CHECKPOINT_MAGIC,
             &CHECKPOINT_FORMATS_READ,
             "checkpoint",
         )?;
         let staging = input.list(RECOVERY_LEAST, read_staged)?;
-        let files = read_checkpoint(&mut input, version)?;
+        // Only the job's PAR2 index file carries a pin.
+        let index = plan.par2.as_ref().map(|_| format!("{}.par2", plan.name));
+        if staging
+            .iter()
+            .any(|file| file.par2_blake3_pin.is_some() && Some(&file.name) != index.as_ref())
+        {
+            return Err(ResumeError::Value(
+                "a BLAKE3 index pin on a file other than the PAR2 index",
+            ));
+        }
+        let files = read_checkpoint(&mut input)?;
         let archive = input.option(read_archive)?;
         if archive.is_some() && plan.archive.is_none() {
             return Err(ResumeError::Value(
@@ -286,6 +303,7 @@ fn write_staged(out: &mut Writer, file: &RecoveryFile) {
     out.str(&file.name);
     out.u64(file.size);
     out.bytes(&file.blake3);
+    out.option(file.par2_blake3_pin.as_ref(), |out, pin| out.bytes(pin));
 }
 
 fn read_staged(input: &mut Reader<'_>) -> Result<RecoveryFile, ResumeError> {
@@ -297,6 +315,7 @@ fn read_staged(input: &mut Reader<'_>) -> Result<RecoveryFile, ResumeError> {
         name,
         size: input.u64()?,
         blake3: input.take(32)?.try_into().expect("32 bytes"),
+        par2_blake3_pin: input.option(|input| Ok(input.take(32)?.try_into().expect("32 bytes")))?,
     })
 }
 
@@ -880,10 +899,7 @@ fn read_owed(
     Ok(owed)
 }
 
-fn read_checkpoint(
-    input: &mut Reader<'_>,
-    version: u16,
-) -> Result<Vec<FileCheckpoint>, ResumeError> {
+fn read_checkpoint(input: &mut Reader<'_>) -> Result<Vec<FileCheckpoint>, ResumeError> {
     let mut owed_total = 0usize;
     input.list(CHECKPOINT_FILE_LEAST, |input| {
         let len = input.u32()? as usize;
@@ -918,11 +934,7 @@ fn read_checkpoint(
                 blake3: input.take(32)?.try_into().expect("32 bytes"),
             })
         })?;
-        let owed = if version >= 3 {
-            read_owed(input, delivered.parts())?
-        } else {
-            Vec::new()
-        };
+        let owed = read_owed(input, delivered.parts())?;
         owed_total += owed.len();
         if owed_total > MAX_OWED_CHECKS {
             return Err(ResumeError::Value(
@@ -1145,8 +1157,8 @@ const FILE_LEAST: usize = 4 + 8 + 8 + 4;
 // A listed rename: its two names' lengths, the posted name's option byte and
 // its reasons.
 const RENAME_LEAST: usize = 4 + 1 + 4 + 1;
-// A recovery file: name length, size and BLAKE3.
-const RECOVERY_LEAST: usize = 4 + 8 + 32;
+// A recovery file: name length, size, BLAKE3 and the pin's option byte.
+const RECOVERY_LEAST: usize = 4 + 8 + 32 + 1;
 // A file's checkpoint: bitmap length, the bitmap's version and part count,
 // exception count, the first-accepted option byte, the mark and the hashes'
 // option byte.

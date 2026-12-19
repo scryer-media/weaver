@@ -643,7 +643,7 @@ fn rows_written_per_answer_match_every_row_rewritten() {
                 )
             })
             .collect();
-        let start: Vec<TrackerAnnounce> = replaced_rows(&[], &unique(first.iter().flatten()));
+        let start: Vec<TrackerAnnounce> = replaced_rows(&[], &unique(first.iter().flatten()), &[]);
         let mut fast = start.clone();
         let mut full = start;
         let mut index = RowIndex::of(&fast);
@@ -715,8 +715,8 @@ fn rows_written_per_answer_match_every_row_rewritten() {
                 6 if r & 0x400 != 0 => {
                     let to = tiers(&mut next);
                     let trackers = unique(to.iter().flatten());
-                    fast = replaced_rows(&fast, &trackers);
-                    full = replaced_rows(&full, &trackers);
+                    fast = replaced_rows(&fast, &trackers, &[]);
+                    full = replaced_rows(&full, &trackers, &[]);
                     index = RowIndex::of(&fast);
                     for k in 0..hashes {
                         lists[k].replace(&to, now);
@@ -752,6 +752,7 @@ fn rows_replaced_keep_the_first_row_of_each_kept_tracker() {
         }),
         fails,
         next_announce: Some(at + Duration::from_secs(u64::from(fails))),
+        unannounced: None,
     };
     let rows = [
         row("a", 1, false),
@@ -759,7 +760,7 @@ fn rows_replaced_keep_the_first_row_of_each_kept_tracker() {
         row("a", 3, true),
         row("c", 4, false),
     ];
-    let replaced = replaced_rows(&rows, &[http("c"), http("d"), http("a")]);
+    let replaced = replaced_rows(&rows, &[http("c"), http("d"), http("a")], &[]);
     assert_eq!(
         replaced,
         [
@@ -771,5 +772,5 @@ fn rows_replaced_keep_the_first_row_of_each_kept_tracker() {
             row("a", 1, false),
         ]
     );
-    assert!(replaced_rows(&rows, &[]).is_empty());
+    assert!(replaced_rows(&rows, &[], &[]).is_empty());
 }

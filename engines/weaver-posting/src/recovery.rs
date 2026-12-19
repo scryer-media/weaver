@@ -8,6 +8,8 @@
 // and power-of-two volumes `par2_shape` chose. `par2-rs` writes the files;
 // it stages each beside its target under a name of its own and removes that
 // stage on any failure, so the job owns only the outputs it is handed back.
+// Each file carries the BLAKE3 index packet whenever `par2-rs` can write it
+// for the set, and the index file is handed back with the packet's pin.
 //
 // The PAR3 set has its own shape, `par3_shape`'s: a block of the article
 // size and its recovery count over those blocks. `par3-rs` plans it first,
@@ -37,6 +39,9 @@ pub struct StagedFile {
     pub name: String,
     pub size: u64,
     pub blake3: [u8; 32],
+    // A PAR2 set's index file, when the set carries the BLAKE3 index packet:
+    // the packet's pin. `None` for every other file.
+    pub par2_blake3_pin: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Error)]
@@ -116,7 +121,8 @@ pub struct Par2Request<'a> {
 
 // Write the PAR2 set over `files` into staging. Returns the index first,
 // then the volumes by size. `made` is handed each file written, before any
-// is hashed.
+// is hashed. The set carries the BLAKE3 index packet when `par2-rs` can
+// write it for the set, and the index then carries the packet's pin.
 pub fn create_par2(
     files: &[WalkedFile],
     request: &Par2Request<'_>,
@@ -169,7 +175,12 @@ pub fn create_par2(
             found_volumes,
         });
     }
-    let outcome = creator.create(&plan)?;
+    let (outcome, pin) = if creator.blake3_index_supported(&plan) {
+        let (outcome, pin) = creator.create_blake3(&plan)?;
+        (outcome, Some(*pin.as_bytes()))
+    } else {
+        (creator.create(&plan)?, None)
+    };
 
     if outcome.output_paths.is_empty() {
         return Err(RecoveryError::NoOutputs);
@@ -198,11 +209,13 @@ pub fn create_par2(
             path: path.clone(),
             source,
         })?;
+        let par2_blake3_pin = pin.filter(|_| path == outcome.main_path);
         staged.push(StagedFile {
             path,
             name,
             size,
             blake3,
+            par2_blake3_pin,
         });
     }
     // The index stays first; the volumes go smallest first.
@@ -492,6 +505,7 @@ pub fn create_par3(
             name,
             size,
             blake3,
+            par2_blake3_pin: None,
         });
     }
     staged[1..].sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.name.cmp(&b.name)));

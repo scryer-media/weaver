@@ -46,7 +46,7 @@ pub struct Names {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     /// A new connection to the peer can be opened from its address alone.
-    /// Read from phase 3 of plan 185, by the peer index.
+    /// The peer index is the intended reader; nothing reads it yet.
     pub dialable: bool,
     /// A peer connected to us from the port it listens on: uTP runs over the
     /// peer's listening UDP socket, while TCP connects from an ephemeral
@@ -54,7 +54,7 @@ pub struct Capabilities {
     pub source_port_is_listen_port: bool,
     /// The transport already encrypts and authenticates the bytes, so an
     /// outgoing connection puts no MSE guard over them; the incoming guard
-    /// reads it from phase 3 of plan 185.
+    /// does not read it yet.
     pub encrypted: bool,
     /// The PEX flag (BEP 11) our messages give a peer connected over it; 0
     /// when it has none.
@@ -195,10 +195,11 @@ const IP: Capabilities = Capabilities {
     plain_first: false,
 };
 
-// An I2P stream is reached by destination, not address. The encryption
-// policy applies to it as to TCP: libtorrent 2.0 turns MSE off only for SSL
-// sockets (src/bt_peer_connection.cpp:217-222). Where the policy leaves the
-// choice open, the plain handshake goes first.
+// An I2P stream is reached by destination, not address. The stream is
+// encrypted end to end by I2P, so a connection we make over it sends the
+// plain handshake under every policy: i2psnark speaks no MSE and bans the
+// destination whose first bytes are not the BitTorrent protocol string.
+// An encrypted handshake a peer opens with is still accepted.
 const I2P: Row = Row {
     names: Names {
         key: "i2p",
@@ -210,14 +211,14 @@ const I2P: Row = Row {
     capabilities: Capabilities {
         dialable: false,
         source_port_is_listen_port: false,
-        encrypted: false,
+        encrypted: true,
         pex_flag: 0,
         over_ip: false,
         timeout_factor: 4,
         handshake_factor: 4,
         connect_extra: Duration::from_secs(20),
         sends_yourip: false,
-        plain_first: true,
+        plain_first: false,
     },
     listen_task: "i2p_listen",
     listen_span: |parent, _addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "i2p_listen", tls),
@@ -441,7 +442,7 @@ mod tests {
                     timeout_factor: 4,
                     handshake_factor: 4,
                     connect_extra: Duration::from_secs(20),
-                    plain_first: true,
+                    encrypted: true,
                     ..hostless
                 },
                 Capabilities {

@@ -59,6 +59,7 @@ mod i2p;
 mod identity;
 mod ip_ranges;
 pub mod limits;
+mod link_poll;
 mod listen;
 pub mod lsd;
 mod merge_streams;
@@ -105,7 +106,7 @@ pub use error::{DialErrors, Error, Result};
 pub use crate::core::spawn_utils::spawn as librqbit_spawn;
 pub use crate::tracker::{
     AnnounceError, AnnounceErrorKind, AnnounceOk, AnnouncedPeer, LastAnnounce, TrackerAnnounce,
-    TrackerStatus,
+    TrackerStatus, Unannounced,
 };
 // Tracker edits name trackers by URL.
 pub use api::Api;
@@ -135,7 +136,7 @@ pub use torrent_state::{
     initializing::Checkpoint,
     live::RunGauges,
     live::UploadWatch,
-    live::peer::info::{PeerFlags, PeerInfo},
+    live::peer::info::{PeerAddress, PeerFlags, PeerInfo},
     live::peers::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, ResumePeers, TooManyBans, operator_room},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};
@@ -146,7 +147,7 @@ pub use crate::clone_to_owned::CloneToOwned;
 pub use crate::core::magnet::*;
 pub use crate::core::net::{
     ClientShape, ClientTls, ClientUse, Egress, HttpClients, HttpTarget, Ipv6Source, Ipv6Sources,
-    NamedBy, NoClients, TorrentNaming,
+    NamedBy, NoClients, TorrentNaming, tracker_url,
 };
 pub use crate::core::peer_id::*;
 pub use crate::core::torrent_metainfo::*;

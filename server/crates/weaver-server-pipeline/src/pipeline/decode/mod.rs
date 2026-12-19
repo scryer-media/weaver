@@ -3,6 +3,7 @@
 
 use super::*;
 
+pub(crate) mod hashing;
 mod layout;
 #[cfg(feature = "pipeline-test-fixtures")]
 pub(super) mod units {

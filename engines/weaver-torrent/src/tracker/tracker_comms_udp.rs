@@ -496,14 +496,20 @@ impl UdpTrackerClient {
         }
     }
 
-    pub(crate) async fn get_connection_id(&self, addr: SocketAddr) -> anyhow::Result<ConnectionId> {
+    /// The connection id of `addr`, asked for when none is held, its
+    /// reply awaited for `receive`.
+    pub(crate) async fn get_connection_id(
+        &self,
+        addr: SocketAddr,
+        receive: Duration,
+    ) -> anyhow::Result<ConnectionId> {
         if let Some(m) = self.state.locked.read().connections.get(&addr)
             && m.created.elapsed() < Duration::from_secs(60)
         {
             return Ok(m.id);
         }
 
-        let response = self.request(addr, Request::Connect).await?;
+        let response = self.request(addr, Request::Connect, receive).await?;
         match response {
             Response::Connect(connection_id) => {
                 self.state.locked.write().connections.insert(
@@ -519,7 +525,14 @@ impl UdpTrackerClient {
         }
     }
 
-    async fn request(&self, addr: SocketAddr, request: Request) -> anyhow::Result<Response> {
+    // Sends `request` to `addr` and waits `receive` for its reply
+    // (libtorrent `udp_tracker_connection`'s read timeout).
+    async fn request(
+        &self,
+        addr: SocketAddr,
+        request: Request,
+        receive: Duration,
+    ) -> anyhow::Result<Response> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let tid_g = self.reserve_transaction_id(addr, tx)?;
 
@@ -531,9 +544,9 @@ impl UdpTrackerClient {
             .await
             .with_context(|| format!("error sending to {addr:?}"))?;
 
-        let reply = tokio::time::timeout(Duration::from_secs(10), rx)
+        let reply = tokio::time::timeout(receive, rx)
             .await
-            .context("timeout connecting")?
+            .with_context(|| format!("the tracker sent no reply for {receive:?}"))?
             .context("sender dead")?;
         let (_, response) = Response::parse(&reply, lists_ipv6_peers(addr))?;
         trace!(tid = tid_g.tid, ?response, ?addr, "parsed");
@@ -569,14 +582,16 @@ impl UdpTrackerClient {
         bail!("cant generate transaction id")
     }
 
+    /// Announces `fields` to `tracker`, waiting `receive` for each reply.
     pub async fn announce(
         &self,
         tracker: SocketAddr,
         fields: AnnounceFields,
+        receive: Duration,
     ) -> anyhow::Result<AnnounceResponse> {
-        let connection_id = self.get_connection_id(tracker).await?;
+        let connection_id = self.get_connection_id(tracker, receive).await?;
         let request = Request::Announce(connection_id, fields);
-        let response = self.request(tracker, request).await?;
+        let response = self.request(tracker, request, receive).await?;
         match response {
             Response::Announce(r) => Ok(r),
             other => bail!("unexpected response {other:?}, expected announce"),
@@ -636,8 +651,10 @@ mod tests {
             tracker.send_to(&reply, from).await.unwrap();
         };
 
-        let (connection_id, ()) =
-            tokio::join!(client.get_connection_id(tracker_addr), fake_tracker);
+        let (connection_id, ()) = tokio::join!(
+            client.get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT),
+            fake_tracker
+        );
         assert_eq!(connection_id.unwrap(), CONNECTION_ID);
         token.cancel();
     }
@@ -1006,9 +1023,23 @@ mod tests {
             port: 6881,
             url_data: String::new(),
         };
-        let r = client.announce(v4_tracker, fields()).await.unwrap();
+        let r = client
+            .announce(
+                v4_tracker,
+                fields(),
+                crate::tracker::tracker_comms::RECEIVE_TIMEOUT,
+            )
+            .await
+            .unwrap();
         assert_eq!(r.addrs, vec![v4_peer]);
-        let r = client.announce(v6_tracker, fields()).await.unwrap();
+        let r = client
+            .announce(
+                v6_tracker,
+                fields(),
+                crate::tracker::tracker_comms::RECEIVE_TIMEOUT,
+            )
+            .await
+            .unwrap();
         assert_eq!(r.addrs, vec![v6_peer]);
 
         token.cancel();
@@ -1086,6 +1117,7 @@ mod tests {
                     port: 6881,
                     url_data: String::new(),
                 },
+                crate::tracker::tracker_comms::RECEIVE_TIMEOUT,
             )
             .await
             .unwrap();

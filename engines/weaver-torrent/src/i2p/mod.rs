@@ -152,6 +152,10 @@ impl AnnounceContribution for I2pTransport {
         on_i2p(tracker) && self.local.borrow().is_some()
     }
 
+    fn takes(&self, tracker: &Url) -> bool {
+        on_i2p(tracker)
+    }
+
     fn http_args(&self, tracker: &Url, args: &mut AnnounceArgs<'_>) {
         if !on_i2p(tracker) {
             return;
@@ -247,6 +251,10 @@ impl AsyncReadVectored for Generational {
             return Poll::Ready(Err(gone()));
         }
         Pin::new(&mut self.inner).poll_read_vectored(cx, vec)
+    }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.inner.set_read_mark(bytes);
     }
 }
 

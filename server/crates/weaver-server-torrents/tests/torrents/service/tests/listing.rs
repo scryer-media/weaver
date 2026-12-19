@@ -558,7 +558,10 @@ async fn the_tables_pick_is_the_walk_of_every_record_on_postgres() {
         return;
     };
     tokio::task::spawn_blocking(move || {
-        let db = Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap();
+        let mut db = Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap();
+        // The records' metainfo is stored sealed, which takes a key; the
+        // in-memory database the SQLite run opens generates its own.
+        db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
         picks_are_the_walk_of_every_record(&db);
     })
     .await

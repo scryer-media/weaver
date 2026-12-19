@@ -14,7 +14,6 @@ use std::{
 
 use crate::core::{Id20, peer_id::generate_azereus_style};
 use crate::crate_version;
-use anyhow::bail;
 use parking_lot::RwLock;
 use rand::{Rng, RngExt, SeedableRng, rng};
 use tempfile::TempDir;
@@ -228,40 +227,13 @@ impl DropChecks {
     }
 }
 
-pub async fn wait_until(
-    mut cond: impl FnMut() -> anyhow::Result<()>,
-    timeout: Duration,
-) -> anyhow::Result<()> {
-    let mut interval = tokio::time::interval(Duration::from_millis(10));
-    let mut last_err: Option<anyhow::Error> = None;
-    let res = tokio::time::timeout(timeout, async {
-        loop {
-            interval.tick().await;
-            match cond() {
-                Ok(()) => return Ok::<_, anyhow::Error>(()),
-                Err(e) => last_err = Some(e),
-            }
-        }
-    })
-    .await;
-    if res.is_err() {
-        bail!("wait_until timeout: last result = {last_err:?}")
-    }
-    Ok(())
-}
-
-pub async fn wait_until_i_am_the_last_task() -> anyhow::Result<()> {
+/// Waits until every task of the runtime has ended, with no deadline: the
+/// test runner bounds the test. The runtime signals no task's end, so its
+/// count of live tasks is read again at each short tick until it is zero.
+pub async fn wait_until_i_am_the_last_task() {
     let metrics = tokio::runtime::Handle::current().metrics();
-    wait_until(
-        || {
-            let num_alive = metrics.num_alive_tasks();
-            if num_alive != 0 {
-                bail!("metrics.num_alive_tasks() = {num_alive}, expected 0")
-            }
-            Ok(())
-        },
-        // This needs to be higher than the timeout the tasks print "still running"
-        Duration::from_secs(15),
-    )
-    .await
+    let mut interval = tokio::time::interval(Duration::from_millis(10));
+    while metrics.num_alive_tasks() != 0 {
+        interval.tick().await;
+    }
 }

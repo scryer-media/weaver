@@ -866,6 +866,10 @@ export const nextJa: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver は 6 時間ごとに新しいリリースを確認します。",
   "next.general.checkNow": "今すぐ確認",
+  "next.general.defaultApp": ".nzb ファイルの既定のアプリ",
+  "next.general.defaultAppTorrents":
+    ".nzb、.torrent、magnet リンクの既定のアプリ",
+  "next.general.makeDefault": "既定にする",
   "next.general.checking": "確認中…",
   "next.general.updateFound": "v{{version}} が利用可能です",
   "next.general.upToDate": "最新です · 最終確認 {{time}}",
@@ -2914,6 +2918,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "無効",
   "next.torrent.tracker.TRACKER_ERROR": "トラッカーエラー",
   "next.torrent.tracker.UNREACHABLE": "到達不能",
+  "next.torrent.tracker.UNSUPPORTED": "非対応",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "追加",
   "next.torrent.addTrackers": "トラッカーを追加",

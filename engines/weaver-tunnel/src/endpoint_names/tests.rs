@@ -85,6 +85,9 @@ async fn a_leg_that_resolves_no_names_refuses_an_endpoint_name() {
     struct HandsOn;
     #[async_trait::async_trait]
     impl Dialer for HandsOn {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _target: &crate::pipe::Target,

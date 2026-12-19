@@ -855,6 +855,10 @@ export const nextSv: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver letar efter en ny version var sjätte timme.",
   "next.general.checkNow": "Sök nu",
+  "next.general.defaultApp": "Standardapp för .nzb-filer",
+  "next.general.defaultAppTorrents":
+    "Standardapp för .nzb, .torrent och magnetlänkar",
+  "next.general.makeDefault": "Gör till standard",
   "next.general.checking": "Söker…",
   "next.general.updateFound": "v{{version}} finns tillgänglig",
   "next.general.upToDate": "Uppdaterad · senast kontrollerad {{time}}",
@@ -2893,6 +2897,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Inaktiverad",
   "next.torrent.tracker.TRACKER_ERROR": "Spårarfel",
   "next.torrent.tracker.UNREACHABLE": "Kan inte nås",
+  "next.torrent.tracker.UNSUPPORTED": "Stöds inte",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Tillagd",
   "next.torrent.addTrackers": "Lägg till spårare",

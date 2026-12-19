@@ -10,6 +10,7 @@ import {
   mixesI2p,
   moveProxy,
   directRouting,
+  proxyLabel,
   proxyLabels,
   routeOffers,
   rungEnd,
@@ -220,4 +221,18 @@ test("a route that reaches I2P is offered nothing else", () => {
     ),
     true,
   );
+});
+
+test("an I2P proxy is shown with the router it uses, a pool by its kind alone", () => {
+  const t = (key: string) => key.replace("next.proxies.i2pMode", "");
+  assert.equal(
+    proxyLabel(t, { kind: "I2P", i2pMode: "EXTERNAL" }),
+    "I2P · External",
+  );
+  assert.equal(
+    proxyLabel(t, { kind: "I2P", i2pMode: "BUILT_IN" }),
+    "I2P · BuiltIn",
+  );
+  assert.equal(proxyLabel(t, { kind: "I2P" }), "I2P");
+  assert.equal(proxyLabel(t, { kind: "SOCKS5", i2pMode: null }), "SOCKS5");
 });

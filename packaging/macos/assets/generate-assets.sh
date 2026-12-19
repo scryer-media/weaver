@@ -5,7 +5,7 @@
 
 # Regenerate the committed macOS brand assets.
 #
-# This is NOT run in CI. weaver.icns and dmg-background.tiff are committed
+# This is NOT run in CI. weaver.icns, document.icns and dmg-background.tiff are committed
 # because they are reviewed artwork, and because ImageMagick's rasterization is
 # not stable enough across versions to make a release depend on it. The script
 # exists so the artwork can be reproduced and adjusted rather than being an
@@ -18,7 +18,7 @@ usage() {
   cat >&2 <<'USAGE'
 usage: generate-assets.sh [--output <dir>]
 
-  --output  Directory to write weaver.icns and dmg-background.tiff into.
+  --output  Directory to write weaver.icns, document.icns and dmg-background.tiff into.
             Defaults to this script's directory, i.e. it overwrites the
             committed assets in place.
 USAGE
@@ -138,5 +138,36 @@ draw_background 2 "$work/bg2x.png"
 tiffutil -cathidpicheck "$work/bg1x.png" "$work/bg2x.png" \
   -out "$output_dir/dmg-background.tiff"
 
+# --- document.icns -----------------------------------------------------------
+#
+# The icon Finder draws for the .nzb and .torrent files Weaver opens, from the
+# same sources as the Windows document.ico. Each frame is rendered at its own
+# pixel size. The 16pt frames, at both scales, use the small drawing, with a
+# heavier outline and a larger mark.
+document_source="$repo_root/packaging/brand/weaver-document.svg"
+document_small_source="$repo_root/packaging/brand/weaver-document-small.svg"
+for source in "$document_source" "$document_small_source"; do
+  if [ ! -f "$source" ]; then
+    echo "missing document icon source at $source" >&2
+    exit 1
+  fi
+done
+
+document_iconset="$work/document.iconset"
+mkdir -p "$document_iconset"
+render_document_frame() {
+  local source="$1" pixels="$2" out="$3"
+  rsvg-convert -w "$pixels" -h "$pixels" "$source" -o "$work/document.png"
+  magick "$work/document.png" -strip -define png:exclude-chunk=date,time "$out"
+}
+render_document_frame "$document_small_source" 16 "$document_iconset/icon_16x16.png"
+render_document_frame "$document_small_source" 32 "$document_iconset/icon_16x16@2x.png"
+for size in 32 128 256 512; do
+  render_document_frame "$document_source" "$size" "$document_iconset/icon_${size}x${size}.png"
+  render_document_frame "$document_source" "$((size * 2))" "$document_iconset/icon_${size}x${size}@2x.png"
+done
+iconutil --convert icns "$document_iconset" --output "$output_dir/document.icns"
+
 echo "wrote $output_dir/weaver.icns"
+echo "wrote $output_dir/document.icns"
 echo "wrote $output_dir/dmg-background.tiff"

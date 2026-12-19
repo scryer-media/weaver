@@ -1093,9 +1093,12 @@ fn staged_set(
     made.sort_by_key(|file| work.set.names.iter().position(|name| *name == file.name));
     if let Some(listed) = work.listed {
         let differs = listed.iter().find(|was| {
-            !made
-                .iter()
-                .any(|now| now.name == was.name && now.size == was.size && now.blake3 == was.blake3)
+            !made.iter().any(|now| {
+                now.name == was.name
+                    && now.size == was.size
+                    && now.blake3 == was.blake3
+                    && now.par2_blake3_pin == was.par2_blake3_pin
+            })
         });
         if let Some(was) = differs {
             return Err(JobError::RecoveryChanged {
@@ -1119,6 +1122,7 @@ fn listed_file(file: &StagedFile) -> RecoveryFile {
         name: file.name.clone(),
         size: file.size,
         blake3: file.blake3,
+        par2_blake3_pin: file.par2_blake3_pin,
     }
 }
 
@@ -1137,6 +1141,7 @@ fn kept_recovery(dir: &Path, listed: &[RecoveryFile]) -> Option<Vec<StagedFile>>
                 name: file.name.clone(),
                 size: file.size,
                 blake3: file.blake3,
+                par2_blake3_pin: file.par2_blake3_pin,
             })
         })
         .collect()

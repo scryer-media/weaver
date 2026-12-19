@@ -282,8 +282,8 @@ impl Session {
                         &magnet
                             .trackers
                             .iter()
-                            .filter_map(|t| url::Url::parse(t).ok())
-                            .map(|t| vec![Tracker::torrent(t)])
+                            .filter_map(|t| Tracker::parse(t, NamedBy::Torrent).ok())
+                            .map(|t| vec![t])
                             .collect::<Vec<_>>(),
                     );
                     InternalAddResult {
@@ -295,8 +295,8 @@ impl Session {
                                 magnet
                                     .trackers
                                     .into_iter()
-                                    .filter_map(|t| url::Url::parse(&t).ok())
-                                    .map(|t| vec![Tracker::torrent(t)])
+                                    .filter_map(|t| Tracker::parse(&t, NamedBy::Torrent).ok())
+                                    .map(|t| vec![t])
                                     .collect()
                             }),
                             std::iter::empty(),
@@ -337,7 +337,7 @@ impl Session {
                         opts.trackers
                             .iter()
                             .flatten()
-                            .filter_map(|t| url::Url::parse(t).ok()),
+                            .filter_map(|t| Tracker::parse(t, NamedBy::Operator).ok()),
                         torrent.meta.info.data.private,
                     );
 

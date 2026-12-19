@@ -887,6 +887,10 @@ export const nextCs: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver hledá nové vydání každých šest hodin.",
   "next.general.checkNow": "Zkontrolovat hned",
+  "next.general.defaultApp": "Výchozí aplikace pro soubory .nzb",
+  "next.general.defaultAppTorrents":
+    "Výchozí aplikace pro .nzb, .torrent a magnet odkazy",
+  "next.general.makeDefault": "Nastavit jako výchozí",
   "next.general.checking": "Kontrola…",
   "next.general.updateFound": "Je k dispozici v{{version}}",
   "next.general.upToDate": "Aktuální · naposledy kontrolováno {{time}}",
@@ -2927,6 +2931,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Vypnuto",
   "next.torrent.tracker.TRACKER_ERROR": "Chyba trackeru",
   "next.torrent.tracker.UNREACHABLE": "Nedosažitelné",
+  "next.torrent.tracker.UNSUPPORTED": "Nepodporováno",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Přidán",
   "next.torrent.addTrackers": "Přidat trackery",

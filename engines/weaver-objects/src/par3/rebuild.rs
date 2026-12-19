@@ -19,7 +19,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use par3_rs::evidence::{ExtentVerdict, FileEvidence, StreamingVerifier};
+use par3_rs::evidence::{ExtentVerdict, ExtentVerdicts, FileEvidence, StreamingVerifier};
 use par3_rs::fft::{FftCodec, FftGeometry, FftInput};
 use par3_rs::gf::{AnyField, for_set};
 use par3_rs::ingest::PayloadRef;
@@ -217,7 +217,7 @@ fn vouched(
 pub(super) fn repair_set(
     (set, payloads, volumes): (&Par3Set, &mut Payloads, &Volumes),
     bound: &BTreeMap<String, MemberId>,
-    grid: &crate::grid::Grid,
+    (grid, hashers): (&crate::grid::Grid, &mut super::hashing::Hashers),
     coming: bool,
     budget: Budget,
     access: &mut dyn MemberAccess,
@@ -273,7 +273,28 @@ pub(super) fn repair_set(
         .iter()
         .map(|file| bound.get(file.path()).copied())
         .collect();
-    let evidences = verify_files(&layout, &members, &options, &budget, memory, access);
+    // What each member's decoded articles ruled as they came, for a member
+    // of the length its file is described at.
+    let id = super::hashing::set_id(set);
+    let ruled: Vec<Option<ExtentVerdicts>> = members
+        .iter()
+        .enumerate()
+        .map(|(file, member)| {
+            let member = (*member)?;
+            let len = layout.files().get(file)?.len;
+            (access.length(member) == Some(len))
+                .then(|| hashers.ruled(member, &id, file))
+                .flatten()
+        })
+        .collect();
+    let evidences = verify_files(
+        &layout,
+        (&members, ruled),
+        &options,
+        &budget,
+        memory,
+        access,
+    );
     // The extents the members did not prove, with the member each would go
     // back into.
     let mut unproven = Vec::new();
@@ -283,10 +304,12 @@ pub(super) fn repair_set(
             return failed(0, 0, &proven, access);
         };
         match (member, &evidences[index]) {
-            (_, Some(evidence)) if evidence.protected_complete() => continue,
+            (_, Some(evidence)) if evidence.complete => continue,
             (Some(member), Some(evidence)) => {
-                proven.extend(damaged(shape, evidence).map(|range| (member, range)));
-                unproven.extend(unresolved(shape, evidence).map(|extent| (Some(member), extent)));
+                proven.extend(damaged(shape, &evidence.verdicts).map(|range| (member, range)));
+                unproven.extend(
+                    unresolved(shape, &evidence.verdicts).map(|extent| (Some(member), extent)),
+                );
             }
             (member, _) => unproven.extend(shape.extents.iter().map(|extent| (member, extent))),
         }
@@ -309,7 +332,7 @@ pub(super) fn repair_set(
         ) else {
             continue;
         };
-        for extent in verdicted(shape, &evidence, ExtentVerdict::Intact) {
+        for extent in verdicted(shape, &evidence.verdicts, ExtentVerdict::Intact) {
             if let Some(key) = sum(&extent).filter(|key| wanted.contains(key)) {
                 held.entry(key).or_insert((member, extent.range));
             }
@@ -765,14 +788,37 @@ fn verified_at_once(memory: u64, threads: usize, members: usize) -> usize {
 // same.
 fn verify_files(
     layout: &Arc<BlockLayout>,
-    members: &[Option<MemberId>],
+    (members, ruled): (&[Option<MemberId>], Vec<Option<ExtentVerdicts>>),
     options: &ExecutionOptions,
     budget: &Budget,
     memory: u64,
     access: &mut dyn MemberAccess,
-) -> Vec<Option<FileEvidence>> {
-    let mut found: Vec<Option<FileEvidence>> = members.iter().map(|_| None).collect();
+) -> Vec<Option<Proof>> {
+    let mut found: Vec<Option<Proof>> = members.iter().map(|_| None).collect();
     let mut done = vec![false; members.len()];
+    let window = verify_window(memory);
+    // A member its articles ruled as they came is read back only where
+    // they left it unknown.
+    for (index, ruled) in ruled.into_iter().enumerate() {
+        let (Some(ruled), Some(member)) = (ruled, members[index]) else {
+            continue;
+        };
+        let ahead = budget.storage == Storage::Rotating;
+        found[index] = rest(
+            layout,
+            (index, member, ruled),
+            options,
+            (window, ahead),
+            access,
+        );
+        done[index] = true;
+    }
+    let members: Vec<Option<MemberId>> = members
+        .iter()
+        .zip(&done)
+        .map(|(member, done)| member.filter(|_| !done))
+        .collect();
+    let members = &members[..];
     let candidates = members
         .iter()
         .enumerate()
@@ -787,20 +833,123 @@ fn verify_files(
         let shared = shared_files(layout, members, access);
         let workers = verified_at_once(memory, rayon::current_num_threads(), shared.len());
         for (index, evidence) in verify_shared(layout, &shared, options, workers) {
-            found[index] = evidence;
+            found[index] = evidence.as_ref().map(Proof::of);
             done[index] = true;
         }
     }
-    let window = verify_window(memory);
     let ahead = budget.storage == Storage::Rotating;
     for (index, member) in members.iter().enumerate() {
         if done[index] {
             continue;
         }
         found[index] = member
-            .and_then(|member| evidence(layout, index, member, options, window, ahead, access));
+            .and_then(|member| evidence(layout, index, member, options, window, ahead, access))
+            .as_ref()
+            .map(Proof::of);
     }
     found
+}
+
+// What a member's bytes prove of its file: each extent's verdict, and
+// whether every protected extent is intact at the described length.
+pub(super) struct Proof {
+    verdicts: ExtentVerdicts,
+    complete: bool,
+}
+
+impl Proof {
+    fn of(evidence: &FileEvidence) -> Self {
+        Self {
+            verdicts: evidence.verdicts().clone(),
+            complete: evidence.protected_complete(),
+        }
+    }
+}
+
+// The rest of a member of the described length whose decoded articles
+// ruled `ruled`: only the extents they left unknown are read back, each by
+// its own range, `window` bytes at a time. An extent any byte of which
+// never arrived stays unknown without a read, and is rebuilt. An extent
+// they ruled damaged stays damaged. With `ahead`, for a rotating
+// disk, the storage is asked to start reading each next window of a range
+// once the current one has begun to read, as `evidence` asks.
+fn rest(
+    layout: &Arc<BlockLayout>,
+    (file, member, mut ruled): (usize, MemberId, ExtentVerdicts),
+    options: &ExecutionOptions,
+    (window, ahead): (u64, bool),
+    access: &mut dyn MemberAccess,
+) -> Option<Proof> {
+    let shape = layout.files().get(file)?;
+    if ruled.len() != shape.extents.len() {
+        return None;
+    }
+    let mut open: Vec<Range<u64>> = Vec::new();
+    let mut runs = Vec::new();
+    for (index, verdict) in ruled.iter().enumerate() {
+        if verdict != ExtentVerdict::Unknown {
+            continue;
+        }
+        let range = shape.extents.range(index)?;
+        // An extent some of which never arrived cannot be intact: it is
+        // lost without a read.
+        runs.clear();
+        access.arrived(member, ByteRange::new(range.start, range.end), &mut runs);
+        if runs[..] != [ByteRange::new(range.start, range.end)] && !range.is_empty() {
+            continue;
+        }
+        match open.last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => open.push(range),
+        }
+    }
+    if !open.is_empty() {
+        let snapshot = SourceSnapshot {
+            len: shape.len,
+            generation: 0,
+        };
+        let source = SourceId(u64::from(member.0));
+        let mut verifier =
+            StreamingVerifier::new(Arc::clone(layout), file, source, snapshot, options.clone())
+                .ok()?;
+        verifier.set_pool_hashing(rayon::current_thread_index().is_some());
+        let mut bytes = Vec::new();
+        for range in &open {
+            let mut offset = range.start;
+            while offset < range.end {
+                let end = range.end.min(offset.saturating_add(window));
+                runs.clear();
+                access.arrived(member, ByteRange::new(offset, end), &mut runs);
+                let mut advised = !ahead || end >= range.end;
+                for run in &runs {
+                    bytes.clear();
+                    let read =
+                        access.read(member, *run, &mut bytes) && bytes.len() as u64 == run.len();
+                    if !advised {
+                        let next = ByteRange::new(end, range.end.min(end.saturating_add(window)));
+                        advised = access.advise(member, next);
+                    }
+                    if read {
+                        verifier.feed(run.start, &bytes).ok()?;
+                    }
+                }
+                offset = end;
+            }
+        }
+        let read = verifier.finish();
+        for (index, verdict) in read.verdicts().iter().enumerate() {
+            if ruled.get(index) == Some(ExtentVerdict::Unknown) {
+                ruled.set(index, verdict);
+            }
+        }
+    }
+    let complete = ruled
+        .iter()
+        .all(|verdict| matches!(verdict, ExtentVerdict::Intact | ExtentVerdict::Unprotected));
+    Some(Proof {
+        verdicts: ruled,
+        complete,
+    })
 }
 
 // A member to verify through a handle: its file's index, the member, the
@@ -962,7 +1111,7 @@ fn evidence(
 // The extents of the file the evidence does not prove intact.
 fn unresolved<'a>(
     shape: &'a FileLayout,
-    evidence: &'a FileEvidence,
+    evidence: &'a ExtentVerdicts,
 ) -> impl Iterator<Item = FileExtent> + 'a {
     verdicted(shape, evidence, ExtentVerdict::Unknown).chain(verdicted(
         shape,
@@ -974,13 +1123,13 @@ fn unresolved<'a>(
 // The extents of the file the evidence gives `verdict`.
 fn verdicted<'a>(
     shape: &'a FileLayout,
-    evidence: &'a FileEvidence,
+    evidence: &'a ExtentVerdicts,
     verdict: ExtentVerdict,
 ) -> impl Iterator<Item = FileExtent> + 'a {
     shape
         .extents
         .iter()
-        .zip(evidence.verdicts().iter())
+        .zip(evidence.iter())
         .filter(move |(_, given)| *given == verdict)
         .map(|(extent, _)| extent)
 }
@@ -988,12 +1137,12 @@ fn verdicted<'a>(
 // The member ranges of the file whose bytes disagreed with the set.
 fn damaged<'a>(
     shape: &'a FileLayout,
-    evidence: &'a FileEvidence,
+    evidence: &'a ExtentVerdicts,
 ) -> impl Iterator<Item = ByteRange> + 'a {
     shape
         .extents
         .iter()
-        .zip(evidence.verdicts().iter())
+        .zip(evidence.iter())
         .filter(|(_, verdict)| matches!(verdict, ExtentVerdict::Damaged))
         .map(|(extent, _)| ByteRange::new(extent.range.start, extent.range.end))
 }

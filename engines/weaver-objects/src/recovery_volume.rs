@@ -116,6 +116,13 @@ impl Shown {
         newly
     }
 
+    // The object is bound in another namespace: what it was shown, refusals
+    // included, was of the old one's members, and its next bind is shown
+    // the new one whole.
+    pub(crate) fn rehomed(&mut self) {
+        *self = Self::default();
+    }
+
     // What `bind` comes to, read from the members changed since the
     // namespace was last shown: the whole namespace when it has not been.
     pub(crate) fn bind_changed(&mut self, namespace: &Namespace, id: ObjectId) -> bool {
@@ -172,7 +179,44 @@ impl Shown {
 
 #[cfg(test)]
 mod tests {
-    use super::{named_blocks, same_set, stem};
+    use weaver_graph::{ByteRange, Namespace, ObjectId, Provenance};
+
+    use super::{Shown, named_blocks, same_set, stem};
+
+    // Damage shown in the namespace a set was bound in says nothing of the
+    // one it moved into: shown that one at the generation it last saw, it
+    // is shown it whole, and sees no damage there.
+    #[test]
+    fn a_rehomed_object_is_shown_its_new_namespace_whole() {
+        let id = ObjectId(7);
+        let mut old = Namespace::new();
+        old.announce("clean.bin", Some(10));
+        let damaged = old.announce("damaged.bin", Some(10));
+        if let Some(record) = old.get_mut(damaged) {
+            record
+                .coverage
+                .write(ByteRange::new(0, 10), Provenance::Damaged);
+        }
+        let mut new = Namespace::new();
+        new.announce("first.bin", Some(10));
+        let clean = new.announce("second.bin", Some(10));
+        assert_eq!(clean, damaged, "the two members share an id");
+        while old.generation() < new.generation() {
+            old.mark(damaged);
+        }
+        while new.generation() < old.generation() {
+            new.mark(clean);
+        }
+        let mut shown = Shown::default();
+        assert!(shown.bind(&old, id), "the old namespace shows damage");
+        assert!(shown.undescribed(|_| false));
+        shown.rehomed();
+        assert!(!shown.bind_changed(&new, id));
+        assert!(
+            !shown.undescribed(|_| false),
+            "no damage shows where it moved"
+        );
+    }
 
     #[test]
     fn a_volume_name_says_how_many_blocks_it_carries() {

@@ -39,7 +39,6 @@ use crate::{
     api::TorrentIdOrHash,
     bitv_factory::BitVFactory,
     connection_slots::ConnectionSlots,
-    ip_ranges::IpRanges,
     limits::Limits,
     peer_connection::PeerConnectionOptions,
     read_buf::ReadBuf,
@@ -87,6 +86,7 @@ pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
 pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 
 use external_ip::ExternalIps;
+use options::AddressFilter;
 
 pub const SUPPORTED_SCHEMES: [&str; 3] = ["http:", "https:", "magnet:"];
 
@@ -812,6 +812,9 @@ pub struct Session {
     udp_tracker_client: UdpTrackerClient,
     disable_trackers: bool,
     stopped_announces: StoppedAnnounces,
+    // `SessionOptions::tracker_receive_timeout` and
+    // `tracker_completion_timeout`.
+    tracker_timeouts: crate::tracker::TrackerTimeouts,
     // The turns HTTP announces take, shared with every session that shares
     // limits.
     http_announces: HttpAnnounces,
@@ -859,9 +862,9 @@ pub struct Session {
     pub(crate) allow_idna: bool,
     pub ratelimits: Limits,
 
-    // Read wherever an address is judged; changed by `set_ip_filter`.
-    ip_filter: RwLock<IpFilter>,
-    pub allowlist: Option<IpRanges>,
+    // Read wherever an address is judged, by the DHT too; changed by
+    // `set_ip_filter`.
+    filter: Arc<AddressFilter>,
 
     // Monitoring / tracing / logging
     pub(crate) stats: Arc<SessionStats>,
@@ -1122,7 +1125,7 @@ impl Session {
 
     /// The IP filter the session holds to now.
     pub fn ip_filter(&self) -> IpFilter {
-        self.ip_filter.read().clone()
+        self.filter.held.read().clone()
     }
 
     /// Hold the session to `filter` from now on: every torrent's peers it
@@ -1130,10 +1133,12 @@ impl Session {
     /// (libtorrent `session_impl::set_ip_filter` and
     /// `update_privileged_ports`, which run `torrent::ip_filter_updated` and
     /// `privileged_port_updated` over every torrent). Trackers are held to it
-    /// from their next announce.
+    /// from their next announce, and the DHT from its next datagram: a node
+    /// its table already holds stays until it fails (libtorrent v2.1.2
+    /// `apply_filter_to_dht`).
     pub fn set_ip_filter(&self, filter: IpFilter) {
         {
-            let mut held = self.ip_filter.write();
+            let mut held = self.filter.held.write();
             if *held == filter {
                 return;
             }
@@ -1149,7 +1154,7 @@ impl Session {
 
     /// Whether the session refuses a peer on `port`.
     pub(crate) fn refuses_port(&self, port: u16) -> bool {
-        self.ip_filter.read().refuses_port(port)
+        self.filter.held.read().refuses_port(port)
     }
 
     fn merge_peer_opts(&self, other: Option<PeerConnectionOptions>) -> PeerConnectionOptions {

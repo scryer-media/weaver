@@ -611,11 +611,13 @@ fn a_trackers_status_reads_as_the_clients_number() {
         TrackerStatus::NotWorking,
         TrackerStatus::TrackerError,
         TrackerStatus::Unreachable,
+        // libtorrent fails it with `unsupported_url_protocol`.
+        TrackerStatus::Unsupported,
     ]
     .into_iter()
     .map(|status| tracker_json(&tracker(status), CallerScope::Admin, Api::LATEST)["status"].clone())
     .collect();
-    assert_eq!(numbers, [0, 1, 2, 4, 5, 6]);
+    assert_eq!(numbers, [0, 1, 2, 4, 5, 6, 4]);
     // Before 5.2 a failed tracker is only not working.
     let numbers: Vec<Value> = [TrackerStatus::TrackerError, TrackerStatus::Unreachable]
         .into_iter()
@@ -4482,7 +4484,7 @@ fn a_peer_id_reads_as_its_first_eight_bytes() {
 fn a_listed_peer_shows_its_letters_connection_and_contribution() {
     let peer_id = IDENTITY.identity().peer_id;
     let peer = PeerInfo {
-        addr: "203.0.113.1:6881".parse().unwrap(),
+        addr: "203.0.113.1:6881".parse::<SocketAddr>().unwrap().into(),
         client: "Weaver 1.0".to_owned(),
         peer_id,
         connection: ConnectionKind::Utp,
@@ -4554,6 +4556,23 @@ fn a_listed_peer_shows_its_letters_connection_and_contribution() {
     assert_eq!(listed["flags"], "S E");
     assert_eq!(listed["connection"], "BT");
     assert_eq!(listed["contribution"], 0.0);
+
+    // A peer on I2P has no address: its destination is under `i2p_dest`,
+    // and `ip`, `port` and `host_name` are left out (qBittorrent
+    // `SyncController::torrentPeersAction`).
+    let on_i2p = PeerInfo {
+        addr: weaver_server_core::torrents::PeerAddress::I2p(
+            weaver_server_core::torrents::I2pHash([0; 32]),
+        ),
+        connection: ConnectionKind::I2p,
+        ..quiet
+    };
+    let listed = peer_json(&on_i2p, 1000);
+    let name = format!("{}.b32.i2p", "a".repeat(52));
+    assert_eq!(listed["i2p_dest"], name.as_str());
+    for absent in ["ip", "port", "host_name"] {
+        assert!(listed.get(absent).is_none(), "{absent}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

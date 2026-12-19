@@ -2436,6 +2436,10 @@ fn i2p_session_options(tunnels: I2pTunnels) -> Result<I2pSessionOptions, RouteEr
 struct Unavailable(String);
 #[async_trait::async_trait]
 impl Dialer for Unavailable {
+    // Every dial fails: no leg is reached.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn prepare(&self) -> Result<(), DialError> {
         Err(DialError::Skipped(self.0.clone()))
     }

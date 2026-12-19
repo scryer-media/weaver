@@ -49,6 +49,9 @@ impl TunnelProvider for LoopbackProxy {
 struct BridgeDialer(Arc<weaver_tunnel::bridge::Bridge>);
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for BridgeDialer {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         target: &weaver_tunnel::pipe::Target,
@@ -65,6 +68,7 @@ impl weaver_tunnel::pipe::Dialer for BridgeDialer {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {

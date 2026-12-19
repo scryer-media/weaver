@@ -359,6 +359,10 @@ struct Direct {
 
 #[async_trait::async_trait]
 impl Dialer for Direct {
+    // A path straight out reaches no I2P.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.egress.resolve(host).await
     }
@@ -474,6 +478,7 @@ impl InboundListener for DirectListener {
             source: Some(self.local_addr()),
             outcome: Arc::default(),
             setup: None,
+            read_mark: None,
             path: DialPath {
                 egress: self.id,
                 ..Default::default()

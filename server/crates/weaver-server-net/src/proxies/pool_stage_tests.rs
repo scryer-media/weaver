@@ -31,6 +31,9 @@ struct Fixture {
 }
 #[async_trait::async_trait]
 impl Dialer for Fixture {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, _: &Purpose) -> Result<(), Vec<Arc<Notify>>> {
         let pool = self
             .pool
@@ -83,6 +86,7 @@ impl Dialer for Fixture {
             peer: Some("127.0.0.1:119".parse().unwrap()),
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -435,6 +439,9 @@ async fn removing_a_member_closes_its_connections_with_the_members_lock_released
 struct FatalMember;
 #[async_trait::async_trait]
 impl Dialer for FatalMember {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn prepare(&self) -> Result<(), DialError> {
         Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
             "trust rejected".into(),
@@ -550,6 +557,9 @@ async fn hung_preparation_is_bounded_and_other_member_can_win() {
     struct Hung(tokio::sync::mpsc::UnboundedSender<()>);
     #[async_trait::async_trait]
     impl Dialer for Hung {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn prepare(&self) -> Result<(), DialError> {
             self.0.send(()).unwrap();
             std::future::pending().await

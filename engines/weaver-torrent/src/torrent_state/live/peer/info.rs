@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use crate::core::{hash_id::Id20, peer_id::identify_client};
 use crate::mse::Encryption;
+use crate::peer_book::I2pHash;
 use crate::stream_connect::ConnectionKind;
 use crate::type_aliases::PeerSources;
 
@@ -38,11 +39,62 @@ pub struct PeerFlags {
     pub holepunched: bool,
 }
 
+/// Where a peer of the swarm is: its address and port, or, for a peer on
+/// I2P, its destination (libtorrent `peer_info::ip` and
+/// `peer_info::i2p_destination`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PeerAddress {
+    Ip(SocketAddr),
+    I2p(I2pHash),
+}
+
+impl PeerAddress {
+    /// Its address and port; None for a peer on I2P, which has neither.
+    pub const fn socket(self) -> Option<SocketAddr> {
+        match self {
+            Self::Ip(addr) => Some(addr),
+            Self::I2p(_) => None,
+        }
+    }
+
+    /// The `.b32.i2p` name of its destination; None for a peer at an
+    /// address.
+    pub fn i2p_host(self) -> Option<String> {
+        match self {
+            Self::Ip(_) => None,
+            Self::I2p(_) => Some(self.to_string()),
+        }
+    }
+}
+
+impl From<SocketAddr> for PeerAddress {
+    fn from(addr: SocketAddr) -> Self {
+        Self::Ip(addr)
+    }
+}
+
+// What the operator's peer list shows: `ip:port`, or the destination's
+// `.b32.i2p` name. Written whole, as an address is; `Debug` is not.
+impl std::fmt::Display for PeerAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ip(addr) => addr.fmt(f),
+            Self::I2p(hash) => write!(f, "{}.b32.i2p", weaver_tunnel::i2p::base32_encode(&hash.0)),
+        }
+    }
+}
+
+impl Serialize for PeerAddress {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// One connection to a peer of the torrent (libtorrent `peer_info`, as
 /// `peer_connection::get_peer_info` fills it).
 #[derive(Clone, Debug, Serialize)]
 pub struct PeerInfo {
-    pub addr: SocketAddr,
+    pub addr: PeerAddress,
     /// The client the peer names in its extended handshake, else the one
     /// its peer id names.
     pub client: String,
@@ -67,11 +119,15 @@ pub struct PeerInfo {
 }
 
 impl PeerInfo {
-    /// The connection to `peer`, of a torrent of `total_pieces` pieces,
-    /// when it is live; `optimistic` when the peer holds an optimistic slot.
-    /// A web seed is no peer of the swarm, at no address, and has none.
-    pub(crate) fn of(peer: &Peer, total_pieces: u32, optimistic: bool) -> Option<Self> {
-        let addr = peer.addr.addr()?;
+    /// The connection to `peer` at `addr`, of a torrent of `total_pieces`
+    /// pieces, when it is live; `optimistic` when the peer holds an
+    /// optimistic slot.
+    pub(crate) fn of(
+        peer: &Peer,
+        addr: PeerAddress,
+        total_pieces: u32,
+        optimistic: bool,
+    ) -> Option<Self> {
         let live = peer.get_live()?;
         let pieces = u32::try_from(live.bitfield.count_ones()).unwrap_or(u32::MAX);
         let moved = live.this_connection(&peer.stats.counters);

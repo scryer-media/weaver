@@ -388,10 +388,12 @@ func (r *rqbit) forget(ctx context.Context, hash string) error {
 // ---- the fixture tracker's event log ----
 
 type trackerEvent struct {
-	Sequence   int64  `json:"sequence"`
-	Infohash   string `json:"infohash"`
-	PeerID     string `json:"peerId"`
-	IP         string `json:"ip"`
+	Sequence int64  `json:"sequence"`
+	Infohash string `json:"infohash"`
+	PeerID   string `json:"peerId"`
+	IP       string `json:"ip"`
+	// Named is the address the I2P tracker read in the announce's `ip=`.
+	Named      string `json:"named"`
 	Port       int    `json:"port"`
 	Event      string `json:"event"`
 	Left       int64  `json:"left"`

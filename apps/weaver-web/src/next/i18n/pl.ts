@@ -932,6 +932,10 @@ export const nextPl: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver szuka nowego wydania co sześć godzin.",
   "next.general.checkNow": "Sprawdź teraz",
+  "next.general.defaultApp": "Domyślna aplikacja dla plików .nzb",
+  "next.general.defaultAppTorrents":
+    "Domyślna aplikacja dla .nzb, .torrent i linków magnet",
+  "next.general.makeDefault": "Ustaw jako domyślną",
   "next.general.checking": "Sprawdzanie…",
   "next.general.updateFound": "Dostępna jest v{{version}}",
   "next.general.upToDate": "Aktualny · ostatnio sprawdzono {{time}}",
@@ -3045,6 +3049,7 @@ export const nextPl: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Wyłączony",
   "next.torrent.tracker.TRACKER_ERROR": "Błąd trackera",
   "next.torrent.tracker.UNREACHABLE": "Nieosiągalny",
+  "next.torrent.tracker.UNSUPPORTED": "Nieobsługiwany",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Dodany",
   "next.torrent.addTrackers": "Dodaj trackery",

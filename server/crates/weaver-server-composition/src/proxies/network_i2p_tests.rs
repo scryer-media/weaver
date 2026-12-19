@@ -17,6 +17,12 @@ const SOCKS: u32 = 1;
 const LISTED_DNS: u32 = 3;
 const SCOPE: TorrentScope = TorrentScope::Category(1);
 const WAIT: Duration = Duration::from_secs(300);
+// Whether a kernel socket here takes a read mark.
+const MARKS: bool = cfg!(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "freebsd"
+));
 
 fn i2p_at(port: u16) -> ProxyProfile {
     ProxyProfile {
@@ -332,6 +338,9 @@ async fn a_socks_proxy_beneath_carries_the_leg_to_its_bridge() {
     assert!(!socks.targets.lock().unwrap().is_empty());
     assert_eq!(commands_like(&bridge, "STREAM CONNECT").len(), 1);
     assert!(fixture.bridge.state(|state| state.connects().is_empty()));
+    // Past the SOCKS proxy's reply, the socket carries the bridge's bytes
+    // as they came, so the stream carries its read mark.
+    assert_eq!(dialed.read_mark.is_some(), MARKS);
     drop((dialed, accepted));
     weaver_tunnel::TunnelProvider::shutdown(&peer).await;
     fixture.runtime.shutdown().await;
@@ -1340,6 +1349,9 @@ async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
     assert!(nothing_asked(&fixture.dns));
     for dialed in [&by_hash, &by_destination] {
         assert_eq!(dialed.path.proxies, [I2P]);
+        // The bridge connection is the leg's own socket, so the stream
+        // carries its read mark.
+        assert_eq!(dialed.read_mark.is_some(), MARKS);
     }
 
     leg.stage.revoke();
@@ -1400,7 +1412,8 @@ async fn a_peer_accepted_through_the_route_is_named_by_its_hash() {
                 .wait_for(|state| state.waiting_accepts(me) == 1)
                 .await;
             let _dialed = peer.connect_hash(me).await.unwrap();
-            let (_accepted, named) = listener.accept_identified().await.unwrap();
+            let (accepted, named) = listener.accept_identified().await.unwrap();
+            assert_eq!(accepted.read_mark.is_some(), MARKS);
             drop(listener);
             // The listener's next accept goes with it.
             bridge

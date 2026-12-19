@@ -108,6 +108,14 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             .is_some_and(|outstanding| outstanding.load(Ordering::Relaxed))
     }
 
+    fn read_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        Some(&self.reads)
+    }
+
+    fn write_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        Some(&self.writes)
+    }
+
     async fn disk_room(&self) {
         if self.disk.blocked() {
             self.disk.room(self.waits_pool()).await;
@@ -649,8 +657,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // bt_peer_connection.cpp:2459-2463, the port
         // `session_impl::listen_port(ssl, local_addr)` gives: the one mapped
         // on the gateway over the connection's family, else the one we
-        // listen on, whatever announce port is set).
-        if !self.incoming {
+        // listen on, whatever announce port is set). An I2P peer is told
+        // none: it cannot reach a port of the host.
+        if !self.incoming && self.addr.network() != Some(crate::peer_handle::Network::I2p) {
             let shared = &self.state.shared;
             let ipv6 = self.addr.ip().is_some_and(|ip| ip.to_canonical().is_ipv6());
             handshake.p = shared

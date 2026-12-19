@@ -5,10 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    time::Duration,
-};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use bytes::Bytes;
 use tracing::info;
@@ -155,20 +152,12 @@ async fn test_with_another_client(sopts: SessionOptions, addr: SocketAddr) {
         .into_handle()
         .unwrap();
 
-    // Print stats periodically.
-    tokio::spawn({
-        let handle = handle.clone();
-        async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                let stats = handle.stats();
-                info!("{stats:}");
-            }
-        }
-    });
-
     handle.wait_until_completed().await.unwrap();
+    let stats = handle.stats();
+    info!("{stats:}");
 
-    // wait for all final FIN-ACKs to be sent
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The session's stop closes every connection and joins the uTP
+    // sockets' transport work, so the final FIN-ACKs have gone when it
+    // returns.
+    session.stop().await;
 }

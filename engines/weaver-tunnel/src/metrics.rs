@@ -201,10 +201,39 @@ pub fn record_session_retirement(kind: TunnelKind) {
 
 pub fn record_resolution(resolver: Resolver, ok: bool) {
     RESOLUTIONS[resolver as usize][usize::from(ok)].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    counted_here(resolver);
 }
 
 pub fn record_cache(resolver: Resolver, outcome: CacheOutcome) {
     CACHE[resolver as usize][outcome as usize].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    counted_here(resolver);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // The resolutions and cache answers counted on this thread, by
+    // resolver. A test on a runtime of one thread reads its own lookups
+    // here, whatever other tests count at the same time. A lookup made on a
+    // blocking thread is counted on that thread.
+    static RESOLVED_HERE: std::cell::Cell<[u64; Resolver::ALL.len()]> =
+        const { std::cell::Cell::new([0; Resolver::ALL.len()]) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn counted_here(resolver: Resolver) {
+    RESOLVED_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[resolver as usize] += 1;
+        counted.set(all);
+    });
+}
+
+// The resolutions and cache answers of `resolver` counted on this thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn resolved_here(resolver: Resolver) -> u64 {
+    RESOLVED_HERE.with(|counted| counted.get()[resolver as usize])
 }
 
 // A lookup of routed DNS came to an answer from a server on `wire`.

@@ -802,6 +802,10 @@ impl Drop for Opening {
 
 #[async_trait::async_trait]
 impl Dialer for Weighted {
+    // Each dial picks a leg, so no one I2P leg is reached; a torrent dials on one leg's own stage.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     fn over_limit_cleared(&self) {
         for leg in self.legs.read().expect("route legs").iter() {
             leg.over_limit_cleared();

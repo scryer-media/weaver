@@ -135,8 +135,27 @@ pub(super) fn resumable(staging: &Path, saved: &Arc<Saved>) -> RunOptions {
 // a byte of a kept recovery file is changed in place before the resume.
 // Returns how often the resumed run's PAR2 creation reported progress.
 fn stop_then_resume(stop_at: StopAt, keep_staging: bool, tamper_kept: bool) -> usize {
+    stop_then_resume_set(
+        |root| {
+            make_set(root);
+        },
+        stop_at,
+        keep_staging,
+        tamper_kept,
+    )
+    .0
+}
+
+// `stop_then_resume` over the set `make` writes below its root, the resumed
+// run's NZB returned beside its PAR2 progress count.
+fn stop_then_resume_set(
+    make: impl Fn(&Path),
+    stop_at: StopAt,
+    keep_staging: bool,
+    tamper_kept: bool,
+) -> (usize, Vec<u8>) {
     let root = dir("tree");
-    make_set(&root.0);
+    make(&root.0);
     let mut job_settings = settings(Obfuscation::None);
     job_settings.keep_staging = keep_staging;
     let plan = plan_job("set", &root.0, &[PathBuf::from("set")], job_settings).unwrap();
@@ -304,7 +323,23 @@ fn stop_then_resume(stop_at: StopAt, keep_staging: bool, tamper_kept: bool) -> u
     assert_eq!(posted_ids.len(), segments, "every part went out once");
     drop(server);
     assert!(staged_names(&staging.0).is_empty());
-    resumed_gate.calls()
+    (resumed_gate.calls(), posted.nzb)
+}
+
+// A PAR2 set the BLAKE3 index covers, kept in staging and posted as it is on
+// resume, or written again, gives the same pin entry an uninterrupted run
+// writes: the resumed NZB is that run's, and carries one pin.
+#[test]
+fn a_resumed_job_writes_the_pin_an_uninterrupted_one_writes() {
+    let flat = |root: &Path| {
+        super::blake3_index::make_flat_set(root);
+    };
+    let (calls, nzb) = stop_then_resume_set(flat, StopAt::Reply(4), true, false);
+    assert_eq!(calls, 0, "the kept PAR2 set is posted as it is");
+    assert_eq!(super::blake3_index::pin_entries(&nzb).len(), 1);
+    let (calls, nzb) = stop_then_resume_set(flat, StopAt::Stat(3), false, false);
+    assert!(calls > 0, "the PAR2 set is written again");
+    assert_eq!(super::blake3_index::pin_entries(&nzb).len(), 1);
 }
 
 #[test]

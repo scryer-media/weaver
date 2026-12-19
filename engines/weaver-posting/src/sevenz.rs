@@ -647,6 +647,7 @@ fn walk<C: Clock>(
         name,
         size: parts.file_size(),
         blake3: hashes.blake3,
+        par2_blake3_pin: None,
     }]);
     // The last article carries the archive's CRC32; a one-part archive's
     // first article is its last.

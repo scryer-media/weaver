@@ -232,6 +232,10 @@ struct Scoped {
 
 #[async_trait::async_trait]
 impl Dialer for Scoped {
+    // The leg's I2P: what the route names does not change where a dial ends.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         Names::scope(self.names.get(), self.leg.dial(target)).await
     }

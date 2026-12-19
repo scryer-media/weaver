@@ -1237,3 +1237,139 @@ fn a_restore_checks_its_routes_as_a_save_does() {
     result.unwrap();
     assert_eq!(target.list_proxy_profiles().unwrap().len(), 2);
 }
+
+// The rule that names every tracker on I2P, if one does.
+fn i2p_rule(db: &Database) -> Option<crate::settings::model::TrackerRule> {
+    let mut rules = db.list_tracker_rules().unwrap();
+    rules.retain(|rule| rule.host_patterns.iter().any(|host| host == "*.i2p"));
+    assert!(rules.len() <= 1, "{rules:?}");
+    rules.pop()
+}
+
+// The first I2P proxy turned on brings a tracker rule for `*.i2p`, routed
+// through that proxy and nothing else.
+#[test]
+fn the_first_i2p_proxy_turned_on_adds_a_routed_tracker_rule() {
+    adds_the_i2p_rule_once(&Database::open_in_memory().unwrap());
+}
+
+#[tokio::test]
+async fn postgres_adds_the_i2p_tracker_rule_once() {
+    let Some((admin, schema, url)) =
+        crate::persistence::connection::test_schema::create_postgres_test_schema("i2p_rule").await
+    else {
+        return;
+    };
+    tokio::task::spawn_blocking(move || {
+        let target = crate::persistence::database_target::DatabaseTarget::PostgresUrl(url);
+        let mut db = Database::open_target(target).unwrap();
+        db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
+        adds_the_i2p_rule_once(&db);
+    })
+    .await
+    .unwrap();
+    crate::persistence::connection::test_schema::execute_schema_ddl(
+        &admin,
+        format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+    )
+    .await;
+}
+
+fn adds_the_i2p_rule_once(db: &Database) {
+    db.save_proxy_profile(&profile(1)).unwrap();
+    let mut router = ProxyProfile {
+        enabled: false,
+        ..i2p_profile(2)
+    };
+    db.save_proxy_profile(&router).unwrap();
+    assert!(db.list_tracker_rules().unwrap().is_empty());
+
+    router.enabled = true;
+    router.revision += 1;
+    db.save_proxy_profile(&router).unwrap();
+    let rule = i2p_rule(db).unwrap();
+    assert_eq!(rule.name, "I2P");
+    assert!(rule.torrent_route);
+    let consumer = Consumer::Torrent(TorrentScope::TrackerRule(rule.id));
+    let route = db.saved_routing_policy(consumer).unwrap().unwrap();
+    assert_eq!(
+        route.legs,
+        ladder_policy(vec![Rung::Proxy { id: 2 }], false).legs
+    );
+    assert_eq!(route.failover, Failover::Hold);
+    // No other torrent's route changes.
+    assert!(
+        db.saved_routing_policy(Consumer::Torrent(TorrentScope::Default))
+            .unwrap()
+            .is_none()
+    );
+
+    // Deleted, it stays deleted.
+    assert!(db.delete_tracker_rule(rule.id).unwrap());
+    db.save_proxy_profile(&i2p_profile(3)).unwrap();
+    assert!(db.list_tracker_rules().unwrap().is_empty());
+}
+
+// The rule comes once: an edit or a deletion of it stands when I2P is turned
+// off and on, when another I2P proxy is added, and after a restore.
+#[test]
+fn the_i2p_tracker_rule_is_never_put_back() {
+    let db = Database::open_in_memory().unwrap();
+    let mut router = i2p_profile(1);
+    let mut toggle = |db: &Database| {
+        for enabled in [false, true] {
+            router.enabled = enabled;
+            router.revision += 1;
+            db.save_proxy_profile(&router).unwrap();
+        }
+    };
+    db.save_proxy_profile(&i2p_profile(1)).unwrap();
+    let mut rule = i2p_rule(&db).unwrap();
+    rule.name = "Mine".into();
+    rule.torrent_route = false;
+    assert!(db.update_tracker_rule(&rule, 1).unwrap());
+    toggle(&db);
+    db.save_proxy_profile(&i2p_profile(2)).unwrap();
+    let [kept] = db.list_tracker_rules().unwrap().try_into().unwrap();
+    assert_eq!((kept.name.as_str(), kept.torrent_route), ("Mine", false));
+
+    assert!(db.delete_tracker_rule(rule.id).unwrap());
+    toggle(&db);
+    db.save_proxy_profile(&i2p_profile(3)).unwrap();
+    assert!(db.list_tracker_rules().unwrap().is_empty());
+
+    let archive = db.export_logical_backup().unwrap();
+    let mut target = Database::open_in_memory().unwrap();
+    target.set_encryption_key(db.encryption_key().unwrap().clone());
+    target
+        .import_logical_backup(
+            &archive.staging.path().join("tables"),
+            &archive.tables,
+            archive.schema_version,
+        )
+        .unwrap();
+    target.save_proxy_profile(&i2p_profile(4)).unwrap();
+    assert!(target.list_tracker_rules().unwrap().is_empty());
+}
+
+// A rule the operator made for `*.i2p` first is left as it is, and one that
+// only has the name does not stop the rule being added under another.
+#[test]
+fn the_i2p_tracker_rule_yields_to_the_operators_own() {
+    let rule = |name: &str, host: &str| crate::settings::model::TrackerRule {
+        name: name.into(),
+        host_patterns: vec![crate::settings::model::TrackerRule::pattern(host).unwrap()],
+        ..Default::default()
+    };
+    let db = Database::open_in_memory().unwrap();
+    db.insert_tracker_rule(&rule("Own", "*.i2p"), 1).unwrap();
+    db.save_proxy_profile(&i2p_profile(1)).unwrap();
+    let [kept] = db.list_tracker_rules().unwrap().try_into().unwrap();
+    assert_eq!((kept.name.as_str(), kept.torrent_route), ("Own", false));
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_tracker_rule(&rule("i2p", "tracker.example.test"), 1)
+        .unwrap();
+    db.save_proxy_profile(&i2p_profile(1)).unwrap();
+    assert_eq!(i2p_rule(&db).unwrap().name, "I2P 2");
+}

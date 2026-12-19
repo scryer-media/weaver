@@ -62,6 +62,11 @@ func weaverLocalImageTag(fingerprint string) string {
 // other's compiled artifacts whenever its files are older than the last build.
 const weaverImageCargoTargetCache = "weaver-e2e-cargo-target"
 
+// weaverImageCargoJobs caps the image build's compile jobs. The build runs in
+// the engine's VM beside other phases' containers; one rustc per VM core
+// starves them.
+const weaverImageCargoJobs = 8
+
 const weaverImageFingerprintSchema = "weaver-e2e-image-v1"
 
 // weaverImagePlan is everything about the image build that depends on the state
@@ -329,7 +334,7 @@ RUN --mount=type=cache,id=weaver-e2e-cargo-registry,target=/usr/local/cargo/regi
     --mount=type=cache,id=weaver-e2e-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=%s,target=/app/target,sharing=locked \
     CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-    cargo build --locked -p weaver --features e2e-local-trackers && \
+    cargo build --locked --jobs %d -p weaver --features e2e-local-trackers && \
     cp target/debug/weaver /tmp/weaver-debug
 
 FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
@@ -359,6 +364,7 @@ CMD ["--config", "/config", "serve", "--port", "9090"]
 		plan.Toolchain,
 		plan.Toolchain,
 		plan.cargoTargetCacheID(),
+		weaverImageCargoJobs,
 		weaverImageGoToolchain,
 		weaverImageBuilderWorkdir,
 		weaverImageBuilderWorkdir,

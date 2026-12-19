@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
+    collections::VecDeque,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -19,7 +20,7 @@ use tracing::{debug, trace};
 use crate::{
     Error,
     peer_connection::WriterRequest,
-    piece_tracker::{AcquireRequest, AcquireResult, PickOptions},
+    piece_tracker::{AcquireRequest, AcquireResult, Ask, PickOptions},
     session_stats::swarm::{self},
     type_aliases::PeerHandle,
 };
@@ -253,23 +254,47 @@ impl PeerHandler {
     pub(super) async fn task_peer_chunk_requester(&self) -> crate::Result<()> {
         tokio::select! {
             r = self.request_chunks() => r,
-            r = self.time_out_requests() => r,
             r = self.fetch_layers() => r,
             r = self.time_out_idle() => r,
         }
     }
 
-    /// Returns, ending the connection with no fault of the peer's, once it
-    /// is idle long enough (LivePeerState::timed_out), looked at each second
-    /// from the peer's first message on (libtorrent
-    /// `peer_connection::second_tick`). Connections run short within five of
-    /// the torrent's limit or the session's.
+    /// The connection's second tick (libtorrent
+    /// `peer_connection::second_tick`), from its start:
+    /// - a read or a write that waits past the connection's read and write
+    ///   timeout ends it with [`Error::Timeout`] and the name its timeout
+    ///   had (`"reading"`, `"writing"`, ...);
+    ///
+    /// and from the peer's first message on:
+    /// - the connection ends, with no fault of the peer's, once it is idle
+    ///   long enough (LivePeerState::timed_out). Connections run short
+    ///   within five of the torrent's limit or the session's;
+    /// - the peer is snubbed when it goes its request timeout
+    ///   (LivePeerState::request_deadline) without delivering a block, and
+    ///   again every [`SNUB_INTERVAL`] while its requests stay overdue.
+    ///
+    /// Each deadline is looked at on the tick after it, so it is met up to a
+    /// second late, and no timer is set for a read, a write or a request.
     pub(super) async fn time_out_idle(&self) -> crate::Result<()> {
-        self.wait_for_bitfield().await;
+        crate::peer_connection::timer_set();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut known = false;
+        let mut next_snub: Option<tokio::time::Instant> = None;
         loop {
             tick.tick().await;
+            let now = tokio::time::Instant::now();
+            if let Some(what) = self.reads.overdue(now).or_else(|| self.writes.overdue(now)) {
+                return Err(Error::Timeout(what.name()));
+            }
+            if !known {
+                known = self
+                    .live(|live| !live.bitfield.is_empty())
+                    .unwrap_or_default();
+                if !known {
+                    continue;
+                }
+            }
             let upload_only = self.state.is_finished_and_no_active_streams();
             let full = self.state.peer_semaphore.available_permits() <= 5
                 || self
@@ -278,7 +303,6 @@ impl PeerHandler {
                     .session
                     .upgrade()
                     .is_some_and(|session| session.connection_slots.free() <= 5);
-            let now = tokio::time::Instant::now();
             if self.state.super_seeding() {
                 self.state
                     .peers
@@ -286,43 +310,23 @@ impl PeerHandler {
                         self.state.super_seeding()
                     });
             }
-            let Some(timed_out) = self.live(|live| live.timed_out(now, upload_only, full)) else {
+            let Some((timed_out, deadline)) = self.live(|live| {
+                (
+                    live.timed_out(now, upload_only, full),
+                    live.request_deadline(),
+                )
+            }) else {
                 return Ok(());
             };
             if let Some(why) = timed_out {
                 debug!(?why, "idle, disconnecting peer");
                 return Ok(());
             }
-        }
-    }
-
-    /// Snubs this peer when it goes its request timeout
-    /// (LivePeerState::request_deadline) without delivering a block, and
-    /// again every [`SNUB_INTERVAL`] while its requests stay overdue.
-    pub(super) async fn time_out_requests(&self) -> crate::Result<()> {
-        self.wait_for_bitfield().await;
-        let mut next_snub = None;
-        loop {
-            let Some(notify) = self.request_slots_changed() else {
-                return Ok(());
-            };
-            let changed = notify.notified();
-            let Some(deadline) = self.live(|live| live.request_deadline()) else {
-                return Ok(());
-            };
-            let Some(deadline) = deadline else {
-                changed.await;
-                continue;
-            };
-            let deadline = next_snub.map_or(deadline, |at: tokio::time::Instant| deadline.max(at));
-            tokio::select! {
-                // A block that arrived moved the deadline.
-                biased;
-                _ = changed => {}
-                _ = tokio::time::sleep_until(deadline) => {
-                    self.on_requests_timed_out()?;
-                    next_snub = Some(tokio::time::Instant::now() + SNUB_INTERVAL);
-                }
+            if let Some(deadline) = deadline
+                && now >= next_snub.map_or(deadline, |at| deadline.max(at))
+            {
+                self.on_requests_timed_out()?;
+                next_snub = Some(now + SNUB_INTERVAL);
             }
         }
     }
@@ -345,16 +349,18 @@ impl PeerHandler {
         let released = self
             .live_mut("snub", |live| {
                 live.snub();
+                let mut g = self.state.lock_write("snub");
+                let pieces = g.get_pieces_mut()?;
+                // A block it took of another peer's piece is no longer
+                // held for it.
+                pieces.lapse_blocks_taken_by(self.addr);
                 if on_parole {
                     return Ok(None);
                 }
                 Ok::<_, Error>(
-                    self.state
-                        .lock_write("snub")
-                        .get_pieces_mut()?
-                        .release_piece_blocked_by(self.addr, |chunk| {
-                            live.has_inflight_request(chunk)
-                        }),
+                    pieces.release_piece_blocked_by(self.addr, |chunk| {
+                        live.has_inflight_request(chunk)
+                    }),
                 )
             })
             .transpose()?
@@ -480,9 +486,13 @@ impl PeerHandler {
                 .lock_read("missing chunks")
                 .get_pieces()?
                 .chunks_to_request(next, self.addr)
-                .collect::<Vec<_>>();
+                .map(|chunk| (chunk, false))
+                .collect::<VecDeque<_>>();
+            let mut missing = missing;
 
-            for chunk in missing {
+            // A block another peer took while no one was asked for it is
+            // walked again, after every other block of the piece.
+            while let Some((chunk, last)) = missing.pop_front() {
                 let request = Request {
                     index: next.get(),
                     begin: chunk.offset,
@@ -498,21 +508,44 @@ impl PeerHandler {
                 }
 
                 match self.live_mut("add chunk request", |live| {
-                    // Only the piece's owner requests its chunks. The check
-                    // and the request are one step under this peer's lock,
-                    // so a steal either comes after and cancels the request,
-                    // or comes first and this peer stops requesting.
-                    let owned = self
+                    // Only a peer the block is still for requests it: the
+                    // piece's owner, or the peer that took the block in
+                    // the end game. The check and the request are one step
+                    // under this peer's lock, so a steal either comes after
+                    // and cancels the request, or comes first and this peer
+                    // stops requesting.
+                    let ask = self
                         .state
                         .lock_read("add chunk request")
                         .get_pieces()
-                        .is_ok_and(|pieces| pieces.may_request(next, self.addr));
-                    owned.then(|| live.add_inflight_request(chunk))
+                        .map_or(Ask::NotOurs, |pieces| {
+                            if last {
+                                pieces.ask_last(next, self.addr, &chunk)
+                            } else {
+                                pieces.ask(next, self.addr, &chunk)
+                            }
+                        });
+                    (ask, ask == Ask::Request && live.add_inflight_request(chunk))
                 }) {
-                    Some(Some(true)) => {}
+                    Some((Ask::Request, true)) => {}
                     // Stolen or released: the piece is no longer ours to request.
-                    Some(None) => break,
-                    Some(Some(false)) => {
+                    Some((Ask::NotOurs, _)) => break,
+                    // A copy arrived since the piece's missing blocks were
+                    // listed: it is not asked for.
+                    Some((Ask::Arrived, _)) => {
+                        trace!(?chunk, "arrived already, not asked");
+                        continue;
+                    }
+                    // A peer with nothing else to ask took the block while
+                    // no one was asked for it. It is asked of this peer
+                    // last, by when that peer's copy may have arrived
+                    // (libtorrent `request_a_block` picks a block asked of
+                    // another peer only once no free block is left).
+                    Some((Ask::Taken, _)) => {
+                        missing.push_back((chunk, true));
+                        continue;
+                    }
+                    Some((Ask::Request, false)) => {
                         // The block is asked of the peer already, and is not
                         // asked again: the peer doubled it in the end game
                         // before the piece came back to the queue and to it

@@ -299,6 +299,7 @@ mod tests {
             .connect(&base_url)
             .await
             .unwrap();
+        crate::persistence::test_postgres::ensure_pg_trgm_in_public(&admin_pool).await;
         sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin_pool)
             .await
@@ -1285,9 +1286,9 @@ mod tests {
 
     // A Postgres install upgrading from schema <= 26 that carries a corrupt
     // job_history.metadata row (unparseable text or valid-but-non-array JSON)
-    // must not hard-fail on the 0027/0030 backfills. Corrupt rows contribute no
-    // attributes and are left untouched; a well-formed array row backfills and
-    // has its diagnostic-only keys stripped by 0030.
+    // must not hard-fail on the 0027/0030 backfills or the 159 move. Corrupt
+    // rows contribute no attributes; a well-formed array row backfills and has
+    // its diagnostic-only keys stripped by 0030.
     #[tokio::test]
     async fn postgres_upgrade_from_v26_tolerates_corrupt_metadata_when_configured() {
         let Some((admin_pool, schema, pool)) = create_scoped_pool().await else {
@@ -1344,53 +1345,45 @@ mod tests {
             .unwrap();
         assert_eq!(schema_version, catalog.max_version());
 
-        // Only the good array row contributed an attribute, and the diagnostic
-        // keys were excluded (0027) / stripped (0030).
-        let attrs: Vec<(i64, String, String)> = sqlx::query_as(
-            "SELECT job_id, key, value FROM job_history_attributes ORDER BY job_id, key",
+        // Every history row survived the upgrade.
+        let jobs: Vec<i64> = sqlx::query_scalar("SELECT job_id FROM job_history ORDER BY job_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs, vec![1, 2, 3, 4]);
+
+        // Migration 159 moved each row's list to attribute rows and dropped
+        // the column, so the lists are read from those rows. Only the good
+        // array row has any: its public attribute alone, the diagnostic keys
+        // excluded (0027) and stripped (0030) before the move. The corrupt,
+        // non-array and NULL rows contribute none.
+        let attrs: Vec<(i64, i64, String, String, i64)> = sqlx::query_as(
+            "SELECT job_id, position, key, value, CAST(public AS BIGINT) FROM job_history_attributes
+              ORDER BY job_id, position",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         assert_eq!(
             attrs,
-            vec![(1_i64, "*scryer_title_id".to_string(), "title-a".to_string())],
+            vec![(
+                1_i64,
+                0_i64,
+                "*scryer_title_id".to_string(),
+                "title-a".to_string(),
+                1_i64
+            )],
             "corrupt rows must contribute no attributes; good row keeps only its public attr"
         );
-
-        // 0030 rewrote the good row's metadata to drop the diagnostic keys, while
-        // leaving the corrupt/non-array/NULL rows byte-for-byte untouched.
-        let good_after: String =
-            sqlx::query_scalar("SELECT metadata FROM job_history WHERE job_id = 1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let good_pairs: Vec<(String, String)> = serde_json::from_str(&good_after).unwrap();
-        assert_eq!(
-            good_pairs,
-            vec![("*scryer_title_id".to_string(), "title-a".to_string())]
-        );
-
-        let bad_text: String =
-            sqlx::query_scalar("SELECT metadata FROM job_history WHERE job_id = 2")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(bad_text, "this is not json{");
-
-        let object_text: String =
-            sqlx::query_scalar("SELECT metadata FROM job_history WHERE job_id = 3")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(object_text, r#"{"unexpected":"object"}"#);
-
-        let null_meta: Option<String> =
-            sqlx::query_scalar("SELECT metadata FROM job_history WHERE job_id = 4")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(null_meta, None);
+        let metadata_columns: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = 'job_history' AND column_name = 'metadata'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(metadata_columns, 0, "159 drops the metadata column");
 
         pool.close().await;
         sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))

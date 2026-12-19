@@ -76,6 +76,7 @@ async fn open_postgres_backup_test_db(test_name: &str) -> Option<(Database, sqlx
         .connect(&base_url)
         .await
         .unwrap();
+    weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&admin).await;
     let create = format!("CREATE SCHEMA {schema}");
     crate::persistence::sql_runtime::SqlRuntime::execute(
         crate::persistence::sql_runtime::StoreDatastore::Postgres {

@@ -517,6 +517,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Mock {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
             assert_eq!(Names::current().unwrap().choice(), &self.choice);
             assert_eq!((&*target.host, target.port), ("source.example", 443));

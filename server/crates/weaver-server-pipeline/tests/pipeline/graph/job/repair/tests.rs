@@ -482,3 +482,13 @@ async fn a_repair_taken_back_is_checked_against_what_was_written_while_it_was_ou
         );
     }
 }
+
+// A root set that hashes nothing leaves the job no hashers for its leases
+// to carry, so its articles are hashed for nothing.
+#[test]
+fn a_job_whose_sets_hash_nothing_gives_its_leases_no_hashers() {
+    let Archives { job, .. } = archives();
+    let files = job.namespace().members().count() as u32;
+    assert!(files > 0);
+    assert!((0..files).all(|file| job.hashers_of(file).is_none()));
+}

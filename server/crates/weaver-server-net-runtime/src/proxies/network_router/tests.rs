@@ -43,6 +43,7 @@ fn connected(peer: SocketAddr, stream: tokio::io::DuplexStream) -> Dialed {
         path: Default::default(),
         outcome: Arc::default(),
         setup: None,
+        read_mark: None,
     }
 }
 
@@ -114,6 +115,9 @@ impl Inbound for Leg {
 }
 #[async_trait::async_trait]
 impl Dialer for Leg {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.0
             .tcp
@@ -775,6 +779,9 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
     }
     #[async_trait::async_trait]
     impl Dialer for Fixed {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
             pending().await
         }

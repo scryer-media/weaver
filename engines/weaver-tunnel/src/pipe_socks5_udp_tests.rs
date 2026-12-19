@@ -385,6 +385,9 @@ impl Granting {
 
 #[async_trait::async_trait]
 impl Dialer for Granting {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, super::super::DialError> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         assert!(super::super::Names::current().is_some());
@@ -413,6 +416,7 @@ impl Dialer for Granting {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -444,6 +448,9 @@ async fn cancelling_an_unanswered_association_drops_the_control_dial() {
     }
     #[async_trait::async_trait]
     impl Dialer for Unanswered {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, super::super::DialError> {
             let _active = self.active.acquire().await.unwrap();
             self.started.notify_one();

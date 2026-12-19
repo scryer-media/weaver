@@ -869,6 +869,10 @@ export const nextFi: LocaleDictionary = {
   "next.general.checkForUpdatesHelp":
     "Weaver etsii uutta julkaisua kuuden tunnin välein.",
   "next.general.checkNow": "Tarkista nyt",
+  "next.general.defaultApp": "Oletussovellus .nzb-tiedostoille",
+  "next.general.defaultAppTorrents":
+    "Oletussovellus .nzb- ja .torrent-tiedostoille ja magnet-linkeille",
+  "next.general.makeDefault": "Aseta oletukseksi",
   "next.general.checking": "Tarkistetaan…",
   "next.general.updateFound": "v{{version}} on saatavilla",
   "next.general.upToDate": "Ajan tasalla · tarkistettu viimeksi {{time}}",
@@ -2941,6 +2945,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Pois käytöstä",
   "next.torrent.tracker.TRACKER_ERROR": "Seurantapalvelimen virhe",
   "next.torrent.tracker.UNREACHABLE": "Ei tavoitettavissa",
+  "next.torrent.tracker.UNSUPPORTED": "Ei tuettu",
   "next.torrent.trackerSource.TORRENT": "Torrentti",
   "next.torrent.trackerSource.OPERATOR": "Lisätty",
   "next.torrent.addTrackers": "Lisää seurantapalvelimia",

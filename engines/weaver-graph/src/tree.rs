@@ -1071,9 +1071,10 @@ impl Tree {
     // was founded: a namespace bound in the one it is bound in now. Its
     // volumes stay where they were posted; what it covers is there.
     pub fn move_recovery(&mut self, node: NodeId, into: NodeId) {
+        let was = self.home(node);
         let below = self
             .volumes(into)
-            .is_some_and(|(parent, _)| Some(parent) == self.home(node));
+            .is_some_and(|(parent, _)| Some(parent) == was);
         if below
             && self.recovers(node)
             && let Some(found) = self.nodes.get_mut(&node)
@@ -1087,8 +1088,12 @@ impl Tree {
     // it is a live recovery object, and under none otherwise: the one place
     // `sets` is kept. Called where a node is bound, moves, retires or goes,
     // which are the only moments its listing can change.
+    // An object listed under one namespace and now under another is told
+    // (`Recovery::rehomed`) before it is listed, so what it covers is read
+    // as it stands after.
     fn rehome(&mut self, node: NodeId) {
-        if let Some(home) = self.homed.remove(&node) {
+        let was = self.homed.remove(&node);
+        if let Some(home) = was {
             self.sets.remove(&(home, node));
         }
         let left = self.unlist_coverage(node);
@@ -1096,9 +1101,26 @@ impl Tree {
             .home(node)
             .filter(|_| self.is_live(node) && self.recovers(node))
         {
+            if was.is_some_and(|was| was != home) {
+                self.tell_rehomed(node);
+            }
             self.homed.insert(node, home);
             self.sets.insert((home, node));
             self.list_coverage(node, home, left);
+        }
+    }
+
+    // The object at `node` is bound in another namespace from now on: it
+    // hears it at once, or, while it is lent, as it is taken back.
+    fn tell_rehomed(&mut self, node: NodeId) {
+        if self.wait(node, Waiting::Told(Told::Rehomed)).is_some()
+            && let Some(recovery) = self
+                .nodes
+                .get_mut(&node)
+                .and_then(|found| found.object.as_mut())
+                .and_then(|object| object.recovery_mut())
+        {
+            recovery.rehomed();
         }
     }
 
@@ -1299,6 +1321,19 @@ impl Tree {
                         .is_none_or(|owner| self.recovers(owner))
             }
         }
+    }
+
+    // Whether the recovery object at `set` is bound in `node`'s namespace.
+    pub fn recovery_in(&self, node: NodeId, set: NodeId) -> bool {
+        self.sets.contains(&(node, set))
+    }
+
+    // The recovery objects bound in `node`'s namespace, in node order, with
+    // no list made: for a caller that visits each once and needs no order.
+    pub fn recovery_nodes_unordered(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.sets
+            .range((node, NodeId(0))..=(node, NodeId(u32::MAX)))
+            .map(|(_, set)| *set)
     }
 
     // The recovery objects bound in `node`'s namespace, the ones that cover

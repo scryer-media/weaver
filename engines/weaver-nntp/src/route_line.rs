@@ -464,6 +464,9 @@ mod tests {
     }
     #[async_trait::async_trait]
     impl Dialer for Route {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         fn room(&self, _: &Purpose) -> Result<(), Vec<Arc<Notify>>> {
             self.asked.send_modify(|asked| *asked += 1);
             match &*self.full_on.lock().unwrap() {

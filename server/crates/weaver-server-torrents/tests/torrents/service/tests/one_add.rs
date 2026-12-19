@@ -237,15 +237,20 @@ struct WithTracker {
 
 // The scene's magnet with one tracker, which the operator names and which
 // answers with the seeder, as does the magnet itself (`x.pe`). With `held`,
-// the operator's pause of every torrent holds it from its resume.
+// the operator's pause of every torrent holds it from its resume, and the
+// magnet names no `x.pe`: its tracker's answer is its only peer, so the
+// fetch has read the answer to its `started` before any metadata comes
+// (`TrackerComms::announce_recorded` takes the answer before it hands on
+// its peers), and the held run's stop owes that tracker `stopped`.
 async fn with_tracker(held: bool) -> WithTracker {
     let scene = scene().await;
     let (url, hearing) = hearing_tracker(scene.peer).await;
     let encoded = url.replace(':', "%3A").replace('/', "%2F");
-    let magnet = format!(
-        "magnet:?xt=urn:btih:{}&tr={encoded}&x.pe={}",
-        scene.hash, scene.peer
-    );
+    let named = match held {
+        true => String::new(),
+        false => format!("&x.pe={}", scene.peer),
+    };
+    let magnet = format!("magnet:?xt=urn:btih:{}&tr={encoded}{named}", scene.hash);
     scene.add(magnet, Some(&url), held).await;
     WithTracker { scene, hearing }
 }
