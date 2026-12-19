@@ -52,6 +52,12 @@ const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
 const FULL_ROUNDS: u8 = 3;
 /// A round losing more than one byte in this many sets the loss ceiling.
 const LOSS_SHARE: u64 = 50;
+/// A clean round that reached the loss ceiling raises it by one part in
+/// this many: a ceiling cut to 0.7 of its peak climbs back in about six
+/// clean rounds, slower than start-up's doubling so a path that lost at
+/// that peak is not refilled to the same loss in one or two rounds.
+/// Provisional until the lab's loss cells settle it.
+const CEILING_RISE: u64 = 16;
 /// The most a hop sends at once: the paced rate over this quantum.
 const QUANTUM: Duration = Duration::from_millis(2);
 /// The shortest gap between blackout probes on one hop.
@@ -348,7 +354,7 @@ impl Meter {
         } else if self.round_capped
             && let Some(ceiling) = &mut self.loss_cap
         {
-            *ceiling += *ceiling / 16;
+            *ceiling += *ceiling / CEILING_RISE;
         }
         match self.mode {
             Mode::Startup if lossy => self.mode = Mode::Drain,
@@ -442,7 +448,13 @@ impl Meter {
 /// Idle outbound tunnels whose estimates are kept while attached.
 const KEPT_TUNNELS: usize = 2 * crate::address::MAX_QUANTITY as usize;
 /// Idle leases of one destination whose estimates are kept while it has
-/// streams, the most recently used last.
+/// streams, the most recently used last. A lease set carries up to 16
+/// leases (`MAX_NUM_LEASES`, LeaseSet.h); a peer publishes 2 by Java's
+/// default (`TunnelPoolSettings.DEFAULT_QUANTITY`) and 5 by i2pd's
+/// (`DEFAULT_INBOUND_TUNNELS_QUANTITY`, Destination.h). 4 keeps a Java
+/// peer's lease set across one rotation and most of an i2pd peer's, at a
+/// fixed charge per stream. Provisional until the lab's loss cells settle
+/// it.
 const KEPT_LEASES: usize = 4;
 // Kept tunnel meters and the attached set, with bucket slack.
 pub(super) const GRANT_BYTES: usize =
@@ -1348,7 +1360,7 @@ mod tests {
             round(&mut pacing, &mut lane, &mut at, rtt, 100_000);
             assert_eq!(
                 meter(&pacing, &lane, 0).loss_cap,
-                Some(ceiling + ceiling / 16)
+                Some(ceiling + ceiling / CEILING_RISE)
             );
         }
     }

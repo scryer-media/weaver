@@ -53,6 +53,10 @@ const MAX_ACK_WAIT: Duration = ASSUMED_ACK_WAIT;
 /// cannot list every gap and reads 60000 and above as a choke; Java sends
 /// 61000 and never asks for a delay this long otherwise.
 const CHOKE_DELAY: u16 = 60_000;
+/// The choke only Java sends (`Packet.SEND_DELAY_CHOKE`); i2pd reads it as
+/// a Java peer (`DELAY_CHOKING_JAVA`, Streaming.h). A stream given the wide
+/// span narrows to `SPAN` on it for good.
+const JAVA_CHOKE_DELAY: u16 = 61_000;
 
 fn slot(n: u32) -> usize {
     n as usize % WINDOW
@@ -537,6 +541,12 @@ pub(super) struct SendWindow {
     cap_wake: Option<(Instant, bool)>,
     /// How far past the lowest unacknowledged sequence the peer accepts.
     pub span: u32,
+    // The wide span is trusted once a report covers a sequence `SPAN` or
+    // more past a hole it names. Until then, a report that names a hole
+    // while more than `SPAN` past it was sent is a sign of a peer that
+    // takes only `SPAN`, and the next timeout narrows the stream for good.
+    wide_shown: bool,
+    narrow_sign: bool,
     smoothed: Option<Duration>,
     // The shortest accepted round trip on this path, and when it was
     // taken. An ACK sooner than half of it after the send cannot be the
@@ -600,6 +610,8 @@ impl SendWindow {
             cap: super::pacing::INITIAL_WINDOW,
             cap_wake: None,
             span: SPAN,
+            wide_shown: false,
+            narrow_sign: false,
             smoothed: None,
             min_rtt: None,
             variance: Duration::ZERO,
@@ -846,6 +858,9 @@ impl SendWindow {
     pub fn acknowledge(&mut self, packet: &Packet, now: Instant) -> Result<()> {
         self.newest_acked = None;
         self.rtt_sample = None;
+        if packet.delay == Some(JAVA_CHOKE_DELAY) {
+            self.span = SPAN;
+        }
         // Only a packet carrying the delay option states the choke: Java
         // repeats it on each packet while choking and sends 0 to lift it.
         // i2pd states it once and lifts it by acknowledging what was sent
@@ -877,6 +892,16 @@ impl SendWindow {
             return Err(Error::Sequence);
         }
         let base = self.base;
+        if self.span == WIDE_SPAN
+            && !self.wide_shown
+            && let Some(hole) = packet.nacks.iter().copied().filter(|&n| n >= base).min()
+        {
+            if through >= hole + SPAN {
+                self.wide_shown = true;
+            } else if self.next > hole + SPAN {
+                self.narrow_sign = true;
+            }
+        }
         let mut gaps = packet
             .nacks
             .iter()
@@ -1327,6 +1352,9 @@ impl SendWindow {
                 lost: false,
             });
             self.rto = (self.rto * 2).min(MAX_RTO);
+            if self.narrow_sign && !self.wide_shown {
+                self.span = SPAN;
+            }
         }
         if fast {
             self.fast_count -= 1;
@@ -1946,6 +1974,71 @@ mod tests {
         // Room is room for one more full packet.
         assert_eq!((tx.next, tx.flight), (5, 5 * cost));
         assert_eq!(tx.held(now), super::super::limits::Limit::Window);
+    }
+
+    #[test]
+    fn a_wide_stream_narrows_for_good_on_a_java_choke_or_a_peer_that_drops_past_span() {
+        let now = Instant::now();
+        let wide = || {
+            let mut tx = SendWindow::new();
+            tx.span = WIDE_SPAN;
+            tx.set_cap(u64::MAX, None);
+            for _ in 0..300 {
+                tx.remember(message(), now, false);
+            }
+            tx
+        };
+        let time_out = |tx: &mut SendWindow| {
+            // A tail probe goes first and restarts the timer from itself.
+            loop {
+                let due = tx.timeout_due().unwrap().1;
+                let cause = tx.repair(due).unwrap().cause;
+                tx.retransmit(due).unwrap().unwrap();
+                if cause == Cause::Timeout {
+                    break;
+                }
+            }
+        };
+        let later = now + Duration::from_millis(100);
+
+        // Nothing past the hole plus SPAN arrives though 300 were sent.
+        let mut tx = wide();
+        tx.acknowledge(&nacked(100, &[1]), later).unwrap();
+        assert_eq!(tx.span, WIDE_SPAN);
+        time_out(&mut tx);
+        assert_eq!(tx.span, SPAN);
+        assert_eq!(tx.held(later), super::super::limits::Limit::Ring);
+        // A later report past the span does not widen it again.
+        tx.acknowledge(&nacked(200, &[1]), later).unwrap();
+        assert_eq!(tx.span, SPAN);
+
+        // A peer that takes the wide span keeps it through a timeout.
+        let mut tx = wide();
+        tx.acknowledge(&nacked(100, &[1]), later).unwrap();
+        tx.acknowledge(&nacked(200, &[1]), later).unwrap();
+        time_out(&mut tx);
+        assert_eq!(tx.span, WIDE_SPAN);
+
+        // A timeout with no report naming a hole is no sign.
+        let mut tx = wide();
+        tx.acknowledge(&ack(0), later).unwrap();
+        time_out(&mut tx);
+        assert_eq!(tx.span, WIDE_SPAN);
+
+        // Java's choke value narrows at once, and the lift keeps it narrow.
+        let mut tx = wide();
+        let choke = |delay| Packet {
+            delay: Some(delay),
+            ..ack(10)
+        };
+        tx.acknowledge(&choke(JAVA_CHOKE_DELAY), later).unwrap();
+        assert_eq!(tx.span, SPAN);
+        tx.acknowledge(&choke(0), later).unwrap();
+        assert_eq!(tx.span, SPAN);
+        // i2pd's own choke leaves the span.
+        let mut tx = wide();
+        tx.acknowledge(&choke(CHOKE_DELAY), later).unwrap();
+        assert_eq!(tx.span, WIDE_SPAN);
     }
 
     // The per-sequence walk the word-at-a-time ACK replaced.
