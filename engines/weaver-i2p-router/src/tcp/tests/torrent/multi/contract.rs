@@ -25,7 +25,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use weaver_tunnel::i2p::{
-    BuiltInLeg, DestHash, Destination, I2pSessionOptions, TunnelShape,
+    BuiltInLeg, Destination, I2pSessionOptions, TunnelShape,
     contract::{self, I2pNetwork, LegUnderTest, linked_router as linked},
 };
 
@@ -126,7 +126,7 @@ impl Harness {
         self.controls
             .listening
             .subscribe()
-            .wait_for(|active| active.contains(&hash.0) == open)
+            .wait_for(|active| active.contains(hash.as_bytes()) == open)
             .await
             .unwrap();
     }
@@ -179,7 +179,7 @@ impl I2pNetwork for Harness {
         self.names
             .lock()
             .unwrap()
-            .set(name, linked::DestHash::new(destination.hash().0))
+            .set(name, destination.hash())
             .unwrap();
     }
     fn sessions_asked(&self) -> Vec<I2pSessionOptions> {

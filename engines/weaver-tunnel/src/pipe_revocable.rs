@@ -334,11 +334,11 @@ impl crate::i2p::I2pLeg for RevocableI2p {
     fn session_state(&self) -> tokio::sync::watch::Receiver<crate::i2p::SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
-        self.held.open(self.leg.connect(destination)).await
+    fn capabilities(&self) -> weaver_i2p_proto::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: crate::i2p::DestHash) -> Result<Dialed, DialError> {
-        self.held.open(self.leg.connect_hash(hash)).await
+    async fn open(&self, peer: crate::i2p::Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+        self.held.open(self.leg.open(peer, port)).await
     }
     async fn listen(&self) -> Result<Box<dyn super::InboundListener>, TunnelError> {
         if self.held.is_revoked() {

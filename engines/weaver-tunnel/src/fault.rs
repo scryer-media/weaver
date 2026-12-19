@@ -498,10 +498,31 @@ impl DialError {
                 from_io(error, wait)
             }
             Self::Hop { source, .. } | Self::Fatal(source) => classify(source, wait),
+            Self::I2p(fault) => i2p_fault(fault),
             Self::Timeout { .. } => ProxyFault::TimedOut {
                 seconds: seconds(wait),
             },
         }
+    }
+}
+
+// What an I2P leg's router answered, as the leg's state shows it.
+fn i2p_fault(fault: &weaver_i2p_proto::session::Fault) -> ProxyFault {
+    use weaver_i2p_proto::session::{Fault, RouterFault};
+    match fault {
+        Fault::Unreached(_) => ProxyFault::HostUnreachable,
+        Fault::Name(_) => ProxyFault::NameNotResolved,
+        Fault::NotReady => ProxyFault::I2pSessionCreating,
+        Fault::Router(RouterFault::Unreachable) => ProxyFault::I2pBridgeUnreachable,
+        Fault::Router(
+            RouterFault::Sam(_) | RouterFault::Protocol(_) | RouterFault::Transport(_),
+        )
+        | Fault::NoSession
+        | Fault::Lost(_)
+        | Fault::Busy
+        | Fault::Settings
+        | Fault::Random => ProxyFault::I2pSessionFailed,
+        Fault::Unsupported(_) | Fault::DatagramTooLarge { .. } => ProxyFault::StreamFailed,
     }
 }
 

@@ -1671,15 +1671,13 @@ impl weaver_tunnel::i2p::I2pLeg for I2pOnly {
     fn session_state(&self) -> tokio::sync::watch::Receiver<weaver_tunnel::i2p::SessionState> {
         tokio::sync::watch::channel(weaver_tunnel::i2p::SessionState::Down).1
     }
-    async fn connect(
-        &self,
-        _: &weaver_tunnel::i2p::Destination,
-    ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
-        panic!("a speed test never opens an I2P stream")
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        weaver_tunnel::i2p::session::Capabilities::default()
     }
-    async fn connect_hash(
+    async fn open(
         &self,
-        _: weaver_tunnel::i2p::DestHash,
+        _: weaver_tunnel::i2p::Peer<'_>,
+        _: u16,
     ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
         panic!("a speed test never opens an I2P stream")
     }

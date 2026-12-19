@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::i2p::contract::{I2pNetwork, LegUnderTest};
+use weaver_i2p_proto::DestHash;
 use weaver_i2p_router::address::loopback::Network;
 
 crate::i2p_leg_contract!(Harness::new());
@@ -146,21 +147,24 @@ impl I2pNetwork for Harness {
 
 #[test]
 fn an_open_failure_names_its_cause_in_the_dial_error() {
-    use weaver_i2p_router::address::{Refusal, Unreached};
+    use weaver_i2p_router::address::{LeaseSetType, Refusal, Unreached};
     assert!(matches!(
         failed(Error::Open(Unreached::Unanswered)),
-        DialError::Timeout { stage } if stage == "I2P stream open"
+        DialError::I2p(Fault::Unreached(Unreached::Unanswered))
     ));
-    let DialError::Destination(cause) = failed(Error::Open(Unreached::Refused(Refusal::Format(
-        weaver_i2p_router::address::LeaseSetType::Original,
-    )))) else {
-        panic!("not a destination failure")
-    };
-    assert!(
-        cause
-            .to_string()
-            .ends_with("lease set type 1 is not supported")
-    );
+    let refused_type = Unreached::Refused(Refusal::Format(LeaseSetType::Original));
+    assert!(matches!(
+        failed(Error::Open(refused_type)),
+        DialError::I2p(Fault::Unreached(cause)) if cause == refused_type
+    ));
+    assert!(matches!(
+        failed(Error::Down),
+        DialError::I2p(Fault::Lost(Lost::RouterDown))
+    ));
+    assert!(matches!(
+        failed(Error::Name(names::Error::UnknownName)),
+        DialError::I2p(Fault::Name(NameFault::Unknown))
+    ));
     let TunnelError::Dial { detail, .. } = refused(Error::Open(Unreached::NotFound), 6881) else {
         panic!("not a dial error")
     };

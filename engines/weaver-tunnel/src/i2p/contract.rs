@@ -25,6 +25,7 @@ pub use weaver_i2p_router as linked_router;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::session::Fault;
 use super::{DestHash, Destination, I2pLeg, I2pSessionOptions, SessionState, TunnelShape};
 use crate::i2p::B32Host;
 use crate::{
@@ -154,7 +155,7 @@ pub async fn a_peer_is_reached_by_hash(network: impl I2pNetwork) {
     let them = destination_of(&peer).hash();
     let listener = peer.leg.listen().await.unwrap();
     network.accepting(them).await;
-    let dialed = dialer.leg.connect_hash(them).await.unwrap();
+    let dialed = dialer.leg.open(super::Peer::Hash(them), 0).await.unwrap();
     carries(dialed.stream, &*listener, destination_of(&dialer).hash()).await;
     dialer.route.shutdown().await;
     peer.route.shutdown().await;
@@ -166,7 +167,11 @@ pub async fn a_peer_is_reached_by_destination(network: impl I2pNetwork) {
     let them = destination_of(&peer);
     let listener = peer.leg.listen().await.unwrap();
     network.accepting(them.hash()).await;
-    let dialed = dialer.leg.connect(&them).await.unwrap();
+    let dialed = dialer
+        .leg
+        .open(super::Peer::Destination(&them), 0)
+        .await
+        .unwrap();
     carries(dialed.stream, &*listener, destination_of(&dialer).hash()).await;
     dialer.route.shutdown().await;
     peer.route.shutdown().await;
@@ -218,7 +223,7 @@ pub async fn a_closed_listener_lets_go(network: impl I2pNetwork) {
 
     let again = leg.leg.listen().await.unwrap();
     network.accepting(me).await;
-    let dialed = peer.leg.connect_hash(me).await.unwrap();
+    let dialed = peer.leg.open(super::Peer::Hash(me), 0).await.unwrap();
     carries(dialed.stream, &*again, destination_of(&peer).hash()).await;
     drop(again);
     network.not_accepting(me).await;
@@ -233,7 +238,12 @@ pub async fn a_session_the_router_ends_ends_its_streams(network: impl I2pNetwork
     let them = destination_of(&peer).hash();
     let listener = peer.leg.listen().await.unwrap();
     network.accepting(them).await;
-    let mut dialed = leg.leg.connect_hash(them).await.unwrap().stream;
+    let mut dialed = leg
+        .leg
+        .open(super::Peer::Hash(them), 0)
+        .await
+        .unwrap()
+        .stream;
     let (accepted, _) = listener.accept_identified().await.unwrap();
 
     network.end_sessions();
@@ -241,9 +251,9 @@ pub async fn a_session_the_router_ends_ends_its_streams(network: impl I2pNetwork
     let mut rest = Vec::new();
     assert!(!matches!(dialed.read_to_end(&mut rest).await, Ok(read) if read > 0));
     drop(accepted);
-    let refused = leg.leg.connect_hash(them).await;
+    let refused = leg.leg.open(super::Peer::Hash(them), 0).await;
     assert!(
-        matches!(refused, Err(DialError::Egress(_))),
+        matches!(refused, Err(DialError::I2p(Fault::NoSession))),
         "{}",
         failed(&refused)
     );
@@ -257,9 +267,9 @@ pub async fn a_session_the_leg_ends_goes_down(network: impl I2pNetwork) {
     let them = destination_of(&peer);
     leg.route.shutdown().await;
     down(&leg).await;
-    let refused = leg.leg.connect(&them).await;
+    let refused = leg.leg.open(super::Peer::Destination(&them), 0).await;
     assert!(
-        matches!(refused, Err(DialError::Egress(_))),
+        matches!(refused, Err(DialError::I2p(Fault::NoSession))),
         "{}",
         failed(&refused)
     );
@@ -329,7 +339,11 @@ pub async fn a_revoked_route_ends_its_streams_and_listener(network: impl I2pNetw
     let receiver = inbound.i2p_leg().unwrap();
     let listener = receiver.listen().await.unwrap();
     network.accepting(target.hash()).await;
-    let mut sent = dialer.connect(&target).await.unwrap().stream;
+    let mut sent = dialer
+        .open(super::Peer::Destination(&target), 0)
+        .await
+        .unwrap()
+        .stream;
     sent.write_all(b"ok").await.unwrap();
     let mut received = listener.accept().await.unwrap().stream;
     assert_eq!(received.read_u8().await.unwrap(), b'o');
@@ -354,11 +368,11 @@ pub async fn a_revoked_route_ends_its_streams_and_listener(network: impl I2pNetw
     assert!(sent.write_all(b"old").await.is_err());
     assert!(outbound.i2p_leg().is_none());
     assert!(matches!(
-        dialer.connect(&target).await,
+        dialer.open(super::Peer::Destination(&target), 0).await,
         Err(DialError::Skipped(_))
     ));
     assert!(matches!(
-        dialer.connect_hash(target.hash()).await,
+        dialer.open(super::Peer::Hash(target.hash()), 0).await,
         Err(DialError::Skipped(_))
     ));
     client.route.shutdown().await;
@@ -384,9 +398,12 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
     }
     assert!(network.sessions_asked().is_empty());
     assert_eq!(*idle.leg.session_state().borrow(), SessionState::Down);
-    let refused = idle.leg.connect_hash(DestHash::new([7; 32])).await;
+    let refused = idle
+        .leg
+        .open(super::Peer::Hash(DestHash::new([7; 32])), 0)
+        .await;
     assert!(
-        matches!(refused, Err(DialError::Egress(_))),
+        matches!(refused, Err(DialError::I2p(Fault::NoSession))),
         "{}",
         failed(&refused)
     );
@@ -404,15 +421,15 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
     let gone = destination_of(&nobody);
     nobody.route.shutdown().await;
     down(&nobody).await;
-    let by_hash = leg.leg.connect_hash(gone.hash()).await;
+    let by_hash = leg.leg.open(super::Peer::Hash(gone.hash()), 0).await;
     assert!(
-        matches!(by_hash, Err(DialError::Destination(_))),
+        matches!(by_hash, Err(DialError::I2p(Fault::Unreached(_)))),
         "{}",
         failed(&by_hash)
     );
-    let by_destination = leg.leg.connect(&gone).await;
+    let by_destination = leg.leg.open(super::Peer::Destination(&gone), 0).await;
     assert!(
-        matches!(by_destination, Err(DialError::Destination(_))),
+        matches!(by_destination, Err(DialError::I2p(Fault::Unreached(_)))),
         "{}",
         failed(&by_destination)
     );

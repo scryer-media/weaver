@@ -8,7 +8,7 @@ use crate::{
     TunnelError, TunnelProvider, TunnelStream,
     endpoint::DatagramSocket,
     i2p::{
-        Destination, I2pLeg, I2pSessionOptions, LocalSession, SessionState, TunnelShape,
+        Destination, I2pLeg, I2pSessionOptions, LocalSession, Peer, SessionState, TunnelShape,
         base64_decode,
     },
     pipe::{
@@ -28,10 +28,11 @@ use tokio::{
     sync::{Mutex, watch},
     task::JoinHandle,
 };
+use weaver_i2p_proto::session::{Capabilities, Fault, Lost, NameFault};
 use weaver_i2p_router::{
-    DestHash, Opened, Stream,
+    Opened, Stream,
     address::{AddressHandle, Error, Listener, Options, RouterHandle, Shape, Unreached},
-    names::Names,
+    names::{self, Names},
 };
 
 #[cfg(test)]
@@ -78,20 +79,23 @@ fn engine(error: Error) -> TunnelError {
     TunnelError::Engine(error.to_string())
 }
 
-fn failed(error: Error) -> DialError {
+// The router's answer, as the seam names it.
+fn fault(error: Error) -> Fault {
     match error {
-        Error::Open(Unreached::Unanswered) => DialError::Timeout {
-            stage: "I2P stream open".into(),
-        },
-        Error::Open(
-            Unreached::NotFound | Unreached::NoReply | Unreached::Refused(_) | Unreached::NoTunnels,
-        )
-        | Error::Unreachable
-        | Error::Name(_) => DialError::Destination(io::Error::other(error)),
-        Error::Down | Error::Settings | Error::Busy | Error::Listener | Error::Random => {
-            DialError::Egress(io::Error::other(error))
-        }
+        Error::Down => Fault::Lost(Lost::RouterDown),
+        Error::Settings => Fault::Settings,
+        Error::Busy | Error::Name(names::Error::Full) => Fault::Busy,
+        Error::Unreachable => Fault::Unreached(Unreached::Session),
+        Error::Open(cause) => Fault::Unreached(cause),
+        Error::Listener => Fault::Lost(Lost::Closed),
+        Error::Random => Fault::Random,
+        Error::Name(names::Error::UnknownName) => Fault::Name(NameFault::Unknown),
+        Error::Name(names::Error::Invalid) => Fault::Name(NameFault::Invalid),
     }
+}
+
+fn failed(error: Error) -> DialError {
+    DialError::I2p(fault(error))
 }
 
 fn refused(error: Error, port: u16) -> TunnelError {
@@ -291,10 +295,7 @@ impl TunnelProvider for BuiltInLeg {
 impl I2pLeg for BuiltInLeg {
     fn check_tracker_name(&self, host: &str) -> Result<(), super::UnknownTrackerName> {
         if let Ok(names) = self.names.lock()
-            && matches!(
-                names.resolve(host),
-                Err(weaver_i2p_router::names::Error::UnknownName)
-            )
+            && matches!(names.resolve(host), Err(names::Error::UnknownName))
         {
             return Err(super::UnknownTrackerName);
         }
@@ -305,18 +306,27 @@ impl I2pLeg for BuiltInLeg {
         self.state.subscribe()
     }
 
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        let (address, users) = self.current().await.map_err(failed)?;
-        let bytes = base64_decode(destination.as_base64())
-            .map_err(|_| failed(Error::Name(weaver_i2p_router::names::Error::Invalid)))?;
-        let opened = address.connect(&bytes, 0).await.map_err(failed)?;
-        Ok(dialed(opened, users))
+    // The router speaks no datagrams yet.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
     }
 
-    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
-        let (address, users) = self.current().await.map_err(failed)?;
-        let opened = address.connect_hash(hash, 0).await.map_err(failed)?;
-        Ok(dialed(opened, users))
+    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+        // Without a live address there is no session to open on, whether
+        // none was made, the leg ended it or the router did.
+        let (address, users) = self
+            .current()
+            .await
+            .map_err(|_| DialError::I2p(Fault::NoSession))?;
+        let opened = match peer {
+            Peer::Hash(hash) => address.connect_hash(hash, port).await,
+            Peer::Destination(destination) => {
+                let bytes = base64_decode(destination.as_base64())
+                    .map_err(|_| DialError::I2p(Fault::Name(NameFault::Invalid)))?;
+                address.connect(&bytes, port).await
+            }
+        };
+        Ok(dialed(opened.map_err(failed)?, users))
     }
 
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {

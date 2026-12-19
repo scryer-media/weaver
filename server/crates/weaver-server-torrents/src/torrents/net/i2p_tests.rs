@@ -13,7 +13,7 @@ use weaver_torrent::network::{DestHash, I2pEndpoint};
 use weaver_tunnel::TunnelError;
 use weaver_tunnel::i2p::fixture::destination;
 use weaver_tunnel::i2p::{
-    B32Host, Destination, I2pLeg, LocalSession, SESSION_RETRY_FIRST, SessionState,
+    Destination, I2pLeg, LocalSession, Peer, SESSION_RETRY_FIRST, SessionState,
 };
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity};
 
@@ -171,15 +171,21 @@ impl I2pLeg for FakeLeg {
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.controls.state.subscribe()
     }
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        self.connect_hash(destination.hash()).await
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        weaver_tunnel::i2p::session::Capabilities::default()
     }
-    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
+    async fn open(&self, peer: Peer<'_>, _: u16) -> Result<Dialed, DialError> {
+        let hash = match peer {
+            Peer::Hash(hash) => hash,
+            Peer::Destination(destination) => destination.hash(),
+        };
         self.controls.dialled.lock().unwrap().push(hash);
         if hash == DestHash::new([9; 32]) {
-            return Err(DialError::Destination(std::io::Error::other(
-                hash.b32_host(),
-            )));
+            return Err(DialError::I2p(
+                weaver_tunnel::i2p::session::Fault::Unreached(
+                    weaver_tunnel::i2p::session::Unreached::NotFound,
+                ),
+            ));
         }
         let (ours, mut theirs) = tokio::io::duplex(1024);
         tokio::spawn(async move {

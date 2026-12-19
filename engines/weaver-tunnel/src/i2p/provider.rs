@@ -37,9 +37,11 @@ use crate::{
     bridge::ConnectionOutcome,
     endpoint::{DatagramSocket, EndpointTransport},
     pipe::{
-        DialPath, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity, PortForwarding,
+        DialError, DialPath, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity,
+        PortForwarding,
     },
 };
+use weaver_i2p_proto::session::{Fault, Lost, RouterFault};
 
 /// The longest `.i2p` name dialled or looked up.
 pub const MAX_NAME: usize = 255;
@@ -331,32 +333,19 @@ impl I2pTunnelProvider {
         self.shared.lookup(&checked_name(host, 0)?, 0).await
     }
 
-    /// Opens a stream to `destination`.
-    pub async fn connect(
+    /// Opens a stream to `peer`. SAM 3.1 streams carry no port, so `port`
+    /// is not sent.
+    pub(super) async fn open_stream(
         &self,
-        destination: &Destination,
-    ) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        Ok(Box::new(self.connect_stream(destination).await?))
-    }
-
-    pub(super) async fn connect_stream(
-        &self,
-        destination: &Destination,
-    ) -> Result<I2pStream, TunnelError> {
-        self.shared.connect(destination.as_base64(), 0).await
-    }
-
-    /// Opens a stream to the destination whose hash is `hash`, by its
-    /// `.b32.i2p` name, which the router resolves.
-    pub async fn connect_hash(&self, hash: DestHash) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        Ok(Box::new(self.connect_hash_stream(hash).await?))
-    }
-
-    pub(super) async fn connect_hash_stream(
-        &self,
-        hash: DestHash,
-    ) -> Result<I2pStream, TunnelError> {
-        self.shared.connect(&hash.b32_host(), 0).await
+        peer: super::Peer<'_>,
+        port: u16,
+    ) -> Result<I2pStream, DialError> {
+        match peer {
+            super::Peer::Hash(hash) => self.shared.connect(&hash.b32_host(), port).await,
+            super::Peer::Destination(destination) => {
+                self.shared.connect(destination.as_base64(), port).await
+            }
+        }
     }
 }
 
@@ -432,23 +421,29 @@ impl Shared {
     // A bridge connection past its HELLO, and the read mark of the stream
     // it reaches the bridge by, which a STREAM CONNECT or ACCEPT on it
     // makes the I2P stream's own.
-    async fn open(&self) -> Result<(Connection, Option<ReadMark>), TunnelError> {
+    async fn open(&self) -> Result<(Connection, Option<ReadMark>), Opening> {
         let (opened, mark) = self
             .transport
             .connect_marked(&self.bridge.host, self.bridge.port)
             .await
-            .map_err(|error| {
-                TunnelError::Engine(format!(
-                    "{}: {BRIDGE_UNREACHABLE}: {}",
-                    self.describe(),
-                    cause(&error)
-                ))
-            })?;
+            .map_err(Opening::Unreachable)?;
         let mut conn = sam::connection(opened.stream);
         sam::exchange(&mut conn, sam::HELLO, ("HELLO", "REPLY"))
             .await
-            .map_err(|error| self.bridge_error(error))?;
+            .map_err(Opening::Hello)?;
         Ok((conn, mark))
+    }
+
+    // What a failed open says in the words the session's state reads.
+    fn opening(&self, failure: Opening) -> TunnelError {
+        match failure {
+            Opening::Unreachable(error) => TunnelError::Engine(format!(
+                "{}: {BRIDGE_UNREACHABLE}: {}",
+                self.describe(),
+                cause(&error)
+            )),
+            Opening::Hello(error) => self.bridge_error(error),
+        }
     }
 
     // Brings a session up, or waits on the one being created. Every caller
@@ -550,7 +545,10 @@ impl Shared {
         getrandom::fill(&mut bytes).map_err(|_| {
             Attempt::Open(TunnelError::Engine("OS random source unavailable".into()))
         })?;
-        let (mut conn, _) = self.open().await.map_err(Attempt::Open)?;
+        let (mut conn, _) = self
+            .open()
+            .await
+            .map_err(|failure| Attempt::Open(self.opening(failure)))?;
         let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         sam::exchange(
             &mut conn,
@@ -661,29 +659,48 @@ impl Shared {
     // connection is the stream. `target` is a whole destination or a name
     // the router resolves. Each dial has its own connection and waits on
     // no other.
-    async fn connect(&self, target: &str, port: u16) -> Result<I2pStream, TunnelError> {
-        let session = self.live()?;
+    async fn connect(&self, target: &str, _port: u16) -> Result<I2pStream, DialError> {
+        let session = self.live().map_err(|_| DialError::I2p(Fault::NoSession))?;
         // A command past the cap is refused before a connection is opened.
         let command = sam::stream_connect(&session.id, target);
         if command.len() > sam::MAX_COMMAND {
-            return Err(TunnelError::Dial {
-                host: shown(target),
-                port,
-                detail: SamError::CommandTooLong.to_string(),
-            });
+            return Err(DialError::I2p(SamError::CommandTooLong.fault()));
         }
         let opened = async {
-            let (mut conn, mark) = self.open().await?;
+            let (mut conn, mark) = self.open().await.map_err(|failure| match failure {
+                Opening::Unreachable(_) => DialError::I2p(Fault::Router(RouterFault::Unreachable)),
+                Opening::Hello(error) => DialError::I2p(error.fault()),
+            })?;
             sam::exchange(&mut conn, &command, ("STREAM", "STATUS"))
                 .await
-                .map_err(|error| self.stream_error(target, port, error))?;
-            Ok::<_, TunnelError>((conn, mark))
+                .map_err(|error| DialError::I2p(error.open_fault()))?;
+            Ok::<_, DialError>((conn, mark))
         };
         let (conn, mark) = tokio::select! {
             opened = opened => opened?,
-            () = session.closed() => return Err(self.not_up()),
+            () = session.closed() => return Err(DialError::I2p(Fault::Lost(Lost::Closed))),
         };
         Ok(I2pStream::new(conn, mark, self.users.clone()))
+    }
+
+    // What a dial through the old named path answers: the destination's
+    // failure as a refused dial, the bridge's in the words its state reads.
+    fn dial_failed(&self, host: &str, port: u16, error: DialError) -> TunnelError {
+        match error {
+            DialError::I2p(fault) if fault.is_destinations() => TunnelError::Dial {
+                host: shown(host),
+                port,
+                detail: fault.to_string(),
+            },
+            DialError::I2p(Fault::Router(RouterFault::Unreachable)) => {
+                TunnelError::Engine(format!("{}: {BRIDGE_UNREACHABLE}", self.describe()))
+            }
+            DialError::I2p(fault) => {
+                TunnelError::Engine(format!("{}: {SESSION_FAILED}: {fault}", self.describe()))
+            }
+            DialError::Fatal(error) => error,
+            error => TunnelError::Engine(format!("{}: {SESSION_FAILED}: {error}", self.describe())),
+        }
     }
 
     // STREAM ACCEPT on a bridge connection of its own, then the wait for a
@@ -691,7 +708,10 @@ impl Shared {
     async fn accept(&self) -> Result<(I2pStream, Destination), AcceptFailure> {
         let session = self.up().await.map_err(AcceptFailure::Session)?;
         let waited = async {
-            let (mut conn, mark) = self.open().await.map_err(AcceptFailure::Bridge)?;
+            let (mut conn, mark) = self
+                .open()
+                .await
+                .map_err(|failure| AcceptFailure::Bridge(self.opening(failure)))?;
             let bridge = |error| AcceptFailure::Bridge(self.bridge_error(error));
             sam::exchange(
                 &mut conn,
@@ -712,6 +732,14 @@ impl Shared {
             () = session.closed() => Err(AcceptFailure::Session(self.not_up())),
         }
     }
+}
+
+// Why a bridge connection did not get past its HELLO.
+enum Opening {
+    // The route to the bridge failed.
+    Unreachable(TunnelError),
+    // The bridge answered HELLO with a failure.
+    Hello(SamError),
 }
 
 enum AcceptFailure {
@@ -911,7 +939,12 @@ impl TunnelProvider for I2pTunnelProvider {
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
         let target = connect_target(host, port)?;
         self.shared.prepare().await?;
-        Ok(Box::new(self.shared.connect(&target, port).await?))
+        let stream = self
+            .shared
+            .connect(&target, port)
+            .await
+            .map_err(|error| self.shared.dial_failed(&target, port, error))?;
+        Ok(Box::new(stream))
     }
     async fn dial_marked(
         &self,
@@ -923,7 +956,11 @@ impl TunnelProvider for I2pTunnelProvider {
     ) -> Result<(Box<dyn TunnelStream>, Option<ReadMark>), TunnelError> {
         let target = connect_target(host, port)?;
         self.shared.prepare().await?;
-        let stream = self.shared.connect(&target, port).await?;
+        let stream = self
+            .shared
+            .connect(&target, port)
+            .await
+            .map_err(|error| self.shared.dial_failed(&target, port, error))?;
         let mark = stream.read_mark();
         Ok((Box::new(stream), mark))
     }

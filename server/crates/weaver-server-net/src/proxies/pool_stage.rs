@@ -19,7 +19,7 @@ use weaver_nntp::{
     candidate_plan::{Attempt, CandidatePlan, PlanSnapshot},
 };
 use weaver_tunnel::{
-    i2p::{DestHash, Destination, I2pLeg, SessionState},
+    i2p::{I2pLeg, Peer, SessionState},
     pipe::{DialError, Dialed, Dialer, InboundListener, Names, Resolution, SetupHandle, Target},
     resolution::record::Recording,
 };
@@ -1209,7 +1209,7 @@ struct PinnedI2p {
     leg: Arc<dyn I2pLeg>,
 }
 impl PinnedI2p {
-    async fn open<F>(&self, open: impl FnOnce() -> F) -> Result<Dialed, DialError>
+    async fn pinned<F>(&self, open: impl FnOnce() -> F) -> Result<Dialed, DialError>
     where
         F: std::future::Future<Output = Result<Dialed, DialError>>,
     {
@@ -1226,11 +1226,11 @@ impl I2pLeg for PinnedI2p {
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        self.open(|| self.leg.connect(destination)).await
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
-        self.open(|| self.leg.connect_hash(hash)).await
+    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+        self.pinned(|| self.leg.open(peer, port)).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, weaver_tunnel::TunnelError> {
         self.leg.listen().await

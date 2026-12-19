@@ -10,9 +10,10 @@ use std::sync::{
 };
 use tokio::sync::watch;
 use weaver_i2p_router::driver::{Reason, State};
+use weaver_tunnel::i2p::session::{Capabilities, Fault, Lost};
 use weaver_tunnel::{
     TunnelError, TunnelProvider, TunnelStream,
-    i2p::{BuiltInLeg, DestHash, Destination, I2pLeg, I2pSessionOptions, SessionState},
+    i2p::{BuiltInLeg, I2pLeg, I2pSessionOptions, Peer, SessionState},
     metrics::TunnelKind,
     pipe::{DialError, Dialed, InboundListener},
 };
@@ -194,16 +195,21 @@ impl I2pLeg for Provider {
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.0.state.subscribe()
     }
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        self.leg().await.map_err(egress)?.connect(destination).await
+    // The router speaks no datagrams yet.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
     }
-    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
-        self.leg().await.map_err(egress)?.connect_hash(hash).await
+    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+        if self.0.closed.load(Ordering::Acquire) {
+            return Err(DialError::I2p(Fault::NoSession));
+        }
+        self.leg().await.map_err(down)?.open(peer, port).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         I2pLeg::listen(&self.leg().await?).await
     }
 }
-fn egress(error: TunnelError) -> DialError {
-    DialError::Egress(std::io::Error::other(error))
+// No router is running to open the stream on.
+fn down(_: TunnelError) -> DialError {
+    DialError::I2p(Fault::Lost(Lost::RouterDown))
 }

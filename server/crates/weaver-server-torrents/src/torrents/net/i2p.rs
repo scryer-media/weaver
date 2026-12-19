@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 use weaver_torrent::network::{
     BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DestHash, I2pEndpoint, I2pLocal,
 };
-use weaver_tunnel::i2p::{I2pLeg, SESSION_RETRY_FIRST, SessionState};
+use weaver_tunnel::i2p::{I2pLeg, Peer, SESSION_RETRY_FIRST, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, InboundListener, PeerIdentity, cooldown_from};
 
 use super::{Abort, Counted, halves};
@@ -243,6 +243,11 @@ fn dial_failed(error: &DialError) -> io::Error {
             io::ErrorKind::ConnectionRefused,
             "the I2P peer could not be reached",
         ),
+        DialError::I2p(fault) if fault.is_destinations() => (
+            io::ErrorKind::ConnectionRefused,
+            "the I2P peer could not be reached",
+        ),
+        DialError::I2p(_) => (io::ErrorKind::Other, "the I2P leg failed"),
         DialError::Timeout { .. } => (io::ErrorKind::TimedOut, "the I2P dial timed out"),
         DialError::AtCapacity(_) | DialError::SessionBudget => {
             (io::ErrorKind::WouldBlock, "the I2P leg has no room")
@@ -265,7 +270,9 @@ impl I2pEndpoint for LegI2p {
             // The dial runs as a task of its own: its future is not Sync,
             // and the session's are.
             let leg = Arc::clone(&self.leg);
-            let mut dial = Abort(tokio::spawn(async move { leg.connect_hash(to).await }));
+            let mut dial = Abort(tokio::spawn(
+                async move { leg.open(Peer::Hash(to), 0).await },
+            ));
             let dialed = (&mut dial.0)
                 .await
                 .map_err(io::Error::other)?

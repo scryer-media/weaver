@@ -28,7 +28,7 @@ pub use codec::{
     B32Host, DestHash, Destination, DestinationError, base32_decode_hash, base32_encode,
     base64_decode, base64_encode, hash_of_b32_host, sha256,
 };
-pub use leg::{I2pLeg, UnknownTrackerName};
+pub use leg::{I2pLeg, Peer, UnknownTrackerName};
 pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelShape};
 pub use provider::{
     ACCEPT_RETRY_FIRST, FULL_DESTINATION, I2pTunnelProvider, LocalSession, MAX_NAME,
@@ -38,3 +38,4 @@ pub(crate) use provider::{
     BRIDGE_UNREACHABLE, SESSION_CREATING, SESSION_FAILED, no_datagrams, shown,
 };
 pub use sam::{MAX_COMMAND, MAX_LINE, SamResult};
+pub use weaver_i2p_proto::session;

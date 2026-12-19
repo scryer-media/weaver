@@ -101,6 +101,9 @@ impl DialResult {
             Err(DialError::Hop { .. }) => Self::Hop,
             Err(DialError::Destination(_)) => Self::Destination,
             Err(DialError::Refused(_)) => Self::Refused,
+            // The far side's failure, or the I2P leg's own.
+            Err(DialError::I2p(fault)) if fault.is_destinations() => Self::Destination,
+            Err(DialError::I2p(_)) => Self::Hop,
             Err(DialError::Timeout { .. }) => Self::Timeout,
             Err(DialError::Fatal(_)) => Self::Fatal,
         }

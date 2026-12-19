@@ -21,6 +21,9 @@ pub enum Unreached {
     NoTunnels,
     /// The lease set was found, and the stream's SYN was not answered.
     Unanswered,
+    /// The lease set was found, and the end-to-end session to the
+    /// destination could not carry the open.
+    Session,
 }
 
 impl fmt::Display for Unreached {
@@ -31,6 +34,7 @@ impl fmt::Display for Unreached {
             Self::Refused(refusal) => write!(f, "its lease set was refused: {refusal}"),
             Self::NoTunnels => f.write_str("no tunnels to send the lease set lookup"),
             Self::Unanswered => f.write_str("the stream open was not answered"),
+            Self::Session => f.write_str("no end-to-end session carried the open"),
         }
     }
 }
@@ -270,6 +274,26 @@ impl SamResult {
     }
 }
 
+impl SamResult {
+    /// What the result of a `STREAM CONNECT` says of the open, in the
+    /// seam's causes: a lease set no one holds is not found, a SYN no one
+    /// answered is unanswered, and the router's own failures stay its own.
+    pub const fn open_fault(self) -> Fault {
+        match self {
+            Self::LeasesetNotFound | Self::PeerNotFound => Fault::Unreached(Unreached::NotFound),
+            Self::CantReachPeer | Self::Timeout => Fault::Unreached(Unreached::Unanswered),
+            Self::InvalidKey => Fault::Name(NameFault::Invalid),
+            Self::KeyNotFound => Fault::Name(NameFault::Unknown),
+            Self::I2pError
+            | Self::InvalidId
+            | Self::DuplicatedId
+            | Self::DuplicatedDest
+            | Self::NoVersion
+            | Self::Unknown => Fault::Router(RouterFault::Sam(self)),
+        }
+    }
+}
+
 impl fmt::Display for SamResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.code().unwrap_or("an unknown result"))
@@ -279,6 +303,8 @@ impl fmt::Display for SamResult {
 /// How an exchange with an external router failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouterFault {
+    /// It could not be reached.
+    Unreachable,
     /// It answered a RESULT other than OK.
     Sam(SamResult),
     /// It broke its protocol.
@@ -290,6 +316,7 @@ pub enum RouterFault {
 impl fmt::Display for RouterFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Unreachable => f.write_str("the SAM bridge could not be reached"),
             Self::Sam(result) => write!(f, "the SAM bridge answered {result}"),
             Self::Protocol(protocol) => write!(f, "{protocol}"),
             Self::Transport(kind) => write!(f, "the SAM bridge connection failed: {kind}"),
@@ -358,6 +385,9 @@ pub enum Fault {
     Name(NameFault),
     /// The session is still opening.
     NotReady,
+    /// No session is up to open on: none was opened, or it ended. Why one
+    /// ended is the session's state, not the open's answer.
+    NoSession,
     /// The session ended.
     Lost(Lost),
     /// The router has no room for another session, stream or listener.
@@ -378,7 +408,37 @@ impl Fault {
     /// Whether the far side is at fault: the destination or its name, not
     /// the router or the route.
     pub const fn is_destinations(&self) -> bool {
-        matches!(self, Self::Unreached(_) | Self::Name(_))
+        match self {
+            Self::Unreached(_) | Self::Name(_) => true,
+            Self::NotReady
+            | Self::NoSession
+            | Self::Lost(_)
+            | Self::Busy
+            | Self::Settings
+            | Self::Random
+            | Self::Unsupported(_)
+            | Self::DatagramTooLarge { .. }
+            | Self::Router(_) => false,
+        }
+    }
+
+    /// Whether the router or the session is at fault: what a route holds
+    /// against the leg. The far side's faults and what was asked of the
+    /// router that it does not do are not.
+    pub const fn is_routers(&self) -> bool {
+        match self {
+            Self::NotReady
+            | Self::NoSession
+            | Self::Lost(_)
+            | Self::Busy
+            | Self::Settings
+            | Self::Random
+            | Self::Router(_) => !self.is_destinations(),
+            Self::Unreached(_)
+            | Self::Name(_)
+            | Self::Unsupported(_)
+            | Self::DatagramTooLarge { .. } => false,
+        }
     }
 }
 
@@ -388,6 +448,7 @@ impl fmt::Display for Fault {
             Self::Unreached(cause) => write!(f, "I2P destination unreachable: {cause}"),
             Self::Name(fault) => write!(f, "{fault}"),
             Self::NotReady => f.write_str("the I2P session is still opening"),
+            Self::NoSession => f.write_str("no I2P session is up"),
             Self::Lost(lost) => write!(f, "{lost}"),
             Self::Busy => f.write_str("the I2P router is at capacity"),
             Self::Settings => f.write_str("invalid I2P tunnel settings"),
@@ -435,6 +496,11 @@ mod tests {
         assert_eq!(SamResult::of("OK"), None);
         assert_eq!(SamResult::of("SOMETHING"), Some(SamResult::Unknown));
         assert_eq!(SamResult::Unknown.code(), None);
+        assert!(SamResult::LeasesetNotFound.open_fault().is_destinations());
+        assert!(SamResult::CantReachPeer.open_fault().is_destinations());
+        assert!(!SamResult::I2pError.open_fault().is_destinations());
+        assert!(Fault::Router(RouterFault::Sam(SamResult::I2pError)).is_routers());
+        assert!(!Fault::Unsupported(Unsupported::Https).is_routers());
     }
 
     #[test]

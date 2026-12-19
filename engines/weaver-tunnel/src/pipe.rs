@@ -694,6 +694,10 @@ pub enum DialError {
     Destination(io::Error),
     #[error("destination refused the connection: {0}")]
     Refused(io::Error),
+    // What an I2P leg's router answered: the destination's fault or the
+    // router's, by its cause.
+    #[error("{0}")]
+    I2p(weaver_i2p_proto::session::Fault),
     #[error("{stage} timed out")]
     Timeout { stage: String },
     #[error("{0}")]
@@ -720,14 +724,19 @@ impl DialError {
     }
     // Only positively attributed path failures can cool a leg or rung.
     pub fn is_path_evidence(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Bind(_)
-                | Self::Egress(_)
-                | Self::Hop { .. }
-                | Self::Timeout { .. }
-                | Self::Fatal(_)
-        )
+            | Self::Egress(_)
+            | Self::Hop { .. }
+            | Self::Timeout { .. }
+            | Self::Fatal(_) => true,
+            Self::I2p(fault) => fault.is_routers(),
+            Self::Skipped(_)
+            | Self::AtCapacity(_)
+            | Self::SessionBudget
+            | Self::Destination(_)
+            | Self::Refused(_) => false,
+        }
     }
     pub fn destination(error: io::Error) -> Self {
         if error
@@ -782,6 +791,7 @@ impl Replicate for DialError {
             },
             Self::Destination(error) => Self::Destination(error.replicate()),
             Self::Refused(error) => Self::Refused(error.replicate()),
+            Self::I2p(fault) => Self::I2p(*fault),
             Self::Timeout { stage } => Self::Timeout {
                 stage: stage.clone(),
             },
@@ -2134,16 +2144,8 @@ impl SessionHop {
                     .prepare()
                     .await
                     .map_err(|error| DialError::hop(self.id, error))?;
-                match open.await {
-                    Ok(peer) => Ok((peer.stream.into_tunnel(), peer.read_mark)),
-                    Err(DialError::Egress(error)) => {
-                        let source = error.downcast::<TunnelError>().unwrap_or_else(|_| {
-                            TunnelError::Engine("I2P session unavailable".into())
-                        });
-                        Err(DialError::hop(self.id, source))
-                    }
-                    Err(error) => Err(error),
-                }
+                open.await
+                    .map(|peer| (peer.stream.into_tunnel(), peer.read_mark))
             })
             .await
             .unwrap_or_else(|_| Err(self.ran_out())),

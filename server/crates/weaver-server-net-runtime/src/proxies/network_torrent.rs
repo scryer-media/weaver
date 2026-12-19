@@ -10,7 +10,7 @@ use weaver_tunnel::{
     TunnelError, TunnelStream,
     bridge::{Bridge, ConnectionOutcome},
     endpoint::DatagramTransport,
-    i2p::{DestHash, Destination, I2pLeg, SessionState},
+    i2p::{I2pLeg, Peer, SessionState},
     pipe::{Dialed, Inbound, InboundListener, PeerIdentity, Purpose, Resolution},
 };
 
@@ -461,11 +461,11 @@ impl I2pLeg for CarriedI2p {
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        self.counted(self.leg.connect(destination).await)
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
-        self.counted(self.leg.connect_hash(hash).await)
+    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+        self.counted(self.leg.open(peer, port).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Ok(Box::new(CarriedListener {
@@ -499,11 +499,13 @@ impl I2pLeg for PinnedMemberI2p {
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        self.current()?.connect(destination).await
+    // A member moved to another pool keeps its proxy, and the proxy's
+    // router answers for what the session can do.
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: DestHash) -> Result<Dialed, DialError> {
-        self.current()?.connect_hash(hash).await
+    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+        self.current()?.open(peer, port).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.current()
@@ -566,12 +568,18 @@ fn dial_error(error: DialError, host: &str, port: u16) -> TunnelError {
             port,
             detail: error.to_string(),
         },
+        DialError::I2p(fault) if fault.is_destinations() => TunnelError::Dial {
+            host: host.into(),
+            port,
+            detail: fault.to_string(),
+        },
         DialError::Skipped(_)
         | DialError::AtCapacity(_)
         | DialError::SessionBudget
         | DialError::Bind(_)
         | DialError::Egress(_)
         | DialError::Hop { .. }
+        | DialError::I2p(_)
         | DialError::Timeout { .. } => TunnelError::Engine(error.to_string()),
     }
 }

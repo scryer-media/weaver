@@ -42,6 +42,7 @@ pub(crate) fn connection(stream: Box<dyn TunnelStream>) -> Connection {
 }
 
 pub use weaver_i2p_proto::session::SamResult;
+use weaver_i2p_proto::session::{Fault, NameFault, Protocol, RouterFault};
 
 // How a bridge exchange failed. No variant carries a reply line: the
 // `SESSION STATUS` line holds the session's private keys.
@@ -64,6 +65,26 @@ pub(crate) enum SamError {
 }
 
 impl SamError {
+    // The cause, as a session's user is told it: the bridge's answer, or
+    // how the bridge broke its protocol or its connection.
+    pub(crate) fn fault(&self) -> Fault {
+        Fault::Router(match self {
+            Self::Closed => RouterFault::Protocol(Protocol::Closed),
+            Self::Io(error) => RouterFault::Transport(error.kind()),
+            Self::TooLong => RouterFault::Protocol(Protocol::LineTooLong),
+            Self::Malformed => RouterFault::Protocol(Protocol::Malformed),
+            Self::CommandTooLong => return Fault::Name(NameFault::TooLong),
+            Self::Refused(result) => RouterFault::Sam(*result),
+            Self::Destination(_) => RouterFault::Protocol(Protocol::NotADestination),
+        })
+    }
+    // The cause of a failed `STREAM CONNECT`.
+    pub(crate) fn open_fault(&self) -> Fault {
+        match self {
+            Self::Refused(result) => result.open_fault(),
+            other => other.fault(),
+        }
+    }
     // Whether only the request failed, leaving the connection in step:
     // anything else leaves it unusable.
     pub(crate) fn is_refusal(&self) -> bool {

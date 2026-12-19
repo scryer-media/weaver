@@ -6,8 +6,9 @@ use super::fixture::{SamBridgeDouble, SamCommand, Scripted, destination};
 use super::*;
 use crate::{
     TunnelError, TunnelProvider,
-    pipe::{Inbound, PeerIdentity, PortForwarding},
+    pipe::{DialError, Inbound, PeerIdentity, PortForwarding},
 };
+use weaver_i2p_proto::session::{Fault, NameFault};
 
 const BRIDGE_HOST: &str = "127.0.0.1";
 const BRIDGE_PORT: u16 = 7656;
@@ -894,8 +895,8 @@ async fn a_whole_destination_is_dialled_without_a_lookup() {
     huge.extend_from_slice(&[0; 0x1000]);
     let huge = Destination::from_bytes(&huge).unwrap();
     assert!(matches!(
-        dialer.connect(&huge).await,
-        Err(TunnelError::Dial { .. })
+        I2pLeg::open(&dialer, crate::i2p::Peer::Destination(&huge), 0).await,
+        Err(DialError::I2p(Fault::Name(NameFault::TooLong)))
     ));
     assert_eq!(
         bridge.state(|state| (state.connects().len(), state.commands().len())),
@@ -1177,26 +1178,39 @@ async fn an_over_long_lookup_fails_alone() {
 
 #[tokio::test]
 async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_not() {
-    for (code, unreachable) in [
-        ("PEER_NOT_FOUND", true),
-        ("LEASESET_NOT_FOUND", true),
-        ("NOVERSION", false),
-        ("DUPLICATED_DEST", false),
-        ("DUPLICATED_ID", false),
+    use weaver_i2p_proto::session::{RouterFault, SamResult, Unreached};
+    for (code, fault) in [
+        ("PEER_NOT_FOUND", Fault::Unreached(Unreached::NotFound)),
+        ("LEASESET_NOT_FOUND", Fault::Unreached(Unreached::NotFound)),
+        ("CANT_REACH_PEER", Fault::Unreached(Unreached::Unanswered)),
+        ("TIMEOUT", Fault::Unreached(Unreached::Unanswered)),
+        ("KEY_NOT_FOUND", Fault::Name(NameFault::Unknown)),
+        (
+            "NOVERSION",
+            Fault::Router(RouterFault::Sam(SamResult::NoVersion)),
+        ),
+        (
+            "DUPLICATED_DEST",
+            Fault::Router(RouterFault::Sam(SamResult::DuplicatedDest)),
+        ),
+        (
+            "DUPLICATED_ID",
+            Fault::Router(RouterFault::Sam(SamResult::DuplicatedId)),
+        ),
     ] {
         let bridge = SamBridgeDouble::new();
         let leg = leg(&bridge);
         leg.prepare().await.unwrap();
         bridge.script(SamCommand::StreamConnect, Scripted::Result(code.into()));
-        let Err(error) = leg.dial(&destination(9).hash().b32_host(), 80).await else {
-            panic!("{code} dialled");
+        let opened = I2pLeg::open(&leg, crate::i2p::Peer::Hash(destination(9).hash()), 80).await;
+        let Err(DialError::I2p(said)) = opened else {
+            panic!("{code} was not refused by the router");
         };
+        assert_eq!(said, fault, "{code}");
         assert_eq!(
-            matches!(error, TunnelError::Dial { .. }),
-            unreachable,
-            "{code}: {error}"
+            said.is_destinations(),
+            matches!(fault, Fault::Unreached(_) | Fault::Name(_))
         );
-        assert!(error.to_string().contains(code), "{error}");
         leg.shutdown().await;
     }
     // A bridge that does not speak 3.1, or will not create the session,
@@ -1300,11 +1314,14 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
 
     // A dial by hash names its `.b32.i2p` address.
     listener.shutdown().await;
-    let error = match dialer.connect_hash(them.hash()).await {
+    let error = match I2pLeg::open(&dialer, crate::i2p::Peer::Hash(them.hash()), 0).await {
         Ok(_) => panic!("the listener is gone"),
         Err(error) => error,
     };
-    assert!(matches!(error, TunnelError::Dial { .. }), "{error}");
+    assert!(
+        matches!(&error, DialError::I2p(fault) if fault.is_destinations()),
+        "{error}"
+    );
     assert!(
         commands_like(&bridge, "STREAM CONNECT")
             .last()
