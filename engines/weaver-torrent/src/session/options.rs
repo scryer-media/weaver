@@ -630,9 +630,10 @@ pub struct SessionOptions {
     /// Defaults to [`StoppedAnnounces::DEFAULT_TIMEOUT`].
     pub tracker_stopped_timeout: Option<Duration>,
 
-    /// How long an HTTP tracker may go without sending a byte of its answer
-    /// before the announce fails (libtorrent
-    /// `settings_pack::tracker_receive_timeout`). Defaults to 10 seconds.
+    /// How long a UDP tracker may take to send each reply before the
+    /// announce fails (libtorrent `settings_pack::tracker_receive_timeout`,
+    /// which libtorrent applies to UDP trackers only). Defaults to 10
+    /// seconds.
     pub tracker_receive_timeout: Option<Duration>,
 
     /// How long an announce, to a tracker of any protocol, may take from

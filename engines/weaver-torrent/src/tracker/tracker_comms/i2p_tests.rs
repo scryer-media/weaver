@@ -932,7 +932,6 @@ async fn a_redirect_on_or_off_i2p_is_refused() {
         "Test/1.0",
         &crate::tracker::AnnounceShape::WEAVER,
         false,
-        crate::tracker::tracker_comms_http::RECEIVE_TIMEOUT,
     );
     let serve = async {
         let (conn, _) = read_announce(&listener).await;
@@ -954,4 +953,140 @@ async fn a_redirect_on_or_off_i2p_is_refused() {
         "{refused:#}"
     );
     assert_eq!(route.asked.lock().len(), 1);
+}
+
+// libtorrent gives a request to an I2P tracker four times the completion
+// timeout and no receive timeout (src/http_tracker_connection.cpp:225-227,
+// src/http_connection.cpp:280-282): a tracker that answers 40 s after the
+// announce, silent until then, is taken, and the other tracker of its tier
+// is not asked. The tier's order is shuffled, as BEP 12 has it, so the
+// test reads which one was asked. Only the test moves the clock.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_tracker_that_answers_after_40_s_is_taken() {
+    let (mut tracker, _) = super::hold_tests::StillTracker::start();
+    let route = Arc::new(I2pRoute {
+        tracker: tracker.addr(),
+        asked: Mutex::default(),
+    });
+    let net = FakeI2p::default();
+    let endpoint = net.endpoint(7);
+    let i2p = transport(&endpoint);
+    let stats = manual();
+    let stopped = StoppedAnnounces::default();
+    let token = CancellationToken::new();
+    let (first, second): (Url, Url) = (
+        "http://first.i2p/announce".parse().unwrap(),
+        "http://second.i2p/announce".parse().unwrap(),
+    );
+    let (peers, status) = start_tiers(
+        vec![vec![first.clone(), second.clone()]],
+        route.clone(),
+        Some(&i2p),
+        Arc::new(Counting::default()),
+        &stats,
+        &stopped,
+        &token,
+    )
+    .await;
+    let (conn, q) = tracker.heard().await;
+    assert_eq!(super::tests::query_param(&q, "event"), Some("started"));
+
+    let asked: Vec<String> = route.asked.lock().iter().map(|a| a.0.clone()).collect();
+    let [host] = asked.as_slice() else {
+        panic!("one tracker of the tier is asked: {asked:?}");
+    };
+    let (taken, other) = match host.as_str() {
+        "first.i2p" => (&first, &second),
+        "second.i2p" => (&second, &first),
+        _ => panic!("asked {host}"),
+    };
+    let row = |url: &Url| {
+        status
+            .announces()
+            .into_iter()
+            .find(|r| r.url == url.as_str())
+            .unwrap()
+    };
+
+    let answered_at = Duration::from_secs(40);
+    assert!(answered_at > super::RECEIVE_TIMEOUT && answered_at > super::COMPLETION_TIMEOUT);
+    tokio::time::advance(answered_at).await;
+    assert!(row(taken).in_flight);
+    super::hold_tests::StillTracker::reply(conn);
+    let mut rx = status.subscribe();
+    let url = taken.as_str().to_owned();
+    rx.wait_for(|rows| {
+        rows.iter()
+            .any(|r| r.url == url && !r.in_flight && r.last.is_some())
+    })
+    .await
+    .unwrap();
+
+    let answered = row(taken);
+    assert!(
+        answered.last.as_ref().unwrap().result.is_ok(),
+        "{answered:?}"
+    );
+    assert_eq!(answered.fails, 0);
+    let untouched = row(other);
+    assert!(
+        !untouched.in_flight && untouched.last.is_none(),
+        "{untouched:?}"
+    );
+    assert_eq!(route.asked.lock().len(), 1, "the other tracker was asked");
+    // The tracker goes before the run ends: its `stopped` is refused at
+    // once rather than held open.
+    drop(tracker);
+    peers.stop().await;
+    stopped.wait_idle().await;
+    token.cancel();
+}
+
+// An I2P tracker that never answers is given up at four times the
+// completion timeout, not before; a tracker off I2P at the completion
+// timeout itself.
+#[tokio::test(start_paused = true)]
+async fn a_silent_i2p_tracker_is_given_up_at_four_times_the_completion_timeout() {
+    let (mut tracker, _) = super::hold_tests::StillTracker::start();
+    let route = Arc::new(I2pRoute {
+        tracker: tracker.addr(),
+        asked: Mutex::default(),
+    });
+    let net = FakeI2p::default();
+    let endpoint = net.endpoint(7);
+    let i2p = transport(&endpoint);
+    let stats = manual();
+    let stopped = StoppedAnnounces::default();
+    let token = CancellationToken::new();
+    let url: Url = "http://silent.i2p/announce".parse().unwrap();
+    let (peers, status) = start(
+        &url,
+        route,
+        Some(&i2p),
+        Arc::new(Counting::default()),
+        &stats,
+        &stopped,
+        &token,
+    )
+    .await;
+    let (_conn, _) = tracker.heard().await;
+    let bound = super::COMPLETION_TIMEOUT * 4;
+    tokio::time::advance(bound - Duration::from_millis(1)).await;
+    assert!(status.announces()[0].in_flight);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let mut rx = status.subscribe();
+    rx.wait_for(|rows| !rows[0].in_flight && rows[0].last.is_some())
+        .await
+        .unwrap();
+    let error = status.announces()[0]
+        .last
+        .clone()
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(error.message.contains("did not answer"), "{error}");
+    assert_eq!(error.kind, AnnounceErrorKind::Failed);
+    peers.stop().await;
+    stopped.wait_idle().await;
+    token.cancel();
 }

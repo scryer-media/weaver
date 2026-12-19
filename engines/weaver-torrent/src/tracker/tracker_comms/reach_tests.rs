@@ -921,7 +921,10 @@ async fn test_udp_tracker_hostname_through_custom_resolver() {
         tracker.send_to(&reply, from).await.unwrap();
     };
 
-    let (connection_id, ()) = tokio::join!(client.get_connection_id(addr), fake_tracker);
+    let (connection_id, ()) = tokio::join!(
+        client.get_connection_id(addr, super::RECEIVE_TIMEOUT),
+        fake_tracker
+    );
     assert_eq!(connection_id.unwrap(), CONNECTION_ID);
     token.cancel();
 }

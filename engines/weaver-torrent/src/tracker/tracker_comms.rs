@@ -1222,8 +1222,23 @@ fn read_answer_as<'a, P: serde::Deserialize<'a> + Default>(
 }
 
 /// How long an announce may take from start to finish, whatever
-/// the transport (libtorrent `settings_pack::tracker_completion_timeout`).
+/// the transport (libtorrent `settings_pack::tracker_completion_timeout`,
+/// 30 s at src/settings_pack.cpp:229; the bound of an HTTP announce at
+/// src/http_tracker_connection.cpp:225-227,251 and of a UDP one at
+/// src/udp_tracker_connection.cpp:121-124).
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a UDP tracker may take to send each reply (libtorrent
+/// `settings_pack::tracker_receive_timeout`, 10 s at
+/// src/settings_pack.cpp:230). libtorrent applies it to UDP trackers only
+/// (src/udp_tracker_connection.cpp:121-124,168-171): an HTTP announce is
+/// bounded by its completion timeout alone.
+pub(crate) const RECEIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many times over a request to a tracker on I2P may take (libtorrent
+/// `http_connection::get`, src/http_connection.cpp:280-282: "quadruple the
+/// timeout for i2p destinations").
+const I2P_TIMEOUT_FACTOR: u32 = 4;
 
 /// The `min interval` of a UDP tracker, which sends none (libtorrent
 /// `udp_tracker_connection::on_announce_response`).
@@ -1234,32 +1249,33 @@ const UDP_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// `settings_pack::min_announce_interval`).
 const MIN_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(300);
 
-/// How long a session's announces may take: how long a tracker may go
-/// without sending a byte, and how long an announce may take from start to
+/// How long a session's announces may take: how long a UDP tracker may take
+/// to send each reply, and how long an announce may take from start to
 /// finish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TrackerTimeouts {
-    /// libtorrent `settings_pack::tracker_receive_timeout`.
+    /// [`RECEIVE_TIMEOUT`] by default; UDP trackers only.
     pub(crate) receive: Duration,
-    /// libtorrent `settings_pack::tracker_completion_timeout`.
+    /// [`COMPLETION_TIMEOUT`] by default.
     pub(crate) completion: Duration,
 }
 
 impl Default for TrackerTimeouts {
     fn default() -> Self {
         Self {
-            receive: tracker_comms_http::RECEIVE_TIMEOUT,
+            receive: RECEIVE_TIMEOUT,
             completion: COMPLETION_TIMEOUT,
         }
     }
 }
 
-/// How long a request to `tracker` may take: `completion`, four times over
-/// for a tracker on I2P (libtorrent 2.0.15 `http_connection::get`,
-/// src/http_connection.cpp:298-300: "i2p is sloooooow").
+/// How long a request to `tracker` may take: `completion`,
+/// [`I2P_TIMEOUT_FACTOR`] times over for a tracker on I2P. Each request has
+/// its own, counted from when it is sent, so the trackers of a tier asked
+/// together fail together only when each has run out its own.
 fn completion_timeout(tracker: &Url, completion: Duration) -> Duration {
     match protocol::on_i2p(tracker) {
-        true => completion * 4,
+        true => completion * I2P_TIMEOUT_FACTOR,
         false => completion,
     }
 }
@@ -3219,8 +3235,6 @@ struct HttpTracker {
     allow_idna: bool,
     /// What the session's peer transports add to each announce.
     contributions: AnnounceContributions,
-    /// How long a tracker may go without sending a byte.
-    receive: Duration,
 }
 
 impl TrackerProtocol for HttpTracker {
@@ -3247,7 +3261,6 @@ impl HttpTracker {
             announces: net.http_announces.clone(),
             allow_idna: net.allow_idna,
             contributions: net.contributions.clone(),
-            receive: net.timeouts.receive,
         }
     }
 
@@ -3351,7 +3364,6 @@ impl HttpTracker {
                     &identity.user_agent,
                     identity.shape,
                     self.allow_idna,
-                    self.receive,
                 )
             }))
             .await;
@@ -3483,6 +3495,8 @@ fn announced<P>(
 struct UdpTracker {
     client: UdpTrackerClient,
     reachable: Reachable,
+    /// How long the tracker may take to send each reply.
+    receive: Duration,
 }
 
 impl TrackerProtocol for UdpTracker {
@@ -3508,6 +3522,7 @@ impl UdpTracker {
         Self {
             client: net.udp_client.clone(),
             reachable: net.reachable.clone(),
+            receive: net.timeouts.receive,
         }
     }
 
@@ -3575,7 +3590,7 @@ impl UdpTracker {
             url_data: url_data(&ask.tracker.url),
         };
 
-        match self.client.announce(addr, request).await {
+        match self.client.announce(addr, request, self.receive).await {
             Ok(response) => {
                 trace!(len = response.addrs.len(), "received announce response");
                 Ok(Announced {
