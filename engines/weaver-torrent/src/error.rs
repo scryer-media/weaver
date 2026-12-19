@@ -217,6 +217,18 @@ impl Error {
             e => !e.is_local_refusal(),
         }
     }
+
+    /// Whether a connection to `peer` that ended with this error counts
+    /// against it: as [`Self::is_failure`] says, and also a close the peer
+    /// made before its BitTorrent handshake where its kind counts one
+    /// ([`Standing::handshake_close_fails`]).
+    ///
+    /// [`Standing::handshake_close_fails`]: crate::peer_handle::Standing::handshake_close_fails
+    pub(crate) fn fails(&self, peer: crate::peer_handle::PeerHandle) -> bool {
+        self.is_failure()
+            || (peer.standing().handshake_close_fails
+                && matches!(self, Error::PeerDisconnectedReadingHandshake))
+    }
 }
 
 pub type Result<T> = core::result::Result<T, Error>;

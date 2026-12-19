@@ -598,8 +598,8 @@ impl StreamConnector {
         };
 
         let stats = &self.stats.encryption;
-        // A link its transport already encrypts takes no MSE over it (plan
-        // 185, 9.4.3); no kind does yet.
+        // A link its transport already encrypts (a WebRTC data channel, an
+        // I2P stream) takes no MSE over it.
         let encrypted = !caps.encrypted
             && match policy {
                 EncryptionPolicy::Disabled => false,

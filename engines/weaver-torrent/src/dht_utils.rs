@@ -598,12 +598,12 @@ where
 }
 
 // A connection that ended with `e`, counted against its peer as the
-// torrent's own connections are (`crate::Error::is_failure`).
+// torrent's own connections are (`crate::Error::fails`).
 fn failed(peers: &PeerStates, addr: PeerHandle, e: &anyhow::Error, unable: &impl Unable) {
     debug!("{e:#}");
     let failed = e
         .downcast_ref::<crate::Error>()
-        .is_none_or(crate::Error::is_failure);
+        .is_none_or(|e| e.fails(addr));
     peers.close(addr, Instant::now(), failed);
     unable.failed(addr);
 }

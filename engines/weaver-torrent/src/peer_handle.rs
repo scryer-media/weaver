@@ -90,6 +90,9 @@ pub(crate) struct Standing {
     /// It may be sent in a PEX message, and taken from one (BEP 11 carries
     /// IP addresses only).
     pub gossiped: bool,
+    /// A connection the peer closes before its BitTorrent handshake counts
+    /// as a failure, and lengthens the wait before it is dialled again.
+    pub handshake_close_fails: bool,
 }
 
 const SWARM: Standing = Standing {
@@ -100,6 +103,7 @@ const SWARM: Standing = Standing {
     redialable: true,
     saved: true,
     gossiped: true,
+    handshake_close_fails: false,
 };
 
 const WEB_SEED: Standing = Standing {
@@ -110,6 +114,7 @@ const WEB_SEED: Standing = Standing {
     redialable: false,
     saved: false,
     gossiped: false,
+    handshake_close_fails: false,
 };
 
 const I2P: Standing = Standing {
@@ -120,6 +125,7 @@ const I2P: Standing = Standing {
     redialable: true,
     saved: false,
     gossiped: false,
+    handshake_close_fails: true,
 };
 
 const RTC: Standing = Standing {
@@ -130,6 +136,7 @@ const RTC: Standing = Standing {
     redialable: false,
     saved: false,
     gossiped: false,
+    handshake_close_fails: false,
 };
 
 impl PeerHandle {
@@ -257,7 +264,8 @@ mod tests {
     // Each kind's standing: a swarm peer is listed and claims the peer id
     // it sends; a web seed is on no list and sends none. An I2P peer is
     // listed and dialled again but has no host, is never saved and never
-    // gossiped; a WebRTC peer is listed but never dialled again.
+    // gossiped, and a close before its handshake is a failure; a WebRTC
+    // peer is listed but never dialled again.
     #[test]
     fn each_kinds_standing() {
         let peer = PeerHandle::from("1.2.3.4:6881".parse::<SocketAddr>().unwrap());
@@ -277,6 +285,7 @@ mod tests {
                     redialable: true,
                     saved: true,
                     gossiped: true,
+                    handshake_close_fails: false,
                 },
                 Standing {
                     network: None,
@@ -286,6 +295,7 @@ mod tests {
                     redialable: false,
                     saved: false,
                     gossiped: false,
+                    handshake_close_fails: false,
                 },
                 Standing {
                     network: Some(Network::I2p),
@@ -295,6 +305,7 @@ mod tests {
                     redialable: true,
                     saved: false,
                     gossiped: false,
+                    handshake_close_fails: true,
                 },
                 Standing {
                     network: Some(Network::Rtc),
@@ -304,6 +315,7 @@ mod tests {
                     redialable: false,
                     saved: false,
                     gossiped: false,
+                    handshake_close_fails: false,
                 },
             ]
         );

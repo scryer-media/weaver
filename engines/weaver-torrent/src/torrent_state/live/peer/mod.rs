@@ -71,16 +71,17 @@ impl Close {
     /// [`swarm::CloseReason::Closed`]) is the end's, whether it settles
     /// before the end lets every connection go
     /// ([`super::PeerStates::close_all`]) or after. A failure, or a close
-    /// the peer made, keeps what it counts whenever it settles.
+    /// the peer made, keeps what it counts whenever it settles; what counts
+    /// as a failure for `peer` is [`crate::Error::fails`].
     ///
     /// [`swarm::CloseReason::Closed`]: crate::session_stats::swarm::CloseReason::Closed
-    pub(crate) fn of(ended: bool, error: Option<&crate::Error>) -> Self {
+    pub(crate) fn of(ended: bool, error: Option<&crate::Error>, peer: PeerHandle) -> Self {
         use crate::session_stats::swarm::CloseReason;
         if ended && CloseReason::of(error) == CloseReason::Closed {
             Self::LetGo
         } else {
             Self::Closed {
-                failed: error.is_some_and(crate::Error::is_failure),
+                failed: error.is_some_and(|e| e.fails(peer)),
             }
         }
     }
