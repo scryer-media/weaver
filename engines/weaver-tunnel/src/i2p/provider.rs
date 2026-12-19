@@ -1119,7 +1119,10 @@ mod read_mark_tests {
         let (stream, mark) = crate::marked(ours);
         let early: Vec<u8> = (0..100).collect();
         let reply = b"STREAM STATUS RESULT=OK\n";
-        theirs.write_all(&[&reply[..], &early].concat()).await.unwrap();
+        theirs
+            .write_all(&[&reply[..], &early].concat())
+            .await
+            .unwrap();
         while unread(fd) < reply.len() + early.len() {
             tokio::task::yield_now().await;
         }

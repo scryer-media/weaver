@@ -85,7 +85,9 @@ pub trait TunnelProvider: Send + Sync {
         buffers: Option<crate::wireguard::TcpBuffers>,
         socket: &mut crate::pipe::StreamSocket,
     ) -> Result<(Box<dyn TunnelStream>, Option<crate::ReadMark>), TunnelError> {
-        let stream = self.dial_sized(host, port, outcome, buffers, socket).await?;
+        let stream = self
+            .dial_sized(host, port, outcome, buffers, socket)
+            .await?;
         Ok((stream, None))
     }
 

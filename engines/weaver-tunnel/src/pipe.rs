@@ -1674,7 +1674,11 @@ fn endpoint_stream(
 impl EndpointTransport for InnerTransport {
     async fn connect(&self, host: &str, port: u16) -> Result<EndpointStream, TunnelError> {
         let dialed = self.dial(host, port).await?;
-        Ok(endpoint_stream(dialed.stream, dialed.outcome, dialed.source))
+        Ok(endpoint_stream(
+            dialed.stream,
+            dialed.outcome,
+            dialed.source,
+        ))
     }
     // The stage beneath hands its stream on as it came: a socket takes the
     // stream's mark, and a stream that has one keeps it.
