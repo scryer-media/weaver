@@ -16,7 +16,7 @@ RUN --mount=type=cache,id=weaver-e2e-cargo-registry,target=/usr/local/cargo/regi
     --mount=type=cache,id=weaver-e2e-tunnel-fixture-target,target=/src/target,sharing=locked \
     cargo build --locked --release && cp target/release/tunnel-fixture /tmp/tunnel-fixture
 
-FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 COPY --from=builder /tmp/tunnel-fixture /usr/local/bin/tunnel-fixture
 EXPOSE 2221 2222 2223 2224 2225 51821/udp 51822/udp 51823/udp 8095
 ENTRYPOINT ["/usr/local/bin/tunnel-fixture"]
