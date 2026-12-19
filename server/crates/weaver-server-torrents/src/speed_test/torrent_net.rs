@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::watch;
 use weaver_torrent::core::lengths::ValidPieceIndex;
 use weaver_torrent::network::{
-    AsyncReadVectored, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket,
+    AsyncReadVectored, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, TcpRoom,
 };
 use weaver_torrent::storage::{
     BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage,
@@ -128,6 +128,16 @@ impl SocketFactory for ProbeSockets {
                 }
             }
         })
+    }
+
+    // The leg's own looks, so the test session's dials fall back to uTP
+    // and press for room as any session's on the route do.
+    fn tcp_room(&self) -> TcpRoom {
+        self.inner.tcp_room()
+    }
+
+    fn datagram_room(&self) -> bool {
+        self.inner.datagram_room()
     }
 
     fn listen_tcp<'a>(
@@ -582,6 +592,53 @@ mod tests {
             Resolved::Addresses(vec![SocketAddr::from(([192, 0, 2, 3], 6969))])
         );
         assert_eq!(*path.0.lock().unwrap(), ["tracker.test"]);
+    }
+
+    // A leg whose TCP share is held by others and whose datagram sockets
+    // are all taken.
+    struct Held(Arc<()>);
+
+    impl SocketFactory for Held {
+        fn tcp_room(&self) -> TcpRoom {
+            TcpRoom::Crowded(weaver_torrent::network::TcpWant::new(self.0.clone()))
+        }
+        fn datagram_room(&self) -> bool {
+            false
+        }
+        fn connect_tcp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
+            Box::pin(async { Err(io::Error::other("no dial in this test")) })
+        }
+        fn listen_tcp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
+            Box::pin(async { Err(io::Error::other("no listener in this test")) })
+        }
+        fn bind_udp<'a>(
+            &'a self,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+            Box::pin(async { Err(io::Error::other("no socket in this test")) })
+        }
+    }
+
+    // The test session looks at its leg's shares as any session does: a
+    // TCP dial finds the room the leg finds, with the leg's want, and no
+    // datagram socket is bound past the leg's share.
+    #[test]
+    fn a_probe_takes_its_legs_shares() {
+        let want = Arc::new(());
+        let sockets = ProbeSockets::new(Arc::new(Held(want.clone())), Arc::new(Watched::new()));
+        let room = sockets.tcp_room();
+        assert!(matches!(room, TcpRoom::Crowded(_)), "{room:?}");
+        // Held by the test, the leg and the want the look handed out.
+        assert_eq!(Arc::strong_count(&want), 3);
+        drop(room);
+        assert_eq!(Arc::strong_count(&want), 2);
+        assert!(!sockets.datagram_room());
     }
 
     // A peer the leg's listener takes in is counted, whichever sockets the
