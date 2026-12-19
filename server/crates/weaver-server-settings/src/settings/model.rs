@@ -1048,7 +1048,7 @@ impl Default for TorrentConfig {
             announce_port: None,
             upnp: true,
             encryption: TorrentEncryption::Allowed,
-            max_active_downloads: TorrentLimit::Count(NonZeroU32::new(3).unwrap()),
+            max_active_downloads: TorrentLimit::Count(NonZeroU32::new(20).unwrap()),
             max_peers_total: 100,
             session_dir: None,
             unpack: false,

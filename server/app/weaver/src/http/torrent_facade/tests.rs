@@ -3134,7 +3134,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(before["temp_path_enabled"], false);
     assert_eq!(before["dl_limit"], 0);
     assert_eq!(before["encryption"], 0);
-    assert_eq!(before["max_active_downloads"], 3);
+    assert_eq!(before["max_active_downloads"], 20);
     assert_eq!(
         before["max_connec_per_torrent"],
         TorrentConfig::default().max_peers_total

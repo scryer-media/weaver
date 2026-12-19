@@ -2082,7 +2082,7 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   announcePort: null,
   upnp: false,
   encryption: "ALLOWED",
-  maxActiveDownloads: 3,
+  maxActiveDownloads: 20,
   maxPeersTotal: 100,
   unpack: false,
   connectionsLimit: 200,
