@@ -374,7 +374,13 @@ impl Peer {
                         return;
                     }
                     if !permitted(addr, self.marked) {
-                        self.reason = Err(Exit::Refused);
+                        // A setup has no admitted path. Under a finished
+                        // torrent it ends as it does at the top of a turn.
+                        self.reason = if self.slots.is_some() && finish.is_cancelled() {
+                            Ok(Reason::Shutdown)
+                        } else {
+                            Err(Exit::Refused)
+                        };
                         return;
                     }
                     if !self.claim(addr) {
