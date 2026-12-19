@@ -467,6 +467,70 @@ async fn expired_lease_refreshes_once_and_deferred_send_survives_control_pressur
     assert!(f.port.out.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn an_existing_session_message_delivered_twice_reaches_the_streams_once() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let mut env = f.sim.env(401);
+    let mut remote = Crypto::new(
+        Keys::generate(&mut env).unwrap(),
+        Budget::configured(64).unwrap(),
+    )
+    .unwrap();
+    remote.publish(&lease(NOW + 600), NOW).unwrap();
+    let local = f.pump.crypto.as_mut().unwrap();
+    let record = weaver_i2p_proto::lease::LeaseSet::parse(&local.local)
+        .unwrap()
+        .verify(NOW)
+        .unwrap();
+    remote.cache.insert(&remote.budget, &record, NOW).unwrap();
+    // The remote opens a session and the address answers it.
+    let open = remote.send(&mut env, local.keys.hash, None, NOW).unwrap();
+    assert!(local.receive(open.wire.message(), NOW).unwrap().reply);
+    let reply = local.send(&mut env, remote.keys.hash, None, NOW).unwrap();
+    remote.receive(reply.wire.message(), NOW).unwrap();
+    assert!(remote.can_seal_inline(local.keys.hash, NOW));
+    let mut data = vec![0x5a; 124];
+    data[..4].copy_from_slice(&120u32.to_be_bytes());
+    let sent = remote
+        .send(&mut env, local.keys.hash, Some(&data), NOW)
+        .unwrap();
+    let len = sent.wire.len();
+    let packet = || {
+        Input::Packet(
+            crate::tunnels::Standard::encode(sent.wire.message()).unwrap(),
+            f.budget.charge(Class::Reassembly, len).unwrap(),
+        )
+    };
+    let baseline = f.budget.used(Class::Reassembly);
+    f.pump.event(packet()).await.unwrap();
+    assert_eq!(f.pump.counts.streams.read().received, len as u64);
+    assert_eq!(f.pump.counts.unclassified.read().discarded, 0);
+    // The copy finds its tag spent: it is discarded before the streams.
+    f.pump.event(packet()).await.unwrap();
+    assert_eq!(f.pump.counts.streams.read().received, len as u64);
+    assert_eq!(f.pump.counts.unclassified.read().discarded, len as u64);
+    assert_eq!(f.budget.used(Class::Reassembly), baseline);
+    // The session still carries the next message.
+    let next = remote
+        .send(
+            &mut env,
+            f.pump.crypto.as_ref().unwrap().keys.hash,
+            Some(&data),
+            NOW,
+        )
+        .unwrap();
+    let next_len = next.wire.len();
+    let charge = f.budget.charge(Class::Reassembly, next_len).unwrap();
+    f.pump
+        .event(Input::Packet(next.wire, charge))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.pump.counts.streams.read().received,
+        (len + next_len) as u64
+    );
+}
+
 // A peer whose lease set is cached, and its own end of the garlic sessions.
 fn remote_peer(f: &mut Fixture, seed: u64) -> Crypto {
     remote_peer_on(f, seed, &lease(NOW + 600))
