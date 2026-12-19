@@ -103,7 +103,9 @@ fn binding_format() {
     assert_eq!(&request[end..end + 4], &[0x80, 0x28, 0, 4]);
     assert_eq!(
         &request[end + 4..],
-        &((crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, &request[..end]) as u32) ^ 0x5354_554e).to_be_bytes()
+        &((crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, &request[..end]) as u32)
+            ^ 0x5354_554e)
+            .to_be_bytes()
     );
     assert!(server.receive(&request, from, now, &mut response));
     assert_eq!(&response[..2], &[1, 1]);
