@@ -33,41 +33,164 @@ pub(crate) fn fresh(published_ms: u64, now_ms: u64) -> bool {
         && now_ms.saturating_sub(published_ms) <= MAX_AGE_SECS * 1000
 }
 
-/// i2pd's `IsEligibleFloodfill`: a floodfill publishes an IPv4 address,
-/// or is reachable on IPv4 through introducers and publishes an IPv6 one,
-/// so that routers on either family can store to it and ask it. An
-/// address counts as i2pd reads it: NTCP2 with its static key, SSU2
-/// version 2 with its static and intro keys.
-fn reachable_floodfill(ri: &weaver_i2p_proto::record::VerifiedRouterInfo<'_>) -> bool {
-    use crate::tcp::record::number;
-    use std::net::IpAddr;
-    let (mut v4, mut v6, mut introduced) = (false, false, false);
-    for address in ri.addresses() {
-        let opts = address.options;
-        let ssu2 = address.transport == b"SSU2"
-            && opts
+/// The transports of a record, as i2pd reads them (`RouterInfo.cpp:369-424`):
+/// what it can dial (`supported`), what others can reach it on, directly or
+/// through SSU2 introducers (`reachable`), and what it publishes an address
+/// for (`published`). An address counts only with the keys a dialer needs:
+/// NTCP2 with its static key, SSU2 version 2 with its static and intro keys.
+/// Worked out once at admission, so a draw compares bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Transports {
+    pub supported: u8,
+    pub reachable: u8,
+    pub published: u8,
+}
+
+impl Transports {
+    pub const NTCP2_V4: u8 = 1;
+    pub const NTCP2_V6: u8 = 2;
+    pub const SSU2_V4: u8 = 4;
+    pub const SSU2_V6: u8 = 8;
+    pub const V4: u8 = Self::NTCP2_V4 | Self::SSU2_V4;
+    pub const V6: u8 = Self::NTCP2_V6 | Self::SSU2_V6;
+    /// No constraint: a directory with no route does not know our own.
+    pub const ANY: Self = Self {
+        supported: 15,
+        reachable: 15,
+        published: 15,
+    };
+
+    fn of(ri: &weaver_i2p_proto::record::VerifiedRouterInfo<'_>, now_ms: u64) -> Self {
+        use crate::tcp::record::number;
+        use std::net::IpAddr;
+        let mut t = Self {
+            supported: 0,
+            reachable: 0,
+            published: 0,
+        };
+        for address in ri.addresses() {
+            let opts = address.options;
+            let ssu2 = match address.transport {
+                b"SSU2" => true,
+                b"NTCP2" => false,
+                _ => continue,
+            };
+            let v2 = opts
                 .get(b"v")
-                .is_some_and(|v| v.split(|&c| c == b',').any(|x| x == b"2"))
-            && opts.get(b"i").is_some();
-        if !(ssu2 || address.transport == b"NTCP2") || opts.get(b"s").is_none() {
-            continue;
-        }
-        let port = opts
-            .get(b"port")
-            .and_then(|p| number::<u16>(p).ok())
-            .is_some_and(|p| p != 0);
-        match opts.get(b"host").and_then(|h| number::<IpAddr>(h).ok()) {
-            Some(IpAddr::V4(_)) if port => v4 = true,
-            Some(IpAddr::V6(_)) if port => v6 = true,
-            Some(_) => {}
-            None => {
-                introduced |= ssu2
-                    && opts.get(b"ih0").is_some()
-                    && opts.get(b"caps").is_some_and(|c| c.contains(&b'4'))
+                .is_some_and(|v| v.split(|&c| c == b',').any(|x| x == b"2"));
+            if opts.get(b"s").is_none() || ssu2 && (!v2 || opts.get(b"i").is_none()) {
+                continue;
+            }
+            let (v4, v6) = if ssu2 {
+                (Self::SSU2_V4, Self::SSU2_V6)
+            } else {
+                (Self::NTCP2_V4, Self::NTCP2_V6)
+            };
+            let host = opts
+                .get(b"host")
+                .and_then(|h| number::<IpAddr>(h).ok())
+                .filter(|ip| !ip.is_unspecified());
+            let port = opts
+                .get(b"port")
+                .and_then(|p| number::<u16>(p).ok())
+                .is_some_and(|p| p != 0);
+            let caps = opts.get(b"caps").unwrap_or_default();
+            let family = |ip: IpAddr| if ip.is_ipv4() { v4 } else { v6 };
+            match host {
+                Some(ip) if port => {
+                    t.supported |= family(ip);
+                    t.published |= family(ip);
+                }
+                _ => {
+                    let mut bits = 0;
+                    if caps.contains(&b'4') {
+                        bits |= v4;
+                    }
+                    if caps.contains(&b'6') {
+                        bits |= v6;
+                    }
+                    if let Some(ip) = host {
+                        bits |= family(ip);
+                    }
+                    // An NTCP2 address without host or caps is most likely
+                    // IPv4, as i2pd takes it.
+                    if bits == 0 && !ssu2 {
+                        bits = v4;
+                    }
+                    t.supported |= bits;
+                    if ssu2 && introduced(opts, now_ms / 1000) {
+                        t.reachable |= bits;
+                    }
+                }
             }
         }
+        t.reachable |= t.published;
+        t
     }
-    v4 || (introduced && v6)
+
+    /// Our own transports on the route: TCP on each family it carries, UDP
+    /// where it fits, published where others can reach us.
+    pub(crate) fn local(caps: &crate::Capabilities) -> Self {
+        let mut t = Self {
+            supported: 0,
+            reachable: 0,
+            published: 0,
+        };
+        for (family, v4) in [(crate::Family::V4, true), (crate::Family::V6, false)] {
+            let Some(c) = caps.family(family) else {
+                continue;
+            };
+            let (tcp, udp) = if v4 {
+                (Self::NTCP2_V4, Self::SSU2_V4)
+            } else {
+                (Self::NTCP2_V6, Self::SSU2_V6)
+            };
+            let bits = tcp | if c.udp_payload_max.is_some() { udp } else { 0 };
+            t.supported |= bits;
+            if c.inbound.is_some() {
+                t.published |= bits;
+            }
+        }
+        t.reachable = t.published;
+        t
+    }
+
+    /// i2pd's `IsReachableFrom`: `other` can open a link to this router.
+    pub(crate) fn reachable_from(self, other: Self) -> bool {
+        self.reachable & other.supported != 0
+    }
+
+    /// i2pd's `IsNAT2NATOnly`: neither side publishes an address the
+    /// other can dial.
+    pub(crate) fn nat_to_nat(self, other: Self) -> bool {
+        self.published & other.supported == 0 && other.published & self.supported == 0
+    }
+
+    /// The two adjacent hops `from` then `to` can carry a tunnel's traffic.
+    pub(crate) fn link(from: Self, to: Self) -> bool {
+        to.reachable_from(from) && !to.nat_to_nat(from)
+    }
+
+    /// i2pd's `IsEligibleFloodfill`: a floodfill publishes an IPv4 address,
+    /// or is reachable on IPv4 and publishes an IPv6 one, so that routers
+    /// on either family can store to it and ask it.
+    fn floodfill(self) -> bool {
+        self.published & Self::V4 != 0
+            || self.reachable & Self::V4 != 0 && self.published & Self::V6 != 0
+    }
+}
+
+/// An SSU2 address names an introducer that has not expired.
+fn introduced(opts: weaver_i2p_proto::record::Mapping<'_>, now: u64) -> bool {
+    (0..3u8).any(|n| {
+        let key = [b'i', b'h', b'0' + n];
+        let exp = [b'i', b'e', b'x', b'p', b'0' + n];
+        opts.get(&key).is_some()
+            && opts
+                .get(&exp)
+                .and_then(|e| crate::tcp::record::number::<u64>(e).ok())
+                .is_none_or(|e| e > now)
+    })
 }
 
 /// The first three numbers of a dotted version.
@@ -113,6 +236,7 @@ pub struct Verified {
     floodfill: bool,
     low_bandwidth: bool,
     severe_congestion: bool,
+    transports: Transports,
     // Published within NETWORK_AGE_SECS of verification.
     recent: bool,
     info: weaver_i2p_proto::record::SignedRecord,
@@ -128,6 +252,7 @@ impl Verified {
             floodfill: self.floodfill,
             low_bandwidth: self.low_bandwidth,
             severe_congestion: self.severe_congestion,
+            transports: self.transports,
             recent: self.recent,
             info: self.info.clone(),
         }
@@ -162,17 +287,19 @@ impl Verified {
             .get(b"router.version")
             .and_then(version)
             .is_some_and(|v| v >= MIN_FLOODFILL_VERSION);
+        let transports = Transports::of(&ri, now_ms);
         let floodfill = caps.contains(&b'f')
             && !caps.contains(&b'H')
             && !caps.contains(&b'U')
             && current
-            && reachable_floodfill(&ri);
+            && transports.floodfill();
         Ok(Self {
             hash: ri.hash(),
             published_ms,
             floodfill,
             low_bandwidth: caps.contains(&b'K'),
             severe_congestion: caps.contains(&b'E'),
+            transports,
             recent: now_ms.saturating_sub(published_ms) <= NETWORK_AGE_SECS * 1000,
             info: ri.retain(),
         })
@@ -192,6 +319,9 @@ impl Verified {
     }
     pub fn is_floodfill(&self) -> bool {
         self.floodfill
+    }
+    pub(crate) fn transports(&self) -> Transports {
+        self.transports
     }
     /// Published within NETWORK_AGE_SECS when it was verified.
     pub(crate) fn recent(&self) -> bool {
@@ -677,6 +807,13 @@ impl Directory {
     ) -> Result<Vec<RouterHash>> {
         self.0.expire(now.0.saturating_mul(1000));
         self.0.closest(target, now.0, count, false)
+    }
+    /// Our own transports on the route, or no constraint without one.
+    pub(crate) fn local_transports(&self) -> Transports {
+        self.0
+            .route
+            .as_ref()
+            .map_or(Transports::ANY, Transports::local)
     }
     pub(crate) fn exploration_peers(
         &mut self,

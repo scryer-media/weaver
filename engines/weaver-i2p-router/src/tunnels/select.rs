@@ -8,7 +8,7 @@ use super::{Error, Result, eligible, wall};
 use crate::{
     Env, RouterHash,
     budget::{Budget, Class},
-    directory::{Directory, NETWORK_AGE_SECS, Verified},
+    directory::{Directory, NETWORK_AGE_SECS, Transports, Verified},
     recovery::{Profile, Standing},
 };
 use std::{collections::HashSet, net::IpAddr};
@@ -75,6 +75,7 @@ pub fn choose<'a, S: Into<Standing>>(
             opposite: &[],
             occupied: &HashSet::new(),
             cooling: |_| false,
+            direction: Direction::Any,
         },
     )
 }
@@ -106,7 +107,9 @@ pub(crate) fn one_hop_inbound<'a>(
             peer.constrained(now),
             occupied.contains(&hash),
         );
-        if rank > best || !eligible(peer, now) {
+        // The gateway is where senders arrive: it publishes IPv4.
+        if rank > best || !eligible(peer, now) || peer.transports().published & Transports::V4 == 0
+        {
             continue;
         }
         if rank < best {
@@ -125,6 +128,57 @@ pub(crate) struct Avoid<'a, F> {
     pub opposite: &'a [RouterHash],
     pub occupied: &'a HashSet<RouterHash>,
     pub cooling: F,
+    pub direction: Direction,
+}
+
+/// Which end of a path is ours. A path is in delivery order either way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Direction {
+    /// No end is checked: only adjacent hops must reach each other.
+    Any,
+    /// We send to the first hop; the last is the outbound endpoint.
+    Outbound,
+    /// Other routers send to the first hop, the gateway; the last sends
+    /// to us.
+    Inbound,
+}
+
+/// As i2pd's `GetRandomRouter` and `StandardSelectPeers`
+/// (`NetDb.cpp:1209-1231`, `TunnelPool.cpp:602-650`): each hop can open a
+/// link to the next, never only NAT to NAT; we can reach an outbound
+/// path's first hop, and its endpoint is on IPv4; an inbound gateway
+/// publishes IPv4, and its last hop can reach us when we publish.
+fn fits(
+    pos: usize,
+    hop: Transports,
+    slots: &[Option<&Verified>],
+    local: Transports,
+    direction: Direction,
+) -> bool {
+    let last = slots.len() - 1;
+    if pos > 0
+        && let Some(prev) = slots[pos - 1]
+        && !Transports::link(prev.transports(), hop)
+    {
+        return false;
+    }
+    if pos < last
+        && let Some(next) = slots[pos + 1]
+        && !Transports::link(hop, next.transports())
+    {
+        return false;
+    }
+    match direction {
+        Direction::Any => true,
+        Direction::Outbound => {
+            (pos > 0 || Transports::link(local, hop))
+                && (pos < last || hop.supported & Transports::V4 != 0)
+        }
+        Direction::Inbound => {
+            (pos > 0 || hop.published & Transports::V4 != 0)
+                && (pos < last || local.reachable == 0 || Transports::link(hop, local))
+        }
+    }
 }
 
 /// Try hops on the opposite path only after exhausting other candidates.
@@ -140,6 +194,7 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         opposite,
         occupied,
         cooling,
+        direction,
     }: Avoid<'_, impl Fn(RouterHash) -> bool>,
 ) -> Result<Vec<&'a Verified>> {
     if !(1..=HOPS).contains(&count) || count > dir.len() || dir.len() > MAX_PEERS {
@@ -149,7 +204,7 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
     let sample = dir.len().min(128);
     let _scratch = budget.charge(
         Class::Control,
-        256 + sample * (64 + TIERS * size_of::<&Verified>()),
+        256 + sample * (64 + 2 * TIERS * size_of::<&Verified>()),
     )?;
     let mut tiers: [Vec<&Verified>; TIERS] = std::array::from_fn(|_| Vec::with_capacity(sample));
     let mut selected = std::collections::HashSet::with_capacity(sample);
@@ -184,43 +239,89 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
             tiers[rank].push(peer);
         }
     }
-    let mut path = Vec::with_capacity(count);
-    let mut used = Networks::default();
-    loop {
-        let explore = index(env, 4) == 0 && tiers[COLD..=STALE].iter().any(|t| !t.is_empty());
-        let Some(candidates) = (if explore {
-            tiers[COLD..=STALE].iter_mut().find(|t| !t.is_empty())
-        } else {
-            tiers.iter_mut().find(|t| !t.is_empty())
-        }) else {
-            return Err(Error::Path);
-        };
-        let peer = candidates.swap_remove(index(env, candidates.len()));
-        if count == 1 && opposite.first() == Some(&peer.hash()) {
-            continue;
-        }
-        if eligible(peer, now) && used.admit(peer) {
-            path.push(peer);
-            if path.len() == count {
-                // Speed tier must not reliably identify the first hop.
-                for last in (1..count).rev() {
-                    path.swap(last, index(env, last + 1));
+    let ours = dir.local_transports();
+    // Fill the positions in a random order, so the speed tier drawn first
+    // does not reliably sit at the first hop. A fill that runs out of
+    // candidates (a hop placed before its neighbours that no neighbour can
+    // reach, or only the opposite path's first hop left for ours) is tried
+    // once more on the same sample, growing from the end that is pinned:
+    // the outbound endpoint, otherwise the first hop.
+    let straight: [usize; HOPS] = std::array::from_fn(|i| i);
+    let mut anchored = straight;
+    if direction == Direction::Outbound {
+        anchored[..count].reverse();
+    }
+    let mut order = straight;
+    for last in (1..count).rev() {
+        order.swap(last, index(env, last + 1));
+    }
+    let mut fill = |order: &[usize], mut tiers: [Vec<&'a Verified>; TIERS]| {
+        let mut slots: [Option<&Verified>; HOPS] = [None; HOPS];
+        let mut used = Networks::default();
+        let mut deferred: Vec<(usize, &Verified)> = Vec::with_capacity(sample);
+        for &pos in order {
+            loop {
+                let explore =
+                    index(env, 4) == 0 && tiers[COLD..=STALE].iter().any(|t| !t.is_empty());
+                let range = if explore { COLD..=STALE } else { 0..=TIERS - 1 };
+                let Some(rank) = range.into_iter().find(|&t| !tiers[t].is_empty()) else {
+                    return Err(Error::Path);
+                };
+                let peer = tiers[rank].swap_remove(index(env, tiers[rank].len()));
+                if count == 1 && opposite.first() == Some(&peer.hash()) {
+                    continue;
                 }
-                // Spread parallel gateways across the shuffled path.
-                // Reuse is allowed only as a preference fallback.
-                let usable = |p: &&Verified| opposite.first() != Some(&p.hash());
-                if let Some(first) = path
-                    .iter()
-                    .position(|p| usable(p) && !occupied.contains(&p.hash()))
-                    .or_else(|| path.iter().position(usable))
+                if !eligible(peer, now) {
+                    continue;
+                }
+                // Our first hop can never be the opposite path's first hop.
+                // A candidate that fits another position waits for it.
+                if pos == 0 && opposite.first() == Some(&peer.hash())
+                    || !fits(pos, peer.transports(), &slots[..count], ours, direction)
                 {
-                    path.swap(0, first);
-                    return Ok(path);
+                    deferred.push((rank, peer));
+                    continue;
                 }
-                return Err(Error::Path);
+                if used.admit(peer) {
+                    slots[pos] = Some(peer);
+                    break;
+                }
+            }
+            for (rank, peer) in deferred.drain(..) {
+                tiers[rank].push(peer);
             }
         }
+        Ok(slots)
+    };
+    let slots = match fill(&order[..count], tiers.clone()) {
+        Ok(slots) => slots,
+        Err(_) if order[..count] != anchored[..count] => fill(&anchored[..count], tiers)?,
+        Err(e) => return Err(e),
+    };
+    let slots = &slots[..count];
+    let mut path: Vec<&Verified> = slots.iter().map(|p| p.unwrap()).collect();
+    // Spread parallel gateways: move a first hop that already serves
+    // another path, when a swap keeps every link. Reuse is allowed only
+    // as a preference fallback.
+    if occupied.contains(&path[0].hash())
+        && let Some(j) = (1..count).find(|&j| {
+            let (a, b) = (path[0], path[j]);
+            if occupied.contains(&b.hash()) || opposite.first() == Some(&b.hash()) {
+                return false;
+            }
+            let mut swapped: [Option<&Verified>; HOPS] = [None; HOPS];
+            for (k, p) in path.iter().enumerate() {
+                swapped[k] = Some(*p);
+            }
+            swapped.swap(0, j);
+            let view = &swapped[..count];
+            fits(0, b.transports(), view, ours, direction)
+                && fits(j, a.transports(), view, ours, direction)
+        })
+    {
+        path.swap(0, j);
     }
+    Ok(path)
 }
 
 /// Repeat the check on explicitly supplied build paths as well.
@@ -334,6 +435,7 @@ pub(crate) mod tests {
                 [
                     (b"host".as_slice(), host.as_bytes()),
                     (b"port".as_slice(), b"17321".as_slice()),
+                    (b"s".as_slice(), b"AAAA".as_slice()),
                     (b"v".as_slice(), b"2".as_slice()),
                 ]
             })
@@ -445,6 +547,7 @@ pub(crate) mod tests {
                     opposite: &[],
                     occupied: &occupied,
                     cooling: |h| blocked.contains(&h),
+                    direction: Direction::Any,
                 },
             )
             .unwrap()[0]
@@ -489,6 +592,7 @@ pub(crate) mod tests {
                     opposite: &opposite,
                     occupied: &HashSet::new(),
                     cooling: |_| false,
+                    direction: Direction::Any,
                 },
             )
             .map(|peers| peers.into_iter().map(Verified::hash).collect::<Vec<_>>())
@@ -528,6 +632,7 @@ pub(crate) mod tests {
                     opposite: &opposite,
                     occupied: &HashSet::new(),
                     cooling: |hash| blocked.contains(&hash),
+                    direction: Direction::Any,
                 },
             )
             .map(|path| [path[0].hash(), path[1].hash()])
@@ -668,5 +773,147 @@ pub(crate) mod tests {
         let path = choose(&dir, LOCAL, 8, &mut env(), &budget, |_| None).unwrap();
         assert_eq!(path.len(), 8);
         assert!(diverse(&path));
+    }
+
+    /// An SSU2 router: published at `host` with a port, otherwise reached
+    /// only through an introducer.
+    fn ssu(seed: u8, host: &str, published: bool) -> Verified {
+        let mut options: Vec<(&[u8], &[u8])> = vec![
+            (b"caps", b"4"),
+            (b"host", host.as_bytes()),
+            (b"i", b"AAAA"),
+            (b"s", b"AAAA"),
+            (b"v", b"2"),
+        ];
+        options.push(if published {
+            (b"port", b"17321")
+        } else {
+            (b"ih0", b"AAAA")
+        });
+        options.sort();
+        let options = &options[..];
+        let mut buf = [0; ROUTER_INFO_MAX];
+        let wire = LocalRouterInfo {
+            padding: &[42; 32],
+            encryption_key: &X25519::new(&[seed; 32]).unwrap().public_key().unwrap(),
+            addresses: &[LocalAddress {
+                transport: b"SSU2",
+                cost: 3,
+                options,
+            }],
+            published_ms: NOW,
+            options: &[
+                (b"caps", b"XR"),
+                (b"netId", b"77"),
+                (b"router.version", crate::tunnels::ROUTER_VERSION.as_bytes()),
+            ],
+        }
+        .sign(&[seed; 32], &mut buf)
+        .unwrap();
+        Verified::parse(Bytes::copy_from_slice(wire), NOW).unwrap()
+    }
+
+    fn draws(
+        dir: &Directory,
+        count: usize,
+        direction: Direction,
+        runs: usize,
+    ) -> Vec<Vec<&Verified>> {
+        let budget = Budget::new(64).unwrap();
+        let mut env = env();
+        (0..runs)
+            .filter_map(|_| {
+                choose_avoiding(
+                    dir,
+                    LOCAL,
+                    count,
+                    &mut env,
+                    &budget,
+                    |_| None,
+                    Avoid {
+                        opposite: &[],
+                        occupied: &HashSet::new(),
+                        cooling: |_| false,
+                        direction,
+                    },
+                )
+                .ok()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ipv4_only_and_ipv6_only_routers_are_never_adjacent_and_an_endpoint_is_on_ipv4() {
+        let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+        for seed in 1..=8u8 {
+            dir.direct(peer(seed, &[&format!("{}.0.2.1", 10 + seed)], b"", b"XR"))
+                .unwrap();
+            dir.direct(peer(
+                seed + 100,
+                &[&format!("2{seed:x}00:db8::1")],
+                b"",
+                b"XR",
+            ))
+            .unwrap();
+        }
+        let v4 = |p: &Verified| p.transports().published & Transports::V4 != 0;
+        for direction in [Direction::Any, Direction::Outbound, Direction::Inbound] {
+            let paths = draws(&dir, 3, direction, 64);
+            assert_eq!(paths.len(), 64);
+            for path in &paths {
+                for pair in path.windows(2) {
+                    assert_eq!(v4(pair[0]), v4(pair[1]));
+                }
+                if direction == Direction::Outbound {
+                    assert!(v4(path[2]));
+                }
+                if direction == Direction::Inbound {
+                    assert!(v4(path[0]));
+                }
+            }
+            // Both families still serve where nothing pins the family.
+            if direction == Direction::Any {
+                assert!(paths.iter().any(|p| v4(p[0])) && paths.iter().any(|p| !v4(p[0])));
+            }
+        }
+    }
+
+    #[test]
+    fn a_router_that_publishes_no_address_is_never_an_inbound_gateway() {
+        let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+        for seed in 1..=4u8 {
+            dir.direct(ssu(seed, &format!("{}.0.2.1", 10 + seed), true))
+                .unwrap();
+            dir.direct(ssu(seed + 100, &format!("{}.0.2.1", 50 + seed), false))
+                .unwrap();
+        }
+        let hidden = |p: &Verified| p.transports().published == 0;
+        assert!(
+            dir.iter()
+                .any(|p| hidden(p) && p.transports().reachable != 0)
+        );
+        let inbound = draws(&dir, 2, Direction::Inbound, 64);
+        assert_eq!(inbound.len(), 64);
+        assert!(inbound.iter().all(|p| !hidden(p[0])));
+        // It still serves behind a published hop.
+        assert!(inbound.iter().any(|p| hidden(p[1])));
+        let outbound = draws(&dir, 2, Direction::Outbound, 64);
+        assert!(outbound.iter().any(|p| p.iter().any(|h| hidden(h))));
+        // A one-hop inbound tunnel over a linked router follows the same rule.
+        let mut env = env();
+        let linked: Vec<_> = dir.iter().map(Verified::hash).collect();
+        for _ in 0..32 {
+            let path = one_hop_inbound(
+                &dir,
+                LOCAL,
+                &mut env,
+                linked.iter().copied(),
+                &[RouterHash::new([9; 32])],
+                &HashSet::new(),
+                |_| false,
+            )
+            .unwrap();
+            assert!(!hidden(path[0]));
+        }
     }
 }

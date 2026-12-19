@@ -450,6 +450,11 @@ impl Paths {
                         opposite,
                         occupied: &occupied,
                         cooling: |h| links.banned(h, now),
+                        direction: if inbound {
+                            tunnels::select::Direction::Inbound
+                        } else {
+                            tunnels::select::Direction::Outbound
+                        },
                     },
                 )
             };
