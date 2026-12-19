@@ -740,7 +740,7 @@ async fn retired_paths_wake_pacing_sleepers_before_the_old_booking() {
         }];
         let limit = [(via[0], 8192)];
         let grants = if retire_local { &limit[..] } else { &[] };
-        pair.a.attached(&via, grants);
+        pair.a.attached(&via);
         measure_paths();
         left.write_all(&[1; MTU]).await.unwrap();
         let (_, token) = pair
@@ -776,7 +776,7 @@ async fn retired_paths_wake_pacing_sleepers_before_the_old_booking() {
 
         if retire_local {
             via[0] = TunnelId::fixture(2);
-            pair.a.attached(&via, &[]);
+            pair.a.attached(&via);
         } else {
             leases[0].tunnel += 1;
             pair.a.leases_changed(pair.b.local.hash());

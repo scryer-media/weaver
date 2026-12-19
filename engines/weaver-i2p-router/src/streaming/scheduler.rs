@@ -51,7 +51,7 @@ impl Streams {
     // Only a new attachment generation can retire a tunnel. Pressure
     // updates change the offer without walking sleepers or losing debt.
     // Wakes only the streams on tunnels that left the set.
-    pub(crate) fn attached(&mut self, local: &[TunnelId], _grants: &[(TunnelId, u64)]) {
+    pub(crate) fn attached(&mut self, local: &[TunnelId]) {
         self.pacing.retain(local);
         let live: HashSet<TunnelId> = local.iter().copied().collect();
         for id in self.pacing.off(&live) {

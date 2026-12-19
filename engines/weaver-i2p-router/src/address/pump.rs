@@ -443,7 +443,7 @@ impl<E: Env + Sync> Pump<E> {
         let offer = self.outbound.borrow_and_update();
         if notified || offer.has_changed() {
             if !Arc::ptr_eq(&self.attached, &offer.attached) {
-                self.streams.attached(&offer.attached, &offer.grants);
+                self.streams.attached(&offer.attached);
                 self.attached = offer.attached.clone();
             }
             self.streams.paths_changed();
