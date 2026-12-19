@@ -64,6 +64,9 @@ pub(crate) const ADDRESS_PACKETS: usize = 1024 * 1024;
 /// Directory bytes each address holds back for its own peer records, so
 /// the router directory cannot leave it unable to learn any.
 pub(crate) const ADDRESS_DIRECTORY: usize = 16 * 1024;
+/// Streams bytes an address plans per stream when it sizes its stream
+/// table. A stream's held Streams charge stays within it.
+pub(crate) const STREAM_BYTES: usize = 32 * 1024;
 
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.
@@ -173,6 +176,11 @@ pub struct Charge {
 }
 
 impl Charge {
+    /// The bytes this charge holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.permit.num_permits()
+    }
+
     /// Combine reservations for a sealed frame without releasing capacity
     /// to waiters. Reserved and general permits may share a pool.
     pub(crate) fn merge(&mut self, mut other: Self) -> Result<(), Error> {
@@ -308,7 +316,7 @@ impl Budget {
         self.pools[class as usize].limit
     }
 
-    #[cfg(test)]
+    /// Class capacity outside its private reservations.
     pub(crate) fn general_limit(&self, class: Class) -> usize {
         self.pools[class as usize].general
     }
@@ -392,8 +400,18 @@ impl Budget {
     /// An even share of the general Sessions bytes among the addresses
     /// holding a claim, counted in reservations of `each` bytes.
     pub(crate) fn session_share(&self, each: usize) -> usize {
+        self.share(Class::Sessions, each)
+    }
+
+    /// The streams one address may hold: its even share of the general
+    /// Streams bytes, at `STREAM_BYTES` each, and always at least one.
+    pub(crate) fn streams_per_address(&self) -> usize {
+        self.share(Class::Streams, STREAM_BYTES).max(1)
+    }
+
+    fn share(&self, class: Class, each: usize) -> usize {
         let addresses = self.addresses.load(Relaxed).max(1);
-        self.pools[Class::Sessions as usize].general / each / addresses
+        self.pools[class as usize].general / each / addresses
     }
 
     /// A destination without a path can pin its whole queue. Give each

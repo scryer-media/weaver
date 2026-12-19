@@ -14,10 +14,11 @@ use std::sync::{
 };
 
 use weaver_i2p_router::events::{
-    Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, Direction, Event, Garlic,
-    Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup, LookupKind,
-    LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathHalf, Pool, RecordSource, Refusal,
-    Removal, Reseed, ResetCause, SessionPhase, Side, Stream, StreamEnd, Transport, Trigger, Tunnel,
+    Admission, Attempt, Budget, Build, Built, Class, Datagram, Decline, Dial, Direction, Event,
+    Garlic, Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup,
+    LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathHalf, Pool, RecordSource,
+    Refusal, Removal, Reseed, ResetCause, SessionPhase, Side, Stream, StreamEnd, Transport,
+    Trigger, Tunnel,
 };
 
 /// Histogram bucket bounds in milliseconds. The last bucket is open.
@@ -449,6 +450,17 @@ impl Events {
             ) => {}
             Event::Budget(Budget::Exhausted { class }) => self.budget_exhausted.add(class.id(), 1),
             Event::Budget(Budget::Refused { class: _, count: _ }) => {}
+            // Datagram ports are few and their counts already come as
+            // deltas; the events only join the ring.
+            Event::Datagram(
+                Datagram::Bound
+                | Datagram::Unbound
+                | Datagram::Moved {
+                    sent: _,
+                    received: _,
+                }
+                | Datagram::Dropped { loss: _, count: _ },
+            ) => {}
             Event::Stream(stream) => {
                 if !self.stream(stream) {
                     return;

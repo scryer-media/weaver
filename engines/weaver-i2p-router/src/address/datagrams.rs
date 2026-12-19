@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Datagram ports on a destination, for a UDP tracker client (proposal
+//! 160). A port sends repliable datagrams, Datagram2 (19) or Datagram3
+//! (20), and takes raw datagrams (18) only: a tracker answers every
+//! request raw, to the port the request came from. Datagram1 (17) is
+//! dropped. As in i2psnark's `UDPTrackerClient`, which registers its reply
+//! port for raw datagrams alone and sends connects as Datagram2 and the
+//! rest as Datagram3, and as i2pd's `DatagramDestination`, which hands a
+//! raw datagram to the receiver bound to its to-port.
+
+use super::{AddressHandle, Command, Error, Result, admission};
+use crate::{
+    DestHash,
+    budget::{Budget, Charge, Class},
+    events::{Datagram as Event, DatagramLoss, Event as RouterEvent, Label, Outbox},
+};
+use bytes::Bytes;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use weaver_i2p_proto::{
+    datagram::{self, Datagram2, Datagram3, Kind},
+    streaming::Local,
+};
+
+/// Ports one destination binds at once.
+pub const PORTS: usize = 4;
+/// Datagrams a port holds until its owner reads them.
+pub const QUEUE: usize = 32;
+/// The largest payload sent. Proposal 160 asks for datagrams under 4 KB;
+/// a scrape of 74 torrents is 1.5 KB.
+pub const MAX_PAYLOAD: usize = 4096;
+const EVERY: Duration = Duration::from_secs(10);
+const LEGACY: u8 = 17;
+
+/// How a datagram names its sender to the destination it goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    /// Datagram2: our whole destination, signed for that destination only.
+    Signed,
+    /// Datagram3: our hash, unsigned.
+    Hashed,
+}
+
+impl Sender {
+    const fn kind(self) -> Kind {
+        match self {
+            Self::Signed => Kind::Datagram2,
+            Self::Hashed => Kind::Datagram3,
+        }
+    }
+}
+
+/// A raw datagram received on a port. `peer` is the destination whose
+/// garlic session carried it.
+pub struct Received {
+    pub peer: DestHash,
+    pub from_port: u16,
+    pub payload: Bytes,
+    _charge: Charge,
+}
+
+/// A bound datagram port. Dropping it unbinds the port.
+pub struct DatagramPort {
+    owner: AddressHandle,
+    port: u16,
+    budget: Budget,
+    incoming: mpsc::Receiver<Received>,
+}
+
+/// A send waiting for the pump, its payload charged.
+pub(crate) struct Outgoing {
+    pub peer: DestHash,
+    pub from_port: u16,
+    pub to_port: u16,
+    pub sender: Sender,
+    pub payload: Bytes,
+    _charge: Charge,
+}
+
+impl Outgoing {
+    #[cfg(test)]
+    pub(super) fn new(
+        peer: DestHash,
+        (from_port, to_port): (u16, u16),
+        sender: Sender,
+        payload: &[u8],
+        charge: Charge,
+    ) -> Self {
+        Self {
+            peer,
+            from_port,
+            to_port,
+            sender,
+            payload: Bytes::copy_from_slice(payload),
+            _charge: charge,
+        }
+    }
+
+    /// The Data payload: the datagram, signed when asked, in its envelope.
+    pub(super) fn seal(&self, local: &Local) -> std::result::Result<Bytes, datagram::Error> {
+        let body = match self.sender {
+            Sender::Signed => Datagram2::encode(local, self.peer, None, &self.payload)?,
+            Sender::Hashed => Datagram3::encode(local.hash(), None, &self.payload)?,
+        };
+        datagram::wrap(self.sender.kind(), self.from_port, self.to_port, &body)
+    }
+}
+
+impl AddressHandle {
+    /// Binds `port` for datagrams. Port 0 is refused: a tracker answers to
+    /// the port a request came from.
+    pub async fn bind_datagrams(&self, port: u16) -> Result<DatagramPort> {
+        self.check()?;
+        if port == 0 {
+            return Err(Error::Settings);
+        }
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let (incoming, received) = mpsc::channel(QUEUE);
+        self.tx
+            .try_send(Command::BindDatagrams {
+                port,
+                incoming,
+                reply,
+            })
+            .map_err(admission)?;
+        self.receive(rx).await?;
+        Ok(DatagramPort {
+            owner: self.clone(),
+            port,
+            budget: self.budget.clone(),
+            incoming: received,
+        })
+    }
+}
+
+impl DatagramPort {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Queues one datagram to `to_port` on `peer`. A datagram is not
+    /// resent: one the router cannot deliver is counted and dropped.
+    pub fn send(&self, peer: DestHash, to_port: u16, sender: Sender, payload: &[u8]) -> Result<()> {
+        self.owner.check()?;
+        if to_port == 0 || payload.len() > MAX_PAYLOAD {
+            return Err(Error::Settings);
+        }
+        let charge = self
+            .budget
+            .charge(Class::Streams, payload.len())
+            .map_err(|_| Error::Busy)?;
+        self.owner
+            .tx
+            .try_send(Command::SendDatagram(Outgoing {
+                peer,
+                from_port: self.port,
+                to_port,
+                sender,
+                payload: Bytes::copy_from_slice(payload),
+                _charge: charge,
+            }))
+            .map_err(admission)
+    }
+
+    pub async fn recv(&mut self) -> Result<Received> {
+        tokio::select! {
+            biased;
+            _=self.owner.closed()=>Err(Error::Down),
+            item=self.incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Down)},
+        }
+    }
+}
+
+/// What a datagram clove held, opened on a worker.
+pub(super) enum Inbound {
+    Raw(datagram::Envelope),
+    Lost(DatagramLoss),
+}
+
+/// Takes the datagram cloves out of `data`, leaving the rest in order.
+/// Only a raw datagram is decompressed.
+pub(super) fn split(data: &mut Vec<Bytes>) -> Vec<Inbound> {
+    let mut found = Vec::new();
+    data.retain(|clove| {
+        let protocol = clove.get(13).copied();
+        let item = match protocol.and_then(Kind::from_protocol) {
+            Some(Kind::Raw) => match datagram::unwrap(clove) {
+                Ok(envelope) => Inbound::Raw(envelope),
+                Err(_) => Inbound::Lost(DatagramLoss::Malformed),
+            },
+            Some(Kind::Datagram2 | Kind::Datagram3) => Inbound::Lost(DatagramLoss::Unexpected),
+            None if protocol == Some(LEGACY) => Inbound::Lost(DatagramLoss::Legacy),
+            None => return true,
+        };
+        found.push(item);
+        false
+    });
+    found
+}
+
+struct Bound {
+    port: u16,
+    incoming: mpsc::Sender<Received>,
+}
+
+/// The pump's ports and the counts not yet reported.
+#[derive(Default)]
+pub(super) struct Ports {
+    bound: Vec<Bound>,
+    sent: u32,
+    received: u32,
+    lost: [u32; DatagramLoss::VALUES.len()],
+    due: Option<Instant>,
+}
+
+impl Ports {
+    // A port whose owner dropped it is unbound when next seen.
+    fn prune(&mut self, events: &mut Outbox) {
+        let before = self.bound.len();
+        self.bound.retain(|bound| !bound.incoming.is_closed());
+        for _ in self.bound.len()..before {
+            events.emit(RouterEvent::Datagram(Event::Unbound));
+        }
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        port: u16,
+        incoming: mpsc::Sender<Received>,
+        events: &mut Outbox,
+    ) -> Result<()> {
+        self.prune(events);
+        if self.bound.iter().any(|bound| bound.port == port) {
+            return Err(Error::Listener);
+        }
+        if self.bound.len() >= PORTS {
+            return Err(Error::Busy);
+        }
+        self.bound.push(Bound { port, incoming });
+        events.emit(RouterEvent::Datagram(Event::Bound));
+        Ok(())
+    }
+
+    /// Whether `port` is still bound, for a send from it.
+    pub(super) fn sends_from(&mut self, port: u16, events: &mut Outbox) -> bool {
+        self.prune(events);
+        self.bound.iter().any(|bound| bound.port == port)
+    }
+
+    pub(super) fn sent(&mut self) {
+        self.sent = self.sent.saturating_add(1);
+    }
+
+    pub(super) fn lost(&mut self, loss: DatagramLoss) {
+        let count = &mut self.lost[loss.id()];
+        *count = count.saturating_add(1);
+    }
+
+    /// Hands a raw datagram to the port it was sent to.
+    pub(super) fn deliver(
+        &mut self,
+        peer: DestHash,
+        envelope: datagram::Envelope,
+        budget: &Budget,
+        events: &mut Outbox,
+    ) {
+        let Some(at) = self
+            .bound
+            .iter()
+            .position(|bound| bound.port == envelope.to_port)
+        else {
+            return self.lost(DatagramLoss::Unbound);
+        };
+        if self.bound[at].incoming.is_closed() {
+            self.bound.swap_remove(at);
+            events.emit(RouterEvent::Datagram(Event::Unbound));
+            return self.lost(DatagramLoss::Unbound);
+        }
+        let Ok(charge) = budget.charge(Class::Streams, envelope.body.len()) else {
+            return self.lost(DatagramLoss::Budget);
+        };
+        let item = Received {
+            peer,
+            from_port: envelope.from_port,
+            payload: envelope.body.into(),
+            _charge: charge,
+        };
+        match self.bound[at].incoming.try_send(item) {
+            Ok(()) => self.received = self.received.saturating_add(1),
+            Err(_) => self.lost(DatagramLoss::Full),
+        }
+    }
+
+    /// Sends the counts that moved, at most once per [`EVERY`]. Nothing
+    /// moved, nothing is sent and the interval does not start.
+    pub(super) fn report(&mut self, now: Instant, events: &mut Outbox) {
+        let moved = self.sent > 0 || self.received > 0 || self.lost.iter().any(|&n| n > 0);
+        if !moved || self.due.is_some_and(|at| now < at) {
+            return;
+        }
+        self.due = Some(now + EVERY);
+        if self.sent > 0 || self.received > 0 {
+            events.emit(RouterEvent::Datagram(Event::Moved {
+                sent: std::mem::take(&mut self.sent),
+                received: std::mem::take(&mut self.received),
+            }));
+        }
+        for (&loss, count) in DatagramLoss::VALUES.iter().zip(&mut self.lost) {
+            if *count > 0 {
+                events.emit(RouterEvent::Datagram(Event::Dropped {
+                    loss,
+                    count: std::mem::take(count),
+                }));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn bound(&self) -> usize {
+        self.bound.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn unreported(&self, loss: DatagramLoss) -> u32 {
+        self.lost[loss.id()]
+    }
+}
+
+#[cfg(test)]
+mod tests;

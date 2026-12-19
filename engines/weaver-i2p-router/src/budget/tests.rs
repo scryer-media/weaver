@@ -258,3 +258,19 @@ async fn pending_reservations_and_cancellation_are_not_issued_or_refused() {
         (0, limit, 1)
     );
 }
+
+#[test]
+fn streams_per_address_is_an_even_share_of_the_streams_class() {
+    for mib in [64, 128, 512, 1024] {
+        let budget = Budget::configured(mib).unwrap();
+        let alone = budget.streams_per_address();
+        assert_eq!(
+            alone,
+            budget.pools[Class::Streams as usize].general / STREAM_BYTES
+        );
+        let _first = budget.address();
+        let _second = budget.address();
+        assert_eq!(budget.streams_per_address(), alone / 2);
+        eprintln!("STREAMS {mib} MiB: {alone} for one address");
+    }
+}

@@ -304,13 +304,15 @@ fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
             .unwrap(),
         [all[2]]
     );
+    let hashes = &dir.0.columns.hash;
     let direct: Vec<_> = dir.0.floodfills[List::All as usize]
         .direct
         .iter()
-        .copied()
+        .map(|&s| hashes[s as usize])
         .collect();
     assert_eq!(direct.len(), 2);
-    for hash in &dir.0.floodfills[List::All as usize].any {
+    for &slot in &dir.0.floodfills[List::All as usize].any {
+        let hash = &hashes[slot as usize];
         assert_eq!(dir.0.direct_floodfill(hash), direct.contains(hash));
     }
     assert!(dir.0.remove(direct[0]));
@@ -323,13 +325,18 @@ fn assert_current_index(dir: &Directory) {
     let records = &dir.0;
     let current = &records.floodfills[List::Current as usize];
     let columns = &records.columns;
-    for hash in &current.any {
-        let slot = records.slots[hash];
+    for &slot in &current.any {
+        let hash = &columns.hash[slot as usize];
+        assert_eq!(records.slots[hash], slot);
         assert!(columns.has(slot, CURRENT) && columns.record(slot).floodfill);
         assert_eq!(
             records.direct_floodfill(hash),
-            current.direct.contains(hash)
+            current.direct.contains(&slot)
         );
+    }
+    // Each list is in hash order.
+    for list in [&current.any, &current.direct] {
+        assert!(list.is_sorted_by_key(|&s| columns.hash[s as usize]));
     }
     let floodfills = records
         .live
@@ -411,10 +418,10 @@ fn old_records_stay_usable_while_lookups_lead_with_current_ones_and_only_those_c
         .unwrap();
     assert_eq!(dir.current(), 1);
     assert_current_index(&dir);
-    let fresh = *dir.0.floodfills[List::Current as usize]
+    let fresh = dir.0.columns.hash[*dir.0.floodfills[List::Current as usize]
         .any
         .first()
-        .unwrap();
+        .unwrap() as usize];
     assert!(dir.0.remove(fresh));
     assert_eq!(dir.current(), 0);
     assert_current_index(&dir);
@@ -560,7 +567,9 @@ fn a_removed_router_frees_its_slot_for_the_next_and_the_draw_stays_dense() {
     assert_eq!(dir.0.columns.hash.len(), 4);
     assert!(dir.0.columns.free.is_empty());
     assert_eq!(dir.len(), 4);
-    let drawn: HashSet<_> = (0..dir.len()).map(|i| dir.at(i).unwrap().hash()).collect();
+    let drawn: HashSet<_> = (dir.0.live.iter())
+        .map(|&s| dir.at_slot(s).unwrap().hash())
+        .collect();
     let listed: HashSet<_> = dir.iter().map(Verified::hash).collect();
     assert_eq!(drawn, listed);
     assert!(!drawn.contains(&hashes[1]));
@@ -613,4 +622,185 @@ fn records_past_the_cache_leave_memory_once_stored_and_come_back_to_the_same_slo
     assert!(dir.get(&hashes[kept]).is_some());
     assert_eq!(dir.cached(), 2);
     assert!(dir.take_wanted(16).is_empty());
+}
+
+#[test]
+fn a_profile_follows_its_router_to_a_newer_record_and_leaves_with_it() {
+    use crate::recovery::UNIT;
+    let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+    let first = peer(1, 3000, b"R");
+    let hash = first.hash();
+    dir.direct(first).unwrap();
+    dir.direct(peer(2, 3000, b"R")).unwrap();
+    let now = UnixSeconds(3);
+    let at = Instant::now();
+    dir.observe(&hash, now, Outcome::Refused);
+    assert!(dir.decline(&hash, at, Decline::Bandwidth));
+    let mut delta = Delta::default();
+    dir.profile_changes(&mut delta);
+    assert_eq!(delta.history.len(), 1);
+    dir.profiles_saved();
+    // A newer record of the same router keeps its profile and its leave.
+    assert!(dir.direct(peer(1, 4000, b"R")).unwrap());
+    assert_eq!(dir.profile(&hash, now).unwrap().failures, UNIT);
+    assert!(dir.standing(&hash, now, at).declined);
+    assert_eq!(dir.profile_counts(), (0, 0));
+    // A router the directory does not hold gets no profile.
+    let stranger = RouterHash::new([7; 32]);
+    dir.observe(&stranger, now, Outcome::Built { ms: 1 });
+    assert_eq!(dir.profile(&stranger, now), None);
+    // Removing the router deletes its stored profile and ends its leave.
+    assert!(dir.0.remove(hash));
+    assert_eq!(dir.profile_counts(), (0, 1));
+    assert_eq!(dir.on_leave(), 0);
+}
+
+#[test]
+fn hop_capable_routers_are_sorted_into_tiers_by_their_profiles() {
+    let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+    let hashes: Vec<_> = (1..=64u8)
+        .map(|seed| {
+            let row = peer(seed, 3000, b"R");
+            let hash = row.hash();
+            dir.direct(row).unwrap();
+            hash
+        })
+        .collect();
+    // Not a hop: no tier at all.
+    let hidden = peer(65, 3000, b"HR");
+    let hidden_hash = hidden.hash();
+    dir.direct(hidden).unwrap();
+    let now = UnixSeconds(3);
+    let built = |ms| Outcome::Built { ms };
+    for (i, hash) in hashes.iter().enumerate() {
+        let outcomes: &[Outcome] = match i {
+            0..8 => &[built(10)],
+            8..40 => &[built(500), built(500), built(500)],
+            40..48 => &[built(700), Outcome::Refused],
+            48..56 => &[Outcome::Refused],
+            _ => &[],
+        };
+        for &outcome in outcomes {
+            dir.observe(hash, now, outcome);
+        }
+    }
+    let members = |dir: &Directory, tier| -> HashSet<RouterHash> {
+        dir.tier(tier)
+            .iter()
+            .map(|s| dir.0.columns.hash[s as usize])
+            .collect()
+    };
+    let set = |range: std::ops::Range<usize>| -> HashSet<RouterHash> {
+        hashes[range].iter().copied().collect()
+    };
+    // Before the thresholds are worked out, only failing stands apart.
+    assert_eq!(members(&dir, Tier::Failing), set(48..56));
+    assert!(members(&dir, Tier::Fast).is_empty());
+    dir.0.window = Window::default();
+    dir.age(3000);
+    // 48 routers are not failing: the fastest eighth is fast, and the
+    // rest at or above the median agreement rate are good.
+    assert_eq!(members(&dir, Tier::Fast), set(0..8));
+    assert_eq!(members(&dir, Tier::Good), set(8..40));
+    let unknown: HashSet<_> = set(40..48).union(&set(56..64)).copied().collect();
+    assert_eq!(members(&dir, Tier::Unknown), unknown);
+    assert_eq!(members(&dir, Tier::Failing), set(48..56));
+    let tiers = [Tier::Fast, Tier::Good, Tier::Unknown, Tier::Failing];
+    assert!(
+        tiers
+            .iter()
+            .all(|&t| !members(&dir, t).contains(&hidden_hash))
+    );
+    // A profile that ages out leaves its router unknown at the next pass.
+    // Profiles are kept 36 hours after their last use.
+    let later = (36 * 3600 + 4) * 1000;
+    dir.0.window = Window::default();
+    dir.age(later);
+    assert_eq!(members(&dir, Tier::Unknown).len(), 64);
+    // A removed router leaves its tier.
+    assert!(dir.0.remove(hashes[0]));
+    assert_eq!(dir.tier(Tier::Unknown).len(), 63);
+}
+
+#[test]
+fn the_default_routers_and_a_full_record_cache_fit_the_directory_class() {
+    for (mib, routers) in [(64, 9_000), (128, 16_000)] {
+        let budget = Budget::configured(mib).unwrap();
+        let general = budget.general_limit(Class::Directory);
+        assert_eq!(routers_for(&budget, None), Some(routers), "{mib} MiB");
+        let dir = Directory::for_route(budget.clone(), ipv4(Generation(1)), routers).unwrap();
+        let (_, cache) = dir.cached_bytes();
+        // Rows, the reseed's rows at their largest, and the cache at its
+        // bound fit the class's general bytes; the cache has at least half.
+        assert!(routers * ROW_BYTES + RESEED_BYTES + cache <= general);
+        assert!(cache + RESEED_BYTES >= general / 2);
+        // An explicit count is refused once its rows leave the reseed no
+        // room, and the largest that fits gives the cache what remains.
+        let most = (general - RESEED_BYTES) / ROW_BYTES;
+        assert_eq!(routers_for(&budget, Some(most as u32)), Some(most));
+        assert_eq!(routers_for(&budget, Some(most as u32 + 1)), None);
+        drop(dir);
+        let dir = Directory::for_route(budget, ipv4(Generation(1)), most).unwrap();
+        assert!(dir.cached_bytes().1 < ROUTER_INFO_MAX + 32);
+    }
+}
+
+#[test]
+fn recovery_control_charge_for_the_routers_fits_the_control_class() {
+    use crate::recovery::control_bytes;
+    for mib in [64, 128] {
+        let budget = Budget::configured(mib).unwrap();
+        let control = budget.general_limit(Class::Control);
+        let routers = routers_for(&budget, None).unwrap();
+        assert!(control_bytes(routers) <= control, "{mib} MiB");
+        // 250,000 routers' control charge alone is past the class here,
+        // so the explicit count is refused whatever its rows need.
+        assert!(control_bytes(MAX_ROUTERS as usize) > control, "{mib} MiB");
+        assert_eq!(routers_for(&budget, Some(MAX_ROUTERS)), None, "{mib} MiB");
+    }
+    // A budget whose control class holds it accepts 250,000.
+    let budget = Budget::configured(1024).unwrap();
+    assert!(control_bytes(MAX_ROUTERS as usize) <= budget.general_limit(Class::Control));
+    assert_eq!(
+        routers_for(&budget, Some(MAX_ROUTERS)),
+        Some(MAX_ROUTERS as usize)
+    );
+}
+
+#[test]
+fn a_cache_of_maximum_size_records_stays_within_its_bytes() {
+    let value = [b'v'; 250];
+    let names: Vec<[u8; 2]> = (0..10u8).map(|i| [b'o', b'a' + i]).collect();
+    // Keys in order: the padding options sort between netId and the
+    // version.
+    let mut options: Vec<(&[u8], &[u8])> = vec![(b"caps", b"XR"), (b"netId", b"77")];
+    options.extend(names.iter().map(|n| (n.as_slice(), value.as_slice())));
+    options.push((b"router.version", b"0.9.71"));
+    let wire = LocalRouterInfo {
+        padding: &[20; 32],
+        encryption_key: &[21; 32],
+        addresses: &[],
+        published_ms: 3_000,
+        options: &options,
+    }
+    .sign(&[9; 32], &mut [0; ROUTER_INFO_MAX])
+    .map(Bytes::copy_from_slice)
+    .unwrap();
+    let template = Verified::parse(wire, 3_000).unwrap();
+    assert!(template.wire().len() > ROUTER_INFO_MAX - 400);
+    let budget = Budget::new(64).unwrap();
+    let mut dir = Directory::with_limit(budget, 4_000).unwrap();
+    let (_, bound) = dir.cached_bytes();
+    let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(3);
+    for i in 0..4_000u64 {
+        let mut hash = [0; 32];
+        crate::Env::fill(&mut env, &mut hash);
+        let mut record = template.for_dial();
+        record.hash = RouterHash::new(hash);
+        record.published_ms = 3_000 - i % 1_000;
+        dir.restore(record).unwrap();
+        assert!(dir.cached_bytes().0 <= bound);
+    }
+    assert_eq!(dir.len(), 4_000);
+    assert!(dir.cached() < 4_000 && dir.cached() * (template.wire().len() + 32) <= bound);
 }

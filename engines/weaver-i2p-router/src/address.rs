@@ -27,11 +27,13 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(90);
 /// not the caller's own timer.
 pub const OPEN_BOUND: Duration = Duration::from_secs(DIAL_TIMEOUT.as_secs() + 5);
 
+mod datagrams;
 mod pump;
 mod records;
 mod sessions;
 pub(crate) use sessions::DESTINATION_RESERVE;
 pub(crate) mod transport;
+pub use datagrams::{DatagramPort, MAX_PAYLOAD, PORTS, QUEUE, Received, Sender};
 
 #[cfg(feature = "test-support")]
 pub mod bridge;
@@ -209,6 +211,12 @@ pub(crate) enum Command {
         incoming: mpsc::Sender<(DestHash, Opened)>,
         reply: oneshot::Sender<Result<()>>,
     },
+    BindDatagrams {
+        port: u16,
+        incoming: mpsc::Sender<Received>,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    SendDatagram(datagrams::Outgoing),
 }
 
 pub(crate) struct Endpoint {
@@ -225,6 +233,7 @@ pub struct AddressHandle {
     hash: DestHash,
     tx: mpsc::Sender<Command>,
     route: Route,
+    budget: Budget,
     _charge: Arc<Charge>,
 }
 
@@ -317,6 +326,7 @@ impl RouterHandle {
             hash,
             tx,
             route: self.route.clone(),
+            budget: self.budget.clone(),
             _charge: charge,
         })
     }

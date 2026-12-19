@@ -802,3 +802,187 @@ async fn an_unanswered_syn_moves_to_the_next_lease_and_is_answered_there() {
     f.pump.event(Input::Packet(wire, charge)).await.unwrap();
     assert!(caller.await.unwrap().is_ok());
 }
+
+mod datagram_ports {
+    use super::*;
+    use crate::address::datagrams::{Outgoing, QUEUE};
+    use crate::address::{Received, Sender};
+    use crate::events::{Datagram as Moved, DatagramLoss, Event};
+    use weaver_i2p_proto::datagram::{self, Datagram2, Datagram3, Kind};
+
+    async fn bind(f: &mut Fixture, port: u16) -> mpsc::Receiver<Received> {
+        let (incoming, rx) = mpsc::channel(QUEUE);
+        let (reply, bound) = oneshot::channel();
+        f.pump
+            .command(
+                Command::BindDatagrams {
+                    port,
+                    incoming,
+                    reply,
+                },
+                NOW,
+            )
+            .await
+            .unwrap();
+        bound.await.unwrap().unwrap();
+        rx
+    }
+
+    async fn send(f: &mut Fixture, peer: DestHash, from_port: u16, sender: Sender) {
+        let charge = f.budget.charge(Class::Streams, 7).unwrap();
+        let item = Outgoing::new(peer, (from_port, 6969), sender, b"request", charge);
+        f.pump
+            .command(Command::SendDatagram(item), NOW)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_datagram_goes_out_from_its_port_signed_or_hashed() {
+        let mut f = Fixture::new().await;
+        let mut remote = remote_peer(&mut f, 611);
+        let peer = remote.keys.hash;
+        let ours = f.pump.crypto.as_ref().unwrap().keys.hash;
+        let _rx = bind(&mut f, 7000).await;
+        for sender in [Sender::Signed, Sender::Hashed] {
+            send(&mut f, peer, 7000, sender).await;
+            let Ok(Out::Packet(packet, _)) = f.port.out.try_recv() else {
+                panic!("missing packet")
+            };
+            let message = Message::parse(Header::Standard, &packet.wire, 65535).unwrap();
+            let data = remote.receive(message, NOW).unwrap().data;
+            let mut envelope = datagram::unwrap(&data[0]).unwrap();
+            assert_eq!((envelope.from_port, envelope.to_port), (7000, 6969));
+            match sender {
+                Sender::Signed => {
+                    assert_eq!(envelope.kind, Kind::Datagram2);
+                    let signed = Datagram2::verify(&mut envelope.body, peer).unwrap();
+                    assert_eq!((signed.from_hash, signed.payload), (ours, &b"request"[..]));
+                }
+                Sender::Hashed => {
+                    assert_eq!(envelope.kind, Kind::Datagram3);
+                    let hashed = Datagram3::decode(&envelope.body).unwrap();
+                    assert_eq!((hashed.from, hashed.payload), (ours, &b"request"[..]));
+                }
+            }
+        }
+        // A port that is not bound sends nothing.
+        send(&mut f, peer, 7001, Sender::Hashed).await;
+        assert!(f.port.out.try_recv().is_err());
+        assert_eq!(f.pump.ports.unreported(DatagramLoss::Unbound), 1);
+    }
+
+    #[tokio::test]
+    async fn a_raw_datagram_reaches_its_bound_port_and_other_kinds_are_dropped() {
+        let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+        let mut env = f.sim.env(612);
+        let mut remote = remote_peer(&mut f, 613);
+        let local = f.pump.crypto.as_mut().unwrap();
+        let ours = local.keys.hash;
+        let open = remote.send(&mut env, ours, None, NOW).unwrap();
+        local.receive(open.wire.message(), NOW).unwrap();
+        let reply = local.send(&mut env, remote.keys.hash, None, NOW).unwrap();
+        remote.receive(reply.wire.message(), NOW).unwrap();
+        let mut rx = bind(&mut f, 7000).await;
+        let raw = |to_port| datagram::wrap(Kind::Raw, 6969, to_port, b"peers").unwrap();
+        let mut legacy = raw(7000).to_vec();
+        legacy[13] = 17;
+        for data in [
+            raw(7000),
+            datagram::wrap(Kind::Datagram3, 6969, 7000, b"x").unwrap(),
+            raw(7001),
+            legacy.into(),
+        ] {
+            let sent = remote.send(&mut env, ours, Some(&data), NOW).unwrap();
+            let charge = f.budget.charge(Class::Reassembly, sent.wire.len()).unwrap();
+            f.pump
+                .event(Input::Packet(sent.wire, charge))
+                .await
+                .unwrap();
+        }
+        let got = rx.try_recv().unwrap();
+        assert_eq!(
+            (got.peer, got.from_port, &got.payload[..]),
+            (remote.keys.hash, 6969, &b"peers"[..])
+        );
+        assert!(rx.try_recv().is_err());
+        for loss in [
+            DatagramLoss::Unexpected,
+            DatagramLoss::Unbound,
+            DatagramLoss::Legacy,
+        ] {
+            assert_eq!(f.pump.ports.unreported(loss), 1, "{loss:?}");
+        }
+        assert_eq!(f.pump.counts.unclassified.read().discarded, 0);
+    }
+
+    #[tokio::test]
+    async fn a_datagram_to_a_destination_without_a_lease_set_waits_for_one_lookup() {
+        let mut f = Fixture::new().await;
+        let _rx = bind(&mut f, 7000).await;
+        let keys = Keys::generate(&mut f.sim.env(614)).unwrap();
+        for _ in 0..2 {
+            send(&mut f, keys.hash, 7000, Sender::Hashed).await;
+        }
+        assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == keys.hash));
+        assert!(f.port.out.try_recv().is_err());
+        assert_eq!(f.pump.deferred, 2);
+        f.pump
+            .event(Input::Lookup(keys.hash, Err(Error::Unreachable)))
+            .await
+            .unwrap();
+        assert_eq!(f.pump.deferred, 0);
+        assert!(f.pump.refresh.is_empty());
+        let events = f.pump.crypto.as_mut().unwrap().events.take();
+        assert!(events.contains(&Event::Datagram(Moved::Dropped {
+            loss: DatagramLoss::Unreachable,
+            count: 2
+        })));
+        // The next send looks up again, and goes once the lease set comes.
+        send(&mut f, keys.hash, 7000, Sender::Hashed).await;
+        assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == keys.hash));
+        let wire = keys.sign(&lease(NOW + 600), NOW).unwrap();
+        let charge = f
+            .budget
+            .charge(Class::Directory, records::PEER_BYTES)
+            .unwrap();
+        let checked = Validated::verify(keys.hash, &wire, NOW, charge).unwrap();
+        f.pump
+            .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))
+            .await
+            .unwrap();
+        assert!(matches!(f.port.out.try_recv(), Ok(Out::Packet(p, _)) if p.peer == keys.hash));
+        assert_eq!(f.pump.deferred, 0);
+    }
+}
+
+// The stream table is the address's share of the Streams class: the
+// open past it is refused and the streams already open stay.
+#[tokio::test]
+async fn the_stream_table_is_sized_from_the_streams_share() {
+    for mib in [64, 128] {
+        let budget = Budget::configured(mib).unwrap();
+        let mut f = Fixture::with_budget(budget.clone()).await;
+        let limit = budget.streams_per_address();
+        assert!(limit > 256, "{mib} MiB gives {limit}");
+        let mut env = f.sim.env(900);
+        let mut held = Vec::new();
+        for seed in 0..limit as u64 {
+            let keys = Keys::generate(&mut f.sim.env(1000 + seed)).unwrap();
+            held.push(
+                f.pump
+                    .streams
+                    .open(&mut env, keys.destination, 0, 80)
+                    .unwrap(),
+            );
+        }
+        let keys = Keys::generate(&mut f.sim.env(999)).unwrap();
+        assert!(
+            f.pump
+                .streams
+                .open(&mut env, keys.destination, 0, 80)
+                .is_err()
+        );
+        assert_eq!(f.pump.streams.stream_count(), limit);
+    }
+}

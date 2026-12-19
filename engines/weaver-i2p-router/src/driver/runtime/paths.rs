@@ -337,7 +337,7 @@ impl Paths {
             Address::options,
         );
         let shapes = [options.inbound, options.outbound];
-        a.run.end_leaves(now);
+        a.directory.end_leaves(now);
         if let Some(address) = &self.address
             && let Some(busiest) = self.probes.outbound_sample(now)
         {
@@ -366,11 +366,11 @@ impl Paths {
                 },
             ));
             for (hop, outcome) in b.outcomes(success, elapsed) {
-                a.run.observe(&a.directory, hop, seconds, outcome)?;
+                a.run.observe(&mut a.directory, hop, seconds, outcome)?;
             }
             for (hop, class) in b.declined(success) {
                 a.progress.refusals.add(class);
-                if a.run.decline(&hop, now, class)? {
+                if a.run.decline(&mut a.directory, &hop, now, class)? {
                     a.progress.leaves = a.progress.leaves.saturating_add(1);
                 }
             }
@@ -561,7 +561,7 @@ impl Paths {
                     env,
                     sample.iter().copied().filter(|h| !links.banned(*h, now)),
                     &avoid,
-                    |h| a.run.standing(&h, seconds, now).declined,
+                    |h| a.directory.standing(&h, seconds, now).declined,
                 )
             } else {
                 tunnels::select::choose_near(
@@ -570,14 +570,15 @@ impl Paths {
                     count.into(),
                     env,
                     &a.owner.budget,
-                    |h| a.run.standing(&h, seconds, now),
+                    |h| a.directory.standing(&h, seconds, now),
                     (
                         avoid,
                         tunnels::select::Linked {
                             held: links.ports.len(),
                             hashes: sample.iter().copied(),
                             usable: |h| {
-                                !links.banned(h, now) && !a.run.standing(&h, seconds, now).declined
+                                !links.banned(h, now)
+                                    && !a.directory.standing(&h, seconds, now).declined
                             },
                         },
                     ),

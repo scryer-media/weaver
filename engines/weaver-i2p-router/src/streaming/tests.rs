@@ -2353,7 +2353,8 @@ fn stream_events(env: &SimEnv) -> Vec<Typed> {
             | Event::Inbound(_)
             | Event::Lease(_)
             | Event::Tunnel(_)
-            | Event::Budget(_) => None,
+            | Event::Budget(_)
+            | Event::Datagram(_) => None,
         })
         .collect()
 }
@@ -2442,4 +2443,40 @@ async fn stream_events_count_opens_resends_answers_requests_and_resets() {
     assert_eq!((theirs.incoming_refused, theirs.resets_sent), (1, 1));
     let ours = ours.stream_events();
     assert_eq!((ours.opened, ours.resets_received), (2, 1));
+}
+
+#[tokio::test]
+async fn a_destination_turns_live_with_its_first_stream_and_idle_with_its_last() {
+    let mut pair = Pair::new();
+    let first = pair.connect().await;
+    let second = pair.connect().await;
+    let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
+    assert_eq!(pair.a.peer_changes(), Some((b, Liveness::First)));
+    assert_eq!(pair.a.peer_changes(), None);
+    assert_eq!(pair.b.peer_changes(), Some((a, Liveness::First)));
+    assert_eq!(pair.b.peer_changes(), None);
+    drop((first, second));
+    let ids: Vec<_> = pair.a.flows.keys().copied().collect();
+    for id in ids {
+        pair.a.remove(id, StreamEnd::Closed);
+    }
+    assert_eq!(pair.a.peer_changes(), Some((b, Liveness::Last)));
+    assert_eq!(pair.a.peer_changes(), None);
+    // A change undone before it is taken leaves nothing; one made again
+    // after that is taken once.
+    for _ in 0..3 {
+        let (id, _handle) = pair
+            .a
+            .open(&mut pair.env, pair.remote.clone(), 0, 0)
+            .unwrap();
+        pair.a.remove(id, StreamEnd::Aborted);
+    }
+    assert_eq!(pair.a.peer_changes(), None);
+    let (_id, _handle) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 0, 0)
+        .unwrap();
+    pair.a.revoke();
+    assert_eq!(pair.a.peer_changes(), None);
+    assert_eq!(pair.a.peer_changes.order.len(), 0);
 }

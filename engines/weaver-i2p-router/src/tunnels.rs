@@ -852,17 +852,20 @@ impl Pending {
 }
 
 fn eligible(peer: &Verified, now_ms: u64) -> bool {
+    crate::directory::fresh(peer.published_ms(), now_ms) && hop_capable(peer)
+}
+
+/// What a hop needs of its record whatever its age: capacity flags that
+/// let it take part, and a recent enough version. Read once, when the
+/// directory admits it.
+pub(crate) fn hop_capable(peer: &Verified) -> bool {
     let ri = peer.view();
     let props = ri.options();
-    if !crate::directory::fresh(peer.published_ms(), now_ms)
-        || props
-            .get(b"caps")
-            .is_none_or(|flags| flags.iter().any(|c| matches!(c, b'H' | b'U' | b'G')))
-    {
-        return false;
-    }
     props
-        .get(b"router.version")
-        .and_then(version)
-        .is_some_and(|v| v >= MIN_ROUTER_VERSION)
+        .get(b"caps")
+        .is_some_and(|flags| !flags.iter().any(|c| matches!(c, b'H' | b'U' | b'G')))
+        && props
+            .get(b"router.version")
+            .and_then(version)
+            .is_some_and(|v| v >= MIN_ROUTER_VERSION)
 }

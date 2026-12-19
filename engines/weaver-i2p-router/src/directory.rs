@@ -13,9 +13,17 @@ use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use weaver_i2p_proto::{record::RouterInfo, routing};
 
+use crate::recovery::{Decline, History, Outcome, Profile, Standing};
+
+pub(crate) mod bits;
 pub mod lookup;
+mod wheel;
+
+use bits::Bits;
+use wheel::{Keys, Wheel};
 
 /// The oldest record kept, and the oldest loaded from our own store.
 pub const MAX_AGE_SECS: u64 = 30 * 86400;
@@ -395,6 +403,68 @@ pub(crate) struct Slot {
     generation: u32,
 }
 
+/// A hop-capable router's standing for selection, from its profile.
+/// Every router that can be a hop is in exactly one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tier {
+    /// The fastest eighth of the routers with a profile that are not
+    /// failing, at most [`FAST_MOST`].
+    Fast,
+    /// The upper half by how often it agreed to builds: at or above the
+    /// median router with a profile.
+    Good,
+    /// No profile, or one at or below the median.
+    Unknown,
+    /// Failed more builds than it agreed to.
+    Failing,
+}
+
+/// The most routers in the fast tier.
+pub(crate) const FAST_MOST: usize = 2_000;
+
+/// What sorts a profile into a tier, worked out with the selection window.
+#[derive(Clone, Copy)]
+struct Thresholds {
+    // Agreements per 65,536 results of the median router with a profile.
+    median: u32,
+    // The slowest response the fast tier admits.
+    fast_ms: Option<u32>,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Self {
+            median: u32::MAX,
+            fast_ms: None,
+        }
+    }
+}
+
+fn agreed(profile: &Profile) -> u32 {
+    let results = u64::from(profile.successes) + u64::from(profile.failures);
+    (u64::from(profile.successes) * 65_536 / results.max(1)) as u32
+}
+
+impl Thresholds {
+    fn tier(&self, profile: Option<Profile>) -> Tier {
+        let Some(p) = profile.filter(|p| p.successes > 0 || p.failures > 0) else {
+            return Tier::Unknown;
+        };
+        if p.failures > p.successes {
+            Tier::Failing
+        } else if self
+            .fast_ms
+            .is_some_and(|fast| p.last_response_ms.is_some_and(|ms| ms <= fast))
+        {
+            Tier::Fast
+        } else if agreed(&p) >= self.median {
+            Tier::Good
+        } else {
+            Tier::Unknown
+        }
+    }
+}
+
 /// Row flags.
 const DIRECT_FLOODFILL: u8 = 1;
 // Published within NETWORK_AGE_SECS, as of the last age sweep.
@@ -411,15 +481,30 @@ pub(crate) const CACHE_ROUTERS: usize = 5_000;
 const WANTED: usize = 64;
 const SWEEP: usize = 64;
 
+/// A full record held in memory, for the router in `slot`.
+struct Held {
+    slot: u32,
+    record: Verified,
+    // None occupies one of the maximum-size slots charged with the indices.
+    bytes: Option<Arc<Charge>>,
+    // Used since the clock hand last passed.
+    referenced: AtomicBool,
+}
+
+// No record held.
+const NOT_HELD: u32 = u32::MAX;
+
 /// One router a slot, one column a field. A removed router's slot is
 /// reused; a free slot holds no record and no charge. An occupied slot
-/// holds its record only while it is cached.
+/// holds its record only while it is cached, in `cache`.
 #[derive(Default)]
 struct Columns {
     hash: Vec<RouterHash>,
-    record: Vec<Option<Verified>>,
-    // Used since the clock hand last passed.
-    referenced: Vec<AtomicBool>,
+    // The slot's place in `cache`, or NOT_HELD.
+    held: Vec<u32>,
+    cache: Vec<Held>,
+    // The bytes charged for the records in `cache`.
+    cached_bytes: usize,
     generation: Vec<u32>,
     published_ms: Vec<u64>,
     // Admission order, in memory only. A newer record of the same router
@@ -432,8 +517,8 @@ struct Columns {
     // The transport the last outbound link to this router came up on, in
     // memory only. A newer record of the same router keeps it.
     worked: Vec<Option<Transport>>,
-    // None occupies one of the maximum-size slots charged with the indices.
-    bytes: Vec<Option<Arc<Charge>>>,
+    // None for a router that cannot be a hop.
+    tier: Vec<Option<Tier>>,
     free: Vec<u32>,
 }
 
@@ -442,14 +527,17 @@ struct Columns {
 /// its place in `live`, and an entry in each age index and floodfill set
 /// it can be in.
 pub(crate) const ROW_BYTES: usize = size_of::<RouterHash>()
-    + size_of::<Option<Verified>>()
     + 3 * size_of::<u64>()
-    + 3 * size_of::<u32>()
+    + 4 * size_of::<u32>()
+    + 2 * Wheel::SLOT_BYTES
     + 4
-    + size_of::<Option<Arc<Charge>>>()
+    + crate::recovery::ENTRY_BYTES
+    + size_of::<Option<Tier>>()
     + (size_of::<(RouterHash, u32)>() + 1) * 8 / 7
     + 3 * 48
-    + 4 * 40;
+    // Its place in each floodfill list, and its tier bit with the counts.
+    + 4 * 4
+    + 1;
 
 impl Columns {
     fn open(&mut self, hash: RouterHash) -> u32 {
@@ -459,8 +547,7 @@ impl Columns {
         }
         let index = self.hash.len() as u32;
         self.hash.push(hash);
-        self.record.push(None);
-        self.referenced.push(AtomicBool::new(false));
+        self.held.push(NOT_HELD);
         self.generation.push(0);
         self.published_ms.push(0);
         self.admitted.push(0);
@@ -468,25 +555,63 @@ impl Columns {
         self.flags.push(0);
         self.kind.push(Kind::Restored);
         self.worked.push(None);
-        self.bytes.push(None);
+        self.tier.push(None);
         index
     }
 
-    fn close(&mut self, index: u32) -> (Option<Verified>, Option<Arc<Charge>>) {
+    fn close(&mut self, index: u32) {
         let i = index as usize;
-        let record = self.record[i].take();
-        let bytes = self.bytes[i].take();
+        self.release(index);
         self.generation[i] = self.generation[i].wrapping_add(1);
         self.flags[i] = 0;
         self.worked[i] = None;
         self.free.push(index);
-        (record, bytes)
+    }
+
+    fn keys(&self) -> Keys<'_> {
+        Keys {
+            published: &self.published_ms,
+            hash: &self.hash,
+        }
+    }
+
+    fn held(&self, index: u32) -> Option<&Held> {
+        self.cache.get(self.held[index as usize] as usize)
+    }
+
+    fn hold(&mut self, index: u32, record: Verified, bytes: Option<Arc<Charge>>) {
+        self.release(index);
+        self.cached_bytes += bytes.as_ref().map_or(0, |c| c.bytes());
+        self.held[index as usize] = self.cache.len() as u32;
+        self.cache.push(Held {
+            slot: index,
+            record,
+            bytes,
+            referenced: AtomicBool::new(true),
+        });
+    }
+
+    // Drops the slot's record from memory, if held.
+    fn release(&mut self, index: u32) {
+        let at = std::mem::replace(&mut self.held[index as usize], NOT_HELD);
+        if at == NOT_HELD {
+            return;
+        }
+        let held = self.cache.swap_remove(at as usize);
+        self.cached_bytes -= held.bytes.as_ref().map_or(0, |c| c.bytes());
+        if let Some(moved) = self.cache.get(at as usize) {
+            self.held[moved.slot as usize] = at;
+        }
     }
 
     // A record that cannot have been evicted: changed since the last
     // checkpoint, slot-backed, or held by an address directory.
     fn record(&self, index: u32) -> &Verified {
-        self.record[index as usize].as_ref().expect("pinned record")
+        &self.held(index).expect("pinned record").record
+    }
+
+    fn bytes(&self, index: u32) -> Option<&Arc<Charge>> {
+        self.held(index)?.bytes.as_ref()
     }
 
     fn has(&self, index: u32, flag: u8) -> bool {
@@ -515,21 +640,25 @@ struct Records {
     columns: Columns,
     // The destination an address directory's records are learned for.
     owner: Option<DestHash>,
-    oldest: BTreeSet<(u64, RouterHash)>,
+    // Every router by published time, oldest first.
+    oldest: Wheel,
     // Every floodfill, and the current ones, each ordered by hash.
     floodfills: [Floodfills; 2],
+    // The hop-capable routers of each tier, by slot.
+    tiers: [Bits; 4],
+    thresholds: Thresholds,
     route: Option<crate::Capabilities>,
     // The records published within NETWORK_AGE_SECS. Records leave as
     // they age past it, oldest first, so the sweep never scans.
-    current: BTreeSet<(u64, RouterHash)>,
+    current: Wheel,
     // The occupied slots, densely, for a uniform draw.
     live: Vec<u32>,
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
-    // The full records held, the most held before evicting, and where the
-    // clock hand stands.
-    cached: usize,
+    // The most full records, and the most bytes charged for them, held
+    // before evicting, and where the clock hand stands in the cache.
     cache_limit: usize,
+    cache_bytes: usize,
     hand: usize,
     // Present routers whose records are wanted back from the store.
     wanted: Mutex<Vec<Slot>>,
@@ -544,6 +673,8 @@ struct Records {
     // The first age sweep, taken as the router's start.
     started_ms: Option<u64>,
     window: Window,
+    // The profile of each router selection has built through.
+    history: History,
 }
 
 /// The records hop and floodfill selection draw from: published since a
@@ -574,10 +705,16 @@ impl Records {
         } else {
             0
         };
-        let indices = budget.charge(
-            Class::Directory,
-            limit * ROW_BYTES + reserved * (ROUTER_INFO_MAX + 32),
-        )?;
+        let fixed = limit * ROW_BYTES + reserved * (ROUTER_INFO_MAX + 32);
+        // The record cache takes what the rows leave of the class, less
+        // room for the record being admitted, which is charged before the
+        // cache evicts for it.
+        let cache_bytes = if owner.is_some() {
+            usize::MAX
+        } else {
+            (budget.general_limit(Class::Directory)).saturating_sub(fixed + ROUTER_INFO_MAX + 32)
+        };
+        let indices = budget.charge(Class::Directory, fixed)?;
         Ok(Self {
             _indices: indices,
             budget,
@@ -587,28 +724,31 @@ impl Records {
             slots: HashMap::new(),
             columns: Columns::default(),
             owner,
-            oldest: BTreeSet::new(),
+            oldest: Wheel::default(),
             floodfills: Default::default(),
+            tiers: Default::default(),
+            thresholds: Thresholds::default(),
             lookup: lookup::State::new(route.is_some()),
             route,
-            current: BTreeSet::new(),
+            current: Wheel::default(),
             live: Vec::new(),
             removed: HashSet::new(),
             dirty: HashSet::new(),
             taken: Vec::new(),
             taken_removed: Vec::new(),
             checkpoint: CHECKPOINT_ROUTERS,
-            cached: 0,
             cache_limit: if owner.is_some() {
                 limit
             } else {
                 limit.min(CACHE_ROUTERS)
             },
+            cache_bytes,
             hand: 0,
             wanted: Mutex::new(Vec::new()),
             admissions: 0,
             started_ms: None,
             window: Window::default(),
+            history: History::default(),
         })
     }
 
@@ -619,11 +759,10 @@ impl Records {
     // The record of an occupied slot. An evicted one is asked back from
     // the store, and is there from a later turn.
     fn cached(&self, index: u32) -> Option<&Verified> {
-        let i = index as usize;
-        match &self.columns.record[i] {
-            Some(record) => {
-                self.columns.referenced[i].store(true, Ordering::Relaxed);
-                Some(record)
+        match self.columns.held(index) {
+            Some(held) => {
+                held.referenced.store(true, Ordering::Relaxed);
+                Some(&held.record)
             }
             None => {
                 self.want(index);
@@ -645,42 +784,52 @@ impl Records {
 
     // A record can leave memory once the store holds this version of it,
     // no checkpoint is writing it, and its bytes were charged on their own.
-    fn evictable(&self, index: u32) -> bool {
-        let i = index as usize;
-        self.columns.record[i].is_some()
-            && self.columns.has(index, PERSISTED)
+    fn evictable(&self, held: &Held) -> bool {
+        let i = held.slot as usize;
+        self.columns.has(held.slot, PERSISTED)
             && self.columns.kind[i] != Kind::Address
             && !self.dirty.contains(&self.columns.hash[i])
-            && self.columns.bytes[i]
+            && held
+                .bytes
                 .as_ref()
                 .is_some_and(|c| Arc::strong_count(c) == 1)
     }
 
-    // Drops cached records past the cache limit, least recently used first
-    // by the clock. Each eviction looks at most SWEEP slots, so the work is
-    // constant; a cache of only pinned records stays over the limit, and
-    // the budget still bounds it.
+    // Drops cached records past the cache limit or its bytes, least
+    // recently used first by the clock. Each eviction looks at most SWEEP
+    // slots, so the work is constant; a cache of only pinned records stays
+    // over the limit, and the budget still bounds it.
     fn evict(&mut self) {
-        let len = self.columns.hash.len();
-        while self.cached > self.cache_limit && len > 0 {
-            let mut evicted = false;
+        while self.columns.cache.len() > self.cache_limit
+            || self.columns.cached_bytes > self.cache_bytes
+        {
+            // The first evictable record the hand passed, taken when every
+            // one in the sweep was used since the last pass: admissions
+            // arrive used, and the cache must not fall behind them.
+            let mut passed = None;
+            let mut victim = None;
             for _ in 0..SWEEP {
-                let index = self.hand as u32;
-                self.hand = (self.hand + 1) % len;
-                if !self.evictable(index) {
+                let len = self.columns.cache.len();
+                self.hand %= len;
+                let held = &self.columns.cache[self.hand];
+                let slot = held.slot;
+                if !self.evictable(held) {
+                    self.hand += 1;
                     continue;
                 }
-                if self.columns.referenced[index as usize].swap(false, Ordering::Relaxed) {
+                if held.referenced.swap(false, Ordering::Relaxed) {
+                    passed.get_or_insert(slot);
+                    self.hand += 1;
                     continue;
                 }
-                self.columns.record[index as usize] = None;
-                self.columns.bytes[index as usize] = None;
-                self.cached -= 1;
-                evicted = true;
+                victim = Some(slot);
                 break;
             }
-            if !evicted {
-                return;
+            // The last record takes the freed place, and the hand looks at
+            // it next.
+            match victim.or(passed) {
+                Some(slot) => self.columns.release(slot),
+                None => return,
             }
         }
     }
@@ -690,7 +839,7 @@ impl Records {
         let i = slot.index as usize;
         let c = &self.columns;
         if c.generation.get(i) != Some(&slot.generation)
-            || c.record[i].is_some()
+            || c.held(slot.index).is_some()
             || c.hash[i] != record.hash
             || c.published_ms[i] != record.published_ms
             || !self.slots.contains_key(&record.hash)
@@ -703,10 +852,8 @@ impl Records {
         else {
             return;
         };
-        self.columns.bytes[i] = Some(Arc::new(charge));
-        self.columns.record[i] = Some(record);
-        self.columns.referenced[i].store(true, Ordering::Relaxed);
-        self.cached += 1;
+        self.columns
+            .hold(slot.index, record, Some(Arc::new(charge)));
         self.evict();
     }
 
@@ -717,7 +864,8 @@ impl Records {
             .drain(..take)
             .filter(|slot| {
                 let i = slot.index as usize;
-                self.columns.generation[i] == slot.generation && self.columns.record[i].is_none()
+                self.columns.generation[i] == slot.generation
+                    && self.columns.held(slot.index).is_none()
             })
             .map(|slot| (slot, self.columns.hash[slot.index as usize]))
             .collect()
@@ -740,12 +888,62 @@ impl Records {
             .is_some_and(|&s| self.columns.has(s, DIRECT_FLOODFILL))
     }
 
-    fn add_floodfill(&mut self, list: List, hash: RouterHash, direct: bool) {
-        self.floodfills[list as usize].insert(hash, direct);
+    fn add_floodfill(&mut self, list: List, slot: u32, direct: bool) {
+        self.floodfills[list as usize].insert(&self.columns.hash, slot, direct);
     }
 
-    fn remove_floodfill(&mut self, list: List, hash: &RouterHash) {
-        self.floodfills[list as usize].remove(hash);
+    fn remove_floodfill(&mut self, list: List, slot: u32) {
+        self.floodfills[list as usize].remove(&self.columns.hash, slot);
+    }
+
+    fn set_tier(&mut self, slot: u32, tier: Option<Tier>) {
+        let old = std::mem::replace(&mut self.columns.tier[slot as usize], tier);
+        if let Some(old) = old {
+            self.tiers[old as usize].remove(slot);
+        }
+        if let Some(tier) = tier {
+            self.tiers[tier as usize].insert(slot);
+        }
+    }
+
+    // Sorts the router in `slot` again from its profile, if it can be a hop.
+    fn rank(&mut self, slot: u32, now: UnixSeconds) {
+        if self.columns.tier[slot as usize].is_some() {
+            let tier = self.thresholds.tier(self.history.get(slot, now));
+            self.set_tier(slot, Some(tier));
+        }
+    }
+
+    // Works out the median and the fast cutoff over the routers with a
+    // profile, then sorts each of them again. Bounded: at most the
+    // profiles kept, and one pass over the three profiled tiers.
+    fn retier(&mut self, now: UnixSeconds) {
+        let mut rates = Vec::new();
+        let mut speeds = Vec::new();
+        for slot in self.history.profiled() {
+            if let Some(p) = self.history.get(slot, now)
+                && (p.successes > 0 || p.failures > 0)
+                && p.failures <= p.successes
+            {
+                rates.push(agreed(&p));
+                speeds.extend(p.last_response_ms);
+            }
+        }
+        let median = match rates.len() {
+            0 => u32::MAX,
+            n => *rates.select_nth_unstable((n - 1) / 2).1,
+        };
+        let fast = (rates.len() / 8).min(FAST_MOST).min(speeds.len());
+        let fast_ms = (fast > 0).then(|| *speeds.select_nth_unstable(fast - 1).1);
+        self.thresholds = Thresholds { median, fast_ms };
+        let lapsed: Vec<u32> = [Tier::Fast, Tier::Good, Tier::Failing]
+            .into_iter()
+            .flat_map(|t| self.tiers[t as usize].iter())
+            .collect();
+        let profiled: Vec<u32> = self.history.profiled().collect();
+        for slot in lapsed.into_iter().chain(profiled) {
+            self.rank(slot, now);
+        }
     }
 
     // Works out the selection window, at most once a minute. Bounded: the
@@ -764,15 +962,12 @@ impl Records {
             NETWORK_AGE_SECS
         };
         let cutoff = now_ms.saturating_sub(span * 1000);
-        let routers = self
-            .oldest
-            .iter()
-            .rev()
-            .nth(WINDOW_ROUTERS - 1)
-            .map_or(0, |&(date, _)| date);
+        let routers = (self.oldest)
+            .nth_newest(self.columns.keys(), WINDOW_ROUTERS - 1)
+            .unwrap_or(0);
         let mut newest = [0u64; WINDOW_FLOODFILLS];
-        for hash in &self.floodfills[List::All as usize].any {
-            let date = self.columns.published_ms[self.slots[hash] as usize];
+        for &slot in &self.floodfills[List::All as usize].any {
+            let date = self.columns.published_ms[slot as usize];
             if date > newest[WINDOW_FLOODFILLS - 1] {
                 newest[WINDOW_FLOODFILLS - 1] = date;
                 newest.sort_unstable_by(|a, b| b.cmp(a));
@@ -783,21 +978,21 @@ impl Records {
             floodfills_ms: cutoff.min(newest[WINDOW_FLOODFILLS - 1]),
             due_ms: now_ms.saturating_add(WINDOW_EVERY_MS),
         };
+        self.retier(UnixSeconds(now_ms / 1000));
     }
 
     // Demotes the records that aged past NETWORK_AGE_SECS, oldest first.
     fn age(&mut self, now_ms: u64) {
         self.narrow(now_ms);
         let cutoff = now_ms.saturating_sub(NETWORK_AGE_SECS * 1000);
-        while let Some(&(date, id)) = self.current.first() {
-            if date >= cutoff {
+        while let Some(slot) = self.current.oldest(self.columns.keys()) {
+            if self.columns.published_ms[slot as usize] >= cutoff {
                 break;
             }
-            self.current.pop_first();
-            let slot = self.slots[&id];
+            self.current.remove(self.columns.keys(), slot);
             self.columns.set(slot, CURRENT, false);
             if self.columns.has(slot, FLOODFILL) {
-                self.remove_floodfill(List::Current, &id);
+                self.remove_floodfill(List::Current, slot);
             }
         }
     }
@@ -825,25 +1020,25 @@ impl Records {
             (&current.any, &all.any)
         };
         let cutoff = self.window.floodfills_ms;
-        let windowed =
-            |hash: &RouterHash| self.columns.published_ms[self.slots[hash] as usize] >= cutoff;
+        let windowed = |slot: u32| self.columns.published_ms[slot as usize] >= cutoff;
         let mut peers = Vec::with_capacity(count);
         // The window holds at most the current floodfills; its size is
         // known once a pass has walked all of them.
         let mut seen = 0;
         // One pass: the floodfill set it walks, and which members it keeps.
-        type Pass<'a> = (&'a BTreeSet<RouterHash>, &'a dyn Fn(&RouterHash) -> bool);
+        type Pass<'a> = (&'a [u32], &'a dyn Fn(u32) -> bool);
         let passes: [Pass; 3] = [(current, &windowed), (current, &|_| true), (all, &|_| true)];
         for (index, keep) in passes {
             if peers.len() >= count || index.len() <= seen {
                 continue;
             }
             let mut members = 0;
-            nearest(index, &key, |hash| {
-                if !keep(&hash) {
+            nearest(index, &self.columns.hash, &key, |slot| {
+                if !keep(slot) {
                     return true;
                 }
                 members += 1;
+                let hash = self.columns.hash[slot as usize];
                 if !peers.contains(&hash) {
                     peers.push(hash);
                 }
@@ -863,24 +1058,23 @@ impl Records {
         let floodfill = self.columns.has(slot, FLOODFILL);
         let published_ms = self.columns.published_ms[slot as usize];
         let position = self.columns.position[slot as usize] as usize;
-        let (record, _bytes) = self.columns.close(slot);
-        if record.is_some() {
-            self.cached -= 1;
+        self.history.forget(slot, hash);
+        self.set_tier(slot, None);
+        if floodfill {
+            self.remove_floodfill(List::All, slot);
+            if current {
+                self.remove_floodfill(List::Current, slot);
+            }
         }
-        self.oldest.remove(&(published_ms, hash));
+        self.oldest.remove(self.columns.keys(), slot);
+        if current {
+            self.current.remove(self.columns.keys(), slot);
+        }
+        self.columns.close(slot);
         self.occupied.remove(&(published_ms, hash));
         self.live.swap_remove(position);
         if let Some(&moved) = self.live.get(position) {
             self.columns.position[moved as usize] = position as u32;
-        }
-        if floodfill {
-            self.remove_floodfill(List::All, &hash);
-        }
-        if current {
-            self.current.remove(&(published_ms, hash));
-            if floodfill {
-                self.remove_floodfill(List::Current, &hash);
-            }
         }
         self.dirty.remove(&hash);
         if persisted {
@@ -920,6 +1114,10 @@ impl Records {
                 crate::tcp::record::dialable(&record, caps) || crate::udp::dialable(&record, caps)
             });
         let bytes = record.wire().len() + 32;
+        // The router's profile and tier, moved to the slot its newer record
+        // takes.
+        let mut carried = None;
+        let tier = old.and_then(|s| self.columns.tier[s as usize]);
         // Eviction is local to this owner. Pressure in one destination
         // cannot evict another destination's peers.
         let charge = loop {
@@ -939,24 +1137,27 @@ impl Records {
             let protect = self.route.is_some()
                 && !direct_floodfill
                 && self.floodfills[List::All as usize].direct.len() == 1;
-            let victim = |index: &BTreeSet<(u64, RouterHash)>| {
-                index
-                    .iter()
-                    .take(2)
-                    .copied()
+            let keys = self.columns.keys();
+            let oldest = (self.oldest.oldest_two(keys))
+                .map(|s| s.map(|s| (keys.published[s as usize], keys.hash[s as usize])));
+            let mut ordered = self.occupied.iter().copied();
+            let occupied = [ordered.next(), ordered.next()];
+            let victim = |two: [Option<(u64, RouterHash)>; 2]| {
+                (two.into_iter().flatten())
                     .find(|&(_, id)| !protect || id == hash || !self.direct_floodfill(&id))
             };
-            let Some((mut date, mut id)) = victim(&self.oldest) else {
+            let Some((mut date, mut id)) = victim(oldest) else {
                 return Ok(false);
             };
             // Test the eligible victim, which may follow a protected peer.
             // A pinned row cannot release bytes, so rotate a working slot.
             if pressured
-                && self.columns.bytes[self.slots[&id] as usize]
-                    .as_ref()
+                && self
+                    .columns
+                    .bytes(self.slots[&id])
                     .is_some_and(|c| Arc::strong_count(c) > 1)
             {
-                let Some(next) = victim(&self.occupied) else {
+                let Some(next) = victim(occupied) else {
                     return Ok(false);
                 };
                 (date, id) = next;
@@ -967,8 +1168,14 @@ impl Records {
             if !first_direct && (date, id) >= age_key {
                 return Ok(false);
             }
+            if id == hash {
+                carried = self.history.detach(self.slots[&id]);
+            }
             self.remove(id);
         };
+        if let Some(&slot) = self.slots.get(&hash) {
+            carried = self.history.detach(slot);
+        }
         self.remove(hash);
         if charge.is_none() {
             self.occupied.insert(age_key);
@@ -978,19 +1185,10 @@ impl Records {
         if dirty {
             self.dirty.insert(hash);
         }
-        if record.floodfill {
-            self.add_floodfill(List::All, hash, direct_floodfill);
-        }
         // Judged at verification; the next age sweep demotes it if it has
         // aged since.
         let current = record.recent;
-        if current && record.floodfill {
-            self.add_floodfill(List::Current, hash, direct_floodfill);
-        }
-        if current {
-            self.current.insert(age_key);
-        }
-        self.oldest.insert(age_key);
+        let hop = crate::tunnels::hop_capable(&record);
         let admitted = admitted.unwrap_or_else(|| {
             self.admissions += 1;
             self.admissions - 1
@@ -1001,19 +1199,30 @@ impl Records {
         let c = &mut self.columns;
         c.position[i] = (self.live.len() - 1) as u32;
         c.published_ms[i] = record.published_ms;
+        self.oldest.insert(c.keys(), slot);
+        if current {
+            self.current.insert(c.keys(), slot);
+        }
         c.admitted[i] = admitted;
         c.worked[i] = worked;
         c.kind[i] = Kind::of(source);
-        c.bytes[i] = charge;
-        c.record[i] = Some(record);
-        c.referenced[i].store(true, Ordering::Relaxed);
+        c.hold(slot, record, charge);
         c.flags[i] = 0;
         c.set(slot, FLOODFILL, c.record(slot).floodfill);
         c.set(slot, DIRECT_FLOODFILL, direct_floodfill);
         c.set(slot, CURRENT, current);
         c.set(slot, PERSISTED, persisted);
         self.slots.insert(hash, slot);
-        self.cached += 1;
+        if c.record(slot).floodfill {
+            self.add_floodfill(List::All, slot, direct_floodfill);
+            if current {
+                self.add_floodfill(List::Current, slot, direct_floodfill);
+            }
+        }
+        if let Some(carried) = carried {
+            self.history.attach(slot, carried);
+        }
+        self.set_tier(slot, hop.then(|| tier.unwrap_or(Tier::Unknown)));
         self.evict();
         Ok(true)
     }
@@ -1021,11 +1230,11 @@ impl Records {
     fn expire(&mut self, now_ms: u64) {
         self.lookup.expire(now_ms);
         let cutoff = now_ms.saturating_sub(MAX_AGE_SECS * 1000);
-        while let Some(&(date, id)) = self.oldest.first() {
-            if date >= cutoff {
+        while let Some(slot) = self.oldest.oldest(self.columns.keys()) {
+            if self.columns.published_ms[slot as usize] >= cutoff {
                 break;
             }
-            self.remove(id);
+            self.remove(self.columns.hash[slot as usize]);
         }
         self.age(now_ms);
     }
@@ -1037,63 +1246,82 @@ enum List {
     Current = 1,
 }
 
-/// Floodfills ordered by hash, and the ones dialable on this generation.
-/// About 40 bytes a floodfill in each set it is in.
+/// Floodfill slots ordered by their routers' hashes, and the ones dialable
+/// on this generation. Four bytes a floodfill in each list it is in.
 #[derive(Default)]
 struct Floodfills {
-    any: BTreeSet<RouterHash>,
-    direct: BTreeSet<RouterHash>,
+    any: Vec<u32>,
+    direct: Vec<u32>,
+}
+
+fn place(
+    list: &[u32],
+    hashes: &[RouterHash],
+    hash: &RouterHash,
+) -> std::result::Result<usize, usize> {
+    list.binary_search_by(|&s| hashes[s as usize].cmp(hash))
 }
 
 impl Floodfills {
-    fn insert(&mut self, hash: RouterHash, direct: bool) {
-        self.any.insert(hash);
-        if direct {
-            self.direct.insert(hash);
+    fn insert(&mut self, hashes: &[RouterHash], slot: u32, direct: bool) {
+        let hash = &hashes[slot as usize];
+        if let Err(at) = place(&self.any, hashes, hash) {
+            self.any.insert(at, slot);
+        }
+        if direct && let Err(at) = place(&self.direct, hashes, hash) {
+            self.direct.insert(at, slot);
         }
     }
-    fn remove(&mut self, hash: &RouterHash) {
-        self.any.remove(hash);
-        self.direct.remove(hash);
+    fn remove(&mut self, hashes: &[RouterHash], slot: u32) {
+        let hash = &hashes[slot as usize];
+        for list in [&mut self.any, &mut self.direct] {
+            if let Ok(at) = place(list, hashes, hash) {
+                list.remove(at);
+            }
+        }
     }
 }
 
 /// Visits `index` nearest `key` first by XOR distance, until `visit`
-/// returns false. A hash ordered set holds each subtree of the binary
-/// trie over the hash bits as one contiguous range, so the walk descends
-/// toward the key's bit at each level: about log2 of the set's size range
-/// probes per hash visited, never a pass over the whole set.
+/// returns false. A hash-sorted list holds each subtree of the binary
+/// trie over the hash bits as one contiguous run, so the walk descends
+/// toward the key's bit at each level, finding each run's ends by binary
+/// search: about log2 of the list's length probes per level, never a pass
+/// over the whole list.
 fn nearest(
-    index: &BTreeSet<RouterHash>,
+    index: &[u32],
+    hashes: &[RouterHash],
     key: &[u8; 32],
-    mut visit: impl FnMut(RouterHash) -> bool,
+    mut visit: impl FnMut(u32) -> bool,
 ) {
-    // (the subtree's lowest hash, its depth in bits)
-    let mut stack: Vec<([u8; 32], u16)> = Vec::with_capacity(64);
-    stack.push(([0; 32], 0));
-    while let Some((low, depth)) = stack.pop() {
-        let mut high = low;
-        for bit in usize::from(depth)..256 {
-            high[bit / 8] |= 0x80 >> (bit % 8);
-        }
-        let mut range = index.range(RouterHash::new(low)..=RouterHash::new(high));
-        let Some(&first) = range.next() else {
-            continue;
-        };
-        if range.next().is_none() {
-            if !visit(first) {
-                return;
+    let hash = |s: &u32| hashes[*s as usize].as_bytes();
+    // (the run's start and end in `index`, its depth in bits)
+    let mut stack: Vec<(usize, usize, u16)> = Vec::with_capacity(64);
+    stack.push((0, index.len(), 0));
+    while let Some((start, end, depth)) = stack.pop() {
+        match end - start {
+            0 => continue,
+            1 => {
+                if !visit(index[start]) {
+                    return;
+                }
+                continue;
             }
-            continue;
+            _ => {}
         }
         // Two distinct hashes differ below this depth, so it is under 256.
         let bit = usize::from(depth);
-        let mut set = low;
-        set[bit / 8] |= 0x80 >> (bit % 8);
-        let toward = key[bit / 8] & (0x80 >> (bit % 8)) != 0;
-        let (near, far) = if toward { (set, low) } else { (low, set) };
-        stack.push((far, depth + 1));
-        stack.push((near, depth + 1));
+        let (byte, mask) = (bit / 8, 0x80 >> (bit % 8));
+        let run = &index[start..end];
+        let split = start + run.partition_point(|s| hash(s)[byte] & mask == 0);
+        let (low, high) = ((start, split, depth + 1), (split, end, depth + 1));
+        let (near, far) = if key[byte] & mask != 0 {
+            (high, low)
+        } else {
+            (low, high)
+        };
+        stack.push(far);
+        stack.push(near);
     }
 }
 
@@ -1102,22 +1330,48 @@ fn nearest(
 /// checkpoint's memory does not grow with the directory's limit.
 pub(crate) use crate::CHECKPOINT_ROUTERS;
 
-/// The routers a directory holds by default, and the most it may be
-/// configured to hold.
+/// The routers a directory built outside a router holds, and the fewest
+/// and most a router's directory may hold.
 pub const DEFAULT_ROUTERS: u32 = 5_000;
 pub const MAX_ROUTERS: u32 = crate::MAX_ROUTERS as u32;
 pub const MIN_ROUTERS: u32 = 500;
+
+/// The reseed's slot-backed rows at their largest. The record cache always
+/// leaves them room.
+pub(crate) const RESEED_BYTES: usize = crate::driver::MIN_KNOWN * (ROUTER_INFO_MAX + 32);
+
+/// The routers a router's directory holds on `budget`. By default half the
+/// class's general bytes go to rows, in whole thousands, and the rest to
+/// the record cache. An explicit count wins, giving the cache what its rows
+/// leave, and is refused (None) when that is less than the reseed's rows.
+/// Either way recovery's control charge for the count must fit the control
+/// class; the default steps down by thousands until it does.
+pub(crate) fn routers_for(budget: &Budget, explicit: Option<u32>) -> Option<usize> {
+    let general = budget.general_limit(Class::Directory);
+    let control = budget.general_limit(Class::Control);
+    let fits_control = |n| crate::recovery::control_bytes(n) <= control;
+    match explicit {
+        Some(n) => {
+            let n = n as usize;
+            (n * ROW_BYTES <= general.saturating_sub(RESEED_BYTES) && fits_control(n)).then_some(n)
+        }
+        None => {
+            let rows = (general / 2 / ROW_BYTES / 1000 * 1000)
+                .clamp(MIN_ROUTERS as usize, MAX_ROUTERS as usize);
+            let most = (MIN_ROUTERS as usize..=rows)
+                .rev()
+                .step_by(1000)
+                .find(|&n| fits_control(n));
+            most.or_else(|| fits_control(MIN_ROUTERS as usize).then_some(MIN_ROUTERS as usize))
+        }
+    }
+}
 
 /// Persistable router records. There is deliberately no generic public
 /// insert operation taking an arbitrary source.
 pub struct Directory(Records);
 
 impl Directory {
-    /// The `i`th present router, if its record is in memory. An evicted
-    /// one is asked back from the store.
-    pub(crate) fn at(&self, i: usize) -> Option<&Verified> {
-        self.0.cached(self.0.live[i])
-    }
     pub fn new(budget: Budget) -> Result<Self> {
         Self::with_limit(budget, DEFAULT_ROUTERS as usize)
     }
@@ -1182,12 +1436,33 @@ impl Directory {
         self.0
             .live
             .iter()
-            .filter_map(|&s| self.0.columns.record[s as usize].as_ref())
+            .filter_map(|&s| self.0.columns.held(s).map(|h| &h.record))
+    }
+    /// The hop-capable routers of a tier, by slot.
+    pub(crate) fn tier(&self, tier: Tier) -> &Bits {
+        &self.0.tiers[tier as usize]
+    }
+    /// The record of the router in `slot`, if it is held in memory. One
+    /// that is not is asked back from the store.
+    pub(crate) fn at_slot(&self, slot: u32) -> Option<&Verified> {
+        self.0.cached(slot)
+    }
+    /// Puts a hop-capable router in `tier` until its profile next changes.
+    #[cfg(test)]
+    pub(crate) fn put_in_tier(&mut self, hash: &RouterHash, tier: Tier) {
+        let slot = self.0.slots[hash];
+        self.0.set_tier(slot, Some(tier));
     }
     /// The full records held in memory.
     #[cfg(test)]
     pub(crate) fn cached(&self) -> usize {
-        self.0.cached
+        self.0.columns.cache.len()
+    }
+    /// The bytes charged for the full records held in memory, and the
+    /// most held before evicting.
+    #[cfg(test)]
+    pub(crate) fn cached_bytes(&self) -> (usize, usize) {
+        (self.0.columns.cached_bytes, self.0.cache_bytes)
     }
     #[cfg(test)]
     pub(crate) fn set_cache_limit(&mut self, limit: usize) {
@@ -1282,6 +1557,82 @@ impl Directory {
     pub fn expire(&mut self, now_ms: u64) {
         self.0.expire(now_ms)
     }
+    /// The decayed profile of a present router, if selection built
+    /// through it within the profile's age.
+    pub fn profile(&self, hash: &RouterHash, now: UnixSeconds) -> Option<Profile> {
+        self.0.history.get(*self.0.slots.get(hash)?, now)
+    }
+    /// The router's profile, and whether selection leaves it out at `at`.
+    pub fn standing(&self, hash: &RouterHash, now: UnixSeconds, at: Instant) -> Standing {
+        self.0
+            .slots
+            .get(hash)
+            .map_or_else(Standing::default, |&s| self.0.history.standing(s, now, at))
+    }
+    /// Records what one tunnel build says about one of its hops. A router
+    /// not in this directory gets no profile.
+    pub(crate) fn observe(&mut self, hash: &RouterHash, now: UnixSeconds, outcome: Outcome) {
+        if let Some(&slot) = self.0.slots.get(hash) {
+            self.0.history.observe(slot, now, outcome);
+            self.0.history.expire(&self.0.columns.hash, now);
+            self.0.rank(slot, now);
+        }
+    }
+    /// Leaves a router that refused a build out of selection for a while,
+    /// by the refusal's class. True when the router went on leave.
+    pub(crate) fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> bool {
+        self.0
+            .slots
+            .get(hash)
+            .is_some_and(|&s| self.0.history.decline(s, at, class))
+    }
+    /// Forget the leaves that have run out by `at`.
+    pub(crate) fn end_leaves(&mut self, at: Instant) {
+        self.0.history.end_leaves(at)
+    }
+    /// Routers on leave as of the last [`Self::end_leaves`].
+    pub(crate) fn on_leave(&self) -> usize {
+        self.0.history.on_leave()
+    }
+    /// A stored profile. One for a router this directory does not hold is
+    /// deleted at the next checkpoint.
+    pub(crate) fn restore_profile(&mut self, row: crate::StoredHistory, now: UnixSeconds) {
+        match self.0.slots.get(&row.hash) {
+            Some(&slot) => {
+                self.0.history.restore(slot, row, now);
+            }
+            None => self.0.history.forget_row(row.hash),
+        }
+    }
+    /// Forgets the profiles past their age or past the most kept.
+    pub(crate) fn expire_profiles(&mut self, now: UnixSeconds) {
+        self.0.history.expire(&self.0.columns.hash, now)
+    }
+    /// The profiles and profile tombstones the next checkpoint writes.
+    pub(crate) fn profile_counts(&self) -> (usize, usize) {
+        self.0.history.change_counts()
+    }
+    /// Adds the changed profiles and their tombstones to `delta`.
+    pub(crate) fn profile_changes(&self, delta: &mut Delta) {
+        self.0.history.changes(&self.0.columns.hash, delta)
+    }
+    /// The profile changes [`Self::profile_changes`] took were handed to
+    /// the writer.
+    pub(crate) fn profiles_saved(&mut self) {
+        self.0.history.saved()
+    }
+    pub(crate) fn retry_profiles(&mut self, written: Vec<RouterHash>, removed: Vec<RouterHash>) {
+        let slots = &self.0.slots;
+        let written: Vec<u32> = written
+            .iter()
+            .filter_map(|h| slots.get(h).copied())
+            .collect();
+        self.0.history.retry(written, removed)
+    }
+    /// Forgets every profile. The store's rows go with the next prune.
+    pub(crate) fn clear_profiles(&mut self) {
+        self.0.history = History::default();
+    }
     /// The routers and tombstones the next checkpoint writes, each at most
     /// [`CHECKPOINT_ROUTERS`].
     pub(crate) fn change_counts(&self) -> (usize, usize) {
@@ -1296,7 +1647,7 @@ impl Directory {
         let mut held = Vec::with_capacity(self.0.taken.len());
         for hash in &self.0.taken {
             if let Some(&slot) = self.0.slots.get(hash)
-                && let Some(charge) = &self.0.columns.bytes[slot as usize]
+                && let Some(charge) = self.0.columns.bytes(slot)
             {
                 held.push(charge.clone());
             }
@@ -1354,11 +1705,11 @@ impl Directory {
         // A record is pinned while its write is in flight, so one still
         // present is still in memory to be written again.
         let (slots, columns) = (&self.0.slots, &self.0.columns);
-        self.0.dirty.extend(written.into_iter().filter(|h| {
-            slots
-                .get(h)
-                .is_some_and(|&s| columns.record[s as usize].is_some())
-        }));
+        self.0.dirty.extend(
+            written
+                .into_iter()
+                .filter(|h| slots.get(h).is_some_and(|&s| columns.held(s).is_some())),
+        );
         for hash in removed {
             if let Some(&slot) = self.0.slots.get(&hash) {
                 // A failed deletion may have left the original durable.
@@ -1372,7 +1723,6 @@ impl Directory {
     pub(crate) fn clear(&mut self) {
         self.0.slots.clear();
         self.0.columns = Columns::default();
-        self.0.cached = 0;
         self.0.hand = 0;
         self.0
             .wanted
@@ -1382,6 +1732,8 @@ impl Directory {
         self.0.occupied.clear();
         self.0.oldest.clear();
         self.0.floodfills = Default::default();
+        self.0.tiers = Default::default();
+        self.0.thresholds = Thresholds::default();
         self.0.current.clear();
         self.0.live.clear();
         self.0.dirty.clear();
@@ -1389,6 +1741,7 @@ impl Directory {
         self.0.taken_removed.clear();
         self.0.lookup.clear();
         self.0.removed.clear();
+        self.0.history = History::default();
     }
 }
 

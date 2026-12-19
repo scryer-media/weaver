@@ -13,8 +13,9 @@ pub struct Settings {
     pub workers: u8,
     pub udp_links: u16,
     pub addresses: u8,
-    /// The most routers the directory holds.
-    pub routers: u32,
+    /// The most routers the directory holds. None fits them to the memory
+    /// budget.
+    pub routers: Option<u32>,
     pub ipv4: bool,
     pub ipv6: bool,
     pub relay: Option<crate::relay::Options>,
@@ -30,7 +31,7 @@ impl Default for Settings {
             workers: crate::worker::DEFAULT_THREADS,
             udp_links: 128,
             addresses: 8,
-            routers: crate::directory::DEFAULT_ROUTERS,
+            routers: None,
             ipv4: true,
             ipv6: false,
             relay: None,
@@ -45,8 +46,9 @@ impl Settings {
             || !budget::valid_memory_mib(self.memory_mib)
             || !(1..=crate::worker::MAX_THREADS).contains(&self.workers)
             || !(1..=64).contains(&self.addresses)
-            || !(crate::directory::MIN_ROUTERS..=crate::directory::MAX_ROUTERS)
-                .contains(&self.routers)
+            || self.routers.is_some_and(|n| {
+                !(crate::directory::MIN_ROUTERS..=crate::directory::MAX_ROUTERS).contains(&n)
+            })
             || !(8..=4000).contains(&self.udp_links)
             || !(8..=2000).contains(&self.limits.links)
             || [self.limits.inbound_kib, self.limits.outbound_kib]
@@ -55,6 +57,10 @@ impl Settings {
                 .any(|k| !(5..=10_000_000).contains(&k))
         {
             return Err(Error::Settings);
+        }
+        if self.routers.is_some() {
+            let budget = Budget::configured(self.memory_mib).map_err(|_| Error::Settings)?;
+            self.routers(&budget)?;
         }
         if let Some(p) = self.relay {
             p.validate()?;
@@ -78,6 +84,11 @@ impl Settings {
             current.stop_after = new.stop_after;
         }
         self == next && next.validate().is_ok()
+    }
+
+    /// The routers the directory holds on `budget`.
+    pub(crate) fn routers(&self, budget: &Budget) -> Result<usize> {
+        crate::directory::routers_for(budget, self.routers).ok_or(Error::Settings)
     }
 
     pub fn socket_ceiling(&self) -> u32 {

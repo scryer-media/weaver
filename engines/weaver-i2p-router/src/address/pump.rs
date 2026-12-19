@@ -6,12 +6,14 @@
 //! destinations. A closed driver or generation change drops all streams.
 
 use super::{
+    datagrams::{self, Outgoing, Ports},
     records::{Keys, Validated},
     sessions::{Crypto, Delivery},
     *,
 };
 use crate::{
     Env,
+    events::DatagramLoss,
     streaming::{Dispatch, Outbound, Streams},
     tunnels::TunnelId,
     worker::Workers,
@@ -21,7 +23,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::{Duration, Instant},
 };
-use weaver_i2p_proto::lease::Lease;
+use weaver_i2p_proto::{lease::Lease, streaming::Local};
 
 #[cfg(test)]
 mod tests;
@@ -113,6 +115,7 @@ struct Sealed {
 struct Refresh {
     reply: bool,
     items: Vec<Outbound>,
+    datagrams: Vec<Outgoing>,
 }
 
 pub(super) struct Pump<E> {
@@ -125,6 +128,9 @@ pub(super) struct Pump<E> {
     // session indices and key material through the job and reply queues.
     crypto: Option<Box<Crypto>>,
     streams: Streams,
+    ports: Ports,
+    // Signs Datagram2 sends. Streams keep their own.
+    signer: Arc<Local>,
     #[cfg(any(test, feature = "test-support"))]
     loopback: bool,
     outbound: watch::Receiver<Arc<Offer>>,
@@ -185,23 +191,28 @@ impl<E: Env + Sync> Pump<E> {
         let work = workers.clone();
         let mut owner = open.endpoint.owner.clone();
         let job = workers.run_wait(generation, 16384, move || {
-            let keys = Keys::generate(&mut env)?;
+            // The address claims its share before the stream table is
+            // sized from it.
+            let crypto = Crypto::new(Keys::generate(&mut env)?, budget.clone())?;
+            let keys = &crypto.keys;
             let streams = Streams::new(
                 keys.destination.clone(),
                 keys.signing.clone(),
                 budget.clone(),
                 work,
                 generation,
-                256,
+                budget.streams_per_address(),
             )
             .map_err(|_| Error::Busy)?;
-            Ok::<_, Error>((env, Crypto::new(keys, budget)?, streams))
+            let signer =
+                Local::new(keys.destination.clone(), &keys.signing).map_err(|_| Error::Busy)?;
+            Ok::<_, Error>((env, crypto, streams, signer))
         });
         let result = tokio::select! {
             _=owner.changed()=>return Err(Error::Unreachable),
             result=job=>result.map_err(|_| Error::Down)?.value,
         };
-        let (env, crypto, mut streams) = match result {
+        let (env, crypto, mut streams, signer) = match result {
             Ok(ready) => ready,
             Err(error) => {
                 let _ = open.reply.send(Err(error));
@@ -227,6 +238,8 @@ impl<E: Env + Sync> Pump<E> {
                 env: Some(env),
                 crypto: Some(Box::new(crypto)),
                 streams,
+                ports: Ports::default(),
+                signer: Arc::new(signer),
                 #[cfg(any(test, feature = "test-support"))]
                 loopback: false,
                 outbound,
@@ -433,8 +446,65 @@ impl<E: Env + Sync> Pump<E> {
                     self.queued += 1;
                 }
             }
+            Command::BindDatagrams {
+                port,
+                incoming,
+                reply,
+            } => {
+                let crypto = self.crypto.as_mut().unwrap();
+                let _ = reply.send(self.ports.bind(port, incoming, &mut crypto.events));
+            }
+            Command::SendDatagram(item) => {
+                let crypto = self.crypto.as_mut().unwrap();
+                if self.ports.sends_from(item.from_port, &mut crypto.events) {
+                    self.send_datagram(item).await?;
+                } else {
+                    self.ports.lost(DatagramLoss::Unbound);
+                }
+                self.report_datagrams();
+            }
         }
         Ok(())
+    }
+
+    fn report_datagrams(&mut self) {
+        let now = self.env.as_ref().unwrap().now();
+        let crypto = self.crypto.as_mut().unwrap();
+        self.ports.report(now, &mut crypto.events);
+    }
+
+    // Like an unpaced stream packet, a datagram to a destination without
+    // a lease set waits for one lookup; it is never resent.
+    async fn send_datagram(&mut self, item: Outgoing) -> Result<()> {
+        let peer = item.peer;
+        let now = seconds(self.env.as_ref().unwrap())?;
+        if self.crypto.as_mut().unwrap().cache.get(peer, now).is_none() {
+            if self.deferred < PENDING && self.request_refresh(peer).await? {
+                self.refresh.get_mut(&peer).unwrap().datagrams.push(item);
+                self.deferred += 1;
+            } else {
+                self.ports.lost(DatagramLoss::Busy);
+            }
+            return Ok(());
+        }
+        let signer = self.signer.clone();
+        let result = self
+            .work(move |crypto, env, now| {
+                let data = item.seal(&signer).map_err(|_| Error::Settings)?;
+                crypto.send_turn(env, peer, Some(&data), now, 0)
+            })
+            .await;
+        match result {
+            Ok(packet) => {
+                self.ports.sent();
+                self.enqueue(packet).await
+            }
+            Err(Error::Down) => Err(Error::Down),
+            Err(_) => {
+                self.ports.lost(DatagramLoss::Unreachable);
+                Ok(())
+            }
+        }
     }
 
     // The output batch can observe a new attachment before the idle
@@ -763,7 +833,9 @@ impl<E: Env + Sync> Pump<E> {
             Input::Lookup(peer, wire) => {
                 let dials = self.waiting.remove(&peer).unwrap_or_default();
                 let deferred = self.refresh.remove(&peer);
-                self.deferred -= deferred.as_ref().map_or(0, |r| r.items.len());
+                self.deferred -= deferred
+                    .as_ref()
+                    .map_or(0, |r| r.items.len() + r.datagrams.len());
                 if dials.is_empty() && deferred.is_none() {
                     return Ok(());
                 };
@@ -795,7 +867,18 @@ impl<E: Env + Sync> Pump<E> {
                         for item in refresh.items {
                             self.transmit(peer, Some(item)).await?;
                         }
+                        for item in refresh.datagrams {
+                            self.send_datagram(item).await?;
+                        }
+                        self.report_datagrams();
                     }
+                } else if let Some(refresh) = deferred
+                    && !refresh.datagrams.is_empty()
+                {
+                    for _ in &refresh.datagrams {
+                        self.ports.lost(DatagramLoss::Unreachable);
+                    }
+                    self.report_datagrams();
                 }
                 for dial in dials {
                     match &result {
@@ -843,6 +926,7 @@ impl<E: Env + Sync> Pump<E> {
                             // In the usual single-clove case, authenticate and
                             // decompress on this worker pass. A signed close or
                             // reset may still require the previous stream key.
+                            let datagrams = datagrams::split(&mut received.data);
                             let decoded = match received.data.as_slice() {
                                 [data] => crate::streaming::Decoded::standalone(
                                     data,
@@ -856,7 +940,7 @@ impl<E: Env + Sync> Pump<E> {
                                 received.data.clear();
                             }
                             let stop = received.reply || decoded.is_none() || bytes > 4096;
-                            frames.push((bytes, Ok((received, decoded, charge))));
+                            frames.push((bytes, Ok((received, decoded, datagrams, charge))));
                             if stop {
                                 break;
                             }
@@ -866,7 +950,7 @@ impl<E: Env + Sync> Pump<E> {
                     .await?;
                 self.buffered = tail;
                 for (bytes, result) in frames {
-                    let (received, decoded, charge) = match result {
+                    let (received, decoded, datagrams, charge) = match result {
                         Ok(item) => item,
                         Err(dropped) => {
                             self.counts.unclassified.discarded(dropped.reason, bytes);
@@ -894,6 +978,21 @@ impl<E: Env + Sync> Pump<E> {
                             .streams
                             .input(self.env.as_mut().unwrap(), received.peer, data)
                             .await;
+                    }
+                    if !datagrams.is_empty() {
+                        let crypto = self.crypto.as_mut().unwrap();
+                        for item in datagrams {
+                            match item {
+                                datagrams::Inbound::Raw(envelope) => self.ports.deliver(
+                                    received.peer,
+                                    envelope,
+                                    &crypto.budget,
+                                    &mut crypto.events,
+                                ),
+                                datagrams::Inbound::Lost(loss) => self.ports.lost(loss),
+                            }
+                        }
+                        self.report_datagrams();
                     }
                     drop(charge);
                     self.finish();
