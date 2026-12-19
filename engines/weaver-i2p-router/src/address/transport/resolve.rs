@@ -72,6 +72,11 @@ impl Resolver {
         self.tags.contains_key(tag)
     }
 
+    /// Whether the record of a referred router is still being fetched.
+    pub(super) fn fetching(&self, hash: RouterHash) -> bool {
+        self.pending.contains_key(&hash) || self.queued.iter().any(|h| h.target == hash)
+    }
+
     pub(super) fn outstanding(&self, hash: RouterHash, serial: u64, now: Instant) -> bool {
         self.pending
             .get(&hash)

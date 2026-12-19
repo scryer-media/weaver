@@ -70,16 +70,25 @@ impl Transport {
         Ok(())
     }
 
-    /// A floodfill sent a lease set that cannot be used, kept as the
-    /// lookup's cause should it fail. The lookup goes on.
+    /// A floodfill sent a lease set that cannot be used. One of a type or
+    /// with keys this router does not support is what every floodfill
+    /// holds, so the lookup asks no further round. One that failed
+    /// verification may be a single floodfill's, so the lookup goes on.
     pub(super) fn refused(&mut self, tag: [u8; 8], refusal: Option<Refusal>, now: Instant) {
         let target = self.lookups[&tag].target;
         let answers = &mut self.batches.get_mut(&target).unwrap().attempt.answers;
-        if refusal.is_some() {
-            answers.rejected = refusal;
-        }
-        self.counts
-            .lease(crate::driver::metrics::LeaseEvent::Invalid, 1);
+        let event = match refusal {
+            Some(refusal @ (Refusal::Format(_) | Refusal::Keys)) => {
+                answers.refused = Some(refusal);
+                crate::driver::metrics::LeaseEvent::Unsupported
+            }
+            Some(refusal @ (Refusal::Invalid | Refusal::Expired)) => {
+                answers.rejected = Some(refusal);
+                crate::driver::metrics::LeaseEvent::Invalid
+            }
+            None => crate::driver::metrics::LeaseEvent::Invalid,
+        };
+        self.counts.lease(event, 1);
         self.negative(tag, &[], now);
     }
 
@@ -100,7 +109,13 @@ impl Transport {
         }
         if batch.tags.is_empty() {
             let attempt = self.take_batch(query.target).attempt;
-            self.retries.push_back((now + RETRY, attempt));
+            // A refused record ends the lookup without another round.
+            let at = if attempt.answers.refused.is_some() {
+                now
+            } else {
+                now + RETRY
+            };
+            self.retries.push_back((at, attempt));
         }
     }
 
@@ -113,8 +128,13 @@ impl Transport {
         excluded: Option<RouterHash>,
     ) -> Result<Vec<RouterHash>> {
         let seconds = u64::from(wall);
+        // For a lookup, floodfills already asked do not take the place of
+        // new ones.
+        let lookup = matches!(attempt.item, Out::Lookup(_));
+        let asked = if lookup { attempt.tried.len() } else { 0 };
+        let window = (8 + asked).min(routing::MAX_RESULTS);
         let mut closest = dir
-            .closest(target.as_bytes(), UnixSeconds(seconds), 8)
+            .closest(target.as_bytes(), UnixSeconds(seconds), window)
             .map_err(|_| Error::Unreachable)?;
         closest.extend(self.resolver.closest(target, seconds));
         closest.extend(
@@ -124,15 +144,36 @@ impl Transport {
                 .copied()
                 .filter(|&hash| self.resolver.key(dir, hash, seconds * 1000).is_some()),
         );
+        if lookup {
+            closest.retain(|hash| !attempt.tried.contains(hash));
+        }
         let mut ranked = routing::closest(target.as_bytes(), seconds, &closest, 16)
             .map_err(|_| Error::Unreachable)?;
         // A sole return gateway can never be a usable candidate. Do
         // this before deciding whether all alternatives were tried.
         ranked.retain(|hash| Some(*hash) != excluded);
-        if ranked.iter().all(|h| attempt.tried.contains(h)) || attempt.tried.len() >= 15 {
+        // A lookup never asks a floodfill twice, as i2pd's and Java's
+        // exclusion sets. A publication starts over once all were asked.
+        if !lookup
+            && (ranked.iter().all(|h| attempt.tried.contains(h)) || attempt.tried.len() >= 15)
+        {
             attempt.tried.clear();
         }
         ranked.retain(|hash| !attempt.tried.contains(hash));
+        if lookup && ranked.is_empty() {
+            // Before anything was sent, wait for floodfills to be known.
+            // After, wait for a referral still being fetched, else end
+            // with what the floodfills said.
+            let fetching = attempt
+                .referrals
+                .iter()
+                .any(|&hash| self.resolver.fetching(hash));
+            return Err(if fetching || !attempt.answers.sent {
+                Error::Unreachable
+            } else {
+                Error::Open(attempt.answers.cause())
+            });
+        }
         Ok(ranked)
     }
 

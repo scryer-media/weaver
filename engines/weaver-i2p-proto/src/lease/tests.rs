@@ -113,6 +113,28 @@ fn prefer_any_supported_hybrid_even_when_listed_last() {
 }
 
 #[test]
+fn an_elgamal_key_beside_x25519_is_skipped_and_alone_is_refused() {
+    let signer = Ed25519KeyPair::from_seed_unchecked(&MASTER).unwrap();
+    // The first key, the hybrid one, becomes a 256 byte ElGamal key.
+    let elgamal = [&[0, 0, 1, 0][..], &[5; 256]].concat();
+    let mut both = record(false);
+    both.splice(402..438, elgamal.iter().copied());
+    resign(&mut both, &signer);
+    let parsed = LeaseSet::parse(&both).unwrap().verify(NOW).unwrap();
+    assert_eq!(parsed.preferred().kem, None);
+    assert_eq!(parsed.preferred().public, [1; 32]);
+    assert_eq!(parsed.keys().count(), 1);
+    let mut alone = record(false);
+    alone[401] = 1;
+    alone.splice(402..474, elgamal.iter().copied());
+    resign(&mut alone, &signer);
+    assert_eq!(
+        LeaseSet::parse(&alone).and_then(|r| r.verify(NOW)).err(),
+        Some(Error::Keys)
+    );
+}
+
+#[test]
 fn checks_both_signatures_and_expiration_of_offline_key() {
     let master = Ed25519KeyPair::from_seed_unchecked(&MASTER).unwrap();
     let temporary = Ed25519KeyPair::from_seed_unchecked(&[34; 32]).unwrap();

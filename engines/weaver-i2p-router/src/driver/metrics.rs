@@ -418,6 +418,9 @@ pub struct LeaseSets {
     pub not_found: u64,
     /// A floodfill sent a lease set that failed verification.
     pub invalid: u64,
+    /// A floodfill sent a lease set of a type or with keys this router
+    /// does not support.
+    pub unsupported: u64,
     /// Queries still unanswered when their round ended.
     pub timed_out: u64,
     /// Lookups given up after their last round.
@@ -652,6 +655,7 @@ pub(crate) enum LeaseEvent {
     Found,
     NotFound,
     Invalid,
+    Unsupported,
     TimedOut,
     LookupFailed,
     PublishSent,
@@ -725,7 +729,7 @@ pub(crate) struct AddressBytes {
     pub(crate) unclassified: Totals,
     stream_resend_bytes: AtomicU64,
     // Indexed by `LeaseEvent`.
-    lease_sets: [AtomicU64; 9],
+    lease_sets: [AtomicU64; 10],
     // Indexed by `StreamEvent`.
     stream_events: [AtomicU64; 14],
     first_answer: [AtomicU64; FIRST_ANSWER_BOUNDS.len() + 1],
@@ -776,6 +780,7 @@ impl AddressBytes {
             found: at(LeaseEvent::Found),
             not_found: at(LeaseEvent::NotFound),
             invalid: at(LeaseEvent::Invalid),
+            unsupported: at(LeaseEvent::Unsupported),
             timed_out: at(LeaseEvent::TimedOut),
             lookups_failed: at(LeaseEvent::LookupFailed),
             publishes_sent: at(LeaseEvent::PublishSent),

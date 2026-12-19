@@ -674,8 +674,12 @@ async fn publication_retries_new_peers_and_rejects_late_acknowledgements() {
 async fn retries_use_fresh_credentials_and_skip_the_return_gateway() {
     let mut f = Fixture::new().await;
     f.dir.direct(Hop::new(32).record).unwrap();
+    for n in 40..52 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
     let peer = DestHash::new([77; 32]);
     let mut seen: HashSet<_> = f.launch(peer).into_iter().collect();
+    let mut asked: HashSet<_> = seen.iter().map(|t| f.addr.lookups[t].router).collect();
     for _ in 1..5 {
         f.sim.advance(ATTEMPT);
         f.addr.expire(f.env.now()).unwrap();
@@ -684,6 +688,8 @@ async fn retries_use_fresh_credentials_and_skip_the_return_gateway() {
         }
         for tag in &f.addr.batches[&peer].tags {
             assert!(seen.insert(*tag));
+            // A floodfill that did not answer is not asked again.
+            assert!(asked.insert(f.addr.lookups[tag].router));
         }
     }
     f.sim.advance(ATTEMPT);
@@ -692,6 +698,120 @@ async fn retries_use_fresh_credentials_and_skip_the_return_gateway() {
     assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
     assert!(f.addr.lookup_deadlines.is_empty());
     assert_eq!(f.addr.port.input.capacity(), PENDING - 1);
+}
+
+fn negative(target: DestHash, from: RouterHash, referred: &[RouterHash]) -> Vec<u8> {
+    let mut reply = target.as_bytes().to_vec();
+    reply.push(referred.len() as u8);
+    for hash in referred {
+        reply.extend(hash.as_bytes());
+    }
+    reply.extend(from.as_bytes());
+    reply
+}
+
+impl Fixture {
+    /// Lookup results, and the pump's own input, kept open so the pump
+    /// keeps running.
+    fn results(&mut self) -> (mpsc::Receiver<Input>, mpsc::Sender<Input>) {
+        let (tx, rx) = mpsc::channel(4);
+        (rx, std::mem::replace(&mut self.addr.port.input, tx))
+    }
+
+    fn refuse_all(&mut self, target: DestHash) {
+        let Some(batch) = self.addr.batches.get(&target) else {
+            return;
+        };
+        for tag in batch.tags.clone() {
+            let from = self.addr.lookups[&tag].router;
+            let reply = negative(target, from, &[]);
+            self.answer(tag, message(MessageType::DatabaseSearchReply, &reply))
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_floodfill_that_answered_not_found_is_not_asked_again() {
+    let mut f = Fixture::new().await;
+    let (mut results, _pump) = f.results();
+    let target = DestHash::new([67; 32]);
+    f.launch(target);
+    f.refuse_all(target);
+    assert_eq!(f.addr.counts.lease_sets().not_found, PARALLEL as u64);
+    f.sim.advance(RETRY);
+    f.addr.expire(f.env.now()).unwrap();
+    // Every floodfill known was asked: the lookup ends, with its cause.
+    assert!(f.next().is_none());
+    assert!(matches!(
+        results.try_recv(),
+        Ok(Input::Lookup(t, Err(Error::Open(Unreached::NotFound)))) if t == target
+    ));
+    assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
+}
+
+#[tokio::test]
+async fn a_lease_set_two_referrals_away_is_found() {
+    let mut f = Fixture::new().await;
+    let (mut results, _pump) = f.results();
+    let (target, wire) = signed_lease(&mut f.env);
+    f.launch(target);
+    let (near, nearest) = (Hop::new(63), Hop::new(64));
+    for referred in [&near, &nearest] {
+        let hash = referred.record.hash();
+        let tag = f.addr.batches[&target].tags[0];
+        let from = f.addr.lookups[&tag].router;
+        let reply = negative(target, from, &[hash]);
+        f.answer(tag, message(MessageType::DatabaseSearchReply, &reply))
+            .unwrap();
+        // The referred router's record is asked of the floodfill that
+        // named it, then the referred router is asked.
+        let probe = f.next().unwrap();
+        assert!(matches!(probe.delivery, Delivery::Router(h) if h == from));
+        let store = referred.store();
+        f.probe_answer(hash, message(MessageType::DatabaseStore, &store))
+            .unwrap();
+        f.verified().await;
+        f.refuse_all(target);
+        f.sim.advance(RETRY);
+        f.addr.expire(f.env.now()).unwrap();
+        let ask = f.next().unwrap();
+        assert!(matches!(ask.delivery, Delivery::Router(h) if h == hash));
+        assert!(f.next().is_none());
+    }
+    let tag = f.addr.batches[&target].tags[0];
+    let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
+    f.answer(tag, store).unwrap();
+    f.verified().await;
+    assert_eq!(f.addr.counts.lease_sets().found, 1);
+    assert!(matches!(results.try_recv(), Ok(Input::Lookup(t, Ok(_))) if t == target));
+}
+
+#[tokio::test]
+async fn an_unsupported_lease_set_type_ends_the_lookup_at_once() {
+    let mut f = Fixture::new().await;
+    for n in 40..44 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let (mut results, _pump) = f.results();
+    let (target, wire) = signed_lease(&mut f.env);
+    let tags = f.launch(target);
+    let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
+    let mut legacy = store.payload.to_vec();
+    // The store's type: an original LeaseSet.
+    legacy[32] = (legacy[32] & !15) | 1;
+    f.answer(tags[0], message(MessageType::DatabaseStore, &legacy))
+        .unwrap();
+    assert_eq!(f.addr.counts.lease_sets().unsupported, 1);
+    f.refuse_all(target);
+    f.addr.expire(f.env.now()).unwrap();
+    // More floodfills are known, but none is asked.
+    assert!(f.next().is_none());
+    assert!(matches!(
+        results.try_recv(),
+        Ok(Input::Lookup(t, Err(Error::Open(Unreached::Refused(Refusal::Format(1)))))) if t == target
+    ));
+    assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
 }
 
 fn packet(budget: &Budget, id: u32) -> Out {

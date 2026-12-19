@@ -160,13 +160,15 @@ struct Attempt {
 struct Answers {
     sent: bool,
     not_found: bool,
+    // A record no floodfill can improve on: it ends the lookup.
+    refused: Option<Refusal>,
     // A record one floodfill sent that failed verification.
     rejected: Option<Refusal>,
 }
 
 impl Answers {
     fn cause(self) -> Unreached {
-        match (self.rejected, self.not_found, self.sent) {
+        match (self.refused.or(self.rejected), self.not_found, self.sent) {
             (Some(refusal), _, _) => Unreached::Refused(refusal),
             (None, true, _) => Unreached::NotFound,
             (None, false, true) => Unreached::NoReply,
@@ -779,13 +781,14 @@ impl Transport {
         // Queue and memory pressure must not strand a coalesced lookup.
         // Retain a failed completion too, until the pump can receive it.
         if let Out::Lookup(_) = attempt.item
-            && (now >= attempt.until || attempt.tries >= 5)
+            && (now >= attempt.until || attempt.tries >= 5 || attempt.answers.refused.is_some())
         {
             let cause = attempt.answers.cause();
             return self.give_up(attempt, cause, now);
         }
         match self.prepare(pool, dir, env, &mut attempt) {
             Ok(packet) => Ok(Some(packet)),
+            Err(Error::Open(cause)) => self.give_up(attempt, cause, now),
             Err(error) => {
                 self.retries.push_back((now + RETRY, attempt));
                 // A retryable attempt owns its timer. Reporting that error
@@ -942,11 +945,18 @@ impl Transport {
                 }
                 MessageType::DatabaseStore => {
                     let record = inner.payload.get(37..).ok_or(Error::Unreachable)?;
-                    if record.len() > lease::MAX_BYTES
-                        || inner.payload[32] & 15 != 3
-                        || inner.payload[33..37] != [0; 4]
-                    {
+                    if record.len() > lease::MAX_BYTES || inner.payload[33..37] != [0; 4] {
                         return Err(Error::Unreachable);
+                    }
+                    // A lease set this router cannot use answers the lookup:
+                    // the floodfills hold it, and the others hold the same.
+                    let kind = inner.payload[32] & 15;
+                    if kind != 3 {
+                        self.refused(tag, Some(Refusal::Format(kind)), env.now());
+                        self.counts
+                            .directory
+                            .received(msg.payload.len() + Header::Standard.size());
+                        return Ok(());
                     }
                     self.resolver.validate(
                         (

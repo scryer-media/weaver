@@ -204,6 +204,7 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         ("found", leases.found),
         ("not_found", leases.not_found),
         ("invalid", leases.invalid),
+        ("unsupported", leases.unsupported),
         ("timed_out", leases.timed_out),
         ("given_up", leases.lookups_failed),
     ] {

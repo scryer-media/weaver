@@ -58,6 +58,7 @@ pub(super) fn sample_i2p() -> Snapshot {
             found: 242,
             not_found: 243,
             invalid: 244,
+            unsupported: 240,
             timed_out: 245,
             lookups_failed: 246,
             publishes_sent: 247,
@@ -358,6 +359,7 @@ lease_set_lookups_total{result="sent"} 241
 lease_set_lookups_total{result="found"} 242
 lease_set_lookups_total{result="not_found"} 243
 lease_set_lookups_total{result="invalid"} 244
+lease_set_lookups_total{result="unsupported"} 240
 lease_set_lookups_total{result="timed_out"} 245
 lease_set_lookups_total{result="given_up"} 246
 lease_set_publishes_total{result="sent"} 247
