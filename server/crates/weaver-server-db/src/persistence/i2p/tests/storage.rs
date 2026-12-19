@@ -21,11 +21,11 @@ fn record(n: u32) -> StoredRouter {
     // under database compression.
     let mut seed = u64::from(n) + 1;
     let mut bytes = vec![0; ROUTER_INFO_MAX];
-    for chunk in bytes.chunks_exact_mut(8) {
+    for chunk in bytes.as_chunks_mut::<8>().0 {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
-        chunk.copy_from_slice(&seed.to_be_bytes());
+        *chunk = seed.to_be_bytes();
     }
     StoredRouter {
         hash: hash(n),

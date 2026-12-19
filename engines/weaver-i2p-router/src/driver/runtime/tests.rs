@@ -277,6 +277,13 @@ async fn blocked_router_rejects_queued_opens_and_a_new_source_starts_a_fresh_gen
         handle.open_address(Default::default()).await,
         Err(address::Error::Down)
     ));
+    // The new generation is bootstrapping from the new source, and its own
+    // handle queues an open instead of refusing it as the old one does.
+    let state = control.diagnostics().borrow().state;
+    assert!(!matches!(state, State::Blocked(_)), "{state:?}");
+    let mut fresh = Box::pin(control.handle().open_address(Default::default()));
+    assert!(futures::poll!(&mut fresh).is_pending());
+    drop(fresh);
     control.shutdown().await.unwrap();
 }
 
@@ -579,6 +586,7 @@ async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() 
     }
     assert!(!transit.available(Priority::Transit));
     let mut bytes = 0;
+    let (mut local, mut relayed) = (0, 0);
     for (tag, count) in [(1, 16), (0xff, 1), (2, 1)] {
         if tag == 2 {
             // The previous transit frame spent the remaining share.
@@ -603,8 +611,16 @@ async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() 
         received.unwrap();
         bytes += (18 + count * 1040) as u64;
         assert_eq!(active.tcp.sent_bytes() - before, bytes);
+        if tag == 0xff {
+            relayed += count;
+        } else {
+            local += count;
+        }
     }
-    eprintln!("NTCP2 wire_bytes={bytes} local_messages=17 transit_messages=1 local_wait_frames=0");
+    // Three frames: all sixteen own messages, the one transit message the
+    // share allowed, then the last own message without waiting for more.
+    assert_eq!((local, relayed), (17, 1));
+    assert_eq!(bytes, 3 * 18 + 18 * 1040);
 }
 
 #[tokio::test]
@@ -634,11 +650,20 @@ async fn driver_yields_by_time_and_work_and_coalesces_idle_maintenance() {
     state.turn.left = 64;
     state.turn.until = start;
     assert!(futures::poll!(Box::pin(state.turn.spend(&clock, 1))).is_pending());
-    for n in 0..3600 {
-        let now = start + Duration::from_secs(n);
-        state.last_timer = Some(now);
-        assert_eq!(state.timer(Some(now)), Some(now + Duration::from_secs(1)));
-    }
+    // While idle, a timer due sooner than a second after the last one
+    // waits for that second; one due later keeps its own time.
+    let second = Duration::from_secs(1);
+    let last = start + Duration::from_secs(10);
+    state.last_timer = Some(last);
+    assert_eq!(state.timer(Some(start)), Some(last + second));
+    assert_eq!(state.timer(Some(last)), Some(last + second));
+    let later = last + Duration::from_secs(5);
+    assert_eq!(state.timer(Some(later)), Some(later));
+    // The floor follows the last timer, not the first.
+    let moved = last + Duration::from_secs(30);
+    state.last_timer = Some(moved);
+    assert_eq!(state.timer(Some(later)), Some(moved + second));
+    assert!(state.timer(None).is_none());
     state.idle = None;
     assert_eq!(state.timer(Some(start)), Some(start));
     assert!(state.timer(None).is_none());
