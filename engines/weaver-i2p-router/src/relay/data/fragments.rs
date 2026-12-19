@@ -114,17 +114,27 @@ impl Table {
         entry
     }
 
+    // Whether one more assembly needs index bytes the class does not have.
+    fn index_short(&self, budget: &Budget) -> bool {
+        let need = self.entries.len() + 1;
+        let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
+        need > have && budget.free(Class::Relay) < (need - have) * INDEX_BYTES
+    }
+
     fn grow_index(&mut self, budget: &Budget) -> Result<()> {
         let need = self.entries.len() + 1;
         let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
         if need <= have {
             return Ok(());
         }
-        let step = need.next_multiple_of(INDEX_STEP).min(self.limit.max(need));
-        let more = match budget.charge(Class::Relay, (step - have) * INDEX_BYTES) {
-            Ok(more) => more,
-            Err(_) => budget.charge(Class::Relay, (need - have) * INDEX_BYTES)?,
+        // A whole step when the class has it, else the one entry.
+        let step = need.next_multiple_of(INDEX_STEP).min(self.limit.max(need)) - have;
+        let entries = if budget.free(Class::Relay) >= step * INDEX_BYTES {
+            step
+        } else {
+            need - have
         };
+        let more = budget.charge(Class::Relay, entries * INDEX_BYTES)?;
         match &mut self.index {
             Some(index) => index.merge(more)?,
             None => self.index = Some(more),
@@ -208,11 +218,8 @@ impl Table {
         }
         // With the class short, the oldest assembly makes room, as for
         // its buffers.
-        while let Err(error) = self.grow_index(budget) {
-            if !self.evict(None) {
-                return Err(error);
-            }
-        }
+        while self.index_short(budget) && self.evict(None) {}
+        self.grow_index(budget)?;
         let metadata = size_of::<Assembly>() + 192;
         let permit = self.charge(budget, metadata, None)?;
         let piece = self.charge(budget, piece_size, None)?;

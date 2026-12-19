@@ -856,11 +856,17 @@ impl Records {
                 control,
             ))
         };
-        let step = need.next_multiple_of(ROW_STEP).min(self.limit.max(need));
-        let (more, control) = match take(step - have) {
-            Ok(both) => both,
-            Err(_) => take(need - have)?,
+        // A whole step when the class has it, else the one row, so a
+        // short class counts no refusal for the step.
+        let step = need.next_multiple_of(ROW_STEP).min(self.limit.max(need)) - have;
+        let rows = if self.budget.free(Class::Directory) >= step * ROW_BYTES
+            && self.budget.free(Class::Control) >= step * per_router
+        {
+            step
+        } else {
+            need - have
         };
+        let (more, control) = take(rows)?;
         for (held, more) in [(&mut self.rows, more), (&mut self.recovery_rows, control)] {
             match held {
                 Some(held) => held.merge(more)?,

@@ -450,16 +450,14 @@ impl Pool {
         if need <= have {
             return Ok(());
         }
-        let step = need.next_multiple_of(PATH_STEP).min(self.limit.max(need));
-        let more = match self
-            .budget
-            .charge(Class::Control, (step - have) * PATH_BYTES)
-        {
-            Ok(more) => more,
-            Err(_) => self
-                .budget
-                .charge(Class::Control, (need - have) * PATH_BYTES)?,
+        // A whole step when the class has it, else the one path.
+        let step = need.next_multiple_of(PATH_STEP).min(self.limit.max(need)) - have;
+        let paths = if self.budget.free(Class::Control) >= step * PATH_BYTES {
+            step
+        } else {
+            need - have
         };
+        let more = self.budget.charge(Class::Control, paths * PATH_BYTES)?;
         match &mut self.paths {
             Some(paths) => paths.merge(more)?,
             None => self.paths = Some(more),
