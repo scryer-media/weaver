@@ -545,8 +545,19 @@ impl<E: Env + Sync> Pump<E> {
         {
             return Err(Error::Unreachable);
         }
-        let mut packet =
-            crypto.send(env, peer, data.as_ref().map(|item| item.data.as_ref()), now)?;
+        // A paced packet carries its path. An unpaced resend moves on to
+        // the next lease and tunnel.
+        let turn = match (&dispatch, &data) {
+            (None, Some(item)) => item.turn,
+            _ => 0,
+        };
+        let mut packet = crypto.send_turn(
+            env,
+            peer,
+            data.as_ref().map(|item| item.data.as_ref()),
+            now,
+            turn,
+        )?;
         if let Some(token) = dispatch {
             packet.via = Some(token.path.via);
             packet.gateway = token.path.lease;

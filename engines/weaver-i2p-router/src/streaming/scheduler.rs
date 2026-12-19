@@ -172,14 +172,16 @@ impl Scheduler {
     ) -> std::result::Result<(Path, dispatch::Permit), Option<Instant>> {
         let active = flow.lane.path;
         let old = active.or(flow.lane.parked);
-        pacing.route(
-            &mut flow.lane,
-            flow.peer,
-            &routes,
-            flow.tx.empty(),
-            flow.id,
-            now,
-        );
+        // A timeout of a packet sent wholly on the current path is the
+        // evidence that moves an unanswered stream to the next path.
+        let flight = if repair.is_some_and(|r| !r.gap && r.losses(&flow.tx) == [true; 2]) {
+            pacing::Flight::TimedOut
+        } else if flow.tx.empty() {
+            pacing::Flight::Drained
+        } else {
+            pacing::Flight::Open
+        };
+        pacing.route(&mut flow.lane, flow.peer, &routes, flight, flow.id, now);
         let Some(path) = flow.lane.path else {
             return Err(self.park(flow, routes.local, now));
         };

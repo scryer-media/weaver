@@ -153,3 +153,19 @@ async fn cancelling_a_worker_wait_keeps_the_request_and_retrying_a_failed_lookup
     addr.closed().await;
     assert!(addr.is_closed());
 }
+
+#[test]
+fn an_unpaced_resend_takes_each_live_outbound_tunnel_before_any_twice() {
+    let ids = [7, 8, 9].map(TunnelId::fixture);
+    let dead = ids[2];
+    let picks: Vec<_> = (0..4)
+        .map(|turn| {
+            choose(&ids, u32::MAX / 2, turn, |id| id != dead)
+                .unwrap()
+                .get()
+                .get()
+        })
+        .collect();
+    // The first pick, then each turn after it, skipping the dead tunnel.
+    assert_eq!(picks, [8, 7, 7, 8]);
+}

@@ -104,6 +104,8 @@ pub(super) struct Delivery {
     pub via: Option<crate::tunnels::TunnelId>,
     pub receipt: Option<crate::streaming::Receipt>,
     pub gateway: Lease,
+    // Resends so far of an unpaced packet; it picks the outbound tunnel.
+    pub turn: u8,
     pub wire: crate::tunnels::Standard,
 }
 
@@ -500,6 +502,7 @@ impl Crypto {
                 .is_some_and(|p| p.keys.contains(&state.remote))
     }
 
+    #[cfg(test)]
     pub fn send(
         &mut self,
         env: &mut impl Env,
@@ -507,10 +510,23 @@ impl Crypto {
         data: Option<&[u8]>,
         now: u32,
     ) -> Result<Delivery> {
+        self.send_turn(env, peer, data, now, 0)
+    }
+
+    /// As `send`, for the `turn`th resend of an unpaced packet: it takes
+    /// the lease and outbound tunnel `turn` places after the first pick.
+    pub fn send_turn(
+        &mut self,
+        env: &mut impl Env,
+        peer: DestHash,
+        data: Option<&[u8]>,
+        now: u32,
+        turn: u8,
+    ) -> Result<Delivery> {
         self.expire(now);
         let target = self.cache.get(peer, now).ok_or(Error::Unreachable)?;
         let seed = u32::from_be_bytes(*self.keys.hash.as_bytes().first_chunk().unwrap());
-        let gateway = target.gateway(now, seed)?;
+        let gateway = target.gateway(now, seed, turn)?;
         let remote = target.preferred;
         let local = target.local;
         let slot = self.by_peer.get(&peer).and_then(|slots| {
@@ -670,6 +686,7 @@ impl Crypto {
             via: None,
             receipt: None,
             gateway,
+            turn,
             wire,
         })
     }
@@ -957,7 +974,7 @@ mod tests {
             let update = a.send(&mut env, target, None, NOW + 1).unwrap();
             assert!(b.receive(parse(&update), NOW + 1).unwrap().reply);
             let peer = b.cache.get(source, NOW + 1).unwrap();
-            assert_eq!(peer.gateway(NOW + 1, 0).unwrap().tunnel, 11);
+            assert_eq!(peer.gateway(NOW + 1, 0, 0).unwrap().tunnel, 11);
             assert_eq!(peer.preferred.kem, Some(kem));
             let public = lease::LeaseSet::parse(&a.local)
                 .unwrap()

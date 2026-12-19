@@ -834,6 +834,7 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
     let message = |n| Outbound {
         peer: pair.b.local.hash(),
         data: Bytes::from(vec![n]),
+        turn: 0,
         _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
     };
     let mut tx = SendWindow::new();
@@ -888,6 +889,7 @@ fn delayed_ack_uses_the_measured_rtt_with_a_floor_and_ceiling() {
             Outbound {
                 peer: pair.b.local.hash(),
                 data: Bytes::new(),
+                turn: 0,
                 _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
             },
             start,
@@ -912,6 +914,7 @@ fn a_repaired_flight_is_credited_once_and_does_not_delay_the_next_flight() {
     let message = |len| Outbound {
         peer: pair.b.local.hash(),
         data: Bytes::from(vec![0; len]),
+        turn: 0,
         _charge: Arc::new(pair.budget.charge(Class::Streams, len).unwrap()),
     };
     let ack = |seq| Packet {
@@ -951,6 +954,7 @@ fn burst_loss_recovers_all_holes_and_backs_off_once() {
                 Outbound {
                     peer: pair.b.local.hash(),
                     data: Bytes::from(vec![n]),
+                    turn: 0,
                     _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
                 },
                 now,
@@ -989,6 +993,7 @@ fn selective_acks_unlink_retries_across_window_wrap() {
             Outbound {
                 peer: pair.b.local.hash(),
                 data: Bytes::from(n.to_be_bytes().to_vec()),
+                turn: 0,
                 _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
             },
             now,
@@ -1845,4 +1850,91 @@ async fn a_packet_ahead_of_a_hole_refused_for_memory_hands_over_the_held_chunks(
         .await
         .unwrap();
     assert!(poll_read(&mut right, &wakes, BLOCK).is_pending());
+}
+
+#[tokio::test]
+async fn unanswered_timeouts_walk_the_leases_and_tunnels_then_stay_on_the_one_that_answers() {
+    // Lease numbers vary the pacer's tie order.
+    for k in 0..16 {
+        walk_leases([1 + 7 * k, 101 + 13 * k, 5001 + 29 * k]).await;
+    }
+}
+
+async fn walk_leases(tunnels: [u32; 3]) {
+    use crate::tunnels::TunnelId;
+    use weaver_i2p_proto::lease::Lease;
+
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    let via = [4, 5].map(TunnelId::fixture);
+    let leases: [Lease; 3] = std::array::from_fn(|n| Lease {
+        gateway: crate::RouterHash::new([30 + n as u8; 32]),
+        tunnel: tunnels[n],
+        expires: 600,
+    });
+    let grants = via.map(|id| (id, 4000));
+    left.write_all(b"lost").await.unwrap();
+    // Each send of the packet, by tunnel and lease.
+    let mut paths = Vec::new();
+    loop {
+        let next = pair
+            .a
+            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap();
+        let Some((packet, token)) = next else {
+            // The pacer spaces a repair after a loss.
+            pair.sim
+                .advance(pair.a.next_deadline().unwrap() - pair.env.now());
+            continue;
+        };
+        let token = token.unwrap();
+        paths.push((token.path.via.get().get(), token.path.lease.tunnel));
+        token.sent(pair.env.now());
+        // Only the third lease delivers.
+        if paths.len() == 3 {
+            pair.b
+                .input(&mut pair.env, pair.a.local.hash(), packet.data)
+                .await
+                .unwrap();
+            break;
+        }
+        // Arm the timer from the completion, then let it fire.
+        let idle = pair
+            .a
+            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap();
+        assert!(idle.is_none());
+        pair.sim
+            .advance(pair.a.next_deadline().unwrap() - pair.env.now());
+    }
+    let tunnels: HashSet<_> = paths.iter().map(|p| p.0).collect();
+    let tried: HashSet<_> = paths.iter().map(|p| p.1).collect();
+    assert_eq!((tunnels.len(), tried.len()), (2, 3), "{paths:?}");
+    assert!(paths.windows(2).all(|w| w[0].0 != w[1].0));
+    let mut read = [0; 4];
+    right.read_exact(&mut read).await.unwrap();
+    pair.sim.advance(ACK_DELAY);
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    // The answered path is kept for the next data.
+    left.write_all(b"next").await.unwrap();
+    let token = loop {
+        let next = pair
+            .a
+            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap();
+        match next {
+            Some((_, token)) => break token.unwrap(),
+            // The pacer spaces the next packet after the repairs.
+            None => pair
+                .sim
+                .advance(pair.a.next_deadline().unwrap() - pair.env.now()),
+        }
+    };
+    assert_eq!(
+        (token.path.via.get().get(), token.path.lease.tunnel),
+        paths[2]
+    );
 }

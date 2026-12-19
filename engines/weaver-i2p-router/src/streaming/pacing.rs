@@ -419,6 +419,16 @@ pub(super) struct Pacing {
     clocks: GrantClocks,
 }
 
+/// What a stream's send window holds when it is routed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Flight {
+    /// Nothing outstanding.
+    Drained,
+    Open,
+    /// Resending a packet that timed out on the current path.
+    TimedOut,
+}
+
 #[derive(Default)]
 pub(super) struct Lane {
     #[cfg(test)]
@@ -433,6 +443,8 @@ pub(super) struct Lane {
     adjacent: Option<(Instant, u8)>,
     pub coalesce_until: Option<Instant>,
     pub repairing_since: Option<Instant>,
+    // An ACK has advanced since this path was chosen.
+    answered: bool,
     // This stream's delivery over the current interval, and the growth
     // it has given each of its meters in that interval.
     delivery: Option<(Instant, u64)>,
@@ -466,6 +478,7 @@ impl Lane {
 
     fn progress(&mut self) {
         self.repairing_since = None;
+        self.answered = true;
         // A probe wait has no place in either queue. Real reservations
         // must keep their position even when an ACK arrives early.
         if self.booked == [None; 2] {
@@ -557,21 +570,27 @@ impl Pacing {
                 wall,
                 grants: &[],
             },
-            false,
+            Flight::Open,
             seed,
             now,
         );
     }
 
+    /// After a timeout of a packet sent on the current path, with no
+    /// answer since that path was chosen, take the next live lease and the
+    /// next outbound tunnel in order, as i2pd moves a stream on its
+    /// resends (`Stream::HandleResendTimer`): each is tried before any
+    /// twice. A single lease or tunnel is kept.
     pub fn route(
         &mut self,
         lane: &mut Lane,
         peer: DestHash,
         routes: &scheduler::Routes<'_>,
-        drained: bool,
+        flight: Flight,
         seed: u32,
         now: Instant,
     ) {
+        let drained = flight == Flight::Drained;
         debug_assert!(lane.peer.is_none_or(|known| known == peer));
         lane.peer = Some(peer);
         let local = routes.local;
@@ -588,7 +607,11 @@ impl Pacing {
         // flights, when we have neither outstanding data nor a booking.
         let spread =
             drained && !stalled && lane.reserved.is_none() && (local.len() > 1 || remote.len() > 1);
-        if !stalled
+        let rotated = old
+            .filter(|_| flight == Flight::TimedOut && !lane.answered)
+            .and_then(|path| Self::rotation(path, local, remote, routes.wall));
+        if rotated.is_none()
+            && !stalled
             && !spread
             && let Some(path) = old
             && local.contains(&path.via)
@@ -614,17 +637,22 @@ impl Pacing {
             });
             (!prefer, load, tie)
         };
-        let via = local
-            .iter()
-            .copied()
-            .min_by_key(|&id| key(Hop::Local(id), 0, id.get().get() ^ seed));
-        let lease = remote.iter().copied().filter(live).min_by_key(|l| {
-            key(
-                Hop::Remote(peer, l.gateway, l.tunnel),
-                1,
-                l.tunnel ^ seed.rotate_left(16),
-            )
-        });
+        let (via, lease) = match rotated {
+            Some((via, lease)) => (Some(via), Some(lease)),
+            None => (
+                local
+                    .iter()
+                    .copied()
+                    .min_by_key(|&id| key(Hop::Local(id), 0, id.get().get() ^ seed)),
+                remote.iter().copied().filter(live).min_by_key(|l| {
+                    key(
+                        Hop::Remote(peer, l.gateway, l.tunnel),
+                        1,
+                        l.tunnel ^ seed.rotate_left(16),
+                    )
+                }),
+            ),
+        };
         let (Some(via), Some(lease)) = (via, lease) else {
             let parked = old.or(lane.parked);
             self.release(lane);
@@ -650,6 +678,28 @@ impl Pacing {
         }
         self.release(lane);
         lane.path = Some(path);
+        lane.answered = false;
+    }
+
+    // The tunnel and live lease after the current ones, in list order.
+    // None when the current path is no longer offered.
+    fn rotation(
+        path: Path,
+        local: &[TunnelId],
+        remote: &[Lease],
+        wall: u32,
+    ) -> Option<(TunnelId, Lease)> {
+        let at = local.iter().position(|&id| id == path.via)?;
+        let via = local[(at + 1) % local.len()];
+        let at = remote
+            .iter()
+            .position(|l| l.gateway == path.lease.gateway && l.tunnel == path.lease.tunnel)?;
+        let lease = remote[at + 1..]
+            .iter()
+            .chain(&remote[..=at])
+            .copied()
+            .find(|l| l.expires > wall)?;
+        Some((via, lease))
     }
 
     #[cfg(test)]
@@ -1024,17 +1074,17 @@ mod tests {
             grants: &[],
             wall: 0,
         };
-        pacing.route(&mut lanes[0], PEER, &routes, false, 42, now);
+        pacing.route(&mut lanes[0], PEER, &routes, Flight::Open, 42, now);
         assert!(lanes[0].hops().unwrap() == old);
         lanes[1].reserved = Some(now + INTERVAL);
-        pacing.route(&mut lanes[1], PEER, &routes, true, 42, now);
+        pacing.route(&mut lanes[1], PEER, &routes, Flight::Drained, 42, now);
         assert!(lanes[1].hops().unwrap() == old);
-        pacing.route(&mut lanes[2], PEER, &routes, true, 42, now);
+        pacing.route(&mut lanes[2], PEER, &routes, Flight::Drained, 42, now);
         assert_eq!(lanes[2].path.unwrap().lease, remote[1]);
         assert!(lanes[2].path.unwrap().via == local[1]);
         for lane in &mut lanes[..2] {
             lane.reserved = None;
-            pacing.route(lane, PEER, &routes, true, 42, now);
+            pacing.route(lane, PEER, &routes, Flight::Drained, 42, now);
             assert!(lane.hops().unwrap() == old);
         }
         assert_eq!(pacing.meters[&old[1]].users, 2);
@@ -1632,7 +1682,7 @@ mod tests {
                     grants: &[],
                     wall: 0,
                 };
-                pacing.route(lane, peer, &routes, false, i as u32, now);
+                pacing.route(lane, peer, &routes, Flight::Open, i as u32, now);
             }
             let local = Hop::Local(via[0]);
             assert_eq!(pacing.meters[&local].peers, 2);

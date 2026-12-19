@@ -142,12 +142,15 @@ impl Peer {
         }
     }
 
-    pub fn gateway(&self, now: u32, draw: u32) -> Result<Lease> {
+    /// The live lease `draw` picks, or for a resend the one `turn` places
+    /// after it, in lease set order.
+    pub fn gateway(&self, now: u32, draw: u32, turn: u8) -> Result<Lease> {
         let count = self.leases.iter().filter(|l| l.expires > now).count();
+        let first = ((u64::from(draw) * count as u64) >> 32) as usize;
         self.leases
             .iter()
             .filter(|l| l.expires > now)
-            .nth(((u64::from(draw) * count as u64) >> 32) as usize)
+            .nth((first + usize::from(turn)) % count.max(1))
             .copied()
             .ok_or(Error::Unreachable)
     }

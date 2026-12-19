@@ -377,8 +377,16 @@ fn seconds(env: &impl Env) -> Result<u32> {
 #[cfg(test)]
 use std::time::UNIX_EPOCH;
 
-fn choose(ids: &[TunnelId], seed: u32, live: impl Fn(TunnelId) -> bool) -> Result<TunnelId> {
+// The live tunnel `seed` picks, or for the `turn`th resend the one that
+// many places after it, so a resend tries each tunnel before any twice.
+fn choose(
+    ids: &[TunnelId],
+    seed: u32,
+    turn: u8,
+    live: impl Fn(TunnelId) -> bool,
+) -> Result<TunnelId> {
     let index = ((u64::from(seed) * ids.len() as u64) >> 32) as usize;
+    let index = (index + usize::from(turn)) % ids.len().max(1);
     ids[index..]
         .iter()
         .chain(&ids[..index])
@@ -709,7 +717,8 @@ impl Transport {
                 via
             } else {
                 let seed = u32::from_be_bytes(*packet.peer.as_bytes().first_chunk().unwrap());
-                let Some(via) = selected.or_else(|| choose(&self.outbound, seed, usable).ok())
+                let Some(via) =
+                    selected.or_else(|| choose(&self.outbound, seed, packet.turn, usable).ok())
                 else {
                     self.queued = Some(Out::Packet(packet, charge));
                     return Err(Error::Unreachable);

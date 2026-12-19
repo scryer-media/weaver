@@ -343,7 +343,7 @@ impl Transport {
             };
             let mut make = || -> Result<Outgoing> {
                 let owner = self.owner();
-                let via = choose(&self.outbound, draw(env), |id| {
+                let via = choose(&self.outbound, draw(env), 0, |id| {
                     pool.details(id, owner, false, now).is_ok()
                 })?;
                 let first = pool
@@ -351,7 +351,7 @@ impl Transport {
                     .map_err(|_| Error::Unreachable)?
                     .0
                     .router;
-                let inbound = choose(&self.inbound, draw(env), |id| {
+                let inbound = choose(&self.inbound, draw(env), 0, |id| {
                     pool.gateway(id, owner, now).is_ok()
                 })?;
                 let back = pool

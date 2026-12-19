@@ -739,10 +739,10 @@ impl SendWindow {
             self.unlink(SENT, seq);
             self.queue_on_path(seq);
         }
-        Ok(Some((
-            seq,
-            self.slots[slot(seq)].as_ref().unwrap().message.clone(),
-        )))
+        let sent = self.slots[slot(seq)].as_ref().unwrap();
+        let mut message = sent.message.clone();
+        message.turn = sent.retries + 1;
+        Ok(Some((seq, message)))
     }
 
     pub fn cancel_flag(&mut self, seq: u32) -> Arc<AtomicBool> {
@@ -820,6 +820,7 @@ mod tests {
         Outbound {
             peer: crate::DestHash::new([1; 32]),
             data: bytes::Bytes::from_static(b"payload"),
+            turn: 0,
             _charge: Arc::new(
                 Budget::new(64)
                     .unwrap()

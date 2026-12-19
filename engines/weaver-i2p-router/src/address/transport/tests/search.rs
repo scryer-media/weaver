@@ -694,6 +694,7 @@ fn packet(budget: &Budget, id: u32) -> Out {
             tunnel: 77,
             expires: NOW + 30,
         },
+        turn: 0,
         wire: crate::tunnels::Standard::encode(msg).unwrap(),
     };
     let charge = budget.charge(Class::Links, packet.wire.len()).unwrap();
@@ -821,6 +822,7 @@ async fn stream_demand_counts_only_complete_batches_including_fragment_headers()
                 tunnel: 77,
                 expires: NOW + 600,
             },
+            turn: 0,
             wire,
         },
         charge,
@@ -863,6 +865,7 @@ async fn paced_packets_do_not_move_to_an_uncharged_alternative() {
         via: Some(path.via),
         peer: DestHash::new([0; 32]),
         gateway: path.lease,
+        turn: 0,
         wire: crate::tunnels::Standard::encode(message(MessageType::DeliveryStatus, &[0; 12]))
             .unwrap(),
     };
@@ -931,6 +934,7 @@ async fn sticky_outbound_fails_over_and_address_expires_with_its_paths() {
                 tunnel: 77,
                 expires: NOW + 600,
             },
+            turn: 0,
             wire: crate::tunnels::Standard::encode(message(MessageType::DeliveryStatus, &[0; 12]))
                 .unwrap(),
         };

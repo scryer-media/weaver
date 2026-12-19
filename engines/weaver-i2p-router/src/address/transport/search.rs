@@ -167,13 +167,13 @@ impl Transport {
             };
             // Java may dispatch a lookup locally instead of encrypting
             // its reply if the floodfill is also the response gateway.
-            let Ok(inbound) = choose(&self.inbound, draw(env), |id| {
+            let Ok(inbound) = choose(&self.inbound, draw(env), 0, |id| {
                 pool.gateway(id, owner, now)
                     .is_ok_and(|back| back.router != router)
             }) else {
                 continue;
             };
-            let Ok(via) = choose(&self.outbound, draw(env), |id| {
+            let Ok(via) = choose(&self.outbound, draw(env), 0, |id| {
                 pool.details(id, owner, false, now).is_ok()
             }) else {
                 break;

@@ -579,3 +579,67 @@ async fn a_stream_answered_after_its_caller_left_is_reset_not_kept_open() {
     assert_eq!(reset.receive_id, id);
     assert_ne!(reset.send_id, 0);
 }
+
+#[tokio::test]
+async fn an_unanswered_syn_moves_to_the_next_lease_and_is_answered_there() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let leases: Vec<Lease> = (0..3u8)
+        .map(|n| Lease {
+            gateway: RouterHash::new([40 + n; 32]),
+            tunnel: 20 + u32::from(n),
+            expires: NOW + 600,
+        })
+        .collect();
+    let mut remote = remote_peer_on(&mut f, 324, &leases);
+    let mut env = f.sim.env(325);
+    let caller = f.dial(remote.keys.hash).await;
+    let us = f.pump.crypto.as_ref().unwrap().keys.hash;
+    // Each send of the SYN, by the lease and turn it left on.
+    let mut sends = Vec::new();
+    let mut dead = None;
+    let answer = loop {
+        let segment = loop {
+            if let Some(segment) = f.pump.next_stream().await.unwrap() {
+                break segment;
+            }
+            f.sim.advance(Duration::from_secs(1));
+        };
+        let (syn, path) = segment;
+        assert!(path.is_none());
+        f.pump.transmit_on(syn.peer, Some(syn), None).await.unwrap();
+        let Ok(Out::Packet(packet, _)) = f.port.out.try_recv() else {
+            panic!("missing packet")
+        };
+        sends.push((packet.gateway.tunnel, packet.turn));
+        // The lease the first send took is dead: nothing on it arrives.
+        let lease = *dead.get_or_insert(packet.gateway.tunnel);
+        if packet.gateway.tunnel != lease {
+            let message = Message::parse(Header::Standard, &packet.wire, 65535).unwrap();
+            break remote.receive(message, NOW).unwrap().data.remove(0);
+        }
+        assert!(sends.len() < 3, "never left the dead lease: {sends:?}");
+    };
+    // Answered on the second send, after the lease changed.
+    assert_eq!(sends.len(), 2);
+    assert_ne!(sends[0].0, sends[1].0);
+    assert_eq!((sends[0].1, sends[1].1), (0, 1));
+    let budget = Budget::configured(64).unwrap();
+    let mut peer = Streams::new(
+        remote.keys.destination.clone(),
+        remote.keys.signing.clone(),
+        budget.clone(),
+        Arc::new(Workers::new(budget).unwrap()),
+        Generation(3),
+        4,
+    )
+    .unwrap();
+    peer.listen(0).unwrap();
+    peer.input(&mut env, us, answer).await.unwrap();
+    let _accepted = peer.accept().unwrap();
+    let reply = peer.output(&env).await.unwrap().unwrap();
+    let sent = remote.send(&mut env, us, Some(&reply.data), NOW).unwrap();
+    let wire = crate::tunnels::Standard::encode(sent.wire.message()).unwrap();
+    let charge = f.budget.charge(Class::Reassembly, wire.len()).unwrap();
+    f.pump.event(Input::Packet(wire, charge)).await.unwrap();
+    assert!(caller.await.unwrap().is_ok());
+}

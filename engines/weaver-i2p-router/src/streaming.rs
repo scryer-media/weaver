@@ -89,6 +89,10 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Outbound {
     pub peer: DestHash,
     pub data: Bytes,
+    /// Resends of this packet so far. An unpaced packet (an opening SYN)
+    /// takes the next of the peer's leases and of our outbound tunnels
+    /// on each, so no path is tried twice while an untried one remains.
+    pub(crate) turn: u8,
     _charge: Arc<Charge>,
 }
 
@@ -482,7 +486,11 @@ impl Streams {
                 if flow.tx.next == 0 {
                     return Err(Error::Sequence);
                 }
-                flow.verifier = received.signer.ok_or(Error::Peer)?;
+                match received.signer {
+                    Some(signer) => flow.verifier = signer,
+                    None if closed_first => {}
+                    None => return Err(Error::Peer),
+                }
             }
             let before = flow.tx.delivered;
             let migrated = flow.tx.migrated_acks;
