@@ -8634,7 +8634,8 @@ input TorrentJobInput {
 	"""
 	startSeeding: Boolean
 	"""
-	Require I2P HTTP trackers only, with no web seeds.
+	Require I2P trackers only, over HTTP or UDP (UDP on the built-in
+	I2P router), with no web seeds.
 	"""
 	i2pOnly: Boolean! = false
 	"""

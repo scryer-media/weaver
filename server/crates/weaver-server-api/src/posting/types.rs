@@ -1240,7 +1240,8 @@ pub struct TorrentJobInputGql {
     pub ignore_dotfiles: bool,
     /// Seed it where its source lies once made; true when not given.
     pub start_seeding: Option<bool>,
-    /// Require I2P HTTP trackers only, with no web seeds.
+    /// Require I2P trackers only, over HTTP or UDP (UDP on the built-in
+    /// I2P router), with no web seeds.
     #[graphql(name = "i2pOnly", default)]
     pub i2p_only: bool,
     /// Tracker tiers, in order: at most 256 URLs in all.

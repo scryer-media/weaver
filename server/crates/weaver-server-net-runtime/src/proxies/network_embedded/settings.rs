@@ -63,6 +63,21 @@ impl NetworkRuntime {
     /// Whether `scope`'s torrent route has a path that ends in an enabled
     /// I2P profile, resolved as the route itself resolves its paths.
     pub fn torrent_route_reaches_i2p(&self, scope: super::super::TorrentScope) -> bool {
+        self.torrent_route_ends_in_i2p(scope, |_| true)
+    }
+    /// Whether `scope`'s torrent route has a path that ends in an enabled
+    /// I2P profile on the built-in router, whose leg carries datagrams, as
+    /// UDP trackers on I2P need; an external router's leg carries none.
+    pub fn torrent_route_carries_i2p_datagrams(&self, scope: super::super::TorrentScope) -> bool {
+        self.torrent_route_ends_in_i2p(scope, |mode| mode == I2pMode::BuiltIn)
+    }
+    // Whether a path of `scope`'s torrent route ends in an enabled I2P
+    // profile whose router `mode` takes.
+    fn torrent_route_ends_in_i2p(
+        &self,
+        scope: super::super::TorrentScope,
+        mode: impl Fn(I2pMode) -> bool,
+    ) -> bool {
         let config = self.configuration.read().expect("network configuration");
         let Some(policy) = config
             .policies
@@ -75,7 +90,9 @@ impl NetworkRuntime {
             .any(|(_, _, ids)| {
                 ids.last()
                     .and_then(|last| config.profiles.get(last))
-                    .is_some_and(|p| p.enabled && p.kind == super::super::ProxyKind::I2p)
+                    .is_some_and(|p| {
+                        p.enabled && p.kind == super::super::ProxyKind::I2p && mode(p.i2p_mode)
+                    })
             })
     }
     pub fn i2p_route_key(&self) -> std::io::Result<RouteKey> {
