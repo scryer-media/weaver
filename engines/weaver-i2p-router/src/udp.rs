@@ -104,6 +104,12 @@ type Result<T> = std::result::Result<T, Error>;
 
 const BATCH: usize = 64;
 const MAX: usize = 1500;
+/// What a bound socket holds from its start: its receive batch and its
+/// own state.
+pub(crate) const SOCKET_BYTES: usize = BATCH * MAX + 4096;
+/// What a family's session hub holds from its start; each link's indices
+/// are charged with its slot, `LINK_INDEX_BYTES` a link.
+pub(crate) const HUB_BYTES: usize = 512 * 1024;
 const EMPTY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
 
 /// The smallest IP MTU SSU2 runs on, for both families. At it a payload is
@@ -277,7 +283,7 @@ impl Socket {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Full)?;
-        let charge = shared.budget.charge(Class::Links, BATCH * MAX + 4096)?;
+        let charge = shared.budget.charge(Class::Links, SOCKET_BYTES)?;
         let bound = route
             .guard(async { Ok(tcp.net.udp(family).await?) })
             .await

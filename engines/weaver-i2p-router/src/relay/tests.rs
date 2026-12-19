@@ -469,3 +469,38 @@ async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
     relay.tick(&mut l.pool, l.env.now());
     assert_eq!(relay.active(), 0);
 }
+
+// Transits and the traffic queued for them are given back once the
+// tunnels expire and the queue drains: every class returns to what the
+// quiet relay held.
+#[tokio::test]
+async fn a_relay_whose_transits_expired_holds_its_idle_bytes_again() {
+    let mut l = Lab::new(Some(Options::default())).await;
+    let budget = l.relay.shared.budget.clone();
+    let used = || Class::ALL.map(|class| budget.used(class));
+    let idle = used();
+    for id in 7..11 {
+        l.request(id, true).await;
+    }
+    let now = l.env.now();
+    for n in 9..13 {
+        for _ in 0..16 {
+            (l.relay.queues)
+                .push(
+                    now,
+                    Priority::Transit,
+                    RouterHash::new([n; 32]),
+                    Bytes::from(vec![0; 1037]),
+                    Duration::from_secs(10),
+                )
+                .unwrap();
+        }
+    }
+    let grown = used();
+    assert!(grown[Class::Relay as usize] > idle[Class::Relay as usize]);
+    assert_eq!(l.relay.active(), 4);
+    l.sim.advance(LIFE);
+    l.relay.tick(&mut l.pool, l.env.now());
+    assert_eq!(l.relay.active(), 0);
+    assert_eq!(used(), idle);
+}

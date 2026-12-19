@@ -8,6 +8,17 @@ pub(crate) mod data;
 mod queue;
 #[cfg(test)]
 mod tests;
+
+/// What a relay holds from its start: the start limiter and the empty
+/// roots of its peer and deadline trees, which survive a drain.
+pub(crate) const CONTROL_BYTES: usize = build::STARTS * 160 + 8192;
+/// The enabled relay's transit index; its entries are charged with each
+/// transit.
+pub(crate) const INDEX_BYTES: usize = 128;
+/// The build replay filter, sized to the admitted starts.
+#[cfg(test)]
+pub(crate) const BUILDS_BYTES: usize = data::replay::builds_bytes(build::STARTS as u64);
+
 use crate::{
     Capabilities, Env, Family, RouterHash,
     budget::{Budget, Charge, Class},
@@ -241,12 +252,10 @@ impl Relay {
             },
             build::STARTS as u64,
         )?;
-        // The start limiter and empty roots of peer and deadline trees
-        // survive a drain. Only the enabled relay keeps a transit index,
-        // whose entries are charged with each transit.
-        let control = budget.charge(Class::Control, build::STARTS * 160 + 8192)?;
+        // Only the enabled relay keeps a transit index.
+        let control = budget.charge(Class::Control, CONTROL_BYTES)?;
         let index = if policy.is_some() {
-            Some(budget.charge(Class::Relay, 128)?)
+            Some(budget.charge(Class::Relay, INDEX_BYTES)?)
         } else {
             None
         };

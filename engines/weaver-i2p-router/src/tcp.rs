@@ -180,6 +180,9 @@ pub(crate) struct Shared {
     pub(crate) transit: crate::relay::WireLimit,
 }
 
+/// What a transport holds from its start, whatever it later carries.
+pub(crate) const CONTROL_BYTES: usize = 384 * 1024;
+
 pub struct Tcp {
     pub(crate) shared: Arc<Shared>,
     pub(crate) net: Arc<dyn RouterNet>,
@@ -323,7 +326,7 @@ impl Tcp {
             key: route,
         };
         route.check()?;
-        let control = budget.charge(Class::Control, 384 * 1024)?;
+        let control = budget.charge(Class::Control, CONTROL_BYTES)?;
         let now = wall(env)?;
         let public = key.public_key().map_err(|_| Error::Identity)?;
         let wire = local.clone();

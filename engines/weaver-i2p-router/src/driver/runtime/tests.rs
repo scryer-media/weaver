@@ -1797,12 +1797,56 @@ fn the_directory_limit_is_checked_against_its_range() {
     assert!(!ok(1024, Some(MAX_ROUTERS + 1)));
 }
 
+/// What an idle router charges, class by class in `Class::ALL` order,
+/// with relaying on and one IPv4 socket: what its transports, relay,
+/// build pool and recovery hold from their start, and the reseed's rows.
+const IDLE: [usize; 7] = {
+    use crate::{directory, driver::MIN_KNOWN, relay, tcp, tunnels, udp};
+    [
+        crate::recovery::control_bytes(MIN_KNOWN)
+            + tcp::CONTROL_BYTES
+            + udp::HUB_BYTES
+            + relay::CONTROL_BYTES
+            + relay::data::replay::ENDPOINT_BYTES
+            + tunnels::INDEX_BYTES,
+        udp::SOCKET_BYTES,
+        0,
+        0,
+        0,
+        directory::RESEED_BYTES + MIN_KNOWN * directory::ROW_BYTES,
+        relay::INDEX_BYTES + relay::data::replay::KEY_BYTES + relay::BUILDS_BYTES,
+    ]
+};
+
+/// Rows a router learns past the reseed's, and their records, are given
+/// back once they age out: the router holds its idle bytes again.
+#[tokio::test]
+async fn a_router_whose_learned_rows_aged_out_holds_its_idle_bytes_again() {
+    let (sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), true);
+    let budget = configured.budget();
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let used = || Class::ALL.map(|class| budget.used(class));
+    assert_eq!(used(), IDLE);
+    for host in 10..10 + 2 * crate::driver::MIN_KNOWN as u8 {
+        let peer = two_transport_peer(&sim, &mut clock, host, false).await;
+        let record = Verified::parse(peer.record, tcp::wall(&clock).unwrap()).unwrap();
+        active.directory().bootstrap(record).unwrap();
+    }
+    assert!(used()[Class::Directory as usize] > IDLE[Class::Directory as usize]);
+    sim.advance(Duration::from_secs(crate::directory::MAX_AGE_SECS + 1));
+    active.directory().expire(tcp::wall(&clock).unwrap());
+    assert_eq!(used(), IDLE);
+}
+
 /// What an idle router charges does not depend on its ceiling: every
-/// structure grows with use, not with the room it is given. The constant
-/// is zero bytes, class by class.
+/// structure grows with use, not with the room it is given.
 #[tokio::test]
 async fn an_idle_router_holds_the_same_bytes_at_every_ceiling() {
-    let mut idle = Vec::new();
     for mib in [64, 256, 512, crate::budget::MAX_MEMORY_MIB] {
         let (_, mut clock, _net, mut configured) = fixture_at(
             Arc::new(Held::default()),
@@ -1817,13 +1861,12 @@ async fn an_idle_router_holds_the_same_bytes_at_every_ceiling() {
             .unwrap()
             .unwrap();
         let used = Class::ALL.map(|class| budget.used(class));
+        assert_eq!(used, IDLE, "{mib} MiB");
         // Moving the ceiling of an idle router changes none of it.
         budget.set_ceiling(64).unwrap();
         assert_eq!(Class::ALL.map(|class| budget.used(class)), used);
         budget.set_ceiling(mib).unwrap();
         assert_eq!(Class::ALL.map(|class| budget.used(class)), used);
-        idle.push(used);
         drop(active);
     }
-    assert!(idle.iter().all(|used| *used == idle[0]), "{idle:?}");
 }

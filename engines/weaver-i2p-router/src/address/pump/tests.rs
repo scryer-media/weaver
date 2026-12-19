@@ -1085,6 +1085,67 @@ async fn a_peer_with_a_live_stream_has_its_sessions_pinned() {
     assert!(!f.pump.crypto.as_ref().unwrap().cache.pinned(&keys.hash));
 }
 
+// What an address grows with use (answered streams, their sessions, the
+// peers' lease rows and a dial waiting on a lookup) is given back once
+// the streams end and the rest expires: every class returns to what the
+// quiet address held.
+#[tokio::test]
+async fn an_address_that_grew_and_went_quiet_holds_its_idle_bytes_again() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let used = |f: &Fixture| Class::ALL.map(|class| f.budget.used(class));
+    let idle = used(&f);
+    let mut env = f.sim.env(400);
+    let us = f.pump.crypto.as_ref().unwrap().keys.hash;
+    let (mut open, mut ids) = (Vec::new(), Vec::new());
+    for seed in 0..3 {
+        let mut remote = remote_peer(&mut f, 401 + seed);
+        let caller = f.dial(remote.keys.hash).await;
+        ids.push(*f.pump.by_stream.keys().next().unwrap());
+        let (syn, _) = f.pump.next_stream().await.unwrap().unwrap();
+        let budget = Budget::configured(64).unwrap();
+        let mut peer = Streams::new(
+            remote.keys.destination.clone(),
+            remote.keys.signing.clone(),
+            budget.clone(),
+            Arc::new(Workers::new(budget).unwrap()),
+            Generation(3),
+        )
+        .unwrap();
+        peer.listen(0).unwrap();
+        peer.input(&mut env, us, syn.data).await.unwrap();
+        let accepted = peer.accept().unwrap();
+        let answer = peer.output(&env).await.unwrap().unwrap();
+        let sent = remote.send(&mut env, us, Some(&answer.data), NOW).unwrap();
+        let wire = crate::tunnels::Standard::encode(sent.wire.message()).unwrap();
+        let charge = f.budget.charge(Class::Reassembly, wire.len()).unwrap();
+        f.pump.event(Input::Packet(wire, charge)).await.unwrap();
+        f.pump.finish();
+        let stream = caller.await.unwrap().unwrap();
+        open.push((stream, peer, accepted, remote));
+    }
+    let waiting = f.dial(DestHash::new([4; 32])).await;
+    let grown = used(&f);
+    for class in [Class::Streams, Class::Sessions, Class::Directory] {
+        assert!(grown[class as usize] > idle[class as usize], "{class:?}");
+    }
+    // The streams end; the dial, the sessions and the rows run out.
+    for id in ids {
+        f.pump.streams.abandon(id);
+    }
+    drop(open);
+    f.pump.finish();
+    f.sim.advance(Duration::from_secs(3600));
+    let now = f.pump.env.as_ref().unwrap().now();
+    f.pump.expire_dials(now);
+    f.pump.crypto.as_mut().unwrap().expire(NOW + 3600);
+    drop(waiting);
+    // The router takes what the address queued: the SYNs, the resets and
+    // the lookup.
+    while f.port.out.try_recv().is_ok() {}
+    assert_eq!(f.pump.streams.stream_count(), 0);
+    assert_eq!(used(&f), idle);
+}
+
 // Waiting lookups take turns across callers, each caller's in the order
 // it asked, and the tables give their memory back when they drain.
 #[test]

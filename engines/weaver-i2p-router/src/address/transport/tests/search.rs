@@ -1178,6 +1178,59 @@ async fn an_unsupported_lease_set_type_counts_as_a_miss_and_its_cached_answer_ke
     assert_eq!(ended, [missed, missed, missed, cached]);
 }
 
+// Lookups found, missed into the cache, answered from it and left
+// unanswered give back what they held once they end and the miss window
+// closes: every class returns to what the address held before them.
+#[tokio::test]
+async fn lookups_that_ended_and_aged_out_leave_the_idle_bytes() {
+    let mut f = Fixture::new().await;
+    let (mut results, _pump) = f.results();
+    let used = |f: &Fixture| Class::ALL.map(|class| f.addr.budget.used(class));
+    let idle = used(&f);
+    let (found, wire) = signed_lease(&mut f.env);
+    let tags = f.launch(found);
+    let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
+    f.answer(tags[0], store).unwrap();
+    f.verified().await;
+    assert!(matches!(results.try_recv(), Ok(Input::Lookup(t, Ok(_))) if t == found));
+    for n in 0..3 {
+        let target = DestHash::new([70 + n; 32]);
+        for _ in 0..misses::MAX_MISSES {
+            f.launch(target);
+            while f.addr.batches.contains_key(&target) {
+                f.refuse_all(target);
+                while f.next().is_some() {}
+            }
+            assert!(results.try_recv().is_ok());
+        }
+        f.addr.queued = Some(Out::Lookup(target));
+        assert!(f.next().is_none());
+        assert!(matches!(
+            results.try_recv(),
+            Ok(Input::Lookup(t, Err(Error::Open(Unreached::Recently(_))))) if t == target
+        ));
+    }
+    let silent = DestHash::new([80; 32]);
+    f.launch(silent);
+    let grown = used(&f);
+    assert!(grown[Class::Directory as usize] > idle[Class::Directory as usize]);
+    while f.addr.batches.contains_key(&silent) {
+        f.sim.advance(Duration::from_secs(1));
+        f.addr.expire(f.env.now()).unwrap();
+        while f.next().is_some() {}
+    }
+    assert!(matches!(results.try_recv(), Ok(Input::Lookup(t, Err(_))) if t == silent));
+    // The last miss's window ends, and the turn after its timer drops
+    // the silences too.
+    f.sim.advance(misses::WINDOW);
+    f.addr.expire(f.env.now()).unwrap();
+    assert!(f.next().is_none());
+    assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
+    assert_eq!(f.dir.silence_held(), (0, 0));
+    assert_eq!(f.addr.misses.held(), (0, 0));
+    assert_eq!(used(&f), idle);
+}
+
 fn packet(budget: &Budget, id: u32) -> Out {
     let mut msg = message(MessageType::DeliveryStatus, &[0; 12]);
     msg.id = id;

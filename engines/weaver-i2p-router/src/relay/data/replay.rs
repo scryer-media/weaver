@@ -15,7 +15,22 @@ const BUILD_WINDOW: Duration = Duration::from_secs(14 * 60);
 /// 1 MiB per array: 524,288 keys at sixteen bits each.
 pub(crate) const ENDPOINT_WORDS: usize = 128 * 1024;
 /// What the own-endpoint filter charges: both arrays and the key.
-pub(crate) const ENDPOINT_BYTES: usize = ENDPOINT_WORDS * 16 + 1024;
+pub(crate) const ENDPOINT_BYTES: usize = ENDPOINT_WORDS * 16 + KEY_BYTES;
+/// What every filter holds besides its arrays: the key and the state
+/// around it.
+pub(crate) const KEY_BYTES: usize = 1024;
+
+/// What the build filter for `starts` admitted builds a second charges:
+/// its arrays and the key.
+pub(crate) const fn builds_bytes(starts: u64) -> usize {
+    build_words(starts) * 16 + KEY_BYTES
+}
+
+// Admission bounds the number of decrypted requests. Use 32 bits per
+// token, including refused builds while relaying is disabled.
+const fn build_words(starts: u64) -> usize {
+    (starts * (BUILD_WINDOW.as_secs() + 2)).div_ceil(2) as usize
+}
 
 /// One key in a credit, which counts in 1/65536 of a key.
 const KEY: u128 = 1 << 16;
@@ -296,7 +311,7 @@ impl Filter {
             bytes_per_second,
         };
         let rate = adaptive.sizing().rate;
-        let permit = budget.charge(Class::Relay, 1024)?;
+        let permit = budget.charge(Class::Relay, KEY_BYTES)?;
         let mut filter = Self::with(permit, 0, LIFETIME, Some(rate as u32));
         filter.adaptive = Some(adaptive);
         Ok(filter)
@@ -321,21 +336,8 @@ impl Filter {
     }
 
     pub(in super::super) fn builds(budget: &Budget, class: Class, starts: u64) -> Result<Self> {
-        // Admission bounds the number of decrypted requests. Use 32 bits
-        // per token, including refused builds while relaying is disabled.
-        let words = (starts * (BUILD_WINDOW.as_secs() + 2)).div_ceil(2) as usize;
-        Self::allocate(budget, class, words, BUILD_WINDOW, None)
-    }
-
-    fn allocate(
-        budget: &Budget,
-        class: Class,
-        words: usize,
-        window: Duration,
-        per_second: Option<u32>,
-    ) -> Result<Self> {
-        let permit = budget.charge(class, words * 16 + 1024)?;
-        Ok(Self::with(permit, words, window, per_second))
+        let permit = budget.charge(class, builds_bytes(starts))?;
+        Ok(Self::with(permit, build_words(starts), BUILD_WINDOW, None))
     }
 
     // A fixed filter's two arrays are charged here and allocated as they

@@ -43,6 +43,8 @@ pub(crate) const MIN_ROUTER_VERSION: [u16; 3] = [0, 9, 62];
 // fresh path and publication within the address opening deadline.
 const BUILD_LIMIT: Duration = Duration::from_secs(30);
 const MAX_PENDING: usize = 32;
+/// The pending builds' indices, held from a pool's start.
+pub(crate) const INDEX_BYTES: usize = MAX_PENDING * 1024;
 // What one active or pending path holds in the indices, with a distinct
 // owner and hash table slack.
 const PATH_BYTES: usize = 512 + 128;
@@ -311,7 +313,7 @@ impl Pool {
         // The pending builds' indices are held from the start; the paths'
         // are charged as builds are admitted. The last path removal prunes
         // its owner entry.
-        let indices = budget.charge(Class::Control, MAX_PENDING * 1024)?;
+        let indices = budget.charge(Class::Control, INDEX_BYTES)?;
         Ok(Self {
             local,
             generation,

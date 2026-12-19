@@ -363,9 +363,7 @@ impl Hub {
         };
         let shared = tcp.shared.clone();
         let max = usize::from(max);
-        // The hub's own state; each link's indices are charged with its
-        // slot, LINK_INDEX_BYTES a link.
-        let charge = shared.budget.charge(Class::Control, 512 * 1024)?;
+        let charge = shared.budget.charge(Class::Control, super::HUB_BYTES)?;
         let limit = socket.limit();
         let target = Target {
             static_key: keys.0.public_key().map_err(|_| Error::Handshake)?,
