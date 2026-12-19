@@ -475,9 +475,9 @@ fn i2p_fault(fault: &weaver_i2p_proto::session::Fault) -> ProxyFault {
         Fault::Router(
             RouterFault::Sam(_) | RouterFault::Protocol(_) | RouterFault::Transport(_),
         )
-        | Fault::NoSession
+        | Fault::NoSession(_)
         | Fault::Lost(_)
-        | Fault::Busy
+        | Fault::Busy(_)
         | Fault::Settings
         | Fault::Random => ProxyFault::I2pSessionFailed,
         Fault::Unsupported(_) | Fault::DatagramTooLarge { .. } => ProxyFault::StreamFailed,

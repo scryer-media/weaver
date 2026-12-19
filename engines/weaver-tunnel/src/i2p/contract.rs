@@ -299,7 +299,12 @@ pub async fn a_session_the_router_ends_ends_its_streams(network: impl I2pNetwork
         )
         .await;
     assert!(
-        matches!(refused, Err(DialError::I2p(Fault::NoSession))),
+        matches!(
+            refused,
+            Err(DialError::I2p(Fault::NoSession(
+                crate::i2p::session::NoSessionCause::Ended
+            )))
+        ),
         "{}",
         failed(&refused)
     );
@@ -322,7 +327,12 @@ pub async fn a_session_the_leg_ends_goes_down(network: impl I2pNetwork) {
         )
         .await;
     assert!(
-        matches!(refused, Err(DialError::I2p(Fault::NoSession))),
+        matches!(
+            refused,
+            Err(DialError::I2p(Fault::NoSession(
+                crate::i2p::session::NoSessionCause::Shut
+            )))
+        ),
         "{}",
         failed(&refused)
     );
@@ -478,7 +488,12 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
         )
         .await;
     assert!(
-        matches!(refused, Err(DialError::I2p(Fault::NoSession))),
+        matches!(
+            refused,
+            Err(DialError::I2p(Fault::NoSession(
+                crate::i2p::session::NoSessionCause::NotOpened
+            )))
+        ),
         "{}",
         failed(&refused)
     );

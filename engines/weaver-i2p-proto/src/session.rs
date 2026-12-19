@@ -569,6 +569,55 @@ impl fmt::Display for Lost {
     }
 }
 
+/// Why no session is up to open on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoSessionCause {
+    /// None was opened.
+    NotOpened,
+    /// One was up and ended, and none is up since.
+    Ended,
+    /// The leg, or its session, was shut down.
+    Shut,
+}
+
+impl fmt::Display for NoSessionCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotOpened => "none was opened",
+            Self::Ended => "the last one ended",
+            Self::Shut => "it was shut down",
+        })
+    }
+}
+
+/// Which of a router's tables has no room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    /// The address's own: its streams, dials, lookups and ports, which the
+    /// router does not tell apart.
+    Address,
+    /// Garlic sessions with peers.
+    Sessions,
+    /// Records of peers.
+    Records,
+    /// Names given to destinations.
+    Names,
+    /// The datagram port asked for is bound already.
+    Ports,
+}
+
+impl fmt::Display for Table {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Address => "the I2P address is at capacity",
+            Self::Sessions => "no room for another I2P garlic session",
+            Self::Records => "no room for another I2P peer record",
+            Self::Names => "the I2P name table is full",
+            Self::Ports => "the I2P datagram port is bound already",
+        })
+    }
+}
+
 /// Why a session operation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -578,13 +627,13 @@ pub enum Fault {
     Name(NameFault),
     /// The session is still opening.
     NotReady,
-    /// No session is up to open on: none was opened, or it ended. Why one
-    /// ended is the session's state, not the open's answer.
-    NoSession,
+    /// No session is up to open on, for this reason. How one ended is the
+    /// session's state, not the open's answer.
+    NoSession(NoSessionCause),
     /// The session ended.
     Lost(Lost),
-    /// The router has no room for another session, stream or listener.
-    Busy,
+    /// The router has no room in this table.
+    Busy(Table),
     /// The session's settings are not ones the router takes.
     Settings,
     /// The random source failed.
@@ -604,9 +653,9 @@ impl Fault {
         match self {
             Self::Unreached(_) | Self::Name(_) => true,
             Self::NotReady
-            | Self::NoSession
+            | Self::NoSession(_)
             | Self::Lost(_)
-            | Self::Busy
+            | Self::Busy(_)
             | Self::Settings
             | Self::Random
             | Self::Unsupported(_)
@@ -621,9 +670,9 @@ impl Fault {
     pub const fn is_routers(&self) -> bool {
         match self {
             Self::NotReady
-            | Self::NoSession
+            | Self::NoSession(_)
             | Self::Lost(_)
-            | Self::Busy
+            | Self::Busy(_)
             | Self::Settings
             | Self::Random
             | Self::Router(_) => !self.is_destinations(),
@@ -641,9 +690,9 @@ impl fmt::Display for Fault {
             Self::Unreached(cause) => write!(f, "I2P destination unreachable: {cause}"),
             Self::Name(fault) => write!(f, "{fault}"),
             Self::NotReady => f.write_str("the I2P session is still opening"),
-            Self::NoSession => f.write_str("no I2P session is up"),
+            Self::NoSession(cause) => write!(f, "no I2P session is up: {cause}"),
             Self::Lost(lost) => write!(f, "{lost}"),
-            Self::Busy => f.write_str("the I2P router is at capacity"),
+            Self::Busy(table) => write!(f, "{table}"),
             Self::Settings => f.write_str("invalid I2P tunnel settings"),
             Self::Random => f.write_str("random source unavailable"),
             Self::Unsupported(what) => write!(f, "{what}"),

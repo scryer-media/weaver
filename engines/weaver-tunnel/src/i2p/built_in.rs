@@ -29,8 +29,8 @@ use tokio::{
     task::JoinHandle,
 };
 use weaver_i2p_proto::session::{
-    Blocked, Caller, Capabilities, DatagramKind, DatagramKinds, Fault, Lost, NameFault, Received,
-    RouterDownCause, Sender,
+    Blocked, Caller, Capabilities, DatagramKind, DatagramKinds, Fault, Lost, NameFault,
+    NoSessionCause, Received, RouterDownCause, Sender, Table,
 };
 use weaver_i2p_router::{
     Opened, Stream,
@@ -103,7 +103,7 @@ impl RouterUnavailable {
     /// What an open on the session answers.
     pub const fn fault(self) -> Fault {
         let down = match self {
-            Self::Closed => return Fault::NoSession,
+            Self::Closed => return Fault::NoSession(NoSessionCause::Shut),
             Self::Starting => return Fault::NotReady,
             Self::Blocked(reason) => match blocked(reason) {
                 Some(reason) => RouterDownCause::Blocked(reason),
@@ -200,21 +200,52 @@ fn engine(fault: impl Into<BuiltInFault>) -> TunnelError {
     fault.into().into()
 }
 
+// Why the leg has no address to use.
+#[derive(Clone, Copy)]
+enum Gone {
+    LegClosed,
+    NoAddress,
+    // The router ended it, and answers this.
+    Ended(Error),
+}
+
+impl Gone {
+    // An open answers that no session is up, and why.
+    const fn no_session(self) -> DialError {
+        DialError::I2p(Fault::NoSession(match self {
+            Self::LegClosed => NoSessionCause::Shut,
+            Self::NoAddress => NoSessionCause::NotOpened,
+            Self::Ended(_) => NoSessionCause::Ended,
+        }))
+    }
+}
+
+impl From<Gone> for BuiltInFault {
+    fn from(gone: Gone) -> Self {
+        match gone {
+            Gone::LegClosed => Self::LegClosed,
+            Gone::NoAddress => Self::NoAddress,
+            Gone::Ended(error) => Self::Router(error),
+        }
+    }
+}
+
 // The router's answer, as the seam names it.
 fn fault(error: Error) -> Fault {
     match error {
         Error::Down => Fault::Lost(Lost::RouterDown(RouterDownCause::Ended)),
         Error::Closed => Fault::Lost(Lost::Closed),
         Error::Settings => Fault::Settings,
-        Error::Busy | Error::Sessions | Error::Records | Error::Name(names::Error::Full) => {
-            Fault::Busy
-        }
+        Error::Busy => Fault::Busy(Table::Address),
+        Error::Sessions => Fault::Busy(Table::Sessions),
+        Error::Records => Fault::Busy(Table::Records),
+        Error::Name(names::Error::Full) => Fault::Busy(Table::Names),
         Error::Unreachable => Fault::Unreached(Unreached::Session),
         Error::Open(cause) => Fault::Unreached(cause),
         // The router says this of a port bound already or a listener it
         // cannot add; a closed listener is answered by `accept`, which
         // carries the router's error whole.
-        Error::Listener => Fault::Busy,
+        Error::Listener => Fault::Busy(Table::Ports),
         Error::Random => Fault::Random,
         Error::Name(names::Error::UnknownName) => Fault::Name(NameFault::Unknown),
         Error::Name(names::Error::Invalid) => Fault::Name(NameFault::Invalid),
@@ -291,13 +322,13 @@ impl BuiltInLeg {
         }
     }
 
-    async fn current(&self) -> Result<(AddressHandle, Arc<()>), BuiltInFault> {
+    async fn current(&self) -> Result<(AddressHandle, Arc<()>), Gone> {
         let life = self.life.lock().await;
         if *self.shutdown.borrow() {
-            return Err(BuiltInFault::LegClosed);
+            return Err(Gone::LegClosed);
         }
-        let active = life.active.as_ref().ok_or(BuiltInFault::NoAddress)?;
-        active.address.local()?;
+        let active = life.active.as_ref().ok_or(Gone::NoAddress)?;
+        active.address.local().map_err(Gone::Ended)?;
         Ok((active.address.clone(), active.users.clone()))
     }
 
@@ -445,10 +476,7 @@ impl I2pLeg for BuiltInLeg {
         let peer = self.named(peer)?;
         // Without a live address there is no session to open on, whether
         // none was made, the leg ended it or the router did.
-        let (address, users) = self
-            .current()
-            .await
-            .map_err(|_| DialError::I2p(Fault::NoSession))?;
+        let (address, users) = self.current().await.map_err(Gone::no_session)?;
         let opened = match peer {
             Named::Hash(hash) => address.connect_hash(hash, port, caller).await,
             Named::Destination(destination) => {
@@ -470,10 +498,7 @@ impl I2pLeg for BuiltInLeg {
     }
 
     async fn bind_datagrams(&self, port: u16) -> Result<Box<dyn I2pDatagrams>, DialError> {
-        let (address, users) = self
-            .current()
-            .await
-            .map_err(|_| DialError::I2p(Fault::NoSession))?;
+        let (address, users) = self.current().await.map_err(Gone::no_session)?;
         let bound = address.bind_datagrams(port).await.map_err(failed)?;
         Ok(Box::new(Datagrams {
             leg: self.clone(),

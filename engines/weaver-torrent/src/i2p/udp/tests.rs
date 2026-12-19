@@ -13,7 +13,7 @@ use super::*;
 use crate::core::hash_id::Id20;
 use crate::i2p::fake::{FakeDatagrams, FakeEndpoint, FakeI2p, SentDatagram};
 use crate::tracker::tracker_comms_udp::{CONNECTION_ID_MAGIC, EVENT_STARTED};
-use weaver_tunnel::i2p::session::{DatagramKind, Unsupported};
+use weaver_tunnel::i2p::session::{DatagramKind, NoSessionCause, Unsupported};
 
 const TRACKER: DestHash = DestHash::new([9; 32]);
 
@@ -340,7 +340,9 @@ async fn a_closed_port_is_bound_again_by_the_next_announce() {
     drop(datagrams);
     assert!(matches!(
         running.await.unwrap(),
-        Err(UdpFault::Closed(Some(Fault::NoSession)))
+        Err(UdpFault::Closed(Some(Fault::NoSession(
+            NoSessionCause::Ended
+        ))))
     ));
 
     let running = announce(&trackers, 0);

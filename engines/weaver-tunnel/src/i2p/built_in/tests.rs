@@ -192,7 +192,13 @@ async fn the_leg_names_its_own_state_apart_from_the_routers() {
     else {
         panic!("a leg with no address opened")
     };
-    assert!(matches!(error, DialError::I2p(Fault::NoSession)), "{error}");
+    assert!(
+        matches!(
+            error,
+            DialError::I2p(Fault::NoSession(NoSessionCause::NotOpened))
+        ),
+        "{error}"
+    );
     leg.shutdown().await;
     for error in [
         leg.prepare().await.unwrap_err(),
@@ -202,6 +208,41 @@ async fn the_leg_names_its_own_state_apart_from_the_routers() {
             .expect("a shut leg listened"),
     ] {
         assert_eq!(built_in(&error), Some(BuiltInFault::LegClosed), "{error}");
+    }
+    for error in [
+        I2pLeg::open(&leg, Peer::Hash(DestHash::new([7; 32])), 80, Caller::SHARED)
+            .await
+            .err()
+            .expect("a shut leg opened"),
+        I2pLeg::bind_datagrams(&leg, 6881)
+            .await
+            .err()
+            .expect("a shut leg bound a port"),
+    ] {
+        assert!(
+            matches!(
+                error,
+                DialError::I2p(Fault::NoSession(NoSessionCause::Shut))
+            ),
+            "{error}"
+        );
+    }
+}
+
+// Each table the router says is full is named apart.
+#[test]
+fn a_full_router_names_its_table() {
+    for (error, table) in [
+        (Error::Busy, Table::Address),
+        (Error::Sessions, Table::Sessions),
+        (Error::Records, Table::Records),
+        (Error::Name(names::Error::Full), Table::Names),
+        (Error::Listener, Table::Ports),
+    ] {
+        assert!(
+            matches!(failed(error), DialError::I2p(Fault::Busy(named)) if named == table),
+            "{error}"
+        );
     }
 }
 
@@ -214,11 +255,14 @@ async fn a_datagram_port_bound_twice_is_busy_as_the_router_says_it() {
     let Err(error) = I2pLeg::bind_datagrams(&leg, 6881).await else {
         panic!("a bound port was bound again")
     };
-    assert!(matches!(error, DialError::I2p(Fault::Busy)), "{error}");
+    assert!(
+        matches!(error, DialError::I2p(Fault::Busy(Table::Ports))),
+        "{error}"
+    );
     // One mapping for the router's answer, wherever it comes from.
     assert!(matches!(
         failed(Error::Listener),
-        DialError::I2p(Fault::Busy)
+        DialError::I2p(Fault::Busy(Table::Ports))
     ));
 }
 

@@ -332,9 +332,9 @@ impl Failed for weaver_tunnel::pipe::DialError {
                 | Fault::Name(_) => Failure::Unreachable,
                 Fault::Unreached(Unreached::NoTunnels)
                 | Fault::NotReady
-                | Fault::NoSession
+                | Fault::NoSession(_)
                 | Fault::Lost(_)
-                | Fault::Busy
+                | Fault::Busy(_)
                 | Fault::Settings
                 | Fault::Random
                 | Fault::Unsupported(_)

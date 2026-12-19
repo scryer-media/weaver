@@ -203,9 +203,9 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                     Fault::Unreached(_)
                     | Fault::Name(_)
                     | Fault::NotReady
-                    | Fault::NoSession
+                    | Fault::NoSession(_)
                     | Fault::Lost(_)
-                    | Fault::Busy
+                    | Fault::Busy(_)
                     | Fault::Settings
                     | Fault::Random
                     | Fault::DatagramTooLarge { .. }
@@ -808,8 +808,8 @@ mod tests {
         // announce_skipped unreachable, anything else not working. Every
         // cause an I2P router answers is listed.
         use weaver_tunnel::i2p::session::{
-            Blocked, DatagramKind, Lost, NameFault, RouterDownCause, RouterFault, SamResult,
-            Unreached, Unsupported,
+            Blocked, DatagramKind, Lost, NameFault, NoSessionCause, RouterDownCause, RouterFault,
+            SamResult, Table, Unreached, Unsupported,
         };
         let i2p = |fault| (AnnounceErrorKind::I2p(fault), TrackerStatus::NotWorking);
         for (kind, status) in [
@@ -818,7 +818,9 @@ mod tests {
             i2p(Fault::Unreached(Unreached::NotFound)),
             i2p(Fault::Name(NameFault::Unknown)),
             i2p(Fault::NotReady),
-            i2p(Fault::NoSession),
+            i2p(Fault::NoSession(NoSessionCause::NotOpened)),
+            i2p(Fault::NoSession(NoSessionCause::Ended)),
+            i2p(Fault::NoSession(NoSessionCause::Shut)),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Ended))),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Stopped))),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::NotRunning))),
@@ -826,7 +828,11 @@ mod tests {
                 Blocked::BootstrapFailed,
             )))),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Failed))),
-            i2p(Fault::Busy),
+            i2p(Fault::Busy(Table::Address)),
+            i2p(Fault::Busy(Table::Sessions)),
+            i2p(Fault::Busy(Table::Records)),
+            i2p(Fault::Busy(Table::Names)),
+            i2p(Fault::Busy(Table::Ports)),
             i2p(Fault::Settings),
             i2p(Fault::Random),
             i2p(Fault::DatagramTooLarge { max: 1024 }),

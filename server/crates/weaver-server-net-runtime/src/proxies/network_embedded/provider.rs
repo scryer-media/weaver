@@ -10,7 +10,7 @@ use std::sync::{
 };
 use tokio::sync::watch;
 use weaver_i2p_router::driver::{Reason, State};
-use weaver_tunnel::i2p::session::{Capabilities, Fault};
+use weaver_tunnel::i2p::session::Capabilities;
 use weaver_tunnel::{
     TunnelError, TunnelProvider, TunnelStream,
     i2p::{BuiltInLeg, I2pLeg, I2pSessionOptions, Peer, SessionState},
@@ -203,7 +203,7 @@ impl I2pLeg for Provider {
         caller: weaver_tunnel::i2p::session::Caller,
     ) -> Result<Dialed, DialError> {
         if self.0.closed.load(Ordering::Acquire) {
-            return Err(DialError::I2p(Fault::NoSession));
+            return Err(DialError::I2p(Unavailable::Closed.fault()));
         }
         self.leg()
             .await
@@ -219,7 +219,7 @@ impl I2pLeg for Provider {
         port: u16,
     ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
         if self.0.closed.load(Ordering::Acquire) {
-            return Err(DialError::I2p(Fault::NoSession));
+            return Err(DialError::I2p(Unavailable::Closed.fault()));
         }
         self.leg()
             .await
@@ -233,7 +233,7 @@ impl I2pLeg for Provider {
 mod tests {
     use super::Unavailable;
     use weaver_i2p_router::driver::Reason;
-    use weaver_tunnel::i2p::session::{Blocked, Fault, Lost, RouterDownCause};
+    use weaver_tunnel::i2p::session::{Blocked, Fault, Lost, NoSessionCause, RouterDownCause};
 
     // An open the built-in router cannot serve says why: a shut session has
     // none, a router starting is not ready yet, a failed random source is
@@ -243,7 +243,7 @@ mod tests {
     fn an_open_without_a_leg_answers_its_cause() {
         let down = |cause| Fault::Lost(Lost::RouterDown(cause));
         for (cause, fault) in [
-            (Unavailable::Closed, Fault::NoSession),
+            (Unavailable::Closed, Fault::NoSession(NoSessionCause::Shut)),
             (Unavailable::Starting, Fault::NotReady),
             (
                 Unavailable::Blocked(Reason::RandomUnavailable),

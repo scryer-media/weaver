@@ -41,7 +41,7 @@ use crate::{
         PortForwarding,
     },
 };
-use weaver_i2p_proto::session::{Fault, Lost, RouterFault};
+use weaver_i2p_proto::session::{Fault, Lost, NoSessionCause, RouterFault};
 
 /// The longest `.i2p` name dialled or looked up.
 pub const MAX_NAME: usize = 255;
@@ -111,11 +111,36 @@ pub struct I2pTunnelProvider {
     shared: Arc<Shared>,
 }
 
+// The session a leg holds, or what became of the last one.
+enum Current {
+    NotOpened,
+    Up(Arc<Session>),
+    Ended,
+}
+
+impl Current {
+    // The session, which is now ended; None when none was up.
+    fn end(&mut self) -> Option<Arc<Session>> {
+        match std::mem::replace(self, Self::Ended) {
+            Self::Up(session) => Some(session),
+            Self::Ended => None,
+            Self::NotOpened => {
+                *self = Self::NotOpened;
+                None
+            }
+        }
+    }
+}
+
+fn no_session(cause: NoSessionCause) -> DialError {
+    DialError::I2p(Fault::NoSession(cause))
+}
+
 struct Shared {
     bridge: SamBridge,
     options: I2pSessionOptions,
     transport: Arc<dyn EndpointTransport>,
-    current: SyncMutex<Option<Arc<Session>>>,
+    current: SyncMutex<Current>,
     // Guards every move into and out of `Creating`.
     life: SyncMutex<Life>,
     state: watch::Sender<SessionState>,
@@ -239,7 +264,7 @@ impl I2pTunnelProvider {
                 bridge,
                 options,
                 transport,
-                current: SyncMutex::new(None),
+                current: SyncMutex::new(Current::NotOpened),
                 life: SyncMutex::new(Life::default()),
                 state: watch::Sender::new(SessionState::Down),
                 generations: AtomicU64::new(0),
@@ -339,15 +364,25 @@ impl Shared {
     // The session, while its control connection lives. Fails closed: with
     // none, nothing is dialled, accepted or looked up until `prepare`.
     fn live(&self) -> Result<Arc<Session>, TunnelError> {
-        let mut current = lock(&self.current);
-        match current.as_ref() {
-            Some(session) if !session.is_gone() => Ok(session.clone()),
-            Some(_) => {
-                *current = None;
-                Err(self.not_up())
-            }
-            None => Err(self.not_up()),
+        self.session().map_err(|_| self.not_up())
+    }
+
+    // The live session, or why there is none.
+    fn session(&self) -> Result<Arc<Session>, NoSessionCause> {
+        if self.shut.load(Ordering::Acquire) {
+            return Err(NoSessionCause::Shut);
         }
+        let mut current = lock(&self.current);
+        let gone = match &*current {
+            Current::Up(session) if !session.is_gone() => return Ok(session.clone()),
+            Current::Up(_) => true,
+            Current::Ended => false,
+            Current::NotOpened => return Err(NoSessionCause::NotOpened),
+        };
+        if gone {
+            current.end();
+        }
+        Err(NoSessionCause::Ended)
     }
 
     // Until a session is up. Waits on the state, never on a timer.
@@ -460,7 +495,7 @@ impl Shared {
                     destination: session.me.clone(),
                     hybrid_requested: session.hybrid,
                 };
-                *lock(&self.current) = Some(session);
+                *lock(&self.current) = Current::Up(session);
                 self.state.send_replace(SessionState::Up(up));
             }
             // Shut down while it came up: it goes with the leg.
@@ -554,7 +589,8 @@ impl Shared {
     // Ends the session: the control connection closes, and with it the
     // session at the router and every stream and accept it held.
     fn close(&self) {
-        if let Some(session) = lock(&self.current).take() {
+        let ended = lock(&self.current).end();
+        if let Some(session) = ended {
             session.control.abort();
             take_down(&self.state, session.generation);
         }
@@ -574,8 +610,8 @@ impl Shared {
     // A name the router could not find is the name's failure; anything
     // else is the session's.
     async fn lookup(&self, name: &str) -> Result<Destination, DialError> {
-        let gone = || DialError::I2p(Fault::NoSession);
-        let session = self.live().map_err(|_| gone())?;
+        let session = self.session().map_err(no_session)?;
+        let gone = || DialError::I2p(Fault::NoSession(NoSessionCause::Ended));
         let (reply, answer) = oneshot::channel();
         let request = Lookup {
             name: name.to_owned(),
@@ -601,7 +637,7 @@ impl Shared {
     // the router resolves. Each dial has its own connection and waits on
     // no other.
     async fn connect(&self, target: &str, _port: u16) -> Result<I2pStream, DialError> {
-        let session = self.live().map_err(|_| DialError::I2p(Fault::NoSession))?;
+        let session = self.session().map_err(no_session)?;
         // A command past the cap is refused before a connection is opened.
         let command = sam::stream_connect(&session.id, target);
         if command.len() > sam::MAX_COMMAND {

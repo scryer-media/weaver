@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::{mpsc, watch};
 use weaver_tunnel::bridge::ConnectionOutcome;
-use weaver_tunnel::i2p::session::Fault;
+use weaver_tunnel::i2p::session::{Fault, NoSessionCause};
 use weaver_tunnel::i2p::{I2pLeg, Peer, SESSION_RETRY_FIRST, SessionState};
 use weaver_tunnel::pipe::{
     DialError, Dialed, DialedStream, InboundListener, PeerIdentity, cooldown_from,
@@ -119,7 +119,9 @@ impl I2pSession {
             Err(error) => match error.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
                 // Only a runtime that is ending cancels it.
-                Err(_) => return Err(DialError::I2p(Fault::NoSession)),
+                Err(_) => {
+                    return Err(DialError::I2p(Fault::NoSession(NoSessionCause::Shut)));
+                }
             },
         };
         Ok(counted(dialed))

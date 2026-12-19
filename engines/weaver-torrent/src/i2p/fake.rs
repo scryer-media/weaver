@@ -15,7 +15,9 @@ use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
 
 use weaver_tunnel::TunnelError;
-use weaver_tunnel::i2p::session::{Capabilities, Fault, NameFault, Received, Sender, Unreached};
+use weaver_tunnel::i2p::session::{
+    Capabilities, Fault, NameFault, NoSessionCause, Received, Sender, Unreached,
+};
 use weaver_tunnel::i2p::{Destination, I2pDatagrams, LocalSession, Peer, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity};
 
@@ -323,7 +325,7 @@ impl I2pDatagrams for FakePort {
             .await
             .recv()
             .await
-            .ok_or(DialError::I2p(Fault::NoSession))
+            .ok_or(DialError::I2p(Fault::NoSession(NoSessionCause::Ended)))
     }
 }
 
@@ -364,7 +366,7 @@ impl FakeEndpoint {
             return Err(DialError::I2p(Fault::Unreached(Unreached::Unanswered)));
         }
         let Some(from) = self.hash() else {
-            return Err(DialError::I2p(Fault::NoSession));
+            return Err(DialError::I2p(Fault::NoSession(NoSessionCause::NotOpened)));
         };
         let Some(theirs) = self.net.listening.lock().get(&to).cloned() else {
             return Err(DialError::I2p(Fault::Unreached(Unreached::NotFound)));
