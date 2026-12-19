@@ -359,6 +359,18 @@ pub(crate) const SMALLEST_RETRY: usize = 32 + 7 + 9 + 16;
 pub(crate) const PREFIXES: usize =
     (crate::udp::HANDSHAKE_KIB as usize * 1024 * 5 / 4) / SMALLEST_RETRY + 1;
 
+/// Datagrams one /24 or /64 is admitted to the tokenless handshake lane
+/// in the second after its first: twice the Retry messages it can be
+/// sent, leaving room for probes and requests that are not answered.
+pub(crate) const HANDSHAKES_PER_SECOND: u8 = 2 * PREFIX_PER_SECOND;
+/// Prefixes whose tokenless handshake input is counted at once. Only
+/// admitted datagrams are counted, and the handshake meter admits at most
+/// 1.25 seconds of its rate in any second plus one datagram, of at least
+/// the smallest datagram received, so the table never fills and every
+/// admitted prefix is counted.
+pub(crate) const HANDSHAKE_PREFIXES: usize =
+    (crate::udp::HANDSHAKE_KIB as usize * 1024 * 5 / 4) / crate::udp::SMALLEST_INPUT + 1;
+
 /// Token checks for one /24 or /64 in the second after its first.
 pub(crate) const TOKEN_CHECKS_PER_SECOND: u8 = 16;
 /// Prefixes whose token checks are counted at once.
@@ -371,6 +383,10 @@ pub(super) type Retries = PrefixRate<PREFIXES, PREFIX_PER_SECOND>;
 /// Each prefix's own share of token checks, spent before the check, so
 /// tokens that fail from other prefixes cannot use it up.
 pub(super) type TokenChecks = PrefixRate<TOKEN_PREFIXES, TOKEN_CHECKS_PER_SECOND>;
+/// Each prefix's own share of the tokenless handshake lane, so sources
+/// that send past what they can be answered cannot use up the lane for a
+/// prefix that has sent nothing.
+pub(super) type Handshakes = PrefixRate<HANDSHAKE_PREFIXES, HANDSHAKES_PER_SECOND>;
 
 /// Counts uses per prefix for one second from its first, up to `LIMIT`.
 /// A full table never resets a count that reached its limit: it evicts
@@ -387,6 +403,13 @@ pub(super) struct PrefixRate<const TABLE: usize, const LIMIT: u8> {
 }
 
 impl<const TABLE: usize, const LIMIT: u8> PrefixRate<TABLE, LIMIT> {
+    /// Whether `ip`'s prefix has a use left now. Nothing is recorded.
+    pub fn room(&self, ip: IpAddr, now: Instant) -> bool {
+        self.counts
+            .get(&tcp::prefix(ip))
+            .is_none_or(|&(until, used)| until <= now || used < LIMIT)
+    }
+
     pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
         while let Some(&(until, key)) = self.order.front()
             && until <= now

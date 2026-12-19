@@ -1558,6 +1558,76 @@ async fn forged_tokens_from_many_prefixes_never_keep_out_a_valid_token_from_a_qu
 }
 
 #[tokio::test]
+async fn token_requests_flooding_from_a_few_prefixes_never_keep_a_quiet_prefix_from_its_retry() {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    let sim = world();
+    let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+    b.hub.allow_incoming(true);
+    let target = record::endpoint(&b.info, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
+    // Four prefixes send Token Requests with no time passing, together
+    // past the tokenless lane's burst and its rate for a second. They are
+    // received a few at a time, as the socket holds them.
+    let padded =
+        packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 1250])]).unwrap();
+    let mut senders = Vec::new();
+    for p in 0..4u8 {
+        let from = SocketAddr::from(([10, 100 + p, 0, 1], 19555));
+        let net = sim.router(from, KEY, caps(from, 1360, false));
+        senders.push((net.udp(Family::V4).await.unwrap().unwrap().value, net));
+    }
+    let mut flood = 0;
+    for round in 0..6u32 {
+        for (socket, _) in &senders {
+            for n in 0..24 {
+                let ids = hs::Ids {
+                    local: 2,
+                    remote: 3,
+                };
+                let wire = hs::token_request(&target.target, ids, round * 24 + n, &padded).unwrap();
+                let batch = [Outgoing {
+                    to: target.addr,
+                    payload: &wire,
+                }];
+                std::future::poll_fn(|cx| socket.poll_send(cx, &batch))
+                    .await
+                    .unwrap();
+                flood += wire.len();
+            }
+        }
+        while b.net.net.queued().udp > 0 {
+            b.hub.receive_gated(&mut b.env).await;
+        }
+    }
+    assert!(flood > crate::udp::HANDSHAKE_KIB as usize * 1024, "{flood}");
+    // Each prefix spent only its share of the lane, which stays open, and
+    // was sent only its prefix's Retry messages.
+    let (handshake, _) = b.hub.lanes();
+    assert!(handshake.delay(b.env.now()).is_zero());
+    let answered = 4 * usize::from(session::PREFIX_PER_SECOND);
+    assert_eq!(b.hub.outgoing(), answered);
+    // A source on a quiet prefix asks with no time passing, and is sent
+    // its Retry.
+    let body = packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 32])]).unwrap();
+    let ids = hs::Ids {
+        local: 4,
+        remote: 5,
+    };
+    let wire = hs::token_request(&target.target, ids, 1, &body).unwrap();
+    let quiet = SocketAddr::from(([10, 200, 0, 1], 19555));
+    let net = sim.router(quiet, KEY, caps(quiet, 1360, false));
+    let socket = net.udp(Family::V4).await.unwrap().unwrap().value;
+    let batch = [Outgoing {
+        to: target.addr,
+        payload: &wire,
+    }];
+    std::future::poll_fn(|cx| socket.poll_send(cx, &batch))
+        .await
+        .unwrap();
+    b.hub.receive_gated(&mut b.env).await;
+    assert_eq!(b.hub.outgoing(), answered + 1);
+}
+
+#[tokio::test]
 async fn malformed_packets_and_an_abandoned_challenge_do_not_exclude_a_fresh_dial() {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};
     let sim = world();

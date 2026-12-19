@@ -738,7 +738,12 @@ fn admit(
         None if pending => Gate::Token,
         None => Gate::Handshake,
     };
-    if !gates.open(lane) {
+    // Tokenless input spends its prefix's share of the handshake lane, so
+    // sources past their share are dropped before they are parsed or
+    // charged, and cannot use up the lane for a prefix that sent nothing.
+    // Only admitted datagrams are counted.
+    let shared = matches!(lane, Gate::Handshake);
+    if !gates.open(lane) || (shared && !core.admission.handshakes.room(addr.ip(), now)) {
         return None;
     }
     let fresh = !core.flights.contains_key(&addr)
@@ -748,6 +753,9 @@ fn admit(
             && core.admission.probes.allow(addr, now))
             || hs::Initial::parse(wire, target).is_ok());
     if pending || fresh {
+        if shared {
+            core.admission.handshakes.allow(addr.ip(), now);
+        }
         inbox.push_back((addr, Bytes::copy_from_slice(wire)));
         return Some(lane);
     }

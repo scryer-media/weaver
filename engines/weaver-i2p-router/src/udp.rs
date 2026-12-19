@@ -171,6 +171,10 @@ enum Ready {
 /// the most that admitted handshakes can carry.
 pub(crate) const HANDSHAKE_KIB: u32 = 512;
 
+/// The smallest datagram received: an SSU2 short header and the
+/// smallest header protection sample.
+pub(crate) const SMALLEST_INPUT: usize = 40;
+
 /// The meter a received datagram is charged to.
 #[derive(Clone, Copy)]
 pub(crate) enum Gate {
@@ -342,7 +346,7 @@ impl Socket {
             now,
         };
         for (item, buf) in self.info[..count].iter().zip(self.buffers.iter_mut()) {
-            if item.len >= 40
+            if item.len >= SMALLEST_INPUT
                 && item.len <= self.limit.bytes()
                 && item.from.port() != 0
                 && Family::of(&item.from) == self.limit.family
