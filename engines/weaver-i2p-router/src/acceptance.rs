@@ -163,7 +163,7 @@ async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagr
         // Exercise a mixed batch, including an allowed destination.
         hub.probe(to, Bytes::from_static(&[1; 64])).unwrap();
         hub.probe(addr(2), Bytes::from_static(&[2; 64])).unwrap();
-        hub.flush(&env).await.unwrap();
+        hub.flush(&mut env).await.unwrap();
         assert_eq!(sink.queued(), Counts::default());
         assert_eq!(allowed.queued().udp, i + 1);
         assert_eq!(
@@ -188,7 +188,7 @@ async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagr
     ));
     let before = net.refused().udp;
     hub.connect(&mut env, &peer, Some((to, 77))).await.unwrap();
-    hub.flush(&env).await.unwrap();
+    hub.flush(&mut env).await.unwrap();
     assert_eq!(net.refused().udp, before + 1);
     assert_eq!(sink.queued().udp, 0);
 }
@@ -368,7 +368,7 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     server_hub
         .probe(addr(1), Bytes::from_static(&[3; 64]))
         .unwrap();
-    server_hub.flush(&b).await.unwrap();
+    server_hub.flush(&mut b).await.unwrap();
     assert_eq!(left.queued().udp, 1);
     assert_eq!(hub.link(id).unwrap().peer(), server.hash());
     let live = server.diagnostics(Owner::Router);
@@ -424,7 +424,7 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     hub.probe(addr(2), Bytes::from_static(&[4; 64])).unwrap();
     left.change(None);
     assert!(matches!(hub.writable(id), Err(udp::Error::Route)));
-    assert!(matches!(hub.flush(&a).await, Err(udp::Error::Route)));
+    assert!(matches!(hub.flush(&mut a).await, Err(udp::Error::Route)));
     assert!(matches!(hub.next(&mut a).await, Err(udp::Error::Route)));
     assert_eq!(right.queued(), Counts::default());
     assert_eq!(left.bindings(), Counts::default());
@@ -537,7 +537,7 @@ async fn shutdown_retires_external_hubs_even_when_the_provider_does_not_change()
             }
         });
         assert!(matches!(result, Err(udp::Error::Route)));
-        assert!(matches!(hub.flush(&env).await, Err(udp::Error::Route)));
+        assert!(matches!(hub.flush(&mut env).await, Err(udp::Error::Route)));
         drop(hub);
         assert_eq!(net.bindings(), Counts::default());
         let restarted = owner

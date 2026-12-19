@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! SSU2 tokens. The tokens this router issues, in Retry and New Token
-//! blocks, are a keyed MAC of the peer's address, port and a time
-//! bucket, so they are checked by recomputation and need no table. The
-//! tokens peers issue to us are kept in one bounded table.
+//! SSU2 tokens. A Retry token is a keyed MAC of the peer's address,
+//! port and a time bucket, checked by recomputation, and spent once. A
+//! New Token is a random value stored with the address it was issued
+//! to. The tokens peers issue to us are kept in one bounded table.
 
 use super::*;
-use aws_lc_rs::hmac;
-use std::{collections::BTreeSet, net::IpAddr};
+use aws_lc_rs::{constant_time, hmac};
+use std::{
+    collections::{BTreeSet, HashSet},
+    net::IpAddr,
+};
 
 /// A secret is used for one epoch and still checked during the next.
 const EPOCH: u32 = 3600;
@@ -19,39 +22,28 @@ pub(super) const HELD: usize = 512;
 const MARGIN: u32 = 10;
 /// A peer may not make us keep its token longer than this.
 const HOLD_MAX: u32 = 2 * EPOCH;
+/// A Retry token is accepted in the bucket it was minted in and the
+/// next: for 8 to 16 seconds.
+pub(super) const RETRY_BUCKET: u32 = 8;
+/// Retry tokens spent per bucket. Only a token that verifies is
+/// recorded, and one verifies only for the address, port and bucket it
+/// was minted for: the sender must have received the Retry at that
+/// address, so a spoofed source cannot add one. A full set refuses
+/// further tokens until its bucket passes, and the peer is sent a new
+/// Retry in the next one.
+pub(super) const SPENT: usize = 1024;
 
-#[derive(Clone, Copy)]
-pub(super) enum Kind {
-    /// Sent in a Retry and used at once: valid for 8 to 16 seconds.
-    Retry,
-    /// Sent in a New Token block for a later connection: valid for 30
-    /// to 60 minutes.
-    Session,
-}
-
-impl Kind {
-    fn bucket(self) -> u32 {
-        match self {
-            Self::Retry => 8,
-            Self::Session => EPOCH / 2,
-        }
-    }
-    fn tag(self) -> u8 {
-        match self {
-            Self::Retry => 1,
-            Self::Session => 2,
-        }
-    }
-}
-
-// A token is accepted in its own bucket and the next, so the longest
-// lived one must still find its secret, which is kept for two epochs.
-const _: () = assert!(2 * (EPOCH / 2) <= EPOCH);
+// A Retry token's bucket outlives neither of the secrets it is checked
+// under.
+const _: () = assert!(2 * RETRY_BUCKET <= EPOCH);
 
 #[derive(Default)]
 pub(super) struct Minter {
     // The secrets of the current and the previous epoch.
     keys: [Option<(u32, hmac::Key)>; 2],
+    // Tokens already spent, by the bucket they were minted in. Only the
+    // buckets still accepted are kept.
+    spent: [Option<(u32, HashSet<u64>)>; 2],
 }
 
 impl Minter {
@@ -72,9 +64,9 @@ impl Minter {
         ];
     }
 
-    fn mac(key: &hmac::Key, kind: Kind, addr: SocketAddr, bucket: u32) -> u64 {
+    fn mac(key: &hmac::Key, addr: SocketAddr, bucket: u32) -> [u8; 8] {
         let mut input = [0; 1 + 16 + 2 + 4];
-        input[0] = kind.tag();
+        input[0] = 1;
         input[1..17].copy_from_slice(&match addr.ip().to_canonical() {
             IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
             IpAddr::V6(v6) => v6.octets(),
@@ -82,31 +74,161 @@ impl Minter {
         input[17..19].copy_from_slice(&addr.port().to_be_bytes());
         input[19..].copy_from_slice(&bucket.to_be_bytes());
         let tag = hmac::sign(key, &input);
+        let mut token: [u8; 8] = tag.as_ref()[..8].try_into().unwrap();
         // Zero asks for a token in a Session Request and is never one.
-        u64::from_be_bytes(tag.as_ref()[..8].try_into().unwrap()).max(1)
+        if token == [0; 8] {
+            token[7] = 1;
+        }
+        token
     }
 
-    /// The token for `addr` and the wall time it stops being accepted.
-    pub fn mint(&self, kind: Kind, addr: SocketAddr, sec: u32) -> Option<(u64, u32)> {
+    /// The Retry token for `addr` and the wall time it stops being
+    /// accepted.
+    pub fn mint(&self, addr: SocketAddr, sec: u32) -> Option<(u64, u32)> {
         let (epoch, key) = self.keys[0].as_ref()?;
         if *epoch != sec / EPOCH {
             return None;
         }
-        let bucket = sec / kind.bucket();
-        let expires = (bucket + 2).checked_mul(kind.bucket())?;
-        Some((Self::mac(key, kind, addr, bucket), expires))
+        let bucket = sec / RETRY_BUCKET;
+        let expires = (bucket + 2).checked_mul(RETRY_BUCKET)?;
+        Some((u64::from_be_bytes(Self::mac(key, addr, bucket)), expires))
     }
 
-    /// Whether `token` is one this router issued to `addr` and still
-    /// accepts.
-    pub fn check(&self, kind: Kind, addr: SocketAddr, token: u64, sec: u32) -> bool {
-        let bucket = sec / kind.bucket();
-        self.keys.iter().flatten().any(|(_, key)| {
-            [Some(bucket), bucket.checked_sub(1)]
+    /// The bucket `token` was minted in, when it is a Retry token this
+    /// router issued to `addr`, is still accepted and was not spent.
+    /// Every candidate is compared, in constant time.
+    pub fn check(&mut self, addr: SocketAddr, token: u64, sec: u32) -> Option<u32> {
+        let current = sec / RETRY_BUCKET;
+        self.prune(current);
+        let offered = token.to_be_bytes();
+        let mut found = None;
+        for (_, key) in self.keys.iter().flatten() {
+            for bucket in [Some(current), current.checked_sub(1)]
                 .into_iter()
                 .flatten()
-                .any(|b| Self::mac(key, kind, addr, b) == token)
+            {
+                let matched =
+                    constant_time::verify_slices_are_equal(&Self::mac(key, addr, bucket), &offered)
+                        .is_ok();
+                if matched {
+                    found = Some(bucket);
+                }
+            }
+        }
+        let bucket = found?;
+        let unspent = match self.spent.iter().flatten().find(|(b, _)| *b == bucket) {
+            Some((_, set)) => set.len() < SPENT && !set.contains(&token),
+            None => true,
+        };
+        unspent.then_some(bucket)
+    }
+
+    /// Records a token `check` accepted, so it is never accepted again.
+    pub fn spend(&mut self, bucket: u32, token: u64) {
+        if let Some((_, set)) = self.spent.iter_mut().flatten().find(|(b, _)| *b == bucket) {
+            set.insert(token);
+            return;
+        }
+        // Buckets older than the one before the current were pruned, so
+        // a free slot exists.
+        if let Some(slot) = self.spent.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((bucket, HashSet::from([token])));
+        }
+    }
+
+    fn prune(&mut self, current: u32) {
+        for slot in &mut self.spent {
+            if slot
+                .as_ref()
+                .is_some_and(|(b, _)| b.checked_add(1).is_none_or(|next| next < current))
+            {
+                *slot = None;
+            }
+        }
+    }
+}
+
+/// Tokens this router issued for one kind of expected connection, one
+/// per address. A new token for an address replaces the one before it.
+pub(super) struct Issued {
+    tokens: HashMap<SocketAddr, (u64, Instant)>,
+    expiry: BTreeSet<(Instant, SocketAddr)>,
+    cap: usize,
+}
+
+impl Issued {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            tokens: HashMap::new(),
+            expiry: BTreeSet::new(),
+            cap,
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        while let Some(&(until, addr)) = self.expiry.first()
+            && until <= now
+        {
+            self.expiry.pop_first();
+            self.tokens.remove(&addr);
+        }
+    }
+
+    /// Whether a token for `addr` fits: the table has room or already
+    /// holds one for it.
+    pub fn room(&mut self, addr: SocketAddr, now: Instant) -> bool {
+        self.prune(now);
+        self.tokens.len() < self.cap || self.tokens.contains_key(&addr)
+    }
+
+    /// Stores `token` for `addr` until `until`. When full, the token
+    /// that expires first makes room.
+    pub fn insert(&mut self, addr: SocketAddr, token: u64, until: Instant, now: Instant) {
+        self.prune(now);
+        self.remove(addr);
+        if self.tokens.len() >= self.cap
+            && let Some((_, first)) = self.expiry.pop_first()
+        {
+            self.tokens.remove(&first);
+        }
+        self.tokens.insert(addr, (token, until));
+        self.expiry.insert((until, addr));
+    }
+
+    /// Whether `token` is the live token issued to `addr`, compared in
+    /// constant time.
+    pub fn matches(&self, addr: SocketAddr, token: u64, now: Instant) -> bool {
+        self.tokens.get(&addr).is_some_and(|&(stored, until)| {
+            until > now
+                && constant_time::verify_slices_are_equal(
+                    &stored.to_be_bytes(),
+                    &token.to_be_bytes(),
+                )
+                .is_ok()
         })
+    }
+
+    /// A token is used once.
+    pub fn remove(&mut self, addr: SocketAddr) {
+        if let Some((_, until)) = self.tokens.remove(&addr) {
+            self.expiry.remove(&(until, addr));
+        }
+    }
+
+    pub fn live(&self, addr: SocketAddr, now: Instant) -> bool {
+        self.tokens
+            .get(&addr)
+            .is_some_and(|&(_, until)| until > now)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.tokens.len()
+    }
+
+    #[cfg(test)]
+    pub fn get(&self, addr: SocketAddr) -> Option<u64> {
+        self.tokens.get(&addr).map(|&(token, _)| token)
     }
 }
 
@@ -167,17 +289,33 @@ impl Held {
     }
 }
 
-/// How many Retry messages one /24 or /64 is sent per second.
+/// How many Retry messages one /24 or /64 is sent in the second after
+/// its first.
 pub(crate) const PREFIX_PER_SECOND: u8 = 4;
-/// Prefixes tracked at once. A new prefix past this waits until a
-/// tracked one's second has passed.
-pub(super) const PREFIXES: usize = 256;
+/// The smallest datagram answered with a Retry: a 32-byte header, a
+/// DateTime and an IPv4 Address block, and a 16-byte tag. A Retry is
+/// never larger than the request, and never smaller than this.
+pub(crate) const SMALLEST_RETRY: usize = 32 + 7 + 9 + 16;
+/// Prefixes tracked at once. An entry lives one second, and the
+/// handshake meter admits at most 1.25 seconds of its rate in any second
+/// (its burst is 250 ms) plus one datagram, so in any second fewer
+/// requests can be answered than this table holds. Spoofed sources
+/// cannot fill it, and every answered prefix is counted.
+pub(crate) const PREFIXES: usize =
+    (crate::udp::HANDSHAKE_KIB as usize * 1024 * 5 / 4) / SMALLEST_RETRY + 1;
 
-/// Bounds what a spoofed source prefix can make us send.
+/// Bounds how many Retry messages one victim prefix is sent. A Retry is
+/// never larger than the datagram that asked for it, so this bounds
+/// reflection, not amplification. A full table never resets a count
+/// that reached its limit: it evicts the oldest entry still below it,
+/// and with none, answers the newcomer without recording it.
 #[derive(Default)]
 pub(super) struct PrefixRate {
     counts: HashMap<[u8; 8], (Instant, u8)>,
     order: VecDeque<(Instant, [u8; 8])>,
+    // Entries that may still be below their limit, oldest first. One
+    // that reaches its limit is skipped when found here.
+    evictable: VecDeque<(Instant, [u8; 8])>,
 }
 
 impl PrefixRate {
@@ -190,6 +328,13 @@ impl PrefixRate {
                 self.counts.remove(&key);
             }
         }
+        while self
+            .evictable
+            .front()
+            .is_some_and(|&(until, _)| until <= now)
+        {
+            self.evictable.pop_front();
+        }
         let key = tcp::prefix(ip);
         if let Some((_, used)) = self.counts.get_mut(&key) {
             if *used >= PREFIX_PER_SECOND {
@@ -198,13 +343,28 @@ impl PrefixRate {
             *used += 1;
             return true;
         }
-        if self.counts.len() >= PREFIXES {
-            return false;
+        if self.counts.len() >= PREFIXES && !self.evict() {
+            return true;
         }
         let until = now + Duration::from_secs(1);
         self.counts.insert(key, (until, 1));
         self.order.push_back((until, key));
+        self.evictable.push_back((until, key));
         true
+    }
+
+    /// Removes the oldest entry below its limit. False when every entry
+    /// is at its limit.
+    fn evict(&mut self) -> bool {
+        while let Some((until, key)) = self.evictable.pop_front() {
+            let below = |entry: &(Instant, u8)| entry.0 == until && entry.1 < PREFIX_PER_SECOND;
+            if self.counts.get(&key).is_some_and(below) {
+                self.counts.remove(&key);
+                // Its expiry entry finds no count and is dropped in turn.
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -220,30 +380,73 @@ mod tests {
     }
 
     #[test]
-    fn issued_tokens_check_by_recomputation_and_expire() {
+    fn a_retry_token_checks_by_recomputation_once_and_expires() {
         let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(5);
         let mut minter = Minter::default();
         let start = 1_750_000_000;
         minter.rotate(&mut env, start);
-        for kind in [Kind::Retry, Kind::Session] {
-            let (token, expires) = minter.mint(kind, addr(1), start).unwrap();
-            assert!(minter.check(kind, addr(1), token, start));
-            assert!(minter.check(kind, addr(1), token, expires - 1));
-            assert!(!minter.check(kind, addr(1), token, expires));
-            assert!(!minter.check(kind, addr(2), token, start));
-            assert!(!minter.check(kind, SocketAddr::from(([192, 0, 2, 1], 9001)), token, start));
-        }
-        let (retry, _) = minter.mint(Kind::Retry, addr(1), start).unwrap();
-        assert!(!minter.check(Kind::Session, addr(1), retry, start));
-        // A session token minted at the end of an epoch is still accepted
-        // under the next epoch's secret, and not after it expires.
+        let (token, expires) = minter.mint(addr(1), start).unwrap();
+        assert_eq!(minter.check(addr(2), token, start), None);
+        let other_port = SocketAddr::from(([192, 0, 2, 1], 9001));
+        assert_eq!(minter.check(other_port, token, start), None);
+        assert_eq!(minter.check(addr(1), token, expires), None);
+        let bucket = minter.check(addr(1), token, expires - 1).unwrap();
+        // Spent once, it is never accepted again in its lifetime.
+        minter.spend(bucket, token);
+        assert_eq!(minter.check(addr(1), token, expires - 1), None);
+        assert_eq!(minter.check(addr(1), token, start), None);
+        // A token minted at the end of an epoch is still accepted under
+        // the next epoch's secret.
         let late = (start / EPOCH + 1) * EPOCH - 1;
         minter.rotate(&mut env, late);
-        let (token, expires) = minter.mint(Kind::Session, addr(1), late).unwrap();
+        let (token, expires) = minter.mint(addr(1), late).unwrap();
         minter.rotate(&mut env, expires - 1);
-        assert!(minter.check(Kind::Session, addr(1), token, expires - 1));
+        assert!(minter.check(addr(1), token, expires - 1).is_some());
         minter.rotate(&mut env, expires + EPOCH);
-        assert!(!minter.check(Kind::Session, addr(1), token, expires - 1));
+        assert_eq!(minter.check(addr(1), token, expires - 1), None);
+    }
+
+    #[test]
+    fn a_full_spent_set_refuses_tokens_until_its_bucket_passes() {
+        let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(5);
+        let mut minter = Minter::default();
+        let start = 1_750_000_000 / RETRY_BUCKET * RETRY_BUCKET;
+        minter.rotate(&mut env, start);
+        let peer = |n: usize| SocketAddr::from(([198, 51, 100, n as u8], 9000 + n as u16));
+        for n in 0..SPENT {
+            let (token, _) = minter.mint(peer(n), start).unwrap();
+            let bucket = minter.check(peer(n), token, start).unwrap();
+            minter.spend(bucket, token);
+        }
+        let (token, _) = minter.mint(peer(SPENT), start).unwrap();
+        assert_eq!(minter.check(peer(SPENT), token, start), None);
+        // The next bucket mints a new token with room to spend it.
+        let next = start + RETRY_BUCKET;
+        let (token, _) = minter.mint(peer(SPENT), next).unwrap();
+        assert!(minter.check(peer(SPENT), token, next).is_some());
+    }
+
+    #[test]
+    fn an_issued_token_is_bound_to_its_address_used_once_and_bounded() {
+        let now = crate::sim::Simulation::new(std::time::UNIX_EPOCH)
+            .env(1)
+            .now();
+        let later = now + Duration::from_secs(60);
+        let mut issued = Issued::new(2);
+        issued.insert(addr(1), 7, later, now);
+        assert!(!issued.matches(addr(2), 7, now));
+        assert!(!issued.matches(addr(1), 8, now));
+        assert!(issued.matches(addr(1), 7, now));
+        assert!(!issued.matches(addr(1), 7, later));
+        issued.remove(addr(1));
+        assert!(!issued.matches(addr(1), 7, now));
+        // Full: the token that expires first makes room.
+        issued.insert(addr(1), 1, later, now);
+        issued.insert(addr(2), 2, now + Duration::from_secs(30), now);
+        issued.insert(addr(3), 3, later, now);
+        assert_eq!(issued.len(), 2);
+        assert!(!issued.matches(addr(2), 2, now));
+        assert!(issued.matches(addr(1), 1, now) && issued.matches(addr(3), 3, now));
     }
 
     #[test]
@@ -282,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn retries_are_bounded_per_prefix_and_in_the_prefixes_tracked() {
+    fn retries_are_bounded_per_prefix_and_a_full_table_still_admits_a_newcomer() {
         let start = crate::sim::Simulation::new(std::time::UNIX_EPOCH)
             .env(1)
             .now();
@@ -300,13 +503,42 @@ mod tests {
         assert!(!rate.allow(v6(999), start));
         let second = start + Duration::from_secs(1);
         assert!(rate.allow(v4(0, 200), second));
-        // The table holds at most PREFIXES prefixes in one second.
+        // A full table admits a new prefix in place of the oldest entry
+        // below its limit, never one at its limit, and the new prefix
+        // still stops at its own count.
+        let spoofed = |n: usize| IpAddr::from([10, (n >> 8) as u8, n as u8, 1]);
+        let mut rate = PrefixRate::default();
+        for d in 0..PREFIX_PER_SECOND {
+            assert!(rate.allow(IpAddr::from([12, 0, 0, d]), start));
+        }
+        for n in 1..PREFIXES {
+            assert!(rate.allow(spoofed(n), start));
+        }
+        for d in 0..PREFIX_PER_SECOND {
+            assert!(rate.allow(IpAddr::from([11, 0, 0, d]), start));
+        }
+        assert!(!rate.allow(IpAddr::from([11, 0, 0, 200]), start));
+        assert!(!rate.allow(IpAddr::from([12, 0, 0, 200]), start));
+        assert_eq!(rate.counts.len(), PREFIXES);
+        assert!(!rate.counts.contains_key(&tcp::prefix(spoofed(1))));
+
+        // With every entry at its limit, a newcomer is answered but not
+        // recorded, and no recorded count is reset.
         let mut rate = PrefixRate::default();
         for n in 0..PREFIXES {
-            assert!(rate.allow(IpAddr::from([10, (n >> 8) as u8, n as u8, 1]), start));
+            for _ in 0..PREFIX_PER_SECOND {
+                assert!(rate.allow(spoofed(n), start));
+            }
         }
-        assert!(!rate.allow(IpAddr::from([11, 0, 0, 1]), start));
-        assert!(rate.allow(IpAddr::from([11, 0, 0, 1]), second));
-        assert!(rate.counts.len() <= PREFIXES && rate.order.len() <= PREFIXES);
+        assert!(rate.allow(IpAddr::from([11, 0, 0, 1]), start));
+        assert!(
+            !rate
+                .counts
+                .contains_key(&tcp::prefix(IpAddr::from([11, 0, 0, 1])))
+        );
+        for n in [0, PREFIXES - 1] {
+            assert!(!rate.allow(spoofed(n), start));
+        }
+        assert_eq!(rate.counts.len(), PREFIXES);
     }
 }

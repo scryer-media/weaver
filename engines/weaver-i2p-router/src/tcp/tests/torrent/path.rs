@@ -77,7 +77,7 @@ impl Path {
     pub(super) async fn flush(&mut self) {
         match self {
             Self::Tcp(t) => t.flush(&Lab).await.unwrap(),
-            Self::Udp(h, _) => h.flush(&Lab).await.unwrap(),
+            Self::Udp(h, _) => h.flush(&mut Lab).await.unwrap(),
         }
     }
     pub(super) async fn next(&mut self, kind: MessageType) -> Vec<Vec<u8>> {

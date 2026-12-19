@@ -64,13 +64,20 @@ pub(super) async fn completion(jobs: &mut HashMap<SocketAddr, Job>) -> (SocketAd
     .await
 }
 
-// A token granted for one expected relay or peer test connection.
-type Token = (u64, Instant);
+/// Tokens granted for expected relay and peer test connections.
+const GRANTS: usize = 512;
+/// New Tokens issued to linked peers for their next session.
+pub(super) const SESSION_TOKENS: usize = 1024;
+/// How long a New Token is accepted.
+pub(super) const SESSION_TOKEN_TTL: Duration = Duration::from_secs(52 * 60);
 
-#[derive(Default)]
+// The smallest request answered with a Retry, as `incoming` checks it.
+const _: () = assert!(tokens::SMALLEST_RETRY == 48 + 7 + 9);
+
 pub(super) struct Admission {
-    tokens: HashMap<SocketAddr, VecDeque<Token>>,
-    expiry: VecDeque<(Instant, SocketAddr)>,
+    // A token granted for one expected relay or peer test connection.
+    grants: tokens::Issued,
+    pub(super) sessions: tokens::Issued,
     seen: HashSet<[u8; 32]>,
     replay: VecDeque<(Instant, [u8; 32])>,
     rate: Rate,
@@ -82,12 +89,31 @@ pub(super) struct Admission {
     prefixes: tokens::PrefixRate,
 }
 
+impl Default for Admission {
+    fn default() -> Self {
+        Self {
+            grants: tokens::Issued::new(GRANTS),
+            sessions: tokens::Issued::new(SESSION_TOKENS),
+            seen: HashSet::default(),
+            replay: VecDeque::default(),
+            rate: Rate::default(),
+            challenges: Rate::default(),
+            shares: Shares::default(),
+            retries: Rate::default(),
+            probes: Rate::default(),
+            minter: tokens::Minter::default(),
+            prefixes: tokens::PrefixRate::default(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Rate(VecDeque<(Instant, IpAddr)>);
 
-// The last two challenge slots are independent, one use per sliding
-// second. Rotate the assignment so a fixed set of early arrivals cannot
-// reliably claim both. Ports and IPv6 interface IDs cannot pick a slot.
+// The last two key-agreement slots for Retry-token Session Requests are
+// independent, one use per sliding second. Rotate the assignment so a
+// fixed set of early arrivals cannot reliably claim both. Ports and IPv6
+// interface IDs cannot pick a slot.
 #[derive(Default)]
 struct Shares {
     key: Option<(Instant, hmac::Key)>,
@@ -118,12 +144,10 @@ impl Admission {
     /// Endpoints holding a granted token. Retry tokens are never stored.
     #[cfg(test)]
     pub(super) fn grants(&self) -> usize {
-        self.tokens.len()
+        self.grants.len()
     }
     pub(super) fn granted(&self, from: SocketAddr, now: Instant) -> bool {
-        self.tokens
-            .get(&from)
-            .is_some_and(|v| v.iter().any(|(_, t)| *t > now))
+        self.grants.live(from, now)
     }
 }
 
@@ -179,6 +203,15 @@ impl Admission {
             .push_back((now + Duration::from_secs(REPLAY_SECONDS as u64), x));
         Ok(())
     }
+}
+
+/// Which issued token admitted a Session Request.
+#[derive(Clone, Copy)]
+enum Used {
+    Grant,
+    Session,
+    /// A Retry token, with the bucket it was minted in.
+    Retry(u32),
 }
 
 fn encode(blocks: &[Block<'_>]) -> Result<Vec<u8>> {
@@ -304,24 +337,12 @@ impl Hub {
             return Err(Error::Address);
         }
         let now = env.now();
-        let a = &mut self.core.admission;
-        while a.expiry.front().is_some_and(|(t, _)| *t <= now) {
-            let (t, addr) = a.expiry.pop_front().unwrap();
-            if let Some(entries) = a.tokens.get_mut(&addr) {
-                entries.retain(|x| x.1 > t);
-                if entries.is_empty() {
-                    a.tokens.remove(&addr);
-                }
-            }
-        }
-        if a.expiry.len() >= 512 {
+        let grants = &mut self.core.admission.grants;
+        if !grants.room(from, now) {
             return Err(Error::Full);
         }
-        let entries = a.tokens.entry(from).or_default();
         // A new grant for an endpoint replaces the one before it.
-        entries.clear();
-        entries.push_back((token, now + TOKEN_TTL));
-        a.expiry.push_back((now + TOKEN_TTL, from));
+        grants.insert(from, token, now + TOKEN_TTL, now);
         Ok(())
     }
 
@@ -760,21 +781,21 @@ impl Hub {
         // A granted token is accepted even while the listener is closed.
         // One this router issued, in a Retry or a New Token block, only
         // while it is open.
+        // Each is used once and only from the address it was issued to.
         let offered = initial.token();
-        let granted = self
-            .core
-            .admission
-            .tokens
-            .get(&addr)
-            .is_some_and(|v| v.iter().any(|&(t, until)| t == offered && until > now));
-        let issued = self.core.accept
-            && [tokens::Kind::Retry, tokens::Kind::Session]
-                .into_iter()
-                .any(|kind| self.core.admission.minter.check(kind, addr, offered, sec));
-        let token = (granted || issued).then_some(offered);
+        let a = &mut self.core.admission;
+        let used = if a.grants.matches(addr, offered, now) {
+            Some(Used::Grant)
+        } else if !self.core.accept {
+            None
+        } else if a.sessions.matches(addr, offered, now) {
+            Some(Used::Session)
+        } else {
+            a.minter.check(addr, offered, sec).map(Used::Retry)
+        };
         let n = u32::from_be_bytes(random(env));
         let body = encode(&[Block::DateTime(sec), Block::Address(addr)])?;
-        let (Some(x), Some(token)) = (initial.ephemeral(), token) else {
+        let (Some(x), Some(used)) = (initial.ephemeral(), used) else {
             if !self.core.accept {
                 return Ok(());
             }
@@ -786,25 +807,40 @@ impl Hub {
             if wire.len() < 48 + body.len() {
                 return Err(Error::Packet);
             }
-            if !self.core.admission.prefixes.allow(addr.ip(), now)
-                || !self.core.admission.challenge(env, addr, now)
-            {
+            // A Retry costs a header decrypt, an AEAD check and a MAC,
+            // keeps no state and reflects no more than arrived, so only
+            // the handshake meter and the victim's prefix count bound it.
+            if !self.core.admission.prefixes.allow(addr.ip(), now) {
                 return Err(Error::Full);
             }
             let (token, _) = self
                 .core
                 .admission
                 .minter
-                .mint(tokens::Kind::Retry, addr, sec)
+                .mint(addr, sec)
                 .ok_or(Error::Full)?;
             let retry = initial.retry(n, token, &body)?;
+            // Never an amplifier: the answer is no larger than what asked.
+            if retry.len() > wire.len() {
+                return Err(Error::Packet);
+            }
             self.probe(addr, retry.into())?;
             return Ok(());
         };
+        // Key agreement for a source that proved its address with a Retry
+        // token keeps the pending-handshake shares: a few addresses cannot
+        // claim every slot. Granted and New Tokens name a known peer.
+        if matches!(used, Used::Retry(_)) && !self.core.admission.challenge(env, addr, now) {
+            return Err(Error::Full);
+        }
         let charge = self.core.capacity(ids.local, addr, true)?;
         self.core.admission.remember(addr, x, now)?;
-        if let Some(tokens) = self.core.admission.tokens.get_mut(&addr) {
-            tokens.retain(|entry| entry.0 != token);
+        let token = offered;
+        let a = &mut self.core.admission;
+        match used {
+            Used::Grant => a.grants.remove(addr),
+            Used::Session => a.sessions.remove(addr),
+            Used::Retry(bucket) => a.minter.spend(bucket, token),
         }
         let secret = self.local.secret.clone();
         let ephemeral = Zeroizing::new(random(env));
@@ -834,6 +870,52 @@ impl Hub {
 
 #[cfg(test)]
 impl Hub {
+    /// The Retry token this router sends `addr` now.
+    pub(in super::super) fn retry_token(&mut self, env: &mut impl Env, addr: SocketAddr) -> u64 {
+        let sec = seconds(env).unwrap();
+        self.core.admission.minter.rotate(env, sec);
+        self.core.admission.minter.mint(addr, sec).unwrap().0
+    }
+
+    /// Counts one Retry towards `ip`'s prefix, as a spoofed source would.
+    pub(in super::super) fn track_prefix(&mut self, ip: IpAddr, now: Instant) {
+        self.core.admission.prefixes.allow(ip, now);
+    }
+
+    /// Handles one datagram from `from` as the socket would.
+    pub(in super::super) fn receive_one(
+        &mut self,
+        env: &mut impl Env,
+        from: SocketAddr,
+        wire: Bytes,
+    ) -> Result<()> {
+        self.process(env, from, wire)
+    }
+
+    /// Datagrams waiting to be sent.
+    pub(in super::super) fn outgoing(&self) -> usize {
+        self.core.out.len()
+    }
+
+    /// The New Token this router last issued to `addr`.
+    pub(in super::super) fn session_token(&self, addr: SocketAddr) -> Option<u64> {
+        self.core.admission.sessions.get(addr)
+    }
+
+    /// Whether one datagram from `from` began key agreement. The flight
+    /// it began is dropped, so the next datagram from `from` is new.
+    pub(in super::super) fn admits(
+        &mut self,
+        env: &mut impl Env,
+        from: SocketAddr,
+        wire: Bytes,
+    ) -> bool {
+        let _ = self.process(env, from, wire);
+        let admitted = self.jobs.remove(&from).is_some();
+        self.core.take(from);
+        admitted
+    }
+
     /// Stop after admission, before polling the verification job.
     pub(in super::super) async fn admit_one(&mut self, env: &mut impl Env, source: SocketAddr) {
         let mut packet = None;

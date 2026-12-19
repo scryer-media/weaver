@@ -150,7 +150,7 @@ async fn prepared_intro_is_bounded_ordered_and_bound_to_its_record_and_route() {
             Some(&prepared),
         )
         .unwrap();
-    sender.flush(&env).await.unwrap();
+    sender.flush(&mut env).await.unwrap();
     let Event::Control { payload, .. } = peer.next(&mut clock).await.unwrap() else {
         panic!()
     };

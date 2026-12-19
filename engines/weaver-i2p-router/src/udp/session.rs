@@ -21,7 +21,7 @@ mod establish;
 mod tokens;
 use crate::timers;
 #[cfg(test)]
-pub(super) use tokens::PREFIX_PER_SECOND;
+pub(super) use tokens::{PREFIX_PER_SECOND, PREFIXES};
 
 const IDLE: Duration = Duration::from_secs(165);
 /// A New Token is sent at installation and again before the last one
@@ -494,10 +494,10 @@ impl Hub {
         Ok(())
     }
 
-    pub async fn flush(&mut self, env: &impl Env) -> Result<()> {
+    pub async fn flush(&mut self, env: &mut impl Env) -> Result<()> {
         self.check_route()?;
         loop {
-            self.core.drain(env.now(), wall(env)?)?;
+            self.core.drain(env)?;
             self.jobs
                 .retain(|addr, _| self.core.flights.contains_key(addr));
             if self.core.out.is_empty() {
@@ -559,7 +559,7 @@ impl Hub {
                 };
                 self.process(env, from, wire)?;
             }
-            self.core.drain(env.now(), wall(env)?)?;
+            self.core.drain(env)?;
             self.jobs
                 .retain(|addr, _| self.core.flights.contains_key(addr));
             let deadline = self.next_deadline();
@@ -831,7 +831,8 @@ impl Core {
             });
         }
     }
-    fn drain(&mut self, now: Instant, ms: u64) -> Result<()> {
+    fn drain(&mut self, env: &mut impl Env) -> Result<()> {
+        let (now, ms) = (env.now(), wall(env)?);
         self.due_flights(now);
         while let Some(id) = self.timers.fire(now) {
             let Some(link) = self.links.get_mut(&id) else {
@@ -853,13 +854,19 @@ impl Core {
                 self.remove(id, Error::Idle, now);
                 continue;
             }
-            if now >= link.token_at
-                && let Some((token, expires)) = self.admission.minter.mint(
-                    tokens::Kind::Session,
+            if now >= link.token_at {
+                // A random token, stored with the address it was issued to.
+                let token = u64::from_be_bytes(random(env)).max(1);
+                let expires = u32::try_from(ms / 1000)
+                    .ok()
+                    .and_then(|sec| sec.checked_add(establish::SESSION_TOKEN_TTL.as_secs() as u32))
+                    .ok_or(Error::Expired)?;
+                self.admission.sessions.insert(
                     link.remote(),
-                    (ms / 1000) as u32,
-                )
-            {
+                    token,
+                    now + establish::SESSION_TOKEN_TTL,
+                    now,
+                );
                 link.token_at = now + REISSUE;
                 let sent = link
                     .data
