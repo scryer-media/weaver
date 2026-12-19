@@ -359,13 +359,26 @@ pub(crate) const SMALLEST_RETRY: usize = 32 + 7 + 9 + 16;
 pub(crate) const PREFIXES: usize =
     (crate::udp::HANDSHAKE_KIB as usize * 1024 * 5 / 4) / SMALLEST_RETRY + 1;
 
+/// Token checks for one /24 or /64 in the second after its first.
+pub(crate) const TOKEN_CHECKS_PER_SECOND: u8 = 16;
+/// Prefixes whose token checks are counted at once.
+pub(crate) const TOKEN_PREFIXES: usize = 1024;
+
 /// Bounds how many Retry messages one victim prefix is sent. A Retry is
 /// never larger than the datagram that asked for it, so this bounds
-/// reflection, not amplification. A full table never resets a count
-/// that reached its limit: it evicts the oldest entry still below it,
-/// and with none, answers the newcomer without recording it.
+/// reflection, not amplification.
+pub(super) type Retries = PrefixRate<PREFIXES, PREFIX_PER_SECOND>;
+/// Each prefix's own share of token checks, spent before the check, so
+/// tokens that fail from other prefixes cannot use it up.
+pub(super) type TokenChecks = PrefixRate<TOKEN_PREFIXES, TOKEN_CHECKS_PER_SECOND>;
+
+/// Counts uses per prefix for one second from its first, up to `LIMIT`.
+/// A full table never resets a count that reached its limit: it evicts
+/// the oldest entry still below it, and with none, allows the newcomer
+/// without recording it. At most `TABLE` counts and `2 * TABLE` expiry
+/// entries are held; past that a newcomer is also allowed unrecorded.
 #[derive(Default)]
-pub(super) struct PrefixRate {
+pub(super) struct PrefixRate<const TABLE: usize, const LIMIT: u8> {
     counts: HashMap<[u8; 8], (Instant, u8)>,
     order: VecDeque<(Instant, [u8; 8])>,
     // Entries that may still be below their limit, oldest first. One
@@ -373,7 +386,7 @@ pub(super) struct PrefixRate {
     evictable: VecDeque<(Instant, [u8; 8])>,
 }
 
-impl PrefixRate {
+impl<const TABLE: usize, const LIMIT: u8> PrefixRate<TABLE, LIMIT> {
     pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
         while let Some(&(until, key)) = self.order.front()
             && until <= now
@@ -392,13 +405,13 @@ impl PrefixRate {
         }
         let key = tcp::prefix(ip);
         if let Some((_, used)) = self.counts.get_mut(&key) {
-            if *used >= PREFIX_PER_SECOND {
+            if *used >= LIMIT {
                 return false;
             }
             *used += 1;
             return true;
         }
-        if self.counts.len() >= PREFIXES && !self.evict() {
+        if self.order.len() >= 2 * TABLE || (self.counts.len() >= TABLE && !self.evict()) {
             return true;
         }
         let until = now + Duration::from_secs(1);
@@ -412,7 +425,7 @@ impl PrefixRate {
     /// is at its limit.
     fn evict(&mut self) -> bool {
         while let Some((until, key)) = self.evictable.pop_front() {
-            let below = |entry: &(Instant, u8)| entry.0 == until && entry.1 < PREFIX_PER_SECOND;
+            let below = |entry: &(Instant, u8)| entry.0 == until && entry.1 < LIMIT;
             if self.counts.get(&key).is_some_and(below) {
                 self.counts.remove(&key);
                 // Its expiry entry finds no count and is dropped in turn.
@@ -626,11 +639,35 @@ mod tests {
     }
 
     #[test]
+    fn token_checks_stop_at_each_prefixs_share_and_churn_keeps_the_table_bounded() {
+        let start = crate::sim::Simulation::new(std::time::UNIX_EPOCH)
+            .env(1)
+            .now();
+        let mut checks = TokenChecks::default();
+        let ip = |n: usize| IpAddr::from([10, (n >> 8) as u8, n as u8, 1]);
+        for _ in 0..TOKEN_CHECKS_PER_SECOND {
+            assert!(checks.allow(ip(0), start));
+        }
+        assert!(!checks.allow(ip(0), start));
+        // Prefixes that each use one check evict one another; whatever
+        // the churn, the table and its expiry list stay within bounds and
+        // every newcomer is allowed.
+        for n in 1..20 * TOKEN_PREFIXES {
+            assert!(checks.allow(ip(n), start));
+            assert!(checks.counts.len() <= TOKEN_PREFIXES);
+            assert!(checks.order.len() <= 2 * TOKEN_PREFIXES);
+            assert!(checks.evictable.len() <= 2 * TOKEN_PREFIXES);
+        }
+        // The spent prefix was never evicted: it is at its limit.
+        assert!(!checks.allow(ip(0), start));
+    }
+
+    #[test]
     fn retries_are_bounded_per_prefix_and_a_full_table_still_admits_a_newcomer() {
         let start = crate::sim::Simulation::new(std::time::UNIX_EPOCH)
             .env(1)
             .now();
-        let mut rate = PrefixRate::default();
+        let mut rate = Retries::default();
         let v4 = |c: u8, d: u8| IpAddr::from([198, 51, c, d]);
         for d in 0..PREFIX_PER_SECOND {
             assert!(rate.allow(v4(0, d), start));
@@ -648,7 +685,7 @@ mod tests {
         // below its limit, never one at its limit, and the new prefix
         // still stops at its own count.
         let spoofed = |n: usize| IpAddr::from([10, (n >> 8) as u8, n as u8, 1]);
-        let mut rate = PrefixRate::default();
+        let mut rate = Retries::default();
         for d in 0..PREFIX_PER_SECOND {
             assert!(rate.allow(IpAddr::from([12, 0, 0, d]), start));
         }
@@ -665,7 +702,7 @@ mod tests {
 
         // With every entry at its limit, a newcomer is answered but not
         // recorded, and no recorded count is reset.
-        let mut rate = PrefixRate::default();
+        let mut rate = Retries::default();
         for n in 0..PREFIXES {
             for _ in 0..PREFIX_PER_SECOND {
                 assert!(rate.allow(spoofed(n), start));

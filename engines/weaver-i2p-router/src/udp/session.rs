@@ -21,7 +21,7 @@ mod establish;
 mod tokens;
 use crate::timers;
 #[cfg(test)]
-pub(super) use tokens::{PREFIX_PER_SECOND, PREFIXES};
+pub(super) use tokens::{PREFIX_PER_SECOND, PREFIXES, TOKEN_CHECKS_PER_SECOND};
 
 const IDLE: Duration = Duration::from_secs(165);
 /// A New Token is sent at installation and again before the last one
@@ -716,29 +716,30 @@ fn admit(
         }
         Stage::Working(_) | Stage::Ack(_) | Stage::Confirmed(..) => id == f.ids.local,
     });
-    // A datagram that carries a token is metered on the token lane before
-    // the token is checked, so checking costs no more than the lane admits.
-    // One whose token does not check is charged there and then treated as
-    // tokenless; datagrams with no token never reach the lane.
+    // A datagram that offers a token spends its prefix's share of token
+    // checks before the token is checked, so tokens that fail cost each
+    // prefix a bounded number of checks and never spend another prefix's
+    // share or the token lane. One whose token does not check is then
+    // metered as tokenless.
     let offered = (!pending && !core.flights.contains_key(&addr))
         .then(|| hs::offered_token(wire, target))
         .flatten();
-    let mut lane = if pending || offered.is_some() {
-        Gate::Token
-    } else {
-        Gate::Handshake
+    let lane = match offered {
+        Some((ids, token)) => {
+            if !core.admission.checks.allow(addr.ip(), now) {
+                return None;
+            }
+            if core.admission.issued(addr, ids, token, core.accept, now) {
+                Gate::Token
+            } else {
+                Gate::Handshake
+            }
+        }
+        None if pending => Gate::Token,
+        None => Gate::Handshake,
     };
     if !gates.open(lane) {
         return None;
-    }
-    if let Some((ids, token)) = offered
-        && !core.admission.issued(addr, ids, token, core.accept, now)
-    {
-        gates.charge(Gate::Token, wire.len());
-        lane = Gate::Handshake;
-        if !gates.open(lane) {
-            return None;
-        }
     }
     let fresh = !core.flights.contains_key(&addr)
         && (core.accept || core.probes || core.admission.granted(addr, now))

@@ -1489,7 +1489,7 @@ async fn a_newcomer_holding_an_issued_token_is_answered_while_spoofed_token_requ
 }
 
 #[tokio::test]
-async fn session_requests_with_tokens_never_issued_are_metered_before_the_token_is_checked() {
+async fn forged_tokens_from_many_prefixes_never_keep_out_a_valid_token_from_a_quiet_one() {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};
     let sim = world();
     let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
@@ -1497,13 +1497,15 @@ async fn session_requests_with_tokens_never_issued_are_metered_before_the_token_
     let target = record::endpoint(&b.info, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
     let body = packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 8])]).unwrap();
     // Spoofed Session Requests, each with a token this router never
-    // issued, more than the token lane admits in one burst.
+    // issued, from many prefixes: more than the token lane admits in one
+    // burst, and more than each prefix's share of checks.
+    let per_prefix = 3 * usize::from(session::TOKEN_CHECKS_PER_SECOND);
     let mut flood = 0;
-    for p in 0..8u8 {
+    for p in 0..32u8 {
         let from = SocketAddr::from(([10, 120 + p, 0, 1], 19555));
         let net = sim.router(from, KEY, caps(from, 1360, false));
         let socket = net.udp(Family::V4).await.unwrap().unwrap().value;
-        for n in 0..60 {
+        for n in 0..per_prefix as u32 {
             let ids = hs::Ids {
                 local: 2,
                 remote: 3,
@@ -1524,19 +1526,33 @@ async fn session_requests_with_tokens_never_issued_are_metered_before_the_token_
             std::future::poll_fn(|cx| socket.poll_send(cx, &batch))
                 .await
                 .unwrap();
-            flood += wire.len() as u64;
+            flood += wire.len();
         }
     }
+    // The token lane's burst is a quarter second of its rate.
+    assert!(
+        flood > crate::udp::HANDSHAKE_KIB as usize * 1024 / 4,
+        "{flood}"
+    );
     while b.net.net.queued().udp > 0 {
         b.hub.receive_gated(&mut b.env).await;
     }
-    let now = b.env.now();
-    let (_, token) = b.hub.lanes();
-    // Each forged token was checked only under the token lane's credit:
-    // the lane is spent and closed, and the rest were dropped unchecked.
-    assert!(!token.delay(now).is_zero());
-    let spent = token.bytes.load(Ordering::Relaxed);
-    assert!(spent > 0 && spent < flood, "{spent} of {flood}");
+    // A source on a quiet prefix offers a token it was granted, with no
+    // time passing for the flood's meters to recover.
+    let quiet = SocketAddr::from(([10, 200, 0, 1], 19555));
+    b.hub.grant(&b.env, quiet, 77).unwrap();
+    let net = sim.router(quiet, KEY, caps(quiet, 1360, false));
+    let socket = net.udp(Family::V4).await.unwrap().unwrap().value;
+    let wire = session_request(&mut b.env, &b.info, 40, 77);
+    let batch = [Outgoing {
+        to: target.addr,
+        payload: &wire,
+    }];
+    std::future::poll_fn(|cx| socket.poll_send(cx, &batch))
+        .await
+        .unwrap();
+    b.hub.receive_gated(&mut b.env).await;
+    assert!(b.hub.agreeing(quiet));
 }
 
 #[tokio::test]

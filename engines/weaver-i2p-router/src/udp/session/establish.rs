@@ -86,7 +86,8 @@ pub(super) struct Admission {
     retries: Rate,
     pub(super) probes: Rate,
     pub(super) minter: tokens::Minter,
-    prefixes: tokens::PrefixRate,
+    prefixes: tokens::Retries,
+    pub(super) checks: tokens::TokenChecks,
 }
 
 impl Default for Admission {
@@ -102,7 +103,8 @@ impl Default for Admission {
             retries: Rate::default(),
             probes: Rate::default(),
             minter: tokens::Minter::default(),
-            prefixes: tokens::PrefixRate::default(),
+            prefixes: tokens::Retries::default(),
+            checks: tokens::TokenChecks::default(),
         }
     }
 }

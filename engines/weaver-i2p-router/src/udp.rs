@@ -203,10 +203,6 @@ impl Gates<'_> {
     pub fn open(&self, gate: Gate) -> bool {
         self.meter(gate).delay(self.now).is_zero()
     }
-    /// Spends `len` bytes on `gate` for a datagram that is not accepted.
-    pub fn charge(&self, gate: Gate, len: usize) {
-        self.meter(gate).spent(self.now, len);
-    }
 }
 
 /// The error a [`Datagrams`] port ends a send with when the OS refused
