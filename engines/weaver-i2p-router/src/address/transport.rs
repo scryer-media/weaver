@@ -165,6 +165,10 @@ struct Attempt {
     tries: u8,
     until: Instant,
     answers: Answers,
+    /// Queries of earlier rounds that went unanswered in their round. Their
+    /// replies count until the lookup ends, as i2pd's and Java's do; they
+    /// wait here while no round is out.
+    lapsed: Vec<([u8; 8], Query)>,
     /// Why a store goes out; lookups ignore it.
     trigger: crate::events::Trigger,
 }
@@ -200,6 +204,7 @@ impl Attempt {
             tries: 0,
             until: now + LOOKUP_TIMEOUT,
             answers: Answers::default(),
+            lapsed: Vec::new(),
             trigger: crate::events::Trigger::Paths,
         }
     }
@@ -214,7 +219,10 @@ struct Query {
 }
 
 struct Batch {
+    /// This round's queries: the round ends when all have answered.
     tags: Vec<[u8; 8]>,
+    /// Earlier rounds' queries, still answerable until the lookup ends.
+    lapsed: Vec<[u8; 8]>,
     until: Instant,
     attempt: Attempt,
     _charge: Charge,
@@ -645,13 +653,24 @@ impl Transport {
         self.retries
             .retain(|(_, a)| !matches!(a.item, Out::Store(..)));
         self.resolver.retain_paths(&seen);
-        for q in self.lookups.values() {
+        // A query whose reply tunnel is gone can never be answered. One of
+        // this round ends the round; one of an earlier round is dropped.
+        let mut dead = Vec::new();
+        for (tag, q) in &self.lookups {
             if !seen.contains(&q.inbound) {
                 let batch = self.batches.get_mut(&q.target).unwrap();
+                if batch.lapsed.contains(tag) {
+                    batch.lapsed.retain(|t| t != tag);
+                    dead.push(*tag);
+                    continue;
+                }
                 self.lookup_deadlines.remove(&(batch.until, q.target));
                 batch.until = now;
                 self.lookup_deadlines.insert((now, q.target));
             }
+        }
+        for tag in dead {
+            self.lookups.remove(&tag);
         }
         Ok(())
     }
@@ -716,12 +735,10 @@ impl Transport {
             if until > now {
                 break;
             }
-            let batch = self.take_batch(target);
-            self.counts.lease(
-                crate::driver::metrics::LeaseEvent::TimedOut,
-                batch.tags.len(),
-            );
-            self.ready.push_back(batch.attempt);
+            let (attempt, unanswered) = self.end_round(target);
+            self.counts
+                .lease(crate::driver::metrics::LeaseEvent::TimedOut, unanswered);
+            self.ready.push_back(attempt);
         }
         if self.paths_until.is_some_and(|at| at <= now) {
             self.paths_until = None;

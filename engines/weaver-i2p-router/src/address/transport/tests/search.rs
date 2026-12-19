@@ -821,6 +821,39 @@ async fn a_lease_set_two_referrals_away_is_found() {
 }
 
 #[tokio::test]
+async fn a_lease_set_sent_after_its_round_lapsed_completes_the_lookup() {
+    let mut f = Fixture::new().await;
+    for n in 40..44 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let (mut results, _pump) = f.results();
+    let (target, wire) = signed_lease(&mut f.env);
+    let first = f.launch(target);
+    f.sim.advance(ATTEMPT);
+    f.addr.expire(f.env.now()).unwrap();
+    assert_eq!(f.addr.counts.lease_sets().timed_out, PARALLEL as u64);
+    for _ in 0..PARALLEL {
+        assert!(matches!(f.next().unwrap().delivery, Delivery::Router(_)));
+    }
+    let second = f.addr.batches[&target].tags.clone();
+    assert_eq!(second.len(), PARALLEL);
+    assert!(second.iter().all(|t| !first.contains(t)));
+    // A late not-found from the first round does not end the second.
+    let from = f.addr.lookups[&first[1]].router;
+    let reply = negative(target, from, &[]);
+    f.answer(first[1], message(MessageType::DatabaseSearchReply, &reply))
+        .unwrap();
+    assert_eq!(f.addr.batches[&target].tags, second);
+    // The first round's floodfill that holds it answers late.
+    let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
+    f.answer(first[0], store).unwrap();
+    f.verified().await;
+    assert_eq!(f.addr.counts.lease_sets().found, 1);
+    assert!(matches!(results.try_recv(), Ok(Input::Lookup(t, Ok(_))) if t == target));
+    assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
+}
+
+#[tokio::test]
 async fn an_unsupported_lease_set_type_ends_the_lookup_at_once() {
     let mut f = Fixture::new().await;
     for n in 40..44 {

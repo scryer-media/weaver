@@ -11,10 +11,25 @@ impl Transport {
     pub(super) fn take_batch(&mut self, target: DestHash) -> Batch {
         let batch = self.batches.remove(&target).unwrap();
         self.lookup_deadlines.remove(&(batch.until, target));
-        for tag in &batch.tags {
+        for tag in batch.tags.iter().chain(&batch.lapsed) {
             self.lookups.remove(tag);
         }
         batch
+    }
+
+    /// Ends a round and returns its attempt, and how many of the round's
+    /// queries went unanswered. Every query still unanswered goes with the
+    /// attempt, to be answerable again once the next round is out.
+    pub(super) fn end_round(&mut self, target: DestHash) -> (Attempt, usize) {
+        let batch = self.batches.remove(&target).unwrap();
+        self.lookup_deadlines.remove(&(batch.until, target));
+        let mut attempt = batch.attempt;
+        for tag in batch.tags.iter().chain(&batch.lapsed) {
+            if let Some(query) = self.lookups.remove(tag) {
+                attempt.lapsed.push((*tag, query));
+            }
+        }
+        (attempt, batch.tags.len())
     }
 
     pub(super) fn outstanding(&self, pending: &Pending, now: Instant) -> bool {
@@ -100,6 +115,12 @@ impl Transport {
     pub(super) fn negative(&mut self, tag: [u8; 8], hints: &[RouterHash], now: Instant) {
         let query = self.lookups.remove(&tag).unwrap();
         let batch = self.batches.get_mut(&query.target).unwrap();
+        // An earlier round's answer counts toward the cause only. The
+        // round out now still waits for its own floodfills.
+        if batch.lapsed.contains(&tag) {
+            batch.lapsed.retain(|t| *t != tag);
+            return;
+        }
         batch.tags.retain(|t| *t != tag);
         let a = &mut batch.attempt;
         for &hash in hints {
@@ -113,7 +134,7 @@ impl Transport {
             }
         }
         if batch.tags.is_empty() {
-            let attempt = self.take_batch(query.target).attempt;
+            let (attempt, _) = self.end_round(query.target);
             // A refused record ends the lookup without another round.
             let at = if attempt.answers.refused.is_some() {
                 now
@@ -262,7 +283,8 @@ impl Transport {
                     let mut key = Zeroizing::new([0; 32]);
                     env.fill(&mut tag);
                     env.fill(&mut key[..]);
-                    let taken = queries.iter().any(|q: &(_, _, _, _)| q.0 == tag);
+                    let taken = queries.iter().any(|q: &(_, _, _, _)| q.0 == tag)
+                        || attempt.lapsed.iter().any(|(t, _)| *t == tag);
                     if taken || self.lookups.contains_key(&tag) {
                         continue;
                     }
@@ -359,9 +381,14 @@ impl Transport {
         let first = packets.next().unwrap();
         self.parallel.extend(packets);
         attempt.tries = attempt.tries.saturating_add(1);
-        let attempt = std::mem::replace(attempt, Attempt::new(Out::Lookup(target), now));
+        let mut attempt = std::mem::replace(attempt, Attempt::new(Out::Lookup(target), now));
         let until = now + ATTEMPT;
         if let Some(charge) = reserve {
+            let mut lapsed = Vec::with_capacity(attempt.lapsed.len());
+            for (tag, query) in attempt.lapsed.drain(..) {
+                self.lookups.insert(tag, query);
+                lapsed.push(tag);
+            }
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::QuerySent, tags.len());
             let until = until.min(attempt.until);
@@ -370,6 +397,7 @@ impl Transport {
                 target,
                 Batch {
                     tags,
+                    lapsed,
                     until,
                     attempt,
                     _charge: charge,
