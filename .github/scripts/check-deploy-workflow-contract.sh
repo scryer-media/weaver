@@ -76,8 +76,8 @@ require_secret_in_step() {
   ' "$workflow"
 }
 
-require_secret_in_step 'secrets.TAP_PUSH_TOKEN' 'Publish Homebrew tap update'
-require_secret_in_step 'secrets.WEB_DISPATCH_TOKEN' 'Trigger marketing site rebuild'
+require_secret_in_step 'secrets.RELEASE_TAP_PUSH_TOKEN' 'Publish Homebrew tap update'
+require_secret_in_step 'secrets.RELEASE_WEB_DEPLOY_HOOK' 'Trigger marketing site rebuild'
 
 # The archive matrix and the extended campaigns are manually dispatched from
 # their own workflow; this one runs only the ordinary test suite.

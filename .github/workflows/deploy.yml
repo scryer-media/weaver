@@ -184,6 +184,9 @@ jobs:
         run: cargo fmt --check
 
   rust-audit:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-audit
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
@@ -204,13 +207,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2
         with:
@@ -221,6 +237,9 @@ jobs:
   # ── Jobs that need the web artifact ──────────────────────────────────────
 
   rust-clippy:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-clippy
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     runs-on: ubuntu-26.04
@@ -250,13 +269,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -330,6 +362,9 @@ jobs:
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
 
   rust-test-crate:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-test (${{ matrix.crate }})
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.rust-test-crates.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     runs-on: ubuntu-26.04
@@ -375,13 +410,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       # Every crate's runner restores the one shared cache. Only the weaver
       # runner, whose dependency tree covers nearly the whole workspace, saves
@@ -429,6 +477,9 @@ jobs:
   # The archive e2e proofs ran after the whole suite in one job; they now run
   # once, beside the crate runners.
   rust-test-archive-e2e:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-test-archive-e2e
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     runs-on: ubuntu-26.04
@@ -469,13 +520,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -543,6 +607,9 @@ jobs:
           test "$E2E" = success
 
   rust-clippy-windows:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-clippy-windows-x86_64
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     runs-on: windows-2025-vs2026
@@ -604,13 +671,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -621,6 +701,9 @@ jobs:
         run: cargo clippy --workspace --locked --lib --bins --tests --examples --benches -- -D warnings
 
   rust-test-windows-crate:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-test-windows-x86_64 (${{ matrix.label }})
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.rust-test-crates.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     runs-on: windows-2025-vs2026
@@ -693,13 +776,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2
         with:
@@ -751,6 +847,9 @@ jobs:
           test "$TESTS" = success
 
   rust-test-arm:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-test-arm-yenc
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
@@ -771,13 +870,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/aarch64-unknown-linux-gnu/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/aarch64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -804,6 +916,9 @@ jobs:
           fi
 
   rust-test-sde:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-test-sde-yenc-${{ matrix.name }}
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
@@ -842,13 +957,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -950,6 +1078,9 @@ jobs:
           fi
 
   rust-yenc-simd-targets:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-yenc-simd-${{ matrix.name }}
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
@@ -980,13 +1111,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/${{ matrix.target }}/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/${{ matrix.target }}/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -1007,6 +1151,9 @@ jobs:
   # ── Release packaging (tag pushes only) ──────────────────────────────────
 
   rust-package-linux-x86_64-portable:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-package-linux-x86_64-portable
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -1047,13 +1194,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-musl/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-musl/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1111,6 +1271,9 @@ jobs:
   # linux/386 layers. Same static musl shape as the 64-bit portable jobs,
   # cross-built, since no hosted runner is 32-bit.
   rust-package-linux-armv7-portable:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-package-linux-armv7-portable
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
@@ -1174,13 +1337,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/armv7-unknown-linux-musleabihf/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/armv7-unknown-linux-musleabihf/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1232,6 +1408,9 @@ jobs:
         run: sccache --show-stats || true
 
   rust-package-linux-i686-portable:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-package-linux-i686-portable
     runs-on: ubuntu-26.04
     timeout-minutes: 120
@@ -1296,13 +1475,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/i686-unknown-linux-musl/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/i686-unknown-linux-musl/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1349,6 +1541,9 @@ jobs:
         run: sccache --show-stats || true
 
   rust-package-linux-arm64-portable:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-package-linux-arm64-portable
     # The standard hosted arm64 runner, for pull requests (the lighter rc
     # profile) and for releases.
@@ -1397,13 +1592,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/aarch64-unknown-linux-musl/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/aarch64-unknown-linux-musl/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1475,6 +1683,9 @@ jobs:
   # The server for each kind of Android device, on its own machine: a release
   # build is one long whole-program compile, so the two never wait in line.
   rust-build-android:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-build-android-${{ matrix.abi }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -1519,13 +1730,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/ubuntu-26.04/rust-1.100.1/${{ matrix.target }}/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/${{ matrix.target }}/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1640,6 +1864,9 @@ jobs:
           retention-days: 90
 
   rust-package-darwin-x86_64-portable:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'macos-signing' || 'ci' }}
+      deployment: false
     name: rust-package-darwin-x86_64-portable
     # Intel image: this artifact is built natively, never cross-arch.
     runs-on: macos-15-intel
@@ -1681,13 +1908,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/rust-1.100.1/x86_64-apple-darwin/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-apple-darwin/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1740,9 +1980,9 @@ jobs:
       - name: Sign and notarize macOS artifacts
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v')
         env:
-          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
-          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_SIGNING_CERT_P12: ${{ secrets.RELEASE_APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.RELEASE_APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.RELEASE_APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: python3 packaging/macos/sign-macos.py target/x86_64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver weaver-darwin-x86_64.dmg
@@ -1850,6 +2090,9 @@ jobs:
         run: sccache --show-stats || true
 
   rust-package-darwin-arm64-portable:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'macos-signing' || 'ci' }}
+      deployment: false
     name: rust-package-darwin-arm64-portable
     runs-on: macos-26
     timeout-minutes: 240
@@ -1900,13 +2143,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/rust-1.100.1/aarch64-apple-darwin/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/rust-1.100.1/aarch64-apple-darwin/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1973,9 +2229,9 @@ jobs:
       - name: Sign and notarize macOS artifacts
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v')
         env:
-          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
-          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_SIGNING_CERT_P12: ${{ secrets.RELEASE_APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.RELEASE_APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.RELEASE_APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: python3 packaging/macos/sign-macos.py target/aarch64-apple-darwin/${{ env.WEAVER_CARGO_PROFILE }}/weaver weaver-darwin-arm64.dmg
@@ -2083,6 +2339,9 @@ jobs:
         run: sccache --show-stats || true
 
   rust-package-windows-x86_64:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-package-windows-x86_64
     runs-on: windows-2025-vs2026
     timeout-minutes: 120
@@ -2129,13 +2388,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Install NASM
         shell: pwsh
@@ -2493,6 +2765,9 @@ jobs:
           key: ${{ steps.windows-x86_64-sccache-restore.outputs.cache-primary-key }}
 
   rust-package-windows-arm64:
+    environment:
+      name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' && 'release-build' || 'ci' }}
+      deployment: false
     name: rust-package-windows-arm64
     runs-on: windows-11-arm
     timeout-minutes: 120
@@ -2553,13 +2828,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.20.1
+      - name: Configure internal PR sccache
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'scryer-media/weaver' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          bucket: pr-sccache
+          endpoint: ${{ secrets.SCCACHE_PR_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_PR_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_PR_S3_SECRET }}
+          key-prefix: weaver/trusted-pr/v1/rust-1.100.1/aarch64-pc-windows-msvc/
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/rust-1.100.1/aarch64-pc-windows-msvc/
       - name: Exclude build dir from Windows Defender
         shell: pwsh
@@ -3393,9 +3681,9 @@ jobs:
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
         with:
-          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
-          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
-          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.TRUSTED_SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.TRUSTED_SCCACHE_S3_SECRET }}
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Install Cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
@@ -3725,7 +4013,7 @@ jobs:
           RUBY
       - name: Publish Homebrew tap update
         env:
-          GH_TOKEN: ${{ secrets.TAP_PUSH_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TAP_PUSH_TOKEN }}
           VERSION: ${{ needs.verify-release-tag.outputs.version }}
         run: |
           set -euo pipefail
@@ -3750,6 +4038,7 @@ jobs:
           fi
 
   marketing-site-rebuild:
+    environment: release-credentials
     name: marketing-site-rebuild
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
     needs: [verify-release-tag, github-release]
@@ -3760,15 +4049,24 @@ jobs:
     steps:
       - name: Trigger marketing site rebuild
         env:
-          GH_TOKEN: ${{ secrets.WEB_DISPATCH_TOKEN }}
+          WEB_DEPLOY_HOOK: ${{ secrets.RELEASE_WEB_DEPLOY_HOOK }}
+        shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${GH_TOKEN:-}" ]]; then
-            echo "WEB_DISPATCH_TOKEN not set; skipping site rebuild."
+          if [[ -z "$WEB_DEPLOY_HOOK" ]]; then
+            echo "::notice::WEB_DEPLOY_HOOK is unset. Skipping site rebuild."
             exit 0
           fi
-          gh api --method POST repos/scryer-media/web/dispatches \
-            -f event_type=release-published
+          if [[ ! "$WEB_DEPLOY_HOOK" =~ ^https://api\.cloudflare\.com/client/v4/workers/builds/deploy_hooks/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Invalid website deploy hook."
+            exit 1
+          fi
+          if ! printf 'url = "%s"\n' "$WEB_DEPLOY_HOOK" |
+            curl -q --silent --fail --max-time 30 --request POST --config - |
+            jq -e '.success == true' >/dev/null 2>&1; then
+            echo "::error::Cloudflare did not confirm the website rebuild."
+            exit 1
+          fi
 
   winget-published-install:
     name: winget-published-install
@@ -3820,7 +4118,7 @@ jobs:
 
       - name: Submit WinGet manifest pull request
         env:
-          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_WINGET_TOKEN }}
           VERSION: ${{ needs.verify-release-tag.outputs.version }}
         shell: bash
         run: |
