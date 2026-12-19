@@ -368,6 +368,8 @@ pub(super) struct SendWindow {
     // Earliest dispatch in a newly acknowledged, unambiguous data batch.
     pub clean_since: Option<Instant>,
     pub migrated_acks: u32,
+    // Timeouts shown to be early and undone.
+    pub undone: u32,
     path_start: u32,
     path: Generations,
     count: usize,
@@ -406,6 +408,7 @@ impl SendWindow {
             delivered: 0,
             clean_since: None,
             migrated_acks: 0,
+            undone: 0,
             path_start: 1,
             path: [0; 2],
             count: 0,
@@ -734,6 +737,7 @@ impl SendWindow {
     // Restore the window it collapsed, and keep the timer above the wait
     // just seen for the packet that timed out.
     fn undo(&mut self, flight: Recovery, now: Instant) {
+        self.undone = self.undone.wrapping_add(1);
         self.recovery = None;
         self.window = self.window.max(flight.window);
         self.threshold = flight.threshold;

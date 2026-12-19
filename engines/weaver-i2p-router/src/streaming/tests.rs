@@ -2205,3 +2205,62 @@ async fn walk_leases(tunnels: [u32; 3]) {
         paths[2]
     );
 }
+
+#[tokio::test]
+async fn stream_events_count_opens_resends_answers_requests_and_resets() {
+    use crate::driver::metrics::AddressBytes;
+    let mut pair = Pair::new();
+    let (ours, theirs) = (
+        Arc::new(AddressBytes::default()),
+        Arc::new(AddressBytes::default()),
+    );
+    pair.a.count_into(ours.clone());
+    pair.b.count_into(theirs.clone());
+    pair.b.listen(8080).unwrap();
+    let (id, left) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 3211, 8080)
+        .unwrap();
+    let mut left = left.stream;
+    // The first SYN is lost; its timer sends it again.
+    assert!(pair.a.output(&pair.env).await.unwrap().is_some());
+    assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+    let retry = pair.a.next_deadline().unwrap();
+    pair.sim.advance(retry - pair.env.now());
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    let (_, _right) = pair.b.accept().unwrap();
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    assert!(pair.a.is_established(id).unwrap());
+    let events = ours.stream_events();
+    assert_eq!(
+        (events.opened, events.syn_resends, events.answered),
+        (1, 1, 1)
+    );
+    assert_eq!(events.first_answer.iter().sum::<u64>(), 1);
+    assert_eq!(theirs.stream_events().incoming_accepted, 1);
+    // An answer is not an open of the peer's own.
+    assert_eq!(theirs.stream_events().opened, 0);
+
+    // The last queued byte asks for an ACK, which comes back alone.
+    while forward(&mut pair.env, &mut pair.a, &mut pair.b).await {}
+    left.write_u8(7).await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    assert_eq!(ours.stream_events().ack_requests, 1);
+    let acks = theirs.stream_events().standalone_acks;
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    assert_eq!(theirs.stream_events().standalone_acks, acks + 1);
+
+    // With no listener the peer refuses an open with a reset.
+    pair.b.close_listener();
+    let (refused, _handle) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 3211, 8080)
+        .unwrap();
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    assert!(pair.a.is_established(refused).is_err());
+    let theirs = theirs.stream_events();
+    assert_eq!((theirs.incoming_refused, theirs.resets_sent), (1, 1));
+    let ours = ours.stream_events();
+    assert_eq!((ours.opened, ours.resets_received), (2, 1));
+}

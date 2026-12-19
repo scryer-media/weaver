@@ -123,6 +123,7 @@ pub struct Diagnostics {
     pub on_leave: usize,
     pub dials: metrics::Dials,
     pub lease_sets: metrics::LeaseSets,
+    pub stream_events: metrics::StreamEvents,
     /// The sum of `drops`.
     pub dropped_messages: u64,
     pub drops: metrics::Drops,
@@ -218,6 +219,7 @@ impl Active<'_> {
             on_leave: self.run.on_leave(),
             dials: links.dials(),
             lease_sets: self.counts.lease_sets(),
+            stream_events: self.counts.stream_events(),
             dropped_messages: drops.total(),
             drops,
             bootstrap: self.progress.seeds,

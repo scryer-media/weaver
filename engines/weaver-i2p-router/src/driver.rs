@@ -19,8 +19,8 @@ use crate::{
 };
 pub use metrics::{
     AddressEvents, BootstrapTotals, BuildRefusals, DialOutcomes, Dials, DropReason, Drops,
-    IssueReason, LeaseSets, MessageBytes, NumberedPass, RECENT_SEED_PASSES, Reason, SeedPass,
-    SeedPasses, SourceIssue, Transports,
+    FIRST_ANSWER_BOUNDS, IssueReason, LeaseSets, MessageBytes, NumberedPass, RECENT_SEED_PASSES,
+    Reason, SeedPass, SeedPasses, SourceIssue, StreamEvents, Transports,
 };
 pub use status::{Demand, Diagnostics, State};
 #[cfg(test)]

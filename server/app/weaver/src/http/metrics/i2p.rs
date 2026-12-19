@@ -3,7 +3,7 @@
 
 use super::{catalog as f, encode::Encoder};
 use weaver_server_core::proxies::network_metrics::i2p::{
-    Class, DialOutcomes, DropReason, Reason, Snapshot, State,
+    Class, DialOutcomes, DropReason, FIRST_ANSWER_BOUNDS, Reason, Snapshot, State,
 };
 
 // Derive the full label set and the exhaustive match together. A new router
@@ -216,6 +216,45 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     ] {
         out.sample(&f::I2P_LEASE_SET_PUBLISHES, &[("result", result)], count);
     }
+    let streams = &d.stream_events;
+    out.sample(&f::I2P_STREAMS_OPENED, &[], streams.opened);
+    out.sample(&f::I2P_STREAM_OPENS_ANSWERED, &[], streams.answered);
+    for (result, count) in [
+        ("accepted", streams.incoming_accepted),
+        ("refused", streams.incoming_refused),
+    ] {
+        out.sample(&f::I2P_STREAM_INCOMING, &[("result", result)], count);
+    }
+    out.sample(&f::I2P_STREAM_SYN_RESENDS, &[], streams.syn_resends);
+    out.histogram(
+        &f::I2P_STREAM_FIRST_ANSWER,
+        &[],
+        &FIRST_ANSWER_BOUNDS,
+        &streams.first_answer,
+        streams.first_answer_ms as f64 / 1000.0,
+        streams.first_answer.iter().sum(),
+    );
+    out.sample(&f::I2P_STREAM_OPEN_TIMEOUTS, &[], streams.open_timeouts);
+    for (direction, count) in [
+        ("sent", streams.resets_sent),
+        ("received", streams.resets_received),
+    ] {
+        out.sample(&f::I2P_STREAM_RESETS, &[("direction", direction)], count);
+    }
+    out.sample(&f::I2P_STREAM_CLOSES_AT_ZERO, &[], streams.closes_at_zero);
+    for (after_syn, count) in [
+        ("false", streams.abandoned_before_syn),
+        ("true", streams.abandoned_after_syn),
+    ] {
+        out.sample(
+            &f::I2P_STREAM_DIALS_ABANDONED,
+            &[("after_syn", after_syn)],
+            count,
+        );
+    }
+    out.sample(&f::I2P_STREAM_ACK_REQUESTS, &[], streams.ack_requests);
+    out.sample(&f::I2P_STREAM_TIMEOUTS_UNDONE, &[], streams.timeouts_undone);
+    out.sample(&f::I2P_STREAM_STANDALONE_ACKS, &[], streams.standalone_acks);
     out.sample(&f::I2P_TUNNELS, &[("direction", "inbound")], builds.inbound);
     out.sample(
         &f::I2P_TUNNELS,

@@ -5,7 +5,7 @@ use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
     BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, DialOutcomes, Dials, Drops,
     Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot, State,
-    Usage,
+    StreamEvents, Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -63,6 +63,24 @@ pub(super) fn sample_i2p() -> Snapshot {
             publishes_sent: 247,
             publishes_confirmed: 248,
             publishes_unconfirmed: 249,
+        },
+        stream_events: StreamEvents {
+            opened: 251,
+            answered: 252,
+            incoming_accepted: 253,
+            incoming_refused: 254,
+            syn_resends: 255,
+            open_timeouts: 256,
+            resets_sent: 257,
+            resets_received: 258,
+            closes_at_zero: 259,
+            abandoned_before_syn: 260,
+            abandoned_after_syn: 261,
+            ack_requests: 262,
+            timeouts_undone: 263,
+            standalone_acks: 264,
+            first_answer: [1, 2, 3, 4, 5, 6, 7, 8],
+            first_answer_ms: 2500,
         },
         maintenance_wakeups: 9,
         selection_misses: 17,
@@ -345,6 +363,30 @@ lease_set_lookups_total{result="given_up"} 246
 lease_set_publishes_total{result="sent"} 247
 lease_set_publishes_total{result="confirmed"} 248
 lease_set_publishes_total{result="unconfirmed"} 249
+streams_opened_total 251
+stream_opens_answered_total 252
+stream_incoming_total{result="accepted"} 253
+stream_incoming_total{result="refused"} 254
+stream_syn_resends_total 255
+stream_first_answer_seconds_bucket{le="0.5"} 1
+stream_first_answer_seconds_bucket{le="1"} 3
+stream_first_answer_seconds_bucket{le="2"} 6
+stream_first_answer_seconds_bucket{le="4"} 10
+stream_first_answer_seconds_bucket{le="8"} 15
+stream_first_answer_seconds_bucket{le="16"} 21
+stream_first_answer_seconds_bucket{le="32"} 28
+stream_first_answer_seconds_bucket{le="+Inf"} 36
+stream_first_answer_seconds_sum 2.5
+stream_first_answer_seconds_count 36
+stream_open_timeouts_total 256
+stream_resets_total{direction="sent"} 257
+stream_resets_total{direction="received"} 258
+stream_closes_at_zero_total 259
+stream_dials_abandoned_total{after_syn="false"} 260
+stream_dials_abandoned_total{after_syn="true"} 261
+stream_ack_requests_total 262
+stream_timeouts_undone_total 263
+stream_standalone_acks_total 264
 tunnels{direction="inbound"} 29
 tunnels{direction="outbound"} 30
 bootstrap_attempts_total{result="success"} 31

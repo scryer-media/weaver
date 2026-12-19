@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 use crate::{
     DestHash, Env, Generation,
     budget::{Budget, Charge, Class},
+    driver::metrics::{AddressBytes, StreamEvent},
     worker::Workers,
 };
 
@@ -142,6 +143,8 @@ struct Flow {
     backlog: Option<(Instant, u32)>,
     linger: Option<Instant>,
     idle: Instant,
+    // When our first SYN went out, until the peer answers.
+    syn_at: Option<Instant>,
     // The only distinct signed packets are the SYN (at most 540 bytes
     // with our 391-byte destination) and FIN (115). Reserve both in case
     // a queued SYN retransmission outlives its ACK. Retries share bytes.
@@ -183,6 +186,7 @@ pub struct Streams {
     meter_charge: Option<Charge>,
     transient: Arc<Charge>,
     revoked: bool,
+    counts: Arc<AddressBytes>,
     _charge: Charge,
 }
 
@@ -228,8 +232,14 @@ impl Streams {
             meter_charge: None,
             transient,
             revoked: false,
+            counts: Arc::default(),
             _charge: charge,
         })
+    }
+
+    /// Count stream events into the address's totals.
+    pub(crate) fn count_into(&mut self, counts: Arc<AddressBytes>) {
+        self.counts = counts;
     }
 
     pub fn ready(&self) -> Arc<Notify> {
@@ -271,10 +281,21 @@ impl Streams {
     /// The dialler is gone. Free the stream, and reset the peer once it
     /// may have heard of it: after our SYN went out, or once it answered.
     pub(crate) fn abandon(&mut self, id: u32) {
-        match self.flows.get(&id) {
-            Some(flow) if flow.tx.next > 0 => self.reject(id),
-            Some(_) => self.remove(id, Some(ErrorKind::ConnectionAborted)),
-            None => {}
+        let Some(flow) = self.flows.get(&id) else {
+            return;
+        };
+        let sent = flow.tx.next > 0;
+        if flow.remote == 0 {
+            self.counts.stream(if sent {
+                StreamEvent::AbandonedAfterSyn
+            } else {
+                StreamEvent::AbandonedBeforeSyn
+            });
+        }
+        if sent {
+            self.reject(id);
+        } else {
+            self.remove(id, Some(ErrorKind::ConnectionAborted));
         }
     }
 
@@ -388,6 +409,7 @@ impl Streams {
             backlog: None,
             linger: None,
             idle: env.now() + IDLE,
+            syn_at: None,
             choked: false,
             resume_at: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
@@ -472,6 +494,7 @@ impl Streams {
         let now = env.now();
         if let Some(id) = id {
             if packet.reset {
+                self.counts.stream(StreamEvent::ResetReceived);
                 self.remove(id, Some(ErrorKind::ConnectionReset));
                 return Ok(());
             }
@@ -496,7 +519,11 @@ impl Streams {
             }
             let before = flow.tx.delivered;
             let migrated = flow.tx.migrated_acks;
+            let undone = flow.tx.undone;
             let received = flow.input(packet, now, &self.budget);
+            if flow.tx.undone != undone {
+                self.counts.stream(StreamEvent::TimeoutUndone);
+            }
             // An established stream can process the peer's ACK even if
             // another waiter claims the freed bytes before rx does.
             if received.is_ok()
@@ -523,6 +550,14 @@ impl Streams {
             received?;
             flow.idle = now + IDLE;
             if opening {
+                self.counts.stream(StreamEvent::Answered);
+                if closed_first {
+                    self.counts.stream(StreamEvent::ClosedAtZero);
+                }
+                if let Some(at) = flow.syn_at.take() {
+                    self.counts
+                        .answered_after(now.saturating_duration_since(at));
+                }
                 self.completed.push_back(id);
             }
         } else {
@@ -534,6 +569,7 @@ impl Streams {
                 || self.incoming.len() >= self.limit.div_ceil(2)
                 || self.per_peer.get(&peer).map_or(0, Vec::len) >= PER_PEER / 2
             {
+                self.counts.stream(StreamEvent::IncomingRefused);
                 self.queue_reset(Reply {
                     peer,
                     from: to,
@@ -548,6 +584,7 @@ impl Streams {
             self.reserve_meters()?;
             let id = flow.id;
             flow.backlog = Some((now, id));
+            self.counts.stream(StreamEvent::IncomingAccepted);
             self.backlog.insert((now, id));
             self.incoming.insert((peer, remote), id);
             self.per_peer.entry(peer).or_default().push(id);

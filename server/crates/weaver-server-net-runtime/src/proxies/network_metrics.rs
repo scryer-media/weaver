@@ -29,7 +29,7 @@ pub mod i2p {
         budget::{Class, Snapshot as Memory, Usage},
         driver::{
             BootstrapTotals, BuildRefusals, Diagnostics, DialOutcomes, Dials, DropReason, Drops,
-            LeaseSets, MessageBytes, Reason, State,
+            FIRST_ANSWER_BOUNDS, LeaseSets, MessageBytes, Reason, State, StreamEvents,
         },
         relay::Counters as RelayCounters,
         tunnels::Snapshot as Builds,

@@ -1007,6 +1007,30 @@ metric_families! {
         "I2P lease set floodfill queries sent and how they ended, and lookups given up.");
     I2P_LEASE_SET_PUBLISHES = ("weaver_i2p_router_lease_set_publishes_total", Counter, ["result"],
         "I2P lease set publication rounds sent, confirmed and unconfirmed.");
+    I2P_STREAMS_OPENED = ("weaver_i2p_router_streams_opened_total", Counter, [],
+        "I2P streams this router opened whose first SYN was sent.");
+    I2P_STREAM_OPENS_ANSWERED = ("weaver_i2p_router_stream_opens_answered_total", Counter, [],
+        "I2P streams this router opened that the peer answered.");
+    I2P_STREAM_INCOMING = ("weaver_i2p_router_stream_incoming_total", Counter, ["result"],
+        "I2P streams opened by peers, queued for the listener or refused with a reset.");
+    I2P_STREAM_SYN_RESENDS = ("weaver_i2p_router_stream_syn_resends_total", Counter, [],
+        "Repeats of an I2P stream SYN before the peer answered.");
+    I2P_STREAM_FIRST_ANSWER = ("weaver_i2p_router_stream_first_answer_seconds", Histogram, [],
+        "Time from an I2P stream's first SYN to the peer's answer.");
+    I2P_STREAM_OPEN_TIMEOUTS = ("weaver_i2p_router_stream_open_timeouts_total", Counter, [],
+        "I2P streams this router opened whose SYN ran out of repeats.");
+    I2P_STREAM_RESETS = ("weaver_i2p_router_stream_resets_total", Counter, ["direction"],
+        "I2P stream resets sent and received.");
+    I2P_STREAM_CLOSES_AT_ZERO = ("weaver_i2p_router_stream_closes_at_zero_total", Counter, [],
+        "I2P streams this router opened that the peer answered with a CLOSE numbered 0.");
+    I2P_STREAM_DIALS_ABANDONED = ("weaver_i2p_router_stream_dials_abandoned_total", Counter, ["after_syn"],
+        "I2P stream opens given up before an answer, before or after the SYN was sent.");
+    I2P_STREAM_ACK_REQUESTS = ("weaver_i2p_router_stream_ack_requests_total", Counter, [],
+        "I2P stream data packets that asked the peer to acknowledge at once.");
+    I2P_STREAM_TIMEOUTS_UNDONE = ("weaver_i2p_router_stream_timeouts_undone_total", Counter, [],
+        "I2P stream retransmission timeouts the next acknowledgement showed to be early.");
+    I2P_STREAM_STANDALONE_ACKS = ("weaver_i2p_router_stream_standalone_acks_total", Counter, [],
+        "I2P stream packets sent that carried only an acknowledgement.");
     I2P_CONSECUTIVE_BUILD_FAILURES = ("weaver_i2p_router_consecutive_build_failures", Gauge, [],
         "I2P tunnel build timeouts and rejections since the last success.");
     I2P_PENDING_BUILDS = ("weaver_i2p_router_pending_builds", Gauge, [],

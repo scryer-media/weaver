@@ -659,6 +659,65 @@ pub(crate) enum LeaseEvent {
     PublishUnconfirmed,
 }
 
+/// One step in the life of a stream, counted without its peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamEvent {
+    Opened,
+    Answered,
+    IncomingAccepted,
+    IncomingRefused,
+    SynResent,
+    OpenTimedOut,
+    ResetSent,
+    ResetReceived,
+    ClosedAtZero,
+    AbandonedBeforeSyn,
+    AbandonedAfterSyn,
+    AckRequested,
+    TimeoutUndone,
+    StandaloneAck,
+}
+
+/// Upper bounds, in seconds, of the buckets of
+/// [`StreamEvents::first_answer`]; its last bucket has no bound.
+pub const FIRST_ANSWER_BOUNDS: [f64; 7] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+
+/// What became of the streams of this generation's addresses.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct StreamEvents {
+    /// Streams we opened whose first SYN went out.
+    pub opened: u64,
+    /// Streams we opened that the peer answered.
+    pub answered: u64,
+    /// Streams a peer opened that were queued for the listener.
+    pub incoming_accepted: u64,
+    /// Streams a peer opened that were reset at once.
+    pub incoming_refused: u64,
+    /// Repeats of our SYN before the peer answered.
+    pub syn_resends: u64,
+    /// Streams we opened whose SYN ran out of repeats.
+    pub open_timeouts: u64,
+    pub resets_sent: u64,
+    pub resets_received: u64,
+    /// Streams we opened that the peer answered with a CLOSE numbered 0.
+    pub closes_at_zero: u64,
+    /// Opens given up by their caller before the peer answered, before or
+    /// after our SYN went out.
+    pub abandoned_before_syn: u64,
+    pub abandoned_after_syn: u64,
+    /// Data packets that asked the peer to acknowledge at once.
+    pub ack_requests: u64,
+    /// Retransmission timeouts the next ACK showed to be early, whose
+    /// window was restored.
+    pub timeouts_undone: u64,
+    /// Packets that carried only an acknowledgement.
+    pub standalone_acks: u64,
+    /// Time from our first SYN to the peer's answer, counted per bucket
+    /// of [`FIRST_ANSWER_BOUNDS`] and then above the last bound.
+    pub first_answer: [u64; FIRST_ANSWER_BOUNDS.len() + 1],
+    pub first_answer_ms: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct AddressBytes {
     pub(crate) streams: Totals,
@@ -667,8 +726,46 @@ pub(crate) struct AddressBytes {
     stream_resend_bytes: AtomicU64,
     // Indexed by `LeaseEvent`.
     lease_sets: [AtomicU64; 9],
+    // Indexed by `StreamEvent`.
+    stream_events: [AtomicU64; 14],
+    first_answer: [AtomicU64; FIRST_ANSWER_BOUNDS.len() + 1],
+    first_answer_ms: AtomicU64,
 }
 impl AddressBytes {
+    pub(crate) fn stream(&self, event: StreamEvent) {
+        self.stream_events[event as usize].fetch_add(1, Relaxed);
+    }
+    pub(crate) fn answered_after(&self, wait: std::time::Duration) {
+        let seconds = wait.as_secs_f64();
+        let bucket = FIRST_ANSWER_BOUNDS
+            .iter()
+            .position(|&bound| seconds <= bound)
+            .unwrap_or(FIRST_ANSWER_BOUNDS.len());
+        self.first_answer[bucket].fetch_add(1, Relaxed);
+        self.first_answer_ms
+            .fetch_add(wait.as_millis() as u64, Relaxed);
+    }
+    pub(crate) fn stream_events(&self) -> StreamEvents {
+        let at = |event: StreamEvent| self.stream_events[event as usize].load(Relaxed);
+        StreamEvents {
+            opened: at(StreamEvent::Opened),
+            answered: at(StreamEvent::Answered),
+            incoming_accepted: at(StreamEvent::IncomingAccepted),
+            incoming_refused: at(StreamEvent::IncomingRefused),
+            syn_resends: at(StreamEvent::SynResent),
+            open_timeouts: at(StreamEvent::OpenTimedOut),
+            resets_sent: at(StreamEvent::ResetSent),
+            resets_received: at(StreamEvent::ResetReceived),
+            closes_at_zero: at(StreamEvent::ClosedAtZero),
+            abandoned_before_syn: at(StreamEvent::AbandonedBeforeSyn),
+            abandoned_after_syn: at(StreamEvent::AbandonedAfterSyn),
+            ack_requests: at(StreamEvent::AckRequested),
+            timeouts_undone: at(StreamEvent::TimeoutUndone),
+            standalone_acks: at(StreamEvent::StandaloneAck),
+            first_answer: std::array::from_fn(|i| self.first_answer[i].load(Relaxed)),
+            first_answer_ms: self.first_answer_ms.load(Relaxed),
+        }
+    }
     pub(crate) fn lease(&self, event: LeaseEvent, n: usize) {
         self.lease_sets[event as usize].fetch_add(n as u64, Relaxed);
     }

@@ -83,6 +83,10 @@ impl Streams {
                 Ok(Decision::Repeat(message, dispatch, repair)) => {
                     if repair {
                         on_resend(message.data.len());
+                        // Before an answer the SYN is the only packet sent.
+                        if flow.remote == 0 {
+                            self.counts.stream(StreamEvent::SynResent);
+                        }
                     }
                     self.ready.push(id);
                     return Ok(Some((message, dispatch)));
@@ -93,6 +97,9 @@ impl Streams {
                     }
                 }
                 Err(Error::Timeout) => {
+                    if flow.remote == 0 {
+                        self.counts.stream(StreamEvent::OpenTimedOut);
+                    }
                     self.remove(id, Some(ErrorKind::TimedOut));
                     self.ready.notify.notify_one();
                 }
@@ -125,6 +132,12 @@ impl Streams {
         self.ready.push(id);
         let signed = out.packet.syn || out.packet.close;
         let close = out.packet.close;
+        let event = match out.kind {
+            Kind::Control if out.packet.syn && flow.remote == 0 => Some(StreamEvent::Opened),
+            Kind::Data if out.packet.delay == Some(0) => Some(StreamEvent::AckRequested),
+            Kind::Ack => Some(StreamEvent::StandaloneAck),
+            _ => None,
+        };
         let kind = out.kind;
         let peer = flow.peer;
         let (from, to) = (flow.from, flow.to);
@@ -151,10 +164,14 @@ impl Streams {
             self.remove(id, Some(ErrorKind::InvalidData));
             return Ok(None);
         };
-        self.flows
-            .get_mut(&id)
-            .unwrap()
-            .commit(kind, message.clone(), now, close, pending);
+        let flow = self.flows.get_mut(&id).unwrap();
+        if let Some(event) = event {
+            self.counts.stream(event);
+            if event == StreamEvent::Opened {
+                flow.syn_at = Some(now);
+            }
+        }
+        flow.commit(kind, message.clone(), now, close, pending);
         Ok(Some(message))
     }
 
@@ -173,6 +190,7 @@ impl Streams {
                 .await;
             self.rejects.pop_front();
             if let Ok(message) = message {
+                self.counts.stream(StreamEvent::ResetSent);
                 return Some(message);
             }
         }

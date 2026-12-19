@@ -201,13 +201,14 @@ impl<E: Env + Sync> Pump<E> {
             _=owner.changed()=>return Err(Error::Unreachable),
             result=job=>result.map_err(|_| Error::Down)?.value,
         };
-        let (env, crypto, streams) = match result {
+        let (env, crypto, mut streams) = match result {
             Ok(ready) => ready,
             Err(error) => {
                 let _ = open.reply.send(Err(error));
                 return Err(error);
             }
         };
+        streams.count_into(counts.clone());
         handle.route.check()?;
         let (input, rx) = mpsc::channel(PENDING);
         let (output, out) = mpsc::channel(PENDING);
