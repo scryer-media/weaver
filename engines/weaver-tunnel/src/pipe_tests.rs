@@ -303,7 +303,7 @@ async fn only_a_session_stream_tells_a_lost_route() {
 // write that find it gone both tell the route as lost.
 #[tokio::test]
 async fn a_stopped_wireguard_tunnel_is_told_as_a_lost_route() {
-    let peer = crate::test_support::WireGuardTestPeer::start().await;
+    let peer = wireguard_peer(100).await;
     for read in [true, false] {
         let provider = Arc::new(
             crate::WireGuardTunnelProvider::new(
@@ -1479,6 +1479,7 @@ async fn a_wireguard_session_carries_another_and_stays_up_while_it_rides() {
     })
     .await;
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: test_key(32),
         udp_forward: Some((CARRIED_PORT, far.endpoint())),
         ..WireGuardTestPeerOptions::default()
     })
@@ -1504,7 +1505,7 @@ async fn a_wireguard_session_carries_another_and_stays_up_while_it_rides() {
             },
             endpoint: Some(endpoint),
             timeout: Duration::from_secs(30),
-            naming: Naming::proxy_servers(
+            naming: Naming::proxy_servers_own(
                 vec![DnsServer::plain("10.0.0.2".parse().unwrap())],
                 Trust::AsSent,
             ),
@@ -1662,7 +1663,7 @@ fn wireguard_session_sharing(
         },
         endpoint: None,
         timeout: Duration::from_secs(30),
-        naming: Naming::proxy_servers(
+        naming: Naming::proxy_servers_own(
             vec![DnsServer::plain("10.0.0.2".parse().unwrap())],
             Trust::AsSent,
         ),
@@ -1671,6 +1672,18 @@ fn wireguard_session_sharing(
         forwarding: Default::default(),
         failure: Default::default(),
     })
+}
+
+// A WireGuard peer keyed by `seed`, which each test picks for itself: a
+// session to it claims an identity no other test's session holds.
+async fn wireguard_peer(seed: u8) -> crate::test_support::WireGuardTestPeer {
+    crate::test_support::WireGuardTestPeer::start_with(
+        crate::test_support::WireGuardTestPeerOptions {
+            private_key: crate::test_support::test_key(seed),
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 // A WireGuard hop stacked on `lower`, aimed at an address inside it.
@@ -1699,7 +1712,7 @@ fn probe_target() -> Target {
 // the session beneath would be, and nothing counts against the hop above.
 #[tokio::test]
 async fn an_exhausted_budget_beneath_a_carried_hop_is_a_skip_not_its_failure() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(101).await;
     let lower_provider = Arc::new(
         crate::WireGuardTunnelProvider::new(
             near.client_spec("1"),
@@ -1752,7 +1765,7 @@ async fn a_failed_handshake_beneath_a_carried_hop_is_attributed_to_the_hop_benea
             "unreachable fixture".into()
         }
     }
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(102).await;
     let resolver = Arc::new(crate::WireGuardTunnelProvider::new(
         near.client_spec("1"),
         Arc::new(crate::NoopTunnelObserver),
@@ -2055,7 +2068,7 @@ async fn a_hop_resolved_by_weavers_servers_asks_them_from_the_egress() {
         7,
         &proxy.addr.ip().to_string(),
         proxy.addr.port(),
-        Naming::servers(
+        Naming::servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
             egress.clone(),
@@ -2094,7 +2107,7 @@ async fn a_recorded_dial_says_weavers_servers_resolved_the_name() {
         7,
         &proxy.addr.ip().to_string(),
         proxy.addr.port(),
-        Naming::servers(
+        Naming::servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
             egress,
@@ -2173,7 +2186,7 @@ async fn a_hop_holds_its_servers_answer_for_its_ttl() {
             7,
             &proxy.addr.ip().to_string(),
             proxy.addr.port(),
-            Naming::servers(
+            Naming::servers_own(
                 vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
                 Trust::AsSent,
                 egress,
@@ -2210,7 +2223,7 @@ async fn a_hop_forgets_an_answer_its_proxy_could_not_reach() {
         7,
         &proxy.addr.ip().to_string(),
         proxy.addr.port(),
-        Naming::servers(
+        Naming::servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
             egress,
@@ -2300,7 +2313,7 @@ async fn servers_asked_through_an_unreachable_hop_fail_as_the_path() {
         7,
         "192.0.2.1",
         8080,
-        Naming::proxy_servers(
+        Naming::proxy_servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
         ),
@@ -2401,7 +2414,7 @@ async fn a_slow_lookup_leaves_the_hop_its_whole_connect_window() {
         7,
         "192.0.2.1",
         8080,
-        Naming::servers(
+        Naming::servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
             Arc::new(SlowDns {
@@ -2684,7 +2697,7 @@ async fn a_freed_slot_lets_the_waiting_usenet_dial_in_on_the_tunnel() {
 // session to give its permit back, then goes out on the tunnel.
 #[tokio::test]
 async fn a_spent_session_budget_holds_a_usenet_dial_for_the_tunnel() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(103).await;
     let budget = Arc::new(tokio::sync::Semaphore::new(1));
     // Another session holds the only permit.
     let other = SessionCapacity::new(budget.clone());
@@ -2747,7 +2760,7 @@ async fn a_spent_session_budget_holds_a_usenet_dial_for_the_tunnel() {
 // before the budget was asked, and never the budget's ring.
 #[tokio::test]
 async fn a_spent_session_budget_changes_only_the_usenet_room_answer() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(104).await;
     let provider = Arc::new(
         crate::WireGuardTunnelProvider::new(
             near.client_spec("1"),
@@ -2855,8 +2868,8 @@ fn listening_session(near: &crate::test_support::WireGuardTestPeer) -> Arc<Sessi
 // the session up, as the listener does while it lives.
 #[tokio::test]
 async fn a_wireguard_listener_takes_a_peer_connection_inside_its_tunnel() {
-    use crate::test_support::{TEST_CLIENT_ADDRESS, TEST_PEER_ADDRESS, WireGuardTestPeer};
-    let near = WireGuardTestPeer::start().await;
+    use crate::test_support::{TEST_CLIENT_ADDRESS, TEST_PEER_ADDRESS};
+    let near = wireguard_peer(105).await;
     let session = listening_session(&near);
     let listener = Arc::clone(&session)
         .inbound()
@@ -2924,6 +2937,7 @@ async fn a_wireguard_session_binds_a_datagram_socket_on_the_port_named() {
         .await
         .unwrap();
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: crate::test_support::test_key(35),
         udp_forward: Some((RELAY, outside.local_addr().unwrap())),
         ..Default::default()
     })
@@ -2962,8 +2976,7 @@ async fn a_wireguard_session_binds_a_datagram_socket_on_the_port_named() {
 // on the same port inside the new tunnel, and a peer reaches it there.
 #[tokio::test]
 async fn a_wireguard_listener_listens_again_inside_a_replaced_tunnel() {
-    use crate::test_support::WireGuardTestPeer;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(106).await;
     let session = listening_session(&near);
     let listener = Arc::clone(&session)
         .inbound()
@@ -3000,8 +3013,7 @@ async fn a_wireguard_listener_listens_again_inside_a_replaced_tunnel() {
 // listener that filled it.
 #[tokio::test]
 async fn a_listener_a_full_tunnel_cannot_hold_leaves_the_hop_working() {
-    use crate::test_support::WireGuardTestPeer;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(107).await;
     let provider = Arc::new(
         crate::WireGuardTunnelProvider::new(
             crate::WireGuardSpec {
@@ -3034,8 +3046,7 @@ async fn a_listener_a_full_tunnel_cannot_hold_leaves_the_hop_working() {
 // takes none, whatever runs beneath it.
 #[tokio::test]
 async fn only_a_path_ending_in_wireguard_takes_connections() {
-    use crate::test_support::WireGuardTestPeer;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(108).await;
     let wireguard = listening_session(&near);
     assert!(Arc::clone(&wireguard).inbound().is_some());
 
@@ -3094,8 +3105,7 @@ async fn only_a_path_ending_in_wireguard_takes_connections() {
 // revoked leg takes none.
 #[tokio::test]
 async fn a_ladder_listens_on_the_rung_a_dial_would_try_and_a_revoked_leg_nowhere() {
-    use crate::test_support::WireGuardTestPeer;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(109).await;
     let wireguard: Arc<dyn Dialer> = listening_session(&near);
     let ladder = Arc::new(Fallback::new(vec![wireguard.clone(), bottom()]));
     assert!(Arc::clone(&ladder).inbound().is_some());
@@ -3281,9 +3291,8 @@ async fn a_three_hop_wireguard_chain_listens_only_on_its_last_hop() {
 // through it listens on that port, any other listener where it asked.
 #[tokio::test]
 async fn a_fixed_forwarded_port_is_listened_on_by_the_forwarded_listener_only() {
-    use crate::test_support::WireGuardTestPeer;
     const FORWARDED: u16 = 46001;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(110).await;
     let session = forwarding(listening_session(&near), PortForwarding::Fixed(FORWARDED));
     let inbound = Arc::clone(&session).inbound().unwrap();
 
@@ -3355,7 +3364,7 @@ impl SocketDivider for TorrentsOnly {
 // the reserve still dials.
 #[tokio::test]
 async fn a_full_socket_share_is_at_capacity_and_leaves_the_others_alone() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(111).await;
     let provider = Arc::new(
         crate::WireGuardTunnelProvider::new(
             near.client_spec("1"),
@@ -3480,7 +3489,7 @@ fn dns_session_of(near: &crate::test_support::WireGuardTestPeer, streams: u64) -
 // session's keeper unmade.
 #[tokio::test]
 async fn only_a_dns_dial_records_what_its_socket_reserved() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(112).await;
     let session = dns_session(&near);
     let target = |purpose| Target {
         purpose,
@@ -3509,7 +3518,7 @@ async fn only_a_dns_dial_records_what_its_socket_reserved() {
 // is refused at once.
 #[tokio::test]
 async fn a_dial_on_a_reserve_held_by_a_kept_connection_takes_its_bytes() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(113).await;
     let session = dns_session(&near);
     let target = Target {
         purpose: Purpose::Dns,
@@ -3583,7 +3592,7 @@ fn keep_dialed(
 // holds past its budget, and ends where it began.
 #[tokio::test]
 async fn a_kept_dns_connection_reclaimed_gives_its_bytes_back_at_once() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(114).await;
     let session = dns_session(&near);
     let sockets = &session.sockets;
     let one = super::dns_stream_bytes();
@@ -3627,7 +3636,7 @@ async fn a_kept_dns_connection_reclaimed_gives_its_bytes_back_at_once() {
 // closed in its place, reset, and its bytes are back at once.
 #[tokio::test]
 async fn a_kept_connection_taken_back_is_never_reset_and_the_next_is_closed() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(115).await;
     let session = dns_session_of(&near, 2);
     let sockets = &session.sockets;
     let one = super::dns_stream_bytes();
@@ -3733,7 +3742,7 @@ async fn closes_gracefully(
 // at once, though the far side has not closed.
 #[tokio::test]
 async fn only_a_kept_connection_closed_for_room_is_reset() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(116).await;
     let provider = crate::WireGuardTunnelProvider::new(
         near.client_spec("1"),
         Arc::new(crate::NoopTunnelObserver),
@@ -3769,7 +3778,7 @@ async fn only_a_kept_connection_closed_for_room_is_reset() {
 // among them, makes none.
 #[tokio::test]
 async fn only_a_stream_a_kept_connection_may_ride_can_be_reset() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(117).await;
     let provider = crate::WireGuardTunnelProvider::new(
         near.client_spec("1"),
         Arc::new(crate::NoopTunnelObserver),
@@ -3805,12 +3814,13 @@ async fn a_kept_connection_through_two_tunnels_resets_only_its_own_socket() {
     };
     const CARRIED_PORT: u16 = 51820;
     let far = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
-        private_key: test_key(31),
+        private_key: test_key(33),
         body: "carried through two tunnels".into(),
         ..WireGuardTestPeerOptions::default()
     })
     .await;
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: test_key(34),
         udp_forward: Some((CARRIED_PORT, far.endpoint())),
         ..WireGuardTestPeerOptions::default()
     })
@@ -3982,7 +3992,7 @@ async fn until_given_back(sockets: &SessionSockets, class: SocketClass) {
 // the far side finished the close.
 #[tokio::test]
 async fn a_dropped_streams_bytes_come_back_when_the_tunnel_frees_its_socket() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(118).await;
     let (session, _provider) = budgeted_session(&near);
     let stream = stream_bytes(None);
     let peer = session
@@ -4011,7 +4021,7 @@ async fn a_dropped_streams_bytes_come_back_when_the_tunnel_frees_its_socket() {
 // back.
 #[tokio::test]
 async fn a_closing_streams_bytes_come_back_when_its_tunnel_stops() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(119).await;
     let (session, provider) = budgeted_session(&near);
     let stream = stream_bytes(None);
     let peer = session
@@ -4038,7 +4048,7 @@ async fn a_closing_streams_bytes_come_back_when_its_tunnel_stops() {
 // dial returned, and its bytes with it.
 #[tokio::test]
 async fn a_failed_dial_holds_nothing() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(120).await;
     let (session, _provider) = budgeted_session(&near);
     let refused = session
         .dial(&Target {
@@ -4057,7 +4067,7 @@ async fn a_failed_dial_holds_nothing() {
 // frees the socket. The listener's backlog comes back as it is dropped.
 #[tokio::test]
 async fn an_accepted_streams_bytes_come_back_when_the_tunnel_frees_its_socket() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(121).await;
     let (session, _provider) = budgeted_session(&near);
     let stream = stream_bytes(None);
     let listener = Arc::clone(&session)
@@ -4486,7 +4496,7 @@ async fn a_wireguard_hop_asks_servers_its_tunnel_cannot_serve_through_itself() {
             "recording fixture".into()
         }
     }
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(122).await;
     let ip: IpAddr = "10.0.0.2".parse().unwrap();
     for (server, trust) in [
         (
@@ -4505,7 +4515,7 @@ async fn a_wireguard_hop_asks_servers_its_tunnel_cannot_serve_through_itself() {
         let recorder = Arc::new(Recorder::default());
         let hop = wireguard_session(1, recorder.clone(), resolver, bottom(), vec![], 1);
         let mut hop = Arc::try_unwrap(hop).ok().expect("one owner");
-        hop.naming = Naming::proxy_servers(vec![server.clone()], trust);
+        hop.naming = Naming::proxy_servers_own(vec![server.clone()], trust);
         let hop = Arc::new(hop);
         hop.resolve("origin.tunnel.test")
             .await
@@ -4525,11 +4535,13 @@ fn egress_naming_by(dns: &crate::test_support::dns::DnsServerDouble) -> Egress {
         to: dns.addr,
         asked: Mutex::new(Vec::new()),
     });
-    crate::test_support::loopback::egress(4, Duration::from_secs(30)).with_naming(Naming::servers(
-        vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
-        Trust::AsSent,
-        carrier,
-    ))
+    crate::test_support::loopback::egress(4, Duration::from_secs(30)).with_naming(
+        Naming::servers_own(
+            vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
+            Trust::AsSent,
+            carrier,
+        ),
+    )
 }
 
 // On a thread handed over to blocking work, a blocking lookup asks the
@@ -4989,7 +5001,7 @@ fn naming_through_itself(stage: Arc<dyn Dialer>, turns: Arc<Turns>) -> Arc<Trans
         },
         stage,
         Duration::from_secs(3),
-        Naming::proxy_servers(
+        Naming::proxy_servers_own(
             vec![
                 DnsServer::plain("192.0.2.53".parse().unwrap()),
                 DnsServer::plain("192.0.2.54".parse().unwrap()),
@@ -5118,7 +5130,7 @@ async fn a_lookup_asked_past_the_hop_that_runs_out_stays_the_names() {
         turns.clone(),
     );
     let mut http = Arc::into_inner(http).expect("one owner");
-    http.naming = Naming::servers(
+    http.naming = Naming::servers_own(
         vec![DnsServer::plain("192.0.2.53".parse().unwrap())],
         Trust::AsSent,
         Arc::new(Unanswering),

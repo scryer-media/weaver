@@ -46,7 +46,11 @@ fn host_lookups() -> u64 {
 // DNS answered.
 #[tokio::test]
 async fn a_wireguard_endpoint_name_is_asked_of_the_egress_beneath() {
-    let peer = WireGuardTestPeer::start().await;
+    let peer = WireGuardTestPeer::start_with(crate::test_support::WireGuardTestPeerOptions {
+        private_key: crate::test_support::test_key(200),
+        ..Default::default()
+    })
+    .await;
     let mut spec = peer.client_spec("endpoint-name");
     spec.endpoint_host = "localhost".to_string();
     let bottom = egress();
@@ -110,7 +114,11 @@ async fn a_leg_that_resolves_no_names_refuses_an_endpoint_name() {
 // written as a name, and the host's own DNS is never asked for it.
 #[tokio::test]
 async fn a_wireguard_tunnel_without_a_resolver_refuses_an_endpoint_name() {
-    let peer = WireGuardTestPeer::start().await;
+    let peer = WireGuardTestPeer::start_with(crate::test_support::WireGuardTestPeerOptions {
+        private_key: crate::test_support::test_key(201),
+        ..Default::default()
+    })
+    .await;
     let mut spec = peer.client_spec("no-resolver");
     spec.endpoint_host = "vpn.example.test".to_string();
     let port = spec.endpoint_port;

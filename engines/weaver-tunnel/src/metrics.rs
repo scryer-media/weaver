@@ -238,6 +238,21 @@ static DNSSEC_QUERIES: AtomicU64 = AtomicU64::new(0);
 
 pub fn record_dnssec_queries(sent: u64) {
     DNSSEC_QUERIES.fetch_add(sent, Ordering::Relaxed);
+    #[cfg(test)]
+    DNSSEC_QUERIES_HERE.set(DNSSEC_QUERIES_HERE.get() + sent);
+}
+
+#[cfg(test)]
+thread_local! {
+    // The DNSSEC queries counted on this thread. A test on a runtime of one
+    // thread reads its own lookups' queries here, whatever other tests
+    // count at the same time.
+    static DNSSEC_QUERIES_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn dnssec_queries_here() -> u64 {
+    DNSSEC_QUERIES_HERE.get()
 }
 
 pub fn dnssec_queries() -> u64 {

@@ -77,7 +77,7 @@ async fn a_server_on_every_wire_is_probed_on_each_and_checks_dnssec() {
     let carrier = every_port(&authority, &resolver, &[], 853, &["192.0.2.53"]);
     let sessions = probing(&authority, &resolver);
     let before = counted();
-    let sent = crate::metrics::dnssec_queries();
+    let sent = crate::metrics::dnssec_queries_here();
     let probe = probe_on(&carrier, &sessions, &first()).await;
     for (wire, probed) in [
         ("plain", &probe.plain),
@@ -97,7 +97,7 @@ async fn a_server_on_every_wire_is_probed_on_each_and_checks_dnssec() {
         );
     }
     // Nothing the probe asked is counted as a lookup's.
-    assert_eq!(crate::metrics::dnssec_queries(), sent);
+    assert_eq!(crate::metrics::dnssec_queries_here(), sent);
     assert!(since(&before).is_empty());
 }
 
@@ -823,7 +823,7 @@ async fn a_share_that_never_frees_fails_each_probe_on_the_routes_account() {
     let _held = shared.take();
     let probe = probe_on(
         &crate::dns::probe::Slotted(&*shared),
-        &DnsSessions::default(),
+        &DnsSessions::with_roots(Some(crate::dns::TrustRoots::own())),
         &first(),
     )
     .await;

@@ -298,7 +298,7 @@ async fn the_record_says_how_the_answer_was_judged() {
         _ => nodata(query),
     });
     let before = counted();
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let resolution = through_naming(&naming, &zone, "fixture.test").await;
     assert!(!resolution.cached);
     assert_eq!(resolution.trust, Some(TrustOutcome::AsSent));
@@ -319,7 +319,7 @@ async fn a_held_answer_is_recorded_as_judged_when_it_was_asked() {
             _ => nodata(query),
         }
     });
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let before = counted();
     let first = through_naming(&naming, &zone, "fixture.test").await;
     assert!(!first.cached);
@@ -338,7 +338,7 @@ async fn a_held_answer_is_recorded_as_judged_when_it_was_asked() {
 #[tokio::test(start_paused = true)]
 async fn a_held_negative_answer_is_recorded_as_judged_when_it_was_asked() {
     let zone = Zone::new(|_, _, query| respond(query, 3, &[], &[soa(900, 120)]));
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let before = counted();
     for held in [false, true] {
         let resolution = through_naming(&naming, &zone, "missing.test").await;
@@ -358,7 +358,7 @@ async fn a_caller_that_joined_a_lookup_is_recorded_as_the_lookup_was_judged() {
         1 => v4(query, 300),
         _ => nodata(query),
     });
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let (asked, joined, counted) = asked_and_joined(&naming, &zone, "fixture.test").await;
     assert_eq!(asked.trust, Some(TrustOutcome::AsSent));
     assert_eq!(counted, [TrustOutcome::AsSent]);
@@ -377,7 +377,7 @@ async fn a_lookup_that_failed_beside_a_no_address_answer_is_judged_by_nobody() {
         1 => Some(nodata(query)),
         _ => None,
     });
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let (asked, joined, counted) = asked_and_joined(&naming, &zone, "fixture.test").await;
     assert_eq!(
         asked.error.as_ref().map(|error| error.failure),
@@ -397,7 +397,7 @@ async fn a_lookup_that_failed_after_an_nxdomain_is_judged_by_nobody() {
     let zone = Scripted::new(move |asked, _, query| {
         (asked == first).then(|| respond(query, 3, &[], &[soa(900, 120)]))
     });
-    let naming = Naming::proxy_servers(vec![server(), other()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server(), other()], Trust::AsSent);
     let (asked, joined, counted) = asked_and_joined(&naming, &zone, "missing.test").await;
     assert_eq!(
         asked.error.as_ref().map(|error| error.failure),
@@ -417,7 +417,7 @@ async fn a_caller_that_joined_a_lookup_no_server_was_reached_for_records_no_repl
     let hop = Unreachable(
         "failed to lookup address information: nodename nor servname provided, or not known",
     );
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let (asked, joined, counted) = asked_and_joined(&naming, &hop, "fixture.test").await;
     let error = asked.error.clone().expect("a failure");
     assert_eq!(error.failure, LookupFailure::NoReply, "{error:?}");
@@ -430,7 +430,7 @@ async fn a_caller_that_joined_a_lookup_no_server_was_reached_for_records_no_repl
 #[tokio::test(start_paused = true)]
 async fn a_lookup_past_the_naming_window_is_recorded_as_timed_out_and_judged_by_nobody() {
     let silent = Scripted::new(|_, _, _| None);
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let before = counted();
     let resolution =
         through_naming_within(&naming, &silent, "fixture.test", Duration::from_secs(3)).await;

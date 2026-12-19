@@ -220,6 +220,28 @@ impl Naming {
             crate::dns::DnsSessions::with_roots(Some(roots)),
         )
     }
+    // `proxy_servers` and `servers` with a test's own built-in trust, read
+    // without the host's store, so no lookup awaits the process-wide build.
+    #[cfg(test)]
+    pub(crate) fn proxy_servers_own(servers: Vec<DnsServer>, trust: Trust) -> Self {
+        Self::proxy_servers_trusting(servers, trust, crate::dns::TrustRoots::own())
+    }
+    #[cfg(test)]
+    pub(crate) fn servers_own(
+        servers: Vec<DnsServer>,
+        trust: Trust,
+        egress: Arc<dyn Dialer>,
+    ) -> Self {
+        Self::Servers {
+            servers,
+            trust,
+            egress,
+            answers: Default::default(),
+            sessions: Arc::new(crate::dns::DnsSessions::with_roots(Some(
+                crate::dns::TrustRoots::own(),
+            ))),
+        }
+    }
     fn proxy_servers_with(
         servers: Vec<DnsServer>,
         trust: Trust,
