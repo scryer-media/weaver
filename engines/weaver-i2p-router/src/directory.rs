@@ -519,7 +519,14 @@ struct Columns {
     worked: Vec<Option<Transport>>,
     // None for a router that cannot be a hop.
     tier: Vec<Option<Tier>>,
-    free: Vec<u32>,
+    // Free slots, lowest reused first, so live slots pack low and a free
+    // top of the range can be given back. A bit a slot, within the u32
+    // a row is charged for it.
+    free: Bits,
+    // The generation a slot first opened past the columns' end takes:
+    // above every generation a slot given back had, so a handle to a
+    // given-back slot never names the router that opens it later.
+    floor: u32,
 }
 
 /// What a router costs in the columns and indices, excluding its record:
@@ -544,14 +551,15 @@ pub(crate) const ROW_BYTES: usize = size_of::<RouterHash>()
 
 impl Columns {
     fn open(&mut self, hash: RouterHash) -> u32 {
-        if let Some(index) = self.free.pop() {
+        if let Some(index) = self.free.select(0) {
+            self.free.remove(index);
             self.hash[index as usize] = hash;
             return index;
         }
         let index = self.hash.len() as u32;
         self.hash.push(hash);
         self.held.push(NOT_HELD);
-        self.generation.push(0);
+        self.generation.push(self.floor);
         self.published_ms.push(0);
         self.admitted.push(0);
         self.position.push(0);
@@ -568,7 +576,50 @@ impl Columns {
         self.generation[i] = self.generation[i].wrapping_add(1);
         self.flags[i] = 0;
         self.worked[i] = None;
-        self.free.push(index);
+        self.free.insert(index);
+    }
+
+    fn has_free(&self) -> bool {
+        self.free.len() > 0
+    }
+
+    /// Gives back the free slots at the top of the range, and the
+    /// columns' memory past the slots left. Returns the slots left.
+    fn truncate(&mut self) -> usize {
+        let mut len = self.hash.len();
+        while let Some(top) = self
+            .free
+            .len()
+            .checked_sub(1)
+            .and_then(|k| self.free.select(k))
+            && top as usize + 1 == len
+        {
+            self.free.remove(top);
+            len -= 1;
+            self.floor = self.floor.max(self.generation[len].wrapping_add(1));
+        }
+        if len < self.hash.len() {
+            macro_rules! cut {
+                ($($column:ident),*) => {$(
+                    self.$column.truncate(len);
+                    self.$column.shrink_to(len);
+                )*};
+            }
+            cut!(
+                hash,
+                held,
+                generation,
+                published_ms,
+                admitted,
+                position,
+                flags,
+                kind,
+                worked,
+                tier
+            );
+            self.free.truncate(len);
+        }
+        len
     }
 
     fn keys(&self) -> Keys<'_> {
@@ -636,9 +687,8 @@ struct Records {
     // payloads.
     _indices: Charge,
     // The rows' columns and indices, charged as slots are first opened, in
-    // steps of ROW_STEP. Slots are reused and never given back: tiers,
-    // wheels and history refer to them by number, so the charge follows
-    // the most slots ever held, which the indices' capacity also keeps.
+    // steps of ROW_STEP, and given back with the free top of the slot
+    // range once a quarter or fewer are in use.
     rows: Option<Charge>,
     // Recovery's share of the same rows, for the router's own directory.
     recovery_rows: Option<Charge>,
@@ -779,7 +829,7 @@ impl Records {
     fn room_for_row(&mut self) -> std::result::Result<(), crate::budget::Error> {
         let need = self.columns.hash.len() + 1;
         let have = self.reserved + self.rows.as_ref().map_or(0, Charge::bytes) / ROW_BYTES;
-        if !self.columns.free.is_empty() || need <= have {
+        if self.columns.has_free() || need <= have {
             return Ok(());
         }
         let per_router = if self.owner.is_none() {
@@ -928,7 +978,7 @@ impl Records {
             .drain(..take)
             .filter(|slot| {
                 let i = slot.index as usize;
-                self.columns.generation[i] == slot.generation
+                self.columns.generation.get(i) == Some(&slot.generation)
                     && self.columns.held(slot.index).is_none()
             })
             .map(|slot| (slot, self.columns.hash[slot.index as usize]))
@@ -1311,6 +1361,40 @@ impl Records {
             self.remove(self.columns.hash[slot as usize]);
         }
         self.age(now_ms);
+        self.give_back_rows();
+    }
+
+    /// With a quarter or fewer of the charged rows in use, gives back the
+    /// free slots at the top of the range, their columns and indices, and
+    /// the charge past the rows left rounded up to a step. Tiers, wheels,
+    /// floodfill lists and history hold live slots only, so nothing
+    /// refers to a slot given back. Live slots scattered high keep the
+    /// range: slots never move.
+    fn give_back_rows(&mut self) {
+        let charged = self.rows.as_ref().map_or(0, Charge::bytes) / ROW_BYTES;
+        if charged == 0 || self.slots.len() * 4 > self.reserved + charged {
+            return;
+        }
+        let len = self.columns.truncate();
+        self.history.truncate(len);
+        for tier in &mut self.tiers {
+            tier.truncate(len);
+        }
+        self.live.shrink_to(len);
+        self.slots.shrink_to(len);
+        let keep = len.next_multiple_of(ROW_STEP).saturating_sub(self.reserved);
+        if let Some(rows) = &mut self.rows
+            && keep < charged
+        {
+            drop(rows.take((charged - keep) * ROW_BYTES));
+        }
+        if let Some(recovery) = &mut self.recovery_rows {
+            let want = (self.reserved + keep).saturating_sub(crate::driver::MIN_KNOWN)
+                * crate::recovery::ROUTER_BYTES;
+            if recovery.bytes() > want {
+                drop(recovery.take(recovery.bytes() - want));
+            }
+        }
     }
 }
 
@@ -1529,6 +1613,15 @@ impl Directory {
     }
     /// The bytes charged for rows past the reseed's, which the directory
     /// keeps at the most it has held.
+    /// The slots the columns hold room for, and the router's slot.
+    #[cfg(test)]
+    pub(crate) fn row_capacity(&self) -> usize {
+        self.0.columns.hash.capacity()
+    }
+    #[cfg(test)]
+    pub(crate) fn slot_of(&self, hash: &RouterHash) -> Option<u32> {
+        self.0.slots.get(hash).copied()
+    }
     #[cfg(test)]
     pub(crate) fn row_bytes(&self) -> usize {
         self.0.rows.as_ref().map_or(0, Charge::bytes)

@@ -457,11 +457,22 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     let gate = shared.writer.lock().await;
     lab.db.0.lock().unwrap().lose_save_reply = true;
     let ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
-    // The expired routers take their profiles with them.
+    let rows = lab.dir.row_bytes();
+    // The expired routers take their profiles with them, and the rows
+    // past the reseed's go back.
     lab.dir.expire((NOW + MAX_AGE_SECS + 1) * 1000);
+    assert_eq!(lab.dir.row_bytes(), 0);
+    // Recovery's share of those rows goes to the waiting charge; nothing
+    // after it gives control bytes back.
+    assert!(futures::poll!(&mut waiting).is_ready());
+    let _rest = budget
+        .charge(Class::Control, budget.free(Class::Control))
+        .unwrap();
+    let mut waiting = Box::pin(budget.wait(Class::Control, 1));
+    assert!(futures::poll!(&mut waiting).is_pending());
     // Variable wire bytes are still owned by the writer. Replacements
     // may use every reserved working slot without touching its charge.
-    assert_eq!(free(Class::Directory), 0);
+    assert_eq!(free(Class::Directory), rows);
     let mut second = Vec::new();
     for _ in 0..slots {
         let peer = lab.peer();
@@ -483,11 +494,7 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     assert_eq!(lab.dir.change_counts(), (slots, slots + 1));
     assert_eq!(lab.dir.profile_counts(), (slots, slots + 1));
     drop(held);
-    // Rows stay charged at the most the directory held.
-    assert_eq!(
-        budget.used(Class::Directory),
-        baseline + lab.dir.row_bytes()
-    );
+    assert_eq!(budget.used(Class::Directory), baseline);
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     assert!(futures::poll!(&mut waiting).is_pending());
     assert_eq!(budget.snapshot().get(Class::Control).refusals, 0);

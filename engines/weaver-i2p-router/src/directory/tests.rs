@@ -565,7 +565,7 @@ fn a_removed_router_frees_its_slot_for_the_next_and_the_draw_stays_dense() {
     dir.direct(peer(9, 3000, b"R")).unwrap();
     // The freed slot was taken again: the columns did not grow.
     assert_eq!(dir.0.columns.hash.len(), 4);
-    assert!(dir.0.columns.free.is_empty());
+    assert!(!dir.0.columns.has_free());
     assert_eq!(dir.len(), 4);
     let drawn: HashSet<_> = (dir.0.live.iter())
         .map(|&s| dir.at_slot(s).unwrap().hash())
@@ -829,4 +829,100 @@ fn rows_are_charged_as_routers_arrive_not_for_the_ceiling() {
         dir.row_bytes(),
         (ROW_STEP - crate::driver::MIN_KNOWN) * ROW_BYTES
     );
+}
+
+// A router signed under a key drawn from `n`, published at `ms`.
+fn numbered(n: u16, ms: u64) -> Verified {
+    let mut key = [9; 32];
+    key[..2].copy_from_slice(&n.to_be_bytes());
+    let wire = LocalRouterInfo {
+        padding: &[20; 32],
+        encryption_key: &[21; 32],
+        addresses: &[],
+        published_ms: ms,
+        options: &[
+            (b"caps", b"XR"),
+            (b"netId", b"77"),
+            (b"router.version", b"0.9.71"),
+        ],
+    }
+    .sign(&key, &mut [0; ROUTER_INFO_MAX])
+    .map(Bytes::copy_from_slice)
+    .unwrap();
+    Verified::parse(wire, ms).unwrap()
+}
+
+const OLD_MS: u64 = 1_000_000_000_000;
+const NEW_MS: u64 = OLD_MS + (MAX_AGE_SECS + 86400) * 1000;
+
+// Fills a router's directory with `old` routers published long ago and
+// `new` recent ones, the old in the lower slots when `old_first`.
+fn filled(old: u16, new: u16, old_first: bool) -> (Budget, Directory, Vec<RouterHash>) {
+    let budget = Budget::configured(512).unwrap();
+    let mut dir = Directory::routed(budget.clone(), ipv4(Generation(7))).unwrap();
+    let (mut kept, add) = (Vec::new(), |dir: &mut Directory, n, ms| {
+        let record = numbered(n, ms);
+        let hash = record.hash();
+        assert!(dir.bootstrap(record).unwrap());
+        hash
+    });
+    let olds = 0..old;
+    let news = old..old + new;
+    if old_first {
+        olds.for_each(|n| _ = add(&mut dir, n, OLD_MS));
+        news.for_each(|n| kept.push(add(&mut dir, n, NEW_MS)));
+    } else {
+        news.for_each(|n| kept.push(add(&mut dir, n, NEW_MS)));
+        olds.for_each(|n| _ = add(&mut dir, n, OLD_MS));
+    }
+    (budget, dir, kept)
+}
+
+#[test]
+fn rows_left_free_at_the_top_are_given_back_and_survivors_resolve() {
+    let (budget, mut dir, kept) = filled(1700, 500, false);
+    let full = dir.row_bytes();
+    assert_eq!(full, (2560 - crate::driver::MIN_KNOWN) * ROW_BYTES);
+    let control = budget.used(Class::Control);
+    let now = UnixSeconds(NEW_MS / 1000);
+    dir.observe(&kept[499], now, Outcome::Built { ms: 10 });
+    dir.expire(NEW_MS + 1);
+    assert_eq!(dir.len(), 500);
+    assert_eq!(
+        dir.row_bytes(),
+        (512 - crate::driver::MIN_KNOWN) * ROW_BYTES
+    );
+    assert!(dir.row_capacity() < 1000);
+    assert_eq!(
+        control - budget.used(Class::Control),
+        (2560 - 512) * crate::recovery::ROUTER_BYTES
+    );
+    assert!(kept.iter().all(|hash| dir.get(hash).is_some()));
+    assert!(dir.profile(&kept[499], now).is_some());
+    // The range grows again from the top, and the new router resolves.
+    let record = numbered(9000, NEW_MS);
+    let hash = record.hash();
+    assert!(dir.bootstrap(record).unwrap());
+    assert_eq!(dir.slot_of(&hash), Some(500));
+    assert!(dir.get(&hash).is_some());
+}
+
+#[test]
+fn live_slots_high_in_the_range_keep_it_and_free_slots_are_reused_lowest_first() {
+    let (_budget, mut dir, kept) = filled(1700, 500, true);
+    let (full, capacity) = (dir.row_bytes(), dir.row_capacity());
+    dir.expire(NEW_MS + 1);
+    assert_eq!(dir.len(), 500);
+    assert_eq!(dir.row_bytes(), full);
+    assert_eq!(dir.row_capacity(), capacity);
+    assert!(kept.iter().all(|hash| dir.get(hash).is_some()));
+    for (slot, n) in (9000..9010).enumerate() {
+        let record = numbered(n, NEW_MS);
+        let hash = record.hash();
+        assert!(dir.bootstrap(record).unwrap());
+        assert_eq!(dir.slot_of(&hash), Some(slot as u32));
+        assert!(dir.get(&hash).is_some());
+    }
+    assert!(kept.iter().all(|hash| dir.get(hash).is_some()));
+    assert_eq!(dir.row_bytes(), full);
 }

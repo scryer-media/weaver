@@ -428,6 +428,15 @@ impl History {
         }
     }
 
+    /// Gives back the entries past `slots`, which hold no profile.
+    pub fn truncate(&mut self, slots: usize) {
+        if slots < self.entries.len() {
+            debug_assert!(self.entries[slots..].iter().all(|e| !e.present()));
+            self.entries.truncate(slots);
+            self.entries.shrink_to(slots);
+        }
+    }
+
     /// The router in `slot` left the directory, and its profile with it.
     pub fn forget(&mut self, slot: u32, hash: RouterHash) {
         if let Some(entry) = self.drop_slot(slot)

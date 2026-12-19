@@ -94,6 +94,19 @@ impl Bits {
         })
     }
 
+    /// Gives back the words past `slots`, which hold no member.
+    pub(crate) fn truncate(&mut self, slots: usize) {
+        let blocks = slots.div_ceil(64).div_ceil(BLOCK);
+        if blocks * BLOCK >= self.words.len() {
+            return;
+        }
+        debug_assert!(self.words[blocks * BLOCK..].iter().all(|&w| w == 0));
+        self.words.truncate(blocks * BLOCK);
+        self.words.shrink_to(blocks * BLOCK);
+        self.tree = Vec::new();
+        self.rebuild(blocks);
+    }
+
     fn add(&mut self, block: usize, delta: i32) {
         let mut i = block + 1;
         while i < self.tree.len() {
@@ -109,6 +122,10 @@ impl Bits {
             .div_ceil(BLOCK)
             .max(self.tree.len().saturating_sub(1) * 2);
         self.words.resize(blocks * BLOCK, 0);
+        self.rebuild(blocks);
+    }
+
+    fn rebuild(&mut self, blocks: usize) {
         self.tree = vec![0; blocks + 1];
         for block in 0..blocks {
             let count: u32 = self.words[block * BLOCK..(block + 1) * BLOCK]
