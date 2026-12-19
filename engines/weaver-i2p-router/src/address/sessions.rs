@@ -73,6 +73,17 @@ pub(super) struct Crypto {
     _charge: Charge,
 }
 
+/// Which slot a new session may take when it needs one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Displace {
+    /// Any slot the eviction order allows.
+    Any,
+    /// Only a free slot, or a slot of the same peer that never carried
+    /// data. An opening the replay filter could not record could be a
+    /// replay, so it never ends a session that is in use.
+    Unused,
+}
+
 struct State {
     phase: Phase,
     remote: Key,
@@ -327,7 +338,7 @@ impl Crypto {
         remote: Key,
         now: u32,
         local: bool,
-        sent: u64,
+        displace: Displace,
     ) -> Result<Slot> {
         if let Phase::Opening(init) = &phase
             && init.tags().any(|tag| self.tags.contains_key(&tag))
@@ -336,18 +347,23 @@ impl Crypto {
         }
         // Concurrent handshakes have independent reply tags. Keep the
         // prior chains for reordering instead of replacing a peer's keys.
-        let victim = if let Some(slots) = self.by_peer.get(&peer)
-            && slots.len() == PER_PEER
-        {
-            let eligible = |id: &Slot| local || !self.peers[id].local;
-            let victim = slots
+        let eligible = |id: &Slot| local || !self.peers[id].local;
+        let slots = self.by_peer.get(&peer);
+        let unused = slots.and_then(|slots| {
+            slots
                 .iter()
                 .rev()
                 .copied()
                 .find(|id| eligible(id) && !self.peers[id].carried)
-                .or_else(|| slots.iter().rev().copied().find(eligible))
-                .ok_or(Error::Busy)?;
-            Some(victim)
+        });
+        let victim = if let Some(slots) = slots
+            && slots.len() == PER_PEER
+        {
+            let victim = match displace {
+                Displace::Any => unused.or_else(|| slots.iter().rev().copied().find(eligible)),
+                Displace::Unused => unused,
+            };
+            Some(victim.ok_or(Error::Busy)?)
         } else if self.peers.is_empty() {
             None
         } else if self.peers.len() < MAX_SESSIONS
@@ -356,6 +372,8 @@ impl Crypto {
         {
             self.extra.push(charge);
             None
+        } else if displace == Displace::Unused {
+            Some(unused.ok_or(Error::Busy)?)
         } else {
             let ((protected, _, _), victim) = self.lru.first().ok_or(Error::Busy)?;
             if !local && protected {
@@ -386,7 +404,7 @@ impl Crypto {
                 remote,
                 timer,
                 recency,
-                sent,
+                sent: self.revision,
                 local,
                 carried: false,
                 used: self.tick,
@@ -661,7 +679,7 @@ impl Crypto {
                     remote,
                     now,
                     local,
-                    self.revision,
+                    Displace::Any,
                 )?;
                 if data.is_some() {
                     self.carried(slot);
@@ -864,17 +882,22 @@ impl Crypto {
             if !self.openings.admit(peer, now) {
                 return Err(Error::Busy);
             }
+            let displace = if self.recent.admits(now) {
+                Displace::Any
+            } else {
+                Displace::Unused
+            };
             let id = self.install(
                 peer,
                 Phase::Answering(Some(Box::new(responder))),
                 remote,
                 now,
                 local,
-                self.revision,
+                displace,
             )?;
             // Past the period's cap the opening is answered but not
             // recorded; a replay of it then meets the per-remote opening
-            // rate and the session share like any fresh opening.
+            // rate, and takes only a slot no session is using.
             self.recent.insert(&key, now);
             id
         } else {
@@ -1286,6 +1309,123 @@ mod tests {
         assert!(a.receive(parse(&open), later).unwrap().reply);
         assert_eq!(a.receive(parse(&open), later).err(), Some(Error::Busy));
         assert_eq!(a.by_peer[&b.keys.hash].len(), PER_PEER);
+    }
+
+    /// Four instances of one destination, each with its own session to
+    /// `a`. Those in `carry` open with stream data.
+    fn four_sessions_of_one_peer(
+        env: &mut impl Env,
+        a: &mut Crypto,
+        carry: [bool; 4],
+    ) -> Vec<Crypto> {
+        let peers: Vec<_> = carry
+            .iter()
+            .map(|_| party(&mut Simulation::new(UNIX_EPOCH).env(61), 2))
+            .collect();
+        let mut peers = peers;
+        for (b, &data) in peers.iter_mut().zip(&carry) {
+            know(b, a);
+            let open = b
+                .send(env, a.keys.hash, data.then_some(&b"\0\0\0\x03one"[..]), NOW)
+                .unwrap();
+            assert!(a.receive(parse(&open), NOW).unwrap().reply);
+            let reply = a.send(env, b.keys.hash, None, NOW).unwrap();
+            assert_eq!(b.receive(parse(&reply), NOW).unwrap().peer, a.keys.hash);
+        }
+        assert_eq!(a.by_peer[&peers[0].keys.hash].len(), PER_PEER);
+        peers
+    }
+
+    fn still_decrypts(env: &mut impl Env, a: &mut Crypto, b: &mut Crypto) {
+        let data = b"\0\0\0\x04more";
+        let sent = b.send(env, a.keys.hash, Some(data), NOW).unwrap();
+        let got = a.receive(parse(&sent), NOW).unwrap();
+        assert_eq!(got.data[0].as_ref(), data);
+    }
+
+    #[test]
+    fn an_unrecorded_opening_never_ends_a_session_that_carried_data() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(62);
+        let mut a = party(&mut env, 1);
+        let mut peers = four_sessions_of_one_peer(&mut env, &mut a, [true; 4]);
+        let peer = peers[0].keys.hash;
+        let before = a.by_peer[&peer].clone();
+        fill_replay_period(&mut a, NOW);
+        // The opening rate has room; the refusal is the slot rule's.
+        a.openings = openings::Openings::default();
+        let mut fresh = party(&mut Simulation::new(UNIX_EPOCH).env(61), 2);
+        know(&mut fresh, &a);
+        let open = fresh
+            .send(&mut env, a.keys.hash, Some(b"\0\0\0\x03new"), NOW)
+            .unwrap();
+        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        // Its replay, also unrecorded, is refused the same way.
+        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert_eq!(a.by_peer[&peer], before);
+        for b in &mut peers {
+            still_decrypts(&mut env, &mut a, b);
+        }
+    }
+
+    #[test]
+    fn an_unrecorded_opening_takes_no_slot_of_another_peer() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(64);
+        let budget = Budget::configured(64).unwrap();
+        let mut busy = party_on(&mut env, 1, budget.clone());
+        let _neighbour = party_on(&mut env, 2, budget.clone());
+        // Recorded openings until one replaces another peer's session.
+        let mut quiet = Vec::new();
+        loop {
+            assert!(quiet.len() <= MAX_SESSIONS);
+            let mut other = party(&mut env, 4);
+            know(&mut other, &busy);
+            let open = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
+            let before = busy.peers.len();
+            assert!(busy.receive(parse(&open), NOW).unwrap().reply);
+            quiet.push(other.keys.hash);
+            if busy.peers.len() == before {
+                break;
+            }
+        }
+        assert!(busy.primary(quiet[0]).is_none());
+        let held = busy.peers.len();
+        fill_replay_period(&mut busy, NOW);
+        let mut late = party(&mut env, 5);
+        know(&mut late, &busy);
+        let open = late.send(&mut env, busy.keys.hash, None, NOW).unwrap();
+        assert_eq!(busy.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert_eq!(busy.peers.len(), held);
+        assert!(quiet[1..].iter().all(|&q| busy.primary(q).is_some()));
+        assert!(busy.primary(late.keys.hash).is_none());
+    }
+
+    #[test]
+    fn an_unrecorded_opening_replaces_only_the_peers_slot_that_never_carried_data() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(63);
+        let mut a = party(&mut env, 1);
+        let mut peers = four_sessions_of_one_peer(&mut env, &mut a, [true, true, false, true]);
+        let peer = peers[0].keys.hash;
+        let idle = *a.by_peer[&peer]
+            .iter()
+            .find(|id| !a.peers[id].carried)
+            .unwrap();
+        fill_replay_period(&mut a, NOW);
+        a.openings = openings::Openings::default();
+        let mut fresh = party(&mut Simulation::new(UNIX_EPOCH).env(61), 2);
+        know(&mut fresh, &a);
+        let open = fresh
+            .send(&mut env, a.keys.hash, Some(b"\0\0\0\x03new"), NOW)
+            .unwrap();
+        assert!(a.receive(parse(&open), NOW).unwrap().reply);
+        assert_eq!(a.by_peer[&peer].len(), PER_PEER);
+        assert!(!a.by_peer[&peer].contains(&idle));
+        // The next unrecorded opening finds every slot in use.
+        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        for (n, b) in peers.iter_mut().enumerate() {
+            if n != 2 {
+                still_decrypts(&mut env, &mut a, b);
+            }
+        }
     }
 
     #[test]

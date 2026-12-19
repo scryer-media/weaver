@@ -57,7 +57,6 @@ impl Replay {
     }
 
     /// Whether the current period's bucket can record another key.
-    #[cfg(test)]
     pub fn admits(&self, now: u32) -> bool {
         let epoch = now / PERIOD;
         self.buckets[epoch as usize % BUCKETS]
