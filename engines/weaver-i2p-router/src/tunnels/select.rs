@@ -8,7 +8,7 @@ use super::{Error, Result, eligible, wall};
 use crate::{
     Env, RouterHash,
     budget::{Budget, Class},
-    directory::{Directory, NETWORK_AGE_SECS, Transports, Verified},
+    directory::{Directory, NETWORK_AGE_SECS, Tier, Transports, Verified},
     recovery::{Profile, Standing},
 };
 use std::{collections::HashSet, net::IpAddr};
@@ -44,6 +44,158 @@ fn tier(profile: Option<Profile>) -> usize {
     } else {
         1
     }
+}
+
+/// The share of a sample each of the fast, good and unknown tiers gets, in
+/// hundredths: for client tunnels, and for exploratory ones. Failing
+/// routers are drawn only once the others are used up.
+const WEIGHTS: [[u32; 3]; 2] = [[50, 35, 15], [10, 30, 60]];
+/// A tier with fewer routers than this is drawn together with the next.
+const MERGE_BELOW: usize = 64;
+/// The most candidates one path draws.
+const SAMPLE: usize = 128;
+// A pool this small is listed once and drawn without repeats; a larger one
+// is drawn by slot, a repeat drawn again.
+const LISTED: usize = 2 * SAMPLE;
+
+/// Tiers drawn as one: their routers, uniformly, with the tiers' summed
+/// weight.
+struct Pool {
+    tiers: Vec<Tier>,
+    weight: u32,
+    len: usize,
+    listed: Option<Vec<u32>>,
+    drawn: usize,
+}
+
+impl Pool {
+    fn left(&self) -> usize {
+        self.len - self.drawn
+    }
+
+    fn draw(
+        &mut self,
+        dir: &Directory,
+        env: &mut impl Env,
+        taken: &mut HashSet<u32>,
+    ) -> Option<u32> {
+        if let Some(listed) = &mut self.listed {
+            let slot = listed.swap_remove(index(env, listed.len()));
+            self.drawn += 1;
+            taken.insert(slot);
+            return Some(slot);
+        }
+        // Over LISTED routers and at most SAMPLE drawn, a draw repeats
+        // less than half the time.
+        for _ in 0..32 {
+            let mut k = index(env, self.len);
+            let slot = self.tiers.iter().find_map(|&t| {
+                let bits = dir.tier(t);
+                if k < bits.len() {
+                    bits.select(k)
+                } else {
+                    k -= bits.len();
+                    None
+                }
+            })?;
+            if taken.insert(slot) {
+                self.drawn += 1;
+                return Some(slot);
+            }
+        }
+        // Treat a pool that keeps repeating as used up.
+        self.drawn = self.len;
+        None
+    }
+}
+
+/// Up to `most` distinct hop-capable routers, drawn by tier: each draw
+/// picks a pool by weight, then a router of it uniformly. A record not in
+/// memory is asked back from the store and left out of this sample.
+fn sample<'a>(
+    dir: &'a Directory,
+    env: &mut impl Env,
+    client: bool,
+    most: usize,
+) -> Vec<&'a Verified> {
+    let weights = WEIGHTS[usize::from(!client)];
+    let mut pools: Vec<Pool> = Vec::with_capacity(4);
+    let mut open: Option<Pool> = None;
+    for (tier, weight) in [Tier::Fast, Tier::Good, Tier::Unknown]
+        .into_iter()
+        .zip(weights)
+    {
+        let pool = open.get_or_insert_with(|| Pool {
+            tiers: Vec::with_capacity(3),
+            weight: 0,
+            len: 0,
+            listed: None,
+            drawn: 0,
+        });
+        pool.tiers.push(tier);
+        pool.weight += weight;
+        pool.len += dir.tier(tier).len();
+        if pool.len >= MERGE_BELOW {
+            pools.extend(open.take());
+        }
+    }
+    if let Some(rest) = open {
+        match pools.last_mut() {
+            Some(last) => {
+                last.tiers.extend(rest.tiers);
+                last.weight += rest.weight;
+                last.len += rest.len;
+            }
+            None => pools.push(rest),
+        }
+    }
+    pools.push(Pool {
+        tiers: vec![Tier::Failing],
+        weight: 0,
+        len: dir.tier(Tier::Failing).len(),
+        listed: None,
+        drawn: 0,
+    });
+    for pool in &mut pools {
+        if pool.len <= LISTED {
+            let mut listed = Vec::with_capacity(pool.len);
+            for &t in &pool.tiers {
+                listed.extend(dir.tier(t).iter());
+            }
+            pool.listed = Some(listed);
+        }
+    }
+    let total: usize = pools.iter().map(|p| p.len).sum();
+    let mut taken = HashSet::with_capacity(most.min(total));
+    let mut out = Vec::with_capacity(most.min(total));
+    while taken.len() < most {
+        let weight: u32 = pools
+            .iter()
+            .filter(|p| p.left() > 0)
+            .map(|p| p.weight)
+            .sum();
+        let chosen = if weight > 0 {
+            let mut w = index(env, weight as usize) as u32;
+            pools.iter_mut().filter(|p| p.left() > 0).find(|p| {
+                if w < p.weight {
+                    true
+                } else {
+                    w -= p.weight;
+                    false
+                }
+            })
+        } else {
+            pools.iter_mut().find(|p| p.left() > 0)
+        };
+        let Some(pool) = chosen else { break };
+        let Some(slot) = pool.draw(dir, env, &mut taken) else {
+            continue;
+        };
+        if let Some(peer) = dir.at_slot(slot) {
+            out.push(peer);
+        }
+    }
+    out
 }
 
 fn index(env: &mut impl Env, len: usize) -> usize {
@@ -326,23 +478,14 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         Some(hash) => Some(dir.get(&hash).ok_or(Error::Path)?),
         None => None,
     };
-    let sample = dir.len().min(128);
+    let sample = dir.len().min(SAMPLE);
     let _scratch = budget.charge(
         Class::Control,
-        256 + sample * (64 + 2 * TIERS * size_of::<&Verified>()),
+        256 + 4 * LISTED * size_of::<u32>()
+            + sample * (64 + 3 * size_of::<&Verified>() + 2 * TIERS * size_of::<&Verified>()),
     )?;
     let mut tiers: [Vec<&Verified>; TIERS] = std::array::from_fn(|_| Vec::with_capacity(sample));
-    let mut selected = std::collections::HashSet::with_capacity(sample);
-    for end in dir.len() - sample..dir.len() {
-        let draw = index(env, end + 1);
-        let i = if selected.insert(draw) {
-            draw
-        } else {
-            selected.insert(end);
-            end
-        };
-        // An evicted record is asked back and drawn on a later build.
-        let Some(peer) = dir.at(i) else { continue };
+    for peer in self::sample(dir, env, client, sample) {
         let hash = peer.hash();
         if hash != local
             && !cooling(hash)
@@ -554,6 +697,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{ROUTER_INFO_MAX, directory::MAX_AGE_SECS, sim::Simulation};
     use bytes::Bytes;
+    use std::collections::HashMap;
     use std::time::{Duration, UNIX_EPOCH};
     use weaver_i2p_proto::{
         noise::X25519,
@@ -623,6 +767,72 @@ pub(crate) mod tests {
         assert!(networks.admit(&a));
         assert!(!networks.admit(&b));
         assert!(networks.admit(&e));
+    }
+
+    // 80 routers in each of the fast, good and unknown tiers, and how a
+    // sample's draws split across them.
+    fn tiered(sizes: [usize; 4]) -> (Directory, HashMap<RouterHash, Tier>) {
+        let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+        let mut tiers = HashMap::new();
+        let mut seed = 0u8;
+        for (tier, n) in [Tier::Fast, Tier::Good, Tier::Unknown, Tier::Failing]
+            .into_iter()
+            .zip(sizes)
+        {
+            for _ in 0..n {
+                seed += 1;
+                let row = peer(seed, &["192.0.2.1"], b"", b"XR");
+                let hash = row.hash();
+                dir.direct(row).unwrap();
+                dir.put_in_tier(&hash, tier);
+                tiers.insert(hash, tier);
+            }
+        }
+        (dir, tiers)
+    }
+
+    fn shares(dir: &Directory, tiers: &HashMap<RouterHash, Tier>, client: bool) -> [usize; 4] {
+        let mut env = env();
+        let mut counts = [0; 4];
+        for _ in 0..500 {
+            let drawn = sample(dir, &mut env, client, 8);
+            assert_eq!(drawn.len(), 8);
+            let distinct: HashSet<_> = drawn.iter().map(|p| p.hash()).collect();
+            assert_eq!(distinct.len(), 8);
+            for peer in drawn {
+                counts[tiers[&peer.hash()] as usize] += 1;
+            }
+        }
+        // Percent of the 4,000 draws.
+        counts.map(|n| n * 100 / 4000)
+    }
+
+    #[test]
+    fn a_sample_draws_each_tier_by_its_weight_and_failing_routers_last() {
+        let (dir, tiers) = tiered([80, 80, 80, 0]);
+        let [fast, good, unknown, _] = shares(&dir, &tiers, true);
+        assert!((45..=55).contains(&fast), "{fast}");
+        assert!((30..=40).contains(&good), "{good}");
+        assert!((10..=20).contains(&unknown), "{unknown}");
+        let [fast, good, unknown, _] = shares(&dir, &tiers, false);
+        assert!((6..=14).contains(&fast), "{fast}");
+        assert!((25..=35).contains(&good), "{good}");
+        assert!((55..=65).contains(&unknown), "{unknown}");
+        // A fast tier under 64 routers is drawn with the good one, each
+        // router of the two alike.
+        let (dir, tiers) = tiered([16, 144, 80, 0]);
+        let [fast, good, unknown, _] = shares(&dir, &tiers, true);
+        assert!((7..=11).contains(&fast), "{fast}");
+        assert!((74..=80).contains(&good), "{good}");
+        assert!((10..=20).contains(&unknown), "{unknown}");
+        // Failing routers fill a sample only past every other router.
+        let (dir, tiers) = tiered([0, 0, 3, 2]);
+        let mut env = env();
+        let drawn = sample(&dir, &mut env, true, 3);
+        assert!(drawn.iter().all(|p| tiers[&p.hash()] == Tier::Unknown));
+        let drawn = sample(&dir, &mut env, true, 4);
+        let failing = drawn.iter().filter(|p| tiers[&p.hash()] == Tier::Failing);
+        assert_eq!((drawn.len(), failing.count()), (4, 1));
     }
 
     #[test]

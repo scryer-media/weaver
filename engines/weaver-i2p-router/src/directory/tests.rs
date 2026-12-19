@@ -304,13 +304,15 @@ fn exploration_falls_back_to_dialable_records_and_keeps_existing_links() {
             .unwrap(),
         [all[2]]
     );
+    let hashes = &dir.0.columns.hash;
     let direct: Vec<_> = dir.0.floodfills[List::All as usize]
         .direct
         .iter()
-        .copied()
+        .map(|&s| hashes[s as usize])
         .collect();
     assert_eq!(direct.len(), 2);
-    for hash in &dir.0.floodfills[List::All as usize].any {
+    for &slot in &dir.0.floodfills[List::All as usize].any {
+        let hash = &hashes[slot as usize];
         assert_eq!(dir.0.direct_floodfill(hash), direct.contains(hash));
     }
     assert!(dir.0.remove(direct[0]));
@@ -323,13 +325,18 @@ fn assert_current_index(dir: &Directory) {
     let records = &dir.0;
     let current = &records.floodfills[List::Current as usize];
     let columns = &records.columns;
-    for hash in &current.any {
-        let slot = records.slots[hash];
+    for &slot in &current.any {
+        let hash = &columns.hash[slot as usize];
+        assert_eq!(records.slots[hash], slot);
         assert!(columns.has(slot, CURRENT) && columns.record(slot).floodfill);
         assert_eq!(
             records.direct_floodfill(hash),
-            current.direct.contains(hash)
+            current.direct.contains(&slot)
         );
+    }
+    // Each list is in hash order.
+    for list in [&current.any, &current.direct] {
+        assert!(list.is_sorted_by_key(|&s| columns.hash[s as usize]));
     }
     let floodfills = records
         .live
@@ -411,10 +418,10 @@ fn old_records_stay_usable_while_lookups_lead_with_current_ones_and_only_those_c
         .unwrap();
     assert_eq!(dir.current(), 1);
     assert_current_index(&dir);
-    let fresh = *dir.0.floodfills[List::Current as usize]
+    let fresh = dir.0.columns.hash[*dir.0.floodfills[List::Current as usize]
         .any
         .first()
-        .unwrap();
+        .unwrap() as usize];
     assert!(dir.0.remove(fresh));
     assert_eq!(dir.current(), 0);
     assert_current_index(&dir);
@@ -560,7 +567,9 @@ fn a_removed_router_frees_its_slot_for_the_next_and_the_draw_stays_dense() {
     assert_eq!(dir.0.columns.hash.len(), 4);
     assert!(dir.0.columns.free.is_empty());
     assert_eq!(dir.len(), 4);
-    let drawn: HashSet<_> = (0..dir.len()).map(|i| dir.at(i).unwrap().hash()).collect();
+    let drawn: HashSet<_> = (dir.0.live.iter())
+        .map(|&s| dir.at_slot(s).unwrap().hash())
+        .collect();
     let listed: HashSet<_> = dir.iter().map(Verified::hash).collect();
     assert_eq!(drawn, listed);
     assert!(!drawn.contains(&hashes[1]));
@@ -644,4 +653,71 @@ fn a_profile_follows_its_router_to_a_newer_record_and_leaves_with_it() {
     assert!(dir.0.remove(hash));
     assert_eq!(dir.profile_counts(), (0, 1));
     assert_eq!(dir.on_leave(), 0);
+}
+
+#[test]
+fn hop_capable_routers_are_sorted_into_tiers_by_their_profiles() {
+    let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+    let hashes: Vec<_> = (1..=64u8)
+        .map(|seed| {
+            let row = peer(seed, 3000, b"R");
+            let hash = row.hash();
+            dir.direct(row).unwrap();
+            hash
+        })
+        .collect();
+    // Not a hop: no tier at all.
+    let hidden = peer(65, 3000, b"HR");
+    let hidden_hash = hidden.hash();
+    dir.direct(hidden).unwrap();
+    let now = UnixSeconds(3);
+    let built = |ms| Outcome::Built { ms };
+    for (i, hash) in hashes.iter().enumerate() {
+        let outcomes: &[Outcome] = match i {
+            0..8 => &[built(10)],
+            8..40 => &[built(500), built(500), built(500)],
+            40..48 => &[built(700), Outcome::Refused],
+            48..56 => &[Outcome::Refused],
+            _ => &[],
+        };
+        for &outcome in outcomes {
+            dir.observe(hash, now, outcome);
+        }
+    }
+    let members = |dir: &Directory, tier| -> HashSet<RouterHash> {
+        dir.tier(tier)
+            .iter()
+            .map(|s| dir.0.columns.hash[s as usize])
+            .collect()
+    };
+    let set = |range: std::ops::Range<usize>| -> HashSet<RouterHash> {
+        hashes[range].iter().copied().collect()
+    };
+    // Before the thresholds are worked out, only failing stands apart.
+    assert_eq!(members(&dir, Tier::Failing), set(48..56));
+    assert!(members(&dir, Tier::Fast).is_empty());
+    dir.0.window = Window::default();
+    dir.age(3000);
+    // 48 routers are not failing: the fastest eighth is fast, and the
+    // rest at or above the median agreement rate are good.
+    assert_eq!(members(&dir, Tier::Fast), set(0..8));
+    assert_eq!(members(&dir, Tier::Good), set(8..40));
+    let unknown: HashSet<_> = set(40..48).union(&set(56..64)).copied().collect();
+    assert_eq!(members(&dir, Tier::Unknown), unknown);
+    assert_eq!(members(&dir, Tier::Failing), set(48..56));
+    let tiers = [Tier::Fast, Tier::Good, Tier::Unknown, Tier::Failing];
+    assert!(
+        tiers
+            .iter()
+            .all(|&t| !members(&dir, t).contains(&hidden_hash))
+    );
+    // A profile that ages out leaves its router unknown at the next pass.
+    // Profiles are kept 36 hours after their last use.
+    let later = (36 * 3600 + 4) * 1000;
+    dir.0.window = Window::default();
+    dir.age(later);
+    assert_eq!(members(&dir, Tier::Unknown).len(), 64);
+    // A removed router leaves its tier.
+    assert!(dir.0.remove(hashes[0]));
+    assert_eq!(dir.tier(Tier::Unknown).len(), 63);
 }

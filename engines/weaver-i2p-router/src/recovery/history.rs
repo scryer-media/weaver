@@ -476,6 +476,11 @@ impl History {
         }
     }
 
+    /// The slots with a profile.
+    pub fn profiled(&self) -> impl Iterator<Item = u32> + '_ {
+        self.oldest.iter().map(|&(_, slot)| slot)
+    }
+
     pub fn change_counts(&self) -> (usize, usize) {
         (self.dirty.len(), self.removed.len())
     }
