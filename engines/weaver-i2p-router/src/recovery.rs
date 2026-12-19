@@ -65,6 +65,7 @@ pub(crate) fn test_identity(
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{Decline, Outcome, Profile, Replies, Standing, UNIT};
+pub(crate) use history::{ENTRY_BYTES, History};
 
 pub(crate) use crate::ROUTER_PAGE as PAGE;
 const SAVE_INTERVAL: Duration = Duration::from_secs(600);
@@ -168,7 +169,6 @@ pub struct Running {
     stopped_at: UnixSeconds,
     last_save: Instant,
     pending: Option<Box<Pending>>,
-    history: history::History,
     invalid: BTreeSet<RouterHash>,
     restored: bool,
     _control: Charge,
@@ -295,7 +295,6 @@ impl Recovery {
             stopped_at,
             last_save: env.now(),
             pending: None,
-            history: history::History::default(),
             invalid: BTreeSet::new(),
             restored: false,
             _control: control,
@@ -418,46 +417,31 @@ impl Running {
         self.stopped_at
     }
 
-    pub fn profile(&self, hash: &RouterHash, now: UnixSeconds) -> Option<Profile> {
-        self.history.get(hash, now)
-    }
-
-    /// The router's profile, and whether selection leaves it out at `at`.
-    pub fn standing(&self, hash: &RouterHash, now: UnixSeconds, at: Instant) -> Standing {
-        self.history.standing(hash, now, at)
-    }
-
     /// Leave a router that refused a build out of selection for a while,
     /// by the refusal's class. Call after [`Self::observe`] records it.
     /// True when the router went on leave.
-    pub fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> Result<bool> {
+    pub fn decline(
+        &self,
+        dir: &mut Directory,
+        hash: &RouterHash,
+        at: Instant,
+        class: Decline,
+    ) -> Result<bool> {
         self.check()?;
-        Ok(self.history.decline(hash, at, class))
-    }
-
-    /// Forget the leaves that have run out by `at`.
-    pub fn end_leaves(&mut self, at: Instant) {
-        self.history.end_leaves(at);
-    }
-
-    /// Routers on leave as of the last [`Self::end_leaves`].
-    pub fn on_leave(&self) -> usize {
-        self.history.on_leave()
+        Ok(dir.decline(hash, at, class))
     }
 
     /// Record what one tunnel build says about one of its hops. A peer
     /// known only to a destination cannot create a persisted profile.
     pub fn observe(
-        &mut self,
-        dir: &Directory,
+        &self,
+        dir: &mut Directory,
         hash: RouterHash,
         now: UnixSeconds,
         outcome: Outcome,
     ) -> Result<()> {
         self.check()?;
-        if dir.contains(&hash) {
-            self.history.observe(hash, now, outcome);
-        }
+        dir.observe(&hash, now, outcome);
         Ok(())
     }
 
@@ -539,7 +523,7 @@ impl Running {
             self.check()?;
             cursor.advance(&page, |row| row.hash)?;
             for row in page.rows {
-                self.history.restore(row, now);
+                dir.restore_profile(row, now);
             }
             if !page.more {
                 break;
@@ -572,11 +556,13 @@ impl Running {
         match scope {
             Clear::Routers => {
                 self.invalid.clear();
+                // A router's profile leaves with it.
                 dir.clear();
                 prune.routers_kept = 0;
+                prune.history_kept = 0;
             }
             Clear::History => {
-                self.history = history::History::default();
+                dir.clear_profiles();
                 prune.history_kept = 0;
             }
         }
@@ -596,7 +582,7 @@ impl Running {
         self.check()?;
         let dirty = !self.invalid.is_empty()
             || dir.change_counts() != (0, 0)
-            || self.history.change_counts() != (0, 0);
+            || dir.profile_counts() != (0, 0);
         Ok((dirty && self.pending.is_none()).then(|| self.next_save()))
     }
 
@@ -630,9 +616,9 @@ impl Running {
 
     fn snapshot(&mut self, dir: &mut Directory, ms: u64) -> Result<Option<(crate::Delta, Charge)>> {
         dir.expire(ms);
-        self.history.expire(UnixSeconds(ms / 1000));
+        dir.expire_profiles(UnixSeconds(ms / 1000));
         let (routers, removed) = dir.change_counts();
-        let (profiles, forgotten) = self.history.change_counts();
+        let (profiles, forgotten) = dir.profile_counts();
         let writes = routers + profiles;
         let deletes = removed + self.invalid.len() + forgotten;
         if writes == 0 && deletes == 0 {
@@ -650,7 +636,7 @@ impl Running {
         let charge = budget.checkpoint(checkpoint_bytes(writes, deletes, slots, configured))?;
         let mut delta = dir.changes();
         delta.routers_removed.extend(&self.invalid);
-        self.history.changes(&mut delta);
+        dir.profile_changes(&mut delta);
         Ok(Some((delta, charge)))
     }
 
@@ -683,7 +669,7 @@ impl Running {
         let charge = Arc::new(charge);
         let reservation = charge.clone();
         dir.saved();
-        self.history.saved();
+        dir.profiles_saved();
         let (stop, mut stopping) = watch::channel(false);
         let task = tokio::spawn(async move {
             let _retained = (wires, reservation);
@@ -730,7 +716,7 @@ impl Running {
             self.shared.store.save(delta).await?;
             self.check()?;
             dir.saved();
-            self.history.saved();
+            dir.profiles_saved();
             self.invalid.clear();
         }
         Ok(())
@@ -783,7 +769,7 @@ impl Save {
                 std::mem::take(&mut batch.routers),
                 std::mem::take(&mut batch.removed),
             );
-            run.history.retry(
+            dir.retry_profiles(
                 std::mem::take(&mut batch.history),
                 std::mem::take(&mut batch.forgotten),
             );

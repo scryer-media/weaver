@@ -237,7 +237,7 @@ impl Active<'_> {
             builds,
             build_refusals: self.progress.refusals,
             leaves_started: self.progress.leaves,
-            on_leave: self.run.on_leave(),
+            on_leave: self.directory.on_leave(),
             lease_sets: self.counts.lease_sets(),
             stream_events: self.counts.stream_events(),
             dropped_messages: drops.total(),

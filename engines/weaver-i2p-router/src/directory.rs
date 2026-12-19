@@ -13,7 +13,10 @@ use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use weaver_i2p_proto::{record::RouterInfo, routing};
+
+use crate::recovery::{Decline, History, Outcome, Profile, Standing};
 
 pub mod lookup;
 
@@ -447,6 +450,7 @@ pub(crate) const ROW_BYTES: usize = size_of::<RouterHash>()
     + 3 * size_of::<u32>()
     + 4
     + size_of::<Option<Arc<Charge>>>()
+    + crate::recovery::ENTRY_BYTES
     + (size_of::<(RouterHash, u32)>() + 1) * 8 / 7
     + 3 * 48
     + 4 * 40;
@@ -544,6 +548,8 @@ struct Records {
     // The first age sweep, taken as the router's start.
     started_ms: Option<u64>,
     window: Window,
+    // The profile of each router selection has built through.
+    history: History,
 }
 
 /// The records hop and floodfill selection draw from: published since a
@@ -609,6 +615,7 @@ impl Records {
             admissions: 0,
             started_ms: None,
             window: Window::default(),
+            history: History::default(),
         })
     }
 
@@ -863,6 +870,7 @@ impl Records {
         let floodfill = self.columns.has(slot, FLOODFILL);
         let published_ms = self.columns.published_ms[slot as usize];
         let position = self.columns.position[slot as usize] as usize;
+        self.history.forget(slot, hash);
         let (record, _bytes) = self.columns.close(slot);
         if record.is_some() {
             self.cached -= 1;
@@ -920,6 +928,8 @@ impl Records {
                 crate::tcp::record::dialable(&record, caps) || crate::udp::dialable(&record, caps)
             });
         let bytes = record.wire().len() + 32;
+        // The router's profile, moved to the slot its newer record takes.
+        let mut carried = None;
         // Eviction is local to this owner. Pressure in one destination
         // cannot evict another destination's peers.
         let charge = loop {
@@ -967,8 +977,14 @@ impl Records {
             if !first_direct && (date, id) >= age_key {
                 return Ok(false);
             }
+            if id == hash {
+                carried = self.history.detach(self.slots[&id]);
+            }
             self.remove(id);
         };
+        if let Some(&slot) = self.slots.get(&hash) {
+            carried = self.history.detach(slot);
+        }
         self.remove(hash);
         if charge.is_none() {
             self.occupied.insert(age_key);
@@ -1013,6 +1029,9 @@ impl Records {
         c.set(slot, CURRENT, current);
         c.set(slot, PERSISTED, persisted);
         self.slots.insert(hash, slot);
+        if let Some(carried) = carried {
+            self.history.attach(slot, carried);
+        }
         self.cached += 1;
         self.evict();
         Ok(true)
@@ -1282,6 +1301,81 @@ impl Directory {
     pub fn expire(&mut self, now_ms: u64) {
         self.0.expire(now_ms)
     }
+    /// The decayed profile of a present router, if selection built
+    /// through it within the profile's age.
+    pub fn profile(&self, hash: &RouterHash, now: UnixSeconds) -> Option<Profile> {
+        self.0.history.get(*self.0.slots.get(hash)?, now)
+    }
+    /// The router's profile, and whether selection leaves it out at `at`.
+    pub fn standing(&self, hash: &RouterHash, now: UnixSeconds, at: Instant) -> Standing {
+        self.0
+            .slots
+            .get(hash)
+            .map_or_else(Standing::default, |&s| self.0.history.standing(s, now, at))
+    }
+    /// Records what one tunnel build says about one of its hops. A router
+    /// not in this directory gets no profile.
+    pub(crate) fn observe(&mut self, hash: &RouterHash, now: UnixSeconds, outcome: Outcome) {
+        if let Some(&slot) = self.0.slots.get(hash) {
+            self.0.history.observe(slot, now, outcome);
+            self.0.history.expire(&self.0.columns.hash, now);
+        }
+    }
+    /// Leaves a router that refused a build out of selection for a while,
+    /// by the refusal's class. True when the router went on leave.
+    pub(crate) fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> bool {
+        self.0
+            .slots
+            .get(hash)
+            .is_some_and(|&s| self.0.history.decline(s, at, class))
+    }
+    /// Forget the leaves that have run out by `at`.
+    pub(crate) fn end_leaves(&mut self, at: Instant) {
+        self.0.history.end_leaves(at)
+    }
+    /// Routers on leave as of the last [`Self::end_leaves`].
+    pub(crate) fn on_leave(&self) -> usize {
+        self.0.history.on_leave()
+    }
+    /// A stored profile. One for a router this directory does not hold is
+    /// deleted at the next checkpoint.
+    pub(crate) fn restore_profile(&mut self, row: crate::StoredHistory, now: UnixSeconds) {
+        match self.0.slots.get(&row.hash) {
+            Some(&slot) => {
+                self.0.history.restore(slot, row, now);
+            }
+            None => self.0.history.forget_row(row.hash),
+        }
+    }
+    /// Forgets the profiles past their age or past the most kept.
+    pub(crate) fn expire_profiles(&mut self, now: UnixSeconds) {
+        self.0.history.expire(&self.0.columns.hash, now)
+    }
+    /// The profiles and profile tombstones the next checkpoint writes.
+    pub(crate) fn profile_counts(&self) -> (usize, usize) {
+        self.0.history.change_counts()
+    }
+    /// Adds the changed profiles and their tombstones to `delta`.
+    pub(crate) fn profile_changes(&self, delta: &mut Delta) {
+        self.0.history.changes(&self.0.columns.hash, delta)
+    }
+    /// The profile changes [`Self::profile_changes`] took were handed to
+    /// the writer.
+    pub(crate) fn profiles_saved(&mut self) {
+        self.0.history.saved()
+    }
+    pub(crate) fn retry_profiles(&mut self, written: Vec<RouterHash>, removed: Vec<RouterHash>) {
+        let slots = &self.0.slots;
+        let written: Vec<u32> = written
+            .iter()
+            .filter_map(|h| slots.get(h).copied())
+            .collect();
+        self.0.history.retry(written, removed)
+    }
+    /// Forgets every profile. The store's rows go with the next prune.
+    pub(crate) fn clear_profiles(&mut self) {
+        self.0.history = History::default();
+    }
     /// The routers and tombstones the next checkpoint writes, each at most
     /// [`CHECKPOINT_ROUTERS`].
     pub(crate) fn change_counts(&self) -> (usize, usize) {
@@ -1389,6 +1483,7 @@ impl Directory {
         self.0.taken_removed.clear();
         self.0.lookup.clear();
         self.0.removed.clear();
+        self.0.history = History::default();
     }
 }
 

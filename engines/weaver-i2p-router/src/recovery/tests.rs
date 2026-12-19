@@ -434,15 +434,17 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     let mut run = lab.start(false).await.unwrap();
     let slots = crate::driver::MIN_KNOWN;
     let baseline = budget.used(Class::Directory);
+    let mut first = Vec::new();
     for _ in 0..=slots {
         let peer = lab.peer();
+        first.push(peer.hash());
         lab.dir.direct(peer).unwrap();
     }
     run.invalid
         .extend((0..crate::directory::CHECKPOINT_ROUTERS).map(key));
-    for i in 0..history::LIMIT {
-        run.history
-            .observe(key(i), UnixSeconds(NOW), Outcome::Refused);
+    for hash in &first {
+        run.observe(&mut lab.dir, *hash, UnixSeconds(NOW), Outcome::Refused)
+            .unwrap();
     }
     let free = |class| budget.general_limit(class) - budget.used(class);
     let _control = budget.charge(Class::Control, free(Class::Control)).unwrap();
@@ -455,27 +457,31 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     let gate = shared.writer.lock().await;
     lab.db.0.lock().unwrap().lose_save_reply = true;
     let ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
+    // The expired routers take their profiles with them.
     lab.dir.expire((NOW + MAX_AGE_SECS + 1) * 1000);
-    run.history.expire(UnixSeconds(NOW + history::AGE + 1));
     // Variable wire bytes are still owned by the writer. Replacements
     // may use every reserved working slot without touching its charge.
     assert_eq!(free(Class::Directory), 0);
+    let mut second = Vec::new();
     for _ in 0..slots {
         let peer = lab.peer();
+        second.push(peer.hash());
         assert!(lab.dir.direct(peer).unwrap());
     }
-    for i in history::LIMIT..history::LIMIT * 2 {
-        run.history
-            .observe(key(i), UnixSeconds(NOW), Outcome::Built { ms: 10 });
+    for hash in &second {
+        run.observe(
+            &mut lab.dir,
+            *hash,
+            UnixSeconds(NOW),
+            Outcome::Built { ms: 10 },
+        )
+        .unwrap();
     }
     drop(gate);
     ticket.drain(&mut run, &mut lab.dir).await;
     assert_eq!(lab.db.0.lock().unwrap().routers.len(), slots + 1);
     assert_eq!(lab.dir.change_counts(), (slots, slots + 1));
-    assert_eq!(
-        run.history.change_counts(),
-        (history::LIMIT, history::LIMIT)
-    );
+    assert_eq!(lab.dir.profile_counts(), (slots, slots + 1));
     drop(held);
     assert_eq!(budget.used(Class::Directory), baseline);
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
@@ -484,9 +490,9 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     let db = lab.db.0.lock().unwrap();
     assert_eq!(db.saves, 2);
     assert_eq!(db.routers.len(), slots);
-    assert_eq!(db.history.len(), history::LIMIT);
-    assert!(!db.history.contains_key(&key(0)));
-    assert!(db.history.contains_key(&key(history::LIMIT)));
+    assert_eq!(db.history.len(), slots);
+    assert!(!db.history.contains_key(&first[0]));
+    assert!(second.iter().all(|h| db.history.contains_key(h)));
 }
 
 #[tokio::test]
@@ -501,14 +507,19 @@ async fn checkpoints_reserve_only_dirty_rows_and_skip_idle_writes_under_pressure
     let peer = lab.peer();
     let hash = peer.hash();
     lab.dir.direct(peer).unwrap();
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 10 })
-        .unwrap();
+    run.observe(
+        &mut lab.dir,
+        hash,
+        UnixSeconds(NOW),
+        Outcome::Built { ms: 10 },
+    )
+    .unwrap();
     assert!(matches!(
         run.start_save(&mut lab.dir, &lab.env),
         Err(Error::Budget(_))
     ));
     assert_eq!(lab.dir.change_counts(), (1, 0));
-    assert_eq!(run.history.change_counts(), (1, 0));
+    assert_eq!(lab.dir.profile_counts(), (1, 0));
     drop(all);
     let _held = budget.charge(class, available - 2048).unwrap();
     let mut ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
@@ -527,15 +538,20 @@ async fn checkpoint_waiter_cancellation_keeps_order_and_the_latest_observation()
     let peer = lab.peer();
     let hash = peer.hash();
     lab.dir.direct(peer).unwrap();
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 10 })
-        .unwrap();
+    run.observe(
+        &mut lab.dir,
+        hash,
+        UnixSeconds(NOW),
+        Outcome::Built { ms: 10 },
+    )
+    .unwrap();
     let shared = run.shared.clone();
     let held = shared.writer.lock().await;
     let mut old = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
     assert!(futures::poll!(std::pin::pin!(old.finish(&mut run, &mut lab.dir))).is_pending());
     drop(old);
     run.observe(
-        &lab.dir,
+        &mut lab.dir,
         hash,
         UnixSeconds(NOW - 1),
         Outcome::Built { ms: 12 },
@@ -547,7 +563,7 @@ async fn checkpoint_waiter_cancellation_keeps_order_and_the_latest_observation()
     lab.dir.clear();
     let mut next = lab.start(false).await.unwrap();
     next.restore(&mut lab.dir, &lab.env).await.unwrap();
-    let profile = next.profile(&hash, UnixSeconds(NOW)).unwrap();
+    let profile = lab.dir.profile(&hash, UnixSeconds(NOW)).unwrap();
     assert_eq!(profile.successes, 2 * UNIT);
     assert_eq!(profile.last_response_ms, Some(12));
     assert_eq!(
@@ -564,13 +580,23 @@ async fn clear_fences_the_old_ticket_and_preserves_the_other_dirty_class() {
         let peer = lab.peer();
         let hash = peer.hash();
         lab.dir.direct(peer).unwrap();
-        run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 10 })
-            .unwrap();
+        run.observe(
+            &mut lab.dir,
+            hash,
+            UnixSeconds(NOW),
+            Outcome::Built { ms: 10 },
+        )
+        .unwrap();
         let shared = run.shared.clone();
         let held = shared.writer.lock().await;
         let mut stale = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
-        run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 20 })
-            .unwrap();
+        run.observe(
+            &mut lab.dir,
+            hash,
+            UnixSeconds(NOW),
+            Outcome::Built { ms: 20 },
+        )
+        .unwrap();
         let mut clear = Box::pin(run.clear(&mut lab.dir, scope));
         assert!(
             clear
@@ -594,10 +620,8 @@ async fn clear_fences_the_old_ticket_and_preserves_the_other_dirty_class() {
             db.routers.contains_key(&hash),
             matches!(scope, Clear::History)
         );
-        assert_eq!(
-            db.history.contains_key(&hash),
-            matches!(scope, Clear::Routers)
-        );
+        // A router's profile is cleared with it.
+        assert!(!db.history.contains_key(&hash));
     }
 }
 
@@ -611,8 +635,13 @@ async fn wind_down_checkpoints_late_edits_once_and_disarms_the_timer() {
     lab.dir.direct(first).unwrap();
     lab.sim.advance(SAVE_INTERVAL);
     let mut first = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 42 })
-        .unwrap();
+    run.observe(
+        &mut lab.dir,
+        hash,
+        UnixSeconds(NOW),
+        Outcome::Built { ms: 42 },
+    )
+    .unwrap();
     assert_eq!(run.idle_save_deadline(&lab.dir).unwrap(), None);
     first.finish(&mut run, &mut lab.dir).await;
     assert_eq!(
@@ -663,13 +692,18 @@ async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
     let mut run = lab.start(false).await.unwrap();
     let peer = lab.peer();
     let hash = peer.hash();
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Refused)
+    run.observe(&mut lab.dir, hash, UnixSeconds(NOW), Outcome::Refused)
         .unwrap();
-    assert_eq!(run.profile(&hash, UnixSeconds(NOW)), None);
+    assert_eq!(lab.dir.profile(&hash, UnixSeconds(NOW)), None);
     lab.dir.direct(peer).unwrap();
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 42 })
-        .unwrap();
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Refused)
+    run.observe(
+        &mut lab.dir,
+        hash,
+        UnixSeconds(NOW),
+        Outcome::Built { ms: 42 },
+    )
+    .unwrap();
+    run.observe(&mut lab.dir, hash, UnixSeconds(NOW), Outcome::Refused)
         .unwrap();
     run.save_due(&mut lab.dir, &lab.env).await.unwrap();
     assert_eq!(lab.db.0.lock().unwrap().saves, 0);
@@ -687,7 +721,7 @@ async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
     let mut run = lab.start(false).await.unwrap();
     run.restore(&mut lab.dir, &lab.env).await.unwrap();
     assert_eq!(
-        run.profile(&hash, UnixSeconds(NOW)),
+        lab.dir.profile(&hash, UnixSeconds(NOW)),
         Some(Profile {
             successes: UNIT,
             failures: UNIT,
@@ -723,16 +757,17 @@ fn restore_rejects_oversized_pages_before_advancing_the_cursor() {
 async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
     let mut lab = Lab::new();
     let mut run = lab.start(false).await.unwrap();
-    for _ in 0..=PAGE {
+    for _ in 0..=HISTORY_PAGE {
         let peer = lab.peer();
         let hash = peer.hash();
         lab.dir.direct(peer).unwrap();
-        run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 1 })
-            .unwrap();
-    }
-    for i in PAGE..HISTORY_PAGE {
-        run.history
-            .observe(key(i), UnixSeconds(NOW), Outcome::Built { ms: 1 });
+        run.observe(
+            &mut lab.dir,
+            hash,
+            UnixSeconds(NOW),
+            Outcome::Built { ms: 1 },
+        )
+        .unwrap();
     }
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
     drop(run);
@@ -759,20 +794,27 @@ async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
     );
     let mut run = lab.start(false).await.unwrap();
     run.restore(&mut lab.dir, &lab.env).await.unwrap();
-    assert_eq!(lab.dir.len(), PAGE - 1);
+    assert_eq!(lab.dir.len(), HISTORY_PAGE - 1);
     lab.sim.advance(SAVE_INTERVAL);
     run.save_due(&mut lab.dir, &lab.env).await.unwrap();
     {
         let db = lab.db.0.lock().unwrap();
-        assert_eq!((db.router_pages, db.history_pages), (2, 2));
-        assert_eq!(db.routers.len(), PAGE - 1);
-        assert_eq!(db.history.len(), HISTORY_PAGE);
+        assert_eq!((db.router_pages, db.history_pages), (5, 2));
+        assert_eq!(db.routers.len(), HISTORY_PAGE - 1);
+        // The profiles of the three routers left out go with them; the
+        // unreadable profile is one of theirs.
+        assert_eq!(db.history.len(), HISTORY_PAGE - 2);
     }
-    run.observe(&lab.dir, hash, UnixSeconds(NOW), Outcome::Built { ms: 2 })
-        .unwrap();
+    run.observe(
+        &mut lab.dir,
+        hash,
+        UnixSeconds(NOW),
+        Outcome::Built { ms: 2 },
+    )
+    .unwrap();
     run.clear(&mut lab.dir, Clear::Routers).await.unwrap();
     assert!(lab.dir.is_empty());
-    assert!(run.profile(&hash, UnixSeconds(NOW)).is_some());
+    assert!(lab.dir.profile(&hash, UnixSeconds(NOW)).is_none());
     let peer = lab.peer();
     let kept = peer.hash();
     lab.dir.direct(peer).unwrap();
@@ -787,23 +829,16 @@ async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
 #[test]
 fn history_is_capped_even_under_churn_between_saves() {
     let mut history = history::History::default();
-    for i in 0..history::LIMIT * 2 {
-        let mut id = [0; 32];
-        id[..8].copy_from_slice(&(i as u64).to_be_bytes());
-        history.observe(
-            RouterHash::new(id),
-            UnixSeconds(NOW),
-            Outcome::Built { ms: 10 },
-        );
+    let hashes: Vec<_> = (0..history::LIMIT * 2).map(key).collect();
+    for slot in 0..hashes.len() as u32 {
+        history.observe(slot, UnixSeconds(NOW), Outcome::Built { ms: 10 });
+        history.expire(&hashes, UnixSeconds(NOW));
     }
     let mut delta = Delta::default();
-    history.changes(&mut delta);
+    history.changes(&hashes, &mut delta);
     assert_eq!(delta.history.len(), history::LIMIT);
     assert!(delta.history_removed.is_empty());
-    assert_eq!(
-        history.get(&RouterHash::new([0; 32]), UnixSeconds(NOW)),
-        None
-    );
+    assert_eq!(history.get(0, UnixSeconds(NOW)), None);
 }
 
 mod driver;

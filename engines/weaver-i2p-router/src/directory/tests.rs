@@ -614,3 +614,34 @@ fn records_past_the_cache_leave_memory_once_stored_and_come_back_to_the_same_slo
     assert_eq!(dir.cached(), 2);
     assert!(dir.take_wanted(16).is_empty());
 }
+
+#[test]
+fn a_profile_follows_its_router_to_a_newer_record_and_leaves_with_it() {
+    use crate::recovery::UNIT;
+    let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+    let first = peer(1, 3000, b"R");
+    let hash = first.hash();
+    dir.direct(first).unwrap();
+    dir.direct(peer(2, 3000, b"R")).unwrap();
+    let now = UnixSeconds(3);
+    let at = Instant::now();
+    dir.observe(&hash, now, Outcome::Refused);
+    assert!(dir.decline(&hash, at, Decline::Bandwidth));
+    let mut delta = Delta::default();
+    dir.profile_changes(&mut delta);
+    assert_eq!(delta.history.len(), 1);
+    dir.profiles_saved();
+    // A newer record of the same router keeps its profile and its leave.
+    assert!(dir.direct(peer(1, 4000, b"R")).unwrap());
+    assert_eq!(dir.profile(&hash, now).unwrap().failures, UNIT);
+    assert!(dir.standing(&hash, now, at).declined);
+    assert_eq!(dir.profile_counts(), (0, 0));
+    // A router the directory does not hold gets no profile.
+    let stranger = RouterHash::new([7; 32]);
+    dir.observe(&stranger, now, Outcome::Built { ms: 1 });
+    assert_eq!(dir.profile(&stranger, now), None);
+    // Removing the router deletes its stored profile and ends its leave.
+    assert!(dir.0.remove(hash));
+    assert_eq!(dir.profile_counts(), (0, 1));
+    assert_eq!(dir.on_leave(), 0);
+}

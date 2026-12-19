@@ -1051,7 +1051,7 @@ async fn a_link_dial_never_shapes_hop_history() {
         assert_eq!(clock.dials(), [(Ntcp2, First, false)]);
     }
     assert!(state.links.banned(peer, clock.now()));
-    assert_eq!(active.run.profile(&peer, seconds(&clock)), None);
+    assert_eq!(active.directory.profile(&peer, seconds(&clock)), None);
     // A link that comes up clears the back-off and is no tunnel success.
     state.links.connecting.insert(
         peer,
@@ -1064,18 +1064,18 @@ async fn a_link_dial_never_shapes_hop_history() {
     state.connected(peer, &clock);
     assert!(state.links.connecting.is_empty());
     assert!(!state.links.banned(peer, clock.now()));
-    assert_eq!(active.run.profile(&peer, seconds(&clock)), None);
+    assert_eq!(active.directory.profile(&peer, seconds(&clock)), None);
     // A build result through the same peer does shape it.
     active
         .run
         .observe(
-            &active.directory,
+            &mut active.directory,
             peer,
             seconds(&clock),
             recovery::Outcome::Refused,
         )
         .unwrap();
-    assert!(active.run.profile(&peer, seconds(&clock)).is_some());
+    assert!(active.directory.profile(&peer, seconds(&clock)).is_some());
 }
 
 #[tokio::test]

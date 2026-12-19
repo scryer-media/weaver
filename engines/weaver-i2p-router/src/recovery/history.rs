@@ -11,7 +11,7 @@
 
 use bytes::Bytes;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeSet, HashMap},
     num::NonZeroU8,
     time::{Duration, Instant},
 };
@@ -19,8 +19,8 @@ use std::{
 use crate::{Delta, HistoryBytes, RouterHash, StoredHistory, UnixSeconds};
 use weaver_i2p_proto::build;
 
-pub(super) const LIMIT: usize = 2600;
-pub(super) const AGE: u64 = 36 * 3600;
+pub(crate) const LIMIT: usize = 2600;
+pub(crate) const AGE: u64 = 36 * 3600;
 pub(super) const HALF_LIFE: u64 = 6 * 3600;
 const FORMAT: u32 = 3;
 
@@ -174,7 +174,7 @@ impl From<Option<Profile>> for Standing {
 /// Refusals in a row since the last accepted build, and when the leave of
 /// the latest runs out. Kept in memory only: a restart forgets it.
 #[derive(Clone, Copy)]
-struct Declined {
+pub(crate) struct Declined {
     streak: u8,
     until: Instant,
 }
@@ -227,67 +227,108 @@ impl Profile {
     }
 }
 
-struct Entry {
+// Entry flags: the slot has a profile, and the store holds a row for it.
+const PRESENT: u8 = 1;
+const STORED: u8 = 2;
+
+/// One router's profile, in the slot its directory gives it.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Entry {
     profile: Profile,
     // When the counts were last halved. Never after `used`.
-    since: UnixSeconds,
-    used: UnixSeconds,
-    persisted: bool,
-    declined: Option<Declined>,
+    since: u32,
+    used: u32,
+    flags: u8,
 }
 
+impl Entry {
+    fn present(&self) -> bool {
+        self.flags & PRESENT != 0
+    }
+}
+
+/// What a slot's profile costs, held or not.
+pub(crate) const ENTRY_BYTES: usize = size_of::<Entry>();
+
+/// A profile and any leave it is on, carried to the slot a newer record of
+/// the same router takes.
+pub(crate) type Carried = (Entry, Option<Declined>);
+
+fn seconds(now: UnixSeconds) -> u32 {
+    now.0.min(u64::from(u32::MAX)) as u32
+}
+
+/// The profiles of a directory's routers, one per slot. A router's profile
+/// leaves with it: removing the router forgets it, and a row the store
+/// holds for it is deleted at the next checkpoint. At most [`LIMIT`] slots
+/// hold one, the least recently used leaving first.
 #[derive(Default)]
-pub(super) struct History {
-    entries: BTreeMap<RouterHash, Entry>,
-    oldest: BTreeSet<(UnixSeconds, RouterHash)>,
-    dirty: BTreeSet<RouterHash>,
+pub(crate) struct History {
+    entries: Vec<Entry>,
+    // (used, slot) of every slot with a profile.
+    oldest: BTreeSet<(u32, u32)>,
+    dirty: BTreeSet<u32>,
     removed: BTreeSet<RouterHash>,
+    declined: HashMap<u32, Declined>,
     // When each current leave runs out, one per router on leave.
-    leaves: BTreeSet<(Instant, RouterHash)>,
+    leaves: BTreeSet<(Instant, u32)>,
 }
 
 impl History {
-    pub fn get(&self, hash: &RouterHash, now: UnixSeconds) -> Option<Profile> {
-        let row = self.entries.get(hash)?;
-        (row.used.0 >= now.0.saturating_sub(AGE)).then(|| row.profile.decayed(row.since, now).0)
+    fn entry(&self, slot: u32) -> Option<&Entry> {
+        self.entries.get(slot as usize).filter(|e| e.present())
+    }
+
+    fn entry_mut(&mut self, slot: u32) -> &mut Entry {
+        let i = slot as usize;
+        if i >= self.entries.len() {
+            self.entries.resize(i + 1, Entry::default());
+        }
+        &mut self.entries[i]
+    }
+
+    pub fn get(&self, slot: u32, now: UnixSeconds) -> Option<Profile> {
+        let row = self.entry(slot)?;
+        (u64::from(row.used) >= now.0.saturating_sub(AGE))
+            .then(|| row.profile.decayed(UnixSeconds(row.since.into()), now).0)
     }
 
     /// The router's profile and whether it is on leave at `at`, in one
     /// lookup.
-    pub fn standing(&self, hash: &RouterHash, now: UnixSeconds, at: Instant) -> Standing {
-        let Some(row) = self.entries.get(hash) else {
-            return Standing::default();
-        };
+    pub fn standing(&self, slot: u32, now: UnixSeconds, at: Instant) -> Standing {
         Standing {
-            profile: (row.used.0 >= now.0.saturating_sub(AGE))
-                .then(|| row.profile.decayed(row.since, now).0),
-            declined: row.declined.is_some_and(|declined| at < declined.until),
+            profile: self.get(slot, now),
+            declined: self
+                .entry(slot)
+                .and_then(|_| self.declined.get(&slot))
+                .is_some_and(|declined| at < declined.until),
         }
     }
 
-    /// A refusal of `class` by a router [`Self::observe`] has a row for:
-    /// selection leaves it out until the refusal's leave runs out. Each
-    /// refusal before the next accepted build lengthens the leave. False
-    /// when the router has no row, and so goes on no leave.
-    pub fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> bool {
-        let Some(entry) = self.entries.get_mut(hash) else {
+    /// A refusal of `class` by a router with a profile: selection leaves it
+    /// out until the refusal's leave runs out. Each refusal before the next
+    /// accepted build lengthens the leave. False when the router has no
+    /// profile, and so goes on no leave.
+    pub fn decline(&mut self, slot: u32, at: Instant, class: Decline) -> bool {
+        if self.entry(slot).is_none() {
             return false;
-        };
-        let streak = match entry.declined {
+        }
+        let streak = match self.declined.get(&slot) {
             Some(declined) => {
-                self.leaves.remove(&(declined.until, *hash));
+                self.leaves.remove(&(declined.until, slot));
                 declined.streak.saturating_add(1)
             }
             None => 1,
         };
         let until = at + class.leave(streak);
-        entry.declined = Some(Declined { streak, until });
-        self.leaves.insert((until, *hash));
+        self.declined.insert(slot, Declined { streak, until });
+        self.leaves.insert((until, slot));
         true
     }
 
     /// Forget the leaves that have run out by `at`.
     pub fn end_leaves(&mut self, at: Instant) {
+        // The run of refusals stays until an accepted build ends it.
         while self.leaves.first().is_some_and(|&(until, _)| until <= at) {
             self.leaves.pop_first();
         }
@@ -298,55 +339,63 @@ impl History {
         self.leaves.len()
     }
 
-    pub fn restore(&mut self, row: StoredHistory, now: UnixSeconds) {
+    /// A stored row for the router in `slot`. False when the row is
+    /// unreadable or out of date; it is deleted at the next checkpoint.
+    pub fn restore(&mut self, slot: u32, row: StoredHistory, now: UnixSeconds) -> bool {
         if row.format_version == FORMAT
             && row.last_used_at <= now
             && row.last_used_at.0 >= now.0.saturating_sub(AGE)
             && let Some((profile, behind)) = Profile::decode(&row.history)
         {
-            self.oldest.insert((row.last_used_at, row.hash));
-            let replaced = self.entries.insert(
-                row.hash,
-                Entry {
-                    profile,
-                    since: UnixSeconds(row.last_used_at.0.saturating_sub(behind.into())),
-                    used: row.last_used_at,
-                    persisted: true,
-                    declined: None,
-                },
-            );
-            if let Some(declined) = replaced.and_then(|entry| entry.declined) {
-                self.leaves.remove(&(declined.until, row.hash));
-            }
+            self.drop_slot(slot);
+            let used = seconds(row.last_used_at);
+            *self.entry_mut(slot) = Entry {
+                profile,
+                since: used.saturating_sub(behind),
+                used,
+                flags: PRESENT | STORED,
+            };
+            self.oldest.insert((used, slot));
+            true
         } else {
             self.removed.insert(row.hash);
+            false
         }
     }
 
-    pub fn observe(&mut self, hash: RouterHash, now: UnixSeconds, outcome: Outcome) {
-        self.expire(now);
-        let entry = self.entries.entry(hash).or_insert_with(|| Entry {
-            profile: Profile::default(),
-            since: now,
-            used: now,
-            // Keep any tombstone until save. A rejected record may
-            // carry a future date that would suppress this replacement.
-            persisted: false,
-            declined: None,
-        });
-        self.oldest.remove(&(entry.used, hash));
-        // A wall-clock adjustment cannot make a new observation look
-        // older than the stored row and suppress its counters on upsert.
+    pub fn observe(&mut self, slot: u32, now: UnixSeconds, outcome: Outcome) {
+        let now = seconds(now);
+        let old = self.entry(slot).copied();
+        if let Some(old) = old {
+            self.oldest.remove(&(old.used, slot));
+        }
+        let entry = self.entry_mut(slot);
+        if !entry.present() {
+            // Keep any tombstone until save. A rejected record may carry a
+            // future date that would suppress this replacement.
+            *entry = Entry {
+                profile: Profile::default(),
+                since: now,
+                used: now,
+                flags: PRESENT,
+            };
+        }
+        // A wall-clock adjustment cannot make a new observation look older
+        // than the stored row and suppress its counters on upsert.
         entry.used = entry.used.max(now);
-        (entry.profile, entry.since) = entry.profile.decayed(entry.since, entry.used);
+        let (profile, since) = entry.profile.decayed(
+            UnixSeconds(entry.since.into()),
+            UnixSeconds(entry.used.into()),
+        );
+        entry.profile = profile;
+        entry.since = seconds(since);
         let profile = &mut entry.profile;
+        let mut accepted = false;
         match outcome {
             Outcome::Built { ms } | Outcome::Agreed { ms } => {
                 profile.successes = profile.successes.saturating_add(UNIT);
                 profile.last_response_ms = Some(ms);
-                if let Some(declined) = entry.declined.take() {
-                    self.leaves.remove(&(declined.until, hash));
-                }
+                accepted = true;
             }
             Outcome::Refused => profile.failures = profile.failures.saturating_add(UNIT),
             Outcome::Silent { hops } => {
@@ -354,25 +403,76 @@ impl History {
                 profile.failures = profile.failures.saturating_add(share);
             }
         }
-        self.oldest.insert((entry.used, hash));
-        self.dirty.insert(hash);
-        self.expire(now);
+        let used = entry.used;
+        if accepted && let Some(declined) = self.declined.remove(&slot) {
+            self.leaves.remove(&(declined.until, slot));
+        }
+        self.oldest.insert((used, slot));
+        self.dirty.insert(slot);
     }
 
-    pub fn expire(&mut self, now: UnixSeconds) {
-        while let Some(&(used, hash)) = self.oldest.first() {
-            if self.entries.len() <= LIMIT && used.0 >= now.0.saturating_sub(AGE) {
+    /// A stored row for a router no slot holds: it is deleted at the next
+    /// checkpoint.
+    pub fn forget_row(&mut self, hash: RouterHash) {
+        self.removed.insert(hash);
+    }
+
+    /// Forgets the profiles past [`AGE`] or past [`LIMIT`], least recently
+    /// used first. `hashes` names the router in each slot.
+    pub fn expire(&mut self, hashes: &[RouterHash], now: UnixSeconds) {
+        while let Some(&(used, slot)) = self.oldest.first() {
+            if self.oldest.len() <= LIMIT && u64::from(used) >= now.0.saturating_sub(AGE) {
                 break;
             }
-            self.oldest.pop_first();
-            self.dirty.remove(&hash);
-            let entry = self.entries.remove(&hash).unwrap();
-            if let Some(declined) = entry.declined {
-                self.leaves.remove(&(declined.until, hash));
-            }
-            if entry.persisted {
-                self.removed.insert(hash);
-            }
+            self.forget(slot, hashes[slot as usize]);
+        }
+    }
+
+    /// The router in `slot` left the directory, and its profile with it.
+    pub fn forget(&mut self, slot: u32, hash: RouterHash) {
+        if let Some(entry) = self.drop_slot(slot)
+            && entry.flags & STORED != 0
+        {
+            self.removed.insert(hash);
+        }
+    }
+
+    // Clears the slot's profile and leave, without a tombstone.
+    fn drop_slot(&mut self, slot: u32) -> Option<Entry> {
+        let entry = *self.entry(slot)?;
+        self.entries[slot as usize] = Entry::default();
+        self.oldest.remove(&(entry.used, slot));
+        self.dirty.remove(&slot);
+        if let Some(declined) = self.declined.remove(&slot) {
+            self.leaves.remove(&(declined.until, slot));
+        }
+        Some(entry)
+    }
+
+    /// Takes the profile out of `slot` for a newer record of the router.
+    pub fn detach(&mut self, slot: u32) -> Option<Carried> {
+        let declined = self.declined.get(&slot).copied();
+        let dirty = self.dirty.contains(&slot);
+        let mut entry = self.drop_slot(slot)?;
+        // A change not yet saved stays owed in the new slot.
+        if dirty {
+            entry.flags |= DIRTY_CARRIED;
+        }
+        Some((entry, declined))
+    }
+
+    /// Puts a profile [`Self::detach`] took into the router's new slot.
+    pub fn attach(&mut self, slot: u32, (mut entry, declined): Carried) {
+        let dirty = entry.flags & DIRTY_CARRIED != 0;
+        entry.flags &= !DIRTY_CARRIED;
+        *self.entry_mut(slot) = entry;
+        self.oldest.insert((entry.used, slot));
+        if dirty {
+            self.dirty.insert(slot);
+        }
+        if let Some(declined) = declined {
+            self.declined.insert(slot, declined);
+            self.leaves.insert((declined.until, slot));
         }
     }
 
@@ -380,19 +480,19 @@ impl History {
         (self.dirty.len(), self.removed.len())
     }
 
-    pub fn changes(&self, delta: &mut Delta) {
+    pub fn changes(&self, hashes: &[RouterHash], delta: &mut Delta) {
         delta.history = self
             .dirty
             .iter()
-            .map(|&hash| {
-                let row = &self.entries[&hash];
+            .map(|&slot| {
+                let row = &self.entries[slot as usize];
                 StoredHistory {
-                    hash,
-                    last_used_at: row.used,
+                    hash: hashes[slot as usize],
+                    last_used_at: UnixSeconds(row.used.into()),
                     format_version: FORMAT,
                     history: row
                         .profile
-                        .encode((row.used.0 - row.since.0).min(HALF_LIFE - 1) as u32),
+                        .encode((row.used - row.since).min(HALF_LIFE as u32 - 1)),
                 }
             })
             .collect();
@@ -400,29 +500,95 @@ impl History {
     }
 
     pub fn saved(&mut self) {
-        for hash in &self.dirty {
-            self.entries.get_mut(hash).unwrap().persisted = true;
+        for &slot in &self.dirty {
+            self.entries[slot as usize].flags |= STORED;
         }
         self.dirty.clear();
         self.removed.clear();
     }
 
-    pub fn retry(&mut self, written: Vec<RouterHash>, removed: Vec<RouterHash>) {
+    /// `written` are the slots still holding a router whose row was not
+    /// written.
+    pub fn retry(&mut self, written: impl IntoIterator<Item = u32>, removed: Vec<RouterHash>) {
         // Retry with the latest observation, never the stale snapshot. The
         // store applies deletes before upserts, including for a replacement.
-        self.dirty
-            .extend(written.into_iter().filter(|h| self.entries.contains_key(h)));
+        for slot in written {
+            if self.entry(slot).is_some() {
+                self.dirty.insert(slot);
+            }
+        }
         self.removed.extend(removed);
     }
 }
+
+// Set only on a carried entry: its change was not yet saved.
+const DIRTY_CARRIED: u8 = 4;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Profiles keyed by hash, each router in the slot of its first use.
+    #[derive(Default)]
+    struct Rows {
+        history: History,
+        hashes: Vec<RouterHash>,
+    }
+
+    impl Rows {
+        fn slot(&self, hash: &RouterHash) -> Option<u32> {
+            self.hashes.iter().position(|h| h == hash).map(|i| i as u32)
+        }
+        fn open(&mut self, hash: RouterHash) -> u32 {
+            self.slot(&hash).unwrap_or_else(|| {
+                self.hashes.push(hash);
+                self.hashes.len() as u32 - 1
+            })
+        }
+        fn observe(&mut self, hash: RouterHash, now: UnixSeconds, outcome: Outcome) {
+            let slot = self.open(hash);
+            self.history.observe(slot, now, outcome);
+            self.history.expire(&self.hashes, now);
+        }
+        fn get(&self, hash: &RouterHash, now: UnixSeconds) -> Option<Profile> {
+            self.history.get(self.slot(hash)?, now)
+        }
+        fn standing(&self, hash: &RouterHash, now: UnixSeconds, at: Instant) -> Standing {
+            self.slot(hash)
+                .map_or_else(Standing::default, |s| self.history.standing(s, now, at))
+        }
+        fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> bool {
+            self.slot(hash)
+                .is_some_and(|s| self.history.decline(s, at, class))
+        }
+        fn end_leaves(&mut self, at: Instant) {
+            self.history.end_leaves(at)
+        }
+        fn on_leave(&self) -> usize {
+            self.history.on_leave()
+        }
+        fn restore(&mut self, row: StoredHistory, now: UnixSeconds) {
+            let slot = self.open(row.hash);
+            self.history.restore(slot, row, now);
+        }
+        fn expire(&mut self, now: UnixSeconds) {
+            self.history.expire(&self.hashes, now)
+        }
+        fn changes(&self, delta: &mut Delta) {
+            self.history.changes(&self.hashes, delta)
+        }
+        fn saved(&mut self) {
+            self.history.saved()
+        }
+        fn retry(&mut self, written: Vec<RouterHash>, removed: Vec<RouterHash>) {
+            let slots: Vec<_> = written.iter().filter_map(|h| self.slot(h)).collect();
+            self.history.retry(slots, removed)
+        }
+    }
+
     #[test]
     fn retry_preserves_newer_observations_and_rejected_record_deletions() {
-        let mut history = History::default();
+        let mut history = Rows::default();
         let hash = RouterHash::new([1; 32]);
         let expired = RouterHash::new([2; 32]);
         let now = UnixSeconds(100);
@@ -463,7 +629,7 @@ mod tests {
     fn a_refusal_costs_one_failure_and_silence_a_share_per_hop() {
         let now = UnixSeconds(1_000);
         let [built, refused, silent] = [1, 2, 3].map(|n| RouterHash::new([n; 32]));
-        let mut history = History::default();
+        let mut history = Rows::default();
         history.observe(built, now, Outcome::Built { ms: 30 });
         history.observe(refused, now, Outcome::Refused);
         let hops = NonZeroU8::new(3).unwrap();
@@ -517,7 +683,7 @@ mod tests {
         let start = Instant::now();
         let at = |s| start + Duration::from_secs(s);
         let hash = RouterHash::new([1; 32]);
-        let mut history = History::default();
+        let mut history = Rows::default();
         // Only a router with a row can go on leave.
         assert!(!history.decline(&hash, start, Bandwidth));
         assert_eq!(history.standing(&hash, now, start), Standing::default());
@@ -529,7 +695,7 @@ mod tests {
         assert_eq!(history.on_leave(), 1);
         history.end_leaves(at(20));
         assert_eq!(history.on_leave(), 0);
-        let declined = |h: &History, s| h.standing(&hash, now, at(s)).declined;
+        let declined = |h: &Rows, s| h.standing(&hash, now, at(s)).declined;
         assert!(declined(&history, 0) && declined(&history, 19));
         assert!(!declined(&history, 20));
         // A second refusal in a row, after the first leave ran out.
@@ -553,7 +719,7 @@ mod tests {
         // The leave is never saved: a restored row starts with none.
         let mut delta = Delta::default();
         history.changes(&mut delta);
-        let mut restored = History::default();
+        let mut restored = Rows::default();
         restored.restore(delta.history.pop().unwrap(), now);
         assert!(!restored.standing(&hash, now, at(100)).declined);
         let silent = RouterHash::new([2; 32]);
@@ -580,7 +746,7 @@ mod tests {
         );
         let now = UnixSeconds(1_000);
         let start = Instant::now();
-        let mut history = History::default();
+        let mut history = Rows::default();
         for (hop, refused) in replies.iter() {
             let outcome = match refused {
                 Some(_) => Outcome::Refused,
@@ -641,13 +807,13 @@ mod tests {
         }
         let seconds = UnixSeconds(NOW / 1000);
         // Every hop proven alike, so one refusal is not what leaves it out.
-        let mut history = History::default();
+        let mut history = Rows::default();
         for record in dir.iter() {
             for _ in 0..3 {
                 history.observe(record.hash(), seconds, Outcome::Built { ms: 10 });
             }
         }
-        let picks = |dir: &Directory, history: &History, env: &mut _| {
+        let picks = |dir: &Directory, history: &Rows, env: &mut _| {
             let at = crate::Env::now(&clock);
             (0..64)
                 .filter(|_| {
@@ -695,12 +861,12 @@ mod tests {
     fn counts_halve_each_half_life_and_the_halving_point_survives_a_save() {
         let hash = RouterHash::new([1; 32]);
         let start = UnixSeconds(1_000_000);
-        let mut history = History::default();
+        let mut history = Rows::default();
         for _ in 0..8 {
             history.observe(hash, start, Outcome::Built { ms: 5 });
         }
         history.observe(hash, start, Outcome::Refused);
-        let at = |h: &History, s: u64| h.get(&hash, UnixSeconds(start.0 + s)).unwrap();
+        let at = |h: &Rows, s: u64| h.get(&hash, UnixSeconds(start.0 + s)).unwrap();
         assert_eq!(at(&history, HALF_LIFE - 1).successes, 8 * UNIT);
         assert_eq!(at(&history, HALF_LIFE).successes, 4 * UNIT);
         assert_eq!(at(&history, HALF_LIFE).failures, UNIT / 2);
@@ -717,7 +883,7 @@ mod tests {
         );
         let mut delta = Delta::default();
         history.changes(&mut delta);
-        let mut restored = History::default();
+        let mut restored = Rows::default();
         restored.restore(delta.history.pop().unwrap(), later);
         let profile = at(&restored, HALF_LIFE);
         assert_eq!(
