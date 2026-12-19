@@ -163,14 +163,101 @@ fn packet_key(body: &[u8; 1024]) -> [u8; 16] {
     std::array::from_fn(|i| body[i] ^ body[16 + i])
 }
 
+/// One Bloom array of the filter, sixteen bits a key at its capacity.
+struct Array {
+    bits: Box<[u64]>,
+    keys: usize,
+    started: Instant,
+    // When it stopped taking keys: its rotation, and never later than a
+    // window after it started, so the keys it holds are all older.
+    ended: Option<Instant>,
+    // Keys recorded in the second `second` from its start, and the most
+    // recorded in any one second.
+    second: u64,
+    in_second: u32,
+    peak: u32,
+    _charge: Option<Charge>,
+}
+
+impl Array {
+    fn new(bits: Box<[u64]>, now: Instant, charge: Option<Charge>) -> Self {
+        Self {
+            bits,
+            keys: 0,
+            started: now,
+            ended: None,
+            second: 0,
+            in_second: 0,
+            peak: 0,
+            _charge: charge,
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.keys >= self.bits.len() * 4
+    }
+
+    fn locate(&self, n: u32) -> (usize, u64) {
+        ((n as usize >> 6) % self.bits.len(), 1 << (n & 63))
+    }
+
+    fn holds(&self, ns: &[u32; 8]) -> bool {
+        ns.iter().all(|&n| {
+            let (index, bit) = self.locate(n);
+            self.bits[index] & bit != 0
+        })
+    }
+
+    fn insert(&mut self, now: Instant, ns: &[u32; 8]) {
+        for &n in ns {
+            let (index, bit) = self.locate(n);
+            self.bits[index] |= bit;
+        }
+        self.keys += 1;
+        let second = now.saturating_duration_since(self.started).as_secs();
+        if second != self.second {
+            self.second = second;
+            self.in_second = 0;
+        }
+        self.in_second += 1;
+        self.peak = self.peak.max(self.in_second);
+    }
+}
+
+/// Sizing for the relay data filter, whose arrays follow the traffic: each
+/// new array is sized at rotation for twice the peak keys a second of the
+/// array before it, between `floor` and `max` words. The first holds the
+/// floor. One that fills before its window ends starts another early
+/// instead of refusing, and the full one keeps its evidence until a
+/// window after it stopped.
+///
+/// The floor is FLOOR_RATE keys a second over a window and its straddle
+/// second: 9,616 words, 76,928 bytes, 38,464 keys. `max` is the rate the
+/// class allows, as before. Every array, at any size, holds sixteen bits
+/// a key at capacity and is probed eight times, so a full one answers a
+/// fresh key as seen with probability (1 - e^(-1/2))^8, about 5.7e-4;
+/// with at most MAX_ARRAYS held the bound is 2.3e-3, and in the usual
+/// two, 1.1e-3.
+struct Adaptive {
+    budget: Budget,
+    class: Class,
+    floor: usize,
+    max: usize,
+}
+
+const FLOOR_RATE: u64 = 64;
+const MAX_ARRAYS: usize = 4;
+
 pub(crate) struct Filter {
-    current: Box<[u64]>,
-    previous: Box<[u64]>,
-    epoch: Option<Instant>,
+    // Oldest first; the last takes new keys until it ends.
+    arrays: Vec<Array>,
+    // The words of a fixed filter's arrays, charged up front in `_permit`.
+    words: usize,
     window: Duration,
     per_second: Option<u32>,
     second: Second,
     key: Option<hmac::Key>,
+    adaptive: Option<Adaptive>,
     _permit: Charge,
 }
 
@@ -184,8 +271,17 @@ impl Filter {
         let rate = bytes_per_second
             .map_or(ceiling, |n| n.div_ceil(512).max(256))
             .min(ceiling);
-        let words = (rate * seconds).div_ceil(4) as usize;
-        Self::allocate(budget, Class::Relay, words, LIFETIME, Some(rate as u32))
+        let max = (rate * seconds).div_ceil(4) as usize;
+        let floor = ((FLOOR_RATE * seconds).div_ceil(4) as usize).min(max);
+        let permit = budget.charge(Class::Relay, 1024)?;
+        let mut filter = Self::with(permit, 0, LIFETIME, Some(rate as u32));
+        filter.adaptive = Some(Adaptive {
+            budget: budget.clone(),
+            class: Class::Relay,
+            floor,
+            max,
+        });
+        Ok(filter)
     }
 
     /// The filter for this router's own inbound endpoints: one array of
@@ -224,15 +320,17 @@ impl Filter {
         Ok(Self::with(permit, words, window, per_second))
     }
 
+    // A fixed filter's two arrays are charged here and allocated as they
+    // are first used.
     fn with(permit: Charge, words: usize, window: Duration, per_second: Option<u32>) -> Self {
         Self {
-            current: vec![0; words].into_boxed_slice(),
-            previous: vec![0; words].into_boxed_slice(),
-            epoch: None,
+            arrays: Vec::new(),
+            words,
             window,
             per_second,
             second: Second::default(),
             key: None,
+            adaptive: None,
             _permit: permit,
         }
     }
@@ -289,6 +387,85 @@ impl Filter {
         Ok(self.keyed(env)?.0.check_at(now, scope, data, None)?)
     }
 
+    // The words the next array takes: a fixed filter's, or for the relay
+    // data filter twice the peak of the array before it, or the floor.
+    fn next_words(&self) -> usize {
+        let Some(adaptive) = &self.adaptive else {
+            return self.words;
+        };
+        let peak = self.arrays.last().map_or(0, |a| u64::from(a.peak));
+        let seconds = self.window.as_secs() + 1;
+        ((2 * peak * seconds).div_ceil(4) as usize).clamp(adaptive.floor, adaptive.max)
+    }
+
+    /// Closes the array taking keys, gives back those that ended a window
+    /// or more ago, and opens one sized by `next_words`. False, with the
+    /// arrays as they were, when an adaptive filter holds MAX_ARRAYS live
+    /// ones or its class has no room even for the floor.
+    fn start_array(&mut self, now: Instant) -> bool {
+        let window = self.window;
+        let words = self.next_words();
+        let expired = |a: &Array| {
+            let ended = a.ended.unwrap_or_else(|| now.min(a.started + window));
+            now.saturating_duration_since(ended) >= window
+        };
+        let live = self.arrays.iter().filter(|a| !expired(a)).count();
+        if self.adaptive.is_some() && live >= MAX_ARRAYS {
+            return false;
+        }
+        let charge = match &self.adaptive {
+            None => None,
+            Some(adaptive) => {
+                // Freed arrays go back first, so their bytes count.
+                self.arrays.retain(|a| a.ended.is_none() || !expired(a));
+                let fits = |w: usize| adaptive.budget.free(adaptive.class) >= w * 8;
+                let words = if fits(words) {
+                    words
+                } else if fits(adaptive.floor) {
+                    adaptive.floor
+                } else {
+                    return false;
+                };
+                match adaptive.budget.charge(adaptive.class, words * 8) {
+                    Ok(charge) => Some((charge, words)),
+                    Err(_) => return false,
+                }
+            }
+        };
+        if let Some(current) = self.arrays.last_mut()
+            && current.ended.is_none()
+        {
+            current.ended = Some(now.min(current.started + window));
+        }
+        let mut spare = None;
+        let mut kept = Vec::with_capacity(self.arrays.len() + 1);
+        for array in self.arrays.drain(..) {
+            if expired(&array) {
+                spare = Some(array.bits);
+            } else {
+                kept.push(array);
+            }
+        }
+        let array = match charge {
+            Some((charge, words)) => {
+                Array::new(vec![0; words].into_boxed_slice(), now, Some(charge))
+            }
+            None => {
+                let bits = match spare {
+                    Some(mut bits) if bits.len() == words => {
+                        bits.fill(0);
+                        bits
+                    }
+                    _ => vec![0; words].into_boxed_slice(),
+                };
+                Array::new(bits, now, None)
+            }
+        };
+        kept.push(array);
+        self.arrays = kept;
+        true
+    }
+
     fn check_at(
         &mut self,
         now: Instant,
@@ -296,15 +473,12 @@ impl Filter {
         data: &[u8],
         share: Option<(&mut Allowance, u32)>,
     ) -> std::result::Result<(), Refused> {
-        let start = self.epoch.get_or_insert(now);
-        let elapsed = now.saturating_duration_since(*start);
-        if elapsed >= self.window {
-            *start = now;
-            std::mem::swap(&mut self.previous, &mut self.current);
-            self.current.fill(0);
-            if elapsed >= 2 * self.window {
-                self.previous.fill(0);
-            }
+        let due = self
+            .arrays
+            .last()
+            .is_none_or(|a| now.saturating_duration_since(a.started) >= self.window);
+        if due {
+            self.start_array(now);
         }
         // Every caller reaches here through `keyed`.
         let key = self.key.as_ref().expect("keyed filter");
@@ -312,19 +486,19 @@ impl Filter {
         digest.update(&scope.to_be_bytes());
         digest.update(data);
         let tag = digest.sign();
-        let mut current = true;
-        let mut previous = true;
-        let mut locations = [(0usize, 0u64); 8];
-        for (pos, bytes) in locations.iter_mut().zip(tag.as_ref().as_chunks::<4>().0) {
-            let n = u32::from_be_bytes(*bytes) as usize;
-            let index = (n >> 6) % self.current.len();
-            let bit = 1 << (n & 63);
-            current &= self.current[index] & bit != 0;
-            previous &= self.previous[index] & bit != 0;
-            *pos = (index, bit);
+        let mut ns = [0u32; 8];
+        for (n, bytes) in ns.iter_mut().zip(tag.as_ref().as_chunks::<4>().0) {
+            *n = u32::from_be_bytes(*bytes);
         }
-        if current || previous {
+        if self.arrays.iter().any(|a| a.holds(&ns)) {
             return Err(Refused::Replay);
+        }
+        // An adaptive filter whose array has filled starts another early;
+        // with no room for one the key is not recorded.
+        let open = self.arrays.last().is_some_and(|a| a.ended.is_none());
+        let full = self.arrays.last().is_some_and(Array::full);
+        if !open || (self.adaptive.is_some() && full && !self.start_array(now)) {
+            return Err(Refused::Full);
         }
         // A short budget must throttle new traffic instead of erasing live
         // evidence or approaching saturation. Duplicate probes cost no slot,
@@ -342,10 +516,26 @@ impl Filter {
                 tunnel.spend();
             }
         }
-        for (index, bit) in locations {
-            self.current[index] |= bit;
-        }
+        self.arrays
+            .last_mut()
+            .expect("an open array")
+            .insert(now, &ns);
         Ok(())
+    }
+
+    /// The bytes charged for the arrays held.
+    #[cfg(test)]
+    pub(crate) fn array_bytes(&self) -> usize {
+        self.arrays
+            .iter()
+            .filter_map(|a| a._charge.as_ref().map(Charge::bytes))
+            .sum()
+    }
+
+    /// The words of each array held, oldest first.
+    #[cfg(test)]
+    fn sizes(&self) -> Vec<usize> {
+        self.arrays.iter().map(|a| a.bits.len()).collect()
     }
 }
 
@@ -372,8 +562,7 @@ mod tests {
         let budget = Budget::new(64).unwrap();
         let before = budget.used(Class::Control);
         let endpoints = Filter::endpoints(&budget, Class::Control).unwrap();
-        assert_eq!(endpoints.current.len() * 8, 1024 * 1024);
-        assert_eq!(endpoints.previous.len(), endpoints.current.len());
+        assert_eq!(endpoints.words * 8, 1024 * 1024);
         // Sixteen bits per key across the window and its straddle second.
         let rate = endpoints.per_second.unwrap();
         assert_eq!(rate, 872);
@@ -457,7 +646,8 @@ mod tests {
         let mut env = sim.env(98);
         let mut small = Filter::new(&budget, Some(1024)).unwrap();
         let large = Filter::new(&budget, None).unwrap();
-        assert!(small.current.len() < large.current.len());
+        let max = |f: &Filter| f.adaptive.as_ref().unwrap().max;
+        assert!(max(&small) < max(&large));
         let rate = small.per_second.unwrap();
         for n in 0..rate {
             small.message(&mut env, 1, &n.to_be_bytes()).unwrap();
@@ -494,5 +684,90 @@ mod tests {
         assert_eq!(filter.build(&mut env, &[7; 32]), Err(Error::Replay));
         sim.advance(Duration::from_secs(1));
         filter.build(&mut env, &[7; 32]).unwrap();
+    }
+
+    // Records `n` fresh keys from `from` at the filter's rate, one second
+    // of keys at a time, and returns the next unused key. A fresh key a
+    // filling array answers as seen is skipped and counted: at sixteen
+    // bits a key the rate stays under one in a thousand over a fill.
+    fn record(sim: &Simulation, env: &mut impl Env, filter: &mut Filter, from: u32, n: u32) -> u32 {
+        let rate = filter.per_second.unwrap();
+        let (mut k, mut recorded, mut seen, mut second) = (from, 0, 0, None);
+        while recorded < n {
+            if second != Some(recorded / rate) {
+                second = Some(recorded / rate);
+                sim.advance(Duration::from_secs(1));
+            }
+            match filter.message(env, 1, &k.to_be_bytes()) {
+                Ok(()) => recorded += 1,
+                Err(Error::Replay) => seen += 1,
+                Err(e) => panic!("{k}: {e:?}"),
+            }
+            k += 1;
+        }
+        assert!(seen * 1000 < n, "{seen} of {n}");
+        k
+    }
+
+    #[test]
+    fn a_rate_step_within_a_window_starts_a_larger_array_early_and_keeps_the_full_one() {
+        let budget = Budget::new(64).unwrap();
+        let sim = Simulation::new(UNIX_EPOCH);
+        let mut env = sim.env(100);
+        let before = budget.used(Class::Relay);
+        let mut filter = Filter::new(&budget, None).unwrap();
+        // Idle, it holds the key's charge alone.
+        assert_eq!(budget.used(Class::Relay) - before, 1024);
+        let Adaptive { floor, max, .. } = *filter.adaptive.as_ref().unwrap();
+        assert_eq!(floor, 9_616);
+        let start = env.now();
+        filter
+            .message(&mut env, 1, &u32::MAX.to_be_bytes())
+            .unwrap();
+        assert_eq!(filter.sizes(), [floor]);
+        // Keys at the full rate fill the floor array well inside a window.
+        let capacity = floor as u32 * 4;
+        record(&sim, &mut env, &mut filter, 0, capacity);
+        assert!(env.now().duration_since(start) < LIFETIME);
+        assert_eq!(filter.sizes(), [floor, max]);
+        assert_eq!(budget.used(Class::Relay) - before, 1024 + (floor + max) * 8);
+        // Nothing was refused, and the full array still answers.
+        assert_eq!(
+            filter.message(&mut env, 1, &0u32.to_be_bytes()),
+            Err(Error::Replay)
+        );
+        assert_eq!(
+            filter.message(&mut env, 1, &u32::MAX.to_be_bytes()),
+            Err(Error::Replay)
+        );
+    }
+
+    #[test]
+    fn a_quiet_window_returns_the_filter_to_its_floor() {
+        let budget = Budget::new(64).unwrap();
+        let sim = Simulation::new(UNIX_EPOCH);
+        let mut env = sim.env(101);
+        let before = budget.used(Class::Relay);
+        let mut filter = Filter::new(&budget, None).unwrap();
+        let Adaptive { floor, max, .. } = *filter.adaptive.as_ref().unwrap();
+        record(&sim, &mut env, &mut filter, 0, floor as u32 * 4 + 1);
+        assert_eq!(filter.sizes(), [floor, max]);
+        // The busy array's window passes with one key a minute.
+        for k in 0..20u32 {
+            sim.advance(Duration::from_secs(60));
+            let seen = filter.message(&mut env, 2, &k.to_be_bytes());
+            assert_eq!(seen, Ok(()), "{k}: {:?}", filter.sizes());
+        }
+        // Two quiet windows on, only floor arrays are held.
+        for k in 20..30u32 {
+            sim.advance(Duration::from_secs(60));
+            filter.message(&mut env, 2, &k.to_be_bytes()).unwrap();
+        }
+        assert!(
+            filter.sizes().iter().all(|&w| w == floor),
+            "{:?}",
+            filter.sizes()
+        );
+        assert!(budget.used(Class::Relay) - before <= 1024 + 2 * floor * 8);
     }
 }

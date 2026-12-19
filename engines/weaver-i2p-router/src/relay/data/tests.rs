@@ -174,7 +174,7 @@ fn inbound_gateway_and_participant_restore_every_byte_at_fragment_boundaries() {
         drop(frames);
         assert!(data.budget.used(Class::Relay) > baseline);
         drop(held);
-        assert_eq!(data.budget.used(Class::Relay), baseline);
+        assert_eq!(relay_held(&data), baseline);
     }
     let large = wrapped(7, &standard_wire(MAX_STANDARD + 1));
     assert!(matches!(
@@ -230,7 +230,7 @@ fn endpoint_forwards_in_reverse_arrival_order_without_crossing_tunnels() {
     drop(out);
     assert_eq!(data.remove(8), 1);
     assert_eq!(data.next_deadline(), None);
-    assert_eq!(data.budget.used(Class::Relay), baseline);
+    assert_eq!(relay_held(&data), baseline);
     assert_eq!(data.budget.used(Class::Reassembly), 0);
 }
 
@@ -436,7 +436,7 @@ fn assembly_limit_conflicts_and_stale_duplicates_release_only_relay_memory() {
         pass(&mut data, &mut env, &endpoint, &[part(1, 1, true)]),
         Err(Error::Fragment)
     ));
-    assert_eq!(data.budget.used(Class::Relay), baseline);
+    assert_eq!(relay_held(&data), baseline);
     let mut wire = standard_wire(33);
     wire[1..5].copy_from_slice(&52u32.to_be_bytes());
     let head = Fragment::First {
@@ -450,7 +450,7 @@ fn assembly_limit_conflicts_and_stale_duplicates_release_only_relay_memory() {
     ));
     let reserved = data
         .budget
-        .charge(Class::Relay, data.budget.limit(Class::Relay) - baseline)
+        .charge(Class::Relay, data.budget.free(Class::Relay))
         .unwrap();
     assert!(matches!(
         pass(&mut data, &mut env, &endpoint, &[first]),
@@ -472,7 +472,7 @@ fn assembly_limit_conflicts_and_stale_duplicates_release_only_relay_memory() {
     assert_eq!(data.next_deadline(), Some(until));
     sim.advance(Duration::from_secs(1));
     assert_eq!(data.expire(env.now()), 32);
-    assert_eq!(data.budget.used(Class::Relay), baseline);
+    assert_eq!(relay_held(&data), baseline);
     assert_eq!(data.budget.used(Class::Reassembly), 0);
 }
 
@@ -512,7 +512,7 @@ fn new_tunnel_can_assemble_after_other_tunnels_exhaust_the_table() {
     assert_eq!(frames.len(), 1);
     drop(frames);
     data.expire(env.now() + Duration::from_secs(30));
-    assert_eq!(data.budget.used(Class::Relay), baseline);
+    assert_eq!(relay_held(&data), baseline);
 }
 
 #[test]
@@ -542,4 +542,10 @@ fn relay_byte_pressure_evicts_other_tunnel_and_preserves_active_head() {
     assert_eq!(data.remove(1), 1);
     assert_eq!(data.remove(2), 0);
     drop(held);
+}
+
+// Relay bytes held past the replay filter's arrays, which stay with the
+// traffic they record.
+fn relay_held(data: &Data) -> usize {
+    data.budget.used(Class::Relay) - data.replay.array_bytes()
 }
