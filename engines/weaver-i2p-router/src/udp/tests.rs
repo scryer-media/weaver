@@ -313,6 +313,48 @@ fn message(env: &impl Env, id: u32) -> Bytes {
 }
 
 #[tokio::test]
+async fn a_data_packet_delivered_twice_reaches_the_peer_once() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.flush(&mut a.env).await.unwrap();
+    let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    let first = message(&a.env, 1);
+    a.hub
+        .writable(left)
+        .unwrap()
+        .queue(&a.env, first.clone())
+        .unwrap();
+    // Every packet of the first message arrives twice.
+    a.net.net.duplicate_datagrams(usize::MAX);
+    a.hub.flush(&mut a.env).await.unwrap();
+    a.net.net.duplicate_datagrams(0);
+    let before = b.hub.discarded_bytes();
+    b.message(right, &first).await;
+    let second = message(&a.env, 2);
+    a.hub
+        .writable(left)
+        .unwrap()
+        .queue(&a.env, second.clone())
+        .unwrap();
+    a.hub.flush(&mut a.env).await.unwrap();
+    // The next event is the second message, not a copy of the first.
+    b.message(right, &second).await;
+    assert!(b.hub.discarded_bytes() > before);
+    let reply = message(&b.env, 3);
+    b.hub
+        .writable(right)
+        .unwrap()
+        .queue(&b.env, reply.clone())
+        .unwrap();
+    b.hub.flush(&mut b.env).await.unwrap();
+    a.message(left, &reply).await;
+    assert!(b.hub.link(right).is_ok() && a.hub.link(left).is_ok());
+}
+
+#[tokio::test]
 async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_replay() {
     let sim = world();
     let mut a = Node::new(&sim, 1, 1472, false).await.open().await;

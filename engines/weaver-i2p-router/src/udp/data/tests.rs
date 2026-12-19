@@ -404,6 +404,46 @@ fn retransmission_and_expiry_only_run_on_injected_deadlines() {
 }
 
 #[test]
+fn a_tunnel_message_sent_again_after_a_lost_ack_is_delivered_once() {
+    let budget = Budget::new(64).unwrap();
+    let (mut a, mut b) = (data(&budget), data(&budget));
+    let mut now = epoch();
+    let mut body = [9; 1028];
+    body[..4].copy_from_slice(&7u32.to_be_bytes());
+    let tunnel: Bytes = Message {
+        kind: MessageType::TunnelData,
+        id: 31,
+        payload: &body,
+        expiration_ms: 120_000,
+    }
+    .encode(Header::Short, MAX_MESSAGE)
+    .unwrap()
+    .into();
+    a.queue(tunnel.clone(), now, 0).unwrap();
+    let first = a.output(now, 0).unwrap().unwrap();
+    let got = transfer(&mut b, &first, now);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].bytes, tunnel);
+    // The ACK is lost: the same message goes again under a new number.
+    now = a.next_deadline().unwrap();
+    let again = a.output(now, 0).unwrap().unwrap();
+    assert!(again.resent && again.number != first.number);
+    assert_eq!(again.payload, first.payload);
+    assert!(transfer(&mut b, &again, now).is_empty());
+    // The same packet a second time is refused whole.
+    let blocks = packet::blocks(&again.payload).unwrap();
+    assert!(matches!(
+        b.input(again.number, again.immediate, &blocks, now, 0),
+        Err(Error::Replay)
+    ));
+    // One ACK answers both copies and retires the message.
+    let ack = b.output(now, 0).unwrap().unwrap();
+    assert!(transfer(&mut a, &ack, now).is_empty());
+    assert!(a.next_deadline().is_none());
+    assert!(b.output(now, 0).unwrap().is_none());
+}
+
+#[test]
 fn an_ack_that_exhausts_retries_still_delivers_its_packet_then_ends_the_link() {
     let mut a = data(&Budget::new(64).unwrap());
     let mut now = epoch();

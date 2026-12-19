@@ -340,6 +340,73 @@ async fn handshake_records_and_revocation() {
     assert_eq!(budget.used(Class::Links), 0);
 }
 
+/// TCP never repeats bytes; a copy can only come from the path. A copied
+/// frame fails its length mask or its MAC, and is never delivered.
+#[tokio::test]
+async fn a_frame_copied_onto_the_stream_is_delivered_once_and_ends_the_link() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let a = "10.0.0.1:1100".parse().unwrap();
+    let b = "10.0.0.2:1200".parse().unwrap();
+    let one = Arc::new(sim.router(a, ROUTE, FamilyCaps::default()));
+    let two = Arc::new(sim.router(
+        b,
+        ROUTE,
+        FamilyCaps {
+            inbound: Some((b, AddressSource::Configured)),
+            ..Default::default()
+        },
+    ));
+    let mut env = sim.env(751);
+    let (local, key) = identity(&mut env, None);
+    let (remote, server_key) = identity(&mut env, Some(b));
+    let tcp = async |net, record, key| {
+        Tcp::new(
+            net,
+            ROUTE,
+            &env,
+            Budget::new(64).unwrap(),
+            Limits::default(),
+            record,
+            key,
+        )
+        .await
+        .unwrap()
+    };
+    let client = tcp(one.clone(), local, key).await;
+    let server = tcp(two, remote.clone(), server_key).await;
+    let listener = server.listen().await.unwrap();
+    let (start, response) = (Entropy::draw(&mut env), Entropy::draw(&mut env));
+    let proof = crate::directory::Verified::parse(remote, wall(&env).unwrap()).unwrap();
+    let dial = proof.for_dial();
+    let (out, inbound) = tokio::join!(client.connect_verified(&env, &dial, start), async {
+        listener
+            .accept(&env)
+            .await
+            .unwrap()
+            .establish(&env, response)
+            .await
+    });
+    let (mut out, mut inbound) = (out.unwrap(), inbound.unwrap());
+    out.receive(&env, |_| ()).await.unwrap();
+    one.duplicate_writes(1);
+    out.queue(&[Block::DateTime(1_800_000_000)]).unwrap();
+    out.flush(&env).await.unwrap();
+    let mut delivered = 0;
+    let mut count = |mut blocks: frame::Blocks<'_>| {
+        assert!(matches!(
+            blocks.next(),
+            Some(Block::DateTime(1_800_000_000))
+        ));
+        delivered += 1;
+    };
+    inbound.receive(&env, &mut count).await.unwrap();
+    // The copy reads as a frame of garbage length; the sender closing
+    // proves nothing in it was ever delivered.
+    drop(out);
+    assert!(inbound.receive(&env, &mut count).await.is_err());
+    assert_eq!(delivered, 1);
+}
+
 #[test]
 fn admission_limits_and_full_clock_skew_window() {
     let mut admission = Admission::default();

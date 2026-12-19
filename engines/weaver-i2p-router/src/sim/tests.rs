@@ -192,6 +192,37 @@ async fn outbound_only_udp_allows_replies_on_the_same_socket() {
 }
 
 #[tokio::test]
+async fn chosen_datagrams_and_stream_writes_arrive_twice() {
+    let (_, a, b) = setup();
+    let src = a.udp(Family::V4).await.unwrap().unwrap().value;
+    let dst = b.udp(Family::V4).await.unwrap().unwrap().value;
+    let mut cx = Context::from_waker(Waker::noop());
+    a.duplicate_datagrams(1);
+    send(&*src, b.addr, b"once");
+    send(&*src, b.addr, b"next");
+    let mut bufs = [[0; 4]; 4];
+    let mut received = [Received {
+        len: 0,
+        from: a.addr,
+    }; 4];
+    let [w, x, y, z] = &mut bufs;
+    let got = dst.poll_recv(&mut cx, &mut [w, x, y, z], &mut received);
+    assert!(matches!(got, Poll::Ready(Ok(3))));
+    assert_eq!(&bufs[..3], [*b"once", *b"once", *b"next"]);
+
+    let listener = b.listen().await.unwrap().unwrap().value;
+    let mut client = a.connect(b.addr).await.unwrap().value;
+    let (mut server, _) = listener.accept().await.unwrap();
+    a.duplicate_writes(1);
+    client.write_all(b"frame").await.unwrap();
+    client.write_all(b"tail").await.unwrap();
+    client.shutdown().await.unwrap();
+    let mut read = Vec::new();
+    server.read_to_end(&mut read).await.unwrap();
+    assert_eq!(read, b"frameframetail");
+}
+
+#[tokio::test]
 async fn udp_loss_delay_reordering_and_atomic_receive() {
     let (sim, a, b) = setup();
     let src = a.udp(Family::V4).await.unwrap().unwrap().value;

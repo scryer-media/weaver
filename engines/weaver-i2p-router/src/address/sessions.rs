@@ -1156,31 +1156,90 @@ mod tests {
         let mut a = party(&mut env, 1);
         let mut b = party(&mut env, 2);
         know(&mut b, &a);
-        for n in 0..replay::CAP {
-            let mut key = [7; 32];
-            key[..4].copy_from_slice(&n.to_be_bytes());
-            a.recent.insert(&key, NOW);
-        }
-        let open = b.send(&mut env, a.keys.hash, None, NOW).unwrap();
+        fill_replay_period(&mut a, NOW);
+        let open = b
+            .send(&mut env, a.keys.hash, Some(b"\0\0\0\x05hello"), NOW)
+            .unwrap();
         let key = ratchet::replay_key(&parse(&open).payload[4..]).unwrap();
-        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        let got = a.receive(parse(&open), NOW).unwrap();
+        assert!(got.reply);
+        assert_eq!(got.peer, b.keys.hash);
+        assert_eq!(got.data[0].as_ref(), b"\0\0\0\x05hello");
+        assert!(a.primary(b.keys.hash).is_some());
+        assert!(a.cache.get(b.keys.hash, NOW).is_some());
+        // Not recorded: the period's false-match rate holds.
         assert!(!a.recent.contains(&key, NOW));
+        // The answer completes the session on the opener's side.
+        let reply = a.send(&mut env, b.keys.hash, None, NOW).unwrap();
+        assert_eq!(b.receive(parse(&reply), NOW).unwrap().peer, a.keys.hash);
+        assert!(b.can_seal_inline(a.keys.hash, NOW));
+    }
+
+    #[test]
+    fn a_new_session_delivered_twice_opens_one_session_and_delivers_its_payload_once() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(48);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut b, &a);
+        let open = b
+            .send(&mut env, a.keys.hash, Some(b"\0\0\0\x05hello"), NOW)
+            .unwrap();
+        let got = a.receive(parse(&open), NOW).unwrap();
+        assert_eq!(got.data.len(), 1);
+        let (peers, slots) = (a.peers.len(), a.by_peer[&b.keys.hash].len());
+        let primary = a.primary(b.keys.hash);
+        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Unreachable));
+        assert_eq!(a.peers.len(), peers);
+        assert_eq!(a.by_peer[&b.keys.hash].len(), slots);
+        assert_eq!(a.primary(b.keys.hash), primary);
+        // The session the first copy opened still answers.
+        let reply = a.send(&mut env, b.keys.hash, None, NOW).unwrap();
+        assert_eq!(b.receive(parse(&reply), NOW).unwrap().peer, a.keys.hash);
+    }
+
+    #[test]
+    fn a_recorded_opening_replayed_into_a_full_period_is_refused_before_key_agreement() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(46);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut b, &a);
+        let open = b.send(&mut env, a.keys.hash, None, NOW).unwrap();
+        assert!(a.receive(parse(&open), NOW).unwrap().reply);
+        let key = ratchet::replay_key(&parse(&open).payload[4..]).unwrap();
+        assert!(a.recent.contains(&key, NOW));
+        fill_replay_period(&mut a, NOW);
+        // With the session gone, key agreement on the replay would succeed
+        // and install a new one; the filter refuses it first.
+        let slot = a.primary(b.keys.hash).unwrap();
+        a.remove(slot);
         assert!(a.peers.is_empty());
-        // The record the opening carries was not learned.
-        assert!(a.cache.get(b.keys.hash, NOW).is_none());
-        // An opening whose key agreement would fail is refused the same
-        // way: none was attempted.
-        let mut forged = parse(&open).payload.to_vec();
-        *forged.last_mut().unwrap() ^= 1;
-        let forged = Message {
-            payload: &forged,
-            ..parse(&open)
-        };
-        assert_eq!(a.receive(forged, NOW).err(), Some(Error::Busy));
-        // The next period has room again.
-        let later = (NOW / 61 + 1) * 61;
-        let open = b.send(&mut env, a.keys.hash, None, later).unwrap();
+        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Unreachable));
+        assert!(a.peers.is_empty());
+    }
+
+    #[test]
+    fn a_replayed_unrecorded_opening_is_bounded_by_the_per_remote_opening_rate() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(47);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut b, &a);
+        fill_replay_period(&mut a, NOW);
+        let open = b.send(&mut env, a.keys.hash, None, NOW).unwrap();
+        for _ in 0..openings::BURST {
+            assert!(a.receive(parse(&open), NOW).unwrap().reply);
+        }
+        assert_eq!(a.by_peer[&b.keys.hash].len(), PER_PEER);
+        // The refusal is the opening rate's: agreement ran and the record
+        // was learned, sessions had room, and the bucket for this remote
+        // is empty.
+        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert!(a.cache.get(b.keys.hash, NOW).is_some());
+        assert_eq!(a.by_peer[&b.keys.hash].len(), PER_PEER);
+        assert!(!a.openings.admit(b.keys.hash, NOW));
+        let later = NOW + openings::INTERVAL;
         assert!(a.receive(parse(&open), later).unwrap().reply);
+        assert_eq!(a.receive(parse(&open), later).err(), Some(Error::Busy));
+        assert_eq!(a.by_peer[&b.keys.hash].len(), PER_PEER);
     }
 
     #[test]

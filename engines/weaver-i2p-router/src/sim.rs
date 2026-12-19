@@ -9,7 +9,10 @@ use std::{
     future::poll_fn,
     io::{self, ErrorKind},
     net::SocketAddr,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Poll, Waker},
     time::{Duration, Instant, SystemTime},
 };
@@ -44,6 +47,11 @@ struct Node {
     listener: Option<Backlog>,
     udp: Option<Inbox>,
     next_packet: Option<Duration>,
+    /// Outgoing datagrams still to be delivered twice.
+    twice: usize,
+    /// Stream writes still to be delivered twice, shared with every
+    /// stream this node holds.
+    echo: Arc<AtomicUsize>,
 }
 
 #[derive(Default, Debug, Clone, Copy, Eq, PartialEq)]
@@ -147,6 +155,8 @@ impl Simulation {
             listener: None,
             udp: None,
             next_packet: Some(Duration::ZERO),
+            twice: 0,
+            echo: Arc::default(),
         };
         assert!(self.world().nodes.insert(addr, node).is_none());
         SimNet {
@@ -250,6 +260,19 @@ impl SimNet {
             .next_packet = delay;
     }
 
+    /// Deliver each of the next `count` outgoing datagrams twice, the
+    /// copy right behind the original.
+    pub(crate) fn duplicate_datagrams(&self, count: usize) {
+        self.sim.world().nodes.get_mut(&self.addr).unwrap().twice = count;
+    }
+
+    /// Deliver each of the next `count` writes on this node's streams
+    /// twice, as an on-path copy would. TCP itself never does.
+    pub(crate) fn duplicate_writes(&self, count: usize) {
+        let world = self.sim.world();
+        world.nodes[&self.addr].echo.store(count, Ordering::Relaxed);
+    }
+
     pub(crate) fn change(&self, route: Option<(RouteKey, FamilyCaps)>) {
         let mut world = self.sim.world();
         let node = world.nodes.get_mut(&self.addr).unwrap();
@@ -324,6 +347,7 @@ impl RouterNet for SimNet {
                 return Err(ErrorKind::PermissionDenied.into());
             }
             let source = node.caps.subscribe();
+            let node_echo = node.echo.clone();
             let peer = world
                 .nodes
                 .get_mut(&to)
@@ -332,7 +356,8 @@ impl RouterNet for SimNet {
             if listener.queue.len() == BACKLOG {
                 return Err(ErrorKind::ConnectionRefused.into());
             }
-            let (value, incoming) = tcp::pair(source, peer.caps.subscribe());
+            let echo = (node_echo, peer.echo.clone());
+            let (value, incoming) = tcp::pair(source, peer.caps.subscribe(), echo);
             listener.queue.push_back((incoming, self.addr));
             let waiter = listener.waiter.take();
             drop(world);
@@ -453,9 +478,15 @@ impl Datagrams for Socket {
             if caps.inbound.is_none() {
                 source.udp.as_mut().unwrap().contacted(packet.to);
             }
+            let copies = if source.twice > 0 {
+                source.twice -= 1;
+                2
+            } else {
+                1
+            };
             let at = world.now + delay;
-            world.sequence += 1;
-            let key = (at, world.sequence);
+            let first = world.sequence + 1;
+            world.sequence += copies;
             let Some(peer) = world.nodes.get_mut(&packet.to) else {
                 continue;
             };
@@ -464,19 +495,23 @@ impl Datagrams for Socket {
             };
             let route = peer.caps.borrow();
             let target = route.family(family).unwrap();
-            if udp.queue.len() == INBOX
-                || packet.payload.len() > target.udp_payload_max.unwrap() as usize
+            if packet.payload.len() > target.udp_payload_max.unwrap() as usize
                 || (target.inbound.is_none() && !udp.peers.contains(&from))
             {
                 continue;
             }
-            udp.queue.insert(
-                key,
-                Packet {
-                    from,
-                    payload: packet.payload.into(),
-                },
-            );
+            for sequence in first..first + copies {
+                if udp.queue.len() == INBOX {
+                    break;
+                }
+                udp.queue.insert(
+                    (at, sequence),
+                    Packet {
+                        from,
+                        payload: packet.payload.into(),
+                    },
+                );
+            }
             if delay.is_zero() {
                 wake.extend(udp.waiter.take());
             }
