@@ -61,6 +61,61 @@ pub struct NameTarget {
     pub hash: DestHash,
 }
 
+/// Whose a stored name is. Accepting a list changes only `Listed` entries
+/// and adds names it does not hold; the operator's entries stay theirs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameOrigin {
+    /// From a list and never edited: it follows the list.
+    Listed,
+    /// From a list, then set by the operator.
+    Edited,
+    /// Set by the operator and named by no list since.
+    Operator,
+    /// A listed name the operator removed. It resolves nowhere and no
+    /// list brings it back.
+    Removed,
+}
+
+impl NameOrigin {
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Listed => 0,
+            Self::Edited => 1,
+            Self::Operator => 2,
+            Self::Removed => 3,
+        }
+    }
+
+    pub fn from_code(code: i64) -> io::Result<Self> {
+        Ok(match code {
+            0 => Self::Listed,
+            1 => Self::Edited,
+            2 => Self::Operator,
+            3 => Self::Removed,
+            _ => return Err(invalid()),
+        })
+    }
+}
+
+/// What accepting a list would do to one of its names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListNameChange {
+    Added,
+    Updated,
+    Unchanged,
+    /// The operator set or edited this name; the list's entry is not used.
+    KeptEdited,
+    /// The operator removed this name; the list does not bring it back.
+    KeptRemoved,
+}
+
+/// Who writes a batch of names.
+#[derive(Clone, Copy)]
+enum Writer {
+    Operator,
+    List,
+}
+
 /// A committed mutation. A bootstrap change reloads names on restart.
 pub enum ListChange {
     Unchanged,
@@ -172,11 +227,15 @@ async fn same_upload(tx: &mut SqlTx<'_>, file: &[Arg; 1]) -> SqlResult<bool> {
 // A single edit and an accepted list share the same capacity check and
 // repair semantics. Compare the canonical public address too, so accepting
 // the original entry again can repair a damaged address with an intact hash.
+// A list writes only names it may: ones not held and `Listed` ones. A name
+// the operator set that a list also names becomes `Edited`, so removing it
+// later keeps it removed.
 async fn write_names(
     tx: &mut SqlTx<'_>,
     names: &[Arg],
     targets: &HashMap<String, DestHash>,
     restart: bool,
+    by: Writer,
 ) -> SqlResult<ListChange> {
     use crate::persistence::sql_runtime::max_rows_for_tx;
     if names.is_empty() {
@@ -192,16 +251,40 @@ async fn write_names(
     }
     let mut edits = Vec::new();
     for batch in names.chunks(max_rows_for_tx(tx, 3) * 3) {
-        let values = std::iter::repeat_n("({}, {}, {})", batch.len() / 3)
+        let (row, update) = match by {
+            Writer::List => (
+                "({}, {}, {}, 0)",
+                "WHERE i2p_name.origin = 0
+                   AND (i2p_name.target <> excluded.target
+                        OR i2p_name.destination <> excluded.destination)",
+            ),
+            Writer::Operator => (
+                "({}, {}, {}, 2)",
+                ", origin = CASE WHEN i2p_name.origin = 2 THEN 2 ELSE 1 END
+                 WHERE i2p_name.origin IN (0, 3)
+                    OR i2p_name.target <> excluded.target
+                    OR i2p_name.destination <> excluded.destination",
+            ),
+        };
+        let values = std::iter::repeat_n(row, batch.len() / 3)
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "INSERT INTO i2p_name (name, destination, target) VALUES {values}
+            "INSERT INTO i2p_name (name, destination, target, origin) VALUES {values}
              ON CONFLICT (name) DO UPDATE SET
-               destination = excluded.destination, target = excluded.target
-             WHERE i2p_name.target <> excluded.target
-                OR i2p_name.destination <> excluded.destination"
+               destination = excluded.destination, target = excluded.target {update}"
         );
+        if let Writer::List = by {
+            let keys: Vec<_> = batch.iter().step_by(3).cloned().collect();
+            let list = std::iter::repeat_n("{}", keys.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            tx.execute(
+                &format!("UPDATE i2p_name SET origin = 1 WHERE origin = 2 AND name IN ({list})"),
+                &keys,
+            )
+            .await?;
+        }
         if restart {
             tx.execute(&sql, batch).await?;
         } else {
@@ -219,7 +302,10 @@ async fn write_names(
         return Ok(ListChange::Unchanged);
     }
     let held = tx
-        .fetch_optional("SELECT COUNT(*) AS held FROM i2p_name", &[])
+        .fetch_optional(
+            "SELECT COUNT(*) AS held FROM i2p_name WHERE origin <> 3",
+            &[],
+        )
         .await?
         .ok_or_else(invalid)?
         .i64("held")?;
@@ -653,7 +739,7 @@ impl SqlRouterStore {
                     );
                     tx.execute(&sql, signers).await?;
                 }
-                write_names(tx, names, targets, restart).await
+                write_names(tx, names, targets, restart, Writer::List).await
             })
         })
         .await
@@ -687,7 +773,7 @@ impl SqlRouterStore {
         let limit = page_size(limit)?;
         let rows = Sql::fetch_all(
             self.db.read_exec(),
-            "SELECT name FROM i2p_name WHERE name > {} ORDER BY name LIMIT {}",
+            "SELECT name FROM i2p_name WHERE name > {} AND origin <> 3 ORDER BY name LIMIT {}",
             &[
                 Arg::Text(Self::name_cursor(after)?),
                 Arg::I64((limit + 1) as i64),
@@ -708,7 +794,7 @@ impl SqlRouterStore {
         let limit = page_size(limit)?;
         Ok(Sql::fetch_optional(
             self.db.read_exec(),
-            "SELECT 1 FROM i2p_name WHERE name > {} ORDER BY name LIMIT 1 OFFSET {}",
+            "SELECT 1 FROM i2p_name WHERE name > {} AND origin <> 3 ORDER BY name LIMIT 1 OFFSET {}",
             &[Arg::Text(Self::name_cursor(after)?), Arg::I64(limit as i64)],
         )
         .await
@@ -720,7 +806,7 @@ impl SqlRouterStore {
         self.name_page(
             after,
             limit,
-            "SELECT name, target, destination FROM i2p_name WHERE name > {} ORDER BY name LIMIT {}",
+            "SELECT name, target, destination FROM i2p_name WHERE name > {} AND origin <> 3 ORDER BY name LIMIT {}",
             |row| {
                 name_storage::decode(
                     name_storage::read_target(row)?,
@@ -739,7 +825,7 @@ impl SqlRouterStore {
         self.name_page(
             after,
             limit,
-            "SELECT name, target FROM i2p_name WHERE name > {} ORDER BY name LIMIT {}",
+            "SELECT name, target FROM i2p_name WHERE name > {} AND origin <> 3 ORDER BY name LIMIT {}",
             name_storage::read_target,
         )
         .await
@@ -790,7 +876,9 @@ impl SqlRouterStore {
         ));
         Sql::run_in_transaction(&self.db, "i2p_set_name", move |tx| {
             let args = args.clone();
-            Box::pin(async move { write_names(tx, &args.0, &args.1, false).await })
+            Box::pin(
+                async move { write_names(tx, &args.0, &args.1, false, Writer::Operator).await },
+            )
         })
         .await
         .map_err(|e| match e {
@@ -801,19 +889,111 @@ impl SqlRouterStore {
         })
     }
 
+    /// A name a list named stays as `Removed`, so no later list brings it
+    /// back; one only the operator set is deleted. At most `MAX_NAMES`
+    /// removed names are kept.
     pub async fn remove_name(&self, name: &str) -> io::Result<ListChange> {
-        let key = names::normalize(name).map_err(|_| invalid())?;
-        let deleted = Sql::execute(
-            self.db.write_exec(),
-            "DELETE FROM i2p_name WHERE name = {}",
-            &[Arg::Text(key.clone())],
+        let key = Arc::new(names::normalize(name).map_err(|_| invalid())?);
+        let removed = Sql::run_in_transaction(&self.db, "i2p_remove_name", move |tx| {
+            let key = Arc::clone(&key);
+            Box::pin(async move {
+                let args = [Arg::Text(key.as_ref().clone())];
+                let kept = tx
+                    .fetch_all(
+                        "UPDATE i2p_name SET origin = 3 WHERE name = {} AND origin IN (0, 1)
+                         RETURNING name",
+                        &args,
+                    )
+                    .await?;
+                if !kept.is_empty() {
+                    let held = tx
+                        .fetch_optional(
+                            "SELECT COUNT(*) AS held FROM i2p_name WHERE origin = 3",
+                            &[],
+                        )
+                        .await?
+                        .ok_or_else(invalid)?
+                        .i64("held")?;
+                    if held > names::MAX_NAMES as i64 {
+                        return Err(invalid().into());
+                    }
+                    return Ok(Some(key.as_ref().clone()));
+                }
+                let deleted = tx
+                    .execute("DELETE FROM i2p_name WHERE name = {} AND origin = 2", &args)
+                    .await?;
+                Ok((deleted > 0).then(|| key.as_ref().clone()))
+            })
+        })
+        .await
+        .map_err(|e| match e {
+            StateError::Io(error) if error.kind() == io::ErrorKind::InvalidData => {
+                io::Error::new(io::ErrorKind::InvalidData, "I2P removed names full")
+            }
+            other => storage(other),
+        })?;
+        Ok(match removed {
+            Some(key) => ListChange::Names(vec![(key, None)]),
+            None => ListChange::Unchanged,
+        })
+    }
+
+    /// What accepting `entries` would do to each, in order. One read of at
+    /// most `MAX_NAMES` keys, by primary key.
+    pub async fn list_changes(&self, entries: &[Name]) -> io::Result<Vec<ListNameChange>> {
+        if entries.len() > names::MAX_NAMES {
+            return Err(invalid());
+        }
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries = entries.to_vec();
+        let (keys, wanted) = tokio::task::spawn_blocking(move || {
+            let mut keys = Vec::with_capacity(entries.len());
+            let mut wanted = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let name = names::normalize(&entry.name).map_err(|_| invalid())?;
+                let target = names::destination(&entry.address).map_err(|_| invalid())?;
+                let [Arg::Text(destination), _] = name_storage::encode(&entry.address, target)
+                else {
+                    return Err(invalid());
+                };
+                keys.push(Arg::Text(name.clone()));
+                wanted.push((name, destination));
+            }
+            Ok((keys, wanted))
+        })
+        .await
+        .map_err(|_| io::Error::other("I2P list validation failed"))??;
+        let list = std::iter::repeat_n("{}", keys.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let rows = Sql::fetch_all(
+            self.db.read_exec(),
+            &format!("SELECT name, destination, origin FROM i2p_name WHERE name IN ({list})"),
+            &keys,
         )
         .await
         .map_err(storage)?;
-        Ok(if deleted == 0 {
-            ListChange::Unchanged
-        } else {
-            ListChange::Names(vec![(key, None)])
-        })
+        let mut held = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let origin = NameOrigin::from_code(row.i64("origin").map_err(storage)?)?;
+            held.insert(
+                row.text("name").map_err(storage)?,
+                (origin, row.text("destination").map_err(storage)?),
+            );
+        }
+        Ok(wanted
+            .into_iter()
+            .map(|(name, destination)| match held.get(&name) {
+                None => ListNameChange::Added,
+                Some((NameOrigin::Listed, saved)) if *saved == destination => {
+                    ListNameChange::Unchanged
+                }
+                Some((NameOrigin::Listed, _)) => ListNameChange::Updated,
+                Some((NameOrigin::Edited | NameOrigin::Operator, _)) => ListNameChange::KeptEdited,
+                Some((NameOrigin::Removed, _)) => ListNameChange::KeptRemoved,
+            })
+            .collect())
     }
 }

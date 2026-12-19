@@ -90,6 +90,40 @@ pub(in crate::proxies::i2p) struct I2pListPreview {
     su3_sha256: Option<String>,
     signers: Vec<I2pSignerPreview>,
     names: Vec<String>,
+    /// What accepting the list would do to each of its names, in list
+    /// order. Read from the saved names only when selected.
+    name_changes: Vec<I2pListNameChange>,
+}
+
+#[derive(SimpleObject)]
+#[graphql(name = "I2pListNameChange")]
+struct I2pListNameChange {
+    name: String,
+    change: I2pListNameChangeKind,
+}
+
+/// `KEPT_EDITED` and `KEPT_REMOVED` are the operator's: the list does not
+/// change them.
+#[derive(Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(name = "I2pListNameChangeKind")]
+enum I2pListNameChangeKind {
+    Add,
+    Update,
+    Same,
+    KeptEdited,
+    KeptRemoved,
+}
+
+impl From<store::ListNameChange> for I2pListNameChangeKind {
+    fn from(change: store::ListNameChange) -> Self {
+        match change {
+            store::ListNameChange::Added => Self::Add,
+            store::ListNameChange::Updated => Self::Update,
+            store::ListNameChange::Unchanged => Self::Same,
+            store::ListNameChange::KeptEdited => Self::KeptEdited,
+            store::ListNameChange::KeptRemoved => Self::KeptRemoved,
+        }
+    }
 }
 
 #[derive(SimpleObject)]
@@ -181,8 +215,29 @@ impl Parsed {
             .map_err(|_| crate::auth::internal_error("I2P list validation unavailable"))?
     }
 
-    pub(in crate::proxies::i2p) fn preview(self) -> I2pListPreview {
+    pub(in crate::proxies::i2p) fn names(&self) -> &[store::Name] {
+        &self.names
+    }
+
+    /// `changes`, when read, holds one entry per name in list order.
+    pub(in crate::proxies::i2p) fn preview(
+        self,
+        changes: Option<Vec<store::ListNameChange>>,
+    ) -> I2pListPreview {
+        let name_changes = match changes {
+            Some(changes) => self
+                .names
+                .iter()
+                .zip(changes)
+                .map(|(entry, change)| I2pListNameChange {
+                    name: entry.name.clone(),
+                    change: change.into(),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         I2pListPreview {
+            name_changes,
             version: 1,
             sha256: self.sha256,
             su3_sha256: self
@@ -243,7 +298,7 @@ mod tests {
     fn trust_is_explicit_and_bound_to_the_exact_previewed_bytes() {
         let json = fixture().to_string();
         let parse = |text: &str| Parsed::parse(text, UnixSeconds(5)).unwrap();
-        let shown = parse(&json).preview();
+        let shown = parse(&json).preview(None);
         assert_eq!(shown.names, ["test.i2p"]);
         assert_eq!(shown.sources, ["https://seed.invalid/fetch"]);
         assert_eq!(shown.signers[0].fingerprint_sha256.len(), 64);
@@ -260,6 +315,36 @@ mod tests {
     }
 
     #[test]
+    fn the_preview_says_which_names_the_list_keeps_as_the_operators() {
+        let parse = || Parsed::parse(&fixture().to_string(), UnixSeconds(5)).unwrap();
+        assert!(parse().preview(None).name_changes.is_empty());
+        for (saved, shown) in [
+            (store::ListNameChange::Added, I2pListNameChangeKind::Add),
+            (
+                store::ListNameChange::Updated,
+                I2pListNameChangeKind::Update,
+            ),
+            (
+                store::ListNameChange::Unchanged,
+                I2pListNameChangeKind::Same,
+            ),
+            (
+                store::ListNameChange::KeptEdited,
+                I2pListNameChangeKind::KeptEdited,
+            ),
+            (
+                store::ListNameChange::KeptRemoved,
+                I2pListNameChangeKind::KeptRemoved,
+            ),
+        ] {
+            let preview = parse().preview(Some(vec![saved]));
+            assert_eq!(preview.name_changes.len(), 1);
+            assert_eq!(preview.name_changes[0].name, "test.i2p");
+            assert!(preview.name_changes[0].change == shown);
+        }
+    }
+
+    #[test]
     fn local_upload_is_exclusive_authenticated_and_digest_bound() {
         let mut doc = fixture();
         doc["signers"] = json!([{"name":"fixture", "modulusBase64":fixtures::MODULUS}]);
@@ -268,7 +353,7 @@ mod tests {
         assert!(Parsed::parse(&doc.to_string(), now).is_err());
         doc["sources"] = json!([]);
         let parsed = || Parsed::parse(&doc.to_string(), now).unwrap();
-        let preview = parsed().preview();
+        let preview = parsed().preview(None);
         assert!(preview.sources.is_empty());
         assert_eq!(preview.su3_sha256.unwrap().len(), 64);
         let (accepted, _, upload) = parsed().confirm(&preview.sha256, true).unwrap();

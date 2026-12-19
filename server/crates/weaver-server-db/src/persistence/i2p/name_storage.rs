@@ -11,7 +11,8 @@ use weaver_i2p_router::names::BASE64 as I2P;
 use weaver_i2p_router::{DestHash, names};
 
 pub const PAGE: usize = 64;
-pub const LIMIT: usize = names::MAX_NAMES;
+/// Held names and as many removed ones.
+pub const LIMIT: usize = 2 * names::MAX_NAMES;
 
 pub(super) fn encode(address: &[u8], hash: DestHash) -> [Arg; 2] {
     [
@@ -60,10 +61,11 @@ pub struct Record {
     name: String,
     destination: String,
     hash: DestHash,
+    origin: NameOrigin,
 }
 
 impl Record {
-    pub fn current(name: String, destination: String, hash: &str) -> io::Result<Self> {
+    pub fn current(name: String, destination: String, hash: &str, origin: i64) -> io::Result<Self> {
         let entry = target(name, hash)?;
         let hash = entry.hash;
         let name = decode(entry, &destination)?.name;
@@ -71,6 +73,7 @@ impl Record {
             name,
             destination,
             hash,
+            origin: NameOrigin::from_code(origin)?,
         })
     }
 }
@@ -81,7 +84,9 @@ pub async fn insert_page(conn: &mut SqlConn<'_>, page: Vec<Record>) -> SqlResult
     if page.is_empty() || page.len() > PAGE {
         return Err(invalid().into());
     }
-    let values = std::iter::repeat_n("({}, {}, {})", page.len())
+    let values = page
+        .iter()
+        .map(|row| format!("({{}}, {{}}, {{}}, {})", row.origin.code()))
         .collect::<Vec<_>>()
         .join(",");
     let mut args = Vec::with_capacity(page.len() * 3);
@@ -93,7 +98,7 @@ pub async fn insert_page(conn: &mut SqlConn<'_>, page: Vec<Record>) -> SqlResult
         ]);
     }
     conn.execute(
-        &format!("INSERT INTO i2p_name (name, destination, target) VALUES {values}"),
+        &format!("INSERT INTO i2p_name (name, destination, target, origin) VALUES {values}"),
         &args,
     )
     .await?;

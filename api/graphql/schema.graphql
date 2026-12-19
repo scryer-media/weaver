@@ -1967,6 +1967,23 @@ input I2pBootstrapInput {
 	signers: [I2pSignerInput!]!
 }
 
+type I2pListNameChange {
+	name: String!
+	change: I2pListNameChangeKind!
+}
+
+"""
+`KEPT_EDITED` and `KEPT_REMOVED` are the operator's: the list does not
+change them.
+"""
+enum I2pListNameChangeKind {
+	ADD
+	UPDATE
+	SAME
+	KEPT_EDITED
+	KEPT_REMOVED
+}
+
 type I2pListPreview {
 	version: Int!
 	"""
@@ -1977,6 +1994,11 @@ type I2pListPreview {
 	su3Sha256: String
 	signers: [I2pSignerPreview!]!
 	names: [String!]!
+	"""
+	What accepting the list would do to each of its names, in list
+	order. Read from the saved names only when selected.
+	"""
+	nameChanges: [I2pListNameChange!]!
 }
 
 enum I2pMemoryClass {

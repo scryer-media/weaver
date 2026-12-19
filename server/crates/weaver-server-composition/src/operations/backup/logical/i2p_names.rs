@@ -13,13 +13,18 @@ fn invalid() -> StateError {
 
 fn record(row: JsonMap<String, JsonValue>) -> Result<Record, StateError> {
     let text = |key: &str| row.get(key).and_then(JsonValue::as_str).ok_or_else(invalid);
-    if row.len() != 3 {
+    if row.len() != 4 {
         return Err(invalid());
     }
+    let origin = row
+        .get("origin")
+        .and_then(JsonValue::as_i64)
+        .ok_or_else(invalid)?;
     Ok(Record::current(
         text("name")?.to_owned(),
         text("destination")?.to_owned(),
         text("target")?,
+        origin,
     )?)
 }
 
@@ -30,7 +35,7 @@ pub(super) async fn restore(
 ) -> Result<(), StateError> {
     let mut columns: Vec<_> = source.columns.iter().map(String::as_str).collect();
     columns.sort_unstable();
-    if columns.as_slice() != ["destination", "name", "target"] {
+    if columns.as_slice() != ["destination", "name", "origin", "target"] {
         return Err(invalid());
     }
     if source.rows > LIMIT as u64 {

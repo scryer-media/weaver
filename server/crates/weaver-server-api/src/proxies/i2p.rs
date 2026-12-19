@@ -250,8 +250,8 @@ impl I2pQuery {
     #[graphql(name = "i2pRouterStatus", guard = "AdminGuard")]
     async fn router_status(&self, ctx: &Context<'_>) -> Result<I2pRouterStatus> {
         let fields = ctx.look_ahead();
-        let change_pending = fields.field("changePending").exists()
-            && runtime(ctx)?.network.i2p_change_pending();
+        let change_pending =
+            fields.field("changePending").exists() && runtime(ctx)?.network.i2p_change_pending();
         let details = if [
             "state",
             "reason",
@@ -316,8 +316,15 @@ impl I2pQuery {
     /// Inspect a locally supplied JSON list. No host is contacted and no
     /// changes are saved. The operator must verify the source of the list.
     #[graphql(name = "previewI2pList", guard = "AdminGuard")]
-    async fn preview_list(&self, json: String) -> Result<I2pListPreview> {
-        Ok(Parsed::read(json, now()?).await?.preview())
+    async fn preview_list(&self, ctx: &Context<'_>, json: String) -> Result<I2pListPreview> {
+        let parsed = Parsed::read(json, now()?).await?;
+        let changes = if ctx.look_ahead().field("nameChanges").exists() {
+            let db = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
+            Some(db.list_changes(parsed.names()).await.map_err(unavailable)?)
+        } else {
+            None
+        };
+        Ok(parsed.preview(changes))
     }
 }
 

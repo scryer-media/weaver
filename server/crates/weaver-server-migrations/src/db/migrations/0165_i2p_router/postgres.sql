@@ -86,9 +86,13 @@ CREATE TABLE i2p_bootstrap_file (
 );
 
 -- Each accepted name keeps its public I2P address and the validated
--- destination hash needed to load the runtime name table.
+-- destination hash needed to load the runtime name table. `origin` says
+-- whose the entry is: 0 from a list and never edited, 1 from a list and
+-- edited by the operator, 2 set by the operator, 3 a listed name the
+-- operator removed, which no list brings back and nothing resolves.
 CREATE TABLE i2p_name (
     name TEXT COLLATE "C" PRIMARY KEY NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
     destination TEXT NOT NULL CHECK (length(destination) IN (516, 524)),
-    target TEXT COLLATE "C" NOT NULL CHECK (length(target) = 44)
+    target TEXT COLLATE "C" NOT NULL CHECK (length(target) = 44),
+    origin SMALLINT NOT NULL CHECK (origin IN (0, 1, 2, 3))
 );

@@ -158,4 +158,5 @@ async fn settings_sources_and_atomic_list_replacement() {
 async fn canonical_names_and_capacity() {
     with_store(async |s| check_names(&s).await).await;
     with_store(names::check_paging).await;
+    with_store(names::check_origin).await;
 }

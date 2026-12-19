@@ -848,7 +848,7 @@ async fn check_names(s: &SqlRouterStore) {
     Sql::execute(
         s.db.write_exec(),
         "WITH RECURSIVE names(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM names WHERE n<999)
-         INSERT INTO i2p_name (name, destination, target) SELECT n || '.i2p',{},{} FROM names",
+         INSERT INTO i2p_name (name, destination, target, origin) SELECT n || '.i2p',{},{},0 FROM names",
         &name_storage::encode(&address, destination(&address).unwrap()),
     )
     .await
