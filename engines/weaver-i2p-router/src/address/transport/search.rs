@@ -29,6 +29,11 @@ impl Transport {
                 .published
                 .as_ref()
                 .is_some_and(|p| p.until > now && p.tokens.iter().any(|(t, _)| t == token)),
+            Pending::Verify(tag) => self
+                .verify
+                .as_ref()
+                .and_then(|v| v.query.as_ref())
+                .is_some_and(|q| q.tag == *tag && q.until > now),
         }
     }
 
@@ -377,8 +382,198 @@ impl Transport {
                 tokens,
                 until,
                 attempt,
+                jitter: Duration::from_millis(u64::from(draw(env) % (VERIFY_JITTER_MS + 1))),
             });
         }
         Ok(first)
+    }
+}
+
+impl Transport {
+    /// Ask one floodfill that was not sent the record for it, as i2pd's
+    /// and Java's store verification do.
+    pub(super) fn verify_next(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+    ) -> Result<Option<Outgoing>> {
+        let now = env.now();
+        let Some(verify) = &self.verify else {
+            return Ok(None);
+        };
+        if verify.query.is_some() || verify.at > now {
+            return Ok(None);
+        }
+        if verify.revision != self.port.revision() {
+            self.verify = None;
+            return Ok(None);
+        }
+        let wall = seconds(env)?;
+        let seconds = u64::from(wall);
+        let owner = self.owner();
+        let target = self.port.owner;
+        let window = (8 + verify.stored.len()).min(routing::MAX_RESULTS);
+        let mut closest = dir
+            .closest(target.as_bytes(), UnixSeconds(seconds), window)
+            .map_err(|_| Error::Unreachable)?;
+        closest.extend(self.resolver.closest(target, seconds));
+        closest.retain(|hash| !verify.stored.contains(hash));
+        let ranked = routing::closest(target.as_bytes(), seconds, &closest, 16)
+            .map_err(|_| Error::Unreachable)?;
+        // With no floodfill outside the stored set there is nothing to
+        // learn now; with no path to one, try again shortly.
+        let mut wait = VERIFY_EVERY;
+        for router in ranked {
+            let Some(key) = self.resolver.key(dir, router, seconds * 1000) else {
+                continue;
+            };
+            wait = RETRY;
+            let Ok(inbound) = choose(&self.inbound, draw(env), 0, |id| {
+                pool.gateway(id, owner, now)
+                    .is_ok_and(|back| back.router != router)
+            }) else {
+                continue;
+            };
+            let Ok(via) = choose(&self.outbound, draw(env), 0, |id| {
+                pool.details(id, owner, false, now).is_ok()
+            }) else {
+                break;
+            };
+            let (Ok((gateway, _, _)), Ok(back)) = (
+                pool.details(via, owner, false, now),
+                pool.gateway(inbound, owner, now),
+            ) else {
+                break;
+            };
+            let Ok(charge) = self.budget.charge(Class::Directory, 16384) else {
+                break;
+            };
+            let expiration = (seconds + 60) * 1000;
+            let mut tag = [0; 8];
+            let mut secret = Zeroizing::new([0; 32]);
+            let mut ephemeral = Zeroizing::new([0; 32]);
+            env.fill(&mut tag);
+            env.fill(&mut secret[..]);
+            env.fill(&mut ephemeral[..]);
+            let reply = lease::LookupReply {
+                gateway: back.router,
+                tunnel: back.tunnel.get().get(),
+                key: *secret,
+                tag,
+            };
+            let Ok(inner) = lease::lookup(target, reply, &[], draw(env), expiration) else {
+                break;
+            };
+            let inner = Zeroizing::new(inner);
+            let padding = [0; 63];
+            let Ok(wire) = lease::wrap(
+                &inner,
+                &key,
+                &ephemeral,
+                wall,
+                draw(env),
+                expiration,
+                &padding[..(draw(env) & 63) as usize],
+            ) else {
+                break;
+            };
+            let len = wire.len();
+            let Ok(wire) = crate::tunnels::Standard::parse(wire.into()) else {
+                break;
+            };
+            self.counts.directory.queued(len);
+            self.verify.as_mut().unwrap().query = Some(VerifyQuery {
+                tag,
+                key: secret,
+                inbound,
+                router,
+                until: now + ATTEMPT,
+            });
+            return Ok(Some(Outgoing {
+                receipt: None,
+                pending: Pending::Verify(tag),
+                via,
+                owner,
+                first: gateway.router,
+                delivery: Delivery::Router(router),
+                wire,
+                _charge: charge,
+            }));
+        }
+        self.verify.as_mut().unwrap().at = now + wait;
+        Ok(None)
+    }
+
+    /// Only the record that was stored, byte for byte, verifies it. A
+    /// referral, any other record or no answer sends it again.
+    pub(super) fn verify_reply(
+        &mut self,
+        env: &impl Env,
+        id: TunnelId,
+        tag: [u8; 8],
+        msg: Message<'_>,
+        now: u32,
+    ) -> Result<()> {
+        let verify = self.verify.as_ref().unwrap();
+        let query = verify.query.as_ref().unwrap();
+        if id != query.inbound || query.until <= env.now() {
+            return Err(Error::Unreachable);
+        }
+        let decoded = lease::open_reply(&msg, &query.key, &tag, now)?;
+        let inner =
+            Message::parse(Header::Standard, &decoded, 9216).map_err(|_| Error::Unreachable)?;
+        if !inner.payload.starts_with(self.port.owner.as_bytes()) {
+            return Err(Error::Unreachable);
+        }
+        let held = match inner.kind {
+            MessageType::DatabaseSearchReply => {
+                let n = usize::from(*inner.payload.get(32).ok_or(Error::Unreachable)?);
+                if inner.payload.len() != 65 + n * 32
+                    || !inner.payload.ends_with(query.router.as_bytes())
+                {
+                    return Err(Error::Unreachable);
+                }
+                false
+            }
+            MessageType::DatabaseStore => {
+                let record = inner.payload.get(37..).ok_or(Error::Unreachable)?;
+                if inner.payload[33..37] != [0; 4] {
+                    return Err(Error::Unreachable);
+                }
+                inner.payload[32] & 15 == 3 && record == &verify.record[..]
+            }
+            _ => return Err(Error::Unreachable),
+        };
+        self.counts
+            .directory
+            .received(msg.payload.len() + Header::Standard.size());
+        if held {
+            self.counts
+                .lease(crate::driver::metrics::LeaseEvent::Verified, 1);
+            let verify = self.verify.as_mut().unwrap();
+            verify.query = None;
+            verify.at = env.now() + VERIFY_EVERY;
+        } else {
+            self.verify_failed(env.now());
+        }
+        Ok(())
+    }
+
+    /// Send the record again at once, to floodfills not yet sent it.
+    pub(super) fn verify_failed(&mut self, now: Instant) {
+        let Some(verify) = self.verify.take() else {
+            return;
+        };
+        self.counts
+            .lease(crate::driver::metrics::LeaseEvent::VerifyFailed, 1);
+        if verify.revision != self.port.revision() {
+            return;
+        }
+        self.acknowledged = false;
+        self.ready.push_back(Attempt {
+            tried: verify.stored,
+            ..Attempt::new(Out::Store(verify.revision, Some(verify.record)), now)
+        });
     }
 }

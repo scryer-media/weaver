@@ -214,6 +214,8 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         ("sent", leases.publishes_sent),
         ("confirmed", leases.publishes_confirmed),
         ("unconfirmed", leases.publishes_unconfirmed),
+        ("verified", leases.verified),
+        ("verify_failed", leases.verify_failed),
     ] {
         out.sample(&f::I2P_LEASE_SET_PUBLISHES, &[("result", result)], count);
     }

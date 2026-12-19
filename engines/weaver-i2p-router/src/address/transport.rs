@@ -133,6 +133,7 @@ impl Requests {
             paths_until: None,
             published: None,
             acknowledged: false,
+            verify: None,
             queued: None,
             retries: VecDeque::new(),
             ready: VecDeque::new(),
@@ -145,6 +146,11 @@ const PARALLEL: usize = 3;
 const ATTEMPT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(1);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(50);
+// A floodfill acknowledges a store before it checks or floods the record,
+// so i2pd asks another floodfill for it 5 to 8 s later, then every 100 s.
+const VERIFY_AFTER: Duration = Duration::from_secs(5);
+const VERIFY_JITTER_MS: u32 = 3000;
+const VERIFY_EVERY: Duration = Duration::from_secs(100);
 
 struct Attempt {
     item: Out,
@@ -209,11 +215,32 @@ struct Publication {
     tokens: Vec<(u32, TunnelId)>,
     until: Instant,
     attempt: Attempt,
+    // Drawn with the stores: the acknowledgement path has no randomness.
+    jitter: Duration,
+}
+
+/// An acknowledged record, looked up later on a floodfill that was not
+/// sent it. Only the exact signed record counts as held.
+struct Verify {
+    revision: u64,
+    record: Bytes,
+    stored: Vec<RouterHash>,
+    at: Instant,
+    query: Option<VerifyQuery>,
+}
+
+struct VerifyQuery {
+    tag: [u8; 8],
+    key: Zeroizing<[u8; 32]>,
+    inbound: TunnelId,
+    router: RouterHash,
+    until: Instant,
 }
 
 enum Pending {
     Lookup([u8; 8]),
     Store(u32),
+    Verify([u8; 8]),
     Probe(RouterHash, u64),
     Stream(Instant),
 }
@@ -285,6 +312,7 @@ pub struct Transport {
     paths_until: Option<Instant>,
     published: Option<Publication>,
     acknowledged: bool,
+    verify: Option<Verify>,
     queued: Option<Out>,
     retries: VecDeque<(Instant, Attempt)>,
     ready: VecDeque<Attempt>,
@@ -326,7 +354,9 @@ impl Outgoing {
     pub(crate) fn discarded(&self, addr: &Transport) {
         let counter = match self.pending {
             Pending::Stream(_) => &addr.counts.streams,
-            Pending::Lookup(_) | Pending::Store(_) | Pending::Probe(..) => &addr.counts.directory,
+            Pending::Lookup(_) | Pending::Store(_) | Pending::Verify(_) | Pending::Probe(..) => {
+                &addr.counts.directory
+            }
         };
         counter.discarded(self.wire.len());
     }
@@ -583,6 +613,7 @@ impl Transport {
         self.inbound = inbound.to_vec();
         self.published = None;
         self.acknowledged = false;
+        self.verify = None;
         self.ready.retain(|a| !matches!(a.item, Out::Store(..)));
         self.retries
             .retain(|(_, a)| !matches!(a.item, Out::Store(..)));
@@ -607,6 +638,11 @@ impl Transport {
             .chain(self.published.as_ref().map(|p| p.until))
             .chain(self.resolver.deadline())
             .chain(self.retries.front().map(|p| p.0))
+            .chain(
+                self.verify
+                    .as_ref()
+                    .map(|v| v.query.as_ref().map_or(v.at, |q| q.until)),
+            )
             .min()
     }
 
@@ -620,6 +656,14 @@ impl Transport {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::PublishUnconfirmed, 1);
             self.ready.push_back(self.published.take().unwrap().attempt);
+        }
+        if self
+            .verify
+            .as_ref()
+            .and_then(|v| v.query.as_ref())
+            .is_some_and(|q| q.until <= now)
+        {
+            self.verify_failed(now);
         }
         while let Some(&(until, target)) = self.lookup_deadlines.first() {
             if until > now {
@@ -729,6 +773,9 @@ impl Transport {
             packet.discarded(self);
         }
         if let Some(packet) = self.probe(pool, dir, env)? {
+            return Ok(Some(packet));
+        }
+        if let Some(packet) = self.verify_next(pool, dir, env)? {
             return Ok(Some(packet));
         }
         let Some(mut attempt) = self.next_attempt(now)? else {
@@ -874,8 +921,17 @@ impl Transport {
                 return Err(Error::Unreachable);
             }
             self.port.published()?;
-            self.published = None;
+            let publication = self.published.take().unwrap();
             self.acknowledged = true;
+            if let Out::Store(revision, Some(record)) = publication.attempt.item {
+                self.verify = Some(Verify {
+                    revision,
+                    record,
+                    stored: publication.attempt.tried,
+                    at: env.now() + VERIFY_AFTER + publication.jitter,
+                    query: None,
+                });
+            }
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::PublishConfirmed, 1);
             self.counts
@@ -892,6 +948,14 @@ impl Transport {
             .ok_or(Error::Unreachable)?
             .try_into()
             .unwrap();
+        if self
+            .verify
+            .as_ref()
+            .and_then(|v| v.query.as_ref())
+            .is_some_and(|q| q.tag == tag)
+        {
+            return self.verify_reply(env, id, tag, msg, now);
+        }
         if self.resolver.claims(&tag) {
             self.resolver.receive(
                 &self.workers,

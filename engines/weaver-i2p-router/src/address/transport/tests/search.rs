@@ -204,6 +204,10 @@ impl Fixture {
         .unwrap();
         assert!(addr.try_next(&pool, &mut dir, &mut env).unwrap().is_none());
         assert!(addr.is_published());
+        // The tests below start from a destination whose first publication
+        // and its verification are behind it; those have their own tests.
+        assert!(addr.verify.is_some());
+        addr.verify = None;
         let _address = tokio::select! {
             result=&mut opening=>result.unwrap(),
             _=addr.closed()=>panic!("unexpected closure"),
@@ -260,6 +264,16 @@ impl Fixture {
     }
 
     fn sealed(&mut self, key: &[u8; 32], tag: [u8; 8], reply: Message<'_>) -> Result<()> {
+        self.sealed_via(self.inbound, key, tag, reply)
+    }
+
+    fn sealed_via(
+        &mut self,
+        inbound: TunnelId,
+        key: &[u8; 32],
+        tag: [u8; 8],
+        reply: Message<'_>,
+    ) -> Result<()> {
         let wire = reply.encode(Header::Short, 8192).unwrap();
         let mut data = vec![11];
         data.extend(((wire.len() + 1) as u16).to_be_bytes());
@@ -275,7 +289,7 @@ impl Fixture {
         self.addr.receive(
             &self.env,
             self.addr.owner(),
-            self.inbound,
+            inbound,
             message(MessageType::Garlic, &body),
         )
     }
@@ -1115,4 +1129,150 @@ async fn a_floodfill_older_than_0_9_62_is_never_asked_to_store() {
     }
     assert!(!recipients.contains(&hash));
     assert_eq!(recipients, current.into_iter().collect());
+}
+
+impl Fixture {
+    /// Publish on a renewed inbound set and acknowledge one store. The
+    /// floodfills sent the record are returned.
+    async fn publish_acknowledged(&mut self, seed: u8) -> HashSet<RouterHash> {
+        let owner = self.addr.owner();
+        let extra = Hop::new(seed).establish(&mut self.pool, &mut self.env, owner, None);
+        self.addr
+            .attach(
+                &self.pool,
+                &self.env,
+                &[self.inbound, extra],
+                &[self.outbound],
+            )
+            .unwrap();
+        poll_fn(|cx| self.addr.poll_ready(cx)).await;
+        let stored = self.stores();
+        let (token, path) = self.addr.published.as_ref().unwrap().tokens[0];
+        let mut ack = [0; 12];
+        ack[..4].copy_from_slice(&token.to_be_bytes());
+        self.addr
+            .receive(
+                &self.env,
+                owner,
+                path,
+                message(MessageType::DeliveryStatus, &ack),
+            )
+            .unwrap();
+        assert!(self.addr.is_published());
+        stored
+    }
+
+    /// The floodfills of one round of stores.
+    fn stores(&mut self) -> HashSet<RouterHash> {
+        let mut routers = HashSet::new();
+        for _ in 0..PARALLEL {
+            let packet = self.next().unwrap();
+            assert!(matches!(packet.pending, Pending::Store(_)));
+            let Delivery::Router(router) = packet.delivery else {
+                panic!()
+            };
+            assert!(routers.insert(router));
+        }
+        routers
+    }
+
+    /// Wait out the verification delay and take its lookup: the floodfill
+    /// asked, and the tag, key and tunnel its answer must use.
+    fn verify_due(&mut self) -> (RouterHash, [u8; 8], [u8; 32], TunnelId) {
+        self.sim
+            .advance(VERIFY_AFTER + Duration::from_millis(VERIFY_JITTER_MS.into()));
+        self.addr.expire(self.env.now()).unwrap();
+        let packet = self.next().unwrap();
+        let Pending::Verify(tag) = packet.pending else {
+            panic!()
+        };
+        let Delivery::Router(router) = packet.delivery else {
+            panic!()
+        };
+        let query = self.addr.verify.as_ref().unwrap().query.as_ref().unwrap();
+        assert_eq!(query.router, router);
+        (router, tag, *query.key, query.inbound)
+    }
+}
+
+#[tokio::test]
+async fn a_record_acknowledged_then_dropped_is_found_missing_and_sent_to_other_floodfills() {
+    let mut f = Fixture::new().await;
+    for n in 11..15 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let stored = f.publish_acknowledged(33).await;
+    let (router, tag, key, inbound) = f.verify_due();
+    assert!(!stored.contains(&router));
+    let reply = negative(f.addr.port.owner, router, &[]);
+    f.sealed_via(
+        inbound,
+        &key,
+        tag,
+        message(MessageType::DatabaseSearchReply, &reply),
+    )
+    .unwrap();
+    let counts = f.addr.counts.lease_sets();
+    assert_eq!((counts.verified, counts.verify_failed), (0, 1));
+    assert!(!f.addr.is_published());
+    // Sent again at once, inside the publish interval, to floodfills that
+    // were not sent it before.
+    let again = f.stores();
+    assert!(again.is_disjoint(&stored));
+    assert_eq!(
+        f.addr.counts.lease_sets().publishes_sent,
+        counts.publishes_sent + 1
+    );
+}
+
+#[tokio::test]
+async fn an_unanswered_verification_sends_the_record_again() {
+    let mut f = Fixture::new().await;
+    for n in 11..15 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let stored = f.publish_acknowledged(33).await;
+    f.verify_due();
+    f.sim.advance(ATTEMPT);
+    f.addr.expire(f.env.now()).unwrap();
+    assert_eq!(f.addr.counts.lease_sets().verify_failed, 1);
+    assert!(f.stores().is_disjoint(&stored));
+}
+
+#[tokio::test]
+async fn a_floodfill_that_holds_the_record_verifies_it_and_is_asked_again_in_100_s() {
+    let mut f = Fixture::new().await;
+    for n in 11..15 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let stored = f.publish_acknowledged(33).await;
+    let (router, tag, key, inbound) = f.verify_due();
+    assert!(!stored.contains(&router));
+    let record = f.addr.verify.as_ref().unwrap().record.clone();
+    let mut store = f.addr.port.owner.as_bytes().to_vec();
+    store.push(3);
+    store.extend([0; 4]);
+    store.extend_from_slice(&record);
+    f.sealed_via(
+        inbound,
+        &key,
+        tag,
+        message(MessageType::DatabaseStore, &store),
+    )
+    .unwrap();
+    let counts = f.addr.counts.lease_sets();
+    assert_eq!((counts.verified, counts.verify_failed), (1, 0));
+    assert!(f.addr.is_published());
+    assert!(f.next().is_none());
+    assert_eq!(
+        f.addr.counts.lease_sets().publishes_sent,
+        counts.publishes_sent
+    );
+    f.sim.advance(VERIFY_EVERY - Duration::from_secs(1));
+    f.addr.expire(f.env.now()).unwrap();
+    assert!(f.next().is_none());
+    f.sim.advance(Duration::from_secs(1));
+    f.addr.expire(f.env.now()).unwrap();
+    let packet = f.next().unwrap();
+    assert!(matches!(packet.pending, Pending::Verify(_)));
 }

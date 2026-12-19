@@ -429,6 +429,12 @@ pub struct LeaseSets {
     pub publishes_confirmed: u64,
     /// Publication rounds that ended without an acknowledgement.
     pub publishes_unconfirmed: u64,
+    /// Lookups after an acknowledgement that found the published record
+    /// on a floodfill that was not sent it.
+    pub verified: u64,
+    /// Such lookups that found no record, a different one, or no answer;
+    /// each sends the record again.
+    pub verify_failed: u64,
 }
 
 #[derive(Default)]
@@ -661,6 +667,8 @@ pub(crate) enum LeaseEvent {
     PublishSent,
     PublishConfirmed,
     PublishUnconfirmed,
+    Verified,
+    VerifyFailed,
 }
 
 /// One step in the life of a stream, counted without its peer.
@@ -729,7 +737,7 @@ pub(crate) struct AddressBytes {
     pub(crate) unclassified: Totals,
     stream_resend_bytes: AtomicU64,
     // Indexed by `LeaseEvent`.
-    lease_sets: [AtomicU64; 10],
+    lease_sets: [AtomicU64; 12],
     // Indexed by `StreamEvent`.
     stream_events: [AtomicU64; 14],
     first_answer: [AtomicU64; FIRST_ANSWER_BOUNDS.len() + 1],
@@ -786,6 +794,8 @@ impl AddressBytes {
             publishes_sent: at(LeaseEvent::PublishSent),
             publishes_confirmed: at(LeaseEvent::PublishConfirmed),
             publishes_unconfirmed: at(LeaseEvent::PublishUnconfirmed),
+            verified: at(LeaseEvent::Verified),
+            verify_failed: at(LeaseEvent::VerifyFailed),
         }
     }
     pub(crate) fn stream_resend(&self, bytes: usize) {

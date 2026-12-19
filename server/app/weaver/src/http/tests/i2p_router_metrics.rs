@@ -64,6 +64,8 @@ pub(super) fn sample_i2p() -> Snapshot {
             publishes_sent: 247,
             publishes_confirmed: 248,
             publishes_unconfirmed: 249,
+            verified: 237,
+            verify_failed: 238,
         },
         stream_events: StreamEvents {
             opened: 251,
@@ -365,6 +367,8 @@ lease_set_lookups_total{result="given_up"} 246
 lease_set_publishes_total{result="sent"} 247
 lease_set_publishes_total{result="confirmed"} 248
 lease_set_publishes_total{result="unconfirmed"} 249
+lease_set_publishes_total{result="verified"} 237
+lease_set_publishes_total{result="verify_failed"} 238
 streams_opened_total 251
 stream_opens_answered_total 252
 stream_incoming_total{result="accepted"} 253
