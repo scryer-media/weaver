@@ -89,17 +89,12 @@ fn untouched(status: &TrackerStatus, why: crate::rtc::Unavailable) {
 }
 
 #[tokio::test]
-async fn plaintext_websocket_policy_applies_before_udp_and_scheduling() {
+async fn a_plaintext_websocket_tracker_is_used() {
     let token = CancellationToken::new();
     let task = task(Ok(Arc::new(NoUdp::default())), &token).await;
     let url = Url::parse("ws://tracker.invalid/announce").unwrap();
     task.status.replace(op(vec![vec![url.clone()]]));
-    if std::env::var_os("WEAVER_ALLOW_PLAINTEXT_WS").is_some_and(|v| v == "1") {
-        assert!(task.status.announces()[0].not_used.is_none());
-    } else {
-        untouched(&task.status, crate::rtc::Unavailable::Plaintext);
-        assert!(!task.status.reannounce(Duration::ZERO, Some(&url), true));
-    }
+    assert!(task.status.announces()[0].not_used.is_none());
     token.cancel();
 }
 

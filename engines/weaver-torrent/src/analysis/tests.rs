@@ -423,16 +423,15 @@ fn a_private_torrent_without_trackers_is_flagged() {
 }
 
 #[test]
-fn plaintext_websocket_analysis_matches_transport_policy() {
+fn a_plaintext_websocket_tracker_is_announced_to_as_a_secure_one_is() {
     let report = analyze_magnet_link(
         "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=ws://tracker.example.org",
         NOW,
     )
     .unwrap()
     .with_webrtc(true);
-    let blocked = !std::env::var_os("WEAVER_ALLOW_PLAINTEXT_WS").is_some_and(|v| v == "1");
-    assert_eq!(report.red_flags.contains(&RedFlag::NoTrackers), blocked);
-    assert_eq!(report.to_text().contains("not announced to"), blocked);
+    assert!(!report.red_flags.contains(&RedFlag::NoTrackers));
+    assert!(!report.to_text().contains("not announced to"));
 }
 
 #[test]

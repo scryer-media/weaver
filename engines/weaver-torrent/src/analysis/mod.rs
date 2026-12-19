@@ -474,8 +474,7 @@ pub struct Endpoint {
 impl Endpoint {
     fn available(&self, webrtc: bool) -> bool {
         match self.scheme {
-            Scheme::Ws => webrtc && crate::rtc::plaintext_allowed(self.host.as_deref()),
-            Scheme::Wss => webrtc,
+            Scheme::Ws | Scheme::Wss => webrtc,
             other => other.announces(),
         }
     }

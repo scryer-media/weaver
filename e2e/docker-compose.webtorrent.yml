@@ -36,7 +36,6 @@ services:
         ipv4_address: 192.88.99.2
     environment:
       WEAVER_E2E_LOCAL_TRACKERS: "1"
-      WEAVER_ALLOW_PLAINTEXT_WS: "1"
   wt-tracker:
     <<: *node
     networks:

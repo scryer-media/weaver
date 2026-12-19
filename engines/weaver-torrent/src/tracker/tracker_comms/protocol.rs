@@ -349,10 +349,7 @@ impl TrackerProtocols {
         if on_i2p(url) {
             return Some(crate::rtc::Unavailable::I2p);
         }
-        self.contributions.1.as_ref().err().copied().or_else(|| {
-            (url.scheme() == "ws" && !crate::rtc::plaintext_allowed(url.host_str()))
-                .then_some(crate::rtc::Unavailable::Plaintext)
-        })
+        self.contributions.1.as_ref().err().copied()
     }
 
     /// Its HTTP trackers are asked over `clients` from the next request on.
