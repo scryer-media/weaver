@@ -10,6 +10,10 @@ use std::{collections::HashMap, time::Duration};
 
 const PER_TUNNEL: usize = 32;
 const TTL: Duration = Duration::from_secs(30);
+// What one assembly holds in the two maps, with their slack.
+const INDEX_BYTES: usize = 256;
+// The maps are charged for this many assemblies at a time.
+const INDEX_STEP: usize = 64;
 
 type Key = (u32, u32);
 
@@ -38,24 +42,26 @@ pub(super) struct Table {
     limit: usize,
     retained: usize,
     pub(super) evictions: u64,
-    _permit: Charge,
+    // The maps' charge, in steps of INDEX_STEP up to the limit. Grown as
+    // assemblies begin; given back down to twice the use, with the maps
+    // shrunk, once a quarter or less is used, and wholly when none is.
+    index: Option<Charge>,
 }
 
 impl Table {
     pub(super) fn new(budget: &Budget) -> Result<Self> {
-        // The two maps keep their high-water capacity after traffic stops.
-        // Account for both up front, separately from live fragment buffers.
+        // The two maps grow with the assemblies held and are charged as
+        // they grow, separately from live fragment buffers.
         let limit = (budget.limit(Class::Relay) / 8192).min(4096);
-        let permit = budget.charge(Class::Relay, limit * 256)?;
         Ok(Self {
-            entries: HashMap::with_capacity(limit),
-            tunnels: HashMap::with_capacity(limit),
+            entries: HashMap::new(),
+            tunnels: HashMap::new(),
             head: None,
             tail: None,
             limit,
             retained: 0,
             evictions: 0,
-            _permit: permit,
+            index: None,
         })
     }
 
@@ -104,7 +110,48 @@ impl Table {
         if ids.is_empty() {
             self.tunnels.remove(&key.0);
         }
+        self.shrink_index();
         entry
+    }
+
+    fn grow_index(&mut self, budget: &Budget) -> Result<()> {
+        let need = self.entries.len() + 1;
+        let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
+        if need <= have {
+            return Ok(());
+        }
+        let step = need.next_multiple_of(INDEX_STEP).min(self.limit.max(need));
+        let more = match budget.charge(Class::Relay, (step - have) * INDEX_BYTES) {
+            Ok(more) => more,
+            Err(_) => budget.charge(Class::Relay, (need - have) * INDEX_BYTES)?,
+        };
+        match &mut self.index {
+            Some(index) => index.merge(more)?,
+            None => self.index = Some(more),
+        }
+        Ok(())
+    }
+
+    fn shrink_index(&mut self) {
+        let used = self.entries.len();
+        let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
+        if used == 0 {
+            if have > 0 {
+                self.index = None;
+                self.entries.shrink_to(0);
+                self.tunnels.shrink_to(0);
+            }
+            return;
+        }
+        if have < 4 * INDEX_STEP || used * 4 > have {
+            return;
+        }
+        let keep = (2 * used).next_multiple_of(INDEX_STEP);
+        if let Some(index) = &mut self.index {
+            drop(index.take((have - keep) * INDEX_BYTES));
+        }
+        self.entries.shrink_to(keep);
+        self.tunnels.shrink_to(keep);
     }
 
     fn evict(&mut self, active: Option<Key>) -> bool {
@@ -158,6 +205,13 @@ impl Table {
         }
         if self.entries.len() >= self.limit && !self.evict(None) {
             return Err(Error::Full);
+        }
+        // With the class short, the oldest assembly makes room, as for
+        // its buffers.
+        while let Err(error) = self.grow_index(budget) {
+            if !self.evict(None) {
+                return Err(error);
+            }
         }
         let metadata = size_of::<Assembly>() + 192;
         let permit = self.charge(budget, metadata, None)?;
