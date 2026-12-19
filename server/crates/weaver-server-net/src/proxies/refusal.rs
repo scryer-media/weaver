@@ -183,6 +183,9 @@ pub enum NetworkRefusal {
     SpeedTestUsenetNeedsServer,
     SpeedTestTorrentNeedsTorrentRoute,
     SpeedTestTorrentsOff,
+    // A speed test's providers, servers and test torrent are on the
+    // clearnet, which a route that reaches I2P never reaches.
+    SpeedTestOverI2p,
     SpeedTestLegDownAll,
     SpeedTestQuotaBlocked {
         holder: SpeedTestQuotaHolder,
@@ -376,6 +379,7 @@ impl NetworkRefusal {
             Self::SpeedTestUsenetNeedsServer => "SPEED_TEST_USENET_NEEDS_SERVER",
             Self::SpeedTestTorrentNeedsTorrentRoute => "SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE",
             Self::SpeedTestTorrentsOff => "SPEED_TEST_TORRENTS_OFF",
+            Self::SpeedTestOverI2p => "SPEED_TEST_OVER_I2P",
             Self::SpeedTestLegDownAll => "SPEED_TEST_LEG_DOWN_ALL",
             Self::SpeedTestQuotaBlocked { .. } => "SPEED_TEST_QUOTA_BLOCKED",
             Self::SpeedTestLeaseRefused { .. } => "SPEED_TEST_LEASE_REFUSED",
@@ -752,6 +756,9 @@ impl std::fmt::Display for NetworkRefusal {
             }
             Self::SpeedTestTorrentsOff => {
                 "torrents are off; turn them on to run a torrent speed test"
+            }
+            Self::SpeedTestOverI2p => {
+                "a speed test reaches clearnet hosts only, and this route reaches I2P"
             }
             Self::SpeedTestLegDownAll => {
                 "every leg of the route would be down; leave at least one leg up"

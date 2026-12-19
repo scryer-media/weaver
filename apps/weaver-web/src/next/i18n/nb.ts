@@ -2394,6 +2394,8 @@ export const nextNb: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Bare en torrentrute kan kjøre en torrenttest.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrenter er slått av.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Hastighetstester går til clearnet, og denne ruten når bare I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "La minst én etappe være oppe.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} har brukt opp nedlastingskvoten sin.",

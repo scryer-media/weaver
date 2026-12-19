@@ -2480,6 +2480,8 @@ export const nextEl: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Μόνο μια διαδρομή torrent μπορεί να εκτελέσει δοκιμή torrent.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Τα torrent είναι απενεργοποιημένα.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Οι δοκιμές ταχύτητας φτάνουν στο clearnet, και αυτή η διαδρομή φτάνει μόνο στο I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Αφήστε τουλάχιστον ένα σκέλος σε λειτουργία.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":

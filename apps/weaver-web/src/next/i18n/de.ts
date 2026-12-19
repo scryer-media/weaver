@@ -2473,6 +2473,8 @@ export const nextDe: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Nur eine Torrent-Route kann einen Torrent-Test ausführen.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrents sind aus.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Geschwindigkeitstests erreichen das Clearnet, diese Route nur I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Lass mindestens eine Strecke aktiv.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} hat sein Download-Kontingent aufgebraucht.",

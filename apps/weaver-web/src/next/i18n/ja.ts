@@ -2414,6 +2414,8 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrent テストを実行できるのは Torrent のルートだけです。",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrent はオフです。",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "速度テストはクリアネットに接続しますが、このルートは I2P にしか届きません。",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "少なくとも 1 つのレグを有効にしてください。",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":

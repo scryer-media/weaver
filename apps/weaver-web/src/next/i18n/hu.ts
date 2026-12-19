@@ -2428,6 +2428,8 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrentteszt csak torrentútvonalon futtatható.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "A torrentek ki vannak kapcsolva.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "A sebességtesztek a clearnetre mennek, ez az útvonal csak az I2P-t éri el.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Legalább egy ág maradjon működésben.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":

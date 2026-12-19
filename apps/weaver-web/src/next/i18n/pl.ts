@@ -2532,6 +2532,8 @@ export const nextPl: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Test torrentów może uruchomić tylko trasa torrentów.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrenty są wyłączone.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Testy prędkości łączą się z clearnetem, a ta trasa prowadzi tylko do I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Pozostaw co najmniej jedną działającą gałąź.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":

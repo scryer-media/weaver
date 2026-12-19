@@ -2526,6 +2526,8 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Торрент-тест може виконати лише торрент-маршрут.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Торренти вимкнено.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Тести швидкості йдуть у клірнет, а цей маршрут веде лише в I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Залиште принаймні одну гілку робочою.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":

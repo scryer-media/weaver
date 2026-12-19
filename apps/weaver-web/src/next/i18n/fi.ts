@@ -2433,6 +2433,8 @@ export const nextFi: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Vain torrent-reitti voi ajaa torrent-testin.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrentit ovat pois päältä.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Nopeustestit menevät clearnetiin, ja tämä reitti vie vain I2P:hen.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Jätä vähintään yksi haara ylös.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} on käyttänyt latauskiintiönsä.",

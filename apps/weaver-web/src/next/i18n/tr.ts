@@ -2402,6 +2402,8 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrent testini yalnızca bir torrent rotası çalıştırabilir.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrentler kapalı.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Hız testleri clearnet'e gider, bu rota ise yalnızca I2P'ye ulaşır.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "En az bir kolu açık bırakın.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED": "İndirme kotası doldu: {{name}}.",
   "next.refusal.SPEED_TEST_LEASE_REFUSED":

@@ -2240,6 +2240,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "只有 Torrent 路由才能執行 Torrent 測試。",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrent 功能已關閉。",
+  "next.refusal.SPEED_TEST_OVER_I2P": "速度測試連接明網，而此路由只通往 I2P。",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "請保留至少一個分支運作。",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED": "{{name}} 已用完其下載配額。",
   "next.refusal.SPEED_TEST_LEASE_REFUSED":

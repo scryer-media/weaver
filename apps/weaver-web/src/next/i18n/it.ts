@@ -2446,6 +2446,8 @@ export const nextIt: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Solo una rotta torrent può eseguire un test torrent.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "I torrent sono disattivati.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "I test di velocità raggiungono il clearnet, e questo percorso raggiunge solo I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Lascia attiva almeno una tratta.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} ha esaurito la quota di download.",

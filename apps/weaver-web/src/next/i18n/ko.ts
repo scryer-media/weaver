@@ -2360,6 +2360,8 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "토렌트 경로만 토렌트 테스트를 실행할 수 있습니다.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "토렌트가 꺼져 있습니다.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "속도 테스트는 클리어넷에 연결하지만, 이 경로는 I2P에만 연결됩니다.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "레그를 하나 이상 켜 두세요.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}}의 다운로드 할당량이 소진되었습니다.",

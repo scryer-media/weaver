@@ -2429,6 +2429,8 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrentový test může spustit jen torrentová trasa.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrenty jsou vypnuté.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Testy rychlosti míří na clearnet a tato trasa vede jen do I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Ponechte alespoň jeden úsek funkční.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":

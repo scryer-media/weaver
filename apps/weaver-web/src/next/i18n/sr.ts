@@ -2433,6 +2433,8 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Само торент рута може да покрене торент тест.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Торенти су искључени.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Тестови брзине иду на клирнет, а ова рута води само у I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Оставите бар једну грану активном.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} је потрошио квоту преузимања.",

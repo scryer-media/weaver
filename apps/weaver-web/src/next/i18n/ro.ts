@@ -2499,6 +2499,8 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Doar o rută de torrente poate rula un test de torrente.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrentele sunt dezactivate.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Testele de viteză ajung în clearnet, iar această rută ajunge doar în I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Lăsați cel puțin un tronson funcțional.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":

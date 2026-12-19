@@ -539,6 +539,11 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "torrents are off; turn them on to run a torrent speed test",
         ),
         (
+            R::SpeedTestOverI2p,
+            "SPEED_TEST_OVER_I2P",
+            "a speed test reaches clearnet hosts only, and this route reaches I2P",
+        ),
+        (
             R::SpeedTestLegDownAll,
             "SPEED_TEST_LEG_DOWN_ALL",
             "every leg of the route would be down; leave at least one leg up",
@@ -760,9 +765,10 @@ fn slot(refusal: &R) -> usize {
         R::ProxyI2pBuiltinUnavailable => 119,
         R::BuiltInRouterPathConflict => 120,
         R::I2pBootstrapDnsRequired => 121,
+        R::SpeedTestOverI2p => 122,
     }
 }
-const SLOTS: usize = 122;
+const SLOTS: usize = 123;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {
