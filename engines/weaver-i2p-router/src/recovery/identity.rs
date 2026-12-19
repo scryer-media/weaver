@@ -51,6 +51,11 @@ pub(super) fn prepare(
     }
     let mut keys = Zeroizing::new(vec![0; KEYS]);
     env.fill(&mut keys);
+    // Keys from a failed draw are not random: nothing is signed with them
+    // and they never reach the store.
+    if env.random_failed() {
+        return Err(Error::Random);
+    }
     let mut port = [0; 2];
     env.fill(&mut port);
     Ok(Identity {

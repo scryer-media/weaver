@@ -277,7 +277,7 @@ impl Path<'_> {
             self.pool
                 .receive(
                     &Lab,
-                    self.replay.keyed(&mut Lab),
+                    self.replay.keyed(&mut Lab).unwrap(),
                     self.link,
                     &mut body,
                     |owner, id, msg| {

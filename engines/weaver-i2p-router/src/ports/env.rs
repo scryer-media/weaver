@@ -38,15 +38,23 @@ pub trait Env: Send + 'static {
     fn fill(&mut self, bytes: &mut [u8]);
 
     /// Says whether the source can be drawn from. The router asks once,
-    /// before it draws a key. Nothing is taken from the stream `fill`
-    /// returns, so a deterministic environment keeps its sequence.
+    /// before it draws a key. A source that has failed a draw stays
+    /// failed, so this fails whenever [`Env::random_failed`] holds.
+    /// Nothing is taken from the stream `fill` returns, so a
+    /// deterministic environment keeps its sequence.
     fn check_random(&mut self) -> std::io::Result<()> {
+        if self.random_failed() {
+            return Err(std::io::Error::other("random source unavailable"));
+        }
         Ok(())
     }
 
     /// Whether a draw has failed. Bytes from a failed draw are not
     /// random, so the router stops at its next turn, and the environment
-    /// keeps everything drawn after the failure off the network.
+    /// keeps everything drawn after the failure off the network. Every
+    /// long-lived or persisted secret is checked against this right after
+    /// its draw, before it is signed with, stored or sent. Nothing clears
+    /// it within a process.
     fn random_failed(&self) -> bool {
         false
     }

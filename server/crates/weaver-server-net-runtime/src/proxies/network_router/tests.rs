@@ -961,3 +961,22 @@ fn a_failed_random_source_is_recorded_and_returned_without_a_panic() {
     env.check_random().unwrap();
     assert!(!env.random_failed());
 }
+
+#[test]
+fn a_failed_random_source_refuses_every_later_check_though_a_draw_would_succeed() {
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    check(getrandom::fill, &failed).unwrap();
+    assert!(check(|_| Err(getrandom::Error::UNEXPECTED), &failed).is_err());
+    assert!(failed.load(Ordering::Acquire));
+    let mut drawn = false;
+    let again = check(
+        |bytes| {
+            drawn = true;
+            getrandom::fill(bytes)
+        },
+        &failed,
+    );
+    assert!(again.is_err());
+    assert!(!drawn);
+    assert!(failed.load(Ordering::Acquire));
+}

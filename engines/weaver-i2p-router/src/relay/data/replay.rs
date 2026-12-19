@@ -24,6 +24,8 @@ pub(crate) enum Refused {
     Replay,
     /// New, but this second's recording slots are spent.
     Full,
+    /// The filter has no key: its draw failed.
+    Random,
 }
 
 impl From<Refused> for Error {
@@ -31,6 +33,7 @@ impl From<Refused> for Error {
         match refused {
             Refused::Replay => Self::Replay,
             Refused::Full => Self::Full,
+            Refused::Random => Self::Random,
         }
     }
 }
@@ -153,14 +156,18 @@ impl Filter {
     }
 
     /// Draws the key on first use, so the filter can then be checked with
-    /// the clock alone.
-    pub(crate) fn keyed(&mut self, env: &mut impl Env) -> Keyed<'_> {
+    /// the clock alone. A key from a failed draw is never kept: the filter
+    /// stays unkeyed and refuses.
+    pub(crate) fn keyed(&mut self, env: &mut impl Env) -> std::result::Result<Keyed<'_>, Refused> {
         if self.key.is_none() {
             let mut secret = Zeroizing::new([0; 32]);
             env.fill(&mut *secret);
+            if env.random_failed() {
+                return Err(Refused::Random);
+            }
             self.key = Some(hmac::Key::new(hmac::HMAC_SHA256, &*secret));
         }
-        Keyed(self)
+        Ok(Keyed(self))
     }
 
     pub(super) fn message(
@@ -176,7 +183,7 @@ impl Filter {
 
     fn check(&mut self, env: &mut impl Env, scope: u32, data: &[u8]) -> Result<()> {
         let now = env.now();
-        Ok(self.keyed(env).0.check_at(now, scope, data)?)
+        Ok(self.keyed(env)?.0.check_at(now, scope, data)?)
     }
 
     fn check_at(
@@ -240,6 +247,18 @@ mod tests {
     use super::*;
     use crate::sim::Simulation;
     use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn a_filter_keyed_by_a_failed_draw_keeps_no_key_and_refuses() {
+        let budget = Budget::new(64).unwrap();
+        let env = Simulation::new(UNIX_EPOCH).env(9);
+        let mut failed = crate::sim::Failed(env);
+        let mut endpoints = Filter::endpoints(&budget, Class::Control).unwrap();
+        assert!(matches!(endpoints.keyed(&mut failed), Err(Refused::Random)));
+        assert!(endpoints.key.is_none());
+        assert_eq!(endpoints.build(&mut failed, &[7; 32]), Err(Error::Random));
+        assert!(endpoints.key.is_none());
+    }
 
     #[test]
     fn the_endpoint_filter_is_one_mebibyte_per_array_charged_to_its_class() {

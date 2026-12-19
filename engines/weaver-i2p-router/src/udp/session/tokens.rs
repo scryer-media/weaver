@@ -83,6 +83,12 @@ impl Minter {
             .take()
             .filter(|(e, _)| e.checked_add(1) == Some(epoch));
         let secret = Zeroizing::new(random::<32>(env));
+        // No token is minted or checked under a secret from a failed
+        // draw: the epoch is left without one, so mint and check fail.
+        if env.random_failed() {
+            self.keys = [None, None];
+            return;
+        }
         self.keys = [
             Some((epoch, hmac::Key::new(hmac::HMAC_SHA256, &*secret))),
             previous,
@@ -471,6 +477,25 @@ mod tests {
         assert!(minter.check(addr(1), IDS, token, last).is_some());
         minter.rotate(&mut env, last + secs(EPOCH));
         assert_eq!(minter.check(addr(1), IDS, token, last), None);
+    }
+
+    #[test]
+    fn no_retry_token_is_minted_under_a_secret_from_a_failed_draw() {
+        let env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(5);
+        let start = env.now();
+        let mut failed = crate::sim::Failed(env);
+        let mut minter = Minter::default();
+        minter.rotate(&mut failed, start);
+        assert_eq!(minter.mint(addr(1), IDS, start), None);
+        // A token minted before the failure is not checked afterwards.
+        let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(5);
+        let mut minter = Minter::default();
+        minter.rotate(&mut env, start);
+        let (token, _) = minter.mint(addr(1), IDS, start).unwrap();
+        let next = start + secs(EPOCH);
+        minter.rotate(&mut crate::sim::Failed(env), next);
+        assert_eq!(minter.check(addr(1), IDS, token, next), None);
+        assert_eq!(minter.mint(addr(1), IDS, next), None);
     }
 
     #[test]

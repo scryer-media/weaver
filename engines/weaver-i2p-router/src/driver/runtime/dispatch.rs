@@ -134,7 +134,10 @@ impl StateLoop {
                     metrics.unclassified.discarded(bytes);
                     return Ok(());
                 };
-                let replay = a.endpoints.keyed(env);
+                // An unkeyed filter means the source failed: stop.
+                let Ok(replay) = a.endpoints.keyed(env) else {
+                    return Err(Error::Random);
+                };
                 let received = a.tunnels.receive_with(
                     env,
                     replay,

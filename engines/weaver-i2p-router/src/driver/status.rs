@@ -55,6 +55,7 @@ impl State {
             Error::Storage(recovery::Error::Unreadable) => {
                 Self::Blocked(Reason::UnreadableIdentity)
             }
+            Error::Storage(recovery::Error::Random) => Self::Blocked(Reason::RandomUnavailable),
             Error::Storage(_) => Self::Blocked(Reason::Storage),
             Error::Bootstrap(bootstrap::Error::NoSources) => Self::Blocked(Reason::NeedsSources),
             Error::Bootstrap(bootstrap::Error::InvalidManifest) => {

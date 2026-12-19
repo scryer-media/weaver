@@ -203,6 +203,28 @@ impl Env for SimEnv {
     }
 }
 
+/// A simulated environment whose random source has failed: every draw
+/// yields zeros and reports the failure.
+pub(crate) struct Failed(pub SimEnv);
+
+impl Env for Failed {
+    fn now(&self) -> Instant {
+        self.0.now()
+    }
+
+    fn wall(&self) -> SystemTime {
+        self.0.wall()
+    }
+
+    fn fill(&mut self, bytes: &mut [u8]) {
+        bytes.fill(0);
+    }
+
+    fn random_failed(&self) -> bool {
+        true
+    }
+}
+
 fn capabilities(
     addr: SocketAddr,
     generation: Generation,

@@ -41,6 +41,8 @@ pub enum Error {
     Fragment,
     #[error("transit buffer full")]
     Full,
+    #[error("random source unavailable")]
+    Random,
     #[error(transparent)]
     Codec(#[from] tunnel::Error),
     #[error(transparent)]

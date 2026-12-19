@@ -217,6 +217,7 @@ impl Pool {
         // not recorded.
         match replay.packet(now, body) {
             Err(Refused::Replay) => return Err(Error::Replay),
+            Err(Refused::Random) => return Err(Error::Random),
             Ok(()) | Err(Refused::Full) => {}
         }
         for layer in &path.layers {

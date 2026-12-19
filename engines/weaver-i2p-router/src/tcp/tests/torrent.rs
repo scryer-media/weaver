@@ -315,7 +315,7 @@ async fn network(
                     let data=Message::parse(Header::Short,&packet,1037).unwrap();
                     let mut body:[u8;1028]=data.payload.try_into().unwrap();
                     let mut build=None;
-                    pool.receive(&env,replay.keyed(&mut Lab),&link,&mut body,|source,path,msg|{
+                    pool.receive(&env,replay.keyed(&mut Lab).unwrap(),&link,&mut body,|source,path,msg|{
                         assert_eq!(source,owner);
                         assert!(path==inbound);
                         if !setup{build=Some(msg.encode(Header::Standard,2048).unwrap())}

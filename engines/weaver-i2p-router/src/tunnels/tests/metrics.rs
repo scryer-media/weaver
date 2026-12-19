@@ -488,7 +488,7 @@ fn a_tunnel_message_delivered_twice_by_the_path_reaches_the_consumer_once() {
     let sent = tunnel_data(&mut env, tunnel, &layer, 7);
     let mut delivered = Vec::new();
     let mut packet = sent;
-    let keyed = replay.keyed(&mut env);
+    let keyed = replay.keyed(&mut env).unwrap();
     pool.receive(&env, keyed, &last, &mut packet, |_, _, msg| {
         delivered.push(msg.id)
     })
@@ -496,7 +496,7 @@ fn a_tunnel_message_delivered_twice_by_the_path_reaches_the_consumer_once() {
     // The same bytes again, in a new frame from the same hop, minutes on.
     sim.advance(Duration::from_secs(500));
     let mut packet = sent;
-    let keyed = replay.keyed(&mut env);
+    let keyed = replay.keyed(&mut env).unwrap();
     assert!(matches!(
         pool.receive(&env, keyed, &last, &mut packet, |_, _, msg| {
             delivered.push(msg.id)
@@ -525,14 +525,14 @@ fn an_honest_stream_past_the_filter_rate_is_all_delivered() {
         let packet = tunnel_data(&mut env, tunnel, &layer, n + 1);
         sent.push(packet);
         let mut packet = packet;
-        let keyed = replay.keyed(&mut env);
+        let keyed = replay.keyed(&mut env).unwrap();
         pool.receive(&env, keyed, &last, &mut packet, |_, _, _| delivered += 1)
             .unwrap();
     }
     assert_eq!(delivered, count);
     // The first `rate` were recorded; a repeat of one is still refused.
     let mut packet = sent[0];
-    let keyed = replay.keyed(&mut env);
+    let keyed = replay.keyed(&mut env).unwrap();
     assert!(matches!(
         pool.receive(&env, keyed, &last, &mut packet, |_, _, _| delivered += 1),
         Err(Error::Replay)
@@ -551,7 +551,7 @@ fn a_tunnel_message_past_an_unrecording_filter_is_delivered_each_time() {
     let mut delivered = Vec::new();
     for _ in 0..2 {
         let mut packet = sent;
-        let keyed = replay.keyed(&mut env);
+        let keyed = replay.keyed(&mut env).unwrap();
         pool.receive(&env, keyed, &last, &mut packet, |_, _, msg| {
             delivered.push(msg.id)
         })

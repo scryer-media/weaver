@@ -69,11 +69,24 @@ impl Env for SystemEnv {
         }
     }
     fn check_random(&mut self) -> io::Result<()> {
-        draw(getrandom::fill, &RANDOM_FAILED, &mut [0; 32])
+        check(getrandom::fill, &RANDOM_FAILED)
     }
     fn random_failed(&self) -> bool {
         random_failed()
     }
+}
+
+/// Whether `source` can be drawn from. A source that failed once stays
+/// failed for the process: nothing clears `failed`, so a later start is
+/// refused here even when a fresh draw would succeed.
+fn check(
+    source: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+    failed: &AtomicBool,
+) -> io::Result<()> {
+    if failed.load(Ordering::Acquire) {
+        return Err(io::Error::other("random source unavailable"));
+    }
+    draw(source, failed, &mut [0; 32])
 }
 
 /// One draw from `source`. A failure is recorded before it is returned,

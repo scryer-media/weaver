@@ -114,7 +114,7 @@ async fn tunneled(
             let mut body: [u8; 1028] = data.payload.try_into().unwrap();
             pool.receive(
                 &Lab,
-                replay.keyed(&mut Lab),
+                replay.keyed(&mut Lab).unwrap(),
                 link,
                 &mut body,
                 |owner, id, msg| {

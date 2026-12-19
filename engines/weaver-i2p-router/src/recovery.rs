@@ -130,6 +130,8 @@ pub enum Error {
     Worker,
     #[error("restore requires a new run and an empty router directory")]
     Restore,
+    #[error("random source unavailable")]
+    Random,
     #[error(transparent)]
     Budget(#[from] crate::budget::Error),
     #[error(transparent)]

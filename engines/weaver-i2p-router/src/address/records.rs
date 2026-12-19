@@ -33,15 +33,20 @@ impl Keys {
         let mut padding = [0; 352];
         env.fill(&mut signing[..]);
         env.fill(&mut padding);
+        let mut secrets = Zeroizing::new([[0; 32]; 2]);
+        for secret in secrets.iter_mut() {
+            env.fill(secret);
+        }
+        // A destination from a failed draw is never built or published.
+        if env.random_failed() {
+            return Err(Error::Random);
+        }
         let destination = Bytes::copy_from_slice(
             &lease::destination(&signing, &padding).map_err(|_| Error::Down)?,
         );
         let hash = crate::names::destination(&destination)?;
-        let mut secret = Zeroizing::new([0; 32]);
-        env.fill(&mut secret[..]);
-        let classic = X25519::new(&secret).map_err(|_| Error::Down)?;
-        env.fill(&mut secret[..]);
-        let hybrid = X25519::new(&secret).map_err(|_| Error::Down)?;
+        let classic = X25519::new(&secrets[0]).map_err(|_| Error::Down)?;
+        let hybrid = X25519::new(&secrets[1]).map_err(|_| Error::Down)?;
         Ok(Self {
             signing,
             destination,
@@ -315,6 +320,13 @@ impl Cache {
         self.rows.insert(hash, peer);
         self.peak = self.peak.max(self.rows.len());
     }
+}
+
+#[test]
+fn a_destination_from_a_failed_draw_is_never_built() {
+    let env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(74);
+    let mut failed = crate::sim::Failed(env);
+    assert!(matches!(Keys::generate(&mut failed), Err(Error::Random)));
 }
 
 #[test]

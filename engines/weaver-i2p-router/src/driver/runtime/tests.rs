@@ -210,11 +210,25 @@ async fn relay_stays_bound_through_wind_down_while_hidden_router_goes_idle() {
     }
 }
 
-/// An environment whose random source fails once `failed` is set.
+/// An environment whose random source fails once `failed` is set, or
+/// on its next draw while `fail_next` is set.
 #[derive(Clone)]
 struct Sourceless {
     clock: Clock,
     failed: Arc<std::sync::atomic::AtomicBool>,
+    fail_next: Arc<std::sync::atomic::AtomicBool>,
+    draws: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Sourceless {
+    fn new(clock: Clock, failed: bool) -> Self {
+        Self {
+            clock,
+            failed: Arc::new(failed.into()),
+            fail_next: Arc::default(),
+            draws: Arc::default(),
+        }
+    }
 }
 impl Env for Sourceless {
     fn now(&self) -> Instant {
@@ -224,6 +238,11 @@ impl Env for Sourceless {
         self.clock.wall()
     }
     fn fill(&mut self, out: &mut [u8]) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.draws.fetch_add(1, Relaxed);
+        if self.fail_next.swap(false, Relaxed) {
+            self.failed.store(true, Relaxed);
+        }
         if self.random_failed() {
             out.fill(0);
         } else {
@@ -247,10 +266,7 @@ async fn a_failed_random_source_stops_the_router_with_its_own_error_and_no_panic
     let store = Arc::new(recovery::tests::Fake::default());
     let (_, clock, net, configured) =
         fixture_with_store(Arc::new(Held::default()), true, store.clone());
-    let env = Sourceless {
-        clock,
-        failed: Arc::new(true.into()),
-    };
+    let env = Sourceless::new(clock, true);
     assert!(matches!(
         configured.serve(env, vec![]).await,
         Err(Error::Random)
@@ -261,11 +277,8 @@ async fn a_failed_random_source_stops_the_router_with_its_own_error_and_no_panic
     // Failing later: the next turn stops the generation.
     let port = Arc::new(Held::default());
     let (_, clock, net, configured) = configured_fixture(port.clone(), true);
-    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let env = Sourceless {
-        clock,
-        failed: failed.clone(),
-    };
+    let env = Sourceless::new(clock, false);
+    let failed = env.failed.clone();
     let signer = Signer::new("fixture".into(), [255; 512]).unwrap();
     let control = configured.serve(env, vec![signer]).await.unwrap();
     let mut status = control.diagnostics();
@@ -277,6 +290,39 @@ async fn a_failed_random_source_stops_the_router_with_its_own_error_and_no_panic
         .await
         .unwrap();
     assert!(matches!(control.shutdown().await, Err(Error::Random)));
+    assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
+}
+
+#[tokio::test]
+async fn a_source_that_fails_on_the_identity_draw_commits_nothing_and_stays_refused() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let store = Arc::new(recovery::tests::Fake::default());
+    let (_, clock, net, configured) =
+        fixture_with_store(Arc::new(Held::default()), true, store.clone());
+    let env = Sourceless::new(clock.clone(), false);
+    // The check passes; the first draw after it, the identity's, fails.
+    env.fail_next.store(true, Relaxed);
+    let failure = configured.serve(env.clone(), vec![]).await.err().unwrap();
+    assert!(matches!(failure, Error::Storage(recovery::Error::Random)));
+    assert_eq!(
+        State::failure(&failure),
+        State::Blocked(Reason::RandomUnavailable)
+    );
+    assert!(env.random_failed());
+    assert!(store.load_identity().await.unwrap().is_none());
+    assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
+
+    // A second start in the same process is refused at the check: nothing
+    // is drawn, bound or committed.
+    let (_, _, net, configured) =
+        fixture_with_store(Arc::new(Held::default()), true, store.clone());
+    let drawn = env.draws.load(Relaxed);
+    assert!(matches!(
+        configured.serve(env.clone(), vec![]).await,
+        Err(Error::Random)
+    ));
+    assert_eq!(env.draws.load(Relaxed), drawn);
+    assert!(store.load_identity().await.unwrap().is_none());
     assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
 }
 

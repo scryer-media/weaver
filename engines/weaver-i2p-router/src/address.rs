@@ -45,6 +45,8 @@ pub enum Error {
     Unreachable,
     #[error("I2P listener unavailable")]
     Listener,
+    #[error("random source unavailable")]
+    Random,
     #[error(transparent)]
     Name(#[from] names::Error),
 }

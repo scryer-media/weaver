@@ -215,7 +215,7 @@ fn shape(value: linked::address::Shape) -> Shape {
 fn error(value: address::Error) -> Error {
     match value {
         address::Error::Busy => Error::Busy,
-        address::Error::Down => Error::Down,
+        address::Error::Down | address::Error::Random => Error::Down,
         address::Error::Settings => Error::Settings,
         address::Error::Listener => Error::Listener,
         address::Error::Unreachable => Error::Unreachable,

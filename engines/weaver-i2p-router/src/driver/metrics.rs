@@ -81,7 +81,9 @@ pub enum Reason {
     UnreadableIdentity,
     NoTransport,
     Storage,
-    /// The operating system's random source failed a draw.
+    /// The operating system's random source failed a draw. The source is
+    /// the process's and a failed one stays failed: nothing clears it, so
+    /// every later start is refused until the process restarts.
     RandomUnavailable,
 }
 

@@ -333,12 +333,18 @@ fn a_relayed_packet_and_the_same_body_at_an_own_endpoint_are_independent() {
     .unwrap();
     let body: [u8; 1024] = payload[4..].try_into().unwrap();
     let now = env.now();
-    assert_eq!(endpoints.keyed(&mut env).packet(now, &body), Ok(()));
+    assert_eq!(
+        endpoints.keyed(&mut env).unwrap().packet(now, &body),
+        Ok(())
+    );
     // Seen first at an own endpoint, a body is still relayed once.
     let mut other: [u8; 1028] = std::array::from_fn(|i| i as u8);
     other[..4].copy_from_slice(&8u32.to_be_bytes());
     let body: [u8; 1024] = other[4..].try_into().unwrap();
-    assert_eq!(endpoints.keyed(&mut env).packet(now, &body), Ok(()));
+    assert_eq!(
+        endpoints.keyed(&mut env).unwrap().packet(now, &body),
+        Ok(())
+    );
     let relayed = |data: &mut Data, env: &mut SimEnv| {
         data.process(
             env,
@@ -350,7 +356,7 @@ fn a_relayed_packet_and_the_same_body_at_an_own_endpoint_are_independent() {
     // Each filter still refuses its own repeat.
     assert!(matches!(relayed(&mut data, &mut env), Err(Error::Replay)));
     assert_eq!(
-        endpoints.keyed(&mut env).packet(now, &body),
+        endpoints.keyed(&mut env).unwrap().packet(now, &body),
         Err(replay::Refused::Replay)
     );
 }
