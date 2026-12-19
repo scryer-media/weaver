@@ -470,6 +470,9 @@ mod dial_error_tests {
 
     #[async_trait::async_trait]
     impl Dialer for FullRoute {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &weaver_tunnel::pipe::Target,

@@ -2487,6 +2487,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Carrying {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
@@ -2681,6 +2684,9 @@ mod tests {
     }
     #[async_trait::async_trait]
     impl Dialer for Accepting {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
@@ -3176,6 +3182,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for ForwardingLeg {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
@@ -3356,6 +3365,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Naming {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,

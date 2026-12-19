@@ -161,6 +161,9 @@ impl ServerProbe {
 }
 #[async_trait::async_trait]
 impl Dialer for ServerProbe {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.inner).i2p()
+    }
     async fn prepare(&self) -> Result<(), DialError> {
         self.inner.prepare().await
     }

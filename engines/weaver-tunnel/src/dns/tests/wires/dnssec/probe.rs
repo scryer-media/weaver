@@ -254,6 +254,9 @@ impl AsyncWrite for Holding {
 
 #[async_trait::async_trait]
 impl Dialer for Shared {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, purpose: &crate::pipe::Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.sockets
             .room(
@@ -333,6 +336,9 @@ struct Refusing {
 
 #[async_trait::async_trait]
 impl Dialer for Refusing {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _target: &Target) -> Result<crate::pipe::Dialed, DialError> {
         self.dials.fetch_add(1, Ordering::Relaxed);
         Err(DialError::AtCapacity(vec![self.freed.clone()].into()))
@@ -357,6 +363,9 @@ struct FreesOnRefusal {
 
 #[async_trait::async_trait]
 impl Dialer for FreesOnRefusal {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _target: &Target) -> Result<crate::pipe::Dialed, DialError> {
         match self.dials.fetch_add(1, Ordering::Relaxed) {
             0 => Err(DialError::AtCapacity(vec![self.freed.clone()].into())),
@@ -385,6 +394,9 @@ struct FreshSignals {
 
 #[async_trait::async_trait]
 impl Dialer for FreshSignals {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _target: &Target) -> Result<crate::pipe::Dialed, DialError> {
         let dials = self.dials.fetch_add(1, Ordering::Relaxed) + 1;
         assert!(dials <= 100, "dialled {dials} times");
@@ -409,6 +421,9 @@ struct NamesFive {
 
 #[async_trait::async_trait]
 impl Dialer for NamesFive {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _target: &Target) -> Result<crate::pipe::Dialed, DialError> {
         let mut named = self.named.lock().unwrap();
         if named.len() == 5 {

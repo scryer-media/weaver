@@ -499,6 +499,9 @@ async fn unused_session_is_kept_until_live_streams_allow_retirement() {
     struct Busy(std::sync::Arc<std::sync::atomic::AtomicBool>);
     #[async_trait::async_trait]
     impl Dialer for Busy {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
             unreachable!()
         }
@@ -646,6 +649,9 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
 struct FatalMember;
 #[async_trait::async_trait]
 impl Dialer for FatalMember {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn prepare(&self) -> Result<(), DialError> {
         Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
             "host key changed".into(),
@@ -666,6 +672,9 @@ impl Dialer for FatalMember {
 struct UnreachableMember;
 #[async_trait::async_trait]
 impl Dialer for UnreachableMember {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         Err(DialError::Egress(std::io::Error::other("no route to host")))
     }

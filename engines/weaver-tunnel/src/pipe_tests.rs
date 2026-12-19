@@ -423,6 +423,9 @@ struct Answered {
 }
 #[async_trait::async_trait]
 impl Dialer for Answered {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         let (near, mut far) = tokio::io::duplex(1024);
         let reply = *self.reply.lock().unwrap();
@@ -880,6 +883,9 @@ struct Failure {
 }
 #[async_trait::async_trait]
 impl Dialer for Failure {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.fatal {
@@ -1129,6 +1135,9 @@ async fn saturated_fallback_reports_every_capacity_release_source() {
     }
     #[async_trait::async_trait]
     impl Dialer for Capacity {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         fn has_capacity(&self) -> bool {
             self.available.load(Ordering::Acquire)
         }
@@ -1247,6 +1256,9 @@ impl OwnNaming {
 }
 #[async_trait::async_trait]
 impl Dialer for OwnNaming {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dialled.lock().unwrap().push(target.clone());
         if self.fails {
@@ -1787,6 +1799,9 @@ struct Mapped {
 }
 #[async_trait::async_trait]
 impl Dialer for Mapped {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.asked
             .lock()
@@ -2324,6 +2339,9 @@ struct SlowDns {
 }
 #[async_trait::async_trait]
 impl Dialer for SlowDns {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         let (near, mut far) = tokio::io::duplex(1024);
         let delay = self.delay;
@@ -2367,6 +2385,9 @@ struct Late {
 }
 #[async_trait::async_trait]
 impl Dialer for Late {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         let (near, mut far) = tokio::io::duplex(1024);
         let delay = self.delay;
@@ -2452,6 +2473,9 @@ impl crate::endpoint::DatagramTransport for NoPeers {
 }
 #[async_trait::async_trait]
 impl Dialer for Carrying {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         Err(DialError::Skipped("carries datagrams only".into()))
     }
@@ -2487,6 +2511,9 @@ async fn a_ladder_carries_the_datagrams_of_the_rung_a_dial_would_try() {
 struct Full(proxy_tunnels::SlotFreed);
 #[async_trait::async_trait]
 impl Dialer for Full {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         Err(DialError::hop(
             1,
@@ -2522,6 +2549,9 @@ impl Counting {
 }
 #[async_trait::async_trait]
 impl Dialer for Counting {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        Arc::clone(&self.inner).i2p()
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.dial(target).await
@@ -2543,6 +2573,9 @@ struct Filling {
 }
 #[async_trait::async_trait]
 impl Dialer for Filling {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        Arc::clone(&self.inner).i2p()
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         if self.full.load(std::sync::atomic::Ordering::SeqCst) {
             return Full(self.freed.clone()).dial(target).await;
@@ -2561,6 +2594,9 @@ impl Dialer for Filling {
 struct Down;
 #[async_trait::async_trait]
 impl Dialer for Down {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         Err(DialError::Egress(io::Error::other("path down")))
     }
@@ -4098,6 +4134,9 @@ struct RecordsPurpose(Mutex<Vec<Purpose>>);
 
 #[async_trait::async_trait]
 impl Dialer for RecordsPurpose {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         if SocketClass::of(purpose) == SocketClass::Reserve {
             Err(Vec::new())
@@ -4155,6 +4194,9 @@ async fn a_chained_dial_takes_its_own_share_of_the_tunnel_beneath() {
 struct Roomy(Option<Arc<Notify>>);
 #[async_trait::async_trait]
 impl Dialer for Roomy {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, _: &Purpose) -> Result<(), Vec<Arc<Notify>>> {
         self.0.clone().map_or(Ok(()), |freed| Err(vec![freed]))
     }
@@ -4833,6 +4875,9 @@ async fn a_direct_usenet_dial_is_not_sized_by_the_profile() {
 struct Listening(SocketAddr);
 #[async_trait::async_trait]
 impl Dialer for Listening {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let mut dialed = bottom().dial(target).await?;
         dialed.path.proxies = vec![9];
@@ -5023,6 +5068,9 @@ async fn a_lookup_through_a_proxy_quiet_from_the_start_is_the_hops() {
 struct Unanswering;
 #[async_trait::async_trait]
 impl Dialer for Unanswering {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         std::future::pending().await
     }

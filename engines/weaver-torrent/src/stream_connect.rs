@@ -962,6 +962,10 @@ mod tests {
     }
 
     impl SocketFactory for Room {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+            self.sockets.i2p()
+        }
+
         fn tcp_room(&self) -> crate::network::TcpRoom {
             if self.tcp {
                 crate::network::TcpRoom::Free
@@ -1054,6 +1058,10 @@ mod tests {
     }
 
     impl SocketFactory for FirstBindFails {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+            self.sockets.i2p()
+        }
+
         fn datagram_room(&self) -> bool {
             self.room.load(Ordering::Relaxed)
         }
@@ -1183,6 +1191,10 @@ mod tests {
     struct RefusesTcp(Arc<dyn SocketFactory>);
 
     impl SocketFactory for RefusesTcp {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+            self.0.i2p()
+        }
+
         fn connect_tcp<'a>(
             &'a self,
             _: SocketAddr,
@@ -1344,6 +1356,10 @@ mod tests {
     }
 
     impl SocketFactory for Watched {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+            self.sockets.i2p()
+        }
+
         fn connect_tcp<'a>(
             &'a self,
             addr: SocketAddr,
@@ -2047,6 +2063,10 @@ mod tests {
     }
 
     impl SocketFactory for Answering {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+            self.sockets.i2p()
+        }
+
         // An IPv4 connect ends as `answer` says; this route has no IPv6
         // route, so an IPv6 connect finds none, as the kernel's does.
         fn connect_tcp<'a>(

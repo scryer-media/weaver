@@ -481,6 +481,9 @@ struct Stage {
 }
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for Stage {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         _: &weaver_tunnel::pipe::Target,

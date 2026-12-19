@@ -227,6 +227,10 @@ impl crate::network::StreamListener for std::sync::Arc<Scripted> {
 }
 
 impl crate::network::SocketFactory for Scripted {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: std::net::SocketAddr,

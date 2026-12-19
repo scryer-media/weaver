@@ -103,9 +103,21 @@ impl ProbeSockets {
     pub(super) fn new(inner: Arc<dyn SocketFactory>, watched: Arc<Watched>) -> Self {
         Self { inner, watched }
     }
+
+    // `listener`, every peer it takes in counted.
+    fn watch(&self, listener: Box<dyn StreamListener>) -> Box<dyn StreamListener> {
+        Box::new(WatchedListener {
+            listener,
+            watched: self.watched.clone(),
+        })
+    }
 }
 
 impl SocketFactory for ProbeSockets {
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        self.inner.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -134,13 +146,16 @@ impl SocketFactory for ProbeSockets {
         &'a self,
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
-        Box::pin(async move {
-            let listener = self.inner.listen_tcp(addr).await?;
-            Ok(Box::new(WatchedListener {
-                listener,
-                watched: self.watched.clone(),
-            }) as Box<dyn StreamListener>)
-        })
+        Box::pin(async move { Ok(self.watch(self.inner.listen_tcp(addr).await?)) })
+    }
+
+    // The leg's own peer listener, the one a port its transport forwards
+    // reaches, as the route's session listens on.
+    fn listen_peers_tcp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
+        Box::pin(async move { Ok(self.watch(self.inner.listen_peers_tcp(addr).await?)) })
     }
 
     fn bind_udp<'a>(
@@ -156,6 +171,21 @@ impl SocketFactory for ProbeSockets {
         receive_buffer: usize,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
         self.inner.bind_utp(addr, receive_buffer)
+    }
+
+    fn source_toward(&self, to: SocketAddr) -> Option<io::Result<std::net::IpAddr>> {
+        self.inner.source_toward(to)
+    }
+
+    fn ipv6_sources(&self) -> Option<io::Result<weaver_torrent::Ipv6Sources>> {
+        self.inner.ipv6_sources()
+    }
+
+    fn gateway_socket<'a>(
+        &'a self,
+        local: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        self.inner.gateway_socket(local)
     }
 }
 
@@ -556,6 +586,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Path {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
             Err(DialError::Skipped("names only".into()))
         }

@@ -724,6 +724,10 @@ impl HeldUdp {
 }
 
 impl crate::network::SocketFactory for HeldUdp {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,

@@ -278,6 +278,10 @@ struct NoI2p {
 }
 
 impl SocketFactory for NoI2p {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,

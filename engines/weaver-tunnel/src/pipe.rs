@@ -1006,10 +1006,10 @@ pub trait Dialer: Send + Sync {
         None
     }
     // The I2P leg a dial through this stage ends at, when it ends at one:
-    // the hop at the top of its path, as `inbound` finds it.
-    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
-        None
-    }
+    // the hop at the top of its path, as `inbound` finds it. Every stage
+    // says: a stage that wraps another answers as it does, so no wrapper
+    // drops the leg's I2P.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>>;
     // A datagram socket a direct leg's consumer sends from itself, bound on
     // this stage's egress at `local`'s port. Only an egress binds one: past
     // a proxy, the consumer's datagrams ride the stage.
@@ -1231,6 +1231,10 @@ impl UdpSocketFactory for Egress {
 
 #[async_trait::async_trait]
 impl Dialer for Egress {
+    // An egress is no I2P leg.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
         let endpoint = matches!(target.purpose, Purpose::ProxyEndpoint { .. });
@@ -1435,6 +1439,10 @@ impl TransportHop {
 
 #[async_trait::async_trait]
 impl Dialer for TransportHop {
+    // A dial through a proxy hop ends at the proxy, as `inbound` finds no listener here.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let endpoint = Target {
             host: self.spec.host.clone(),

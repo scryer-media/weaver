@@ -27,6 +27,10 @@ use crate::{
 struct LoopbackUdpOnly;
 
 impl SocketFactory for LoopbackUdpOnly {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,

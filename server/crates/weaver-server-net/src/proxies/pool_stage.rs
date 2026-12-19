@@ -1054,6 +1054,9 @@ impl MemberLease {
 }
 #[async_trait::async_trait]
 impl Dialer for MemberLease {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
+        Arc::clone(&self.member.dialer).i2p()
+    }
     fn report_request(&self, error: Option<&DialError>) {
         self.state.record(&self.member, |plan| {
             let now = Instant::now().into_std();
@@ -1243,6 +1246,10 @@ impl Drop for PoolStage {
 }
 #[async_trait::async_trait]
 impl Dialer for PoolStage {
+    // Each dial picks a member, so no one I2P leg is reached; a torrent pins its member, and `MemberPin` answers for it.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
+        None
+    }
     fn over_limit_cleared(&self) {
         self.state
             .plan

@@ -36,6 +36,9 @@ struct Leg {
 
 #[async_trait::async_trait]
 impl Dialer for Leg {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dialed.lock().unwrap().push(target.clone());
         let stream = tokio::net::TcpStream::connect(self.exit)
@@ -187,6 +190,9 @@ impl OwnNaming {
 
 #[async_trait::async_trait]
 impl Dialer for OwnNaming {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dialed.lock().unwrap().push(target.clone());
         let Some(exit) = self.exit else {

@@ -51,6 +51,9 @@ struct GatedTunnel {
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for GatedTunnel {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.inner).i2p()
+    }
     async fn dial(
         &self,
         target: &weaver_tunnel::pipe::Target,

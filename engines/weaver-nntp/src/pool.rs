@@ -2828,6 +2828,9 @@ mod tests {
         }
         #[async_trait::async_trait]
         impl Dialer for Probe {
+            fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+                None
+            }
             fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
                 Some(self.targets.subscribe())
             }
@@ -2914,6 +2917,9 @@ mod tests {
         }
         #[async_trait::async_trait]
         impl Dialer for Probe {
+            fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+                None
+            }
             fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
                 Some(self.targets.subscribe())
             }
@@ -3047,6 +3053,9 @@ mod tests {
         }
         #[async_trait::async_trait]
         impl Dialer for Counting {
+            fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+                None
+            }
             fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
                 Some(self.targets.subscribe())
             }
@@ -3133,6 +3142,9 @@ mod tests {
         }
         #[async_trait::async_trait]
         impl Dialer for Full {
+            fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+                None
+            }
             fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
                 Some(self.targets.subscribe())
             }
@@ -3217,6 +3229,9 @@ mod tests {
         }
         #[async_trait::async_trait]
         impl Dialer for Refusing {
+            fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+                None
+            }
             fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
                 Some(self.targets.subscribe())
             }
@@ -4909,6 +4924,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl weaver_tunnel::pipe::Dialer for HearsClearing {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &weaver_tunnel::pipe::Target,
@@ -5071,6 +5089,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl weaver_tunnel::pipe::Dialer for RefusingProbe {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
             Some(self.targets.subscribe())
         }

@@ -19,7 +19,7 @@ use crate::{
     torrents::{
         identity::IDENTITY,
         net::LegKind,
-        sessions::{Routes, Sessions},
+        sessions::{RoutePlan, Routes, Sessions},
     },
 };
 
@@ -98,6 +98,7 @@ struct I2pSide {
     sessions: Arc<Sessions>,
     network: Arc<NetworkRuntime>,
     session: Arc<weaver_torrent::Session>,
+    plan: RoutePlan,
     _dir: tempfile::TempDir,
 }
 
@@ -139,6 +140,7 @@ async fn i2p_side(bridge: std::net::SocketAddr) -> I2pSide {
         sessions,
         network,
         session,
+        plan,
         _dir: dir,
     }
 }
@@ -386,6 +388,101 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
         side.sessions.stop_all().await;
         side.network.shutdown().await;
     }
+    serving.abort();
+    tracker.shutdown().await;
+}
+
+// A torrent added as the torrents service adds one, naming by its route's
+// profile, announces to its tracker on I2P over the route's I2P hop and
+// takes the tracker's answer: the route's own naming keeps the leg's I2P.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_naming_by_its_route_announces_to_its_i2p_tracker() {
+    use weaver_torrent::{AddTorrent, AddTorrentOptions, CreateTorrentOptions};
+    use weaver_tunnel::TunnelProvider;
+
+    let bridge = SamBridgeDouble::new();
+    let port = bridge.listen().await;
+    let tracker = I2pTunnelProvider::new(
+        SamBridge {
+            host: "127.0.0.1".into(),
+            port: 7656,
+        },
+        I2pSessionOptions::default(),
+        bridge.transport(),
+    );
+    tracker.prepare().await.unwrap();
+    bridge.add_name("tracker.i2p", tracker.local_destination().unwrap());
+    let announced = Arc::new(tokio::sync::watch::Sender::new(Vec::new()));
+    let serving = serve_tracker(
+        I2pLeg::listen(&tracker).await.unwrap(),
+        Arc::clone(&announced),
+    );
+
+    let content = tempfile::tempdir().unwrap();
+    let file = content.path().join("payload.bin");
+    std::fs::write(&file, vec![7u8; 3 * 16 * 1024]).unwrap();
+    let created = weaver_torrent::create_torrent(
+        weaver_torrent::SourceReads::InOrder,
+        &file,
+        CreateTorrentOptions {
+            format: weaver_torrent::TorrentFormat::V1,
+            meta: weaver_torrent::TorrentMeta {
+                trackers: vec![vec!["http://tracker.i2p/announce".into()]],
+                ..Default::default()
+            },
+            piece_length: Some(16 * 1024),
+            ..Default::default()
+        },
+        &weaver_torrent::spawn_utils::BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap();
+
+    let side = i2p_side(port.addr).await;
+    let names = side.sessions.torrent_names(&side.plan, &side.session).await;
+    let fetched = tempfile::tempdir().unwrap();
+    let handle = side
+        .session
+        .add_torrent(
+            AddTorrent::from_bytes(created.torrent_bytes()),
+            Some(AddTorrentOptions {
+                output_folder: Some(fetched.path().display().to_string()),
+                naming: Some(names.naming()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+
+    let status = loop {
+        if let Some(status) = handle.tracker_status() {
+            break status;
+        }
+        tokio::task::yield_now().await;
+    };
+    let rows = status
+        .subscribe()
+        .wait_for(|rows| rows.iter().any(|row| row.last.is_some()))
+        .await
+        .unwrap()
+        .clone();
+    let answered = rows[0].last.clone().unwrap().result;
+    assert!(
+        answered.is_ok(),
+        "{:?}",
+        answered.err().map(|error| (error.kind, error.message))
+    );
+    assert_eq!(ip_attempts(&side.session), 0);
+    bridge.state(|state| {
+        assert!(state.commands().iter().any(|line| {
+            line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=tracker.i2p")
+        }));
+    });
+
+    side.sessions.stop_all().await;
+    side.network.shutdown().await;
     serving.abort();
     tracker.shutdown().await;
 }

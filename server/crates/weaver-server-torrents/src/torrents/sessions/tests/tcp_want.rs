@@ -34,6 +34,10 @@ struct TunnelRoute {
 }
 
 impl SocketFactory for TunnelRoute {
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        self.kernel.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,

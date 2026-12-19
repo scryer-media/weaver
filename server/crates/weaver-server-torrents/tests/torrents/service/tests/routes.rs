@@ -1041,6 +1041,10 @@ struct Watched {
 }
 
 impl weaver_torrent::SocketFactory for Watched {
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: std::net::SocketAddr,

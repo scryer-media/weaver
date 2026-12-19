@@ -18,6 +18,9 @@ struct Scripted {
 }
 #[async_trait::async_trait]
 impl Dialer for Scripted {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, _: &Purpose) -> Result<(), Vec<Arc<Notify>>> {
         match &*self.full.lock().unwrap() {
             Some(freed) => Err(vec![freed.clone()]),
@@ -580,6 +583,9 @@ impl OwnNaming {
 }
 #[async_trait::async_trait]
 impl Dialer for OwnNaming {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dialled.lock().unwrap().push(target.addresses.clone());
         let (stream, _) = tokio::io::duplex(64);

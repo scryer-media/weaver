@@ -197,10 +197,9 @@ pub trait SocketFactory: Send + Sync + 'static {
 
     /// The I2P endpoint of this route: the session's I2P peers are dialled
     /// and accepted through it, and the engine reaches I2P no other way.
-    /// None for a route with no I2P.
-    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
-        None
-    }
+    /// None for a route with no I2P. Every factory says: one that wraps
+    /// another answers as it does, so no wrapper drops the route's I2P.
+    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>>;
 
     /// A datagram socket bound at `local` on the network the gateway is
     /// reached on: the one a port mapper asks the gateway from. A route with
@@ -790,6 +789,11 @@ fn bind_pair<T>(
 }
 
 impl SocketFactory for KernelSockets {
+    // The host's own sockets reach no I2P.
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,

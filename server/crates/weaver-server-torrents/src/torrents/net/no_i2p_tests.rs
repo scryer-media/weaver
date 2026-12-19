@@ -23,6 +23,9 @@ struct Counted {
 
 #[async_trait::async_trait]
 impl Dialer for Counted {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     fn budget(&self) -> std::time::Duration {
         std::time::Duration::from_secs(30)
     }

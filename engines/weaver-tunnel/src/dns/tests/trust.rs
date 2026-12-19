@@ -47,6 +47,9 @@ pub(super) const PROXY: u32 = 7;
 
 #[async_trait::async_trait]
 impl Dialer for Through<'_> {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let server = DnsServer {
             address: SocketAddr::new(target.addresses[0], target.port),

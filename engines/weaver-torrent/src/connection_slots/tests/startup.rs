@@ -31,6 +31,10 @@ struct GatedSslSockets {
 }
 
 impl SocketFactory for GatedSslSockets {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        self.kernel.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
