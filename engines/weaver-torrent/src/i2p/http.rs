@@ -25,11 +25,12 @@ use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Request, StatusCode, Uri};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use url::Url;
 use weaver_tunnel::i2p::session::Fault;
 use weaver_tunnel::i2p::{I2pLeg, Peer};
-use weaver_tunnel::pipe::{DialError, DialedStream};
+use weaver_tunnel::pipe::DialError;
 
 use crate::core::net::Opened;
 
@@ -185,7 +186,7 @@ pub(crate) async fn get(
         .title_case_headers(title_case)
         .max_buf_size(HEAD_CAP)
         .max_headers(HEADERS)
-        .handshake::<_, NoBody>(Io(dialed.stream))
+        .handshake::<_, NoBody>(TokioIo::new(dialed.stream))
         .await
         .map_err(|error| HttpFault::Answer(Answer::of(&error)))?;
     let driver = Arc::new(Abort(tokio::spawn(async move {
@@ -208,7 +209,10 @@ pub(crate) async fn get(
         Some(encoding) => {
             head.headers.remove(header::CONTENT_ENCODING);
             head.headers.remove(header::CONTENT_LENGTH);
-            Bodied::Decoded(encoding.decoder(body))
+            Bodied::Decoded {
+                decoder: encoding.decoder(body),
+                buf: Vec::new(),
+            }
         }
     };
     Ok(I2pReply {
@@ -255,9 +259,13 @@ impl I2pReply {
     pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, HttpFault> {
         match &mut self.body {
             Bodied::Plain(body) => next_data(body).await,
-            Bodied::Decoded(decoder) => {
-                let mut buf = vec![0; READ];
-                let read = decoder.read(&mut buf).await.map_err(|error| {
+            Bodied::Decoded { decoder, buf } => {
+                // One buffer a body, taken at its first read and gone with it;
+                // each chunk is a copy of what was read into it.
+                if buf.is_empty() {
+                    buf.resize(READ, 0);
+                }
+                let read = decoder.read(buf).await.map_err(|error| {
                     HttpFault::Answer(
                         error
                             .get_ref()
@@ -269,8 +277,7 @@ impl I2pReply {
                 if read == 0 {
                     return Ok(None);
                 }
-                buf.truncate(read);
-                Ok(Some(Bytes::from(buf)))
+                Ok(Some(Bytes::copy_from_slice(&buf[..read])))
             }
         }
     }
@@ -294,7 +301,10 @@ async fn next_data(body: &mut Incoming) -> Result<Option<Bytes>, HttpFault> {
 
 enum Bodied {
     Plain(Incoming),
-    Decoded(Pin<Box<dyn AsyncRead + Send>>),
+    Decoded {
+        decoder: Pin<Box<dyn AsyncRead + Send>>,
+        buf: Vec<u8>,
+    },
 }
 
 // The encodings the route's client reads.
@@ -373,47 +383,6 @@ struct Abort(tokio::task::JoinHandle<()>);
 impl Drop for Abort {
     fn drop(&mut self) {
         self.0.abort();
-    }
-}
-
-// The stream as hyper reads and writes it.
-struct Io(DialedStream);
-
-impl hyper::rt::Read for Io {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        mut buf: hyper::rt::ReadBufCursor<'_>,
-    ) -> Poll<io::Result<()>> {
-        // SAFETY: the bytes `read` fills are initialised by the read before
-        // `advance` counts them, and none it leaves is read.
-        let filled = unsafe {
-            let mut read = ReadBuf::uninit(buf.as_mut());
-            match Pin::new(&mut self.0).poll_read(cx, &mut read) {
-                Poll::Ready(Ok(())) => read.filled().len(),
-                other => return other,
-            }
-        };
-        unsafe { buf.advance(filled) };
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl hyper::rt::Write for Io {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
 

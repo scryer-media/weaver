@@ -283,6 +283,50 @@ async fn an_answer_in_an_asked_encoding_is_read_decoded() {
     read.await.unwrap();
 }
 
+// A decoded body is read through one buffer it takes at its first read and
+// keeps to its end; each chunk is only the bytes that read gave.
+#[tokio::test]
+async fn a_decoded_body_reads_through_one_buffer() {
+    let plain: Vec<u8> = (0..4 * super::READ)
+        .map(|at| u8::try_from(at % 251).unwrap())
+        .collect();
+    let mut gzipped = Vec::new();
+    async_compression::tokio::bufread::GzipEncoder::new(&plain[..])
+        .read_to_end(&mut gzipped)
+        .await
+        .unwrap();
+    let answer = [
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            gzipped.len()
+        )
+        .into_bytes(),
+        gzipped,
+    ]
+    .concat();
+    let listener = listener().await;
+    let leg = Hosted::at(listener.local_addr().unwrap());
+    let read = heads(listener, vec![answer]);
+    let url = Url::parse("http://tracker.i2p/a").unwrap();
+    let mut reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    let held = |reply: &super::I2pReply| match &reply.body {
+        super::Bodied::Decoded { buf, .. } => (buf.as_ptr(), buf.capacity()),
+        super::Bodied::Plain(_) => panic!("the body is decoded"),
+    };
+    assert_eq!(held(&reply).1, 0);
+    let mut decoded = Vec::new();
+    let mut first = None;
+    while let Some(chunk) = reply.chunk().await.unwrap() {
+        assert!(chunk.len() <= super::READ);
+        decoded.extend_from_slice(&chunk);
+        let now = held(&reply);
+        assert_eq!(now.1, super::READ);
+        assert_eq!(*first.get_or_insert(now), now);
+    }
+    assert_eq!(decoded, plain);
+    read.await.unwrap();
+}
+
 // An answer whose head passes the cap is refused before it is parsed
 // whole, and one that is not HTTP is refused as such.
 #[tokio::test]

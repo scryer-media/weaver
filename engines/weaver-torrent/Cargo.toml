@@ -41,6 +41,7 @@ hex = { workspace = true }
 http = { workspace = true }
 httparse = { workspace = true }
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 indexmap = { workspace = true }
 memchr = { workspace = true }
 percent-encoding = { workspace = true }
