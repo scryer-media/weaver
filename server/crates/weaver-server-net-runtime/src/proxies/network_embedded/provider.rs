@@ -3,14 +3,14 @@
 
 //! Each session follows the running router and replaces its leg across generations.
 
-use super::{Instance, router, unavailable};
+use super::{Instance, Unavailable, router};
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tokio::sync::watch;
 use weaver_i2p_router::driver::{Reason, State};
-use weaver_tunnel::i2p::session::{Capabilities, Fault, Lost};
+use weaver_tunnel::i2p::session::{Capabilities, Fault};
 use weaver_tunnel::{
     TunnelError, TunnelProvider, TunnelStream,
     i2p::{BuiltInLeg, I2pLeg, I2pSessionOptions, Peer, SessionState},
@@ -80,24 +80,27 @@ impl Session {
 }
 
 impl Provider {
-    async fn leg(&self) -> Result<BuiltInLeg, TunnelError> {
+    async fn leg(&self) -> Result<BuiltInLeg, Unavailable> {
         let session = &*self.0;
         let instance = &session.instance;
         if session.closed.load(Ordering::Acquire) {
-            return Err(unavailable());
+            return Err(Unavailable::Closed);
         }
         instance.ensure(session.probing).await?;
         let running = instance.running.lock().expect("router run");
-        let run = running.as_ref().ok_or_else(unavailable)?;
-        let control = run.control.as_ref().ok_or_else(unavailable)?;
+        let run = running.as_ref().ok_or(Unavailable::NotRunning)?;
+        let control = run.control.as_ref().ok_or(Unavailable::NotRunning)?;
         // The driver waits for a source change without accepting addresses.
         // Do not enqueue a request that cannot complete in this generation.
         if control.diagnostics().borrow().state == State::Blocked(Reason::NeedsSources) {
-            return Err(unavailable());
+            return Err(Unavailable::Blocked(Reason::NeedsSources));
         }
         let mut slot = session.leg.lock().expect("router leg");
-        if session.closed.load(Ordering::Acquire) || instance.stopped.load(Ordering::Acquire) {
-            return Err(unavailable());
+        if session.closed.load(Ordering::Acquire) {
+            return Err(Unavailable::Closed);
+        }
+        if instance.stopped.load(Ordering::Acquire) {
+            return Err(Unavailable::Stopped);
         }
         let token = Arc::downgrade(&run.sockets);
         if let Some(binding) = slot.as_ref()
@@ -203,13 +206,43 @@ impl I2pLeg for Provider {
         if self.0.closed.load(Ordering::Acquire) {
             return Err(DialError::I2p(Fault::NoSession));
         }
-        self.leg().await.map_err(down)?.open(peer, port).await
+        self.leg()
+            .await
+            .map_err(|cause| DialError::I2p(cause.fault()))?
+            .open(peer, port)
+            .await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         I2pLeg::listen(&self.leg().await?).await
     }
 }
-// No router is running to open the stream on.
-fn down(_: TunnelError) -> DialError {
-    DialError::I2p(Fault::Lost(Lost::RouterDown))
+
+#[cfg(test)]
+mod tests {
+    use super::Unavailable;
+    use weaver_i2p_router::driver::Reason;
+    use weaver_tunnel::i2p::session::{Fault, Lost};
+
+    // An open the built-in router cannot serve says why: a shut session has
+    // none, a router starting is not ready yet, a failed random source is
+    // that, and every other cause is a router that is not up.
+    #[test]
+    fn an_open_without_a_leg_answers_its_cause() {
+        let down = Fault::Lost(Lost::RouterDown);
+        for (cause, fault) in [
+            (Unavailable::Closed, Fault::NoSession),
+            (Unavailable::Starting, Fault::NotReady),
+            (
+                Unavailable::Blocked(Reason::RandomUnavailable),
+                Fault::Random,
+            ),
+            (Unavailable::Stopped, down),
+            (Unavailable::NotRunning, down),
+            (Unavailable::Failed, down),
+            (Unavailable::Blocked(Reason::NeedsSources), down),
+            (Unavailable::Blocked(Reason::Storage), down),
+        ] {
+            assert_eq!(cause.fault(), fault, "{cause:?}");
+        }
+    }
 }

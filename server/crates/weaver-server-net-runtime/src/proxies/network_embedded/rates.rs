@@ -7,7 +7,7 @@
 use super::super::{
     Bandwidth, Configuration, I2pMode, NetworkRuntime, ProxiesNetworkPersistenceQueries,
 };
-use super::{Instance, NetDb, Route, unavailable};
+use super::{Instance, NetDb, Route, Unavailable};
 use std::sync::Weak;
 #[cfg(feature = "test-support")]
 use tokio::sync::watch;
@@ -15,7 +15,6 @@ use weaver_i2p_router::driver::{self, Reason};
 use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
 use weaver_server_db::persistence::i2p::Settings;
 use weaver_server_net::bandwidth::limits::{ClassRates, tighter};
-use weaver_tunnel::TunnelError;
 
 #[derive(Default)]
 pub(super) struct Global {
@@ -84,10 +83,10 @@ impl Instance {
     pub(super) async fn effective_limits(
         &self,
         settings: Settings,
-    ) -> Result<driver::Settings, TunnelError> {
+    ) -> Result<driver::Settings, Unavailable> {
         let r = &self.route;
         let mut config = settings.router;
-        let cap = |rate: Option<u64>| -> Result<Option<u32>, TunnelError> {
+        let cap = |rate: Option<u64>| -> Result<Option<u32>, Unavailable> {
             rate.map(|bytes| {
                 let kib = (bytes / 1024).min(10_000_000) as u32;
                 (kib >= 5)
@@ -109,7 +108,7 @@ impl Instance {
         Ok(config)
     }
 
-    async fn global_rates(&self) -> Result<ClassRates, TunnelError> {
+    async fn global_rates(&self) -> Result<ClassRates, Unavailable> {
         if let Some(rates) = self.global.lock().expect("router bandwidth").rates() {
             return Ok(rates);
         }
@@ -126,7 +125,7 @@ impl Instance {
 
     // Called under the start lock. A replacement cannot inherit an
     // acknowledgement meant for the previous generation.
-    pub(super) async fn update_limits(&self, edit: Option<Settings>) -> Result<(), TunnelError> {
+    pub(super) async fn update_limits(&self, edit: Option<Settings>) -> Result<(), Unavailable> {
         if !self.live() {
             return Ok(());
         }
@@ -159,7 +158,7 @@ impl Instance {
                 .and_then(|run| run.control.as_ref())
                 .map(|control| control.apply(config));
             if let Some(apply) = update {
-                apply.await.map_err(|_| unavailable())?;
+                apply.await.map_err(|_| Unavailable::Failed)?;
             }
         }
         if let Some(run) = self.running.lock().expect("router run").as_mut() {

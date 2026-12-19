@@ -3,7 +3,7 @@
 
 //! Start one generation on demand and retain the writer permit until shutdown.
 
-use super::{Instance, Running, rates::driver_config, router, storage_handle, unavailable};
+use super::{Instance, Running, Unavailable, rates::driver_config, router, storage_handle};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -15,7 +15,6 @@ use weaver_i2p_router::{
     names,
 };
 use weaver_server_db::persistence::i2p::{NameTarget, Settings};
-use weaver_tunnel::TunnelError;
 
 // A cancelled consumer may disappear while activation is inside the store.
 // Revoke the leg immediately. The driver retains the generation permit until
@@ -90,15 +89,15 @@ impl Instance {
         false
     }
 
-    pub(super) async fn ensure(self: &Arc<Self>, probing: bool) -> Result<(), TunnelError> {
+    pub(super) async fn ensure(self: &Arc<Self>, probing: bool) -> Result<(), Unavailable> {
         if self.stopped.load(Ordering::Acquire) {
-            return Err(unavailable());
+            return Err(Unavailable::Stopped);
         }
         if self.live() {
             return Ok(());
         }
         if probing {
-            return Err(unavailable());
+            return Err(Unavailable::NotRunning);
         }
         let _start = self.starting.lock().await;
         if self.live() {
@@ -117,23 +116,23 @@ impl Instance {
         Ok(())
     }
 
-    pub(super) fn blocked(&self, reason: Reason) -> TunnelError {
+    pub(super) fn blocked(&self, reason: Reason) -> Unavailable {
         *self.state.lock().expect("router state") = State::Blocked(reason);
-        unavailable()
+        Unavailable::Blocked(reason)
     }
 
-    async fn start(&self) -> Result<Running, TunnelError> {
+    async fn start(&self) -> Result<Running, Unavailable> {
         if self.stopped.load(Ordering::Acquire) {
-            return Err(unavailable());
+            return Err(Unavailable::Stopped);
         }
         static GENERATION: AtomicU64 = AtomicU64::new(1);
         let permit = self
             .gate
             .clone()
             .try_acquire_owned()
-            .map_err(|_| unavailable())?;
+            .map_err(|_| Unavailable::Starting)?;
         if self.stopped.load(Ordering::Acquire) {
-            return Err(unavailable());
+            return Err(Unavailable::Stopped);
         }
         // A failed delete must never bring the old identity or state back.
         // Check under the same permit that fenced the reset transaction.
@@ -193,7 +192,7 @@ impl Instance {
         )
         .map_err(|e| {
             *self.state.lock().expect("router state") = State::failure(&e);
-            unavailable()
+            Unavailable::Failed
         })?;
         let mut entries = Vec::<NameTarget>::new();
         loop {
@@ -209,7 +208,7 @@ impl Instance {
         }
         *self.sockets.lock().expect("router sockets") = Arc::downgrade(&sockets);
         if self.stopped.load(Ordering::Acquire) {
-            return Err(unavailable());
+            return Err(Unavailable::Stopped);
         }
         let mut activation = Activation(Some(&sockets));
         let events = Arc::new(router::events::Events::new());
@@ -222,7 +221,7 @@ impl Instance {
             .await
             .map_err(|e| {
                 *self.state.lock().expect("router state") = State::failure(&e);
-                TunnelError::Engine(e.to_string())
+                Unavailable::Failed
             })?;
         let mut names = control
             .handle()
@@ -234,7 +233,7 @@ impl Instance {
                 .map_err(|_| self.blocked(Reason::Storage))?;
         }
         if self.stopped.load(Ordering::Acquire) {
-            return Err(unavailable());
+            return Err(Unavailable::Stopped);
         }
         activation.0 = None;
         drop(activation);
