@@ -12,7 +12,10 @@ pub use crate::{
     driver::metrics::{Discard, FirstFragment, Ssu2Discard},
     recovery::Decline,
 };
-pub use weaver_i2p_proto::termination::Termination;
+pub use weaver_i2p_proto::{
+    session::{LeaseSetType, Missed, Refusal as LeaseRefusal},
+    termination::Termination,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -496,6 +499,38 @@ pub enum LeaseSet {
     PeerUpdated {
         source: LeaseSource,
     },
+    /// A lookup of a peer's lease set ended.
+    Lookup(LeaseLookup),
+}
+
+/// How a lookup of a peer's lease set ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookupEnd {
+    Found,
+    /// It ended without a usable lease set, for this cause.
+    Missed(Missed),
+    /// No tunnel was there to send it through.
+    NoTunnels,
+    /// It was not sent: lookups for the peer missed three times within two
+    /// minutes, the last for this cause.
+    Cached(Missed),
+}
+
+/// One lookup of a peer's lease set, from its request to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseLookup {
+    pub end: LookupEnd,
+    /// From the request to the end.
+    pub ms: u32,
+    /// Floodfills asked.
+    pub asked: u8,
+    /// Floodfills among them that another floodfill named.
+    pub referred: u8,
+    /// Queries that lapsed unanswered; each ranks its floodfill after the
+    /// others for a while.
+    pub lapsed: u8,
+    /// Answers that came after their query lapsed, and were used.
+    pub late: u8,
 }
 
 // ---- tunnel life ------------------------------------------------------------
@@ -798,7 +833,7 @@ pub enum Datagram {
 /// A closed set of label values. `VALUES` lists every value once, in id
 /// order, so a host can size a counter array by `VALUES.len()` and index
 /// it by `id`. Values that carry a number the host does not label (an
-/// unnamed termination code) share one id.
+/// unnamed termination code, the cause behind a cached miss) share one id.
 pub trait Label: Copy + Sized + 'static {
     const VALUES: &'static [Self];
     fn id(self) -> usize;
@@ -1010,6 +1045,60 @@ impl Label for Near {
     }
 }
 
+/// Each miss a lookup ends with, in id order.
+const MISSES: [Missed; 10] = [
+    Missed::NotFound,
+    Missed::NoReply,
+    Missed::Refused(LeaseRefusal::Keys),
+    Missed::Refused(LeaseRefusal::Invalid),
+    Missed::Refused(LeaseRefusal::Expired),
+    Missed::Refused(LeaseRefusal::Format(LeaseSetType::Original)),
+    Missed::Refused(LeaseRefusal::Format(LeaseSetType::LeaseSet2)),
+    Missed::Refused(LeaseRefusal::Format(LeaseSetType::Encrypted)),
+    Missed::Refused(LeaseRefusal::Format(LeaseSetType::Meta)),
+    Missed::Refused(LeaseRefusal::Format(LeaseSetType::Unknown(0))),
+];
+
+fn missed_id(missed: Missed) -> usize {
+    match missed {
+        Missed::NotFound => 0,
+        Missed::NoReply => 1,
+        Missed::Refused(LeaseRefusal::Keys) => 2,
+        Missed::Refused(LeaseRefusal::Invalid) => 3,
+        Missed::Refused(LeaseRefusal::Expired) => 4,
+        Missed::Refused(LeaseRefusal::Format(kind)) => match kind {
+            LeaseSetType::Original => 5,
+            LeaseSetType::LeaseSet2 => 6,
+            LeaseSetType::Encrypted => 7,
+            LeaseSetType::Meta => 8,
+            LeaseSetType::Unknown(_) => 9,
+        },
+    }
+}
+
+/// A cached miss is one value whatever its cause.
+impl Label for LookupEnd {
+    const VALUES: &'static [Self] = &{
+        let mut out = [Self::Found; MISSES.len() + 3];
+        let mut i = 0;
+        while i < MISSES.len() {
+            out[1 + i] = Self::Missed(MISSES[i]);
+            i += 1;
+        }
+        out[MISSES.len() + 1] = Self::NoTunnels;
+        out[MISSES.len() + 2] = Self::Cached(Missed::NotFound);
+        out
+    };
+    fn id(self) -> usize {
+        match self {
+            Self::Found => 0,
+            Self::Missed(missed) => 1 + missed_id(missed),
+            Self::NoTunnels => MISSES.len() + 1,
+            Self::Cached(_) => MISSES.len() + 2,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1054,6 +1143,14 @@ mod tests {
         dense::<SendLimit>();
         dense::<PathChange>();
         dense::<DatagramLoss>();
+        dense::<LookupEnd>();
+        for (i, missed) in MISSES.iter().enumerate() {
+            assert_eq!(missed_id(*missed), i);
+        }
+        assert_eq!(
+            LookupEnd::Cached(Missed::NoReply).id(),
+            LookupEnd::Cached(Missed::NotFound).id()
+        );
         assert_eq!(Discard::VALUES, &Discard::ALL);
         assert_eq!(FirstFragment::VALUES, &FirstFragment::ALL);
         assert_eq!(Ssu2Discard::VALUES, &Ssu2Discard::ALL);

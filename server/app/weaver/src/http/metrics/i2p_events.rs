@@ -9,12 +9,12 @@
 use super::{catalog as f, encode::Encoder};
 use std::sync::Arc;
 use weaver_server_core::proxies::network_metrics::i2p::events::{
-    Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial, Direction, Events, Garlic,
-    Histogram, IssueReason, Label, LeaseSource, LinkError, Lookup, LookupKind, LossRule, MoveCause,
-    Near, OpenFailure, Pass, PathChange, PathHalf, Pool, RecordSource, Refusal, Removal,
-    ResetCause, Role, SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd,
-    Termination, Transport, Trigger, admissions, build_results, dial_results, garlic_events,
-    lookup_results, tunnel_tests,
+    ASKED_BOUNDS, Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial, Direction,
+    Events, Garlic, Histogram, IssueReason, Label, LeaseRefusal, LeaseSetType, LeaseSource,
+    LinkError, Lookup, LookupEnd, LookupKind, LossRule, Missed, MoveCause, Near, OpenFailure, Pass,
+    PathChange, PathHalf, Pool, RecordSource, Refusal, Removal, ResetCause, Role,
+    SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd, Termination, Transport,
+    Trigger, admissions, build_results, dial_results, garlic_events, lookup_results, tunnel_tests,
 };
 
 pub(super) fn transport(value: Transport) -> &'static str {
@@ -260,6 +260,32 @@ pub(super) fn lease_source(value: LeaseSource) -> &'static str {
     }
 }
 
+fn lease_refusal(value: LeaseRefusal) -> &'static str {
+    match value {
+        LeaseRefusal::Keys => "refused_keys",
+        LeaseRefusal::Invalid => "refused_invalid",
+        LeaseRefusal::Expired => "refused_expired",
+        LeaseRefusal::Format(kind) => match kind {
+            LeaseSetType::Original => "refused_type_original",
+            LeaseSetType::LeaseSet2 => "refused_type_leaseset2",
+            LeaseSetType::Encrypted => "refused_type_encrypted",
+            LeaseSetType::Meta => "refused_type_meta",
+            LeaseSetType::Unknown(_) => "refused_type_unknown",
+        },
+    }
+}
+
+pub(super) fn lookup_end(value: LookupEnd) -> &'static str {
+    match value {
+        LookupEnd::Found => "found",
+        LookupEnd::Missed(Missed::NotFound) => "not_found",
+        LookupEnd::Missed(Missed::NoReply) => "no_reply",
+        LookupEnd::Missed(Missed::Refused(refusal)) => lease_refusal(refusal),
+        LookupEnd::NoTunnels => "no_tunnels",
+        LookupEnd::Cached(_) => "cached",
+    }
+}
+
 pub(super) fn tunnel_test(value: Option<Direction>) -> &'static str {
     match value {
         None => "passed",
@@ -385,6 +411,16 @@ const SIZE_BOUNDS: [f64; SIZE_BOUNDS_BYTES.len()] = {
     out
 };
 
+const ASKED: [f64; ASKED_BOUNDS.len()] = {
+    let mut out = [0.0; ASKED_BOUNDS.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = ASKED_BOUNDS[i] as f64;
+        i += 1;
+    }
+    out
+};
+
 const BOUNDS_SECONDS: [f64; DURATION_BOUNDS_MS.len()] = {
     let mut out = [0.0; DURATION_BOUNDS_MS.len()];
     let mut i = 0;
@@ -413,7 +449,7 @@ fn histogram(
 
 /// Every family [`render_events`] writes.
 #[cfg(test)]
-static FAMILIES: [&super::encode::MetricFamily; 37] = [
+static FAMILIES: [&super::encode::MetricFamily; 43] = [
     &f::I2P_DIALS_STARTED,
     &f::I2P_DIALS,
     &f::I2P_DIAL_DURATION,
@@ -434,6 +470,12 @@ static FAMILIES: [&super::encode::MetricFamily; 37] = [
     &f::I2P_LEASE_SET_CONFIRM_DURATION,
     &f::I2P_LEASE_SET_VERIFY_DURATION,
     &f::I2P_PEER_LEASE_SETS,
+    &f::I2P_LEASE_LOOKUPS_ENDED,
+    &f::I2P_LEASE_LOOKUP_DURATION,
+    &f::I2P_LEASE_LOOKUP_FLOODFILLS,
+    &f::I2P_LEASE_LOOKUP_REFERRALS,
+    &f::I2P_LEASE_LOOKUP_DEMOTIONS,
+    &f::I2P_LEASE_LOOKUP_LATE_ANSWERS,
     &f::I2P_TUNNEL_TESTS,
     &f::I2P_TUNNELS_REMOVED,
     &f::I2P_TUNNELS_EXPIRED,
@@ -616,6 +658,45 @@ fn render_one(out: &mut Encoder, r: (&'static str, &'static str), events: &Event
             events.peer_leases(source),
         );
     }
+    for &end in LookupEnd::VALUES {
+        out.sample(
+            &f::I2P_LEASE_LOOKUPS_ENDED,
+            &[r, ("result", lookup_end(end))],
+            events.lease_lookups(end),
+        );
+    }
+    for (found, result) in [(true, "found"), (false, "missed")] {
+        histogram(
+            out,
+            &f::I2P_LEASE_LOOKUP_DURATION,
+            &[r, ("result", result)],
+            events.lease_lookup_ms(found),
+        );
+    }
+    let asked = events.lease_lookup_asked();
+    out.histogram(
+        &f::I2P_LEASE_LOOKUP_FLOODFILLS,
+        &[r],
+        &ASKED,
+        &asked.buckets,
+        asked.sum as f64,
+        asked.count(),
+    );
+    out.sample(
+        &f::I2P_LEASE_LOOKUP_REFERRALS,
+        &[r],
+        events.lease_lookup_referred(),
+    );
+    out.sample(
+        &f::I2P_LEASE_LOOKUP_DEMOTIONS,
+        &[r],
+        events.lease_lookup_lapsed(),
+    );
+    out.sample(
+        &f::I2P_LEASE_LOOKUP_LATE_ANSWERS,
+        &[r],
+        events.lease_lookup_late(),
+    );
     for result in tunnel_tests() {
         out.sample(
             &f::I2P_TUNNEL_TESTS,
@@ -769,6 +850,7 @@ mod tests {
         distinct(garlic_events(), garlic);
         distinct(Trigger::VALUES.iter().copied(), trigger);
         distinct(LeaseSource::VALUES.iter().copied(), lease_source);
+        distinct(LookupEnd::VALUES.iter().copied(), lookup_end);
         distinct(tunnel_tests(), tunnel_test);
         distinct(Removal::VALUES.iter().copied(), removal);
         distinct(Class::VALUES.iter().copied(), class);

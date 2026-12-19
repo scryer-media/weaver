@@ -1017,6 +1017,18 @@ metric_families! {
         "Time from sending an I2P lease set store to a floodfill not sent it returning the record.");
     I2P_PEER_LEASE_SETS = ("weaver_i2p_router_peer_lease_sets_updated_total", Counter, ["router", "source"],
         "Remote destinations' lease sets taken in, by whether they came in garlic or from a lookup.");
+    I2P_LEASE_LOOKUPS_ENDED = ("weaver_i2p_router_lease_set_lookups_ended_total", Counter, ["router", "result"],
+        "Lookups of remote destinations' lease sets that ended, by result: found, the cause of a miss, no tunnels to send it, or answered from the cache of recent misses without asking.");
+    I2P_LEASE_LOOKUP_DURATION = ("weaver_i2p_router_lease_set_lookup_duration_seconds", Histogram, ["router", "result"],
+        "Time from requesting a remote destination's lease set to the lookup's end, by whether it was found; cached misses are not timed.");
+    I2P_LEASE_LOOKUP_FLOODFILLS = ("weaver_i2p_router_lease_set_lookup_floodfills", Histogram, ["router"],
+        "Floodfills asked per lease set lookup that ended, cached misses excluded.");
+    I2P_LEASE_LOOKUP_REFERRALS = ("weaver_i2p_router_lease_set_lookup_referrals_followed_total", Counter, ["router"],
+        "Floodfills a lease set lookup asked because another floodfill named them.");
+    I2P_LEASE_LOOKUP_DEMOTIONS = ("weaver_i2p_router_lease_set_lookup_demotions_total", Counter, ["router"],
+        "Lease set lookup queries that lapsed unanswered, each ranking its floodfill after the others for 75 seconds.");
+    I2P_LEASE_LOOKUP_LATE_ANSWERS = ("weaver_i2p_router_lease_set_lookup_late_answers_total", Counter, ["router"],
+        "Answers to lease set lookup queries that came after the query lapsed and were used.");
     I2P_TUNNEL_TESTS = ("weaver_i2p_router_tunnel_tests_total", Counter, ["router", "result"],
         "I2P tunnel tests that passed, or that went unanswered once, by the direction of the tunnel tested.");
     I2P_TUNNELS_REMOVED = ("weaver_i2p_router_tunnels_removed_total", Counter, ["router", "direction", "reason", "draining"],

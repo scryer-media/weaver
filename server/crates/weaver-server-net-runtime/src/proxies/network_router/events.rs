@@ -15,9 +15,9 @@ use std::sync::{
 
 use weaver_i2p_router::events::{
     Admission, Attempt, Budget, Build, Built, Class, Datagram, Decline, Dial, Direction, Event,
-    Garlic, Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup,
-    LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathChange, PathHalf, Pool,
-    ROUND_TRIP_BOUNDS_MS, RecordSource, Refusal, Removal, Reseed, ResetCause,
+    Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseSet, LeaseSource, Link, LinkError,
+    Lookup, LookupEnd, LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathChange,
+    PathHalf, Pool, ROUND_TRIP_BOUNDS_MS, RecordSource, Refusal, Removal, Reseed, ResetCause,
     STREAM_SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Stream, StreamEnd, StreamSignal,
     Transport, Trigger, Tunnel,
 };
@@ -41,6 +41,11 @@ const _: () = {
 /// bucket is open.
 pub const SIZE_BOUNDS_BYTES: [u64; 8] = STREAM_SIZE_BOUNDS_BYTES;
 const SIZE_BUCKETS: usize = SIZE_BOUNDS_BYTES.len() + 1;
+
+/// Floodfills asked per lease-set lookup: bucket bounds. The last bucket
+/// is open.
+pub const ASKED_BOUNDS: [u64; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const ASKED_BUCKETS: usize = ASKED_BOUNDS.len() + 1;
 
 /// Events kept for the diagnostics bundle, newest last.
 pub const RING: usize = 512;
@@ -72,6 +77,7 @@ const MOVE: usize = MoveCause::VALUES.len();
 const SIGNAL: usize = Signal::VALUES.len();
 const LIMIT: usize = SendLimit::VALUES.len();
 const PATH: usize = PathChange::VALUES.len();
+const LEASE_END: usize = LookupEnd::VALUES.len();
 /// A garlic session event that is not an opening or an establishment.
 const GARLIC: usize = 4 + PHASE;
 /// A tunnel test: passed, or missed on a direction.
@@ -219,6 +225,20 @@ impl Signal {
     }
 }
 
+/// Floodfills asked per lease-set lookup: per-bucket counts against
+/// [`ASKED_BOUNDS`], the open bucket last, and their sum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AskedHistogram {
+    pub buckets: [u64; ASKED_BUCKETS],
+    pub sum: u64,
+}
+
+impl AskedHistogram {
+    pub fn count(&self) -> u64 {
+        self.buckets.iter().sum()
+    }
+}
+
 struct Ring {
     entries: [Option<(u64, Event)>; RING],
     next: usize,
@@ -245,6 +265,13 @@ pub struct Events {
     lease_confirm_ms: Durations<1>,
     lease_verify_ms: Durations<1>,
     peer_leases: Counts<SOURCE>,
+    lease_lookups: Counts<LEASE_END>,
+    lease_lookup_ms: Durations<2>,
+    lease_lookup_asked: Counts<ASKED_BUCKETS>,
+    lease_lookup_asked_sum: Counts<1>,
+    lease_lookup_referred: Counts<1>,
+    lease_lookup_lapsed: Counts<1>,
+    lease_lookup_late: Counts<1>,
     tunnel_tests: Counts<TEST>,
     tunnels_removed: Counts<{ D * REMOVAL * 2 }>,
     tunnels_expired: Counts<D>,
@@ -408,6 +435,13 @@ impl Events {
             lease_confirm_ms: Durations::new(),
             lease_verify_ms: Durations::new(),
             peer_leases: Counts::new(),
+            lease_lookups: Counts::new(),
+            lease_lookup_ms: Durations::new(),
+            lease_lookup_asked: Counts::new(),
+            lease_lookup_asked_sum: Counts::new(),
+            lease_lookup_referred: Counts::new(),
+            lease_lookup_lapsed: Counts::new(),
+            lease_lookup_late: Counts::new(),
             tunnel_tests: Counts::new(),
             tunnels_removed: Counts::new(),
             tunnels_expired: Counts::new(),
@@ -443,7 +477,11 @@ impl Events {
             Event::Build(build) => self.build(build),
             Event::Reseed(reseed) => self.reseed(reseed),
             Event::Garlic(event) => self.garlic(event),
-            Event::Lease(event) => self.lease(event),
+            Event::Lease(event) => {
+                if !self.lease(event) {
+                    return;
+                }
+            }
             Event::Tunnel(event) => self.tunnel(event),
             // Their totals are already exported from the router's status;
             // the events only join the ring.
@@ -573,7 +611,8 @@ impl Events {
         }
     }
 
-    fn lease(&self, event: LeaseSet) {
+    /// Counts a lease-set event; true when it also joins the ring.
+    fn lease(&self, event: LeaseSet) -> bool {
         match event {
             LeaseSet::Published { trigger } => self.leases_published.add(trigger.id(), 1),
             LeaseSet::Confirmed { ms } => self.lease_confirm_ms.observe(0, ms),
@@ -581,7 +620,37 @@ impl Events {
             LeaseSet::PeerUpdated { source } => self.peer_leases.add(source.id(), 1),
             // Counted in the router's status.
             LeaseSet::Unconfirmed | LeaseSet::VerifyFailed => {}
+            LeaseSet::Lookup(lookup) => return self.lease_lookup(lookup),
         }
+        true
+    }
+
+    /// Counts an ended lookup. Found answers and cached misses come with
+    /// every open and stay out of the ring; a cached miss sent nothing, so
+    /// it is not timed or sized.
+    fn lease_lookup(&self, lookup: LeaseLookup) -> bool {
+        let LeaseLookup {
+            end,
+            ms,
+            asked,
+            referred,
+            lapsed,
+            late,
+        } = lookup;
+        self.lease_lookups.add(end.id(), 1);
+        let (found, ringed) = match end {
+            LookupEnd::Found => (true, false),
+            LookupEnd::Missed(_) | LookupEnd::NoTunnels => (false, true),
+            LookupEnd::Cached(_) => return false,
+        };
+        self.lease_lookup_ms.observe(usize::from(!found), ms);
+        let bucket = ASKED_BOUNDS.partition_point(|&bound| bound < u64::from(asked));
+        self.lease_lookup_asked.add(bucket, 1);
+        self.lease_lookup_asked_sum.add(0, u64::from(asked));
+        self.lease_lookup_referred.add(0, u64::from(referred));
+        self.lease_lookup_lapsed.add(0, u64::from(lapsed));
+        self.lease_lookup_late.add(0, u64::from(late));
+        ringed
     }
 
     fn tunnel(&self, event: Tunnel) {
@@ -729,6 +798,33 @@ impl Events {
     }
     pub fn peer_leases(&self, source: LeaseSource) -> u64 {
         self.peer_leases.get(source.id())
+    }
+    /// Ended lease-set lookups by how they ended; cached misses share one
+    /// count whatever their cause.
+    pub fn lease_lookups(&self, end: LookupEnd) -> u64 {
+        self.lease_lookups.get(end.id())
+    }
+    /// Lease-set lookup times, for lookups that found it or missed.
+    pub fn lease_lookup_ms(&self, found: bool) -> Histogram {
+        self.lease_lookup_ms.get(usize::from(!found))
+    }
+    pub fn lease_lookup_asked(&self) -> AskedHistogram {
+        AskedHistogram {
+            buckets: std::array::from_fn(|b| self.lease_lookup_asked.get(b)),
+            sum: self.lease_lookup_asked_sum.get(0),
+        }
+    }
+    /// Floodfills asked because another named them.
+    pub fn lease_lookup_referred(&self) -> u64 {
+        self.lease_lookup_referred.get(0)
+    }
+    /// Queries that lapsed, each ranking its floodfill after the others.
+    pub fn lease_lookup_lapsed(&self) -> u64 {
+        self.lease_lookup_lapsed.get(0)
+    }
+    /// Answers used after their query lapsed.
+    pub fn lease_lookup_late(&self) -> u64 {
+        self.lease_lookup_late.get(0)
     }
     /// A tunnel test result from [`tunnel_tests`].
     pub fn tunnel_tests(&self, missed: Option<Direction>) -> u64 {
@@ -993,6 +1089,65 @@ mod tests {
         assert_eq!(events.drained_bytes(), 1_024);
         assert_eq!(events.budget_exhausted(Class::Streams), 1);
         assert_eq!(events.recent().len(), 9);
+    }
+
+    #[test]
+    fn lease_lookups_land_in_their_counters_and_only_the_misses_in_the_ring() {
+        use weaver_i2p_router::events::{LeaseRefusal, LeaseSetType, Missed};
+        let events = Events::new();
+        let lookup = |end, ms, asked, referred, lapsed, late| {
+            Event::Lease(LeaseSet::Lookup(LeaseLookup {
+                end,
+                ms,
+                asked,
+                referred,
+                lapsed,
+                late,
+            }))
+        };
+        let encrypted = Missed::Refused(LeaseRefusal::Format(LeaseSetType::Encrypted));
+        let refused = lookup(LookupEnd::Missed(encrypted), 900, 1, 0, 0, 0);
+        for event in [
+            lookup(LookupEnd::Found, 1_200, 5, 2, 1, 1),
+            refused,
+            lookup(LookupEnd::Cached(encrypted), 0, 0, 0, 0, 0),
+            lookup(LookupEnd::Cached(Missed::NotFound), 0, 0, 0, 0, 0),
+            lookup(LookupEnd::Missed(Missed::NoReply), 30_000, 8, 0, 8, 0),
+        ] {
+            events.record(&event, 1);
+        }
+        for &end in LookupEnd::VALUES {
+            let want = match end {
+                LookupEnd::Found | LookupEnd::Missed(Missed::NoReply) => 1,
+                LookupEnd::Missed(missed) if missed == encrypted => 1,
+                LookupEnd::Cached(_) => 2,
+                LookupEnd::Missed(_) | LookupEnd::NoTunnels => 0,
+            };
+            assert_eq!(events.lease_lookups(end), want, "{end:?}");
+        }
+        let found = events.lease_lookup_ms(true);
+        assert_eq!(
+            (found.count(), found.sum_ms, found.buckets[5]),
+            (1, 1_200, 1)
+        );
+        assert_eq!(events.lease_lookup_ms(false).count(), 2);
+        let asked = events.lease_lookup_asked();
+        assert_eq!(
+            (
+                asked.count(),
+                asked.sum,
+                asked.buckets[1],
+                asked.buckets[5],
+                asked.buckets[8]
+            ),
+            (3, 14, 1, 1, 1)
+        );
+        assert_eq!(events.lease_lookup_referred(), 2);
+        assert_eq!(events.lease_lookup_lapsed(), 9);
+        assert_eq!(events.lease_lookup_late(), 1);
+        let recent: Vec<_> = events.recent().into_iter().map(|(_, e)| e).collect();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0], refused);
     }
 
     #[test]

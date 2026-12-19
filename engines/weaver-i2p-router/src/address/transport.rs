@@ -178,6 +178,8 @@ struct Attempt {
     item: Out,
     tried: Vec<RouterHash>,
     referrals: Vec<RouterHash>,
+    /// When it was asked for, and when it ends.
+    began: Instant,
     until: Instant,
     answers: Answers,
     /// A lookup that ended with this cause and still has to tell the pump.
@@ -198,13 +200,18 @@ struct Answers {
 }
 
 impl Answers {
-    fn cause(self) -> Unreached {
+    /// How the floodfills asked missed, or none when none was asked.
+    fn missed(self) -> Option<Missed> {
         match (self.refused.or(self.rejected), self.not_found, self.sent) {
-            (Some(refusal), _, _) => Unreached::Refused(refusal),
-            (None, true, _) => Unreached::NotFound,
-            (None, false, true) => Unreached::NoReply,
-            (None, false, false) => Unreached::NoTunnels,
+            (Some(refusal), _, _) => Some(Missed::Refused(refusal)),
+            (None, true, _) => Some(Missed::NotFound),
+            (None, false, true) => Some(Missed::NoReply),
+            (None, false, false) => None,
         }
+    }
+
+    fn cause(self) -> Unreached {
+        self.missed().map_or(Unreached::NoTunnels, Missed::cause)
     }
 }
 
@@ -214,6 +221,7 @@ impl Attempt {
             item,
             tried: Vec::new(),
             referrals: Vec::new(),
+            began: now,
             until: now + LOOKUP_TIMEOUT,
             answers: Answers::default(),
             ended: None,
@@ -247,7 +255,16 @@ struct Batch {
     /// Whether it waits in `fill` for its next queries.
     filling: bool,
     attempt: Attempt,
+    tally: Tally,
     _charge: Charge,
+}
+
+/// What a lookup met on its way, for its event when it ends.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    referred: u8,
+    lapsed: u8,
+    late: u8,
 }
 
 /// The smoothed round trip of this address's lookup replies, as a TCP
@@ -1000,6 +1017,8 @@ impl Transport {
             if let Some(missed) = self.misses.cached(&target, now) {
                 self.counts
                     .lease(crate::driver::metrics::LeaseEvent::CachedMiss, 1);
+                let end = crate::events::LookupEnd::Cached(missed);
+                self.lookup_ended(&attempt, Tally::default(), end, now);
                 return self.give_up(attempt, Unreached::Recently(missed), now);
             }
             return self.start(pool, dir, env, attempt, target);

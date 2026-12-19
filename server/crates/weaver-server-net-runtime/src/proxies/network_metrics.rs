@@ -39,16 +39,17 @@ pub mod i2p {
     /// The router's events as the host counted them.
     pub mod events {
         pub use crate::proxies::network_runtime::router::events::{
-            DURATION_BOUNDS_MS, Events, Histogram, RING, Role, SIZE_BOUNDS_BYTES, Signal,
-            SizeHistogram, admissions, build_results, dial_results, garlic_events, lookup_results,
-            tunnel_tests,
+            ASKED_BOUNDS, AskedHistogram, DURATION_BOUNDS_MS, Events, Histogram, RING, Role,
+            SIZE_BOUNDS_BYTES, Signal, SizeHistogram, admissions, build_results, dial_results,
+            garlic_events, lookup_results, tunnel_tests,
         };
         pub use weaver_i2p_router::events::{
             Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, Direction, Event,
-            Garlic, Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup,
-            LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass, PathChange, PathHalf,
-            Pool, RecordSource, Refusal, Removal, Reseed, ResetCause, SendLimit, SessionPhase,
-            Side, Stream, StreamEnd, Termination, Transport, Trigger, Tunnel,
+            Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseRefusal, LeaseSet, LeaseSetType,
+            LeaseSource, Link, LinkError, Lookup, LookupEnd, LookupKind, LossRule, Missed,
+            MoveCause, Near, NetDb, OpenFailure, Pass, PathChange, PathHalf, Pool, RecordSource,
+            Refusal, Removal, Reseed, ResetCause, SendLimit, SessionPhase, Side, Stream, StreamEnd,
+            Termination, Transport, Trigger, Tunnel,
         };
     }
 

@@ -41,6 +41,11 @@ impl Transport {
         if let Some(sent) = query.sent.take() {
             self.rtt.sample(now.saturating_duration_since(sent));
             self.heard.push((query.router, false));
+            if let Some(batch) = self.batches.get_mut(&query.target)
+                && batch.lapsed.contains(&tag)
+            {
+                batch.tally.late = batch.tally.late.saturating_add(1);
+            }
         }
     }
 
@@ -55,6 +60,7 @@ impl Transport {
         if let Some(at) = batch.tags.iter().position(|t| *t == tag) {
             batch.tags.remove(at);
             batch.lapsed.push(tag);
+            batch.tally.lapsed = batch.tally.lapsed.saturating_add(1);
             self.heard.push((query.router, true));
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::TimedOut, 1);
@@ -116,7 +122,9 @@ impl Transport {
                     Ok((permit, record)) => {
                         self.counts
                             .lease(crate::driver::metrics::LeaseEvent::Found, 1);
-                        self.take_batch(target);
+                        let batch = self.take_batch(target);
+                        let end = crate::events::LookupEnd::Found;
+                        self.lookup_ended(&batch.attempt, batch.tally, end, now);
                         self.misses.found(&target);
                         permit.send(Input::Lookup(target, Ok(record)));
                     }
@@ -201,6 +209,7 @@ impl Transport {
                 wake,
                 filling: false,
                 attempt,
+                tally: Tally::default(),
                 _charge: charge,
             },
         );
@@ -262,6 +271,9 @@ impl Transport {
                 batch.attempt.answers.sent = true;
                 let mut packets = built.packets.into_iter().map(|(router, len, packet)| {
                     self.counts.directory.queued(len);
+                    if batch.attempt.referrals.contains(&router) {
+                        batch.tally.referred = batch.tally.referred.saturating_add(1);
+                    }
                     batch.attempt.tried.push(router);
                     packet
                 });
@@ -301,12 +313,37 @@ impl Transport {
     // Ends a lookup taken out of `batches` with what its floodfills said.
     fn end(&mut self, target: DestHash, batch: Batch, now: Instant) -> Result<Option<Outgoing>> {
         self.batches.insert(target, batch);
-        let attempt = self.take_batch(target).attempt;
-        let cause = attempt.answers.cause();
-        if let Some(missed) = Missed::of(cause) {
-            self.misses.missed(&self.budget, target, missed, now);
-        }
-        self.give_up(attempt, cause, now)
+        let batch = self.take_batch(target);
+        let end = match batch.attempt.answers.missed() {
+            Some(missed) => {
+                self.misses.missed(&self.budget, target, missed, now);
+                crate::events::LookupEnd::Missed(missed)
+            }
+            None => crate::events::LookupEnd::NoTunnels,
+        };
+        self.lookup_ended(&batch.attempt, batch.tally, end, now);
+        let cause = batch.attempt.answers.cause();
+        self.give_up(batch.attempt, cause, now)
+    }
+
+    /// Reports a lookup that ended, with what it met on its way.
+    pub(super) fn lookup_ended(
+        &mut self,
+        attempt: &Attempt,
+        tally: Tally,
+        end: crate::events::LookupEnd,
+        now: Instant,
+    ) {
+        self.events.emit(super::lease_event(super::LeaseSet::Lookup(
+            crate::events::LeaseLookup {
+                end,
+                ms: super::millis(now.saturating_duration_since(attempt.began)),
+                asked: u8::try_from(attempt.tried.len()).unwrap_or(u8::MAX),
+                referred: tally.referred,
+                lapsed: tally.lapsed,
+                late: tally.late,
+            },
+        )));
     }
 
     fn candidates(

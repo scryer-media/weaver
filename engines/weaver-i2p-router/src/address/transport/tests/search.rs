@@ -763,6 +763,20 @@ impl Fixture {
         (rx, std::mem::replace(&mut self.addr.port.input, tx))
     }
 
+    /// The lookups that ended since the last call.
+    fn lookups_ended(&mut self) -> Vec<crate::events::LeaseLookup> {
+        // `verified` completes outside a turn, which flushes on its own.
+        self.addr.events.flush(&self.env);
+        (self.env.events().into_iter())
+            .filter_map(|event| match event {
+                crate::events::Event::Lease(crate::events::LeaseSet::Lookup(lookup)) => {
+                    Some(lookup)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn refuse_all(&mut self, target: DestHash) {
         let Some(batch) = self.addr.batches.get(&target) else {
             return;
@@ -830,6 +844,17 @@ async fn a_lease_set_two_referrals_away_is_found() {
     f.verified().await;
     assert_eq!(f.addr.counts.lease_sets().found, 1);
     assert!(matches!(results.try_recv(), Ok(Input::Lookup(t, Ok(_))) if t == target));
+    assert_eq!(
+        f.lookups_ended(),
+        [crate::events::LeaseLookup {
+            end: crate::events::LookupEnd::Found,
+            ms: 2 * RETRY.as_millis() as u32,
+            asked: 5,
+            referred: 2,
+            lapsed: 0,
+            late: 0,
+        }]
+    );
 }
 
 #[tokio::test]
@@ -863,6 +888,18 @@ async fn a_lease_set_sent_after_its_query_lapsed_completes_the_lookup() {
     assert_eq!(f.addr.counts.lease_sets().found, 1);
     assert!(matches!(results.try_recv(), Ok(Input::Lookup(t, Ok(_))) if t == target));
     assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
+    // Three lapsed, demoting their floodfills; two of them answered late.
+    assert_eq!(
+        f.lookups_ended(),
+        [crate::events::LeaseLookup {
+            end: crate::events::LookupEnd::Found,
+            ms: ATTEMPT.as_millis() as u32,
+            asked: 2 * PARALLEL as u8,
+            referred: 0,
+            lapsed: PARALLEL as u8,
+            late: 2,
+        }]
+    );
 }
 
 #[tokio::test]
@@ -926,6 +963,17 @@ async fn eight_not_founds_end_the_lookup_as_they_arrive() {
     ));
     assert!(f.env.now() - began < LOOKUP_TIMEOUT);
     assert_eq!(f.addr.counts.lease_sets().queries_sent, MAX_ASKED as u64);
+    assert_eq!(
+        f.lookups_ended(),
+        [crate::events::LeaseLookup {
+            end: crate::events::LookupEnd::Missed(Missed::NotFound),
+            ms: 200 * MAX_ASKED as u32,
+            asked: MAX_ASKED as u8,
+            referred: 0,
+            lapsed: 0,
+            late: 0,
+        }]
+    );
     assert!(f.addr.lookup_deadlines.is_empty() && f.addr.query_deadlines.is_empty());
 }
 
@@ -1049,6 +1097,14 @@ async fn three_misses_answer_the_fourth_lookup_at_once_until_the_window_ends() {
     ));
     assert_eq!(f.addr.counts.lease_sets().queries_sent, sent);
     assert_eq!(f.addr.counts.lease_sets().cached_misses, 1);
+    let ended: Vec<_> = f
+        .lookups_ended()
+        .into_iter()
+        .map(|l| (l.end, l.asked))
+        .collect();
+    let missed = crate::events::LookupEnd::Missed(Missed::NotFound);
+    let cached = crate::events::LookupEnd::Cached(Missed::NotFound);
+    assert_eq!(ended, [(missed, 3), (missed, 3), (missed, 3), (cached, 0)]);
     assert!(f.addr.misses.held().1 > 0);
     // The window ends: it is forgotten and asked again.
     f.sim.advance(misses::WINDOW - (f.env.now() - began));
@@ -1082,6 +1138,44 @@ async fn an_unsupported_lease_set_type_ends_the_lookup_at_once() {
         Ok(Input::Lookup(t, Err(Error::Open(Unreached::Refused(Refusal::Format(crate::address::LeaseSetType::Original)))))) if t == target
     ));
     assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
+}
+
+#[tokio::test]
+async fn an_unsupported_lease_set_type_counts_as_a_miss_and_its_cached_answer_keeps_the_type() {
+    use crate::address::LeaseSetType;
+    let mut f = Fixture::new().await;
+    for n in 40..44 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let (mut results, _pump) = f.results();
+    let (target, wire) = signed_lease(&mut f.env);
+    let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
+    let mut encrypted = store.payload.to_vec();
+    // The store's type: an encrypted lease set.
+    encrypted[32] = (encrypted[32] & !15) | 5;
+    let refused = Refusal::Format(LeaseSetType::Encrypted);
+    for _ in 0..misses::MAX_MISSES {
+        let tags = f.launch(target);
+        f.answer(tags[0], message(MessageType::DatabaseStore, &encrypted))
+            .unwrap();
+        while f.next().is_some() {}
+        assert!(f.addr.batches.is_empty());
+        assert!(matches!(
+            results.try_recv(),
+            Ok(Input::Lookup(t, Err(Error::Open(Unreached::Refused(r))))) if t == target && r == refused
+        ));
+    }
+    // Neither a plain miss nor a malformed store: the type is carried.
+    f.addr.queued = Some(Out::Lookup(target));
+    assert!(f.next().is_none());
+    assert!(matches!(
+        results.try_recv(),
+        Ok(Input::Lookup(t, Err(Error::Open(Unreached::Recently(Missed::Refused(r)))))) if t == target && r == refused
+    ));
+    let ended: Vec<_> = f.lookups_ended().into_iter().map(|l| l.end).collect();
+    let missed = crate::events::LookupEnd::Missed(Missed::Refused(refused));
+    let cached = crate::events::LookupEnd::Cached(Missed::Refused(refused));
+    assert_eq!(ended, [missed, missed, missed, cached]);
 }
 
 fn packet(budget: &Budget, id: u32) -> Out {
