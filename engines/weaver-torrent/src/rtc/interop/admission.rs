@@ -173,8 +173,7 @@ async fn a_full_accept_queue_refuses_setups_before_ice_and_admitted_ones_deliver
 
     transfer.verify().await;
     for session in [&a, &b] {
-        let metrics: HashMap<_, _> = session.webrtc_metrics().into_iter().collect();
-        assert_eq!(metrics["channels_opened"], 1);
+        assert_eq!(channels_opened(&session.webrtc_metrics()), 1);
     }
     drop(held);
     a.stop().await;

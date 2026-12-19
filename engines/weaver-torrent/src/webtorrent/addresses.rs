@@ -206,9 +206,9 @@ impl RouteAddresses {
             && address.addr().is_ipv6() == from.is_ipv6()
         {
             learned.stun[index] = Some((address, now));
-            metrics.events.stun_bindings.fetch_add(1, Relaxed);
+            metrics.stun.bindings.fetch_add(1, Relaxed);
         } else {
-            metrics.events.stun_invalid_mappings.fetch_add(1, Relaxed);
+            metrics.stun.invalid_mappings.fetch_add(1, Relaxed);
         }
         true
     }
@@ -234,10 +234,10 @@ impl RouteAddresses {
         if matches!(timeout(PROBE, socket.send_to(&packet, server)).await, Ok(Ok(n)) if n == packet.len())
         {
             metrics.sent(1, packet.len(), 0);
-            metrics.events.stun_probes_sent.fetch_add(1, Relaxed);
+            metrics.stun.probes_sent.fetch_add(1, Relaxed);
             true
         } else {
-            metrics.events.stun_send_failures.fetch_add(1, Relaxed);
+            metrics.stun.send_failures.fetch_add(1, Relaxed);
             false
         }
     }
@@ -271,10 +271,12 @@ impl RouteAddresses {
         let mut last = None;
         loop {
             let next = Instant::now() + REFRESH;
-            if let Some((lookup, servers)) = last.take()
-                && self.unanswered(&servers)
-            {
-                stun.failed(lookup);
+            if let Some((lookup, servers)) = last.take() {
+                if self.unanswered(&servers) {
+                    stun.failed(lookup, metrics);
+                } else {
+                    stun.answered();
+                }
             }
             let (lookup, servers) = stun.addresses(metrics).await;
             let mut sent = true;
@@ -282,7 +284,7 @@ impl RouteAddresses {
                 sent &= self.probe(socket, server, metrics).await;
             }
             if !sent {
-                stun.failed(lookup);
+                stun.failed(lookup, metrics);
             } else {
                 last = Some((lookup, servers));
             }
@@ -302,8 +304,56 @@ pub(super) struct StunServer {
     resolving: tokio::sync::Mutex<()>,
     // The addresses, and which lookup gave them.
     resolved: Mutex<(u64, Option<[Option<SocketAddr>; 2]>)>,
+    health: Mutex<Health>,
+}
+
+/// Where the route is in its STUN list, and whether the list as a whole
+/// serves it.
+#[derive(Default)]
+struct Health {
     // The lookups that failed, which is how far down the list the route is.
-    passed: std::sync::atomic::AtomicUsize,
+    passed: usize,
+    // A server answered since the current pass over the list began.
+    answered: bool,
+    // A whole pass ended with no server resolved or answering, and none
+    // has answered since.
+    down: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct Advance {
+    /// The server in use is now another entry of the list.
+    moved: bool,
+    /// This step ended a pass over the list in which no server resolved
+    /// or answered.
+    all_failed: bool,
+}
+
+impl Health {
+    fn index(&self, len: usize) -> usize {
+        self.passed % len
+    }
+
+    // The server in use failed; the next entry takes its place.
+    fn advance(&mut self, len: usize) -> Advance {
+        self.passed += 1;
+        let mut all_failed = false;
+        if self.index(len) == 0 {
+            all_failed = !self.answered;
+            self.down |= !self.answered;
+            self.answered = false;
+        }
+        Advance {
+            moved: len > 1,
+            all_failed,
+        }
+    }
+
+    /// True when this answer ends a stretch with no server serving.
+    fn answered(&mut self) -> bool {
+        self.answered = true;
+        std::mem::take(&mut self.down)
+    }
 }
 
 impl StunServer {
@@ -319,12 +369,41 @@ impl StunServer {
                 .collect(),
             resolving: Default::default(),
             resolved: Default::default(),
-            passed: Default::default(),
+            health: Default::default(),
         }
     }
 
     fn name(&self) -> &str {
-        &self.names[self.passed.load(Relaxed) % self.names.len()]
+        &self.names[self.health.lock().index(self.names.len())]
+    }
+
+    fn advance(&self, metrics: &Metrics) {
+        let old = self.name();
+        let step = self.health.lock().advance(self.names.len());
+        if step.moved {
+            metrics.stun.server_changes.fetch_add(1, Relaxed);
+            // A list that keeps failing moves on every step.
+            weaver_log_throttle::info_throttled!(
+                every = std::time::Duration::from_secs(60),
+                old,
+                new = self.name(),
+                "STUN server in use changed"
+            );
+        }
+        if step.all_failed {
+            weaver_log_throttle::warn_throttled!(
+                every = std::time::Duration::from_secs(60),
+                servers = self.names.len(),
+                "no STUN server of the list resolved or answered"
+            );
+        }
+    }
+
+    // A probe of the server in use was answered.
+    fn answered(&self) {
+        if self.health.lock().answered() {
+            tracing::info!(server = self.name(), "STUN server answers again");
+        }
     }
 
     /// The addresses, with the lookup that gave them.
@@ -337,11 +416,8 @@ impl StunServer {
             .await
             .unwrap_or_default();
         if servers.iter().all(Option::is_none) {
-            metrics
-                .events
-                .stun_resolution_failures
-                .fetch_add(1, Relaxed);
-            self.passed.fetch_add(1, Relaxed);
+            metrics.stun.resolution_failures.fetch_add(1, Relaxed);
+            self.advance(metrics);
             return (self.resolved.lock().0, servers);
         }
         let mut resolved = self.resolved.lock();
@@ -352,10 +428,11 @@ impl StunServer {
     // The addresses of `lookup` failed a probe. Another socket may already
     // have had the name resolved again; then nothing is dropped, so the
     // sockets of a route share one lookup a round.
-    fn failed(&self, lookup: u64) {
+    fn failed(&self, lookup: u64, metrics: &Metrics) {
         let mut resolved = self.resolved.lock();
         if resolved.0 == lookup && resolved.1.take().is_some() {
-            self.passed.fetch_add(1, Relaxed);
+            drop(resolved);
+            self.advance(metrics);
         }
     }
 }
@@ -534,8 +611,8 @@ mod tests {
         assert!(!route.receive(server, &packet, &metrics));
         assert_eq!(route.candidates()[0].addr(), ([8, 8, 8, 8], 80).into());
         assert_eq!(route.source_counts(), [0, 0, 0, 1]);
-        assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 1);
-        assert_eq!(metrics.events.stun_bindings.load(Relaxed), 1);
+        assert_eq!(metrics.stun.probes_sent.load(Relaxed), 1);
+        assert_eq!(metrics.stun.bindings.load(Relaxed), 1);
         tokio::time::advance(STUN_TTL).await;
         assert!(route.candidates().is_empty());
         assert_eq!(route.source_counts(), [0; 4]);
@@ -563,7 +640,7 @@ mod tests {
                 assert!(route.receive(server, &packet, &metrics));
             }
         }
-        assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 6);
+        assert_eq!(metrics.stun.probes_sent.load(Relaxed), 6);
     }
 
     #[tokio::test(start_paused = true)]
@@ -602,7 +679,44 @@ mod tests {
                 assert!(route.receive(server, &packet, &metrics));
             }
         }
-        assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 5);
-        assert_eq!(metrics.events.stun_resolution_failures.load(Relaxed), 2);
+        assert_eq!(metrics.stun.probes_sent.load(Relaxed), 5);
+        assert_eq!(metrics.stun.resolution_failures.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn every_failed_pass_is_reported_and_an_outage_recovers_once() {
+        let moved = |all_failed| Advance {
+            moved: true,
+            all_failed,
+        };
+        let mut health = Health::default();
+        // A server of the first pass answered, so its end is no outage.
+        assert!(!health.answered());
+        assert_eq!(health.advance(2), moved(false));
+        assert_eq!(health.advance(2), moved(false));
+        // Each whole pass with no answer is reported; the log throttle
+        // bounds how often the lines are written.
+        assert_eq!(health.advance(2), moved(false));
+        assert_eq!(health.advance(2), moved(true));
+        assert_eq!(health.advance(2), moved(false));
+        assert_eq!(health.advance(2), moved(true));
+        assert_eq!(health.index(2), 0);
+        // The first answer after the outage recovers it, the next does not.
+        assert!(health.answered());
+        assert!(!health.answered());
+        assert_eq!(health.advance(2), moved(false));
+        assert_eq!(health.advance(2), moved(false));
+        assert_eq!(health.advance(2), moved(false));
+        assert_eq!(health.advance(2), moved(true));
+        // A list of one never changes the server in use.
+        let mut one = Health::default();
+        assert_eq!(
+            one.advance(1),
+            Advance {
+                moved: false,
+                all_failed: true
+            }
+        );
+        assert!(one.advance(1).all_failed);
     }
 }

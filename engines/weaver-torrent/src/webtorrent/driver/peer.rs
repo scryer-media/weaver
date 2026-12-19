@@ -204,11 +204,7 @@ impl Peer {
             .dropped_packets
             .saturating_sub(self.last.dropped_packets);
         if dropped != 0 {
-            self.metrics
-                .events
-                .drop_protocol
-                .fetch_add(dropped, Relaxed);
-            self.metrics.dropped.fetch_add(dropped, Relaxed);
+            self.metrics.drops.protocol.fetch_add(dropped, Relaxed);
         }
         let resends = totals
             .retransmissions
@@ -440,7 +436,7 @@ impl Peer {
                     if let Some(addr) = Allowed::check(packet.from, |a| permitted(a, self.marked)) {
                         self.receive(run, packet, addr).await;
                     } else {
-                        self.metrics.drop_packet(&self.metrics.events.drop_address_policy);
+                        self.metrics.drop_packet(&self.metrics.drops.address_policy);
                     }
                 }
             }
@@ -549,6 +545,20 @@ impl Drop for Peer {
             Err(exit) => self.metrics.exit(exit),
         }
         let ending = self.ending();
+        // One line a minute for each peer id: a peer whose setups keep
+        // failing is tried again after each wait.
+        weaver_log_throttle::debug_throttled!(
+            every = std::time::Duration::from_secs(60),
+            per = self.dest.peer.0,
+            remote = ?self.marked.or_else(|| self.addresses.first().copied()),
+            ours = self.dest.ours,
+            stage = ?self.stage,
+            reason = ?self.reason,
+            ms = self.started.elapsed().as_millis(),
+            peer = %String::from_utf8_lossy(&self.dest.peer.0[..8]),
+            remembered = ending == super::Ending::Failed,
+            "WebRTC setup or channel ended"
+        );
         if let Some(held) = &mut self.held {
             held.ended(ending);
         } else if let Some(slots) = &mut self.slots {

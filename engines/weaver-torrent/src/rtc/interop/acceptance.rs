@@ -328,13 +328,7 @@ async fn download_survives_unmatched_packets_on_the_shared_listener() {
     let a = session(&left, &wire, 1, Mode::Shared).await;
     let b = session(&right, &wire, 2, Mode::Shared).await;
     let transfer = Transfer::new("under_load", &a, &b).await;
-    let dropped = || {
-        b.webrtc_metrics()
-            .into_iter()
-            .find(|(name, _)| *name == "packets_dropped")
-            .unwrap()
-            .1
-    };
+    let dropped = || packets_dropped(&b);
     let before = dropped();
     exchange(&a, &b, transfer.seed.info_hash(), false, None)
         .await
@@ -407,13 +401,7 @@ async fn verified_transfer_with_saturated_hub_and_packet_pressure() {
             .reserve_with_headroom(Class::Packet, 1, 1 << 20)
             .is_none()
     );
-    let drops = || {
-        b.webrtc_metrics()
-            .into_iter()
-            .find(|(k, _)| *k == "packets_dropped")
-            .unwrap()
-            .1
-    };
+    let drops = || packets_dropped(&b);
     let before = drops();
     wire.release.add_permits(1);
     transfer.verify().await;

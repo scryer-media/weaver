@@ -26,7 +26,9 @@ pub use weaver_torrent::session_stats::snapshot::{UtpCloseReason, UtpStatsSnapsh
 pub use weaver_torrent::session_stats::swarm;
 pub use weaver_torrent::session_stats::tracker;
 pub use weaver_torrent::session_stats::web_seed;
-pub use weaver_torrent::session_stats::webrtc::{WebRtcFamily, WebRtcMetric, WebRtcPool};
+pub use weaver_torrent::session_stats::webrtc::{
+    SETUP_SECONDS, SetupRole, WebRtcFamily, WebRtcMetric, WebRtcPool,
+};
 
 pub use super::files::{FileCallsSnapshot, FileStatsSnapshot};
 
@@ -554,23 +556,10 @@ impl SessionSeries {
         let connections = &stats.connections;
         let connects = connects(&stats);
         let external_ips = session.external_ips();
+        // The WebSocket tracker counts go with every session, WebRTC on
+        // or off.
         let mut webrtc = session.webrtc_snapshot();
-        if !webrtc.is_empty() {
-            webrtc.extend(tracker::WebSocketEvent::ALL.iter().map(|event| {
-                (
-                    WebRtcMetric::Event(event.as_str()),
-                    stats.trackers.websocket[*event as usize],
-                )
-            }));
-            webrtc.push((
-                WebRtcMetric::Event("unreadable_messages"),
-                stats.trackers.unreadable_messages,
-            ));
-            webrtc.push((
-                WebRtcMetric::Event("unassigned_refusals"),
-                stats.trackers.unassigned_refusals,
-            ));
-        }
+        webrtc.extend(stats.trackers.websocket_metrics());
         Self {
             route: route.to_owned(),
             open: true,
@@ -824,5 +813,46 @@ mod tests {
                 ("utp", "v6", [819, 13, 993, 472, 331, 7]),
             ]
         );
+    }
+
+    // A route with WebRTC off still has its WebSocket tracker counts
+    // exported, and nothing of WebRTC beside them.
+    #[tokio::test]
+    async fn a_session_without_webrtc_reports_its_websocket_tracker_counts() {
+        use super::{SessionSeries, WebRtcFamily};
+        let dir = tempfile::tempdir().unwrap();
+        let session = weaver_torrent::Session::new_with_opts(
+            dir.path().to_path_buf(),
+            weaver_torrent::SessionOptions {
+                dht: None,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                listen: None,
+                persistence: None,
+                ..weaver_torrent::SessionOptions::new(std::sync::Arc::new(
+                    weaver_torrent::network::KernelSockets::new(None)
+                        .expect("the kernel's sockets"),
+                ))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!session.webrtc_available());
+        let series = SessionSeries::open("route", &session, 0);
+        let families: Vec<_> = series
+            .webrtc
+            .iter()
+            .map(|(metric, _)| metric.descriptor().1)
+            .collect();
+        assert!(families.contains(&WebRtcFamily::TrackerSocket("upgrades")));
+        assert!(families.contains(&WebRtcFamily::TrackerSocket("orderly_ends")));
+        assert!(families.contains(&WebRtcFamily::TrackerSocket("unreadable_messages")));
+        assert!(
+            families
+                .iter()
+                .all(|family| matches!(family, WebRtcFamily::TrackerSocket(_))),
+            "{families:?}"
+        );
+        session.stop().await;
     }
 }

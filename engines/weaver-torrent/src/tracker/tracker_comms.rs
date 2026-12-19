@@ -2827,8 +2827,14 @@ impl TrackerComms {
                         futures.push(comms.running());
                     }
                     e = futures.next(), if !futures.is_empty() => {
-                        if let Some(Err(e)) = e {
-                            debug!("error: {e:#}");
+                        if let Some((info_hash, Err(e))) = e {
+                            weaver_log_throttle::debug_throttled!(
+                                every = std::time::Duration::from_secs(60),
+                                per = info_hash,
+                                ?info_hash,
+                                error = %redacted_tracker_text(&format!("{e:#}")),
+                                "tracker task failed"
+                            );
                         }
                     }
                 }
@@ -2843,9 +2849,9 @@ impl TrackerComms {
     }
 
     /// [`Self::run`] in its own span, owning its hash.
-    fn running(self: Arc<Self>) -> impl std::future::Future<Output = anyhow::Result<()>> {
+    fn running(self: Arc<Self>) -> impl std::future::Future<Output = (Id20, anyhow::Result<()>)> {
         let span = debug_span!(parent: None, "tracker", info_hash = ?self.info_hash);
-        async move { self.run().await }.instrument(span)
+        async move { (self.info_hash, self.run().await) }.instrument(span)
     }
 
     /// Its announces carry the ports `port` holds from now on. A tracker
@@ -3474,9 +3480,13 @@ impl TrackerComms {
     }
 }
 
-/// A route without a UDP socket sent no request to count or retry.
+/// A route without a UDP socket, or without its WebRTC driver, sent no
+/// request to count or retry.
 fn waiting_for_udp(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<crate::rtc::Unavailable>() == Some(&crate::rtc::Unavailable::NoUdp)
+    matches!(
+        error.downcast_ref::<crate::rtc::Unavailable>(),
+        Some(crate::rtc::Unavailable::NoUdp | crate::rtc::Unavailable::NoDriver)
+    )
 }
 
 /// HTTP(S) trackers (BEP 3).

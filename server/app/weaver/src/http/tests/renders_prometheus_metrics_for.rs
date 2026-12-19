@@ -1309,9 +1309,9 @@ fn shared_webrtc_budgets_are_counted_once_across_open_routes() {
     assert_eq!(
         rendered
             .lines()
-            .filter(|line| line.starts_with("weaver_torrent_webrtc_setup_seconds_total{"))
+            .filter(|line| line.starts_with("weaver_torrent_webrtc_setup_duration_seconds_count{"))
             .count(),
-        2
+        4
     );
 }
 
@@ -1500,7 +1500,46 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         format!(r#"weaver_torrent_webrtc_datagrams_total{{{ROUTE},direction="received"}} 7"#),
         format!(r#"weaver_torrent_webrtc_udp_bytes_total{{{ROUTE},direction="sent"}} 1234"#),
         format!(r#"weaver_torrent_webrtc_stream_bytes_total{{{ROUTE},direction="sent"}} 987"#),
-        format!(r#"weaver_torrent_webrtc_setup_seconds_total{{{ROUTE},role="offerer"}} 1.5"#),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_bucket{{{ROUTE},role="offerer",le="0.1"}} 0"#
+        ),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_bucket{{{ROUTE},role="offerer",le="0.25"}} 2"#
+        ),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_bucket{{{ROUTE},role="offerer",le="1"}} 2"#
+        ),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_bucket{{{ROUTE},role="offerer",le="2.5"}} 3"#
+        ),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_bucket{{{ROUTE},role="offerer",le="30"}} 3"#
+        ),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_bucket{{{ROUTE},role="offerer",le="+Inf"}} 3"#
+        ),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_sum{{{ROUTE},role="offerer"}} 1.5"#
+        ),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_count{{{ROUTE},role="offerer"}} 3"#
+        ),
+        format!(
+            r#"weaver_torrent_webrtc_setup_duration_seconds_count{{{ROUTE},role="answerer"}} 0"#
+        ),
+        format!(r#"weaver_torrent_webrtc_connection_ends_total{{{ROUTE},reason="sctp"}} 5"#),
+        format!(r#"weaver_torrent_webrtc_setup_timeouts_total{{{ROUTE},stage="ice"}} 3"#),
+        format!(r#"weaver_torrent_webrtc_ice_timeouts_total{{{ROUTE},progress="silent"}} 3"#),
+        format!(
+            r#"weaver_torrent_webrtc_sctp_ends_total{{{ROUTE},cause="peer_abort",phase="before_open"}} 5"#
+        ),
+        format!(r#"weaver_torrent_webrtc_packet_drops_total{{{ROUTE},cause="protocol"}} 6"#),
+        format!(
+            r#"weaver_torrent_webrtc_setup_refusals_total{{{ROUTE},reason="torrent_limit"}} 8"#
+        ),
+        format!(r#"weaver_torrent_webrtc_channels_opened_total{{{ROUTE},role="offerer"}} 3"#),
+        format!(r#"weaver_torrent_webrtc_stun_events_total{{{ROUTE},event="bindings"}} 9"#),
+        format!(r#"weaver_torrent_tracker_websocket_events_total{{{ROUTE},event="upgrades"}} 11"#),
         r#"weaver_torrent_webrtc_budget_bytes{pool="receive"} 16384"#.into(),
         r#"weaver_torrent_webrtc_budget_limit_bytes{pool="receive"} 65536"#.into(),
         r#"weaver_torrent_webrtc_budget_denials_total{pool="receive"} 2"#.into(),

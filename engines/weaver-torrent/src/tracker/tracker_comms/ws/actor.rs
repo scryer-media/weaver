@@ -39,6 +39,31 @@ pub(super) fn spawn(
             Ok(Ended::Orderly) => false,
             Ok(Ended::ByTracker) | Err(_) => true,
         };
+        let tracker = redacted_tracker_url(actor.socket.key.url.as_str());
+        match &result {
+            Ok(Ended::Orderly) => {
+                actor.counts.websocket(Ws::Orderly);
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_secs(60),
+                    per = tracker,
+                    %tracker,
+                    ended = "orderly",
+                    lost,
+                    "WebSocket tracker connection ended"
+                )
+            }
+            Ok(Ended::ByTracker) => {
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_secs(60),
+                    per = tracker,
+                    %tracker,
+                    ended = "by the tracker",
+                    lost,
+                    "WebSocket tracker connection ended"
+                )
+            }
+            Err(_) => {}
+        }
         if let Err(error) = result {
             let reason = CloseReason::from_error(&error);
             actor.counts.websocket(match reason {
@@ -52,7 +77,16 @@ pub(super) fn spawn(
                 CloseReason::Budget => Ws::Budget,
             });
             let _ = actor.socket.reason.set(reason);
-            tracing::debug!(%reason, "WebSocket tracker connection ended");
+            // A tracker that refuses or drops its socket is dialled again
+            // after each backoff.
+            weaver_log_throttle::debug_throttled!(
+                every = std::time::Duration::from_secs(60),
+                per = tracker,
+                %tracker,
+                ended = %reason,
+                lost,
+                "WebSocket tracker connection ended"
+            );
         }
         actor.retire(lost && !cancel.is_cancelled());
     });
@@ -312,13 +346,20 @@ impl Actor {
                     self.counts.websocket(Ws::AnswerQueueFull);
                     return None;
                 }
-                if !answer
-                    && (!endpoint.permits(hash, peer)
-                        || !endpoint.capacity().is_some_and(|room| room > 0)
-                        || owner.stats.peers_wanted() == 0)
-                {
-                    self.counts.websocket(Ws::OfferSkipped);
-                    return None;
+                if !answer {
+                    let skipped = if !endpoint.permits(hash, peer) {
+                        Some(Ws::OfferNoPermit)
+                    } else if !endpoint.capacity().is_some_and(|room| room > 0) {
+                        Some(Ws::OfferNoCapacity)
+                    } else if owner.stats.peers_wanted() == 0 {
+                        Some(Ws::OfferUnwanted)
+                    } else {
+                        None
+                    };
+                    if let Some(skipped) = skipped {
+                        self.counts.websocket(skipped);
+                        return None;
+                    }
                 }
                 let Ok(description) = weaver_webrtc::sdp::Description::parse(&sdp, answer) else {
                     self.counts.websocket(Ws::InvalidSdp);
@@ -438,6 +479,13 @@ impl Actor {
                 })?;
         self.counts.websocket(Ws::Open);
         self.opened = Some(Instant::now());
+        let tracker = redacted_tracker_url(self.socket.key.url.as_str());
+        weaver_log_throttle::debug_throttled!(
+            every = std::time::Duration::from_secs(60),
+            per = tracker,
+            %tracker,
+            "WebSocket tracker connection open"
+        );
         let mut send_at = Instant::now();
         let mut ping = send_at + FLOOR;
         let mut awaiting_pong = false;

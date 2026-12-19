@@ -275,20 +275,19 @@ impl Ingress {
             &self.strangers
         };
         let Ok(place) = q.try_reserve() else {
-            let events = &self.metrics.events;
+            let drops = &self.metrics.drops;
             let reason = if known {
-                &events.drop_regular_queue
+                &drops.regular_queue
             } else if q.same_channel(&self.setup) {
-                &events.drop_setup_queue
+                &drops.setup_queue
             } else {
-                &events.drop_unknown_queue
+                &drops.unknown_queue
             };
             self.metrics.drop_packet(reason);
             return;
         };
         let Some((mut bytes, space)) = self.buffer(batches, known, len) else {
-            self.metrics
-                .drop_packet(&self.metrics.events.drop_packet_budget);
+            self.metrics.drop_packet(&self.metrics.drops.packet_budget);
             return;
         };
         bytes.extend_from_slice(head);
@@ -484,9 +483,9 @@ impl Port {
                                 gate.take(&mut batches, &buf[..n], &[], addr);
                             }
                         }
-                        Err(error) if is_datagram_error(&error) => gate
-                            .metrics
-                            .drop_packet(&gate.metrics.events.drop_read_error),
+                        Err(error) if is_datagram_error(&error) => {
+                            gate.metrics.drop_packet(&gate.metrics.drops.read_error)
+                        }
                         Err(error) if is_closed_socket_error(&error) => {
                             if primary {
                                 if let Some(run) = owner.upgrade() {
@@ -533,7 +532,7 @@ impl Port {
                 if !port.dispatch(packet, &signal, &session).await {
                     port.gate
                         .metrics
-                        .drop_packet(&port.gate.metrics.events.drop_dispatch)
+                        .drop_packet(&port.gate.metrics.drops.dispatch)
                 }
             }
         });
@@ -603,7 +602,7 @@ impl Port {
             if !enqueue(&target.tx, p).await {
                 self.gate
                     .metrics
-                    .drop_packet(&self.gate.metrics.events.drop_peer_queue);
+                    .drop_packet(&self.gate.metrics.drops.peer_queue);
             }
             return true;
         }

@@ -39,6 +39,26 @@ mod routed;
 
 type Packet = (Vec<u8>, SocketAddr);
 
+// The channels a session opened, as offerer and as answerer.
+fn channels_opened(metrics: &[(&str, u64)]) -> u64 {
+    metrics
+        .iter()
+        .filter(|(key, _)| ["channels_opened_offerer", "channels_opened_answerer"].contains(key))
+        .map(|(_, n)| n)
+        .sum()
+}
+
+// The packets a session dropped, for any cause.
+fn packets_dropped(session: &Session) -> u64 {
+    use crate::session_stats::webrtc::WebRtcFamily;
+    session
+        .webrtc_snapshot()
+        .into_iter()
+        .filter(|(metric, _)| matches!(metric.descriptor().1, WebRtcFamily::PacketDrop(_)))
+        .map(|(_, n)| n)
+        .sum()
+}
+
 struct Binding {
     tx: mpsc::Sender<Packet>,
     // Behind a port-restricted NAT, only a destination already contacted
@@ -846,7 +866,7 @@ async fn a_peer_that_closes_an_open_channel_before_the_handshake_gets_no_new_set
             description: Description::parse(&answer.encode(), true).unwrap(),
         }
     ));
-    let opened = |metrics: Vec<(&str, u64)>| metrics.contains(&("channels_opened", 1));
+    let opened = |metrics: Vec<(&str, u64)>| channels_opened(&metrics) == 1;
     let remote_metrics = || {
         remote
             .metrics()
@@ -1249,7 +1269,6 @@ async fn sessions_without_utp_transfer_on_their_own_routed_sockets() {
         let metrics: HashMap<_, _> = session.webrtc_metrics().into_iter().collect();
         for name in [
             "setups_started",
-            "channels_opened",
             "datagrams_received",
             "datagrams_sent",
             "udp_bytes_received",
@@ -1261,7 +1280,6 @@ async fn sessions_without_utp_transfer_on_their_own_routed_sockets() {
             assert!(metrics.get(name).is_some_and(|n| *n > 0), "{name}");
         }
         assert_eq!(metrics["setups_started"], 1);
-        assert_eq!(metrics["channels_opened"], 1);
         assert_eq!(
             metrics["channels_opened_offerer"] + metrics["channels_opened_answerer"],
             1
@@ -1346,8 +1364,7 @@ async fn peer_reflexive_offer_behind_nat_skips_the_blocked_first_candidate() {
         .await
         .unwrap();
     transfer.verify().await;
-    let metrics: HashMap<_, _> = a.webrtc_metrics().into_iter().collect();
-    assert!(metrics["packets_dropped"] >= 1);
+    assert!(packets_dropped(&a) >= 1);
     // The NAT records even unsuccessful attempts. The forbidden address
     // never receives a check, even though it had highest priority.
     let outside = SocketAddr::from(([11, 0, 0, 1], 6881));
