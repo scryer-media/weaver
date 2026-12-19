@@ -27,4 +27,5 @@ zip = { workspace = true }
 
 [dev-dependencies]
 getrandom = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 weaver-tunnel = { path = "../weaver-tunnel", features = ["test-support"] }

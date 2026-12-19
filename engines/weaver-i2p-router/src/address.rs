@@ -18,7 +18,13 @@ pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
 const ACCEPT: usize = 16;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
+// The pump answers every dial, lookup and SYN together, with its cause
+// by this deadline from when it takes the dial.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(90);
+/// The longest a stream open takes to answer. A caller waits this long, a
+/// little past the pump's deadline, so the pump's cause ends the dial and
+/// not the caller's own timer.
+pub const OPEN_BOUND: Duration = Duration::from_secs(DIAL_TIMEOUT.as_secs() + 5);
 
 mod pump;
 mod records;
@@ -326,7 +332,7 @@ impl AddressHandle {
             .map_err(admission)?;
         tokio::select! {
             result=self.receive(rx)=>result,
-            _=tokio::time::sleep(DIAL_TIMEOUT)=>Err(Error::Unreachable),
+            _=tokio::time::sleep(OPEN_BOUND)=>Err(Error::Unreachable),
         }
     }
     pub async fn connect(&self, destination: &[u8], port: u16) -> Result<Opened> {

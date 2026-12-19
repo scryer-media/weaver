@@ -111,3 +111,25 @@ async fn revocation_closes_listener_and_discards_already_accepted_stream() {
     assert!(matches!(listener.accept().await, Err(Error::Down)));
     assert!(matches!(address.local(), Err(Error::Down)));
 }
+
+// The pump takes a dial after its caller sends it, and answers it with its
+// cause at its own deadline from then: the caller still receives that cause.
+#[tokio::test(start_paused = true)]
+async fn a_dial_answered_at_the_pump_deadline_keeps_its_cause() {
+    let (_route, handle, mut requests) = channel();
+    let (address, mut endpoint) = tokio::join!(handle.open_address(Options::default()), async {
+        let open = requests.recv().await.unwrap();
+        open.reply.send(Ok(Bytes::from_static(&[0; 387]))).unwrap();
+        open.endpoint
+    });
+    let address = address.unwrap();
+    let pump = async {
+        let Command::Connect { reply, .. } = endpoint.commands.recv().await.unwrap() else {
+            panic!()
+        };
+        tokio::time::sleep(DIAL_TIMEOUT + Duration::from_millis(1)).await;
+        let _ = reply.send(Err(Error::Open(Unreached::Unanswered)));
+    };
+    let (result, ()) = tokio::join!(address.connect_hash(DestHash::new([2; 32]), 0), pump);
+    assert!(matches!(result, Err(Error::Open(Unreached::Unanswered))));
+}
