@@ -29,7 +29,8 @@ use tokio::{
     task::JoinHandle,
 };
 use weaver_i2p_proto::session::{
-    Caller, Capabilities, DatagramKind, DatagramKinds, Fault, Lost, NameFault, Received, Sender,
+    Blocked, Caller, Capabilities, DatagramKind, DatagramKinds, Fault, Lost, NameFault, Received,
+    RouterDownCause, Sender,
 };
 use weaver_i2p_router::{
     Opened, Stream,
@@ -101,47 +102,48 @@ pub enum RouterUnavailable {
 impl RouterUnavailable {
     /// What an open on the session answers.
     pub const fn fault(self) -> Fault {
-        match self {
-            Self::Closed => Fault::NoSession,
-            Self::Starting => Fault::NotReady,
-            Self::Blocked(Reason::RandomUnavailable) => Fault::Random,
-            Self::Stopped
-            | Self::NotRunning
-            | Self::Failed
-            | Self::Blocked(
-                Reason::NeedsSources
-                | Reason::InvalidSources
-                | Reason::BootstrapFailed
-                | Reason::UnreadableIdentity
-                | Reason::NoTransport
-                | Reason::Storage,
-            ) => Fault::Lost(Lost::RouterDown),
-        }
+        let down = match self {
+            Self::Closed => return Fault::NoSession,
+            Self::Starting => return Fault::NotReady,
+            Self::Blocked(reason) => match blocked(reason) {
+                Some(reason) => RouterDownCause::Blocked(reason),
+                None => return Fault::Random,
+            },
+            Self::Stopped => RouterDownCause::Stopped,
+            Self::NotRunning => RouterDownCause::NotRunning,
+            Self::Failed => RouterDownCause::Failed,
+        };
+        Fault::Lost(Lost::RouterDown(down))
     }
+}
+
+// Why the router cannot start, as the seam names it; None for a random
+// source that failed, which the seam names on its own.
+const fn blocked(reason: Reason) -> Option<Blocked> {
+    Some(match reason {
+        Reason::NeedsSources => Blocked::NeedsSources,
+        Reason::InvalidSources => Blocked::InvalidSources,
+        Reason::BootstrapFailed => Blocked::BootstrapFailed,
+        Reason::UnreadableIdentity => Blocked::UnreadableIdentity,
+        Reason::NoTransport => Blocked::NoTransport,
+        Reason::Storage => Blocked::Storage,
+        Reason::RandomUnavailable => return None,
+    })
 }
 
 impl std::fmt::Display for RouterUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let blocked = |reason| match reason {
-            Reason::NeedsSources => "it has no bootstrap sources",
-            Reason::InvalidSources => "its bootstrap sources are invalid",
-            Reason::BootstrapFailed => "bootstrapping failed",
-            Reason::UnreadableIdentity => "its identity cannot be read",
-            Reason::NoTransport => "it has no transport to use",
-            Reason::Storage => "its storage is unavailable",
-            Reason::RandomUnavailable => "the random source failed",
-        };
         match self {
             Self::Closed => f.write_str("the built-in I2P session was shut"),
             Self::Stopped => f.write_str("the built-in I2P route is stopping"),
             Self::NotRunning => f.write_str("the built-in I2P router is not running"),
             Self::Starting => f.write_str("the built-in I2P router is starting"),
             Self::Blocked(reason) => {
-                write!(
-                    f,
-                    "the built-in I2P router cannot start: {}",
-                    blocked(*reason)
-                )
+                f.write_str("the built-in I2P router cannot start: ")?;
+                match blocked(*reason) {
+                    Some(reason) => write!(f, "{reason}"),
+                    None => f.write_str("the random source failed"),
+                }
             }
             Self::Failed => f.write_str("the built-in I2P router failed"),
         }
@@ -201,7 +203,7 @@ fn engine(fault: impl Into<BuiltInFault>) -> TunnelError {
 // The router's answer, as the seam names it.
 fn fault(error: Error) -> Fault {
     match error {
-        Error::Down => Fault::Lost(Lost::RouterDown),
+        Error::Down => Fault::Lost(Lost::RouterDown(RouterDownCause::Ended)),
         Error::Closed => Fault::Lost(Lost::Closed),
         Error::Settings => Fault::Settings,
         Error::Busy | Error::Sessions | Error::Records | Error::Name(names::Error::Full) => {

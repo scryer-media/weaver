@@ -162,7 +162,7 @@ fn an_open_failure_names_its_cause_in_the_dial_error() {
     ));
     assert!(matches!(
         failed(Error::Down),
-        DialError::I2p(Fault::Lost(Lost::RouterDown))
+        DialError::I2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Ended)))
     ));
     assert!(matches!(
         failed(Error::Name(names::Error::UnknownName)),
@@ -261,6 +261,20 @@ fn a_router_that_cannot_start_says_why() {
         .map(|reason| RouterUnavailable::Blocked(reason).to_string())
         .collect();
     assert_eq!(said.len(), reasons.len(), "{said:?}");
+    // An open on the session carries the same reason, past the leg.
+    for (reason, blocked) in [
+        (Reason::NeedsSources, Blocked::NeedsSources),
+        (Reason::InvalidSources, Blocked::InvalidSources),
+        (Reason::BootstrapFailed, Blocked::BootstrapFailed),
+        (Reason::UnreadableIdentity, Blocked::UnreadableIdentity),
+        (Reason::NoTransport, Blocked::NoTransport),
+        (Reason::Storage, Blocked::Storage),
+    ] {
+        assert_eq!(
+            RouterUnavailable::Blocked(reason).fault(),
+            Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(blocked)))
+        );
+    }
     let error: TunnelError = RouterUnavailable::Failed.into();
     assert_eq!(
         built_in(&error),

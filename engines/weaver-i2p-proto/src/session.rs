@@ -487,12 +487,69 @@ impl fmt::Display for Protocol {
     }
 }
 
+/// Why a router cannot start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// It has no bootstrap sources.
+    NeedsSources,
+    /// Its bootstrap sources are invalid.
+    InvalidSources,
+    /// Bootstrapping failed.
+    BootstrapFailed,
+    /// Its identity cannot be read.
+    UnreadableIdentity,
+    /// It has no transport to use.
+    NoTransport,
+    /// Its storage is unavailable.
+    Storage,
+}
+
+impl fmt::Display for Blocked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NeedsSources => "it has no bootstrap sources",
+            Self::InvalidSources => "its bootstrap sources are invalid",
+            Self::BootstrapFailed => "bootstrapping failed",
+            Self::UnreadableIdentity => "its identity cannot be read",
+            Self::NoTransport => "it has no transport to use",
+            Self::Storage => "its storage is unavailable",
+        })
+    }
+}
+
+/// Why the router is not up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouterDownCause {
+    /// It stopped while the session was in use.
+    Ended,
+    /// The route is stopping, or let the router go.
+    Stopped,
+    /// It is not running, and a probe does not start it.
+    NotRunning,
+    /// It cannot start, for this reason.
+    Blocked(Blocked),
+    /// It failed to start, or to take new settings.
+    Failed,
+}
+
+impl fmt::Display for RouterDownCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ended => f.write_str("the I2P router stopped"),
+            Self::Stopped => f.write_str("the I2P route is stopping"),
+            Self::NotRunning => f.write_str("the I2P router is not running"),
+            Self::Blocked(reason) => write!(f, "the I2P router cannot start: {reason}"),
+            Self::Failed => f.write_str("the I2P router failed to start"),
+        }
+    }
+}
+
 /// How a session ended. A session that ended stays ended: the next one is
 /// a new generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lost {
-    /// The router stopped.
-    RouterDown,
+    /// The router is not up, for this reason.
+    RouterDown(RouterDownCause),
     /// The router closed the session.
     Closed,
     /// The route let the session go.
@@ -504,7 +561,7 @@ pub enum Lost {
 impl fmt::Display for Lost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RouterDown => f.write_str("the I2P router stopped"),
+            Self::RouterDown(cause) => write!(f, "{cause}"),
             Self::Closed => f.write_str("the I2P session was closed"),
             Self::Revoked => f.write_str("the route let the I2P session go"),
             Self::Control(fault) => write!(f, "the I2P session was lost: {fault}"),

@@ -808,7 +808,8 @@ mod tests {
         // announce_skipped unreachable, anything else not working. Every
         // cause an I2P router answers is listed.
         use weaver_tunnel::i2p::session::{
-            DatagramKind, Lost, NameFault, RouterFault, SamResult, Unreached, Unsupported,
+            Blocked, DatagramKind, Lost, NameFault, RouterDownCause, RouterFault, SamResult,
+            Unreached, Unsupported,
         };
         let i2p = |fault| (AnnounceErrorKind::I2p(fault), TrackerStatus::NotWorking);
         for (kind, status) in [
@@ -818,7 +819,13 @@ mod tests {
             i2p(Fault::Name(NameFault::Unknown)),
             i2p(Fault::NotReady),
             i2p(Fault::NoSession),
-            i2p(Fault::Lost(Lost::RouterDown)),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Ended))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Stopped))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::NotRunning))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::BootstrapFailed,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Failed))),
             i2p(Fault::Busy),
             i2p(Fault::Settings),
             i2p(Fault::Random),

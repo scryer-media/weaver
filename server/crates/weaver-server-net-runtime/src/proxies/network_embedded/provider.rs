@@ -233,14 +233,15 @@ impl I2pLeg for Provider {
 mod tests {
     use super::Unavailable;
     use weaver_i2p_router::driver::Reason;
-    use weaver_tunnel::i2p::session::{Fault, Lost};
+    use weaver_tunnel::i2p::session::{Blocked, Fault, Lost, RouterDownCause};
 
     // An open the built-in router cannot serve says why: a shut session has
     // none, a router starting is not ready yet, a failed random source is
-    // that, and every other cause is a router that is not up.
+    // that, and every other cause is a router that is not up, for its own
+    // reason.
     #[test]
     fn an_open_without_a_leg_answers_its_cause() {
-        let down = Fault::Lost(Lost::RouterDown);
+        let down = |cause| Fault::Lost(Lost::RouterDown(cause));
         for (cause, fault) in [
             (Unavailable::Closed, Fault::NoSession),
             (Unavailable::Starting, Fault::NotReady),
@@ -248,11 +249,17 @@ mod tests {
                 Unavailable::Blocked(Reason::RandomUnavailable),
                 Fault::Random,
             ),
-            (Unavailable::Stopped, down),
-            (Unavailable::NotRunning, down),
-            (Unavailable::Failed, down),
-            (Unavailable::Blocked(Reason::NeedsSources), down),
-            (Unavailable::Blocked(Reason::Storage), down),
+            (Unavailable::Stopped, down(RouterDownCause::Stopped)),
+            (Unavailable::NotRunning, down(RouterDownCause::NotRunning)),
+            (Unavailable::Failed, down(RouterDownCause::Failed)),
+            (
+                Unavailable::Blocked(Reason::NeedsSources),
+                down(RouterDownCause::Blocked(Blocked::NeedsSources)),
+            ),
+            (
+                Unavailable::Blocked(Reason::Storage),
+                down(RouterDownCause::Blocked(Blocked::Storage)),
+            ),
         ] {
             assert_eq!(cause.fault(), fault, "{cause:?}");
         }
