@@ -281,9 +281,9 @@ impl WebSeedHandler for &Fake {
 
 const PIECE: u32 = 32768;
 
-fn content(len: usize, salt: u8) -> Vec<u8> {
+fn content(len: usize, pattern: u8) -> Vec<u8> {
     (0..len)
-        .map(|i| u8::try_from(i % 251).unwrap() ^ salt)
+        .map(|i| u8::try_from(i % 251).unwrap() ^ pattern)
         .collect()
 }
 
