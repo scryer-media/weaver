@@ -1701,7 +1701,7 @@ mod tests {
     async fn the_length_cap_bounds_a_compact_i2p_answer() {
         let answer = |hashes: usize| {
             let mut body = format!("d5:peers{}:", hashes * I2P_HASH_LEN).into_bytes();
-            body.extend((0..hashes * I2P_HASH_LEN).map(|at| (at / I2P_HASH_LEN) as u8));
+            body.resize(body.len() + hashes * I2P_HASH_LEN, 7);
             body.push(b'e');
             body
         };
