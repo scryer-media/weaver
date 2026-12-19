@@ -218,7 +218,7 @@ fn error(value: address::Error) -> Error {
         address::Error::Down | address::Error::Random => Error::Down,
         address::Error::Settings => Error::Settings,
         address::Error::Listener => Error::Listener,
-        address::Error::Unreachable => Error::Unreachable,
+        address::Error::Unreachable | address::Error::Open(_) => Error::Unreachable,
         address::Error::Name(_) => panic!("validated hashes do not require name resolution"),
     }
 }

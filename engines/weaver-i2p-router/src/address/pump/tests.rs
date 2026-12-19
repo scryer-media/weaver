@@ -219,7 +219,7 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
     assert_eq!(f.pump.queued, 0);
     assert!(f.pump.waiting.is_empty());
     for rx in replies {
-        assert!(matches!(rx.await, Ok(Err(Error::Unreachable))));
+        assert!(matches!(rx.await, Ok(Err(Error::Open(Unreached::NoReply)))));
     }
     let retry = f.dial(peer).await;
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));

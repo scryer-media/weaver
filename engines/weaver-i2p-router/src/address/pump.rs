@@ -317,13 +317,13 @@ impl<E: Env + Sync> Pump<E> {
         self.waiting.retain(|_, dials| {
             for dial in dials.extract_if(.., |dial| expired(dial)) {
                 self.queued -= 1;
-                let _ = dial.reply.send(Err(Error::Unreachable));
+                let _ = dial.reply.send(Err(Error::Open(Unreached::NoReply)));
             }
             !dials.is_empty()
         });
         for (id, (_, dial)) in self.connecting.extract_if(|_, (_, dial)| expired(dial)) {
             self.streams.abandon(id);
-            let _ = dial.reply.send(Err(Error::Unreachable));
+            let _ = dial.reply.send(Err(Error::Open(Unreached::Unanswered)));
         }
         self.wake = next;
     }
@@ -367,7 +367,7 @@ impl<E: Env + Sync> Pump<E> {
         while let Some(id) = self.streams.completed() {
             if let Some((stream, dial)) = self.connecting.remove(&id) {
                 if !self.streams.is_established(id).unwrap_or(false) {
-                    let _ = dial.reply.send(Err(Error::Unreachable));
+                    let _ = dial.reply.send(Err(Error::Open(Unreached::Unanswered)));
                 } else if let Err(Ok(stream)) = dial.reply.send(Ok(stream)) {
                     // The caller left before the answer: never keep the
                     // peer's stream open with no reader.

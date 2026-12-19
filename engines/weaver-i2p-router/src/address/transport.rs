@@ -152,6 +152,27 @@ struct Attempt {
     referrals: Vec<RouterHash>,
     tries: u8,
     until: Instant,
+    answers: Answers,
+}
+
+/// What the floodfills asked for one lookup said, for its failure cause.
+#[derive(Clone, Copy, Default)]
+struct Answers {
+    sent: bool,
+    not_found: bool,
+    // A record one floodfill sent that failed verification.
+    rejected: Option<Refusal>,
+}
+
+impl Answers {
+    fn cause(self) -> Unreached {
+        match (self.rejected, self.not_found, self.sent) {
+            (Some(refusal), _, _) => Unreached::Refused(refusal),
+            (None, true, _) => Unreached::NotFound,
+            (None, false, true) => Unreached::NoReply,
+            (None, false, false) => Unreached::NoTunnels,
+        }
+    }
 }
 
 impl Attempt {
@@ -162,6 +183,7 @@ impl Attempt {
             referrals: Vec::new(),
             tries: 0,
             until: now + LOOKUP_TIMEOUT,
+            answers: Answers::default(),
         }
     }
 }
@@ -756,23 +778,11 @@ impl Transport {
         }
         // Queue and memory pressure must not strand a coalesced lookup.
         // Retain a failed completion too, until the pump can receive it.
-        if let Out::Lookup(peer) = attempt.item
+        if let Out::Lookup(_) = attempt.item
             && (now >= attempt.until || attempt.tries >= 5)
         {
-            match self
-                .port
-                .input
-                .try_send(Input::Lookup(peer, Err(Error::Unreachable)))
-            {
-                Ok(()) => self
-                    .counts
-                    .lease(crate::driver::metrics::LeaseEvent::LookupFailed, 1),
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    self.retries.push_back((now + RETRY, attempt));
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => return Err(Error::Down),
-            }
-            return Ok(None);
+            let cause = attempt.answers.cause();
+            return self.give_up(attempt, cause, now);
         }
         match self.prepare(pool, dir, env, &mut attempt) {
             Ok(packet) => Ok(Some(packet)),
@@ -786,6 +796,31 @@ impl Transport {
                 }
             }
         }
+    }
+
+    fn give_up(
+        &mut self,
+        attempt: Attempt,
+        cause: Unreached,
+        now: Instant,
+    ) -> Result<Option<Outgoing>> {
+        let Out::Lookup(peer) = attempt.item else {
+            unreachable!("only a lookup gives up")
+        };
+        match self
+            .port
+            .input
+            .try_send(Input::Lookup(peer, Err(Error::Open(cause))))
+        {
+            Ok(()) => self
+                .counts
+                .lease(crate::driver::metrics::LeaseEvent::LookupFailed, 1),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.retries.push_back((now + RETRY, attempt));
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(Error::Down),
+        }
+        Ok(None)
     }
 
     /// Dispatch only after the tunnel endpoint has authenticated and
@@ -896,6 +931,13 @@ impl Transport {
                         .collect();
                     self.counts
                         .lease(crate::driver::metrics::LeaseEvent::NotFound, 1);
+                    let target = query.target;
+                    self.batches
+                        .get_mut(&target)
+                        .unwrap()
+                        .attempt
+                        .answers
+                        .not_found = true;
                     self.negative(tag, &hints, env.now());
                 }
                 MessageType::DatabaseStore => {

@@ -5,7 +5,7 @@
 //! Cache the verified fields so neither packet delivery nor stream creation
 //! has to reparse or verify the wire image.
 
-use super::{Error, Result};
+use super::{Error, Refusal, Result, Unreached};
 use crate::{
     DestHash, Env,
     budget::{Budget, Charge},
@@ -88,12 +88,38 @@ pub(super) struct Validated {
 }
 
 impl Validated {
-    pub fn verify(target: DestHash, wire: &[u8], now: u32, charge: Charge) -> Result<Self> {
-        let verified = lease::LeaseSet::parse(wire)?.verify(now)?;
+    pub fn verify(
+        target: DestHash,
+        wire: &[u8],
+        now: u32,
+        charge: Charge,
+    ) -> std::result::Result<Self, Refusal> {
+        let refusal = |error| match error {
+            lease::Error::Keys => Refusal::Keys,
+            lease::Error::Expired => Refusal::Expired,
+            lease::Error::Size
+            | lease::Error::Truncated
+            | lease::Error::TrailingData
+            | lease::Error::Destination
+            | lease::Error::Flags
+            | lease::Error::Options
+            | lease::Error::Leases
+            | lease::Error::Time
+            | lease::Error::Signature
+            | lease::Error::Message
+            | lease::Error::WrongHash
+            | lease::Error::Reply
+            | lease::Error::Unpublished
+            | lease::Error::Crypto => Refusal::Invalid,
+        };
+        let verified = lease::LeaseSet::parse(wire)
+            .and_then(|record| record.verify(now))
+            .map_err(refusal)?;
         if verified.hash() != target || verified.unpublished() {
-            return Err(Error::Unreachable);
+            return Err(Refusal::Invalid);
         }
-        let peer = Peer::from_record(&verified, Peer::expiry(&verified, now)?, true, charge);
+        let expires = Peer::expiry(&verified, now).map_err(|_| Refusal::Expired)?;
+        let peer = Peer::from_record(&verified, expires, true, charge);
         Ok(Self { target, peer })
     }
 }
@@ -241,8 +267,11 @@ impl Cache {
     }
 
     pub fn accept(&mut self, expected: DestHash, record: Validated, now: u32) -> Result<Bytes> {
-        if expected != record.target || record.peer.expires <= now {
-            return Err(Error::Unreachable);
+        if expected != record.target {
+            return Err(Error::Open(Unreached::Refused(Refusal::Invalid)));
+        }
+        if record.peer.expires <= now {
+            return Err(Error::Open(Unreached::Refused(Refusal::Expired)));
         }
         if let Some(old) = self.get(expected, now)
             && old.published >= record.peer.published

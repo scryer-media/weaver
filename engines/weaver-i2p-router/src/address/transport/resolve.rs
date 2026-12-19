@@ -38,10 +38,12 @@ type Verification = std::result::Result<Checked<Tunnel>, DirectoryError>;
 
 pub(super) enum Completion {
     Router(RouterHash, u64, Verification),
+    // A refusal names why the record cannot be used; none, that the pump
+    // has closed.
     Lease(
         [u8; 8],
         u64,
-        Option<(mpsc::OwnedPermit<Input>, Box<Validated>)>,
+        std::result::Result<(mpsc::OwnedPermit<Input>, Box<Validated>), Option<Refusal>>,
     ),
 }
 
@@ -291,23 +293,20 @@ impl Resolver {
             let checked = workers
                 .run(generation, 16 * 1024, move || {
                     let _scratch = scratch;
-                    Validated::verify(target, &wire, now, charge)
-                        .ok()
-                        .map(Box::new)
+                    Validated::verify(target, &wire, now, charge).map(Box::new)
                 })
                 .await;
             let item = match checked {
-                Ok(done) if done.generation == generation => done.value,
-                _ => None,
+                Ok(done) if done.generation == generation => done.value.map_err(Some),
+                _ => Err(None),
             };
-            let result = if let Some(validated) = item {
-                input
+            let result = match item {
+                Ok(validated) => input
                     .reserve_owned()
                     .await
-                    .ok()
                     .map(|permit| (permit, validated))
-            } else {
-                None
+                    .map_err(|_| None),
+                Err(refusal) => Err(refusal),
             };
             Completion::Lease(tag, serial, result)
         }));

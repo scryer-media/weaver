@@ -30,7 +30,7 @@ use tokio::{
 };
 use weaver_i2p_router::{
     DestHash, Opened, Stream,
-    address::{AddressHandle, Error, Listener, Options, RouterHandle, Shape},
+    address::{AddressHandle, Error, Listener, Options, RouterHandle, Shape, Unreached},
     names::Names,
 };
 
@@ -80,19 +80,30 @@ fn engine(error: Error) -> TunnelError {
 
 fn failed(error: Error) -> DialError {
     match error {
-        Error::Unreachable | Error::Name(_) => DialError::Destination(io::Error::other(error)),
-        _ => DialError::Egress(io::Error::other(error)),
+        Error::Open(Unreached::Unanswered) => DialError::Timeout {
+            stage: "I2P stream open".into(),
+        },
+        Error::Open(
+            Unreached::NotFound | Unreached::NoReply | Unreached::Refused(_) | Unreached::NoTunnels,
+        )
+        | Error::Unreachable
+        | Error::Name(_) => DialError::Destination(io::Error::other(error)),
+        Error::Down | Error::Settings | Error::Busy | Error::Listener | Error::Random => {
+            DialError::Egress(io::Error::other(error))
+        }
     }
 }
 
 fn refused(error: Error, port: u16) -> TunnelError {
     match error {
-        Error::Unreachable | Error::Name(_) => TunnelError::Dial {
+        Error::Open(_) | Error::Unreachable | Error::Name(_) => TunnelError::Dial {
             host: "I2P destination".into(),
             port,
             detail: error.to_string(),
         },
-        _ => engine(error),
+        Error::Down | Error::Settings | Error::Busy | Error::Listener | Error::Random => {
+            engine(error)
+        }
     }
 }
 

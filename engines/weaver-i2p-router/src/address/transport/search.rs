@@ -56,19 +56,31 @@ impl Transport {
                 if serial != q.serial || self.batches[&target].until <= now {
                     return Ok(());
                 }
-                if let Some((permit, record)) = result {
-                    self.counts
-                        .lease(crate::driver::metrics::LeaseEvent::Found, 1);
-                    self.take_batch(target);
-                    permit.send(Input::Lookup(target, Ok(record)));
-                } else {
-                    self.counts
-                        .lease(crate::driver::metrics::LeaseEvent::Invalid, 1);
-                    self.negative(tag, &[], now);
+                match result {
+                    Ok((permit, record)) => {
+                        self.counts
+                            .lease(crate::driver::metrics::LeaseEvent::Found, 1);
+                        self.take_batch(target);
+                        permit.send(Input::Lookup(target, Ok(record)));
+                    }
+                    Err(refusal) => self.refused(tag, refusal, now),
                 }
             }
         }
         Ok(())
+    }
+
+    /// A floodfill sent a lease set that cannot be used, kept as the
+    /// lookup's cause should it fail. The lookup goes on.
+    pub(super) fn refused(&mut self, tag: [u8; 8], refusal: Option<Refusal>, now: Instant) {
+        let target = self.lookups[&tag].target;
+        let answers = &mut self.batches.get_mut(&target).unwrap().attempt.answers;
+        if refusal.is_some() {
+            answers.rejected = refusal;
+        }
+        self.counts
+            .lease(crate::driver::metrics::LeaseEvent::Invalid, 1);
+        self.negative(tag, &[], now);
     }
 
     pub(super) fn negative(&mut self, tag: [u8; 8], hints: &[RouterHash], now: Instant) {
@@ -292,6 +304,7 @@ impl Transport {
             );
             tags.push(tag);
         }
+        attempt.answers.sent = true;
         let mut packets = built.into_iter().map(|(router, len, packet)| {
             self.counts.directory.queued(len);
             attempt.tried.push(router);

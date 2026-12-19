@@ -125,13 +125,15 @@ impl Control {
                                 let charge = budget
                                     .charge(Class::Directory, records::PEER_BYTES)
                                     .map_err(|_| Error::Busy)?;
-                                records::Validated::verify(peer, &wire, now, charge).map(Box::new)
+                                records::Validated::verify(peer, &wire, now, charge)
+                                    .map(Box::new)
+                                    .map_err(|refusal| Error::Open(Unreached::Refused(refusal)))
                             })
                             .await
                             .unwrap()
                             .value
                     } else {
-                        Err(Error::Unreachable)
+                        Err(Error::Open(Unreached::NotFound))
                     };
                     if port.input.send(Input::Lookup(peer, found)).await.is_err() {
                         break;

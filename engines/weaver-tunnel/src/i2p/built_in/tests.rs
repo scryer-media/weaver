@@ -143,3 +143,25 @@ impl I2pNetwork for Harness {
         self.network.end_sessions();
     }
 }
+
+#[test]
+fn an_open_failure_names_its_cause_in_the_dial_error() {
+    use weaver_i2p_router::address::{Refusal, Unreached};
+    assert!(matches!(
+        failed(Error::Open(Unreached::Unanswered)),
+        DialError::Timeout { stage } if stage == "I2P stream open"
+    ));
+    let DialError::Destination(cause) = failed(Error::Open(Unreached::Refused(Refusal::Format(1))))
+    else {
+        panic!("not a destination failure")
+    };
+    assert!(
+        cause
+            .to_string()
+            .ends_with("lease set type 1 is not supported")
+    );
+    let TunnelError::Dial { detail, .. } = refused(Error::Open(Unreached::NotFound), 6881) else {
+        panic!("not a dial error")
+    };
+    assert!(detail.ends_with("no floodfill asked holds its lease set"));
+}

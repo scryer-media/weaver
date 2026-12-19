@@ -748,7 +748,7 @@ async fn blocked_lookup_completions_share_turns_with_fresh_output() {
     for peer in peers {
         assert!(f.next().is_none());
         assert!(
-            matches!(input.try_recv(), Ok(Input::Lookup(target, Err(Error::Unreachable))) if target == peer)
+            matches!(input.try_recv(), Ok(Input::Lookup(target, Err(Error::Open(Unreached::NoTunnels)))) if target == peer)
         );
     }
     assert!(f.addr.ready.is_empty() && f.addr.retries.is_empty());
