@@ -38,6 +38,9 @@ pub struct I2pAllowance {
 
 impl I2pAllowance {
     const MIN_MIB: u32 = 64;
+    // The router runs at most this many workers, whatever the cores and
+    // the ceiling; links, UDP links and addresses follow the workers.
+    const MAX_WORKERS: usize = 4;
     // Beneath the profile's cap, the router asks memory / this.
     const MEMORY_DIVISOR: u64 = 32;
 
@@ -56,7 +59,9 @@ impl I2pAllowance {
     }
 
     fn sized(memory_mib: u32, worker_cap: usize) -> Self {
-        let workers = worker_cap.min((memory_mib / Self::MIN_MIB).max(1) as usize) as u8;
+        let workers = worker_cap
+            .min(Self::MAX_WORKERS)
+            .min((memory_mib / Self::MIN_MIB).max(1) as usize) as u8;
         Self {
             memory_mib,
             profile_mib: memory_mib,

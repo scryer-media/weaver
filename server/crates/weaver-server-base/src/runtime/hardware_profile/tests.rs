@@ -362,7 +362,7 @@ fn router_defaults_follow_the_selected_profile_and_platform() {
     for (profile, memory_mib, workers, links, udp_links, addresses) in [
         (HardwareProfile::Efficient, 64, 1, 32, 64, 4),
         (HardwareProfile::Balanced, 256, 4, 128, 256, 16),
-        (HardwareProfile::Performance, 512, 8, 256, 512, 32),
+        (HardwareProfile::Performance, 512, 4, 128, 256, 16),
     ] {
         let desktop = I2pAllowance {
             memory_mib,
@@ -423,7 +423,8 @@ fn the_routers_other_limits_follow_its_size_and_cores() {
         (8, 512, 4),
         (16, 64, 1),
         (16, 256, 4),
-        (16, 512, 8),
+        (16, 512, 4),
+        (64, 2048, 4),
     ] {
         let limits = I2pAllowance::sized(mib, cores / 2);
         assert_eq!(
