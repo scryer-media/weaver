@@ -151,50 +151,43 @@ async fn invalid_outbound_packet_retires_only_its_stream() {
 }
 
 #[tokio::test]
-async fn congested_ack_batches_keep_the_first_deadline_and_report_gaps_immediately() {
-    for (batch, recovering, delay) in [(2, false, ACK_DELAY), (4, true, Duration::from_millis(5))] {
-        let mut pair = Pair::new();
-        let (_left, _right) = pair.connect().await;
-        let flow = pair.a.flows.values_mut().next().unwrap();
-        let start = pair.env.now();
-        flow.lane.coalesce_until = recovering.then_some(start + Duration::from_secs(1));
-        for seq in 1..=batch {
-            let now = start + Duration::from_millis(u64::from(seq));
-            flow.input(
-                Packet {
-                    seq,
-                    ..Packet::default()
-                },
-                now,
-                &pair.budget,
-            )
-            .unwrap();
-            assert_eq!(
-                flow.ack,
-                Some(if seq == batch {
-                    now
-                } else {
-                    start + Duration::from_millis(1) + delay
-                })
-            );
-        }
-        pair.sim.advance(ACK_DELAY);
-        let now = pair.env.now();
-        pair.a.ready.push(flow.id);
-        assert!(pair.a.output(&pair.env).await.unwrap().is_some());
-        let flow = pair.a.flows.values_mut().next().unwrap();
-        assert_eq!(flow.unacked, 0);
+async fn in_order_data_gets_one_delayed_ack_and_a_gap_is_reported_at_once() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    let start = pair.env.now();
+    let delay = flow.tx.ack_delay();
+    let flight = 16;
+    for seq in 1..=flight {
+        let now = start + Duration::from_millis(u64::from(seq));
         flow.input(
             Packet {
-                seq: batch + 2,
+                seq,
                 ..Packet::default()
             },
             now,
             &pair.budget,
         )
         .unwrap();
-        assert_eq!(flow.ack, Some(now));
+        assert_eq!(flow.ack, Some(start + Duration::from_millis(1) + delay));
     }
+    pair.sim.advance(delay + Duration::from_millis(1));
+    let now = pair.env.now();
+    pair.a.ready.push(flow.id);
+    assert!(pair.a.output(&pair.env).await.unwrap().is_some());
+    assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    assert_eq!(flow.unacked, 0);
+    flow.input(
+        Packet {
+            seq: flight + 2,
+            ..Packet::default()
+        },
+        now,
+        &pair.budget,
+    )
+    .unwrap();
+    assert_eq!(flow.ack, Some(now));
 }
 
 #[tokio::test]
@@ -901,7 +894,7 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
 fn delayed_ack_uses_the_measured_rtt_with_a_floor_and_ceiling() {
     let pair = Pair::new();
     let start = pair.env.now();
-    for (sample, expected) in [(1, 5), (80, 20), (400, 50)] {
+    for (sample, expected) in [(1, 5), (80, 20), (400, 100), (2000, 200)] {
         let mut tx = SendWindow::new();
         assert_eq!(tx.ack_delay(), ACK_DELAY);
         tx.remember(
@@ -1259,6 +1252,31 @@ async fn a_lost_resume_gets_one_retry_and_progress_cancels_it() {
         assert_eq!(right.read_u8().await.unwrap(), 99);
         assert!(pair.b.flows.values().next().unwrap().resume_at.is_none());
     }
+}
+
+#[tokio::test]
+async fn a_full_queue_reopens_once_half_of_it_is_read() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    for i in 0..pipe::CHUNKS {
+        left.write_u8(i as u8).await.unwrap();
+        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        let _ = forward(&mut pair.env, &mut pair.b, &mut pair.a).await;
+    }
+    left.write_u8(99).await.unwrap();
+    assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+    for read in 1..=pipe::CHUNKS - pipe::HOLD_CHUNKS {
+        assert_eq!(right.read_u8().await.unwrap(), (read - 1) as u8);
+        let reply = pair.b.output(&pair.env).await.unwrap();
+        assert_eq!(reply.is_some(), read == pipe::CHUNKS - pipe::HOLD_CHUNKS);
+        if let Some(reply) = reply {
+            pair.a
+                .input(&mut pair.env, pair.b.local.hash(), reply.data)
+                .await
+                .unwrap();
+        }
+    }
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
 }
 
 #[test]
@@ -1623,7 +1641,11 @@ async fn slow_reader_stalls_sender_and_releasing_a_slot_wakes_the_driver() {
     }
     assert!(once(left.write(b"y")).is_pending());
     assert!(pair.a.output(&pair.env).await.unwrap().is_none());
-    assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(0))));
+    for byte in 0..pipe::CHUNKS - pipe::HOLD_CHUNKS {
+        assert!(
+            matches!(once(right.read_u8()), Poll::Ready(Ok(read)) if usize::from(read) == byte)
+        );
+    }
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
     assert!(matches!(once(left.write(b"y")), Poll::Ready(Ok(1))));

@@ -16,7 +16,7 @@ use weaver_i2p_proto::streaming::Packet;
 
 use super::{
     Error, Outbound, Result,
-    pipe::{CHUNKS, Chunk, Mail},
+    pipe::{CHUNKS, Chunk, HOLD_CHUNKS, Mail},
 };
 use crate::budget::{Budget, Charge, Class};
 
@@ -222,7 +222,10 @@ impl Receive {
                 self.closed = true;
             }
         }
-        let full = app.incoming.len() == CHUNKS;
+        // A full queue reopens only once half of it is free, so the peer
+        // is not unchoked for one packet at a time.
+        let full = app.incoming.len() == CHUNKS
+            || self.blocked && !self.closed && app.incoming.len() > HOLD_CHUNKS;
         let changed = full != self.blocked;
         self.blocked = full;
         // The reader wakes once its read mark is met, the queue is full
@@ -355,6 +358,7 @@ struct Recovery {
 /// Tunnels on either side rotate within ten minutes; a slower minimum must
 /// not hold a stream's growth back once the peer has moved.
 const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
+const MAX_ACK_DELAY: Duration = Duration::from_millis(200);
 
 pub(super) struct SendWindow {
     slots: Vec<Option<Box<Sent>>>,
@@ -518,12 +522,13 @@ impl SendWindow {
         self.smoothed = Some(mean);
     }
 
-    // Keep ACKs close enough to the sender's delivery clock to avoid
-    // adding a fixed 50 ms to every short round trip. Leave a small
-    // coalescing window even when a sample rounds down to zero.
+    /// How long in-order data waits for its ACK: a quarter of the round
+    /// trip, which stays inside the half round trip of slack a Java
+    /// sender's first timer allows (1.5 times its first sample), and at
+    /// most i2pd's own 200 ms ACK delay.
     pub fn ack_delay(&self) -> Duration {
         self.smoothed.map_or(super::ACK_DELAY, |rtt| {
-            (rtt / 4).clamp(Duration::from_millis(5), super::ACK_DELAY)
+            (rtt / 4).clamp(Duration::from_millis(5), MAX_ACK_DELAY)
         })
     }
 

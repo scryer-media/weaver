@@ -150,31 +150,33 @@ impl Flow {
             // standalone ACK does not establish that a resume arrived.
             self.resume_at = None;
         }
-        // A standalone ACK uses a whole cell on the same path as data.
-        // During recovery, combine in-order ACKs within the original
-        // delay bound. Never postpone the first deadline or a gap report.
+        // A standalone ACK costs a whole tunnel message. In-order data
+        // gets one ACK per delay, timed from the first packet it covers;
+        // a request, gap, duplicate or full queue is answered at once.
         self.unacked = self.unacked.saturating_add(1);
-        let (batch, delay) = if self.lane.coalesce_until.is_some_and(|until| now < until) {
-            (4, self.tx.ack_delay())
+        let at = if requested || immediate || had_gap || self.rx.blocked {
+            now
         } else {
-            (2, ACK_DELAY)
+            now + self.tx.ack_delay()
         };
-        self.ack = Some(
-            if requested || immediate || had_gap || self.unacked >= batch || self.rx.blocked {
-                now
-            } else {
-                self.ack.unwrap_or(now + delay)
-            },
-        );
+        self.ack = Some(self.ack.map_or(at, |due| due.min(at)));
         Ok(())
     }
 
     // Deliver before deciding what to reserve. Draining a previously
     // full receive queue can expose a gap and require a selective ACK.
     pub(super) fn refresh_receive(&mut self, now: Instant) {
+        let blocked = self.rx.blocked;
         if self.rx.deliver(&self.mail) {
             self.gap_repeats = 0;
-            self.ack = Some(now);
+            // Reopening the queue is answered at once; a read that only
+            // moves held data along waits for the delayed ACK.
+            let at = if blocked != self.rx.blocked {
+                now
+            } else {
+                now + self.tx.ack_delay()
+            };
+            self.ack = Some(self.ack.map_or(at, |due| due.min(at)));
         }
     }
 
