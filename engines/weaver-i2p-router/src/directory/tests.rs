@@ -4,7 +4,7 @@
 use super::*;
 use weaver_i2p_proto::record::{LocalAddress, LocalRouterInfo};
 
-fn peer(seed: u8, ms: u64, caps: &[u8]) -> Verified {
+pub(super) fn peer(seed: u8, ms: u64, caps: &[u8]) -> Verified {
     signed(seed, ms, caps, &[])
 }
 

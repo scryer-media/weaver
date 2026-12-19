@@ -29,6 +29,10 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// The most routers an exploratory lookup lists as excluded: one answer's
+/// worth. Java lists up to 20 and i2pd reads up to 512.
+pub const MAX_EXCLUDED: usize = 16;
+
 /// Request only a RouterInfo, with direct delivery over the authenticated
 /// link and no excluded peers. Returns I2NP in the NTCP2 short format.
 pub fn lookup(
@@ -37,15 +41,46 @@ pub fn lookup(
     id: u32,
     expiration_ms: u64,
 ) -> Result<Vec<u8>, Error> {
-    let mut payload = [0; 67];
+    request(target, from, id, expiration_ms, 0x08, &[])
+}
+
+/// An exploratory lookup with direct delivery: the floodfill answers with
+/// routers near `target` that are neither floodfills nor in `excluded`.
+pub fn explore(
+    target: RouterHash,
+    from: RouterHash,
+    id: u32,
+    expiration_ms: u64,
+    excluded: &[RouterHash],
+) -> Result<Vec<u8>, Error> {
+    if excluded.len() > MAX_EXCLUDED {
+        return Err(Error::TooLong);
+    }
+    request(target, from, id, expiration_ms, 0x0c, excluded)
+}
+
+fn request(
+    target: RouterHash,
+    from: RouterHash,
+    id: u32,
+    expiration_ms: u64,
+    flag: u8,
+    excluded: &[RouterHash],
+) -> Result<Vec<u8>, Error> {
+    let mut payload = [0; 67 + MAX_EXCLUDED * 32];
     payload[..32].copy_from_slice(target.as_bytes());
     payload[32..64].copy_from_slice(from.as_bytes());
-    payload[64] = 0x08; // RI lookup, no reply tunnel or reply key
+    payload[64] = flag; // no reply tunnel or reply key
+    payload[65..67].copy_from_slice(&(excluded.len() as u16).to_be_bytes());
+    for (slot, hash) in payload[67..].chunks_exact_mut(32).zip(excluded) {
+        slot.copy_from_slice(hash.as_bytes());
+    }
+    let payload = &payload[..67 + excluded.len() * 32];
     Message {
         kind: MessageType::DatabaseLookup,
         id,
         expiration_ms,
-        payload: &payload,
+        payload,
     }
     .encode(Header::Short, Header::Short.size() + payload.len())
     .map_err(|_| Error::Expiration)
@@ -145,6 +180,31 @@ mod tests {
         assert_eq!(&wire[41..73], from.as_bytes());
         assert_eq!(&wire[73..], &[8, 0, 0]);
         assert_eq!(lookup(target, from, 1, u64::MAX), Err(Error::Expiration));
+    }
+
+    #[test]
+    fn exploratory_lookup_lists_its_excluded_routers() {
+        let target = RouterHash::new([3; 32]);
+        let from = RouterHash::new([5; 32]);
+        let excluded: Vec<_> = (0..MAX_EXCLUDED as u8)
+            .map(|i| RouterHash::new([i; 32]))
+            .collect();
+        let wire = explore(target, from, 1, 10_000, &excluded).unwrap();
+        assert_eq!(&wire[9..41], target.as_bytes());
+        assert_eq!(&wire[41..73], from.as_bytes());
+        assert_eq!(&wire[73..76], &[0x0c, 0, 16]);
+        assert_eq!(wire.len(), 76 + 16 * 32);
+        for (i, hash) in wire[76..].chunks_exact(32).zip(&excluded) {
+            assert_eq!(i, hash.as_bytes());
+        }
+        assert_eq!(
+            &explore(target, from, 1, 10_000, &[]).unwrap()[73..],
+            &[0x0c, 0, 0]
+        );
+        let more: Vec<_> = (0..=MAX_EXCLUDED as u8)
+            .map(|i| RouterHash::new([i; 32]))
+            .collect();
+        assert_eq!(explore(target, from, 1, 10_000, &more), Err(Error::TooLong));
     }
 
     #[test]

@@ -58,7 +58,10 @@ impl StateLoop {
         if self.lookups.len() >= 16 || a.known() == 0 {
             return Ok(());
         }
-        let target = self.wanted.pop_front().unwrap_or_else(|| {
+        // A wanted router is looked up by its hash; otherwise a random key
+        // is explored.
+        let wanted = self.wanted.pop_front();
+        let target = wanted.unwrap_or_else(|| {
             let mut hash = [0; 32];
             env.fill(&mut hash);
             RouterHash::new(hash)
@@ -82,25 +85,31 @@ impl StateLoop {
                 hash,
                 generation: a.generation,
             };
-            if let Ok(request) =
-                a.directory
-                    .queue_on(peer, local, target, random(env), ms, |wire| {
-                        let n = wire.len();
-                        let count = &a.tcp.shared.metrics.direct_directory;
-                        port.enqueue(env, wire).map_err(|_| {
-                            count.discarded(n);
-                            directory::Error::Full
-                        })?;
-                        count.queued(n);
-                        Ok(())
-                    })
-            {
+            let id = random(env);
+            let count = &a.tcp.shared.metrics.direct_directory;
+            let enqueue = |wire: Vec<u8>| {
+                let n = wire.len();
+                port.enqueue(env, wire).map_err(|_| {
+                    count.discarded(n);
+                    directory::Error::Full
+                })?;
+                count.queued(n);
+                Ok(())
+            };
+            let queued = if wanted.is_some() {
+                a.directory.queue_on(peer, local, target, id, ms, enqueue)
+            } else {
+                a.directory.explore_on(peer, local, target, id, ms, enqueue)
+            };
+            if let Ok(request) = queued {
                 self.lookups
                     .insert(target, (request, now + Duration::from_secs(20)));
                 return Ok(());
             }
         }
-        self.want(target);
+        if wanted.is_some() {
+            self.want(target);
+        }
         Ok(())
     }
     pub(super) fn seed(

@@ -20,7 +20,7 @@ use std::{
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType},
     lease, router_store,
-    routing::MAX_RESULTS,
+    routing::{self, MAX_RESULTS},
 };
 use zeroize::Zeroizing;
 
@@ -223,6 +223,45 @@ impl Directory {
         now_ms: u64,
         enqueue: impl FnOnce(Vec<u8>) -> Result<()>,
     ) -> Result<Direct> {
+        let handle = self.queue(peer, target, now_ms, enqueue, |_, expires| {
+            router_store::lookup(target, local, id, expires)
+        })?;
+        Ok(Direct { handle, local })
+    }
+
+    /// As `queue_on`, for an exploratory lookup of a random key. The
+    /// routers already known nearest the key are listed as excluded, so
+    /// the floodfill answers with routers this directory lacks.
+    pub(crate) fn explore_on(
+        &mut self,
+        peer: Peer,
+        local: RouterHash,
+        target: RouterHash,
+        id: u32,
+        now_ms: u64,
+        enqueue: impl FnOnce(Vec<u8>) -> Result<()>,
+    ) -> Result<Direct> {
+        let handle = self.queue(peer, target, now_ms, enqueue, |known, expires| {
+            let near = routing::closest(
+                target.as_bytes(),
+                now_ms / 1000,
+                known,
+                router_store::MAX_EXCLUDED,
+            )
+            .map_err(|_| router_store::Error::TooLong)?;
+            router_store::explore(target, local, id, expires, &near)
+        })?;
+        Ok(Direct { handle, local })
+    }
+
+    fn queue(
+        &mut self,
+        peer: Peer,
+        target: RouterHash,
+        now_ms: u64,
+        enqueue: impl FnOnce(Vec<u8>) -> Result<()>,
+        request: impl FnOnce(&[RouterHash], u64) -> std::result::Result<Vec<u8>, router_store::Error>,
+    ) -> Result<Handle> {
         self.0.expire(now_ms);
         if !self.get(&peer.hash).is_some_and(Verified::is_floodfill) {
             return Err(Error::Selection);
@@ -231,13 +270,9 @@ impl Directory {
             self.0
                 .lookup
                 .reserve(&self.0.budget, peer.hash, target, peer.generation, now_ms)?;
-        let wire =
-            router_store::lookup(target, local, id, pending.expires).map_err(|_| Error::Date)?;
+        let wire = request(&self.0.peers, pending.expires).map_err(|_| Error::Date)?;
         enqueue(wire)?;
-        Ok(Direct {
-            handle: self.0.lookup.commit(pending),
-            local,
-        })
+        Ok(self.0.lookup.commit(pending))
     }
 
     pub fn cancel_lookup(&mut self, request: &Direct) -> Result<()> {

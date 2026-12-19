@@ -501,3 +501,65 @@ async fn a_tunnel_lookup_is_sealed_garlic_and_a_plaintext_answer_confirms_nothin
         Ok(Outcome::Stored { changed: true })
     ));
 }
+
+#[tokio::test]
+async fn an_exploratory_lookup_lists_the_known_routers_near_the_key_and_takes_16_referrals() {
+    use crate::directory::tests::{floodfill, peer as router};
+    let budget = Budget::new(64).unwrap();
+    let workers = Workers::new(budget.clone()).unwrap();
+    let mut dir = Directory::new(budget).unwrap();
+    let flood = floodfill(99, NOW);
+    let from = Peer {
+        hash: flood.hash(),
+        generation: GEN,
+    };
+    assert!(dir.bootstrap(flood).unwrap());
+    for seed in 1..=20 {
+        assert!(dir.bootstrap(router(seed, NOW, b"X")).unwrap());
+    }
+    let key = RouterHash::new([42; 32]);
+    let mut sent = Vec::new();
+    let mut request = dir
+        .explore_on(from, LOCAL, key, 1, NOW, |wire| {
+            sent = wire;
+            Ok(())
+        })
+        .unwrap();
+    let lookup = Message::parse(Header::Short, &sent, sent.len()).unwrap();
+    assert_eq!(lookup.kind, MessageType::DatabaseLookup);
+    let body = lookup.payload;
+    assert_eq!(&body[..32], key.as_bytes());
+    assert_eq!(&body[32..64], LOCAL.as_bytes());
+    // Exploratory, answered directly, listing the 16 known routers
+    // nearest the key.
+    assert_eq!(body[64], 0x0c);
+    assert_eq!(u16::from_be_bytes([body[65], body[66]]), 16);
+    let listed: Vec<_> = body[67..]
+        .chunks_exact(32)
+        .map(|h| RouterHash::new(h.try_into().unwrap()))
+        .collect();
+    let known: Vec<_> = dir.iter().map(Verified::hash).collect();
+    assert_eq!(
+        listed,
+        routing::closest(key.as_bytes(), NOW / 1000, &known, 16).unwrap()
+    );
+    // The floodfill names 16 routers this directory lacks; all are taken.
+    let mut reply = key.as_bytes().to_vec();
+    reply.push(16);
+    for i in 0..16u8 {
+        reply.extend_from_slice(&[100 + i; 32]);
+    }
+    reply.extend_from_slice(from.hash.as_bytes());
+    let wire = message(Header::Short, MessageType::DatabaseSearchReply, &reply);
+    let checked = request
+        .reply(from, LOCAL, &wire, NOW)
+        .unwrap()
+        .verify(&workers)
+        .await
+        .unwrap();
+    let Outcome::Referrals(refs) = dir.finish_lookup(checked, GEN, NOW).unwrap() else {
+        panic!()
+    };
+    assert_eq!(refs.len(), 16);
+    assert!(refs.iter().all(|hash| !dir.contains(hash)));
+}
