@@ -495,7 +495,7 @@ async fn announces_through_the_route(names: impl FnOnce(&Destination) -> (String
         answered.err().map(|error| (error.kind, error.message))
     );
     assert_eq!(ip_attempts(&side.session), 0);
-    assert_eq!(host_asked(&[host.clone()]), 0);
+    assert_eq!(host_asked(std::slice::from_ref(&host)), 0);
     let asked = format!(" DESTINATION={asked}");
     bridge.state(|state| {
         assert!(

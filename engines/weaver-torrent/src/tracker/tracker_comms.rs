@@ -1578,14 +1578,14 @@ fn replaced_rows(
                 },
             }
         })
-        .chain(unsupported.iter().map(unsupported_row))
+        .chain(unsupported.iter().map(String::as_str).map(unsupported_row))
         .collect()
 }
 
 /// The row of a tracker the session never announces to.
-fn unsupported_row(url: &String) -> TrackerAnnounce {
+fn unsupported_row(url: &str) -> TrackerAnnounce {
     TrackerAnnounce {
-        url: url.clone(),
+        url: url.to_owned(),
         unannounced: Some(Unannounced::UnsupportedProtocol),
         ..Default::default()
     }
@@ -1640,7 +1640,7 @@ impl TrackerStatus {
                 url: t.url().to_string(),
                 ..Default::default()
             })
-            .chain(unsupported.iter().map(unsupported_row))
+            .chain(unsupported.iter().map(String::as_str).map(unsupported_row))
             .collect();
         #[cfg(not(test))]
         let _ = counts;
