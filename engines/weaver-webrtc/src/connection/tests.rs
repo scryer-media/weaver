@@ -1060,6 +1060,28 @@ fn clean_eof_drains_bytes_and_releases_the_receive_grant() {
 }
 
 #[test]
+fn stream_bytes_count_when_read_and_when_held_after_an_orderly_close() {
+    let mut net = Network::new(false);
+    net.open();
+    assert!(net.a.write(Bytes::from_static(&[1; 100])).is_none());
+    let mut read = 0;
+    while read < 100 {
+        net.step();
+        read += net.b.read().map_or(0, |bytes| bytes.len());
+    }
+    assert_eq!(net.b.counters().stream_received, 100);
+    assert!(net.a.write(Bytes::from_static(&[2; 4096])).is_none());
+    net.a.close(net.now);
+    while !matches!(net.b.state(), State::Closed(_)) {
+        net.step();
+    }
+    // Held for reading after the close, not yet read.
+    assert_eq!(net.b.counters().stream_received, 4196);
+    while net.b.read().is_some() {}
+    assert_eq!(net.b.counters().stream_received, 4196);
+}
+
+#[test]
 fn dtls_rotation_drains_the_current_message_and_closes_orderly() {
     for sending in [true, false] {
         let mut net = Network::new(false);

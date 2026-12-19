@@ -472,24 +472,44 @@ impl Peer {
 impl Peer {
     /// How an open channel ended, for the torrent's memory of peer ids.
     fn ending(&self) -> super::Ending {
-        if self
+        let checked = self
             .checked
             .as_ref()
-            .is_some_and(|passed| passed.load(Relaxed))
-        {
-            super::Ending::Handshake
-        } else if !self.closed_here
-            && matches!(
-                self.reason,
-                Ok(Reason::Shutdown
-                    | Reason::PeerClosed
-                    | Reason::Sctp(Sctp::PeerAbort | Sctp::PeerUserAbort | Sctp::Shutdown))
-            )
-        {
-            super::Ending::ClosedEarly
-        } else {
-            super::Ending::Other
-        }
+            .is_some_and(|passed| passed.load(Relaxed));
+        ending(
+            checked,
+            self.closed_here,
+            self.reason,
+            self.last.stream_received,
+        )
+    }
+}
+
+/// A BitTorrent handshake is 68 bytes.
+const HANDSHAKE: u64 = 68;
+
+/// A channel that carried a whole handshake from the remote did not close
+/// before it, even when the check of that handshake has not finished.
+fn ending(
+    checked: bool,
+    closed_here: bool,
+    reason: Result<Reason, Exit>,
+    received: u64,
+) -> super::Ending {
+    if checked {
+        super::Ending::Handshake
+    } else if !closed_here
+        && received < HANDSHAKE
+        && matches!(
+            reason,
+            Ok(Reason::Shutdown
+                | Reason::PeerClosed
+                | Reason::Sctp(Sctp::PeerAbort | Sctp::PeerUserAbort | Sctp::Shutdown))
+        )
+    {
+        super::Ending::ClosedEarly
+    } else {
+        super::Ending::Other
     }
 }
 
@@ -531,5 +551,30 @@ impl Drop for Peer {
                 routes.addresses.remove(addr);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+    use crate::webtorrent::driver::Ending;
+
+    #[test]
+    fn a_remote_that_sent_its_handshake_and_closed_is_not_closed_early() {
+        let shutdown = Ok(Reason::Shutdown);
+        let abort = Ok(Reason::Sctp(Sctp::PeerUserAbort));
+        // The check of the handshake has not finished when the channel ends.
+        assert_eq!(ending(false, false, shutdown, HANDSHAKE), Ending::Other);
+        assert_eq!(ending(false, false, abort, 4096), Ending::Other);
+        assert_eq!(ending(true, false, abort, HANDSHAKE), Ending::Handshake);
+        // Less than a handshake, then the remote closed.
+        assert_eq!(
+            ending(false, false, shutdown, HANDSHAKE - 1),
+            Ending::ClosedEarly
+        );
+        assert_eq!(ending(false, false, abort, 0), Ending::ClosedEarly);
+        // This side closed it, or it ended another way.
+        assert_eq!(ending(false, true, shutdown, 0), Ending::Other);
+        assert_eq!(ending(false, false, Err(Exit::Revoked), 0), Ending::Other);
     }
 }

@@ -212,6 +212,9 @@ pub struct Counters {
     pub retransmissions: u64,
     /// Changes from one usable remote address to another, including port moves.
     pub address_changes: u64,
+    /// In-order stream bytes from the remote that a read returned, or that
+    /// wait to be read after an orderly close.
+    pub stream_received: u64,
 }
 
 // The third field is the fatal DTLS alert owed after a failure, and its path.
@@ -437,6 +440,7 @@ impl Connection {
         }
         let bytes = peer.association.read()?;
         peer.grants.adjust(&mut peer.association);
+        self.1.stream_received = self.1.stream_received.saturating_add(bytes.len() as u64);
         Some(bytes)
     }
 
@@ -475,6 +479,8 @@ impl Connection {
         // Release the transport, keys and send grant immediately. Transfer
         // only complete, in-order bytes and their existing reservation.
         let bytes: VecDeque<_> = std::iter::from_fn(|| peer.association.read()).collect();
+        let held = bytes.iter().map(|b| b.len() as u64).sum::<u64>();
+        self.1.stream_received = self.1.stream_received.saturating_add(held);
         if !bytes.is_empty() {
             self.0 = Peer::Draining {
                 reason,
