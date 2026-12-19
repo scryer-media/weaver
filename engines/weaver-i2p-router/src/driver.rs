@@ -87,6 +87,8 @@ pub(crate) struct Active<'a> {
     hidden: bytes::Bytes,
     reachable: bool,
     tunnels: crate::tunnels::Pool,
+    /// TunnelData already seen at this router's own inbound endpoints.
+    endpoints: crate::relay::data::replay::Filter,
     addresses: Option<watch::Sender<()>>,
     retry: Retry,
     progress: metrics::Progress,
@@ -225,6 +227,11 @@ impl Router {
         let paths = (32 * (addresses + 1) * 2).min(4096);
         let tunnels =
             crate::tunnels::Pool::new(tcp.hash(), generation, self.budget.clone(), paths)?;
+        // Fixed tunnel state, charged where the pool's indices are.
+        let endpoints = crate::relay::data::replay::Filter::endpoints(
+            &self.budget,
+            crate::budget::Class::Control,
+        )?;
         tcp.shared
             .udp_slots
             .forget_permits(4000 - usize::from(udp_links));
@@ -253,6 +260,7 @@ impl Router {
             reachable: false,
             addresses: None,
             tunnels,
+            endpoints,
             owner: self,
             caps,
             generation,

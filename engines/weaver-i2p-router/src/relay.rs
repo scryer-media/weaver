@@ -4,7 +4,7 @@
 //! A single generation's transit tunnels and outgoing messages.
 mod build;
 pub(crate) use build::Checked;
-mod data;
+pub(crate) mod data;
 mod queue;
 #[cfg(test)]
 mod tests;

@@ -134,61 +134,66 @@ impl StateLoop {
                     metrics.unclassified.discarded(bytes);
                     return Ok(());
                 };
-                let received =
-                    a.tunnels
-                        .receive_with(env, port, &mut body, |pool, owner, id, item, raw| {
-                            if let Some(paths) = self.owners.get_mut(&owner)
-                                && paths.received(id, &item, env.now())
-                            {
-                                pool.maintenance
-                                    .received(Header::Standard.size() + item.payload.len());
-                                return;
-                            }
-                            if matches!(
-                                pool.finish_observed(
-                                    env,
-                                    port,
-                                    Some(id),
-                                    &item,
-                                    |owner, build, peer| {
-                                        self.owners.changed(owner);
-                                        if let Some(peer) = peer
-                                            && let Some(paths) = self.owners.get_mut(&owner)
-                                        {
-                                            paths.refused(build, peer);
-                                        }
-                                    }
-                                ),
-                                Err(tunnels::Error::Unknown)
-                            ) && let Some(addr) =
-                                self.owners.get_mut(&owner).and_then(|s| s.address.as_mut())
-                            {
-                                let size = item.payload.len() + Header::Standard.size();
-                                let directory = matches!(
-                                    item.kind,
-                                    MessageType::DatabaseSearchReply
-                                        | MessageType::DatabaseStore
-                                        | MessageType::DeliveryStatus
-                                );
-                                if let Err(error) = addr.receive_packet(
-                                    env,
-                                    owner,
-                                    id,
-                                    item,
-                                    Some(raw),
-                                    backlog.as_deref_mut(),
-                                ) {
-                                    if directory {
-                                        a.counts.directory.discarded(size);
-                                    } else {
-                                        metrics.unclassified.discarded(size);
-                                    }
-                                    if matches!(error, address::Error::Busy) {
-                                        metrics.discard(size);
+                let replay = a.endpoints.keyed(env);
+                let received = a.tunnels.receive_with(
+                    env,
+                    replay,
+                    port,
+                    &mut body,
+                    |pool, owner, id, item, raw| {
+                        if let Some(paths) = self.owners.get_mut(&owner)
+                            && paths.received(id, &item, env.now())
+                        {
+                            pool.maintenance
+                                .received(Header::Standard.size() + item.payload.len());
+                            return;
+                        }
+                        if matches!(
+                            pool.finish_observed(
+                                env,
+                                port,
+                                Some(id),
+                                &item,
+                                |owner, build, peer| {
+                                    self.owners.changed(owner);
+                                    if let Some(peer) = peer
+                                        && let Some(paths) = self.owners.get_mut(&owner)
+                                    {
+                                        paths.refused(build, peer);
                                     }
                                 }
+                            ),
+                            Err(tunnels::Error::Unknown)
+                        ) && let Some(addr) =
+                            self.owners.get_mut(&owner).and_then(|s| s.address.as_mut())
+                        {
+                            let size = item.payload.len() + Header::Standard.size();
+                            let directory = matches!(
+                                item.kind,
+                                MessageType::DatabaseSearchReply
+                                    | MessageType::DatabaseStore
+                                    | MessageType::DeliveryStatus
+                            );
+                            if let Err(error) = addr.receive_packet(
+                                env,
+                                owner,
+                                id,
+                                item,
+                                Some(raw),
+                                backlog.as_deref_mut(),
+                            ) {
+                                if directory {
+                                    a.counts.directory.discarded(size);
+                                } else {
+                                    metrics.unclassified.discarded(size);
+                                }
+                                if matches!(error, address::Error::Busy) {
+                                    metrics.discard(size);
+                                }
                             }
-                        });
+                        }
+                    },
+                );
                 if matches!(received, Err(tunnels::Error::Unknown)) {
                     self.forward(a, env, port, &msg);
                 } else if received.is_err() {

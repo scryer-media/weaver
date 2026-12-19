@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use crate::sim::Simulation;
+use crate::{relay::data::replay::Filter, sim::Simulation};
 use bytes::Bytes;
 use weaver_i2p_proto::{
     build::participate,
@@ -423,4 +423,139 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
             gateway.hash()
         );
     }
+}
+
+/// An inbound path whose last hop is `last`, under one layer.
+fn inbound_from(pool: &mut Pool, last: &Peer, now: Instant) -> (TunnelId, Layer) {
+    let tunnel = id(30);
+    pool.install(
+        tunnel,
+        Path {
+            owner: ADDRESS,
+            gateway: Gateway {
+                router: RouterHash::new([18; 32]),
+                tunnel: id(31),
+            },
+            hops: vec![last.hash],
+            inbound: true,
+            until: now + LIFETIME,
+            layers: vec![Layer::new(&[4; 32], &[5; 32]).unwrap()],
+            grant: None,
+            _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
+        },
+    );
+    (tunnel, Layer::new(&[4; 32], &[5; 32]).unwrap())
+}
+
+/// One TunnelData for `tunnel` carrying a local message, as its last hop
+/// sends it: a fresh IV from `env`, under the hop's layer.
+fn tunnel_data(env: &mut impl Env, tunnel: TunnelId, layer: &Layer, n: u32) -> [u8; 1028] {
+    let mut payload = [0; 8];
+    payload[..4].copy_from_slice(&4u32.to_be_bytes());
+    payload[4..].copy_from_slice(&n.to_be_bytes());
+    let wire = Message {
+        kind: MessageType::Data,
+        id: n,
+        expiration_ms: NOW + 60_000,
+        payload: &payload,
+    }
+    .encode(Header::Standard, 2048)
+    .unwrap();
+    let mut packet = [0; 1028];
+    let (head, body) = packet.split_first_chunk_mut::<4>().unwrap();
+    head.copy_from_slice(&tunnel.0.get().to_be_bytes());
+    let body: &mut [u8; 1024] = body.try_into().unwrap();
+    let fragment = Fragment::First {
+        delivery: Delivery::Local,
+        id: None,
+        data: &wire,
+    };
+    tunnel::pack_with_id(&[fragment], body, |b| env.fill(b)).unwrap();
+    layer.encrypt(body).unwrap();
+    packet
+}
+
+#[test]
+fn a_tunnel_message_delivered_twice_by_the_path_reaches_the_consumer_once() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(83);
+    let mut pool = pool();
+    let mut replay = Filter::endpoints(&pool.budget, Class::Control).unwrap();
+    let (_, last) = Peer::fixture();
+    let (tunnel, layer) = inbound_from(&mut pool, &last, env.now());
+    let sent = tunnel_data(&mut env, tunnel, &layer, 7);
+    let mut delivered = Vec::new();
+    let mut packet = sent;
+    let keyed = replay.keyed(&mut env);
+    pool.receive(&env, keyed, &last, &mut packet, |_, _, msg| {
+        delivered.push(msg.id)
+    })
+    .unwrap();
+    // The same bytes again, in a new frame from the same hop, minutes on.
+    sim.advance(Duration::from_secs(500));
+    let mut packet = sent;
+    let keyed = replay.keyed(&mut env);
+    assert!(matches!(
+        pool.receive(&env, keyed, &last, &mut packet, |_, _, msg| {
+            delivered.push(msg.id)
+        }),
+        Err(Error::Replay)
+    ));
+    // Nothing past the IV was decrypted.
+    assert_eq!(packet, sent);
+    assert_eq!(delivered, [7]);
+}
+
+#[test]
+fn an_honest_stream_past_the_filter_rate_is_all_delivered() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(84);
+    let mut pool = pool();
+    let mut replay = Filter::endpoints(&pool.budget, Class::Control).unwrap();
+    let (_, last) = Peer::fixture();
+    let (tunnel, layer) = inbound_from(&mut pool, &last, env.now());
+    // Every message inside one second, past what the filter records.
+    let rate = replay.per_second().unwrap();
+    let count = rate + 500;
+    let mut sent = Vec::new();
+    let mut delivered = 0u32;
+    for n in 0..count {
+        let packet = tunnel_data(&mut env, tunnel, &layer, n + 1);
+        sent.push(packet);
+        let mut packet = packet;
+        let keyed = replay.keyed(&mut env);
+        pool.receive(&env, keyed, &last, &mut packet, |_, _, _| delivered += 1)
+            .unwrap();
+    }
+    assert_eq!(delivered, count);
+    // The first `rate` were recorded; a repeat of one is still refused.
+    let mut packet = sent[0];
+    let keyed = replay.keyed(&mut env);
+    assert!(matches!(
+        pool.receive(&env, keyed, &last, &mut packet, |_, _, _| delivered += 1),
+        Err(Error::Replay)
+    ));
+}
+
+#[test]
+fn a_tunnel_message_past_an_unrecording_filter_is_delivered_each_time() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(85);
+    let mut pool = pool();
+    let mut replay = Filter::unrecording(&pool.budget);
+    let (_, last) = Peer::fixture();
+    let (tunnel, layer) = inbound_from(&mut pool, &last, env.now());
+    let sent = tunnel_data(&mut env, tunnel, &layer, 7);
+    let mut delivered = Vec::new();
+    for _ in 0..2 {
+        let mut packet = sent;
+        let keyed = replay.keyed(&mut env);
+        pool.receive(&env, keyed, &last, &mut packet, |_, _, msg| {
+            delivered.push(msg.id)
+        })
+        .unwrap();
+    }
+    // Past the filter the tunnel layer hands both copies on; the layer
+    // that reads the message refuses the second.
+    assert_eq!(delivered, [7, 7]);
 }

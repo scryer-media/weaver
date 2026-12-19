@@ -12,8 +12,52 @@ use zeroize::Zeroizing;
 
 const LIFETIME: Duration = Duration::from_secs(600);
 const BUILD_WINDOW: Duration = Duration::from_secs(14 * 60);
+/// 1 MiB per array: 524,288 keys at sixteen bits each.
+pub(crate) const ENDPOINT_WORDS: usize = 128 * 1024;
+/// What the own-endpoint filter charges: both arrays and the key.
+pub(crate) const ENDPOINT_BYTES: usize = ENDPOINT_WORDS * 16 + 1024;
 
-pub(in super::super) struct Filter {
+/// Why a key was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// Seen within the window.
+    Replay,
+    /// New, but this second's recording slots are spent.
+    Full,
+}
+
+impl From<Refused> for Error {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Replay => Self::Replay,
+            Refused::Full => Self::Full,
+        }
+    }
+}
+
+/// A filter whose key is drawn, for a caller that holds the clock but
+/// not the random source.
+pub(crate) struct Keyed<'a>(&'a mut Filter);
+
+impl Keyed<'_> {
+    /// A TunnelData body at one of this router's own inbound endpoints,
+    /// under the key a relayed one is checked with.
+    pub(crate) fn packet(
+        &mut self,
+        now: Instant,
+        body: &[u8; 1024],
+    ) -> std::result::Result<(), Refused> {
+        self.0.check_at(now, 0, &packet_key(body))
+    }
+}
+
+// Bind the clear IV to the first chained ciphertext block, across all
+// tunnels. A simultaneous change in both must not bypass it.
+fn packet_key(body: &[u8; 1024]) -> [u8; 16] {
+    std::array::from_fn(|i| body[i] ^ body[16 + i])
+}
+
+pub(crate) struct Filter {
     current: Box<[u64]>,
     previous: Box<[u64]>,
     epoch: Option<Instant>,
@@ -38,6 +82,24 @@ impl Filter {
         Self::allocate(budget, Class::Relay, words, LIFETIME, Some(rate as u32))
     }
 
+    /// The filter for this router's own inbound endpoints: one array of
+    /// `ENDPOINT_WORDS` per window, sixteen bits per recorded key. Its
+    /// rate spreads that capacity over the window; a key past it is
+    /// `Full`, which an endpoint delivers without recording.
+    pub(crate) fn endpoints(
+        budget: &Budget,
+        class: Class,
+    ) -> std::result::Result<Self, crate::budget::Error> {
+        let rate = ENDPOINT_WORDS as u64 * 4 / (LIFETIME.as_secs() + 1);
+        let permit = budget.charge(class, ENDPOINT_BYTES)?;
+        Ok(Self::with(
+            permit,
+            ENDPOINT_WORDS,
+            LIFETIME,
+            Some(rate as u32),
+        ))
+    }
+
     pub(in super::super) fn builds(budget: &Budget, class: Class, starts: u64) -> Result<Self> {
         // Admission bounds the number of decrypted requests. Use 32 bits
         // per token, including refused builds while relaying is disabled.
@@ -53,7 +115,11 @@ impl Filter {
         per_second: Option<u32>,
     ) -> Result<Self> {
         let permit = budget.charge(class, words * 16 + 1024)?;
-        Ok(Self {
+        Ok(Self::with(permit, words, window, per_second))
+    }
+
+    fn with(permit: Charge, words: usize, window: Duration, per_second: Option<u32>) -> Self {
+        Self {
             current: vec![0; words].into_boxed_slice(),
             previous: vec![0; words].into_boxed_slice(),
             epoch: None,
@@ -62,7 +128,7 @@ impl Filter {
             second: None,
             key: None,
             _permit: permit,
-        })
+        }
     }
 
     pub(in super::super) fn build(&mut self, env: &mut impl Env, token: &[u8; 32]) -> Result<()> {
@@ -70,10 +136,31 @@ impl Filter {
     }
 
     pub(super) fn packet(&mut self, env: &mut impl Env, body: &[u8; 1024]) -> Result<()> {
-        // Bind the clear IV to the first chained ciphertext block, across
-        // all tunnels. A simultaneous change in both must not bypass it.
-        let combined: [u8; 16] = std::array::from_fn(|i| body[i] ^ body[16 + i]);
-        self.check(env, 0, &combined)
+        self.check(env, 0, &packet_key(body))
+    }
+
+    /// An endpoint filter that records nothing, as one past its capacity.
+    #[cfg(test)]
+    pub(crate) fn unrecording(budget: &Budget) -> Self {
+        let permit = budget.charge(Class::Control, 1024).unwrap();
+        Self::with(permit, 1, LIFETIME, Some(0))
+    }
+
+    /// New keys recorded per second, when the filter is rate bound.
+    #[cfg(test)]
+    pub(crate) fn per_second(&self) -> Option<u32> {
+        self.per_second
+    }
+
+    /// Draws the key on first use, so the filter can then be checked with
+    /// the clock alone.
+    pub(crate) fn keyed(&mut self, env: &mut impl Env) -> Keyed<'_> {
+        if self.key.is_none() {
+            let mut secret = Zeroizing::new([0; 32]);
+            env.fill(&mut *secret);
+            self.key = Some(hmac::Key::new(hmac::HMAC_SHA256, &*secret));
+        }
+        Keyed(self)
     }
 
     pub(super) fn message(
@@ -89,6 +176,15 @@ impl Filter {
 
     fn check(&mut self, env: &mut impl Env, scope: u32, data: &[u8]) -> Result<()> {
         let now = env.now();
+        Ok(self.keyed(env).0.check_at(now, scope, data)?)
+    }
+
+    fn check_at(
+        &mut self,
+        now: Instant,
+        scope: u32,
+        data: &[u8],
+    ) -> std::result::Result<(), Refused> {
         let start = self.epoch.get_or_insert(now);
         let elapsed = now.saturating_duration_since(*start);
         if elapsed >= self.window {
@@ -99,11 +195,8 @@ impl Filter {
                 self.previous.fill(0);
             }
         }
-        let key = self.key.get_or_insert_with(|| {
-            let mut secret = Zeroizing::new([0; 32]);
-            env.fill(&mut *secret);
-            hmac::Key::new(hmac::HMAC_SHA256, &*secret)
-        });
+        // Every caller reaches here through `keyed`.
+        let key = self.key.as_ref().expect("keyed filter");
         let mut digest = hmac::Context::with_key(key);
         digest.update(&scope.to_be_bytes());
         digest.update(data);
@@ -120,7 +213,7 @@ impl Filter {
             *pos = (index, bit);
         }
         if current || previous {
-            return Err(Error::Replay);
+            return Err(Refused::Replay);
         }
         // A short budget must throttle new traffic instead of erasing live
         // evidence or approaching saturation. Duplicate probes cost no slot.
@@ -131,7 +224,7 @@ impl Filter {
                 *used = 0;
             }
             if *used >= rate {
-                return Err(Error::Full);
+                return Err(Refused::Full);
             }
             *used += 1;
         }
@@ -147,6 +240,23 @@ mod tests {
     use super::*;
     use crate::sim::Simulation;
     use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn the_endpoint_filter_is_one_mebibyte_per_array_charged_to_its_class() {
+        let budget = Budget::new(64).unwrap();
+        let before = budget.used(Class::Control);
+        let endpoints = Filter::endpoints(&budget, Class::Control).unwrap();
+        assert_eq!(endpoints.current.len() * 8, 1024 * 1024);
+        assert_eq!(endpoints.previous.len(), endpoints.current.len());
+        // Sixteen bits per key across the window and its straddle second.
+        let rate = endpoints.per_second.unwrap();
+        assert_eq!(rate, 872);
+        assert!(u64::from(rate) * 601 <= ENDPOINT_WORDS as u64 * 4);
+        assert_eq!(budget.used(Class::Control) - before, ENDPOINT_BYTES);
+        assert_eq!(budget.used(Class::Relay), 0);
+        drop(endpoints);
+        assert_eq!(budget.used(Class::Control), before);
+    }
 
     #[test]
     fn sizing_scales_with_bandwidth_and_throttling_keeps_live_evidence() {

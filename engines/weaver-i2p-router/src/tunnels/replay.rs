@@ -17,7 +17,7 @@ const WORDS: usize = 2048;
 const HASHES: usize = 6;
 /// The largest load n with BUCKETS * (1 - e^(-HASHES n / bits))^HASHES
 /// at or under 1/1000, rounded down; the bound is checked in the tests.
-pub(super) const CAP: u32 = 5500;
+pub(crate) const CAP: u32 = 5500;
 
 struct Bucket {
     epoch: u32,
@@ -25,7 +25,7 @@ struct Bucket {
     bits: Vec<u64>,
 }
 
-pub(super) struct Replay {
+pub(crate) struct Replay {
     buckets: [Option<Bucket>; BUCKETS],
 }
 

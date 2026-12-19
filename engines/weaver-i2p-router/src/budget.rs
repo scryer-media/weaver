@@ -228,14 +228,18 @@ impl Budget {
             SHARES.map(|pct| (u64::from(mib) * 1024 * 1024 * pct as u64 / 100) as usize);
         // At maximum settings, recovery, TCP, two UDP hubs and controllers,
         // tunnel indices and the hidden build filter need just under 9 MiB.
-        // Leave 6 MiB for pending addresses and stream control. Workers
-        // and the single checkpoint have dedicated space. Directory indices
+        // Leave 6 MiB for pending addresses and stream control. Workers,
+        // the single checkpoint and the own-endpoint TunnelData filter have
+        // dedicated space. Directory indices
         // and imported wire records must still fit during a reseed.
         let mut extra = 0;
         for (class, floor) in [
             (
                 Class::Control,
-                15 * 1024 * 1024 + WORKER_SCRATCH + crate::recovery::CHECKPOINT_BYTES,
+                15 * 1024 * 1024
+                    + WORKER_SCRATCH
+                    + crate::recovery::CHECKPOINT_BYTES
+                    + crate::relay::data::replay::ENDPOINT_BYTES,
             ),
             (Class::Directory, 6 * 1024 * 1024),
         ] {

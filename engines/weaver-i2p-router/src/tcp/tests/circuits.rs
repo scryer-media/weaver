@@ -101,18 +101,29 @@ pub(super) async fn next(link: &mut Link, kind: MessageType) -> Vec<Vec<u8>> {
     }
 }
 
-async fn tunneled(pool: &mut Pool, link: &mut Link, inbound: TunnelId) -> Vec<u8> {
+async fn tunneled(
+    pool: &mut Pool,
+    replay: &mut crate::relay::data::replay::Filter,
+    link: &mut Link,
+    inbound: TunnelId,
+) -> Vec<u8> {
     let mut result = None;
     while result.is_none() {
         for packet in next(link, MessageType::TunnelData).await {
             let data = Message::parse(Header::Short, &packet, 1037).unwrap();
             let mut body: [u8; 1028] = data.payload.try_into().unwrap();
-            pool.receive(&Lab, link, &mut body, |owner, id, msg| {
-                assert_eq!(owner, Owner::Router);
-                assert!(id == inbound);
-                assert!(result.is_none(), "multiple replies to one request");
-                result = Some(msg.encode(Header::Standard, 65535).unwrap());
-            })
+            pool.receive(
+                &Lab,
+                replay.keyed(&mut Lab),
+                link,
+                &mut body,
+                |owner, id, msg| {
+                    assert_eq!(owner, Owner::Router);
+                    assert!(id == inbound);
+                    assert!(result.is_none(), "multiple replies to one request");
+                    result = Some(msg.encode(Header::Standard, 65535).unwrap());
+                },
+            )
             .unwrap();
         }
     }
@@ -138,6 +149,9 @@ async fn exercise(
     let entropy = Entropy::draw(&mut env);
     let first = gateway.as_ref().unwrap_or(&peer);
     let mut link = tcp.connect_verified(&env, first, entropy).await.unwrap();
+    let mut replay =
+        crate::relay::data::replay::Filter::endpoints(&budget, crate::budget::Class::Control)
+            .unwrap();
     let mut pool = Pool::new(tcp.hash(), link.generation(), budget, 8).unwrap();
     let owner = Owner::Router;
     let inbound = pool
@@ -163,7 +177,7 @@ async fn exercise(
         .build(&mut env, owner, &[&peer], Some(inbound), send)
         .unwrap();
     send.flush(&env).await.unwrap();
-    let response = tunneled(&mut pool, &mut link, inbound).await;
+    let response = tunneled(&mut pool, &mut replay, &mut link, inbound).await;
     let reply = Message::parse(Header::Standard, &response, 2048).unwrap();
     assert!(pool.finish(&env, &link, Some(inbound), &reply).unwrap() == outbound);
     eprintln!("{name} accepted outbound build via inbound tunnel");
@@ -176,10 +190,10 @@ async fn exercise(
         return measure::run(
             name,
             &mut pool,
+            &mut replay,
             &mut send,
             &mut link,
-            inbound,
-            outbound,
+            (inbound, outbound),
             destination,
         )
         .await;
@@ -200,7 +214,7 @@ async fn exercise(
     packets.queue_next(&mut env, &mut link).unwrap();
     assert!(packets.is_empty());
     link.flush(&env).await.unwrap();
-    let returned = tunneled(&mut pool, &mut link, inbound).await;
+    let returned = tunneled(&mut pool, &mut replay, &mut link, inbound).await;
     let status = Message::parse(Header::Standard, &returned, 128).unwrap();
     assert_eq!(status.kind, MessageType::DeliveryStatus);
     assert!(status.payload == payload);
@@ -225,7 +239,7 @@ async fn exercise(
         sent += 1;
     }
     assert_eq!(sent, 3);
-    let returned = tunneled(&mut pool, &mut link, inbound).await;
+    let returned = tunneled(&mut pool, &mut replay, &mut link, inbound).await;
     let response = Message::parse(Header::Standard, &returned, 4096).unwrap();
     assert_eq!(response.kind, MessageType::Garlic);
     assert!(response.payload == data);

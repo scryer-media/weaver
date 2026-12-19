@@ -175,6 +175,7 @@ impl Receipts {
 
 struct Path<'a> {
     pool: &'a mut Pool,
+    replay: &'a mut crate::relay::data::replay::Filter,
     send: &'a mut Link,
     link: &'a mut Link,
     inbound: TunnelId,
@@ -274,16 +275,22 @@ impl Path<'_> {
             let data = Message::parse(Header::Short, &frame, 1037).unwrap();
             let mut body: [u8; 1028] = data.payload.try_into().unwrap();
             self.pool
-                .receive(&Lab, self.link, &mut body, |owner, id, msg| {
-                    assert_eq!(owner, Owner::Router);
-                    assert!(id == self.inbound);
-                    if msg.kind == MessageType::DeliveryStatus {
-                        let marker = u32::from_be_bytes(msg.payload[..4].try_into().unwrap());
-                        marked |= marker == start;
-                    } else {
-                        receipts.record(msg, start);
-                    }
-                })
+                .receive(
+                    &Lab,
+                    self.replay.keyed(&mut Lab),
+                    self.link,
+                    &mut body,
+                    |owner, id, msg| {
+                        assert_eq!(owner, Owner::Router);
+                        assert!(id == self.inbound);
+                        if msg.kind == MessageType::DeliveryStatus {
+                            let marker = u32::from_be_bytes(msg.payload[..4].try_into().unwrap());
+                            marked |= marker == start;
+                        } else {
+                            receipts.record(msg, start);
+                        }
+                    },
+                )
                 .unwrap();
         }
         marked
@@ -293,15 +300,16 @@ impl Path<'_> {
 pub(super) async fn run(
     name: &str,
     pool: &mut Pool,
+    replay: &mut crate::relay::data::replay::Filter,
     send: &mut Link,
     link: &mut Link,
-    inbound: TunnelId,
-    outbound: TunnelId,
+    (inbound, outbound): (TunnelId, TunnelId),
     destination: Delivery,
 ) {
     assert_ne!(send.peer(), link.peer());
     let mut path = Path {
         pool,
+        replay,
         send,
         link,
         inbound,

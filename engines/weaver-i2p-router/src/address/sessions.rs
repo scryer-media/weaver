@@ -16,9 +16,8 @@ use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 mod openings;
-mod replay;
+use crate::tunnels::replay::Replay;
 use openings::Openings;
-use replay::Replay;
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType, expired},
     lease::{self, Key, Lease},
@@ -1195,6 +1194,36 @@ mod tests {
         // The session the first copy opened still answers.
         let reply = a.send(&mut env, b.keys.hash, None, NOW).unwrap();
         assert_eq!(b.receive(parse(&reply), NOW).unwrap().peer, a.keys.hash);
+    }
+
+    #[test]
+    fn an_existing_session_message_delivered_twice_is_refused_by_its_spent_tag() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(49);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        establish(&mut env, &mut a, &mut b);
+        let mut data = vec![0x5a; 124];
+        data[..4].copy_from_slice(&120u32.to_be_bytes());
+        let sent = a.send(&mut env, b.keys.hash, Some(&data), NOW).unwrap();
+        let message = parse(&sent);
+        let tag: [u8; 8] = message.payload[4..12].try_into().unwrap();
+        assert!(b.tags.contains_key(&tag));
+        let got = b.receive(parse(&sent), NOW).unwrap();
+        assert_eq!(got.data.len(), 1);
+        assert_eq!(got.data[0].as_ref(), &data[..]);
+        // The open spent the tag, so the copy is not a session message.
+        assert!(!b.tags.contains_key(&tag));
+        let (peers, sessions) = (b.peers.len(), b.by_peer[&a.keys.hash].len());
+        let key = ratchet::replay_key(&message.payload[4..]).unwrap();
+        assert_eq!(b.receive(parse(&sent), NOW).err(), Some(Error::Unreachable));
+        // Read as an opening it fails authentication: nothing installed,
+        // nothing recorded.
+        assert_eq!(b.peers.len(), peers);
+        assert_eq!(b.by_peer[&a.keys.hash].len(), sessions);
+        assert!(!b.recent.contains(&key, NOW));
+        // The session still carries the next message.
+        let next = a.send(&mut env, b.keys.hash, Some(&data), NOW).unwrap();
+        assert_eq!(b.receive(parse(&next), NOW).unwrap().data.len(), 1);
     }
 
     #[test]

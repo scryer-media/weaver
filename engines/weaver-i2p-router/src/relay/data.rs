@@ -6,7 +6,7 @@
 //! queues the resulting short-header messages exclusively as relay traffic.
 
 mod fragments;
-pub(super) mod replay;
+pub(crate) mod replay;
 #[cfg(test)]
 mod tests;
 

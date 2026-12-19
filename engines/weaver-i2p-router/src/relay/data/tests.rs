@@ -318,6 +318,44 @@ fn duplicate_iv_is_global_even_if_the_tunnel_and_both_blocks_change() {
 }
 
 #[test]
+fn a_relayed_packet_and_the_same_body_at_an_own_endpoint_are_independent() {
+    let (_, mut env, mut data) = setup();
+    let budget = Budget::new(64).unwrap();
+    let mut endpoints = replay::Filter::endpoints(&budget, Class::Control).unwrap();
+    // Relayed in tunnel 7, the body is still new at an own endpoint.
+    let mut payload = [3; 1028];
+    payload[..4].copy_from_slice(&7u32.to_be_bytes());
+    data.process(
+        &mut env,
+        &hop(Role::Participant, 7),
+        &message(MessageType::TunnelData, &payload),
+    )
+    .unwrap();
+    let body: [u8; 1024] = payload[4..].try_into().unwrap();
+    let now = env.now();
+    assert_eq!(endpoints.keyed(&mut env).packet(now, &body), Ok(()));
+    // Seen first at an own endpoint, a body is still relayed once.
+    let mut other: [u8; 1028] = std::array::from_fn(|i| i as u8);
+    other[..4].copy_from_slice(&8u32.to_be_bytes());
+    let body: [u8; 1024] = other[4..].try_into().unwrap();
+    assert_eq!(endpoints.keyed(&mut env).packet(now, &body), Ok(()));
+    let relayed = |data: &mut Data, env: &mut SimEnv| {
+        data.process(
+            env,
+            &hop(Role::Participant, 8),
+            &message(MessageType::TunnelData, &other),
+        )
+    };
+    assert!(relayed(&mut data, &mut env).is_ok());
+    // Each filter still refuses its own repeat.
+    assert!(matches!(relayed(&mut data, &mut env), Err(Error::Replay)));
+    assert_eq!(
+        endpoints.keyed(&mut env).packet(now, &body),
+        Err(replay::Refused::Replay)
+    );
+}
+
+#[test]
 fn expired_or_malformed_envelopes_never_forward() {
     let (_, mut env, mut data) = setup();
     let gateway = hop(Role::Gateway, 7);

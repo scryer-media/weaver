@@ -6,6 +6,7 @@
 
 mod data;
 mod reassembly;
+pub(crate) mod replay;
 pub mod select;
 #[cfg(test)]
 mod tests;
@@ -63,6 +64,8 @@ pub enum Error {
     TooLong,
     #[error("invalid tunnel message")]
     Message,
+    #[error("repeated tunnel message")]
+    Replay,
     #[error("random identifier unavailable")]
     Random,
     #[error("tunnel build failed ({0:?})")]

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::relay::data::replay::{Keyed, Refused};
 use bytes::Bytes;
 use std::borrow::Cow;
 use tunnel::{FOLLOW_HEADER, Fragment, MAX_FRAGMENTS_BYTES};
@@ -172,14 +173,17 @@ impl Pool {
 
     /// Data from the authenticated final hop. Only local delivery survives.
     /// The owner and inbound tunnel travel with the message to its consumer.
-    pub fn receive(
+    /// `replay` is the filter of this router's own inbound endpoints.
+    #[cfg(test)]
+    pub(crate) fn receive(
         &mut self,
         env: &impl Env,
+        replay: Keyed<'_>,
         link: &impl Transport,
         packet: &mut [u8; 1028],
         mut deliver: impl FnMut(Owner, TunnelId, Message<'_>),
     ) -> Result<()> {
-        self.receive_with(env, link, packet, |_, owner, id, item, _| {
+        self.receive_with(env, replay, link, packet, |_, owner, id, item, _| {
             deliver(owner, id, item)
         })
     }
@@ -187,6 +191,7 @@ impl Pool {
     pub(crate) fn receive_with(
         &mut self,
         env: &impl Env,
+        mut replay: Keyed<'_>,
         link: &impl Transport,
         packet: &mut [u8; 1028],
         mut deliver: impl FnMut(&mut Self, Owner, TunnelId, Message<'_>, Incoming<'_>),
@@ -206,6 +211,14 @@ impl Pool {
         }
         let ms = wall(env)?;
         let body: &mut [u8; 1024] = body.try_into().unwrap();
+        // A repeated packet is dropped before any layer is undone, keyed
+        // as a relayed one is: the IV with the first block, in any of our
+        // tunnels. Past the filter's capacity a new packet is delivered,
+        // not recorded.
+        match replay.packet(now, body) {
+            Err(Refused::Replay) => return Err(Error::Replay),
+            Ok(()) | Err(Refused::Full) => {}
+        }
         for layer in &path.layers {
             layer.decrypt(body)?
         }

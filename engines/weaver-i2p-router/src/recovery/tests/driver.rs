@@ -19,7 +19,7 @@ fn driver(lab: &Lab, sources: &'static [u32], store: Arc<Fake>) -> Router {
         Arc::new(lab.net.clone()),
         Arc::new(Files(sources)),
         store,
-        Budget::new(64).unwrap(),
+        Budget::configured(64).unwrap(),
     )
     .unwrap()
 }

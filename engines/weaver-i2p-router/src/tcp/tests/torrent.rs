@@ -276,6 +276,9 @@ async fn network(
     let mut link =
         path::Path::open(&tcp, &peer, local, keys, caps.ipv4.unwrap().udp_payload_max).await;
     let mut dir = Directory::new(budget.clone()).unwrap();
+    let mut replay =
+        crate::relay::data::replay::Filter::endpoints(&budget, crate::budget::Class::Control)
+            .unwrap();
     let mut pool = Pool::new(tcp.hash(), link.generation(), budget, 8).unwrap();
     let inbound = pool
         .build(&mut env, owner, &[&peer], None, &mut link)
@@ -312,7 +315,7 @@ async fn network(
                     let data=Message::parse(Header::Short,&packet,1037).unwrap();
                     let mut body:[u8;1028]=data.payload.try_into().unwrap();
                     let mut build=None;
-                    pool.receive(&env,&link,&mut body,|source,path,msg|{
+                    pool.receive(&env,replay.keyed(&mut Lab),&link,&mut body,|source,path,msg|{
                         assert_eq!(source,owner);
                         assert!(path==inbound);
                         if !setup{build=Some(msg.encode(Header::Standard,2048).unwrap())}
