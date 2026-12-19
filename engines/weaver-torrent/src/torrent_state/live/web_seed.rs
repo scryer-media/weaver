@@ -37,7 +37,7 @@ use crate::{
         magnet::Escaped,
         net::{
             ClientShape, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_i2p_name,
-            is_idna, is_public,
+            is_idna, is_public, tracker_url,
         },
         torrent_metainfo::{WebSeed, WebSeedKind, escape_path},
     },
@@ -590,7 +590,7 @@ impl WebSeeds {
 // Whether a seed at `url` is on a host `hosts` reaches. A URL that does
 // not parse is left to `check_url`, which removes it.
 fn reached(hosts: Hosts, url: &str) -> bool {
-    Url::parse(url).map_or(true, |url| hosts.reaches(&url))
+    tracker_url(url).map_or(true, |url| hosts.reaches(&url))
 }
 
 // A seed is its URL and kind, whoever named it.
@@ -658,7 +658,7 @@ enum Refused {
 /// `connect_web_seed`). A host with an internationalized label is refused
 /// unless `allow_idna`.
 fn check_url(url: &str, banned: bool, allow_idna: bool) -> Result<Option<SocketAddr>, Refused> {
-    let Ok(parsed) = Url::parse(url) else {
+    let Ok(parsed) = tracker_url(url) else {
         return Err(Refused::Removed("the URL does not parse"));
     };
     let host = parsed.host_str().unwrap_or_default();
@@ -1410,7 +1410,7 @@ impl<'a> WebSeedConnection<'a> {
     // file whose URL names it, the file's path under the URL otherwise.
     fn file_target(&self, file: usize) -> anyhow::Result<Target> {
         if let Some(to) = self.link.redirect(file) {
-            let url = Url::parse(&to.url).context("bad web seed URL")?;
+            let url = tracker_url(&to.url).context("bad web seed URL")?;
             return Ok(Target {
                 query: url.query().is_some(),
                 url,
@@ -1431,7 +1431,7 @@ impl<'a> WebSeedConnection<'a> {
     // `url`, built on the seed's own URL.
     fn seed_target(&self, url: String) -> anyhow::Result<Target> {
         Ok(Target {
-            url: Url::parse(&url).context("bad web seed URL")?,
+            url: tracker_url(&url).context("bad web seed URL")?,
             named_by: self.link.seed.named_by,
             moved: None,
             query: self.link.seed.url.contains('?'),

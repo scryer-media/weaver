@@ -565,6 +565,23 @@ async fn answer_range(
 // resolver is asked. Its web seed off I2P, listed first, is never reached.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
+    downloads_from_its_web_seed_on_i2p(|_| ("seed-files.i2p".into(), "seed-files.i2p".into()))
+        .await;
+}
+
+// A web seed named in its URL by its whole destination, as `<base64>.i2p`,
+// is asked at that destination by its hash, as a tracker so named is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_seed_named_by_its_base64_destination_is_asked_at_it() {
+    downloads_from_its_web_seed_on_i2p(|site| {
+        (format!("{}.i2p", site.as_base64()), site.hash().b32_host())
+    })
+    .await;
+}
+
+// A torrent whose web seed on I2P is named `host` for the site's destination
+// downloads from it, and SAM is asked to connect to `connect_to`.
+async fn downloads_from_its_web_seed_on_i2p(names: impl FnOnce(&Destination) -> (String, String)) {
     use weaver_torrent::{AddTorrent, AddTorrentOptions, CreateTorrentOptions};
     use weaver_tunnel::TunnelProvider;
 
@@ -581,6 +598,7 @@ async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
     );
     site.prepare().await.unwrap();
     bridge.add_name("seed-files.i2p", site.local_destination().unwrap());
+    let (host, connect_to) = names(&site.local_destination().unwrap());
 
     let content = tempfile::tempdir().unwrap();
     let file = content.path().join("payload.bin");
@@ -616,7 +634,7 @@ async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
             format: weaver_torrent::TorrentFormat::V1,
             meta: weaver_torrent::TorrentMeta {
                 trackers: vec![vec!["http://seed-tracker.i2p/announce".into()]],
-                web_seeds: vec![off_i2p_url, "http://seed-files.i2p/payload.bin".into()],
+                web_seeds: vec![off_i2p_url, format!("http://{host}/payload.bin")],
                 ..Default::default()
             },
             piece_length: Some(16 * 1024),
@@ -650,17 +668,18 @@ async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
     );
     assert!(asked.load(Ordering::SeqCst) >= 1);
     assert_eq!(handle.web_seeds().len(), 2);
-    assert_eq!(
-        host_asked(&["seed-tracker.i2p".into(), "seed-files.i2p".into()]),
-        0
-    );
+    assert_eq!(host_asked(&["seed-tracker.i2p".into(), host]), 0);
     // A connection made to the address off I2P would be there to take.
     let waiting = off_i2p.into_std().unwrap().accept();
     assert_eq!(waiting.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    let connect_to = format!(" DESTINATION={connect_to}");
     bridge.state(|state| {
-        assert!(state.commands().iter().any(|line| {
-            line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=seed-files.i2p")
-        }));
+        assert!(
+            state
+                .commands()
+                .iter()
+                .any(|line| line.starts_with("STREAM CONNECT ") && line.ends_with(&connect_to))
+        );
     });
 
     side.sessions.stop_all().await;
