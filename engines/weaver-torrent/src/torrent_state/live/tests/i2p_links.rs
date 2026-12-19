@@ -8,7 +8,7 @@
 
 use futures::FutureExt;
 
-use super::i2p_pex::on_i2p;
+use super::i2p_pex::{hash, on_i2p};
 use super::*;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::network::{I2pEndpoint, I2pHash};
@@ -439,4 +439,56 @@ fn a_second_i2p_link_settles_by_direction_then_by_the_two_hashes() {
             SecondLink::Refused
         );
     }
+}
+
+// What an I2P peer reads in the extension handshake of a link we made, in
+// a session that listens on TCP: no port or address of the host, and no
+// `ipv4` or `ipv6`. libtorrent v2.1.2 `bt_peer_connection::write_extensions`
+// names no `yourip` on an I2P socket but can send `p`; Weaver sends neither.
+#[tokio::test]
+async fn an_i2p_peer_reads_no_host_port_or_address_in_our_extension_handshake() {
+    let net = FakeI2p::default();
+    let out = TempDir::with_prefix("i2p_handshake_ports").unwrap();
+    let mut opts = SessionOptions {
+        socket_factory: Arc::new(super::i2p_pex::OnI2p(net.endpoint(1))),
+        ..isolated_session_opts(true)
+    };
+    opts.listen.as_mut().unwrap().announce_port = Some(6881);
+    let session = Session::new_with_opts(out.path().into(), opts)
+        .await
+        .unwrap();
+    let h = Harness::added_to(
+        session,
+        out,
+        "i2p_handshake_ports",
+        4,
+        &[0x00],
+        AddTorrentOptions {
+            storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+            trackers: Some(vec!["http://tracker.i2p/announce".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .await;
+    let sent = |peer: &PeerHandler| {
+        let mut hs = ExtendedHandshake::new();
+        peer.update_my_extended_handshake(&mut hs).unwrap();
+        let mut out = vec![0; 1024];
+        let len = ExtendedMessage::Handshake(hs)
+            .serialize(&mut out, &Default::default)
+            .unwrap();
+        out.truncate(len);
+        out
+    };
+    let names = |bytes: &[u8], key: &[u8]| bytes.windows(key.len()).any(|w| w == key);
+
+    let (i2p, _rx) = h.i2p_dialled(hash(2));
+    assert!(!i2p.incoming);
+    let to_i2p = sent(&i2p);
+    for key in [&b"1:p"[..], b"6:yourip", b"4:ipv4", b"4:ipv6"] {
+        assert!(!names(&to_i2p, key), "{}", String::from_utf8_lossy(&to_i2p));
+    }
+
+    let session = h.shared.session.upgrade().unwrap();
+    assert!(session.external_port_of(false, false).is_some());
 }
