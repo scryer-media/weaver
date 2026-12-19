@@ -24,9 +24,23 @@ const ROUTERS: usize = routing::MAX_PEERS;
 const ADDRESS_ROUTERS: usize = 256;
 const FORMAT: u32 = 1;
 
+/// The oldest version a floodfill is asked to store or look up a record
+/// under, as i2pd and Java I2P both require.
+pub(crate) const MIN_FLOODFILL_VERSION: [u16; 3] = [0, 9, 62];
+
 pub(crate) fn fresh(published_ms: u64, now_ms: u64) -> bool {
     !weaver_i2p_proto::record::too_new(published_ms, now_ms)
         && now_ms.saturating_sub(published_ms) <= MAX_AGE_SECS * 1000
+}
+
+/// The first three numbers of a dotted version.
+pub(crate) fn version(text: &[u8]) -> Option<[u16; 3]> {
+    let mut parts = std::str::from_utf8(text).ok()?.split('.');
+    let mut numbers = [0u16; 3];
+    for component in &mut numbers {
+        *component = parts.next()?.parse().ok()?;
+    }
+    Some(numbers)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -104,10 +118,17 @@ impl Verified {
             return Err(Error::Date);
         }
         let caps = props.get(b"caps").unwrap_or_default();
+        // Decided once here, so store, lookup and verify all skip a
+        // floodfill too old to hold the records they send. A DSA signing
+        // key never reaches this point: RouterInfo::parse refuses it.
+        let current = props
+            .get(b"router.version")
+            .and_then(version)
+            .is_some_and(|v| v >= MIN_FLOODFILL_VERSION);
         Ok(Self {
             hash: ri.hash(),
             published_ms,
-            floodfill: caps.contains(&b'f') && !caps.contains(&b'H'),
+            floodfill: caps.contains(&b'f') && !caps.contains(&b'H') && current,
             low_bandwidth: caps.contains(&b'K'),
             severe_congestion: caps.contains(&b'E'),
             recent: now_ms.saturating_sub(published_ms) <= NETWORK_AGE_SECS * 1000,

@@ -16,7 +16,7 @@ pub(crate) use data::{Incoming, Standard};
 use crate::{
     DestHash, Env, Generation, RouterHash,
     budget::{Budget, Charge, Class},
-    directory::Verified,
+    directory::{Verified, version},
     recovery,
     relay::data::replay::Allowance,
     tcp::Link,
@@ -832,14 +832,4 @@ fn eligible(peer: &Verified, now_ms: u64) -> bool {
         .get(b"router.version")
         .and_then(version)
         .is_some_and(|v| v >= MIN_ROUTER_VERSION)
-}
-
-/// The first three numbers of a dotted version.
-fn version(text: &[u8]) -> Option<[u16; 3]> {
-    let mut parts = std::str::from_utf8(text).ok()?.split('.');
-    let mut numbers = [0u16; 3];
-    for component in &mut numbers {
-        *component = parts.next()?.parse().ok()?;
-    }
-    Some(numbers)
 }

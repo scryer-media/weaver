@@ -318,7 +318,11 @@ async fn threshold_and_retry_use_the_injected_clock() {
                 ],
             }],
             published_ms: ms,
-            options: &[(b"caps", caps), (b"netId", b"77")],
+            options: &[
+                (b"caps", caps),
+                (b"netId", b"77"),
+                (b"router.version", b"0.9.71"),
+            ],
         }
         .sign(&[5; 32], &mut buf)
         .unwrap();

@@ -19,12 +19,27 @@ fn signed_at(
     caps: &[u8],
     addresses: &[LocalAddress<'_>],
 ) -> Verified {
+    signed_version(seed, ms, now_ms, caps, b"0.9.71", addresses)
+}
+
+fn signed_version(
+    seed: u8,
+    ms: u64,
+    now_ms: u64,
+    caps: &[u8],
+    version: &[u8],
+    addresses: &[LocalAddress<'_>],
+) -> Verified {
     let wire = LocalRouterInfo {
         padding: &[20; 32],
         encryption_key: &[21; 32],
         addresses,
         published_ms: ms,
-        options: &[(b"caps", caps), (b"netId", b"77")],
+        options: &[
+            (b"caps", caps),
+            (b"netId", b"77"),
+            (b"router.version", version),
+        ],
     }
     .sign(&[seed; 32], &mut [0; ROUTER_INFO_MAX])
     .map(Bytes::copy_from_slice)
@@ -98,6 +113,29 @@ fn signed_record_accepts_two_minutes_of_clock_skew_without_extending_maximum_age
         parse(300_001 + MAX_AGE_SECS * 1000),
         Err(Error::Date)
     ));
+}
+
+#[test]
+fn a_floodfill_older_than_0_9_62_or_without_a_version_is_not_a_floodfill() {
+    let at = |version: &[u8]| signed_version(1, 300_000, 300_000, b"Xf", version, &[]);
+    for (version, floodfill) in [
+        (b"0.9.71".as_slice(), true),
+        (b"0.9.62", true),
+        (b"0.10.0", true),
+        (b"0.9.61", false),
+        (b"0.9.61.9", false),
+        (b"0.9", false),
+        (b"", false),
+    ] {
+        assert_eq!(at(version).is_floodfill(), floodfill, "{version:?}");
+    }
+    let mut dir = Directory::new(Budget::new(64).unwrap()).unwrap();
+    dir.direct(at(b"0.9.61")).unwrap();
+    assert!(
+        dir.closest(&[1; 32], UnixSeconds(300), 8)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

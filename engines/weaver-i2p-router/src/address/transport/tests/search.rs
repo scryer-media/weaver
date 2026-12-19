@@ -34,6 +34,11 @@ impl tunnels::Transport for Hop {
 
 impl Hop {
     fn new(seed: u8) -> Self {
+        Self::versioned(seed, b"0.9.71")
+    }
+
+    /// The same identity as `new(seed)`, publishing `version`.
+    fn versioned(seed: u8, version: &[u8]) -> Self {
         let key = X25519::new(&[seed; 32]).unwrap();
         let ri = LocalRouterInfo {
             encryption_key: &key.public_key().unwrap(),
@@ -47,7 +52,7 @@ impl Hop {
             options: &[
                 (b"caps", b"XfR"),
                 (b"netId", b"77"),
-                (b"router.version", b"0.9.71"),
+                (b"router.version", version),
             ],
         }
         .sign(&[seed; 32], &mut [0; crate::ROUTER_INFO_MAX])
@@ -954,4 +959,40 @@ async fn sticky_outbound_fails_over_and_address_expires_with_its_paths() {
     f.sim.advance(Duration::from_secs(601));
     f.addr.expire(f.env.now()).unwrap();
     assert!(!f.addr.is_published());
+}
+
+#[tokio::test]
+async fn a_floodfill_older_than_0_9_62_is_never_asked_to_store() {
+    let mut f = Fixture::new().await;
+    let target = f.addr.port.owner;
+    let seconds = crate::tcp::wall(&f.env).unwrap() / 1000;
+    let current: Vec<_> = (8..11).map(|n| Hop::new(n).record.hash()).collect();
+    // An old router that would rank first among the floodfills.
+    let old = (60..120)
+        .map(|n| Hop::versioned(n, b"0.9.61"))
+        .find(|hop| {
+            let mut all = current.clone();
+            all.push(hop.record.hash());
+            weaver_i2p_proto::routing::closest(target.as_bytes(), seconds, &all, 1).unwrap()[0]
+                == hop.record.hash()
+        })
+        .unwrap();
+    assert!(!old.record.is_floodfill());
+    let hash = old.record.hash();
+    f.dir.direct(old.record).unwrap();
+    let owner = f.addr.owner();
+    let inbound = Hop::new(33).establish(&mut f.pool, &mut f.env, owner, None);
+    f.addr
+        .attach(&f.pool, &f.env, &[inbound], &[f.outbound])
+        .unwrap();
+    poll_fn(|cx| f.addr.poll_ready(cx)).await;
+    let mut recipients = HashSet::new();
+    while let Some(packet) = f.next() {
+        let Delivery::Router(router) = packet.delivery else {
+            panic!()
+        };
+        recipients.insert(router);
+    }
+    assert!(!recipients.contains(&hash));
+    assert_eq!(recipients, current.into_iter().collect());
 }
