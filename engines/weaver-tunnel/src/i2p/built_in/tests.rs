@@ -169,3 +169,101 @@ fn an_open_failure_names_its_cause_in_the_dial_error() {
         DialError::I2p(Fault::Name(NameFault::Unknown))
     ));
 }
+
+// What the leg answers of itself, read back from the engine's error.
+fn built_in(error: &TunnelError) -> Option<BuiltInFault> {
+    match crate::HopFault::of(error)? {
+        crate::HopFault::I2pBuiltIn(fault) => Some(*fault),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn the_leg_names_its_own_state_apart_from_the_routers() {
+    let network = Network::new();
+    let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
+    // No address was opened: the leg has none, and the router is up.
+    let Err(error) = I2pLeg::listen(&leg).await else {
+        panic!("a leg with no address listened")
+    };
+    assert_eq!(built_in(&error), Some(BuiltInFault::NoAddress), "{error}");
+    let Err(error) =
+        I2pLeg::open(&leg, Peer::Hash(DestHash::new([7; 32])), 80, Caller::SHARED).await
+    else {
+        panic!("a leg with no address opened")
+    };
+    assert!(matches!(error, DialError::I2p(Fault::NoSession)), "{error}");
+    leg.shutdown().await;
+    for error in [
+        leg.prepare().await.unwrap_err(),
+        I2pLeg::listen(&leg)
+            .await
+            .err()
+            .expect("a shut leg listened"),
+    ] {
+        assert_eq!(built_in(&error), Some(BuiltInFault::LegClosed), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_datagram_port_bound_twice_is_busy_as_the_router_says_it() {
+    let network = Network::new();
+    let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
+    leg.prepare().await.unwrap();
+    let _bound = I2pLeg::bind_datagrams(&leg, 6881).await.unwrap();
+    let Err(error) = I2pLeg::bind_datagrams(&leg, 6881).await else {
+        panic!("a bound port was bound again")
+    };
+    assert!(matches!(error, DialError::I2p(Fault::Busy)), "{error}");
+    // One mapping for the router's answer, wherever it comes from.
+    assert!(matches!(
+        failed(Error::Listener),
+        DialError::I2p(Fault::Busy)
+    ));
+}
+
+#[tokio::test]
+async fn a_names_table_held_through_a_panic_still_answers_by_name() {
+    let harness = Harness::new();
+    let names = harness.names.clone();
+    let _ = std::thread::spawn(move || {
+        let _held = names.lock().unwrap();
+        panic!("held through a panic");
+    })
+    .join();
+    assert!(harness.names.is_poisoned());
+    let leg = harness.leg(I2pSessionOptions::default()).leg;
+    let Err(error) = leg
+        .open(Peer::Name("not-known.i2p"), 80, Caller::SHARED)
+        .await
+    else {
+        panic!("an unknown name was opened")
+    };
+    assert!(
+        matches!(error, DialError::I2p(Fault::Name(NameFault::Unknown))),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_router_that_cannot_start_says_why() {
+    let reasons = [
+        Reason::NeedsSources,
+        Reason::InvalidSources,
+        Reason::BootstrapFailed,
+        Reason::UnreadableIdentity,
+        Reason::NoTransport,
+        Reason::Storage,
+        Reason::RandomUnavailable,
+    ];
+    let said: std::collections::HashSet<String> = reasons
+        .into_iter()
+        .map(|reason| RouterUnavailable::Blocked(reason).to_string())
+        .collect();
+    assert_eq!(said.len(), reasons.len(), "{said:?}");
+    let error: TunnelError = RouterUnavailable::Failed.into();
+    assert_eq!(
+        built_in(&error),
+        Some(BuiltInFault::Unavailable(RouterUnavailable::Failed))
+    );
+}

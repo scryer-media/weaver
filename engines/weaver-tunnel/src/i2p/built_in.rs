@@ -20,7 +20,7 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
     pin::Pin,
-    sync::{Arc, Mutex as SyncMutex},
+    sync::{Arc, Mutex as SyncMutex, PoisonError},
     task::{Context, Poll},
 };
 use tokio::{
@@ -37,6 +37,7 @@ use weaver_i2p_router::{
         self as router_address, AddressHandle, DatagramPort, Error, Listener, Options,
         RouterHandle, Shape, Unreached,
     },
+    driver::Reason,
     names::{self, Names},
 };
 
@@ -80,8 +81,121 @@ impl Drop for Active {
     }
 }
 
-fn engine(error: Error) -> TunnelError {
-    crate::HopFault::Above(Box::new(error)).engine()
+/// Why the route gave a session on the built-in router no leg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouterUnavailable {
+    /// The session was shut.
+    Closed,
+    /// The route is stopping, or let the router go.
+    Stopped,
+    /// The router is not running, and a probe does not start it.
+    NotRunning,
+    /// Another start holds the router.
+    Starting,
+    /// The router cannot start, for the reason its state shows.
+    Blocked(Reason),
+    /// The router failed to start, or to take new settings.
+    Failed,
+}
+
+impl RouterUnavailable {
+    /// What an open on the session answers.
+    pub const fn fault(self) -> Fault {
+        match self {
+            Self::Closed => Fault::NoSession,
+            Self::Starting => Fault::NotReady,
+            Self::Blocked(Reason::RandomUnavailable) => Fault::Random,
+            Self::Stopped
+            | Self::NotRunning
+            | Self::Failed
+            | Self::Blocked(
+                Reason::NeedsSources
+                | Reason::InvalidSources
+                | Reason::BootstrapFailed
+                | Reason::UnreadableIdentity
+                | Reason::NoTransport
+                | Reason::Storage,
+            ) => Fault::Lost(Lost::RouterDown),
+        }
+    }
+}
+
+impl std::fmt::Display for RouterUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let blocked = |reason| match reason {
+            Reason::NeedsSources => "it has no bootstrap sources",
+            Reason::InvalidSources => "its bootstrap sources are invalid",
+            Reason::BootstrapFailed => "bootstrapping failed",
+            Reason::UnreadableIdentity => "its identity cannot be read",
+            Reason::NoTransport => "it has no transport to use",
+            Reason::Storage => "its storage is unavailable",
+            Reason::RandomUnavailable => "the random source failed",
+        };
+        match self {
+            Self::Closed => f.write_str("the built-in I2P session was shut"),
+            Self::Stopped => f.write_str("the built-in I2P route is stopping"),
+            Self::NotRunning => f.write_str("the built-in I2P router is not running"),
+            Self::Starting => f.write_str("the built-in I2P router is starting"),
+            Self::Blocked(reason) => {
+                write!(
+                    f,
+                    "the built-in I2P router cannot start: {}",
+                    blocked(*reason)
+                )
+            }
+            Self::Failed => f.write_str("the built-in I2P router failed"),
+        }
+    }
+}
+
+/// Why the built-in router's leg could not serve a request: the route gave
+/// it no router, the leg has no address to use, or the router answered.
+/// No value names a destination, a hash or a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BuiltInFault {
+    /// The route gave the session no router, for this reason.
+    #[error("{0}")]
+    Unavailable(RouterUnavailable),
+    /// The leg was shut down.
+    #[error("the built-in I2P leg was shut down")]
+    LegClosed,
+    /// The leg has no address up: none was opened, or it ended.
+    #[error("the built-in I2P leg has no address")]
+    NoAddress,
+    /// The router opened an address whose destination does not decode.
+    #[error("the built-in I2P router opened an address that does not decode")]
+    BadDestination,
+    /// The router answered this.
+    #[error("{0}")]
+    Router(Error),
+}
+
+impl From<Error> for BuiltInFault {
+    fn from(error: Error) -> Self {
+        Self::Router(error)
+    }
+}
+
+impl From<RouterUnavailable> for BuiltInFault {
+    fn from(cause: RouterUnavailable) -> Self {
+        Self::Unavailable(cause)
+    }
+}
+
+impl From<BuiltInFault> for TunnelError {
+    fn from(fault: BuiltInFault) -> Self {
+        crate::HopFault::I2pBuiltIn(fault).engine()
+    }
+}
+
+impl From<RouterUnavailable> for TunnelError {
+    fn from(cause: RouterUnavailable) -> Self {
+        BuiltInFault::Unavailable(cause).into()
+    }
+}
+
+fn engine(fault: impl Into<BuiltInFault>) -> TunnelError {
+    fault.into().into()
 }
 
 // The router's answer, as the seam names it.
@@ -95,7 +209,10 @@ fn fault(error: Error) -> Fault {
         }
         Error::Unreachable => Fault::Unreached(Unreached::Session),
         Error::Open(cause) => Fault::Unreached(cause),
-        Error::Listener => Fault::Lost(Lost::Closed),
+        // The router says this of a port bound already or a listener it
+        // cannot add; a closed listener is answered by `accept`, which
+        // carries the router's error whole.
+        Error::Listener => Fault::Busy,
         Error::Random => Fault::Random,
         Error::Name(names::Error::UnknownName) => Fault::Name(NameFault::Unknown),
         Error::Name(names::Error::Invalid) => Fault::Name(NameFault::Invalid),
@@ -137,9 +254,12 @@ impl BuiltInLeg {
             Peer::Hash(hash) => Named::Hash(hash),
             Peer::Destination(destination) => Named::Destination(destination),
             Peer::Name(name) => Named::Hash(
+                // A panic elsewhere while the table was held leaves it as
+                // whole as any other moment: its edits are single inserts
+                // and removals.
                 self.names
                     .lock()
-                    .map_err(|_| DialError::I2p(Fault::Lost(Lost::RouterDown)))?
+                    .unwrap_or_else(PoisonError::into_inner)
                     .resolve(name)
                     .map_err(|error| failed(error.into()))?,
             ),
@@ -169,12 +289,12 @@ impl BuiltInLeg {
         }
     }
 
-    async fn current(&self) -> Result<(AddressHandle, Arc<()>), Error> {
+    async fn current(&self) -> Result<(AddressHandle, Arc<()>), BuiltInFault> {
         let life = self.life.lock().await;
         if *self.shutdown.borrow() {
-            return Err(Error::Down);
+            return Err(BuiltInFault::LegClosed);
         }
-        let active = life.active.as_ref().ok_or(Error::Down)?;
+        let active = life.active.as_ref().ok_or(BuiltInFault::NoAddress)?;
         active.address.local()?;
         Ok((active.address.clone(), active.users.clone()))
     }
@@ -209,7 +329,7 @@ impl TunnelProvider for BuiltInLeg {
         let mut life = self.life.lock().await;
         let mut shutdown = self.shutdown.subscribe();
         if *shutdown.borrow() {
-            return Err(engine(Error::Down));
+            return Err(engine(BuiltInFault::LegClosed));
         }
         if life
             .active
@@ -223,12 +343,13 @@ impl TunnelProvider for BuiltInLeg {
         let _preparing = Preparing(&self.state);
         let opened = tokio::select! {
             biased;
-            _=shutdown.changed()=>Err(Error::Down),
-            result=self.router.open_address(self.options)=>result,
+            _=shutdown.changed()=>Err(BuiltInFault::LegClosed),
+            result=self.router.open_address(self.options)=>result.map_err(BuiltInFault::Router),
         }
         .and_then(|address| {
             let (bytes, _) = address.local()?;
-            let destination = Destination::from_bytes(bytes).map_err(|_| Error::Down)?;
+            let destination =
+                Destination::from_bytes(bytes).map_err(|_| BuiltInFault::BadDestination)?;
             Ok((address, destination))
         });
         let (address, destination) = opened.map_err(engine)?;
@@ -351,14 +472,7 @@ impl I2pLeg for BuiltInLeg {
             .current()
             .await
             .map_err(|_| DialError::I2p(Fault::NoSession))?;
-        let bound = address
-            .bind_datagrams(port)
-            .await
-            .map_err(|error| match error {
-                // The port is bound already, or the destination binds no more.
-                Error::Listener => DialError::I2p(Fault::Busy),
-                error => failed(error),
-            })?;
+        let bound = address.bind_datagrams(port).await.map_err(failed)?;
         Ok(Box::new(Datagrams {
             leg: self.clone(),
             port: bound,

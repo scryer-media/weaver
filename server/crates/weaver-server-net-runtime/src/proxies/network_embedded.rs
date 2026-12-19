@@ -12,15 +12,14 @@ use std::sync::{
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use weaver_i2p_router::{
     RouteKey,
-    driver::{Control, Reason, State},
+    driver::{Control, State},
     names,
 };
 use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore};
 use weaver_server_net::bandwidth::limits::ClassRates;
-use weaver_tunnel::i2p::session::{Fault, Lost};
 use weaver_tunnel::{
-    TunnelError, TunnelProvider,
-    i2p::I2pSessionOptions,
+    TunnelProvider,
+    i2p::{I2pSessionOptions, RouterUnavailable as Unavailable},
     pipe::{Dialer, NamesSlot},
 };
 
@@ -140,66 +139,6 @@ impl Drop for Running {
         self.sockets.revoke()
     }
 }
-/// Why the built-in router gave a session no leg.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Unavailable {
-    /// The session was shut.
-    Closed,
-    /// The route is stopping, or let the router go.
-    Stopped,
-    /// The router is not running, and a probe does not start it.
-    NotRunning,
-    /// Another start holds the router.
-    Starting,
-    /// The router cannot start, for the reason its state shows.
-    Blocked(Reason),
-    /// The router failed to start, or to take new settings.
-    Failed,
-}
-
-impl Unavailable {
-    /// What an open on the session answers.
-    fn fault(self) -> Fault {
-        match self {
-            Self::Closed => Fault::NoSession,
-            Self::Starting => Fault::NotReady,
-            Self::Blocked(Reason::RandomUnavailable) => Fault::Random,
-            Self::Stopped
-            | Self::NotRunning
-            | Self::Failed
-            | Self::Blocked(
-                Reason::NeedsSources
-                | Reason::InvalidSources
-                | Reason::BootstrapFailed
-                | Reason::UnreadableIdentity
-                | Reason::NoTransport
-                | Reason::Storage,
-            ) => Fault::Lost(Lost::RouterDown),
-        }
-    }
-}
-
-impl std::fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Closed => "the built-in I2P session was shut",
-            Self::Stopped => "the built-in I2P route is stopping",
-            Self::NotRunning => "the built-in I2P router is not running",
-            Self::Starting => "the built-in I2P router is starting",
-            Self::Blocked(_) => "the built-in I2P router cannot start",
-            Self::Failed => "the built-in I2P router failed",
-        })
-    }
-}
-
-impl std::error::Error for Unavailable {}
-
-impl From<Unavailable> for TunnelError {
-    fn from(cause: Unavailable) -> Self {
-        weaver_tunnel::HopFault::Above(Box::new(cause)).engine()
-    }
-}
-
 impl Registry {
     pub fn changed(&self) {
         self.changed.notify_one();

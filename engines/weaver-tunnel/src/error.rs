@@ -122,6 +122,9 @@ pub enum HopFault {
     },
     #[error("an I2P leg carries no datagrams")]
     I2pNoDatagrams,
+    // The built-in router or its leg could not serve the request.
+    #[error("{0}")]
+    I2pBuiltIn(crate::i2p::BuiltInFault),
     #[error("I2P tunnel {name} {value} is outside {min}..={max}")]
     I2pOption {
         name: &'static str,

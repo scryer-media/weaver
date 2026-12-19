@@ -552,6 +552,7 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
         | HopFault::StageSaid(_)
         | HopFault::I2pSessionShutDown { .. }
         | HopFault::I2pNoDatagrams
+        | HopFault::I2pBuiltIn(_)
         | HopFault::I2pOption { .. }
         | HopFault::Random
         | HopFault::PoolBlocked
