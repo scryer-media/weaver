@@ -191,9 +191,11 @@ impl std::fmt::Display for Unavailable {
     }
 }
 
+impl std::error::Error for Unavailable {}
+
 impl From<Unavailable> for TunnelError {
     fn from(cause: Unavailable) -> Self {
-        TunnelError::Engine(cause.to_string())
+        weaver_tunnel::HopFault::Above(Box::new(cause)).engine()
     }
 }
 

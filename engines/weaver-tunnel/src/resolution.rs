@@ -22,7 +22,7 @@ use tokio::{sync::watch, time::Instant};
 use crate::{
     TunnelError,
     metrics::{self, CacheOutcome, Resolver},
-    pipe::ResolutionFailed,
+    pipe::{HostLookupFailed, ResolutionFailed, ResolveTimedOut},
 };
 
 #[cfg(test)]
@@ -105,6 +105,12 @@ impl Replicate for io::Error {
             return io::Error::new(self.kind(), ResolutionFailed);
         }
         if let Some(source) = source.and_then(|source| source.downcast_ref::<TunnelError>()) {
+            return io::Error::new(self.kind(), source.clone());
+        }
+        if let Some(source) = source.and_then(|source| source.downcast_ref::<ResolveTimedOut>()) {
+            return io::Error::new(self.kind(), source.clone());
+        }
+        if let Some(source) = source.and_then(|source| source.downcast_ref::<HostLookupFailed>()) {
             return io::Error::new(self.kind(), source.clone());
         }
         io::Error::new(self.kind(), self.to_string())
@@ -523,7 +529,9 @@ pub(crate) async fn host_lookup(host: &str) -> io::Result<Vec<IpAddr>> {
         HOST.resolve(Resolver::Host, host, || async {
             let found = tokio::net::lookup_host((host, 0)).await;
             metrics::record_resolution(Resolver::Host, found.is_ok());
-            Ok(untimed(found?.map(|peer| peer.ip())))
+            Ok(untimed(
+                found.map_err(HostLookupFailed::of)?.map(|peer| peer.ip()),
+            ))
         })
         .await,
     )
@@ -543,7 +551,9 @@ pub(crate) fn host_lookup_blocking(host: &str) -> io::Result<Vec<IpAddr>> {
         HOST.resolve_blocking(Resolver::Host, host, || {
             let found = std::net::ToSocketAddrs::to_socket_addrs(&(host, 0));
             metrics::record_resolution(Resolver::Host, found.is_ok());
-            Ok(untimed(found?.map(|peer| peer.ip())))
+            Ok(untimed(
+                found.map_err(HostLookupFailed::of)?.map(|peer| peer.ip()),
+            ))
         }),
     )
 }

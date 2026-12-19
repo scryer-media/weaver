@@ -2479,7 +2479,7 @@ mod tests {
             self.bound.lock().unwrap().push(peer);
             let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
                 .await
-                .map_err(|error| weaver_tunnel::TunnelError::Engine(error.to_string()))?;
+                .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
             Ok(Arc::new(TunnelUdp(socket)))
         }
     }
@@ -2641,7 +2641,7 @@ mod tests {
         ) -> Result<Box<dyn Listening>, weaver_tunnel::TunnelError> {
             let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
                 .await
-                .map_err(|error| weaver_tunnel::TunnelError::Engine(error.to_string()))?;
+                .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
             Ok(Box::new(LoopbackListener(listener, self.0.clone())))
         }
         // It stands in for a hop whose provider forwards a port to it.
@@ -2652,9 +2652,7 @@ mod tests {
             &self,
             _: u16,
         ) -> Result<Arc<dyn TunnelSocket>, weaver_tunnel::TunnelError> {
-            Err(weaver_tunnel::TunnelError::Engine(
-                "it carries no datagrams".into(),
-            ))
+            Err(weaver_tunnel::HopFault::Above("it carries no datagrams".into()).engine())
         }
     }
     #[async_trait::async_trait]
@@ -2667,7 +2665,7 @@ mod tests {
                 .0
                 .accept()
                 .await
-                .map_err(|error| weaver_tunnel::TunnelError::Engine(error.to_string()))?;
+                .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
             let outcome = Arc::new(ConnectionOutcome::default());
             let reads = self.1.clone();
             outcome.on_read(move |bytes| {
@@ -3081,9 +3079,10 @@ mod tests {
             {
                 let mut ports = self.ports.lock().unwrap();
                 if ports.get(&port).is_some_and(|held| !held.is_closed()) {
-                    return Err(weaver_tunnel::TunnelError::Engine(format!(
-                        "port {port} is in use"
-                    )));
+                    return Err(weaver_tunnel::HopFault::Above(
+                        format!("port {port} is in use").into(),
+                    )
+                    .engine());
                 }
                 ports.insert(port, arrive);
             }

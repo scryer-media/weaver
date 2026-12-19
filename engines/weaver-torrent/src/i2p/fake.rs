@@ -278,7 +278,7 @@ impl InboundListener for FakeListener {
             .await
             .recv()
             .await
-            .ok_or_else(|| TunnelError::Engine("closed".into()))?;
+            .ok_or_else(|| weaver_tunnel::HopFault::Above("closed".into()).engine())?;
         self.accepted.fetch_add(1, Ordering::Relaxed);
         Ok((dialed(stream), Some(PeerIdentity::I2p(from))))
     }

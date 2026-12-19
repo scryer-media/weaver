@@ -238,9 +238,9 @@ async fn a_member_edit_lifts_a_pool_legs_block_and_keeps_its_stage() {
     route.weighted.report_external(
         0,
         &old,
-        Some(&DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-            "trust rejected".into(),
-        ))),
+        Some(&DialError::Fatal(
+            weaver_tunnel::HopFault::Above("trust rejected".into()).engine(),
+        )),
     );
     assert!(matches!(health(&route), LegHealthState::Blocked(_)));
     config.profiles.get_mut(&1).unwrap().revision += 1;
@@ -608,7 +608,7 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
     let health = || route.weighted.allocations()[0].health.clone();
     let refused = |proxy| DialError::Hop {
         proxy,
-        source: weaver_tunnel::TunnelError::Engine("refused".into()),
+        source: weaver_tunnel::HopFault::Above("refused".into()).engine(),
     };
     let unreachable = || DialError::Egress(std::io::Error::other("no route to host"));
 
@@ -653,9 +653,9 @@ impl Dialer for FatalMember {
         None
     }
     async fn prepare(&self) -> Result<(), DialError> {
-        Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-            "host key changed".into(),
-        )))
+        Err(DialError::Fatal(
+            weaver_tunnel::HopFault::Above("host key changed".into()).engine(),
+        ))
     }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         panic!("a blocked member is never dialed")
@@ -775,9 +775,9 @@ async fn a_feed_pool_with_every_member_blocked_fails_its_leg_instead_of_going_di
 
     // The first fetch's last member reports the fatal error, which cools the
     // pool rung; the leg itself waits for its fallback.
-    first[1].report(Some(&DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-        "all pool members are blocked".into(),
-    ))));
+    first[1].report(Some(&DialError::Fatal(
+        weaver_tunnel::HopFault::Above("all pool members are blocked".into()).engine(),
+    )));
     assert_eq!(health(), LegHealthState::Up);
 
     // Every member blocked, the rung cooling or not: one attempt, which fails
@@ -2496,7 +2496,7 @@ impl TunnelProvider for Recorded {
         _: u16,
     ) -> Result<Box<dyn weaver_tunnel::TunnelStream>, weaver_tunnel::TunnelError> {
         self.record("dial");
-        Err(weaver_tunnel::TunnelError::Engine("nothing answers".into()))
+        Err(weaver_tunnel::HopFault::Above("nothing answers".into()).engine())
     }
     fn describe(&self) -> String {
         self.name.into()

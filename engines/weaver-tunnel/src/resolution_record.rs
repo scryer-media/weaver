@@ -14,10 +14,16 @@
 // caches, the DNS client, and the tunnel engines' callbacks. A lookup made
 // in another task does not reach it; the paths a test dials make theirs in
 // the task that dials.
-use crate::dns::{DnsServer, Trust, WireKind};
+use crate::{
+    HopFault, TunnelError,
+    dns::{DnsServer, Trust, WireKind},
+    error::{ConnectCause, DialCause, Http3Cause, NameFault, WireGuardCause},
+    pipe::{DialError, HostLookupFailed, ResolutionFailed, ResolveTimedOut},
+};
 use std::{
     collections::HashMap,
     future::Future,
+    io,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
 };
@@ -222,12 +228,6 @@ pub struct Recording {
     bound: Mutex<Vec<Bound>>,
 }
 
-// What the WireGuard engine says when it resolved its endpoint with this
-// machine's DNS and found nothing.
-const ENDPOINT_UNRESOLVED: &str = "the endpoint name could not be resolved: ";
-const ENDPOINT_LATE: &str = "the endpoint name did not resolve in time";
-const ENDPOINT_EMPTY: &str = "the endpoint name resolved to no addresses";
-
 impl Recording {
     // Runs `dial` with this recording collecting its notes.
     pub async fn scope<F: Future>(self: &Arc<Self>, dial: F) -> F::Output {
@@ -278,9 +278,14 @@ impl Recording {
     }
 
     // How `host` was resolved for a dial to it at `port`, as far as the
-    // notes tell. `failure` is what the dial said when it failed, which
+    // notes tell. `failure` is how the dial failed, when it did, which
     // names a lookup no note recorded. `None` when nothing tells.
-    pub fn finish(&self, host: &str, port: u16, failure: Option<&str>) -> Option<HostResolution> {
+    pub fn finish(
+        &self,
+        host: &str,
+        port: u16,
+        failure: Option<&DialError>,
+    ) -> Option<HostResolution> {
         let names = self.names.lock().expect("resolution recording");
         let bound = self.bound.lock().expect("resolution recording");
         let bare = host.trim_start_matches('[').trim_end_matches(']');
@@ -433,26 +438,185 @@ impl Drop for HandOn<'_> {
     }
 }
 
-// What a WireGuard engine's own failed lookup of its endpoint came to.
-fn endpoint_failure(text: &str) -> Option<LookupError> {
-    let (failure, detail) = if let Some((_, said)) = text.split_once(ENDPOINT_UNRESOLVED) {
-        (classify(said), said)
-    } else if text.contains(ENDPOINT_LATE) {
-        (LookupFailure::TimedOut, ENDPOINT_LATE)
-    } else if text.contains(ENDPOINT_EMPTY) {
-        (LookupFailure::NoAddress, ENDPOINT_EMPTY)
-    } else {
-        return None;
-    };
-    Some(LookupError {
-        failure,
-        detail: detail.to_owned(),
-    })
+// What a WireGuard engine's own failed lookup of its endpoint came to,
+// when `error` is one, however deep a carrier put it.
+fn endpoint_failure(error: &DialError) -> Option<LookupError> {
+    fn within(error: &TunnelError) -> Option<LookupError> {
+        match error {
+            TunnelError::WireGuardConnect { cause, .. } => match cause {
+                WireGuardCause::EndpointUnresolved(said) => Some(LookupError {
+                    failure: said
+                        .downcast_ref::<io::Error>()
+                        .map_or(LookupFailure::Other, LookupCause::lookup_failure),
+                    detail: said.to_string(),
+                }),
+                WireGuardCause::EndpointResolveTimedOut => Some(LookupError {
+                    failure: LookupFailure::TimedOut,
+                    detail: cause.to_string(),
+                }),
+                WireGuardCause::EndpointNoAddress => Some(LookupError {
+                    failure: LookupFailure::NoAddress,
+                    detail: cause.to_string(),
+                }),
+                WireGuardCause::Carrier(beneath)
+                | WireGuardCause::EndpointUnresolvedBeneath(beneath) => within(beneath),
+                WireGuardCause::NoHandshake { .. }
+                | WireGuardCause::PeerSilent { .. }
+                | WireGuardCause::StillComingUp
+                | WireGuardCause::StackStopped
+                | WireGuardCause::NoResolver
+                | WireGuardCause::Bind(_)
+                | WireGuardCause::BindAbandoned => None,
+            },
+            TunnelError::Connect {
+                cause: ConnectCause::Beneath(beneath),
+                ..
+            } => within(beneath),
+            _ => match HopFault::of(error)? {
+                HopFault::Dial(beneath) => endpoint_failure(beneath),
+                HopFault::DialShared(beneath) => endpoint_failure(beneath),
+                _ => None,
+            },
+        }
+    }
+    match error {
+        DialError::Hop { source, .. } | DialError::Fatal(source) => within(source),
+        DialError::Destination(error)
+        | DialError::Egress(error)
+        | DialError::Refused(error)
+        | DialError::Bind(error) => within(error.get_ref()?.downcast_ref()?),
+        DialError::Skipped(_)
+        | DialError::AtCapacity(_)
+        | DialError::SessionBudget
+        | DialError::I2p(_)
+        | DialError::Timeout { .. } => None,
+    }
 }
 
-// The phrases each failure is said with: this machine's resolver on each
-// system, Weaver's own lookups, and the tunnel engines'. Matched without
-// regard to case, in this order.
+// Why a lookup failed, read from the failure's own type.
+pub(crate) trait LookupCause: std::fmt::Display {
+    fn lookup_failure(&self) -> LookupFailure;
+}
+
+impl LookupCause for io::Error {
+    fn lookup_failure(&self) -> LookupFailure {
+        if let Some(inner) = self.get_ref() {
+            if let Some(host) = inner.downcast_ref::<HostLookupFailed>() {
+                return host.failure;
+            }
+            if inner.is::<ResolveTimedOut>() {
+                return LookupFailure::TimedOut;
+            }
+            if inner.is::<ResolutionFailed>() {
+                return LookupFailure::NoAddress;
+            }
+            if let Some(tunnel) = inner.downcast_ref::<TunnelError>() {
+                return tunnel.lookup_failure();
+            }
+            if let Some(own) = inner.downcast_ref::<HopFault>() {
+                return own.lookup_failure();
+            }
+        }
+        match (self.raw_os_error(), self.kind()) {
+            // Windows sockets' lookup errors, which have no kind.
+            (Some(11001), _) => LookupFailure::NoSuchName,
+            (Some(11004), _) => LookupFailure::NoAddress,
+            (Some(11002 | 11003), _) => LookupFailure::ServerFailure,
+            (_, io::ErrorKind::TimedOut) => LookupFailure::TimedOut,
+            _ => LookupFailure::Other,
+        }
+    }
+}
+
+impl LookupCause for DialError {
+    fn lookup_failure(&self) -> LookupFailure {
+        match self {
+            Self::Destination(error)
+            | Self::Egress(error)
+            | Self::Refused(error)
+            | Self::Bind(error) => error.lookup_failure(),
+            Self::Hop { source, .. } | Self::Fatal(source) => source.lookup_failure(),
+            Self::Timeout { .. } => LookupFailure::TimedOut,
+            Self::Skipped(_) | Self::AtCapacity(_) | Self::SessionBudget | Self::I2p(_) => {
+                LookupFailure::Other
+            }
+        }
+    }
+}
+
+impl LookupCause for HopFault {
+    fn lookup_failure(&self) -> LookupFailure {
+        match self {
+            Self::Dial(error) | Self::EndpointName { source: error, .. } => error.lookup_failure(),
+            Self::DialShared(error) => error.lookup_failure(),
+            Self::Io(error) => error.lookup_failure(),
+            _ => LookupFailure::Other,
+        }
+    }
+}
+
+impl LookupCause for TunnelError {
+    fn lookup_failure(&self) -> LookupFailure {
+        match self {
+            Self::Dial { cause, .. } => dial_failure(*cause),
+            Self::WireGuardConnect { cause, .. } => match cause {
+                WireGuardCause::EndpointNoAddress => LookupFailure::NoAddress,
+                WireGuardCause::EndpointResolveTimedOut => LookupFailure::TimedOut,
+                WireGuardCause::EndpointUnresolved(said) => said
+                    .downcast_ref::<io::Error>()
+                    .map_or(LookupFailure::Other, LookupCause::lookup_failure),
+                WireGuardCause::Carrier(beneath)
+                | WireGuardCause::EndpointUnresolvedBeneath(beneath) => beneath.lookup_failure(),
+                _ => LookupFailure::Other,
+            },
+            Self::Connect { cause, .. } => match cause {
+                ConnectCause::HandshakeTimedOut
+                | ConnectCause::Io {
+                    kind: io::ErrorKind::TimedOut,
+                    ..
+                } => LookupFailure::TimedOut,
+                ConnectCause::Beneath(beneath) => beneath.lookup_failure(),
+                _ => LookupFailure::Other,
+            },
+            Self::Http3Connect {
+                cause:
+                    Http3Cause::Deadline | Http3Cause::AttemptDeadline | Http3Cause::Initialization,
+                ..
+            } => LookupFailure::TimedOut,
+            _ => HopFault::of(self).map_or(LookupFailure::Other, LookupCause::lookup_failure),
+        }
+    }
+}
+
+// Why a lookup through a tunnel failed, by the dial's cause.
+fn dial_failure(cause: DialCause) -> LookupFailure {
+    match cause {
+        DialCause::Name(NameFault::NoAddress) | DialCause::NoUsableAddress => {
+            LookupFailure::NoAddress
+        }
+        DialCause::Name(NameFault::Unanswered | NameFault::SlotTimedOut)
+        | DialCause::DestinationSilent
+        | DialCause::ChannelSilent
+        | DialCause::TunnelSilent
+        | DialCause::ConnectSilent => LookupFailure::TimedOut,
+        DialCause::Name(
+            NameFault::Unknown
+            | NameFault::ResolverStopped
+            | NameFault::TooManyQueries
+            | NameFault::Invalid
+            | NameFault::TooLong,
+        )
+        | DialCause::ChannelRefused(_)
+        | DialCause::Session(_)
+        | DialCause::Unaddressable
+        | DialCause::Unreachable
+        | DialCause::NoSocket
+        | DialCause::Refused => LookupFailure::Other,
+    }
+}
+
+// The phrases this machine's resolver says each failure with, on each
+// system. Matched without regard to case, in this order.
 const NO_SUCH_NAME: [&str; 5] = [
     "not known",
     "no such host",
@@ -481,8 +645,9 @@ const SERVER_FAILURE: [&str; 7] = [
 ];
 const TIMED_OUT: [&str; 3] = ["timed out", "in time", "deadline exceeded"];
 
-// Why a lookup failed, by what its resolver said.
-pub(crate) fn classify(text: &str) -> LookupFailure {
+// Why the host's resolver failed, by what it said: `HostLookupFailed` asks
+// once, and nothing else reads a failure's words.
+pub(crate) fn host_said(text: &str) -> LookupFailure {
     let text = text.to_ascii_lowercase();
     let said = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
     if said(&NO_SUCH_NAME) {
@@ -555,30 +720,29 @@ pub(crate) fn failed(host: &str, failure: LookupFailure, detail: impl FnOnce() -
 // What a WireGuard tunnel's own resolver says for every answer without an
 // address: the name does not exist, the server failed or refused, the name
 // has no address of the families asked, or no server replied in time.
-const TUNNEL_NO_ADDRESS: &str = "does not know this name";
 pub(crate) const TUNNEL_NO_ADDRESS_SAID: &str = "the tunnel's DNS servers gave no address; \
      the tunnel does not say whether the name does not exist, a server failed, or none replied";
 
 // `host`'s lookup through a WireGuard tunnel's own resolver failed, saying
 // `detail`.
-pub(crate) fn tunnel_failed(host: &str, detail: &str) {
-    if detail.to_ascii_lowercase().contains(TUNNEL_NO_ADDRESS) {
-        failed(host, LookupFailure::Other, || {
+pub(crate) fn tunnel_failed(host: &str, cause: DialCause) {
+    // The tunnel's resolver cannot tell a missing name from a name with no
+    // address of the family asked for.
+    if cause == DialCause::Name(NameFault::Unknown) {
+        return failed(host, LookupFailure::Other, || {
             TUNNEL_NO_ADDRESS_SAID.to_owned()
         });
-    } else {
-        failed_saying(host, &detail);
     }
+    failed(host, dial_failure(cause), || cause.to_string());
 }
 
 // `host`'s lookup failed, saying `error`.
-pub(crate) fn failed_saying(host: &str, error: &dyn std::fmt::Display) {
+pub(crate) fn failed_saying(host: &str, error: &dyn LookupCause) {
     note(host, |entry| {
         entry.answer.get_or_insert_with(|| {
-            let detail = error.to_string();
             Err(LookupError {
-                failure: classify(&detail),
-                detail,
+                failure: error.lookup_failure(),
+                detail: error.to_string(),
             })
         });
     });

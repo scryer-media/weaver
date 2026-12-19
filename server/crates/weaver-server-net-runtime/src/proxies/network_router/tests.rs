@@ -92,7 +92,7 @@ impl DatagramTransport for Leg {
         assert!(addr.ip().is_unspecified());
         assert_eq!(addr.is_ipv6(), self.0.ipv6);
         if self.0.refuse_udp {
-            return Err(TunnelError::Engine("association refused".into()));
+            return Err(weaver_tunnel::HopFault::Above("association refused".into()).engine());
         }
         Ok(self.0.clone())
     }
@@ -829,7 +829,7 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
         Err(full()),
         Ok(connected(LAN.into(), private)),
         Ok(connected(REMOTE.into(), public)),
-        Err(TunnelError::Engine("listener failed".into())),
+        Err(weaver_tunnel::HopFault::Above("listener failed".into()).engine()),
     ]);
     // A full tunnel leaves the listener open, and frees its socket.
     let failed = listener.accept().await.err().unwrap();

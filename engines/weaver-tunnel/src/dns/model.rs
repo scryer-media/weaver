@@ -180,7 +180,7 @@ impl Carrier for Stage<'_> {
                 })
             }
             Err(error) => {
-                let said = TunnelError::Engine(error.to_string());
+                let said = crate::HopFault::StageSaid(error.to_string()).engine();
                 *self.failure.lock().expect("dns stage failure") = Some(error);
                 Err(said)
             }
@@ -238,9 +238,9 @@ impl AsyncWrite for Opened {
 
 // The failure of a lookup that found no address for the destination.
 pub fn unresolved() -> DialError {
-    DialError::Destination(std::io::Error::other(TunnelError::Engine(
-        UNRESOLVED.into(),
-    )))
+    DialError::Destination(std::io::Error::other(
+        crate::HopFault::DnsUnresolved.engine(),
+    ))
 }
 
 // What one family's query found, and for how long that holds: the

@@ -371,9 +371,10 @@ impl ProxyProfile {
     }
     pub fn http3_spec(&self) -> Result<Http3TunnelSpec, TunnelError> {
         if self.secrets.username.is_none() && self.secrets.password.is_some() {
-            return Err(TunnelError::Configuration(
-                super::NetworkRefusal::ProxyHttp3PasswordNeedsUsername.to_string(),
-            ));
+            return Err(weaver_tunnel::HopFault::Above(Box::new(
+                super::NetworkRefusal::ProxyHttp3PasswordNeedsUsername,
+            ))
+            .configuration());
         }
         Ok(Http3TunnelSpec {
             proxy_config_id: self.id.to_string(),

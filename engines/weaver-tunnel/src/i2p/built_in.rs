@@ -76,7 +76,7 @@ impl Drop for Active {
 }
 
 fn engine(error: Error) -> TunnelError {
-    TunnelError::Engine(error.to_string())
+    crate::HopFault::Above(Box::new(error)).engine()
 }
 
 // The router's answer, as the seam names it.
@@ -101,10 +101,15 @@ fn failed(error: Error) -> DialError {
 
 fn refused(error: Error, port: u16) -> TunnelError {
     match error {
-        Error::Open(_) | Error::Unreachable | Error::Name(_) => TunnelError::Dial {
+        Error::Name(_) => TunnelError::Dial {
             host: "I2P destination".into(),
             port,
-            detail: error.to_string(),
+            cause: crate::error::DialCause::Name(crate::error::NameFault::Unknown),
+        },
+        Error::Open(_) | Error::Unreachable => TunnelError::Dial {
+            host: "I2P destination".into(),
+            port,
+            cause: crate::error::DialCause::Unreachable,
         },
         Error::Down
         | Error::Closed
@@ -251,7 +256,7 @@ impl TunnelProvider for BuiltInLeg {
 
     fn unready(&self) -> Option<TunnelError> {
         (*self.state.borrow() == SessionState::Creating)
-            .then(|| TunnelError::Engine(super::SESSION_CREATING.to_owned()))
+            .then(|| crate::HopFault::I2pSessionCreating { leg: None }.engine())
     }
 
     fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {

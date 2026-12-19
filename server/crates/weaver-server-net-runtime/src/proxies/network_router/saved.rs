@@ -384,7 +384,7 @@ impl Dialer for Direct {
 }
 
 fn refused() -> TunnelError {
-    TunnelError::Engine("router listener unavailable".into())
+    weaver_tunnel::HopFault::RouterListenerUnavailable.engine()
 }
 #[async_trait::async_trait]
 impl Inbound for Direct {

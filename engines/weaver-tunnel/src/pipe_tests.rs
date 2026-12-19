@@ -677,11 +677,13 @@ async fn a_session_hop_is_failing_only_while_its_own_path_fails() {
     impl TunnelProvider for Provider {
         async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
             match self.0.load(Ordering::SeqCst) {
-                PATH_DOWN => Err(TunnelError::Configuration("session lost".into())),
+                PATH_DOWN => Err(crate::error::saying("session lost")),
                 DESTINATION_DOWN => Err(TunnelError::Dial {
                     host: host.into(),
                     port,
-                    detail: "ConnectFailed".into(),
+                    cause: crate::error::DialCause::ChannelRefused(
+                        crate::error::ChannelRefusal::ConnectFailed,
+                    ),
                 }),
                 _ => Ok(Box::new(tokio::io::duplex(64).0)),
             }
@@ -751,9 +753,9 @@ async fn a_wait_on_a_live_session_is_the_destinations() {
                 DEADLINE => Err(TunnelError::Http3Connect {
                     host: host.into(),
                     port,
-                    detail: "HTTP/3 dial deadline exceeded".into(),
+                    cause: crate::Http3Cause::Deadline,
                 }),
-                _ => Err(TunnelError::Configuration("session lost".into())),
+                _ => Err(crate::error::saying("session lost")),
             }
         }
         fn describe(&self) -> String {
@@ -1081,12 +1083,14 @@ async fn only_a_path_failure_retires_an_idle_session() {
         }
         async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
             Err(if self.path_down.load(Ordering::SeqCst) {
-                TunnelError::Configuration("session lost".into())
+                crate::error::saying("session lost")
             } else {
                 TunnelError::Dial {
                     host: host.into(),
                     port,
-                    detail: "ConnectFailed".into(),
+                    cause: crate::error::DialCause::ChannelRefused(
+                        crate::error::ChannelRefusal::ConnectFailed,
+                    ),
                 }
             })
         }
@@ -1444,18 +1448,21 @@ fn both_unique_local_ipv6_prefixes_are_filtered_consistently() {
 
 #[test]
 fn an_ssh_forwarding_refusal_is_hop_evidence_and_an_unreachable_destination_is_not() {
-    let dial = |detail: &str| TunnelError::Dial {
+    let dial = |refusal| TunnelError::Dial {
         host: "news.example.test".into(),
         port: 563,
-        detail: detail.into(),
+        cause: crate::error::DialCause::ChannelRefused(refusal),
     };
-    let refused = DialError::hop(3, dial("AdministrativelyProhibited"));
+    let refused = DialError::hop(
+        3,
+        dial(crate::error::ChannelRefusal::AdministrativelyProhibited),
+    );
     assert!(
         matches!(&refused, DialError::Hop { proxy: 3, .. }),
         "{refused:?}"
     );
     assert!(refused.is_path_evidence());
-    let unreachable = DialError::hop(3, dial("ConnectFailed"));
+    let unreachable = DialError::hop(3, dial(crate::error::ChannelRefusal::ConnectFailed));
     assert!(
         matches!(&unreachable, DialError::Destination(_)),
         "{unreachable:?}"
@@ -1770,7 +1777,7 @@ async fn a_failed_handshake_beneath_a_carried_hop_is_attributed_to_the_hop_benea
             Err(TunnelError::WireGuardConnect {
                 host: "vpn.example.test".into(),
                 port: 51820,
-                detail: "the peer did not complete a handshake".into(),
+                cause: crate::WireGuardCause::StackStopped,
             })
         }
         async fn dial(&self, _: &str, _: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
@@ -2275,7 +2282,7 @@ fn a_shared_dial_failure_keeps_its_kind_and_its_hop() {
     use crate::resolution::Replicate;
     let hop = DialError::Hop {
         proxy: 7,
-        source: TunnelError::Engine("proxy refused".into()),
+        source: crate::error::saying("proxy refused"),
     };
     let DialError::Hop { proxy, source } = hop.replicate() else {
         panic!("a hop failure changed kind");
@@ -2283,7 +2290,7 @@ fn a_shared_dial_failure_keeps_its_kind_and_its_hop() {
     assert_eq!(proxy, 7);
     assert_eq!(
         source.to_string(),
-        TunnelError::Engine("proxy refused".into()).to_string()
+        crate::error::saying("proxy refused").to_string()
     );
     let refused = DialError::Refused(io::Error::new(io::ErrorKind::ConnectionRefused, "refused"));
     let DialError::Refused(copy) = refused.replicate() else {
@@ -2485,7 +2492,7 @@ impl crate::endpoint::DatagramTransport for NoPeers {
         &self,
         _: SocketAddr,
     ) -> Result<Arc<dyn crate::endpoint::DatagramSocket>, TunnelError> {
-        Err(TunnelError::Engine("no peers".into()))
+        Err(crate::error::saying("no peers"))
     }
 }
 #[async_trait::async_trait]
@@ -4540,9 +4547,7 @@ async fn a_wireguard_hop_asks_servers_its_tunnel_cannot_serve_through_itself() {
         }
         async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
             self.0.lock().unwrap().push((host.to_owned(), port));
-            Err(TunnelError::Engine(
-                "the fixture refuses every stream".into(),
-            ))
+            Err(crate::error::saying("the fixture refuses every stream"))
         }
         fn describe(&self) -> String {
             "recording fixture".into()
@@ -5003,7 +5008,7 @@ impl Inbound for Listening {
         &self,
         _: u16,
     ) -> Result<Arc<dyn crate::endpoint::DatagramSocket>, TunnelError> {
-        Err(TunnelError::Engine("no datagrams".into()))
+        Err(crate::error::saying("no datagrams"))
     }
 }
 #[async_trait::async_trait]
@@ -5015,7 +5020,7 @@ impl InboundListener for Listening {
         let mut accepted = bottom()
             .dial(&target(self.0))
             .await
-            .map_err(|error| TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| crate::HopFault::from(error).engine())?;
         accepted.path.proxies = vec![9];
         Ok(accepted)
     }
@@ -5212,7 +5217,6 @@ async fn a_lookup_asked_past_the_hop_that_runs_out_stays_the_names() {
 // with the router's cause.
 struct SlowI2p {
     after: Duration,
-    cause: weaver_i2p_router::address::Unreached,
 }
 
 #[async_trait::async_trait]
@@ -5225,7 +5229,7 @@ impl TunnelProvider for SlowI2p {
         Err(TunnelError::Dial {
             host: "I2P destination".into(),
             port,
-            detail: self.cause.to_string(),
+            cause: crate::error::DialCause::Unreachable,
         })
     }
     fn describe(&self) -> String {
@@ -5259,16 +5263,19 @@ fn i2p_hop(provider: Arc<dyn TunnelProvider>) -> SessionHop {
 async fn an_i2p_open_through_a_hop_ends_with_the_routers_cause() {
     let hop = i2p_hop(Arc::new(SlowI2p {
         after: weaver_i2p_router::address::OPEN_BOUND,
-        cause: weaver_i2p_router::address::Unreached::Unanswered,
     }));
     assert!(hop.budget() > weaver_i2p_router::address::OPEN_BOUND);
     let Err(DialError::Destination(error)) = hop.dial(&named("tracker.i2p", 80)).await else {
         panic!("not a destination failure")
     };
     assert!(
-        error
-            .to_string()
-            .ends_with("the stream open was not answered"),
+        matches!(
+            error.get_ref().and_then(|inner| inner.downcast_ref()),
+            Some(TunnelError::Dial {
+                cause: crate::error::DialCause::Unreachable,
+                ..
+            })
+        ),
         "{error}"
     );
 }

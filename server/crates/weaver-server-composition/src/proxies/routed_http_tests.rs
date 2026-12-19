@@ -88,7 +88,7 @@ impl TunnelProvider for Mapped {
         self.dials.lock().unwrap().push((host.to_owned(), pinned));
         let stream = tokio::net::TcpStream::connect(self.origin)
             .await
-            .map_err(|e| TunnelError::Engine(e.to_string()))?;
+            .map_err(|e| weaver_tunnel::HopFault::Above(e.into()).engine())?;
         Ok(Box::new(stream))
     }
     fn describe(&self) -> String {
@@ -530,12 +530,14 @@ impl TunnelProvider for StandIn {
             tokio::net::TcpStream::connect(addr)
                 .await
                 .map(|stream| Box::new(stream) as Box<dyn TunnelStream>)
-                .map_err(|e| TunnelError::Engine(e.to_string()))
+                .map_err(|e| weaver_tunnel::HopFault::Above(e.into()).engine())
         };
         match self.hosts.get(host).copied().unwrap_or(self.default) {
             Proxying::To(addr) => connect(addr).await,
             Proxying::Resets => Ok(Box::new(Resetting::default())),
-            Proxying::Down => Err(TunnelError::Engine("proxy unreachable".into())),
+            Proxying::Down => {
+                Err(weaver_tunnel::HopFault::Above("proxy unreachable".into()).engine())
+            }
             Proxying::Untrusted => {
                 let (near, far) = tokio::io::duplex(64 * 1024);
                 let (acceptor, _, _) = crate::speed_test::fixture::loopback_tls();

@@ -21,7 +21,7 @@ impl Carrier for ByPort {
             .find(|(port, _)| *port == server.address.port())
         {
             Some((_, servers)) => servers.open(server).await,
-            None => Err(TunnelError::Engine(format!(
+            None => Err(crate::error::saying(format!(
                 "nothing listens at {}",
                 server.address
             ))),
@@ -320,7 +320,7 @@ impl Carrier for Hanging {
     async fn open(&self, server: &DnsServer) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
         match server.address.port() {
             53 => std::future::pending().await,
-            _ => Err(TunnelError::Engine("nothing listens".into())),
+            _ => Err(crate::error::saying("nothing listens")),
         }
     }
 }
@@ -1225,7 +1225,7 @@ impl Carrier for AtPort<'_> {
     }
     async fn open(&self, server: &DnsServer) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
         if server.address.port() != self.1 {
-            return Err(TunnelError::Engine(format!(
+            return Err(crate::error::saying(format!(
                 "nothing listens at {}",
                 server.address
             )));

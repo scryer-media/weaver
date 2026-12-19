@@ -33,7 +33,7 @@ pub struct PoolMemberStatus {
     pub open: u32,
     pub opening: u32,
     pub session_handshake: Option<Duration>,
-    pub blocked: Option<String>,
+    pub blocked: Option<weaver_tunnel::TunnelError>,
     pub warmed: bool,
     // What the member's connections carry now, over the last few seconds.
     pub bytes_per_second: u64,
@@ -152,7 +152,7 @@ impl Member {
     // members: a dial that waited for room on a member now fails at once
     // when no member is left to dial.
     fn block(&self, error: &weaver_tunnel::TunnelError) {
-        self.status.lock().expect("pool member").blocked = Some(error.to_string());
+        self.status.lock().expect("pool member").blocked = Some(error.clone());
         self.changed.notify_waiters();
     }
     fn status(&self, now: Instant) -> PoolMemberStatus {
@@ -187,9 +187,7 @@ impl Member {
         {
             let status = self.status.lock().expect("pool member");
             if let Some(reason) = &status.blocked {
-                return Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-                    reason.clone(),
-                )));
+                return Err(DialError::Fatal(reason.clone()));
             }
             if status.warmed {
                 return Ok(());
@@ -224,7 +222,7 @@ impl Member {
             return Err(DialError::Skipped("pool member removed".into()));
         }
         if let Some(reason) = self.status.lock().expect("pool member").blocked.clone() {
-            return Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(reason)));
+            return Err(DialError::Fatal(reason));
         }
         let guard = MemberOpening::new(self.clone());
         self.warm().await?;
@@ -467,11 +465,8 @@ impl PoolState {
     // The fatal error of a pool that has members and every one of them is
     // blocked; `None` while any member is not blocked, or there are none.
     fn blocked(&self) -> Option<DialError> {
-        self.all_blocked().then(|| {
-            DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-                "all pool members are blocked".into(),
-            ))
-        })
+        self.all_blocked()
+            .then(|| DialError::Fatal(weaver_tunnel::HopFault::PoolBlocked.engine()))
     }
     fn pool_error(&self, error: DialError) -> DialError {
         if let Some(blocked) = self.blocked() {
@@ -1015,7 +1010,7 @@ fn down_of(members: &HashMap<u32, Arc<Member>>) -> HashMap<u32, String> {
     let mut usable = false;
     for member in members.values() {
         if let Some(reason) = member.status.lock().expect("pool member").blocked.clone() {
-            down.insert(member.id, reason);
+            down.insert(member.id, reason.to_string());
         } else if let Some(failed) = member.failing(now) {
             failing.push((member, failed));
         } else {
@@ -1113,7 +1108,8 @@ impl MemberPin {
             .lock()
             .expect("pool member")
             .blocked
-            .clone()
+            .as_ref()
+            .map(ToString::to_string)
     }
     /// A session the holder opened on the member came up, or could not for
     /// a hop of the member's path: setup evidence for the pool's plan, as a

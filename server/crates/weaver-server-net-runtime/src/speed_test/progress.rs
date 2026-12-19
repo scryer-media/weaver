@@ -655,7 +655,7 @@ impl TunnelProvider for StreamProvider {
                 }
                 return Err(match error {
                     DialError::Fatal(error) => error,
-                    error => TunnelError::Engine(error.to_string()),
+                    error => weaver_tunnel::HopFault::from(error).engine(),
                 });
             }
         };

@@ -84,11 +84,11 @@ impl DatagramTransport for CarriedRoute {
     }
     async fn bind(&self, _: SocketAddr) -> Result<Arc<dyn TunnelSocket>, TunnelError> {
         let sockets = weaver_torrent::network::KernelSockets::new(None)
-            .map_err(|error| TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
         let inner = sockets
             .bind_udp((Ipv4Addr::LOCALHOST, 0).into())
             .await
-            .map_err(|error| TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
         Ok(Arc::new(CarrierSocket {
             inner,
             carrier: self.0.clone(),

@@ -14,9 +14,13 @@
 use std::{fmt, io, time::Duration};
 
 use crate::{
-    ED25519_ONLY_PRIVATE_KEY_MESSAGE, TunnelError, WIREGUARD_KEY_MESSAGE,
-    pipe::{self, DialError, ResolutionFailed},
-    transport::{self, Reply, Said},
+    HopFault, TunnelError,
+    error::{
+        ChannelRefusal, ConfigFault, ConnectCause, DialCause, EngineFault, HostFault, Http3Cause,
+        NameFault, SessionFault, WireGuardCause,
+    },
+    pipe::{DialError, HostLookupFailed, NoRouteVia, ResolutionFailed, ResolveTimedOut},
+    transport::{Reply, Said},
 };
 
 #[cfg(test)]
@@ -368,82 +372,26 @@ pub fn seconds(wait: Duration) -> u64 {
     (wait.as_secs() + u64::from(wait.subsec_nanos() > 0)).max(1)
 }
 
-// What the SSH engine says.
-const SSH_KEY_REQUIRED: &str = "SSH tunnels require an Ed25519";
-const SSH_KEY_PASSPHRASE: &str = "the private key is passphrase-protected";
-const SSH_KEY_UNREADABLE: &str = "the private key could not be read: ";
-const SSH_KEY_ALGORITHM: &str = " (this key is ";
-
-// What the WireGuard engine says.
-const WIREGUARD_NO_HANDSHAKE: &str = "the peer did not complete a handshake within ";
-const WIREGUARD_PUBLIC_KEY: &str = "public key (";
-const WIREGUARD_CARRIER: &str = "the tunnel beneath could not carry this one: ";
-const WIREGUARD_PEER_IS_SELF: &str = "the peer public key is this tunnel's own public key";
-const WIREGUARD_NO_DNS: &str = "the tunnel has no DNS server configured";
-const WIREGUARD_REFUSED: &str = "the far side refused the connection";
-
-// What the HTTP/3 engine says.
-const HTTP3_NO_NAME: [&str; 2] = [
-    "proxy endpoint DNS lookup failed",
-    "proxy endpoint has no addresses",
-];
-const HTTP3_DEADLINE: [&str; 2] = [
-    "HTTP/3 dial deadline exceeded",
-    "QUIC address attempt deadline exceeded",
-];
-const HTTP3_HANDSHAKE: [&str; 2] = [
-    "QUIC handshake failed",
-    "HTTP/3 initialization failed or timed out",
-];
-const HTTP3_RESPONSE: &str = "invalid or interrupted CONNECT response";
-
-// Every way a name lookup says it found nothing: the system's resolver,
-// Weaver's own lookups, and the engines' lookups of an endpoint or through
-// a tunnel.
-const NAME_PHRASES: [&str; 13] = [
-    "failed to lookup address information",
-    // std, when a name it resolved itself has no address.
-    "could not resolve to any address",
-    pipe::NO_ADDRESS_RESOLVED,
-    pipe::RESOLVE_TIMED_OUT,
-    crate::dns::UNRESOLVED,
-    crate::dns::INVALID,
-    "the endpoint name",
-    "the tunnel's DNS server",
-    "tunnel DNS slot",
-    "the tunnel resolver",
-    "the name resolved to no usable address",
-    HTTP3_NO_NAME[0],
-    HTTP3_NO_NAME[1],
-];
-
-// Every way a wait says it ran out.
-const TIMEOUT_PHRASES: [&str; 3] = ["timed out", "in time", "deadline exceeded"];
-
 // Windows sockets' name lookup errors, which have no `io::ErrorKind`.
 const WINDOWS_NAME_ERRORS: std::ops::RangeInclusive<i32> = 11001..=11004;
 
 // What `error` came to, for a hop or a proxy given `wait` to answer.
 pub fn classify(error: &TunnelError, wait: Duration) -> ProxyFault {
     match error {
-        TunnelError::Configuration(text) => configuration(text, wait),
+        TunnelError::Configuration(fault) => configuration(fault, wait),
         TunnelError::HostKeyMismatch {
             expected, actual, ..
         } => ProxyFault::SshHostKeyChanged {
             expected: expected.clone(),
             actual: actual.clone(),
         },
-        TunnelError::Connect { detail, .. } => {
-            from_text(detail, wait).unwrap_or_else(|| ProxyFault::SshHandshakeFailed {
-                detail: detail.clone(),
-            })
-        }
+        TunnelError::Connect { cause, .. } => connect(cause, wait),
         TunnelError::Auth { username, .. } => ProxyFault::SshKeyRejected {
             username: username.clone(),
         },
-        TunnelError::Dial { host, port, detail } => dial(authority(host, *port), detail, wait),
-        TunnelError::WireGuardConnect { detail, .. } => wireguard(detail, wait),
-        TunnelError::Http3Connect { detail, .. } => http3(detail, wait),
+        TunnelError::Dial { host, port, cause } => dial(authority(host, *port), *cause),
+        TunnelError::WireGuardConnect { cause, .. } => wireguard(cause, wait),
+        TunnelError::Http3Connect { cause, .. } => http3(*cause, wait),
         TunnelError::Http3Tls { .. } => ProxyFault::Http3Tls,
         TunnelError::Http3ProxyStatus { status: 407 } => ProxyFault::CredentialsRejected,
         TunnelError::Http3ProxyStatus { status } => ProxyFault::ConnectRefused { status: *status },
@@ -458,27 +406,37 @@ pub fn classify(error: &TunnelError, wait: Duration) -> ProxyFault {
         | TunnelError::RemoteExitSignal { .. } => ProxyFault::Other {
             detail: error.to_string(),
         },
-        TunnelError::Engine(text) => from_text(text, wait).unwrap_or_else(|| ProxyFault::Other {
-            detail: text.clone(),
-        }),
+        TunnelError::Engine(fault) => engine(fault, wait),
     }
 }
 
-// What an I/O failure came to: a tunnel error it carries, else what its
-// words or its kind say.
+// What an I/O failure came to: the typed failure it carries, else the
+// system's error number, else its kind.
 pub fn from_io(error: &io::Error, wait: Duration) -> ProxyFault {
     if let Some(inner) = error.get_ref() {
         if let Some(tunnel) = inner.downcast_ref::<TunnelError>() {
             return classify(tunnel, wait);
         }
-        if inner.is::<ResolutionFailed>() {
+        if let Some(own) = inner.downcast_ref::<HopFault>() {
+            return hop(own, wait);
+        }
+        if inner.is::<ResolutionFailed>()
+            || inner.is::<ResolveTimedOut>()
+            || inner.is::<HostLookupFailed>()
+        {
             return ProxyFault::NameNotResolved;
         }
+        if let Some(NoRouteVia { via, .. }) = inner.downcast_ref() {
+            return ProxyFault::NoRouteVia { via: via.clone() };
+        }
     }
-    let text = error.to_string();
-    from_text(&text, wait)
+    error
+        .raw_os_error()
+        .and_then(|code| from_os_error(code, wait))
         .or_else(|| from_kind(error.kind(), wait))
-        .unwrap_or(ProxyFault::Other { detail: text })
+        .unwrap_or_else(|| ProxyFault::Other {
+            detail: error.to_string(),
+        })
 }
 
 impl DialError {
@@ -526,57 +484,10 @@ fn i2p_fault(fault: &weaver_i2p_proto::session::Fault) -> ProxyFault {
     }
 }
 
-// What a text says, wherever in it and however it was wrapped: Weaver's own
-// words first, then a lookup that found nothing, then the system's error
-// number, then a wait that ran out.
-pub fn from_text(text: &str, wait: Duration) -> Option<ProxyFault> {
-    if let Some(fault) = weaver(text) {
-        return Some(fault);
-    }
-    if NAME_PHRASES.iter().any(|phrase| text.contains(phrase)) {
-        return Some(ProxyFault::NameNotResolved);
-    }
-    if let Some(fault) = os_error(text).and_then(|code| from_os_error(code, wait)) {
-        return Some(fault);
-    }
-    TIMEOUT_PHRASES
-        .iter()
-        .any(|phrase| text.contains(phrase))
-        .then(|| ProxyFault::TimedOut {
-            seconds: seconds(wait),
-        })
-}
-
-// Weaver's own words, as the stream proxy adapters, the egress and the I2P
-// leg write them. An I2P leg's words come first: what it says of its bridge
-// wraps whatever the path to the bridge said.
-fn weaver(text: &str) -> Option<ProxyFault> {
-    if let Some(fault) = i2p(text) {
-        return Some(fault);
-    }
-    if let Some(rest) = after(text, transport::HOP_BEFORE) {
-        return reached(rest);
-    }
-    if let Some(rest) = after(text, transport::UNREACHABLE) {
-        return reached(rest);
-    }
-    if let Some(rest) = after(text, transport::REJECTED) {
-        let (target, status) = rest.rsplit_once(transport::REJECTED_STATUS)?;
-        let digits = status.len()
-            - status
-                .trim_start_matches(|c: char| c.is_ascii_digit())
-                .len();
-        let status = status[..digits].parse().ok()?;
-        return Some(if status == 403 {
-            ProxyFault::DestinationForbidden {
-                target: target.into(),
-            }
-        } else {
-            ProxyFault::ConnectRefused { status }
-        });
-    }
-    if let Some(said) = Said::find(text) {
-        return Some(match said {
+// What one of Weaver's own failures came to.
+fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
+    match fault {
+        HopFault::Said(said) => match said {
             Said::SocksClosed | Said::SocksConnectClosed | Said::HttpConnectClosed => {
                 ProxyFault::ConnectionClosed
             }
@@ -598,141 +509,298 @@ fn weaver(text: &str) -> Option<ProxyFault> {
                     detail: said.text().into(),
                 }
             }
-        });
+        },
+        HopFault::SocketSetup { .. } => ProxyFault::Other {
+            detail: Said::SocketSetup.text().into(),
+        },
+        HopFault::ProxyUnreachable { target, reply, .. }
+        | HopFault::HopBefore { target, reply } => reached(target.clone(), *reply),
+        HopFault::Rejected {
+            target,
+            status: 403,
+        } => ProxyFault::DestinationForbidden {
+            target: target.clone(),
+        },
+        HopFault::Rejected { status, .. } => ProxyFault::ConnectRefused { status: *status },
+        HopFault::DnsInvalid
+        | HopFault::DnsUnresolved
+        | HopFault::DnsNotValidated
+        | HopFault::EndpointHandedOn { .. }
+        | HopFault::EndpointName { .. } => ProxyFault::NameNotResolved,
+        HopFault::I2pBridgeUnreachable { .. } => ProxyFault::I2pBridgeUnreachable,
+        HopFault::I2pSessionCreating { .. } => ProxyFault::I2pSessionCreating,
+        HopFault::I2pSessionFailed { .. } | HopFault::I2pSessionNotUp { .. } => {
+            ProxyFault::I2pSessionFailed
+        }
+        HopFault::I2pRetryLater { last, .. } => match last {
+            Some(last) => classify(last, wait),
+            None => ProxyFault::I2pSessionFailed,
+        },
+        HopFault::Dial(error) => error.fault(wait),
+        HopFault::DialShared(error) => error.fault(wait),
+        HopFault::Io(error) => from_io(error, wait),
+        HopFault::NoDnsServers
+        | HopFault::CannotResolve(_)
+        | HopFault::CannotAccept(_)
+        | HopFault::CannotCarryDatagrams(_)
+        | HopFault::Revoked
+        | HopFault::TrustRejected
+        | HopFault::BridgeCredentials
+        | HopFault::BridgeBind
+        | HopFault::BridgeConfigure
+        | HopFault::BridgeAddress
+        | HopFault::StageSaid(_)
+        | HopFault::I2pSessionShutDown { .. }
+        | HopFault::I2pNoDatagrams
+        | HopFault::I2pOption { .. }
+        | HopFault::Random
+        | HopFault::PoolBlocked
+        | HopFault::TrustUnavailable
+        | HopFault::TrustNotPersisted
+        | HopFault::I2pRouteUnavailable
+        | HopFault::StarterSourceUnavailable
+        | HopFault::RouterListenerUnavailable
+        | HopFault::DestinationNotAllowed { .. }
+        | HopFault::PortInUse(_)
+        | HopFault::Above(_) => ProxyFault::Other {
+            detail: fault.to_string(),
+        },
     }
-    let via = after(text, pipe::NO_ROUTE_VIA)?;
-    Some(ProxyFault::NoRouteVia {
-        via: via.split_once(": ").map_or(via, |(via, _)| via).into(),
-    })
 }
 
-// What an I2P leg says of its bridge and its session.
-fn i2p(text: &str) -> Option<ProxyFault> {
-    use crate::i2p::{BRIDGE_UNREACHABLE, SESSION_CREATING, SESSION_FAILED};
-    [
-        (BRIDGE_UNREACHABLE, ProxyFault::I2pBridgeUnreachable),
-        (SESSION_CREATING, ProxyFault::I2pSessionCreating),
-        (SESSION_FAILED, ProxyFault::I2pSessionFailed),
-    ]
-    .into_iter()
-    .find(|(said, _)| text.contains(said))
-    .map(|(_, fault)| fault)
+// What a failure an embedding carried through the engine came to: Weaver's
+// own, read by variant, else its words.
+fn host(fault: &HostFault, wait: Duration) -> ProxyFault {
+    match fault.downcast_ref::<HopFault>() {
+        Some(own) => hop(own, wait),
+        None => ProxyFault::Other {
+            detail: fault.to_string(),
+        },
+    }
 }
 
-// What a proxy's answer about reaching `target` says, from the text after
-// its prefix: "<target>: <reply>".
-fn reached(rest: &str) -> Option<ProxyFault> {
-    let (target, reply) = rest.rsplit_once(": ")?;
-    let target = target.to_owned();
-    Some(match Reply::read(reply)? {
+// What a proxy's answer about reaching `target` came to.
+fn reached(target: String, reply: Reply) -> ProxyFault {
+    match reply {
         Reply::Socks(5) => ProxyFault::DestinationRefused { target },
         Reply::Socks(2) => ProxyFault::DestinationForbidden { target },
         Reply::Http(504) | Reply::Silent => ProxyFault::DestinationTimedOut { target },
-        reply => ProxyFault::DestinationUnreachable {
+        Reply::Socks(_) | Reply::Http(_) => ProxyFault::DestinationUnreachable {
             target,
             reply: reply.to_string(),
         },
-    })
-}
-
-fn after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
-    text.find(marker).map(|at| &text[at + marker.len()..])
-}
-
-fn configuration(text: &str, wait: Duration) -> ProxyFault {
-    if text.starts_with(SSH_KEY_REQUIRED) {
-        ProxyFault::SshKeyMissing
-    } else if text.starts_with(SSH_KEY_PASSPHRASE) {
-        ProxyFault::SshKeyPassphrase
-    } else if let Some(rest) = text.strip_prefix(ED25519_ONLY_PRIVATE_KEY_MESSAGE) {
-        ProxyFault::SshKeyNotEd25519 {
-            algorithm: rest.strip_circumfix(SSH_KEY_ALGORITHM, ')').map(Into::into),
-        }
-    } else if let Some(detail) = text.strip_prefix(SSH_KEY_UNREADABLE) {
-        ProxyFault::SshKeyUnreadable {
-            detail: detail.into(),
-        }
-    } else if text.contains(WIREGUARD_KEY_MESSAGE) {
-        ProxyFault::WireGuardKeyInvalid
-    } else if text.starts_with(WIREGUARD_PEER_IS_SELF) {
-        ProxyFault::WireGuardPeerIsSelf
-    } else if text.starts_with(WIREGUARD_NO_DNS) {
-        ProxyFault::WireGuardNoDns
-    } else {
-        from_text(text, wait).unwrap_or_else(|| ProxyFault::Other {
-            detail: text.into(),
-        })
     }
 }
 
-// A tunnel that was up could not open a stream to `target`.
-fn dial(target: String, detail: &str, wait: Duration) -> ProxyFault {
-    if pipe::is_forwarding_refusal(detail) {
-        ProxyFault::SshForwardingRefused { target }
-    } else if NAME_PHRASES.iter().any(|phrase| detail.contains(phrase)) {
-        ProxyFault::NameNotResolved
-    } else if detail.contains(WIREGUARD_REFUSED) {
-        ProxyFault::DestinationRefused { target }
-    } else if TIMEOUT_PHRASES.iter().any(|phrase| detail.contains(phrase)) {
-        ProxyFault::DestinationTimedOut { target }
-    } else {
-        from_text(detail, wait).unwrap_or_else(|| ProxyFault::DestinationUnreachable {
+fn timed_out(wait: Duration) -> ProxyFault {
+    ProxyFault::TimedOut {
+        seconds: seconds(wait),
+    }
+}
+
+fn engine(fault: &EngineFault, wait: Duration) -> ProxyFault {
+    let said = || ProxyFault::Other {
+        detail: fault.to_string(),
+    };
+    match fault {
+        EngineFault::Host(own) => host(own, wait),
+        EngineFault::Ssh(session) => session_fault(*session, wait).unwrap_or_else(said),
+        EngineFault::Socket(kind)
+        | EngineFault::Runtime(kind)
+        | EngineFault::FrontBind(kind)
+        | EngineFault::FrontPrepare(kind)
+        | EngineFault::FrontAddress(kind)
+        | EngineFault::Thread { kind, .. } => from_kind(*kind, wait).unwrap_or_else(said),
+        EngineFault::Stopped
+        | EngineFault::ProviderStopped
+        | EngineFault::Retired
+        | EngineFault::NoRuntime
+        | EngineFault::NoVerifiedHostKey
+        | EngineFault::UdpBind { .. }
+        | EngineFault::Listen { .. }
+        | EngineFault::ListenPortTaken { .. }
+        | EngineFault::NoListenPort
+        | EngineFault::UdpPortTaken { .. }
+        | EngineFault::NoUdpPort => said(),
+    }
+}
+
+// What an SSH session's failure came to, when it is the transport's.
+fn session_fault(fault: SessionFault, wait: Duration) -> Option<ProxyFault> {
+    match fault {
+        SessionFault::TimedOut => Some(timed_out(wait)),
+        SessionFault::Io(kind) => from_kind(kind, wait),
+        SessionFault::Disconnected
+        | SessionFault::Version
+        | SessionFault::NoCommonAlgorithm
+        | SessionFault::KeyExchange
+        | SessionFault::ServerSignature
+        | SessionFault::Decryption
+        | SessionFault::Protocol => None,
+    }
+}
+
+fn connect(cause: &ConnectCause, wait: Duration) -> ProxyFault {
+    let handshake = || ProxyFault::SshHandshakeFailed {
+        detail: cause.to_string(),
+    };
+    match cause {
+        ConnectCause::Io { kind, code } => code
+            .and_then(|code| from_os_error(code, wait))
+            .or_else(|| from_kind(*kind, wait))
+            .unwrap_or_else(handshake),
+        ConnectCause::HandshakeTimedOut => timed_out(wait),
+        ConnectCause::Session(session) => session_fault(*session, wait).unwrap_or_else(handshake),
+        // What the path to the server answered, when it says more than its
+        // own words.
+        ConnectCause::Beneath(beneath) => match classify(beneath, wait) {
+            ProxyFault::Other { .. } => handshake(),
+            fault => fault,
+        },
+    }
+}
+
+fn configuration(fault: &ConfigFault, wait: Duration) -> ProxyFault {
+    match fault {
+        ConfigFault::SshKeyMissing => ProxyFault::SshKeyMissing,
+        ConfigFault::SshKeyPassphrase => ProxyFault::SshKeyPassphrase,
+        ConfigFault::SshKeyUnsupported { algorithm } => ProxyFault::SshKeyNotEd25519 {
+            algorithm: algorithm.clone(),
+        },
+        ConfigFault::SshKeyUnreadable { detail } => ProxyFault::SshKeyUnreadable {
+            detail: detail.clone(),
+        },
+        ConfigFault::Key { .. } => ProxyFault::WireGuardKeyInvalid,
+        ConfigFault::PeerIsSelf => ProxyFault::WireGuardPeerIsSelf,
+        ConfigFault::NoDns => ProxyFault::WireGuardNoDns,
+        ConfigFault::Host(own) => host(own, wait),
+        ConfigFault::SocksCredentialLength
+        | ConfigFault::LocalhostThroughTunnel
+        | ConfigFault::CarrierMtu { .. }
+        | ConfigFault::Address { .. }
+        | ConfigFault::NoEndpointHost
+        | ConfigFault::NoEndpointPort
+        | ConfigFault::NoAddress
+        | ConfigFault::Mtu { .. }
+        | ConfigFault::NoPrivateKey
+        | ConfigFault::NoPeerKey
+        | ConfigFault::PowerShell { .. }
+        | ConfigFault::CommandEmpty
+        | ConfigFault::CommandNul
+        | ConfigFault::ProgramQuote
+        | ConfigFault::CommandLineBreak
+        | ConfigFault::Http3TrustEmpty
+        | ConfigFault::Http3Tls13
+        | ConfigFault::Http3TlsConfig
+        | ConfigFault::Http3Request
+        | ConfigFault::Http3Credentials
+        | ConfigFault::Http3Timeout
+        | ConfigFault::Http3Endpoint
+        | ConfigFault::Http3Authority => ProxyFault::Other {
+            detail: fault.to_string(),
+        },
+    }
+}
+
+fn dial(target: String, cause: DialCause) -> ProxyFault {
+    match cause {
+        DialCause::ChannelRefused(ChannelRefusal::AdministrativelyProhibited) => {
+            ProxyFault::SshForwardingRefused { target }
+        }
+        DialCause::Name(
+            NameFault::NoAddress
+            | NameFault::Unknown
+            | NameFault::Unanswered
+            | NameFault::SlotTimedOut
+            | NameFault::ResolverStopped
+            | NameFault::Invalid
+            | NameFault::TooLong,
+        )
+        | DialCause::NoUsableAddress => ProxyFault::NameNotResolved,
+        DialCause::Refused => ProxyFault::DestinationRefused { target },
+        DialCause::DestinationSilent
+        | DialCause::ChannelSilent
+        | DialCause::TunnelSilent
+        | DialCause::ConnectSilent => ProxyFault::DestinationTimedOut { target },
+        DialCause::ChannelRefused(
+            ChannelRefusal::ConnectFailed
+            | ChannelRefusal::UnknownChannelType
+            | ChannelRefusal::ResourceShortage
+            | ChannelRefusal::Other(_),
+        )
+        | DialCause::Session(_)
+        | DialCause::Unaddressable
+        | DialCause::Unreachable
+        | DialCause::NoSocket
+        | DialCause::Name(NameFault::TooManyQueries) => ProxyFault::DestinationUnreachable {
             target,
-            reply: detail.into(),
-        })
+            reply: cause.to_string(),
+        },
     }
 }
 
-fn wireguard(detail: &str, wait: Duration) -> ProxyFault {
-    if let Some(rest) = detail.strip_prefix(WIREGUARD_NO_HANDSHAKE) {
-        return ProxyFault::WireGuardNoHandshake {
-            seconds: rest
-                .split_once('s')
-                .and_then(|(seconds, _)| seconds.parse().ok())
-                .unwrap_or_else(|| seconds(wait)),
-            public_key: rest
-                .rsplit_once(WIREGUARD_PUBLIC_KEY)
-                .and_then(|(_, key)| key.strip_suffix(")."))
-                .unwrap_or_default()
-                .into(),
-        };
+fn wireguard(cause: &WireGuardCause, wait: Duration) -> ProxyFault {
+    let failed = || ProxyFault::WireGuardFailed {
+        detail: cause.to_string(),
+    };
+    match cause {
+        WireGuardCause::NoHandshake {
+            seconds,
+            public_key,
+        } => ProxyFault::WireGuardNoHandshake {
+            seconds: *seconds,
+            public_key: public_key.clone(),
+        },
+        // A carrier's failure, when it says more than its own words.
+        WireGuardCause::Carrier(beneath) => match classify(beneath, wait) {
+            ProxyFault::Other { .. } => failed(),
+            fault => fault,
+        },
+        WireGuardCause::EndpointNoAddress
+        | WireGuardCause::EndpointResolveTimedOut
+        | WireGuardCause::EndpointUnresolved { .. }
+        | WireGuardCause::EndpointUnresolvedBeneath(_) => ProxyFault::NameNotResolved,
+        WireGuardCause::Bind(kind) => from_kind(*kind, wait).unwrap_or_else(failed),
+        WireGuardCause::PeerSilent { .. }
+        | WireGuardCause::StillComingUp
+        | WireGuardCause::StackStopped
+        | WireGuardCause::NoResolver
+        | WireGuardCause::BindAbandoned => failed(),
     }
-    // A carrier's failure, in its own words.
-    let said = detail.trim_prefix(WIREGUARD_CARRIER);
-    from_text(said, wait).unwrap_or_else(|| ProxyFault::WireGuardFailed {
-        detail: detail.into(),
-    })
 }
 
 // Whether `error` is the HTTP/3 engine's deadline for a whole dial, which
 // runs out the same way on a proxy that never answers and on a destination
 // the proxy is still waiting for.
 pub(crate) fn is_http3_dial_deadline(error: &TunnelError) -> bool {
-    matches!(error, TunnelError::Http3Connect { detail, .. } if detail == HTTP3_DEADLINE[0])
+    matches!(
+        error,
+        TunnelError::Http3Connect {
+            cause: Http3Cause::Deadline,
+            ..
+        }
+    )
 }
 
-fn http3(detail: &str, wait: Duration) -> ProxyFault {
-    if HTTP3_NO_NAME.contains(&detail) {
-        ProxyFault::NameNotResolved
-    } else if HTTP3_DEADLINE.contains(&detail) {
-        ProxyFault::UdpTimedOut {
+fn http3(cause: Http3Cause, wait: Duration) -> ProxyFault {
+    match cause {
+        Http3Cause::EndpointLookupFailed | Http3Cause::EndpointNoAddress => {
+            ProxyFault::NameNotResolved
+        }
+        Http3Cause::Deadline | Http3Cause::AttemptDeadline => ProxyFault::UdpTimedOut {
             seconds: seconds(wait),
-        }
-    } else if HTTP3_HANDSHAKE.contains(&detail) {
-        ProxyFault::Http3HandshakeFailed
-    } else if detail == HTTP3_RESPONSE {
-        ProxyFault::NotAProxy { protocol: "HTTP/3" }
-    } else {
-        ProxyFault::Http3Failed {
-            detail: detail.into(),
-        }
+        },
+        Http3Cause::Handshake | Http3Cause::Initialization => ProxyFault::Http3HandshakeFailed,
+        Http3Cause::Response => ProxyFault::NotAProxy { protocol: "HTTP/3" },
+        Http3Cause::NoResolver
+        | Http3Cause::Bind
+        | Http3Cause::Endpoint
+        | Http3Cause::EndpointConfiguration
+        | Http3Cause::Stopped
+        | Http3Cause::NoStream => ProxyFault::Http3Failed {
+            detail: cause.to_string(),
+        },
     }
-}
-
-// The error number the system's words end with, as std writes it.
-fn os_error(text: &str) -> Option<i32> {
-    let (_, number) = text.rsplit_once("(os error ")?;
-    number.split_once(')')?.0.parse().ok()
 }
 
 fn from_os_error(code: i32, wait: Duration) -> Option<ProxyFault> {

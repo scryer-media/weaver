@@ -368,7 +368,7 @@ mod tests {
                 .push(format!("down {}", self.name));
         }
         async fn dial(&self, _: &str, _: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-            Err(TunnelError::Engine("nothing to dial".into()))
+            Err(crate::HopFault::Above("nothing to dial".into()).engine())
         }
         fn describe(&self) -> String {
             self.name.into()

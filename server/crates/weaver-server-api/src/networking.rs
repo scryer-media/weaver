@@ -1305,7 +1305,7 @@ fn pool_flow(
                     open: m.open,
                     opening: m.opening,
                     warmed: m.warmed,
-                    blocked: m.blocked,
+                    blocked: m.blocked.as_ref().map(ToString::to_string),
                     handshake_ms: m.session_handshake.map(|d| d.as_secs_f64() * 1000.0),
                     connect_ms: evidence
                         .and_then(|c| c.connect_time)

@@ -352,7 +352,7 @@ impl crate::i2p::I2pLeg for RevocableI2p {
 }
 
 fn revoked_open() -> TunnelError {
-    TunnelError::Engine("the leg was revoked".into())
+    crate::HopFault::Revoked.engine()
 }
 
 // A leg's datagrams: nothing binds or resolves through them once the leg is
@@ -903,7 +903,7 @@ mod tests {
             PortForwarding::None
         }
         async fn bind_datagrams(&self, _: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
-            Err(TunnelError::Engine("no datagrams".into()))
+            Err(crate::HopFault::Above("no datagrams".into()).engine())
         }
     }
     struct Listening(Arc<Taking>);

@@ -24,34 +24,58 @@ fn each_resolver_says_why_in_its_own_words() {
             "No such host is known. (os error 11001)",
             LookupFailure::NoSuchName,
         ),
-        // The tunnel's resolver says this of every answer without an
-        // address, so it names no cause.
-        (
-            "the tunnel's DNS server does not know this name",
-            LookupFailure::Other,
-        ),
         (
             "failed to lookup address information: No address associated with hostname",
             LookupFailure::NoAddress,
         ),
         (
-            "the tunnel's DNS server returned no address for this name",
-            LookupFailure::NoAddress,
-        ),
-        (crate::pipe::NO_ADDRESS_RESOLVED, LookupFailure::NoAddress),
-        (
             "failed to lookup address information: Temporary failure in name resolution",
             LookupFailure::ServerFailure,
         ),
+    ] {
+        assert_eq!(host_said(said), failure, "{said}");
+    }
+}
+
+// Weaver's own lookups and the tunnel engines' say why by type.
+#[test]
+fn a_typed_failure_says_why_without_its_words() {
+    use crate::error::{DialCause, NameFault};
+    let dial = |cause| TunnelError::Dial {
+        host: "name.test".into(),
+        port: 80,
+        cause,
+    };
+    for (error, failure) in [
+        // The tunnel's resolver says this of every answer without an
+        // address, so it names no cause.
         (
-            "the tunnel's DNS server did not answer in time",
+            dial(DialCause::Name(NameFault::Unknown)),
+            LookupFailure::Other,
+        ),
+        (
+            dial(DialCause::Name(NameFault::NoAddress)),
+            LookupFailure::NoAddress,
+        ),
+        (
+            dial(DialCause::Name(NameFault::Unanswered)),
             LookupFailure::TimedOut,
         ),
-        (crate::pipe::RESOLVE_TIMED_OUT, LookupFailure::TimedOut),
-        (crate::dns::INVALID, LookupFailure::Other),
+        (HopFault::DnsInvalid.engine(), LookupFailure::Other),
     ] {
-        assert_eq!(classify(said), failure, "{said}");
+        assert_eq!(error.lookup_failure(), failure, "{error}");
     }
+    assert_eq!(
+        io::Error::other(ResolutionFailed).lookup_failure(),
+        LookupFailure::NoAddress
+    );
+    let late = io::Error::new(
+        io::ErrorKind::TimedOut,
+        ResolveTimedOut {
+            host: "name.test".into(),
+        },
+    );
+    assert_eq!(late.lookup_failure(), LookupFailure::TimedOut);
 }
 
 #[tokio::test]
@@ -205,10 +229,18 @@ async fn a_tunnel_engine_that_resolves_its_own_endpoint_is_read_from_its_socket_
     assert_eq!(resolution.connected, Some(ip("192.0.2.41")));
 
     let recording = Arc::new(Recording::default());
-    let said = "proxy 2: could not establish a WireGuard tunnel to vpn.test:51820: the endpoint \
-                name could not be resolved: failed to lookup address information: nodename nor \
-                servname provided, or not known";
-    let resolution = recording.finish("vpn.test", 51820, Some(said)).unwrap();
+    let lookup = HostLookupFailed::of(io::Error::other(
+        "failed to lookup address information: nodename nor servname provided, or not known",
+    ));
+    let failed = DialError::Hop {
+        proxy: 2,
+        source: TunnelError::WireGuardConnect {
+            host: "vpn.test".into(),
+            port: 51820,
+            cause: WireGuardCause::EndpointUnresolved(crate::HostFault::new(lookup)),
+        },
+    };
+    let resolution = recording.finish("vpn.test", 51820, Some(&failed)).unwrap();
     assert_eq!(resolution.by, ResolvedBy::Host);
     let error = resolution.error.unwrap();
     assert_eq!(error.failure, LookupFailure::NoSuchName);
@@ -219,7 +251,13 @@ async fn a_tunnel_engine_that_resolves_its_own_endpoint_is_read_from_its_socket_
     );
     // Any other failure says nothing of a lookup.
     assert_eq!(
-        recording.finish("vpn.test", 51820, Some("connection refused")),
+        recording.finish(
+            "vpn.test",
+            51820,
+            Some(&DialError::Refused(io::Error::from(
+                io::ErrorKind::ConnectionRefused
+            )))
+        ),
         None
     );
 }
@@ -295,11 +333,11 @@ async fn a_tunnel_resolver_failure_names_no_cause_it_cannot_tell() {
         .scope(async {
             tunnel_failed(
                 "gone.test",
-                "the tunnel's DNS server does not know this name",
+                crate::error::DialCause::Name(crate::error::NameFault::Unknown),
             );
             tunnel_failed(
                 "late.test",
-                "the tunnel's DNS server did not answer in time",
+                crate::error::DialCause::Name(crate::error::NameFault::Unanswered),
             );
         })
         .await;

@@ -433,12 +433,12 @@ mod tests {
             DialError::Egress(io()),
             DialError::Hop {
                 proxy: 1,
-                source: crate::TunnelError::Configuration("x".into()),
+                source: crate::TunnelError::Configuration(crate::ConfigFault::NoDns),
             },
             DialError::Destination(io()),
             DialError::Refused(io()),
             DialError::Timeout { stage: "x".into() },
-            DialError::Fatal(crate::TunnelError::Configuration("x".into())),
+            DialError::Fatal(crate::TunnelError::Configuration(crate::ConfigFault::NoDns)),
         ];
         let mut results: Vec<DialResult> = errors
             .into_iter()

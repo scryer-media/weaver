@@ -583,7 +583,7 @@ impl crate::TunnelProvider for Forward {
     ) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
         let ip = host
             .parse()
-            .map_err(|_| TunnelError::Engine(format!("not an address: {host}")))?;
+            .map_err(|_| crate::error::saying(format!("not an address: {host}")))?;
         let server = DnsServer {
             address: SocketAddr::new(ip, port),
             wire: Wire::Plain,

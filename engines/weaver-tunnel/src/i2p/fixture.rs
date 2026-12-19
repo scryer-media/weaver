@@ -686,7 +686,7 @@ impl EndpointTransport for DoubleTransport {
             reachable = !state.unreachable;
         });
         if !reachable {
-            return Err(TunnelError::Engine(format!(
+            return Err(crate::error::saying(format!(
                 "the SAM bridge at {host}:{port} is unreachable"
             )));
         }

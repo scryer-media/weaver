@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::{
-    NoopTunnelObserver, SshTunnelProvider, TunnelProvider, parse_key, public_key_of,
+    AuthCause, ConfigFault, ConnectCause, HopFault, Http3Cause, NoopTunnelObserver, SessionFault,
+    SshTunnelProvider, TunnelProvider, WireGuardCause, parse_key, public_key_of,
     test_support::{CLIENT_ED25519_PEM_WITH_PASSPHRASE, ECDSA_P256_PEM, spec_for},
     transport::{TransportKind, TransportProxy, hop_before},
     validate_private_key, validate_wireguard_keys,
@@ -229,14 +230,6 @@ fn the_hop_before_a_proxy_is_read_back() {
 }
 
 #[test]
-fn a_reply_reads_back_as_written() {
-    for reply in [Reply::Socks(4), Reply::Http(502), Reply::Silent] {
-        assert_eq!(Reply::read(&reply.to_string()), Some(reply));
-    }
-    assert_eq!(Reply::read("HTTP"), None);
-}
-
-#[test]
 fn an_operating_system_error_is_read_by_its_number() {
     #[cfg(unix)]
     use libc::{ECONNREFUSED, ECONNRESET, EHOSTUNREACH, ENETDOWN, ENETUNREACH, EPIPE, ETIMEDOUT};
@@ -261,40 +254,37 @@ fn an_operating_system_error_is_read_by_its_number() {
     for (number, expected) in cases {
         let error = io::Error::from_raw_os_error(number);
         assert_eq!(from_io(&error, WAIT), expected, "{error}");
-        // However many times it was wrapped in words.
-        let wrapped = TunnelError::Engine(format!("proxy endpoint is unreachable: {error}"));
+        // However it was carried.
+        let wrapped = HopFault::Io(io::Error::from_raw_os_error(number)).engine();
         assert_eq!(classify(&wrapped, WAIT), expected, "{wrapped}");
         let ssh = TunnelError::Connect {
             host: "ssh.example".into(),
             port: 22,
-            detail: error.to_string(),
+            cause: ConnectCause::Io {
+                kind: error.kind(),
+                code: Some(number),
+            },
         };
         assert_eq!(classify(&ssh, WAIT), expected, "{ssh}");
     }
 }
 
 #[test]
-fn the_error_number_is_the_last_one_written() {
-    assert_eq!(os_error("Connection refused (os error 61)"), Some(61));
-    assert_eq!(os_error("a: (os error 1) b: x (os error 113)"), Some(113));
-    assert_eq!(os_error("connection refused"), None);
-    assert_eq!(os_error("(os error x)"), None);
-}
-
-#[test]
 fn a_name_lookup_that_found_nothing_is_named() {
-    let texts = [
+    let lookups = [
         // The system's resolver, as std writes it.
-        "failed to lookup address information: nodename nor servname provided, or not known",
+        io::Error::other(
+            "failed to lookup address information: nodename nor servname provided, or not known",
+        ),
         // Windows sockets, by number.
-        "No such host is known. (os error 11001)",
-        "proxy endpoint is unreachable: could not resolve to any addresses",
+        io::Error::other("No such host is known. (os error 11001)"),
     ];
-    for text in texts {
+    for lookup in lookups {
+        let error = crate::pipe::HostLookupFailed::of(lookup);
         assert_eq!(
-            classify(&TunnelError::Engine(text.into()), WAIT),
+            from_io(&error, WAIT),
             ProxyFault::NameNotResolved,
-            "{text}"
+            "{error}"
         );
     }
     let error = io::Error::new(io::ErrorKind::NotFound, ResolutionFailed);
@@ -306,7 +296,7 @@ fn a_wait_that_ran_out_is_named_with_its_seconds() {
     let ssh = TunnelError::Connect {
         host: "ssh.example".into(),
         port: 22,
-        detail: "the server did not complete the handshake in time".into(),
+        cause: ConnectCause::HandshakeTimedOut,
     };
     assert_eq!(
         classify(&ssh, Duration::from_millis(7500)),
@@ -385,9 +375,9 @@ fn an_mldsa_key_is_accepted_where_an_ed25519_key_is() {
 
 #[test]
 fn a_key_of_another_algorithm_is_named() {
-    let error = TunnelError::Configuration(format!(
-        "{ED25519_ONLY_PRIVATE_KEY_MESSAGE} (this key is ssh-rsa)"
-    ));
+    let error = TunnelError::Configuration(ConfigFault::SshKeyUnsupported {
+        algorithm: Some("ssh-rsa".into()),
+    });
     assert_eq!(
         classify(&error, WAIT),
         ProxyFault::SshKeyNotEd25519 {
@@ -396,7 +386,7 @@ fn a_key_of_another_algorithm_is_named() {
     );
     assert_eq!(
         classify(
-            &TunnelError::Configuration(ED25519_ONLY_PRIVATE_KEY_MESSAGE.into()),
+            &TunnelError::Configuration(ConfigFault::SshKeyUnsupported { algorithm: None }),
             WAIT
         ),
         ProxyFault::SshKeyNotEd25519 { algorithm: None }
@@ -433,7 +423,7 @@ fn ssh_session_failures_are_named() {
         username: "operator".into(),
         host: "ssh.example".into(),
         port: 22,
-        detail: "publickey".into(),
+        cause: AuthCause::KeyRejected,
     };
     assert_eq!(
         classify(&auth, WAIT),
@@ -444,7 +434,7 @@ fn ssh_session_failures_are_named() {
     let refused = TunnelError::Dial {
         host: "news.example".into(),
         port: 563,
-        detail: "AdministrativelyProhibited".into(),
+        cause: DialCause::ChannelRefused(ChannelRefusal::AdministrativelyProhibited),
     };
     assert_eq!(
         classify(&refused, WAIT),
@@ -452,50 +442,51 @@ fn ssh_session_failures_are_named() {
             target: target("news.example:563")
         }
     );
+    let cause = ConnectCause::Session(SessionFault::KeyExchange);
     let other = TunnelError::Connect {
         host: "ssh.example".into(),
         port: 22,
-        detail: "Kex error".into(),
+        cause: cause.clone(),
     };
     assert_eq!(
         classify(&other, WAIT),
         ProxyFault::SshHandshakeFailed {
-            detail: "Kex error".into()
+            detail: cause.to_string()
         }
     );
 }
 
 #[test]
 fn a_tunnel_that_cannot_reach_a_destination_says_why() {
-    let dial = |detail: &str| TunnelError::Dial {
+    let dial = |cause: DialCause| TunnelError::Dial {
         host: "news.example".into(),
         port: 563,
-        detail: detail.into(),
+        cause,
     };
     assert_eq!(
-        classify(&dial("the far side refused the connection"), WAIT),
+        classify(&dial(DialCause::Refused), WAIT),
         ProxyFault::DestinationRefused {
             target: target("news.example:563")
         }
     );
     assert_eq!(
-        classify(&dial("the tunnel did not open a channel in time"), WAIT),
+        classify(&dial(DialCause::ChannelSilent), WAIT),
         ProxyFault::DestinationTimedOut {
             target: target("news.example:563")
         }
     );
     assert_eq!(
-        classify(
-            &dial("the tunnel's DNS server does not know this name"),
-            WAIT
-        ),
+        classify(&dial(DialCause::Name(NameFault::Unknown)), WAIT),
         ProxyFault::NameNotResolved
     );
     assert_eq!(
-        classify(&dial("ConnectFailed"), WAIT),
+        classify(
+            &dial(DialCause::ChannelRefused(ChannelRefusal::ConnectFailed)),
+            WAIT
+        ),
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "ConnectFailed".into()
+            reply: "the server could not connect to the destination".into()
         }
     );
 }
@@ -525,16 +516,15 @@ fn wireguard_key_faults_come_from_the_validator_that_refused_them() {
 
 #[test]
 fn wireguard_tunnel_failures_are_named() {
-    let connect = |detail: String| TunnelError::WireGuardConnect {
+    let connect = |cause: WireGuardCause| TunnelError::WireGuardConnect {
         host: "wg.example".into(),
         port: 51820,
-        detail,
+        cause,
     };
-    let silent = connect(format!(
-        "{WIREGUARD_NO_HANDSHAKE}12s. WireGuard answers nothing it cannot authenticate, so \
-         this is what a wrong private key and an unreachable endpoint look like. Check that \
-         the server's `[Peer]` section lists this tunnel's public key (KEY+/abc=)."
-    ));
+    let silent = connect(WireGuardCause::NoHandshake {
+        seconds: 12,
+        public_key: "KEY+/abc=".into(),
+    });
     assert_eq!(
         classify(&silent, WAIT),
         ProxyFault::WireGuardNoHandshake {
@@ -543,63 +533,52 @@ fn wireguard_tunnel_failures_are_named() {
         }
     );
     assert_eq!(
-        classify(
-            &connect("the endpoint name did not resolve in time".into()),
-            WAIT
-        ),
+        classify(&connect(WireGuardCause::EndpointResolveTimedOut), WAIT),
         ProxyFault::NameNotResolved
     );
-    #[cfg(unix)]
-    let refused = io::Error::from_raw_os_error(libc::ECONNREFUSED);
-    #[cfg(windows)]
-    let refused =
-        io::Error::from_raw_os_error(windows_sys::Win32::Networking::WinSock::WSAECONNREFUSED);
+    // A carrier's failure is read from the carrier's own error.
+    let refused = HopFault::Io(io::Error::from(io::ErrorKind::ConnectionRefused)).engine();
     assert_eq!(
-        classify(&connect(format!("{WIREGUARD_CARRIER}{refused}")), WAIT),
+        classify(&connect(WireGuardCause::Carrier(Box::new(refused))), WAIT),
         ProxyFault::ConnectionRefused
     );
     assert_eq!(
-        classify(
-            &connect("the tunnel's network stack stopped before the handshake completed".into()),
-            WAIT
-        ),
+        classify(&connect(WireGuardCause::StackStopped), WAIT),
         ProxyFault::WireGuardFailed {
-            detail: "the tunnel's network stack stopped before the handshake completed".into()
+            detail: WireGuardCause::StackStopped.to_string()
         }
     );
-    let no_dns = TunnelError::Configuration(format!(
-        "{WIREGUARD_NO_DNS}, so names cannot be resolved on the far side"
-    ));
+    let no_dns = TunnelError::Configuration(ConfigFault::NoDns);
     assert_eq!(classify(&no_dns, WAIT), ProxyFault::WireGuardNoDns);
 }
 
 #[test]
 fn http3_failures_are_named() {
-    let connect = |detail: &str| TunnelError::Http3Connect {
+    let connect = |cause: Http3Cause| TunnelError::Http3Connect {
         host: "h3.example".into(),
         port: 443,
-        detail: detail.into(),
+        cause,
     };
     assert_eq!(
-        classify(&connect("proxy endpoint DNS lookup failed"), WAIT),
+        classify(&connect(Http3Cause::EndpointLookupFailed), WAIT),
         ProxyFault::NameNotResolved
     );
     assert_eq!(
-        classify(&connect("HTTP/3 dial deadline exceeded"), WAIT),
+        classify(&connect(Http3Cause::Deadline), WAIT),
         ProxyFault::UdpTimedOut { seconds: 30 }
     );
     assert_eq!(
-        classify(&connect("QUIC handshake failed"), WAIT),
+        classify(&connect(Http3Cause::Handshake), WAIT),
         ProxyFault::Http3HandshakeFailed
     );
     assert_eq!(
-        classify(&connect("invalid or interrupted CONNECT response"), WAIT),
+        classify(&connect(Http3Cause::Response), WAIT),
         ProxyFault::NotAProxy { protocol: "HTTP/3" }
     );
     assert_eq!(
-        classify(&connect("stream reset"), WAIT),
+        classify(&connect(Http3Cause::NoStream), WAIT),
         ProxyFault::Http3Failed {
-            detail: "stream reset".into()
+            detail: Http3Cause::NoStream.to_string()
         }
     );
     let tls = TunnelError::Http3Tls {
@@ -620,7 +599,10 @@ fn http3_failures_are_named() {
 #[test]
 fn an_egress_that_cannot_route_names_its_interface() {
     let unreachable = io::Error::from_raw_os_error(libc::ENETUNREACH);
-    let error = io::Error::other(format!("{}eth1: {unreachable}", pipe::NO_ROUTE_VIA));
+    let error = io::Error::other(crate::pipe::NoRouteVia {
+        via: "eth1".into(),
+        said: unreachable.to_string(),
+    });
     assert_eq!(
         from_io(&error, WAIT),
         ProxyFault::NoRouteVia { via: "eth1".into() }
@@ -644,13 +626,13 @@ fn a_hop_error_is_read_through_its_source() {
             target: target("192.0.2.2:8080")
         }
     );
-    let carried = io::Error::other(TunnelError::Engine(Said::HttpAuthRequired.text().into()));
+    let carried = io::Error::other(HopFault::Said(Said::HttpAuthRequired).engine());
     assert_eq!(from_io(&carried, WAIT), ProxyFault::AuthRequired);
 }
 
 #[test]
 fn anything_else_keeps_its_own_words() {
-    let error = TunnelError::Engine("tunnel provider stopped".into());
+    let error = crate::error::saying("tunnel provider stopped");
     assert_eq!(
         classify(&error, WAIT),
         ProxyFault::Other {
@@ -696,39 +678,44 @@ fn params_carry_the_names_the_sentences_use() {
 
 #[test]
 fn an_i2p_legs_bridge_and_session_are_told_apart() {
-    use crate::i2p::{BRIDGE_UNREACHABLE, SESSION_CREATING, SESSION_FAILED};
-    let engine = |text: String| TunnelError::Engine(text);
+    let leg = || "I2P SAM bridge 127.0.0.1:7656".to_string();
+    // What the path to the bridge said stays beneath the bridge's word.
+    let beneath = HopFault::Io(io::Error::from(io::ErrorKind::ConnectionRefused)).engine();
+    let unreachable = HopFault::I2pBridgeUnreachable {
+        leg: leg(),
+        source: Some(Box::new(beneath)),
+    };
     assert_eq!(
-        classify(
-            &engine(format!(
-                "i2p 127.0.0.1:7656: {BRIDGE_UNREACHABLE}: connection refused"
-            )),
-            WAIT
-        ),
+        classify(&unreachable.engine(), WAIT),
         ProxyFault::I2pBridgeUnreachable
     );
+    let creating = HopFault::I2pSessionCreating { leg: Some(leg()) };
     assert_eq!(
-        classify(
-            &engine(format!("i2p 127.0.0.1:7656: {SESSION_CREATING}")),
-            WAIT
-        ),
+        classify(&creating.engine(), WAIT),
         ProxyFault::I2pSessionCreating
     );
+    let failed = HopFault::I2pSessionFailed {
+        leg: leg(),
+        source: Some("I2P_ERROR".into()),
+    };
     assert_eq!(
-        classify(
-            &engine(format!("i2p 127.0.0.1:7656: {SESSION_FAILED}: I2P_ERROR")),
-            WAIT
-        ),
+        classify(&failed.engine(), WAIT),
         ProxyFault::I2pSessionFailed
     );
-    // What the path to the bridge said stays beneath the bridge's word.
+    // A session held back after a failure answers as that failure did.
+    let held = HopFault::I2pRetryLater {
+        leg: leg(),
+        last: Some(Box::new(
+            HopFault::I2pBridgeUnreachable {
+                leg: leg(),
+                source: None,
+            }
+            .engine(),
+        )),
+        seconds: 4,
+    };
     assert_eq!(
-        classify(
-            &engine(format!(
-                "i2p 127.0.0.1:7656: {BRIDGE_UNREACHABLE}: the proxy refused the connection"
-            )),
-            WAIT
-        ),
+        classify(&held.engine(), WAIT),
         ProxyFault::I2pBridgeUnreachable
     );
     for fault in [

@@ -165,8 +165,11 @@ fn an_open_failure_names_its_cause_in_the_dial_error() {
         failed(Error::Name(names::Error::UnknownName)),
         DialError::I2p(Fault::Name(NameFault::Unknown))
     ));
-    let TunnelError::Dial { detail, .. } = refused(Error::Open(Unreached::NotFound), 6881) else {
-        panic!("not a dial error")
-    };
-    assert!(detail.ends_with("no floodfill asked holds its lease set"));
+    assert!(matches!(
+        refused(Error::Open(Unreached::NotFound), 6881),
+        TunnelError::Dial {
+            cause: crate::error::DialCause::Unreachable,
+            ..
+        }
+    ));
 }

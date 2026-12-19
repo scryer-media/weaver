@@ -394,7 +394,7 @@ fn a_replicated_failure_keeps_its_kind_message_and_source() {
     );
     let unresolved = io::Error::other(ResolutionFailed).replicate();
     assert!(unresolved.get_ref().unwrap().is::<ResolutionFailed>());
-    let tunnel = TunnelError::Engine("routed DNS could not resolve the destination".into());
+    let tunnel = crate::HopFault::DnsUnresolved.engine();
     let copy = io::Error::other(tunnel.clone()).replicate();
     assert_eq!(
         copy.get_ref().unwrap().downcast_ref::<TunnelError>(),

@@ -470,6 +470,6 @@ lto = false
 
 # Development only: proxy-tunnels 0.8.12 (read marks) before its tag.
 [patch."https://github.com/scryer-media/proxy-tunnels.git"]
-proxy-tunnels = { path = "../../../proxy-tunnels/.worktrees/read-mark" }
-h3 = { path = "../../../proxy-tunnels/.worktrees/read-mark/vendor/h3" }
-h3-quinn = { path = "../../../proxy-tunnels/.worktrees/read-mark/vendor/h3-quinn" }
+proxy-tunnels = { path = "../../../proxy-tunnels/.worktrees/typed-dial" }
+h3 = { path = "../../../proxy-tunnels/.worktrees/typed-dial/vendor/h3" }
+h3-quinn = { path = "../../../proxy-tunnels/.worktrees/typed-dial/vendor/h3-quinn" }

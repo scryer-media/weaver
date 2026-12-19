@@ -57,9 +57,9 @@ impl Dialer for Fixture {
     async fn prepare(&self) -> Result<(), DialError> {
         self.prepared.fetch_add(1, Ordering::SeqCst);
         if self.fatal.load(Ordering::SeqCst) {
-            return Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-                "refused".into(),
-            )));
+            return Err(DialError::Fatal(
+                weaver_tunnel::HopFault::Above("refused".into()).engine(),
+            ));
         }
         Ok(())
     }
@@ -443,9 +443,9 @@ impl Dialer for FatalMember {
         None
     }
     async fn prepare(&self) -> Result<(), DialError> {
-        Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-            "trust rejected".into(),
-        )))
+        Err(DialError::Fatal(
+            weaver_tunnel::HopFault::Above("trust rejected".into()).engine(),
+        ))
     }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         panic!("fatal preflight must stop channel opens")

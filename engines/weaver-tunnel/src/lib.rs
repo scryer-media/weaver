@@ -50,7 +50,10 @@ pub mod test_support {
     pub use http_client::system_dialer;
 }
 
-pub use error::TunnelError;
+pub use error::{
+    AuthCause, ChannelRefusal, ConfigFault, ConnectCause, DialCause, EngineFault, HopFault,
+    HostFault, Http3Cause, NameFault, ProxyProtocol, SessionFault, TunnelError, WireGuardCause,
+};
 pub use http3::{Http3ProxyCredentials, Http3TunnelProvider, Http3TunnelSpec};
 pub use provider::{
     ED25519_ONLY_PRIVATE_KEY_MESSAGE, NoopTunnelObserver, TunnelObserver, TunnelProvider,

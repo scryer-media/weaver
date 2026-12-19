@@ -273,7 +273,7 @@ impl Socks5Front {
             Err(_) => Err(TunnelError::Dial {
                 host: host.to_owned(),
                 port,
-                detail: "the tunnel did not answer in time".to_string(),
+                cause: crate::error::DialCause::TunnelSilent,
             }),
         }
     }
@@ -436,10 +436,30 @@ fn dial_wait(timeout: Duration, host: &str) -> Duration {
 // classification in `transport_proxy` fire.
 fn reply_code_for(error: &TunnelError) -> u8 {
     match error {
-        TunnelError::Dial { detail, .. } if detail.contains("ConnectFailed") => {
-            REPLY_CONNECTION_REFUSED
+        TunnelError::Dial { cause, .. } => {
+            use crate::error::{ChannelRefusal, DialCause};
+            match cause {
+                DialCause::ChannelRefused(ChannelRefusal::ConnectFailed) | DialCause::Refused => {
+                    REPLY_CONNECTION_REFUSED
+                }
+                DialCause::ChannelRefused(
+                    ChannelRefusal::AdministrativelyProhibited
+                    | ChannelRefusal::UnknownChannelType
+                    | ChannelRefusal::ResourceShortage
+                    | ChannelRefusal::Other(_),
+                )
+                | DialCause::Session(_)
+                | DialCause::DestinationSilent
+                | DialCause::ChannelSilent
+                | DialCause::TunnelSilent
+                | DialCause::Unaddressable
+                | DialCause::Unreachable
+                | DialCause::NoSocket
+                | DialCause::ConnectSilent
+                | DialCause::NoUsableAddress
+                | DialCause::Name(_) => REPLY_HOST_UNREACHABLE,
+            }
         }
-        TunnelError::Dial { .. } => REPLY_HOST_UNREACHABLE,
         _ => REPLY_GENERAL_FAILURE,
     }
 }
@@ -577,7 +597,7 @@ mod tests {
         let cause = TunnelError::Dial {
             host: "I2P destination".into(),
             port: 80,
-            detail: "the stream open was not answered".into(),
+            cause: crate::error::DialCause::Unreachable,
         };
         let front = Socks5Front::new(
             Arc::new(SlowProvider {
@@ -588,19 +608,19 @@ mod tests {
             "route".to_string(),
             Duration::from_secs(60),
         );
-        let detail = |result: Result<Box<dyn TunnelStream>, TunnelError>| match result {
-            Err(TunnelError::Dial { detail, .. }) => detail,
+        let cause = |result: Result<Box<dyn TunnelStream>, TunnelError>| match result {
+            Err(TunnelError::Dial { cause, .. }) => cause,
             Err(other) => panic!("not a dial error: {other}"),
             Ok(_) => panic!("the dial was reached"),
         };
         for host in ["tracker.i2p", "TRACKER.I2P"] {
             let answered = front.dial_target(host, 80, Arc::default()).await;
-            assert_eq!(detail(answered), "the stream open was not answered");
+            assert_eq!(cause(answered), crate::error::DialCause::Unreachable);
         }
         let elsewhere = front
             .dial_target("tracker.example", 80, Arc::default())
             .await;
-        assert_eq!(detail(elsewhere), "the tunnel did not answer in time");
+        assert_eq!(cause(elsewhere), crate::error::DialCause::TunnelSilent);
     }
 
     async fn start_front(
@@ -797,7 +817,9 @@ mod tests {
         let provider = FakeProvider::failing(TunnelError::Dial {
             host: "indexer.internal".to_string(),
             port: 443,
-            detail: "ConnectFailed".to_string(),
+            cause: crate::error::DialCause::ChannelRefused(
+                crate::error::ChannelRefusal::ConnectFailed,
+            ),
         });
         let observer = RecordingObserver::new();
         let (addr, _shutdown) = start_front(

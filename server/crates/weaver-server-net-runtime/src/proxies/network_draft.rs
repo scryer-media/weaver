@@ -217,7 +217,7 @@ impl TunnelProvider for ProbeProvider {
             .await
             .map_err(|e| match e {
                 DialError::Fatal(e) => e,
-                e => TunnelError::Engine(e.to_string()),
+                e => weaver_tunnel::HopFault::from(e).engine(),
             })?;
         let upstream = dialed.outcome.clone();
         outcome.on_failure(move || upstream.failed());

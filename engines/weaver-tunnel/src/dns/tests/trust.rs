@@ -198,7 +198,7 @@ struct Unreachable(&'static str);
 #[async_trait::async_trait]
 impl Carrier for Unreachable {
     async fn open(&self, _: &DnsServer) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
-        Err(TunnelError::Engine(self.0.into()))
+        Err(crate::error::saying(self.0))
     }
 }
 

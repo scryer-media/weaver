@@ -34,12 +34,12 @@ impl TunnelObserver for Observer {
     fn persisted_host_key(&self, _: &str) -> Result<Option<String>, TunnelError> {
         self.db
             .proxy_host_key(self.id, self.revision)
-            .map_err(|_| TunnelError::Engine("SSH profile trust changed or is unavailable".into()))
+            .map_err(|_| weaver_tunnel::HopFault::TrustUnavailable.engine())
     }
     fn persist_host_key(&self, _: &str, fingerprint: &str) -> Result<(), TunnelError> {
         self.db
             .pin_proxy_host_key(self.id, self.revision, fingerprint)
-            .map_err(|_| TunnelError::Engine("could not persist SSH host-key trust".into()))
+            .map_err(|_| weaver_tunnel::HopFault::TrustNotPersisted.engine())
     }
 }
 

@@ -509,7 +509,7 @@ impl I2pLeg for PinnedMemberI2p {
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.current()
-            .map_err(|error| TunnelError::Engine(error.to_string()))?
+            .map_err(|error| weaver_tunnel::HopFault::from(error).engine())?
             .listen()
             .await
     }
@@ -561,26 +561,14 @@ impl FetchPath for TorrentProvider {
 // The far end, not the route, failed: a SOCKS client is answered that the
 // host is unreachable, with the cause. Any other failure is the route's.
 fn dial_error(error: DialError, host: &str, port: u16) -> TunnelError {
-    match error {
-        DialError::Fatal(error) => error,
-        DialError::Destination(_) | DialError::Refused(_) => TunnelError::Dial {
+    match (error.dial_cause(), error) {
+        (_, DialError::Fatal(error)) => error,
+        (Some(cause), _) => TunnelError::Dial {
             host: host.into(),
             port,
-            detail: error.to_string(),
+            cause,
         },
-        DialError::I2p(fault) if fault.is_destinations() => TunnelError::Dial {
-            host: host.into(),
-            port,
-            detail: fault.to_string(),
-        },
-        DialError::Skipped(_)
-        | DialError::AtCapacity(_)
-        | DialError::SessionBudget
-        | DialError::Bind(_)
-        | DialError::Egress(_)
-        | DialError::Hop { .. }
-        | DialError::I2p(_)
-        | DialError::Timeout { .. } => TunnelError::Engine(error.to_string()),
+        (None, error) => weaver_tunnel::HopFault::from(error).engine(),
     }
 }
 
@@ -589,13 +577,13 @@ fn dial_error(error: DialError, host: &str, port: u16) -> TunnelError {
 fn a_destination_failure_reaches_the_client_as_its_cause() {
     let cause =
         std::io::Error::other("I2P destination unreachable: the stream open was not answered");
-    let TunnelError::Dial { host, port, detail } =
+    let TunnelError::Dial { host, port, cause } =
         dial_error(DialError::Destination(cause), "x.b32.i2p", 6881)
     else {
         panic!("not a dial error")
     };
     assert_eq!((host.as_str(), port), ("x.b32.i2p", 6881));
-    assert!(detail.ends_with("the stream open was not answered"));
+    assert_eq!(cause, weaver_tunnel::DialCause::Unreachable);
     assert!(matches!(
         dial_error(DialError::SessionBudget, "x.b32.i2p", 6881),
         TunnelError::Engine(_)

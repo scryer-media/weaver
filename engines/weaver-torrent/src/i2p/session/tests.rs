@@ -156,7 +156,7 @@ impl I2pLeg for FakeLeg {
             .listens
             .send_modify(|listens| listens.push(Instant::now()));
         if self.controls.refuse.load(Ordering::SeqCst) {
-            return Err(TunnelError::Engine("the session is not up".into()));
+            return Err(weaver_tunnel::HopFault::Above("the session is not up".into()).engine());
         }
         if self.prepares && !matches!(*self.controls.state.borrow(), SessionState::Up(_)) {
             self.controls
@@ -385,9 +385,10 @@ async fn a_failed_listener_is_opened_again_after_the_legs_wait() {
     assert_eq!(controls.open_listeners(), 1);
 
     // A listener that fails is let go and opened again after the wait.
-    let _ = controls
-        .arrivals
-        .send(Err(TunnelError::Engine("the leg was revoked".into())));
+    let _ = controls.arrivals.send(Err(weaver_tunnel::HopFault::Above(
+        "the leg was revoked".into(),
+    )
+    .engine()));
     let asked = controls.listened(5).await;
     assert_eq!(asked[4] - asked[3], SESSION_RETRY_FIRST);
     let peer = DestHash::new([7; 32]);

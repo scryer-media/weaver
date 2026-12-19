@@ -162,7 +162,7 @@ impl crate::i2p::I2pLeg for HopI2p {
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.hop.prepare().await.map_err(|error| match error {
             DialError::Hop { source, .. } | DialError::Fatal(source) => source,
-            error => TunnelError::Engine(error.to_string()),
+            error => crate::HopFault::from(error).engine(),
         })?;
         self.leg.listen().await
     }
@@ -257,7 +257,7 @@ impl SessionInbound {
 fn tunnel_error(error: DialError) -> TunnelError {
     match error {
         DialError::Fatal(error) => error,
-        error => TunnelError::Engine(error.to_string()),
+        error => crate::HopFault::from(error).engine(),
     }
 }
 
@@ -270,10 +270,7 @@ fn tunnel_error(error: DialError) -> TunnelError {
 // tunnel at capacity.
 async fn listen_in(session: &SessionHop, port: u16) -> Result<Listened, TunnelError> {
     let Some(provider) = session.resolver.as_ref() else {
-        return Err(TunnelError::Engine(format!(
-            "proxy {} cannot accept connections",
-            session.id
-        )));
+        return Err(crate::HopFault::CannotAccept(session.id).engine());
     };
     session.prepare_carrier().await.map_err(tunnel_error)?;
     let (provider, lent, sockets) = match super::identity::claim(session).await {

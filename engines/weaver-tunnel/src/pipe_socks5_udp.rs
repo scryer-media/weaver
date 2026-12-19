@@ -116,10 +116,7 @@ impl DatagramTransport for Socks5Datagrams {
     async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, TunnelError> {
         match self.hop.resolve(host).await.map_err(tunnel_error)? {
             Resolution::Addresses(addresses) => Ok(addresses),
-            Resolution::Unresolved => Err(TunnelError::Engine(format!(
-                "proxy {} cannot resolve names",
-                self.hop.id
-            ))),
+            Resolution::Unresolved => Err(crate::HopFault::CannotResolve(self.hop.id).engine()),
         }
     }
 
@@ -258,14 +255,14 @@ impl Association {
 // A refusal by the proxy's answer is final; a failure to hear one is not.
 fn greet_failure(error: TunnelError) -> Failure {
     let refused = matches!(
-        Said::find(&error.to_string()),
-        Some(
+        crate::HopFault::of(&error),
+        Some(crate::HopFault::Said(
             Said::NotSocks
                 | Said::SocksAuthRequired
                 | Said::SocksMethodRejected
                 | Said::SocksCredentialLength
                 | Said::SocksCredentialsRejected
-        )
+        ))
     );
     if refused {
         Failure::Refused(error.to_string())
@@ -533,9 +530,7 @@ impl DatagramTransport for EgressDatagrams {
         .unwrap_or_default();
         let socket = UdpSocketFactory::bind(self.0.as_ref(), peer)
             .and_then(tokio::net::UdpSocket::from_std)
-            .map_err(|error| {
-                TunnelError::Engine(format!("{}: {error}", Said::SocketSetup.text()))
-            })?;
+            .map_err(|source| crate::HopFault::SocketSetup { source }.engine())?;
         Ok(Arc::new(EgressSocket(socket, mtu)))
     }
 }

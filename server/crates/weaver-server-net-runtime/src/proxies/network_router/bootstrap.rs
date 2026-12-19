@@ -432,7 +432,7 @@ impl FetchPath for Path {
 #[async_trait::async_trait]
 impl TunnelProvider for Path {
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let refused = || TunnelError::Engine("starter source unavailable".into());
+        let refused = || weaver_tunnel::HopFault::StarterSourceUnavailable.engine();
         let host = host.trim_matches(['[', ']']);
         if host != self.host || port != self.port {
             return Err(refused());

@@ -91,9 +91,9 @@ impl FetchAttempt {
         }
     }
     fn dial_failed(&self, error: DialError) -> TunnelError {
-        let message = error.to_string();
-        *self.transport_error.lock().expect("fetch transport error") = Some(Arc::new(error));
-        TunnelError::Engine(message)
+        let error = Arc::new(error);
+        *self.transport_error.lock().expect("fetch transport error") = Some(error.clone());
+        weaver_tunnel::HopFault::DialShared(error).engine()
     }
     pub fn report(&self, error: Option<&DialError>) {
         if self.guard.is_revoked() {

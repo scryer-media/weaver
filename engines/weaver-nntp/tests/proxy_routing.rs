@@ -37,7 +37,7 @@ impl TunnelProvider for LoopbackProxy {
     ) -> Result<Box<dyn TunnelStream>, weaver_tunnel::TunnelError> {
         let mut stream = weaver_tunnel::test_support::loopback::connect(self.at)
             .await
-            .map_err(|error| weaver_tunnel::TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
         self.proxy.negotiate(&mut stream, host, port).await?;
         Ok(Box::new(stream))
     }

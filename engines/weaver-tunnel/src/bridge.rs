@@ -279,16 +279,16 @@ impl Bridge {
             || credentials.0.len() > 255
             || credentials.1.len() > 255
         {
-            return Err(TunnelError::Engine("invalid bridge credentials".into()));
+            return Err(crate::HopFault::BridgeCredentials.engine());
         }
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .map_err(|_| TunnelError::Engine("could not bind proxy bridge".into()))?;
+            .map_err(|_| crate::HopFault::BridgeBind.engine())?;
         listener
             .set_nonblocking(true)
-            .map_err(|_| TunnelError::Engine("could not configure proxy bridge".into()))?;
+            .map_err(|_| crate::HopFault::BridgeConfigure.engine())?;
         let addr = listener
             .local_addr()
-            .map_err(|_| TunnelError::Engine("could not read proxy bridge address".into()))?;
+            .map_err(|_| crate::HopFault::BridgeAddress.engine())?;
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let stopped = shutdown.clone();
         let outcomes = Outcomes::default();

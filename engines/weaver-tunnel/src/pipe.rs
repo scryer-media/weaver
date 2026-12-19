@@ -617,10 +617,44 @@ pub struct ResolutionFailed;
 // A lookup that ran out the window `Naming::resolve` gave it. It says what
 // that error always said; the type lets a hop the lookup went through tell
 // it from every other failure without reading the text.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[error("{RESOLVE_TIMED_OUT}: {host}")]
 pub struct ResolveTimedOut {
-    host: String,
+    pub(crate) host: String,
+}
+
+// The host's own resolver found nothing for a name, for the reason the
+// system gave. The type lets every reader tell a lookup that failed from a
+// socket that did, without reading the system's words.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{said}")]
+pub struct HostLookupFailed {
+    pub(crate) failure: LookupFailure,
+    said: String,
+}
+
+impl HostLookupFailed {
+    // `error`, as the host resolver returned it, with the same kind. The
+    // system gives no code for why a lookup failed, only words, so this is
+    // the one place those words are read: once, into a variant.
+    pub(crate) fn of(error: io::Error) -> io::Error {
+        let said = error.to_string();
+        io::Error::new(
+            error.kind(),
+            Self {
+                failure: record::host_said(&said),
+                said,
+            },
+        )
+    }
+}
+
+// The egress has no route to the peer through what it is bound to.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{NO_ROUTE_VIA}{via}: {said}")]
+pub struct NoRouteVia {
+    pub(crate) via: String,
+    pub(crate) said: String,
 }
 
 // A dial a hop refused because its proxy reaches only names ending in
@@ -710,6 +744,37 @@ pub const SESSION_BUDGET_EXHAUSTED: &str =
     "WireGuard session budget is exhausted; retry after an idle session retires";
 
 impl DialError {
+    // Why the far end, not the route, could not be reached, as a tunnel's
+    // dial names it. None when the failure is the route's.
+    pub fn dial_cause(&self) -> Option<crate::DialCause> {
+        use crate::{DialCause, NameFault};
+        match self {
+            Self::Refused(_) => Some(DialCause::Refused),
+            Self::Destination(error) => Some(match error.get_ref() {
+                Some(inner) if inner.is::<ResolveTimedOut>() => {
+                    DialCause::Name(NameFault::Unanswered)
+                }
+                Some(inner) if inner.is::<ResolutionFailed>() || inner.is::<HostLookupFailed>() => {
+                    DialCause::Name(NameFault::Unknown)
+                }
+                _ if error.kind() == io::ErrorKind::TimedOut => DialCause::ConnectSilent,
+                _ => DialCause::Unreachable,
+            }),
+            Self::I2p(weaver_i2p_proto::session::Fault::Name(_)) => {
+                Some(DialCause::Name(NameFault::Unknown))
+            }
+            Self::I2p(fault) if fault.is_destinations() => Some(DialCause::Unreachable),
+            Self::Skipped(_)
+            | Self::AtCapacity(_)
+            | Self::SessionBudget
+            | Self::Bind(_)
+            | Self::Egress(_)
+            | Self::Hop { .. }
+            | Self::I2p(_)
+            | Self::Timeout { .. }
+            | Self::Fatal(_) => None,
+        }
+    }
     pub fn is_evidence(&self) -> bool {
         !matches!(
             self,
@@ -763,8 +828,15 @@ impl DialError {
         } else if let TunnelError::AtCapacity { freed, .. } = &source {
             // A full tunnel is working; it has room again once a socket closes.
             Self::AtCapacity(vec![freed.notify()].into())
-        } else if matches!(&source, TunnelError::Dial { detail, .. } if is_forwarding_refusal(detail))
-        {
+        } else if matches!(
+            &source,
+            TunnelError::Dial {
+                cause: crate::error::DialCause::ChannelRefused(
+                    crate::error::ChannelRefusal::AdministrativelyProhibited
+                ),
+                ..
+            }
+        ) {
             // The proxy answered and refused to forward at all. That is the
             // proxy's policy, not the destination, so it is evidence against
             // the path, as an HTTP proxy refusing CONNECT is.
@@ -802,10 +874,6 @@ impl Replicate for DialError {
 
 // An SSH server refuses a forwarding request it will not serve with
 // `administratively prohibited`; the destination was never tried.
-pub(crate) fn is_forwarding_refusal(detail: &str) -> bool {
-    detail.contains("AdministrativelyProhibited")
-}
-
 // A proxy hop known to be failing, and what its last attempt came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailingHop {
@@ -1171,7 +1239,10 @@ impl Egress {
             };
             return DialError::Egress(io::Error::new(
                 error.kind(),
-                format!("{NO_ROUTE_VIA}{via}: {error}"),
+                NoRouteVia {
+                    via,
+                    said: error.to_string(),
+                },
             ));
         }
         DialError::destination(error)
@@ -1325,7 +1396,9 @@ impl Dialer for Egress {
             .map_err(|_| {
                 DialError::Destination(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!("{RESOLVE_TIMED_OUT}: {host}"),
+                    ResolveTimedOut {
+                        host: host.to_owned(),
+                    },
                 ))
             })??;
         addresses.sort();
@@ -1671,7 +1744,7 @@ impl InnerTransport {
                 // The hop beneath named this hop's endpoint as what it could
                 // not reach, so the reason is already this hop's own.
                 DialError::Hop { proxy, source } if proxy == self.proxy => source,
-                error => TunnelError::Engine(error.to_string()),
+                error => crate::HopFault::from(error).engine(),
             })?;
         *self.connected.lock().expect("inner path") =
             Some((dialed.path.clone(), dialed.peer, dialed.source));
@@ -2389,9 +2462,9 @@ impl Dialer for SessionHop {
                         })
                         .inspect_err(|error| match error {
                             // The tunnel's resolver asked, and says it found nothing.
-                            TunnelError::Dial { detail, .. } => record::tunnel_failed(host, detail),
+                            TunnelError::Dial { cause, .. } => record::tunnel_failed(host, *cause),
                             TunnelError::Configuration(said) => {
-                                record::failed(host, LookupFailure::Other, || said.clone())
+                                record::failed(host, LookupFailure::Other, || said.to_string())
                             }
                             // The tunnel never came up to ask.
                             error => {

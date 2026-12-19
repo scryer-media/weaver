@@ -33,9 +33,10 @@ use super::{
 };
 use crate::i2p::B32Host;
 use crate::{
-    ReadMark, TunnelError, TunnelProvider, TunnelStream,
+    HopFault, ReadMark, TunnelError, TunnelProvider, TunnelStream,
     bridge::ConnectionOutcome,
     endpoint::{DatagramSocket, EndpointTransport},
+    error::{DialCause, NameFault},
     pipe::{
         DialError, DialPath, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity,
         PortForwarding,
@@ -205,13 +206,6 @@ struct Lookup {
 }
 
 // What `error` says, without the engine's own prefix.
-fn cause(error: &TunnelError) -> String {
-    match error {
-        TunnelError::Engine(text) => text.clone(),
-        error => error.to_string(),
-    }
-}
-
 fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -220,22 +214,22 @@ fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
 // letters, digits, `-` and `.` only. Anything else is refused before a byte
 // is sent, so nothing but an I2P name ever leaves through this leg.
 fn checked_name(host: &str, port: u16) -> Result<String, TunnelError> {
-    let refused = |detail: &str| TunnelError::Dial {
+    let refused = || TunnelError::Dial {
         host: host.into(),
         port,
-        detail: detail.into(),
+        cause: DialCause::Name(NameFault::Invalid),
     };
     let Some(label) = strip_suffix_ignore_case(host, ".i2p") else {
-        return Err(refused("only .i2p names are reached through I2P"));
+        return Err(refused());
     };
     if label.is_empty() || host.len() > MAX_NAME {
-        return Err(refused("not an I2P name"));
+        return Err(refused());
     }
     if !host
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
     {
-        return Err(refused("not an I2P name"));
+        return Err(refused());
     }
     Ok(host.to_ascii_lowercase())
 }
@@ -243,7 +237,7 @@ fn checked_name(host: &str, port: u16) -> Result<String, TunnelError> {
 // What an I2P leg answers a caller asking it for datagrams: SAM streams
 // are all it carries.
 pub(crate) fn no_datagrams() -> TunnelError {
-    TunnelError::Configuration("an I2P leg carries no datagrams".into())
+    HopFault::I2pNoDatagrams.configuration()
 }
 
 // `host` as an error names it: a whole destination by what it is, never by
@@ -265,17 +259,17 @@ fn connect_target(host: &str, port: u16) -> Result<String, TunnelError> {
     if bare.len() < FULL_DESTINATION {
         return checked_name(host, port);
     }
-    let refused = |detail: String| TunnelError::Dial {
+    let refused = || TunnelError::Dial {
         host: shown(host),
         port,
-        detail,
+        cause: DialCause::Name(NameFault::Invalid),
     };
     if bare.len() > sam::MAX_COMMAND {
-        return Err(refused("not an I2P destination".into()));
+        return Err(refused());
     }
     Destination::from_base64(bare)
         .map(|destination| destination.as_base64().to_owned())
-        .map_err(|error| refused(error.to_string()))
+        .map_err(|_| refused())
 }
 
 impl I2pTunnelProvider {
@@ -365,7 +359,11 @@ impl Shared {
 
     // A failure of the bridge itself, or of the session on it.
     fn bridge_error(&self, error: SamError) -> TunnelError {
-        TunnelError::Engine(format!("{}: {SESSION_FAILED}: {error}", self.describe()))
+        HopFault::I2pSessionFailed {
+            leg: self.describe(),
+            source: Some(Box::new(error)),
+        }
+        .engine()
     }
 
     // A failure to reach `host` through a working bridge: the destination's,
@@ -375,7 +373,7 @@ impl Shared {
             TunnelError::Dial {
                 host: shown(host),
                 port,
-                detail: error.to_string(),
+                cause: DialCause::Unreachable,
             }
         } else {
             self.bridge_error(error)
@@ -383,17 +381,17 @@ impl Shared {
     }
 
     fn not_up(&self) -> TunnelError {
-        TunnelError::Engine(format!(
-            "{}: {SESSION_FAILED}: it is not up",
-            self.describe()
-        ))
+        HopFault::I2pSessionNotUp {
+            leg: self.describe(),
+        }
+        .engine()
     }
 
     fn shut_down(&self) -> TunnelError {
-        TunnelError::Engine(format!(
-            "{}: the I2P session was shut down",
-            self.describe()
-        ))
+        HopFault::I2pSessionShutDown {
+            leg: self.describe(),
+        }
+        .engine()
     }
 
     // The session, while its control connection lives. Fails closed: with
@@ -443,11 +441,11 @@ impl Shared {
     // What a failed open says in the words the session's state reads.
     fn opening(&self, failure: Opening) -> TunnelError {
         match failure {
-            Opening::Unreachable(error) => TunnelError::Engine(format!(
-                "{}: {BRIDGE_UNREACHABLE}: {}",
-                self.describe(),
-                cause(&error)
-            )),
+            Opening::Unreachable(error) => HopFault::I2pBridgeUnreachable {
+                leg: self.describe(),
+                source: Some(Box::new(error)),
+            }
+            .engine(),
             Opening::Hello(error) => self.bridge_error(error),
         }
     }
@@ -479,14 +477,12 @@ impl Shared {
                     if let Some(at) = life.retry_at
                         && Instant::now() < at
                     {
-                        let last = life.last.as_ref().map_or_else(
-                            || format!("{}: {SESSION_FAILED}", self.describe()),
-                            cause,
-                        );
-                        return Err(TunnelError::Engine(format!(
-                            "{last}; the next attempt is in {}s",
-                            at.saturating_duration_since(Instant::now()).as_secs()
-                        )));
+                        return Err(HopFault::I2pRetryLater {
+                            leg: self.describe(),
+                            last: life.last.clone().map(Box::new),
+                            seconds: at.saturating_duration_since(Instant::now()).as_secs(),
+                        }
+                        .engine());
                     }
                     let creating = tokio::spawn(self.clone().create());
                     life.creating = Some(creating.abort_handle());
@@ -548,9 +544,7 @@ impl Shared {
     async fn create_session(&self, hybrid: bool) -> Result<(Connection, String), Attempt> {
         // libtorrent's session id: 20 random bytes in hex.
         let mut bytes = [0; 20];
-        getrandom::fill(&mut bytes).map_err(|_| {
-            Attempt::Open(TunnelError::Engine("OS random source unavailable".into()))
-        })?;
+        getrandom::fill(&mut bytes).map_err(|_| Attempt::Open(HopFault::Random.engine()))?;
         let (mut conn, _) = self
             .open()
             .await
@@ -693,19 +687,29 @@ impl Shared {
     // failure as a refused dial, the bridge's in the words its state reads.
     fn dial_failed(&self, host: &str, port: u16, error: DialError) -> TunnelError {
         match error {
+            DialError::I2p(Fault::Name(_)) => TunnelError::Dial {
+                host: shown(host),
+                port,
+                cause: DialCause::Name(NameFault::Unknown),
+            },
             DialError::I2p(fault) if fault.is_destinations() => TunnelError::Dial {
                 host: shown(host),
                 port,
-                detail: fault.to_string(),
+                cause: DialCause::Unreachable,
             },
             DialError::I2p(Fault::Router(RouterFault::Unreachable)) => {
-                TunnelError::Engine(format!("{}: {BRIDGE_UNREACHABLE}", self.describe()))
-            }
-            DialError::I2p(fault) => {
-                TunnelError::Engine(format!("{}: {SESSION_FAILED}: {fault}", self.describe()))
+                HopFault::I2pBridgeUnreachable {
+                    leg: self.describe(),
+                    source: None,
+                }
+                .engine()
             }
             DialError::Fatal(error) => error,
-            error => TunnelError::Engine(format!("{}: {SESSION_FAILED}: {error}", self.describe())),
+            error => HopFault::I2pSessionFailed {
+                leg: self.describe(),
+                source: Some(Box::new(error)),
+            }
+            .engine(),
         }
     }
 
@@ -974,8 +978,12 @@ impl TunnelProvider for I2pTunnelProvider {
         Some(crate::metrics::TunnelKind::I2p)
     }
     fn unready(&self) -> Option<TunnelError> {
-        (*self.shared.state.borrow() == SessionState::Creating)
-            .then(|| TunnelError::Engine(format!("{}: {SESSION_CREATING}", self.shared.describe())))
+        (*self.shared.state.borrow() == SessionState::Creating).then(|| {
+            HopFault::I2pSessionCreating {
+                leg: Some(self.shared.describe()),
+            }
+            .engine()
+        })
     }
     fn i2p(&self) -> Option<Arc<dyn super::I2pLeg>> {
         Some(Arc::new(self.clone()))
@@ -1080,9 +1088,9 @@ impl InboundListener for I2pListener {
             };
             let accepted = match waiting.await {
                 Ok(accepted) => accepted,
-                Err(error) => Err(AcceptFailure::Bridge(TunnelError::Engine(
-                    error.to_string(),
-                ))),
+                Err(error) => Err(AcceptFailure::Bridge(
+                    HopFault::Above(Box::new(error)).engine(),
+                )),
             };
             pending.task = None;
             match accepted {
