@@ -730,6 +730,11 @@ impl Crypto {
             if self.recent.contains(&key, now) {
                 return Err(Error::Unreachable);
             }
+            // A full period needs no peer identity to refuse, so it is
+            // refused before any key agreement or learned record.
+            if !self.recent.admits(now) {
+                return Err(Error::Busy);
+            }
             let ((responder, plain), kem) = [
                 Some(MlKem::MlKem768),
                 None,
@@ -844,7 +849,7 @@ impl Crypto {
                 return Err(Error::Unreachable);
             }
             let local = destination.local;
-            if !self.recent.admits(now) || !self.openings.admit(peer, now) {
+            if !self.openings.admit(peer, now) {
                 return Err(Error::Busy);
             }
             let id = self.install(
@@ -1137,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_replay_period_refuses_openings_without_recording_them() {
+    fn a_full_replay_period_refuses_openings_before_key_agreement_without_recording_them() {
         let mut env = Simulation::new(UNIX_EPOCH).env(45);
         let mut a = party(&mut env, 1);
         let mut b = party(&mut env, 2);
@@ -1152,6 +1157,17 @@ mod tests {
         assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
         assert!(!a.recent.contains(&key, NOW));
         assert!(a.peers.is_empty());
+        // The record the opening carries was not learned.
+        assert!(a.cache.get(b.keys.hash, NOW).is_none());
+        // An opening whose key agreement would fail is refused the same
+        // way: none was attempted.
+        let mut forged = parse(&open).payload.to_vec();
+        *forged.last_mut().unwrap() ^= 1;
+        let forged = Message {
+            payload: &forged,
+            ..parse(&open)
+        };
+        assert_eq!(a.receive(forged, NOW).err(), Some(Error::Busy));
         // The next period has room again.
         let later = (NOW / 61 + 1) * 61;
         let open = b.send(&mut env, a.keys.hash, None, later).unwrap();

@@ -432,30 +432,17 @@ impl Inbound for Direct {
     }
 }
 
-/// What a failed host accept means for the router's listener.
-#[derive(Debug)]
-enum HostAccept {
-    /// One arrival failed. It left the backlog with the failed call, so
-    /// accept the next at once, as i2pd re-arms its acceptor.
-    Again,
-    /// Out of descriptors, buffers or memory: the listener stays and the
-    /// router waits before it accepts again.
-    Full(TunnelError),
-    /// The socket is done; the router binds another.
-    Closed(TunnelError),
-}
-
-fn host_accept(error: io::Error) -> HostAccept {
-    if AcceptError::per_arrival(&error) {
-        HostAccept::Again
-    } else if AcceptError::exhausted(&error) {
+/// A failed host accept, as the router's listener reports it: exhaustion
+/// keeps the listener and the router waits; anything else that is not a
+/// failed arrival ends the socket and the router binds another.
+fn host_accept(error: AcceptError) -> TunnelError {
+    match error {
         // The host keeps no count of this listener's open sockets.
-        HostAccept::Full(TunnelError::AtCapacity {
+        AcceptError::Transient(_) => TunnelError::AtCapacity {
             open: 0,
             freed: Default::default(),
-        })
-    } else {
-        HostAccept::Closed(refused())
+        },
+        AcceptError::Final(_) | AcceptError::Again(_) => refused(),
     }
 }
 
@@ -472,10 +459,13 @@ impl InboundListener for DirectListener {
         // Tokio's accept waits for readiness and returns only what one
         // accept call answered, so each retry follows one failed arrival.
         let (peer, read, write) = loop {
-            match self.socket.accept().await.map_err(host_accept) {
+            // One arrival failed and left the backlog with the failed
+            // call, so the next is accepted at once, as i2pd re-arms its
+            // acceptor.
+            match self.socket.accept().await.map_err(AcceptError::classify) {
                 Ok(accepted) => break accepted,
-                Err(HostAccept::Again) => tokio::task::yield_now().await,
-                Err(HostAccept::Full(error) | HostAccept::Closed(error)) => return Err(error),
+                Err(AcceptError::Again(_)) => tokio::task::yield_now().await,
+                Err(error) => return Err(host_accept(error)),
             }
         };
         Ok(Dialed {
@@ -558,11 +548,11 @@ async fn a_failed_arrival_is_retried_and_only_exhaustion_or_a_dead_socket_is_rep
     assert!(matches!(super::inner_accept(dead), AcceptError::Final(_)));
     #[cfg(unix)]
     assert!(matches!(
-        host_accept(io::Error::from_raw_os_error(24)),
-        HostAccept::Full(_)
+        host_accept(AcceptError::classify(io::Error::from_raw_os_error(24))),
+        TunnelError::AtCapacity { .. }
     ));
-    assert!(matches!(
-        host_accept(io::ErrorKind::InvalidInput.into()),
-        HostAccept::Closed(_)
+    assert!(!matches!(
+        host_accept(AcceptError::classify(io::ErrorKind::InvalidInput.into())),
+        TunnelError::AtCapacity { .. }
     ));
 }

@@ -16,10 +16,13 @@ pub(super) struct Inputs {
 }
 
 impl Active<'_> {
-    /// A transient failure keeps the listener and pauses accepting. A final
-    /// one drops the listener; true when another must be bound.
+    /// A failed arrival keeps the listener and changes nothing: the next
+    /// one is accepted at once. A transient failure keeps the listener and
+    /// pauses accepting. A final one drops the listener; true when another
+    /// must be bound.
     pub(super) fn accept_failed(&mut self, error: crate::AcceptError, now: Instant) -> bool {
         match error {
+            crate::AcceptError::Again(_) => false,
             crate::AcceptError::Transient(_) => {
                 self.tcp.accept_failed(now);
                 false
@@ -118,7 +121,10 @@ impl Active<'_> {
             }
             result=async{
                 if accept_at.is_some_and(|at| at > now) {wait(now, accept_at).await;}
-                listener.unwrap().accept().await
+                let result = listener.unwrap().accept().await;
+                // A failed arrival is retried at once, after a yield.
+                if matches!(result, Err(crate::AcceptError::Again(_))) {tokio::task::yield_now().await;}
+                result
             },if self.listener.is_some()&&!stopping&&state.links.inbound<self.tcp.opening_limit=>{
                 match result {
                     Ok((stream,addr))=>{

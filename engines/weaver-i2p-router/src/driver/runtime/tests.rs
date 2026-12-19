@@ -385,7 +385,7 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
 }
 
 #[tokio::test]
-async fn a_failed_accept_pauses_and_a_dead_listener_is_bound_again() {
+async fn a_reset_arrival_never_pauses_accepting_exhaustion_does_and_a_dead_listener_is_rebound() {
     let (_, mut clock, net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
     let mut active = configured
         .activate(&mut clock, Demand::default(), false)
@@ -399,10 +399,20 @@ async fn a_failed_accept_pauses_and_a_dead_listener_is_bound_again() {
         active.diagnostics(Owner::Router).interfaces,
         [Some("en7".into()), None]
     );
-    // A failure the listener survives keeps it, and accepting waits.
+    // A peer that resets after its SYN neither drops the listener nor
+    // pauses accepting.
     let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
     assert!(!active.accept_failed(crate::AcceptError::classify(reset), now));
     assert!(active.listener.is_some());
+    assert_eq!(active.tcp.next_accept(now), now);
+    // Exhaustion keeps the listener, and accepting waits.
+    let full = std::io::Error::from(std::io::ErrorKind::OutOfMemory);
+    assert!(!active.accept_failed(crate::AcceptError::classify(full), now));
+    assert!(active.listener.is_some());
+    assert_eq!(active.tcp.next_accept(now), now + Duration::from_secs(1));
+    // A further failed arrival takes no backoff step.
+    let reset = std::io::Error::from(std::io::ErrorKind::ConnectionAborted);
+    assert!(!active.accept_failed(crate::AcceptError::classify(reset), now));
     assert_eq!(active.tcp.next_accept(now), now + Duration::from_secs(1));
     // A listener whose socket failed is dropped and bound again, not
     // retried.

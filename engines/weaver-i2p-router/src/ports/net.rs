@@ -176,7 +176,8 @@ pub trait Listener: Send + Sync + 'static {
     /// The next link, and the address it came from. Dropping the future
     /// loses no link. On [`AcceptError::Final`] the router drops the
     /// listener and asks for another; on [`AcceptError::Transient`] it keeps
-    /// the listener and waits before it accepts again.
+    /// the listener and waits before it accepts again; on
+    /// [`AcceptError::Again`] it accepts the next arrival at once.
     fn accept(&self) -> BoxFuture<'_, Result<(Stream, SocketAddr), AcceptError>>;
 }
 
@@ -187,19 +188,27 @@ pub enum AcceptError {
     /// socket failed.
     #[error("listener closed: {0}")]
     Final(io::Error),
-    /// The listener still works: one arrival failed, or a socket, buffer or
-    /// memory limit was reached.
+    /// The listener still works, but a socket, buffer or memory limit was
+    /// reached.
     #[error("accept failed, listener kept: {0}")]
     Transient(io::Error),
+    /// One arrival failed and left the backlog with the failed call; the
+    /// next one is accepted at once.
+    #[error("arrival failed: {0}")]
+    Again(io::Error),
 }
 
 impl AcceptError {
     /// Classifies a failure of the socket's own accept by its kind. An
-    /// arrival that the peer aborted or reset, an interrupted or would-block
-    /// accept, and exhausted descriptors, buffers or memory leave the
-    /// listener usable. Every other failure ends it.
+    /// arrival that the peer aborted or reset, or an interrupted or
+    /// would-block accept, is [`AcceptError::Again`]: a peer cannot pause
+    /// accepting by resetting after its SYN. Exhausted descriptors, buffers
+    /// or memory are [`AcceptError::Transient`]. Every other failure ends
+    /// the listener.
     pub fn classify(error: io::Error) -> Self {
-        if Self::per_arrival(&error) || Self::exhausted(&error) {
+        if Self::per_arrival(&error) {
+            Self::Again(error)
+        } else if Self::exhausted(&error) {
             Self::Transient(error)
         } else {
             Self::Final(error)
@@ -208,7 +217,7 @@ impl AcceptError {
 
     /// One arrival failed: the peer aborted or reset it, or the accept was
     /// interrupted or found nothing ready.
-    pub fn per_arrival(error: &io::Error) -> bool {
+    fn per_arrival(error: &io::Error) -> bool {
         use io::ErrorKind::*;
         matches!(
             error.kind(),
@@ -217,7 +226,7 @@ impl AcceptError {
     }
 
     /// The host is out of descriptors, buffers or memory.
-    pub fn exhausted(error: &io::Error) -> bool {
+    fn exhausted(error: &io::Error) -> bool {
         error.kind() == io::ErrorKind::OutOfMemory || error.raw_os_error().is_some_and(exhausted)
     }
 }
@@ -225,7 +234,9 @@ impl AcceptError {
 impl From<AcceptError> for io::Error {
     fn from(error: AcceptError) -> Self {
         match error {
-            AcceptError::Final(error) | AcceptError::Transient(error) => error,
+            AcceptError::Final(error)
+            | AcceptError::Transient(error)
+            | AcceptError::Again(error) => error,
         }
     }
 }

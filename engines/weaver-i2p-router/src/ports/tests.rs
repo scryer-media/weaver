@@ -98,15 +98,16 @@ fn a_route_with_one_family_carries_nothing_for_the_other() {
 fn an_accept_failure_keeps_the_listener_only_for_arrival_and_resource_errors() {
     use std::io::{Error, ErrorKind};
     let transient = |e: Error| matches!(AcceptError::classify(e), AcceptError::Transient(_));
+    let again = |e: Error| matches!(AcceptError::classify(e), AcceptError::Again(_));
     // One arrival failed: the peer aborted or reset it, or the call was
-    // interrupted or found nothing ready.
+    // interrupted or found nothing ready. The next is accepted at once.
     for kind in [
         ErrorKind::ConnectionAborted,
         ErrorKind::ConnectionReset,
         ErrorKind::Interrupted,
         ErrorKind::WouldBlock,
     ] {
-        assert!(transient(kind.into()), "{kind:?}");
+        assert!(again(kind.into()), "{kind:?}");
     }
     // Out of descriptors, buffers or memory, by kind and by host code.
     assert!(transient(ErrorKind::OutOfMemory.into()));
@@ -126,7 +127,7 @@ fn an_accept_failure_keeps_the_listener_only_for_arrival_and_resource_errors() {
         ErrorKind::PermissionDenied,
         ErrorKind::Other,
     ] {
-        assert!(!transient(kind.into()), "{kind:?}");
+        assert!(!transient(kind.into()) && !again(kind.into()), "{kind:?}");
     }
     #[cfg(unix)]
     assert!(!transient(Error::from_raw_os_error(9)));

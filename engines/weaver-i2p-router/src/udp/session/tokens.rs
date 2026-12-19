@@ -42,7 +42,8 @@ pub(super) struct Minter {
     // The secrets of the current and the previous epoch.
     keys: [Option<(u32, hmac::Key)>; 2],
     // Tokens already spent, by the bucket they were minted in. Only the
-    // buckets still accepted are kept.
+    // two buckets accepted at the last check are kept, so each bucket
+    // `check` accepts has a slot to be recorded in.
     spent: [Option<(u32, HashSet<u64>)>; 2],
 }
 
@@ -118,29 +119,38 @@ impl Minter {
         let bucket = found?;
         let unspent = match self.spent.iter().flatten().find(|(b, _)| *b == bucket) {
             Some((_, set)) => set.len() < SPENT && !set.contains(&token),
-            None => true,
+            // After the prune every slot holds an accepted bucket, so one
+            // missing from them has a free slot to be recorded in.
+            None => self.spent.iter().any(Option::is_none),
         };
         unspent.then_some(bucket)
     }
 
     /// Records a token `check` accepted, so it is never accepted again.
+    /// A bucket with no slot takes the one furthest from it.
     pub fn spend(&mut self, bucket: u32, token: u64) {
         if let Some((_, set)) = self.spent.iter_mut().flatten().find(|(b, _)| *b == bucket) {
             set.insert(token);
             return;
         }
-        // Buckets older than the one before the current were pruned, so
-        // a free slot exists.
-        if let Some(slot) = self.spent.iter_mut().find(|slot| slot.is_none()) {
+        // A free slot ranks above every held one.
+        if let Some(slot) = self
+            .spent
+            .iter_mut()
+            .max_by_key(|slot| slot.as_ref().map_or(u32::MAX, |(b, _)| b.abs_diff(bucket)))
+        {
             *slot = Some((bucket, HashSet::from([token])));
         }
     }
 
+    /// Keeps only the buckets `check` accepts at `current`: the current
+    /// one and the one before. A wall clock that stepped back or forward
+    /// frees the slots of every other bucket.
     fn prune(&mut self, current: u32) {
         for slot in &mut self.spent {
             if slot
                 .as_ref()
-                .is_some_and(|(b, _)| b.checked_add(1).is_none_or(|next| next < current))
+                .is_some_and(|(b, _)| *b != current && Some(*b) != current.checked_sub(1))
             {
                 *slot = None;
             }
@@ -424,6 +434,29 @@ mod tests {
         let next = start + RETRY_BUCKET;
         let (token, _) = minter.mint(peer(SPENT), next).unwrap();
         assert!(minter.check(peer(SPENT), token, next).is_some());
+    }
+
+    #[test]
+    fn a_spent_token_is_refused_after_the_wall_clock_steps_back_or_forward() {
+        let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(5);
+        let mut minter = Minter::default();
+        let start = 1_750_000_000 / EPOCH * EPOCH + EPOCH / 2;
+        let start = start / RETRY_BUCKET * RETRY_BUCKET;
+        minter.rotate(&mut env, start);
+        // Both slots hold a bucket.
+        for sec in [start - RETRY_BUCKET, start] {
+            let (token, _) = minter.mint(addr(1), sec).unwrap();
+            let bucket = minter.check(addr(1), token, sec).unwrap();
+            minter.spend(bucket, token);
+        }
+        for sec in [start - 5 * RETRY_BUCKET, start + 9 * RETRY_BUCKET] {
+            minter.rotate(&mut env, sec);
+            let (token, _) = minter.mint(addr(2), sec).unwrap();
+            let bucket = minter.check(addr(2), token, sec).unwrap();
+            minter.spend(bucket, token);
+            assert_eq!(minter.check(addr(2), token, sec), None);
+            assert_eq!(minter.check(addr(2), token, sec + RETRY_BUCKET), None);
+        }
     }
 
     #[test]
