@@ -181,7 +181,16 @@ impl Relay {
         let action = (|| {
             let ms = tcp::wall(env)?;
             let mut forward = request
-                .respond_with_bandwidth(if accepted { 0 } else { 30 }, &pad, ms, self.available)
+                .respond_with_bandwidth(
+                    if accepted {
+                        weaver_i2p_proto::build::Code::Agree
+                    } else {
+                        weaver_i2p_proto::build::Code::Bandwidth
+                    },
+                    &pad,
+                    ms,
+                    self.available,
+                )
                 .map_err(|_| Error::Invalid)?;
             let bytes = outgoing(env, &forward, ms)?;
             let state = if let Some(charge) = permit {

@@ -60,7 +60,7 @@ pub enum Block<'a> {
     },
     Termination {
         received: u64,
-        reason: u8,
+        reason: crate::termination::Termination,
         data: &'a [u8],
     },
     RelayRequest(RelayRequest),
@@ -179,7 +179,7 @@ impl Block<'_> {
                 data,
             } => {
                 out.extend_from_slice(&received.to_be_bytes());
-                out.push(*reason);
+                out.push(reason.wire());
                 out.extend_from_slice(data);
             }
             Self::RelayRequest(request) => {
@@ -245,7 +245,7 @@ fn parse(kind: u8, body: &[u8]) -> Result<Block<'_>, Error> {
         },
         6 if body.len() >= 9 => Block::Termination {
             received: u64::from_be_bytes(*body.first_chunk().unwrap()),
-            reason: body[8],
+            reason: crate::termination::Termination::from_wire(body[8]),
             data: &body[9..],
         },
         7 if body.first() == Some(&0) => Block::RelayRequest(RelayRequest::parse(&body[1..])?),

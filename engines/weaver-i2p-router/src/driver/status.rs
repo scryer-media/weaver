@@ -86,6 +86,14 @@ pub struct Diagnostics {
     /// The known routers published within the age the network treats
     /// as current.
     pub current_routers: usize,
+    /// Known floodfills, and those among `current_routers`.
+    pub floodfills: usize,
+    pub current_floodfills: usize,
+    /// The oldest publication dates, in Unix milliseconds, that hop
+    /// selection and floodfill lookups draw from. Zero before the first
+    /// window is set.
+    pub hop_cutoff_ms: u64,
+    pub floodfill_cutoff_ms: u64,
     pub tcp_links: usize,
     pub udp_links: usize,
     pub sent_bytes: u64,
@@ -113,6 +121,8 @@ pub struct Diagnostics {
     pub transit: MessageBytes,
     pub upkeep: MessageBytes,
     pub unclassified: MessageBytes,
+    /// The unclassified discards, by reason.
+    pub discards: metrics::Discards,
     pub memory: budget::Snapshot,
     pub builds: tunnels::Snapshot,
     /// Hops that refused a build, by the class of their refusal.
@@ -121,12 +131,15 @@ pub struct Diagnostics {
     pub leaves_started: u64,
     /// Hops left out of selection now for a refusal.
     pub on_leave: usize,
-    pub dials: metrics::Dials,
     pub lease_sets: metrics::LeaseSets,
     pub stream_events: metrics::StreamEvents,
     /// The sum of `drops`.
     pub dropped_messages: u64,
     pub drops: metrics::Drops,
+    /// Partial inbound messages that expired, by first fragment and tunnel index.
+    pub fragment_expiries: metrics::FragmentExpiries,
+    /// SSU2 messages dropped before they were whole, by reason.
+    pub ssu2_discards: metrics::Ssu2Discards,
     pub bootstrap: BootstrapTotals,
     pub source_issues: Arc<[SourceIssue]>,
     pub seed_passes: SeedPasses,
@@ -187,6 +200,10 @@ impl Active<'_> {
             outbound_only: self.tier.is_none(),
             known_routers: self.known(),
             current_routers: self.current(),
+            floodfills: self.directory.floodfills(),
+            current_floodfills: self.directory.current_floodfills(),
+            hop_cutoff_ms: self.directory.hop_cutoff(),
+            floodfill_cutoff_ms: self.directory.floodfill_cutoff(),
             tcp_links,
             udp_links,
             sent_bytes: self.tcp.sent_bytes(),
@@ -212,16 +229,27 @@ impl Active<'_> {
                 bytes.discarded += self.counts.unclassified.read().discarded;
                 bytes
             },
+            discards: links
+                .unclassified
+                .discards()
+                .merged(&self.counts.unclassified.discards()),
             memory: self.owner.budget.snapshot(),
             builds,
             build_refusals: self.progress.refusals,
             leaves_started: self.progress.leaves,
             on_leave: self.run.on_leave(),
-            dials: links.dials(),
             lease_sets: self.counts.lease_sets(),
             stream_events: self.counts.stream_events(),
             dropped_messages: drops.total(),
             drops,
+            fragment_expiries: self.tunnels.fragment_expiries(),
+            ssu2_discards: self
+                .tcp
+                .shared
+                .udp_fragments
+                .get()
+                .map(crate::udp::Fragments::discards)
+                .unwrap_or_default(),
             bootstrap: self.progress.seeds,
             source_issues: self.progress.issues.clone(),
             seed_passes: self.progress.passes.clone(),

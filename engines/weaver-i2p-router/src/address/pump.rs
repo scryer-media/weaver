@@ -274,6 +274,7 @@ impl<E: Env + Sync> Pump<E> {
             .run_wait(self.route.generation, CRYPTO_SCRATCH, move || {
                 // A lease may expire while waiting for a worker.
                 let result = seconds(&env).and_then(|now| job(&mut crypto, &mut env, now));
+                crypto.events.flush(&env);
                 (env, crypto, result)
             })
             .await
@@ -694,7 +695,9 @@ impl<E: Env + Sync> Pump<E> {
             let env = self.env.as_mut().unwrap();
             let now = seconds(env)?;
             let len = rest.len();
-            let batch = Self::seal_prefix(crypto, env, now, rest, true)?;
+            let batch = Self::seal_prefix(crypto, env, now, rest, true);
+            crypto.events.flush(env);
+            let batch = batch?;
             drop(scratch);
             let advanced = batch.tail.len() < len;
             rest = self.publish_batch(batch).await?;
@@ -777,6 +780,13 @@ impl<E: Env + Sync> Pump<E> {
                     return Err(Error::Down);
                 }
                 if result.is_ok() {
+                    let crypto = self.crypto.as_mut().unwrap();
+                    crypto.events.emit(crate::events::Event::Lease(
+                        crate::events::LeaseSet::PeerUpdated {
+                            source: crate::events::LeaseSource::Lookup,
+                        },
+                    ));
+                    crypto.events.flush(self.env.as_ref().unwrap());
                     self.streams.leases_changed(peer);
                     if let Some(refresh) = deferred {
                         if refresh.reply && refresh.items.is_empty() {
@@ -822,9 +832,9 @@ impl<E: Env + Sync> Pump<E> {
                             };
                             let mut received = match crypto.receive(wire.message(), now) {
                                 Ok(received) => received,
-                                Err(error) => {
-                                    frames.push((bytes, Err(error)));
-                                    if error == Error::Down {
+                                Err(dropped) => {
+                                    frames.push((bytes, Err(dropped)));
+                                    if dropped.error == Error::Down {
                                         break;
                                     }
                                     continue;
@@ -858,10 +868,10 @@ impl<E: Env + Sync> Pump<E> {
                 for (bytes, result) in frames {
                     let (received, decoded, charge) = match result {
                         Ok(item) => item,
-                        Err(error) => {
-                            self.counts.unclassified.discarded(bytes);
-                            if error == Error::Down {
-                                return Err(error);
+                        Err(dropped) => {
+                            self.counts.unclassified.discarded(dropped.reason, bytes);
+                            if dropped.error == Error::Down {
+                                return Err(dropped.error);
                             }
                             continue;
                         }
@@ -932,6 +942,7 @@ impl<E: Env + Sync> Pump<E> {
             let instant = env.now();
             let crypto = self.crypto.as_mut().unwrap();
             crypto.expire(now);
+            crypto.events.flush(env);
             if let Some(peer) = crypto.due_update(now) {
                 self.transmit(peer, None).await?;
                 continue;

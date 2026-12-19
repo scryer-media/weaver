@@ -3,9 +3,9 @@
 
 use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
-    BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, DialOutcomes, Dials, Drops,
-    Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot, State,
-    StreamEvents, Usage,
+    BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, Discards, Drops, FragmentExpiries,
+    Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot,
+    Ssu2Discards, State, StreamEvents, Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -17,6 +17,10 @@ pub(super) fn sample_i2p() -> Snapshot {
         outbound_only: true,
         known_routers: 101,
         current_routers: 99,
+        floodfills: 61,
+        current_floodfills: 58,
+        hop_cutoff_ms: 1_700_000_000_999,
+        floodfill_cutoff_ms: 1_700_000_500_000,
         tcp_links: 2,
         udp_links: 3,
         sent_bytes: 4,
@@ -31,20 +35,11 @@ pub(super) fn sample_i2p() -> Snapshot {
         udp_framing_bytes: 83,
         dropped_messages: 8,
         drops: Drops::from([201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211]),
-        dials: Dials {
-            ntcp2: DialOutcomes {
-                first_succeeded: 221,
-                first_failed: 222,
-                fallback_succeeded: 223,
-                fallback_failed: 224,
-            },
-            ssu2: DialOutcomes {
-                first_succeeded: 225,
-                first_failed: 226,
-                fallback_succeeded: 227,
-                fallback_failed: 228,
-            },
-        },
+        ssu2_discards: Ssu2Discards::from([441, 442, 443, 444]),
+        fragment_expiries: FragmentExpiries::from((
+            std::array::from_fn(|i| 401 + i as u64),
+            std::array::from_fn(|i| 421 + i as u64),
+        )),
         build_refusals: BuildRefusals {
             probabilistic: 231,
             transient: 232,
@@ -131,6 +126,10 @@ pub(super) fn sample_i2p() -> Snapshot {
             received: 97,
             discarded: 98,
         },
+        discards: Discards::from([
+            std::array::from_fn(|i| 301 + i as u64),
+            std::array::from_fn(|i| 321 + i as u64),
+        ]),
         builds: Builds {
             attempted: 150,
             success: 23,
@@ -280,6 +279,10 @@ fn every_router_sample_has_only_fixed_labels_and_aggregate_values() {
     expected.extend(
         r#"known_routers 101
 current_routers 99
+floodfills{window="all"} 61
+floodfills{window="current"} 58
+selection_cutoff_seconds{list="hops"} 1700000000
+selection_cutoff_seconds{list="floodfills"} 1700000500
 links{transport="tcp"} 2
 links{transport="udp"} 3
 link_limit{transport="tcp"} 47
@@ -307,14 +310,38 @@ dropped_messages_total{reason="lane_full"} 208
 dropped_messages_total{reason="no_link"} 209
 dropped_messages_total{reason="seal_failed"} 210
 dropped_messages_total{reason="send_failed"} 211
-dials_total{transport="ntcp2",attempt="first",result="success"} 221
-dials_total{transport="ntcp2",attempt="first",result="failed"} 222
-dials_total{transport="ntcp2",attempt="fallback",result="success"} 223
-dials_total{transport="ntcp2",attempt="fallback",result="failed"} 224
-dials_total{transport="ssu2",attempt="first",result="success"} 225
-dials_total{transport="ssu2",attempt="first",result="failed"} 226
-dials_total{transport="ssu2",attempt="fallback",result="success"} 227
-dials_total{transport="ssu2",attempt="fallback",result="failed"} 228
+fragment_expiries_by_first_total{first="missing"} 401
+fragment_expiries_by_first_total{first="garlic"} 402
+fragment_expiries_by_first_total{first="data"} 403
+fragment_expiries_by_first_total{first="delivery_status"} 404
+fragment_expiries_by_first_total{first="database_store"} 405
+fragment_expiries_by_first_total{first="database_lookup"} 406
+fragment_expiries_by_first_total{first="database_search_reply"} 407
+fragment_expiries_by_first_total{first="tunnel_build"} 408
+fragment_expiries_by_first_total{first="tunnel_data"} 409
+fragment_expiries_by_first_total{first="tunnel_gateway"} 410
+fragment_expiries_by_first_total{first="other"} 411
+fragment_expiries_by_tunnel_total{tunnel="0"} 421
+fragment_expiries_by_tunnel_total{tunnel="1"} 422
+fragment_expiries_by_tunnel_total{tunnel="2"} 423
+fragment_expiries_by_tunnel_total{tunnel="3"} 424
+fragment_expiries_by_tunnel_total{tunnel="4"} 425
+fragment_expiries_by_tunnel_total{tunnel="5"} 426
+fragment_expiries_by_tunnel_total{tunnel="6"} 427
+fragment_expiries_by_tunnel_total{tunnel="7"} 428
+fragment_expiries_by_tunnel_total{tunnel="8"} 429
+fragment_expiries_by_tunnel_total{tunnel="9"} 430
+fragment_expiries_by_tunnel_total{tunnel="10"} 431
+fragment_expiries_by_tunnel_total{tunnel="11"} 432
+fragment_expiries_by_tunnel_total{tunnel="12"} 433
+fragment_expiries_by_tunnel_total{tunnel="13"} 434
+fragment_expiries_by_tunnel_total{tunnel="14"} 435
+fragment_expiries_by_tunnel_total{tunnel="15"} 436
+fragment_expiries_by_tunnel_total{tunnel="other"} 437
+ssu2_fragment_discards_total{reason="expired"} 441
+ssu2_fragment_discards_total{reason="displaced"} 442
+ssu2_fragment_discards_total{reason="memory"} 443
+ssu2_fragment_discards_total{reason="invalid"} 444
 maintenance_wakeups_total 9
 relayed_tunnels 10
 relay_requests_total{result="accepted"} 11
@@ -343,6 +370,36 @@ message_discarded_bytes_total{purpose="relayed"} 95
 message_queued_bytes_total{purpose="unclassified"} 96
 message_received_bytes_total{purpose="unclassified"} 97
 message_discarded_bytes_total{purpose="unclassified"} 98
+unclassified_discards_total{reason="malformed"} 301
+unclassified_discard_bytes_total{reason="malformed"} 321
+unclassified_discards_total{reason="expired"} 302
+unclassified_discard_bytes_total{reason="expired"} 322
+unclassified_discards_total{reason="unknown_tunnel"} 303
+unclassified_discard_bytes_total{reason="unknown_tunnel"} 323
+unclassified_discards_total{reason="ended_tunnel"} 304
+unclassified_discard_bytes_total{reason="ended_tunnel"} 324
+unclassified_discards_total{reason="not_for_us"} 305
+unclassified_discard_bytes_total{reason="not_for_us"} 325
+unclassified_discards_total{reason="no_session"} 306
+unclassified_discard_bytes_total{reason="no_session"} 326
+unclassified_discards_total{reason="session_failed"} 307
+unclassified_discard_bytes_total{reason="session_failed"} 327
+unclassified_discards_total{reason="replayed"} 308
+unclassified_discard_bytes_total{reason="replayed"} 328
+unclassified_discards_total{reason="unknown_sender"} 309
+unclassified_discard_bytes_total{reason="unknown_sender"} 329
+unclassified_discards_total{reason="lease_set"} 310
+unclassified_discard_bytes_total{reason="lease_set"} 330
+unclassified_discards_total{reason="unexpected"} 311
+unclassified_discard_bytes_total{reason="unexpected"} 331
+unclassified_discards_total{reason="reply"} 312
+unclassified_discard_bytes_total{reason="reply"} 332
+unclassified_discards_total{reason="build"} 313
+unclassified_discard_bytes_total{reason="build"} 333
+unclassified_discards_total{reason="busy"} 314
+unclassified_discard_bytes_total{reason="busy"} 334
+unclassified_discards_total{reason="stopped"} 315
+unclassified_discard_bytes_total{reason="stopped"} 335
 path_selection_misses_total 17
 tunnel_build_attempts_total 150
 tunnel_builds_total{result="success"} 23

@@ -165,9 +165,144 @@ impl RelayRequest {
     }
 }
 
+/// A Relay Response block's code. 1 to 63 come from the introducer (Bob),
+/// 64 to 127 from the target (Charlie); i2pd's `SSU2RelayResponseCode`
+/// names the ones it sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RelayCode {
+    Accept,
+    BobUnspecified,
+    BobBanned,
+    BobLimit,
+    BobSignature,
+    BobRelayTagNotFound,
+    CharlieUnspecified,
+    CharlieUnsupportedAddress,
+    CharlieLimit,
+    CharlieSignature,
+    CharlieAliceConnected,
+    CharlieAliceBanned,
+    CharlieAliceUnknown,
+    Unknown(u8),
+}
+
+impl RelayCode {
+    pub fn from_wire(code: u8) -> Self {
+        match code {
+            0 => Self::Accept,
+            1 => Self::BobUnspecified,
+            2 => Self::BobBanned,
+            3 => Self::BobLimit,
+            4 => Self::BobSignature,
+            5 => Self::BobRelayTagNotFound,
+            64 => Self::CharlieUnspecified,
+            65 => Self::CharlieUnsupportedAddress,
+            66 => Self::CharlieLimit,
+            67 => Self::CharlieSignature,
+            68 => Self::CharlieAliceConnected,
+            69 => Self::CharlieAliceBanned,
+            70 => Self::CharlieAliceUnknown,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub fn wire(self) -> u8 {
+        match self {
+            Self::Accept => 0,
+            Self::BobUnspecified => 1,
+            Self::BobBanned => 2,
+            Self::BobLimit => 3,
+            Self::BobSignature => 4,
+            Self::BobRelayTagNotFound => 5,
+            Self::CharlieUnspecified => 64,
+            Self::CharlieUnsupportedAddress => 65,
+            Self::CharlieLimit => 66,
+            Self::CharlieSignature => 67,
+            Self::CharlieAliceConnected => 68,
+            Self::CharlieAliceBanned => 69,
+            Self::CharlieAliceUnknown => 70,
+            Self::Unknown(code) => code,
+        }
+    }
+
+    /// The introducer refused, so the introducer signed the response.
+    pub fn from_introducer(self) -> bool {
+        (1..=63).contains(&self.wire())
+    }
+}
+
+/// A Peer Test block's code. 1 to 63 come from Bob, 64 to 127 from
+/// Charlie, as i2pd's `SSU2PeerTestCode` names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PeerTestCode {
+    Accept,
+    BobUnspecified,
+    BobNoCharlie,
+    BobLimit,
+    BobSignature,
+    /// 5: the spec's "Bob reject, unsupported address"; i2pd does not name it.
+    BobUnsupportedAddress,
+    CharlieUnspecified,
+    CharlieUnsupportedAddress,
+    CharlieLimit,
+    CharlieSignature,
+    CharlieAliceConnected,
+    CharlieAliceBanned,
+    CharlieAliceUnknown,
+    Unspecified,
+    Unknown(u8),
+}
+
+impl PeerTestCode {
+    pub fn from_wire(code: u8) -> Self {
+        match code {
+            0 => Self::Accept,
+            1 => Self::BobUnspecified,
+            2 => Self::BobNoCharlie,
+            3 => Self::BobLimit,
+            4 => Self::BobSignature,
+            5 => Self::BobUnsupportedAddress,
+            64 => Self::CharlieUnspecified,
+            65 => Self::CharlieUnsupportedAddress,
+            66 => Self::CharlieLimit,
+            67 => Self::CharlieSignature,
+            68 => Self::CharlieAliceConnected,
+            69 => Self::CharlieAliceBanned,
+            70 => Self::CharlieAliceUnknown,
+            128 => Self::Unspecified,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub fn wire(self) -> u8 {
+        match self {
+            Self::Accept => 0,
+            Self::BobUnspecified => 1,
+            Self::BobNoCharlie => 2,
+            Self::BobLimit => 3,
+            Self::BobSignature => 4,
+            Self::BobUnsupportedAddress => 5,
+            Self::CharlieUnspecified => 64,
+            Self::CharlieUnsupportedAddress => 65,
+            Self::CharlieLimit => 66,
+            Self::CharlieSignature => 67,
+            Self::CharlieAliceConnected => 68,
+            Self::CharlieAliceBanned => 69,
+            Self::CharlieAliceUnknown => 70,
+            Self::Unspecified => 128,
+            Self::Unknown(code) => code,
+        }
+    }
+
+    /// Bob refused the test himself.
+    pub fn from_bob(self) -> bool {
+        (1..=63).contains(&self.wire())
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct RelayResponse {
-    pub code: u8,
+    pub code: RelayCode,
     pub nonce: u32,
     pub timestamp: u32,
     pub version: u8,
@@ -186,13 +321,13 @@ impl RelayResponse {
         if input.byte()? != 0 {
             return Err(Error::Block);
         }
-        let code = input.byte()?;
+        let code = RelayCode::from_wire(input.byte()?);
         let nonce = input.word()?;
         let timestamp = input.word()?;
         let version = input.version()?;
         let address = input.endpoint()?;
         let signature = input.fixed()?;
-        let token = if code == 0 {
+        let token = if code == RelayCode::Accept {
             if address.is_none() {
                 return Err(Error::Address);
             }
@@ -223,7 +358,7 @@ impl RelayResponse {
     }
 
     pub(super) fn write(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&[0, self.code]);
+        out.extend_from_slice(&[0, self.code.wire()]);
         self.signed(out);
         out.extend_from_slice(&self.signature);
         if let Some(token) = self.token {
@@ -253,7 +388,7 @@ impl RelayResponse {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct PeerTest {
     pub message: u8,
-    pub code: u8,
+    pub code: PeerTestCode,
     pub router: Option<RouterHash>,
     pub nonce: u32,
     pub timestamp: u32,
@@ -271,9 +406,9 @@ impl PeerTest {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let mut input = Reader(bytes);
         let message = input.byte()?;
-        let code = input.byte()?;
+        let code = PeerTestCode::from_wire(input.byte()?);
         if !(1..=7).contains(&message)
-            || (code != 0 && !matches!(message, 3 | 4))
+            || (code != PeerTestCode::Accept && !matches!(message, 3 | 4))
             || input.byte()? != 0
         {
             return Err(Error::Block);
@@ -314,7 +449,7 @@ impl PeerTest {
     }
 
     pub(super) fn write(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&[self.message, self.code, 0]);
+        out.extend_from_slice(&[self.message, self.code.wire(), 0]);
         if let Some(router) = self.router {
             out.extend_from_slice(router.as_bytes());
         }

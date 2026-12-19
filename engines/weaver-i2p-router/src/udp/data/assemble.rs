@@ -6,7 +6,7 @@
 //! only after every position up to the declared last one has arrived.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -14,6 +14,7 @@ use std::{
 };
 
 use super::*;
+use crate::driver::metrics::{Ssu2Discard, Ssu2Discards};
 
 // Even eight maximum-size messages occupy less than a fifth of the
 // smallest reassembly pool, including fragment storage and ordinals.
@@ -22,9 +23,11 @@ const RECENT: usize = 512;
 const TTL: Duration = Duration::from_secs(10);
 
 type Key = (Instant, u64, u32);
+type Counts = [AtomicU64; Ssu2Discard::ALL.len()];
 
+/// The store, and the discards of every session that shares it.
 #[derive(Clone)]
-pub(crate) struct Fragments(Arc<Mutex<Store>>);
+pub(crate) struct Fragments(Arc<Mutex<Store>>, Arc<Counts>);
 
 impl Default for Fragments {
     fn default() -> Self {
@@ -43,19 +46,33 @@ impl Fragments {
     }
 
     fn new(limit: usize, charge: Option<Charge>) -> Self {
-        Self(Arc::new(Mutex::new(Store {
-            rows: HashMap::new(),
-            timers: crate::timers::Timers::new(limit),
-            serial: 0,
-            _indices: charge,
-        })))
+        let counts = Arc::new(Counts::default());
+        Self(
+            Arc::new(Mutex::new(Store {
+                rows: HashMap::new(),
+                timers: crate::timers::Timers::new(limit),
+                serial: 0,
+                counts: counts.clone(),
+                _indices: charge,
+            })),
+            counts,
+        )
     }
+
+    pub(crate) fn discards(&self) -> Ssu2Discards {
+        Ssu2Discards::from(std::array::from_fn(|i| self.1[i].load(Ordering::Relaxed)))
+    }
+}
+
+fn count(counts: &Counts, reason: Ssu2Discard) {
+    counts[reason as usize].fetch_add(1, Ordering::Relaxed);
 }
 
 struct Store {
     serial: u64,
     rows: HashMap<Key, Box<Assembly>>,
     timers: crate::timers::Timers<Instant, (u64, u32)>,
+    counts: Arc<Counts>,
     _indices: Option<Charge>,
 }
 
@@ -84,6 +101,8 @@ impl AsRef<[u8]> for Owned {
 pub(super) struct Assembler {
     fragments: Fragments,
     partial: HashMap<u32, Key>,
+    /// The keys of `partial`, in deadline order.
+    order: BTreeSet<Key>,
     evictions: Arc<AtomicU64>,
     recent: HashSet<u32>,
     delivered: VecDeque<(Instant, u32)>,
@@ -114,26 +133,37 @@ impl Assembler {
     }
 
     pub fn due(&self) -> Option<Instant> {
-        self.partial.values().min().map(|key| key.0)
+        self.order.first().map(|key| key.0)
+    }
+
+    fn unlink(&mut self, id: u32) -> Option<Key> {
+        let key = self.partial.remove(&id)?;
+        self.order.remove(&key);
+        Some(key)
     }
 
     fn remove(&mut self, id: u32) -> Option<Box<Assembly>> {
-        let key = self.partial.remove(&id)?;
+        let key = self.unlink(id)?;
         self.fragments.0.lock().unwrap().remove(&key)
     }
 
-    fn evict(&mut self, id: u32) {
-        self.remove(id);
+    fn discard(&mut self, reason: Ssu2Discard) {
         self.dropped = self.dropped.saturating_add(1);
+        count(&self.fragments.1, reason);
+    }
+
+    fn evict(&mut self, id: u32, reason: Ssu2Discard) {
+        self.remove(id);
+        self.discard(reason);
     }
 
     pub fn expire(&mut self, now: Instant) {
-        while let Some(&(until, _, id)) = self.partial.values().min() {
+        while let Some(&(until, _, id)) = self.order.first() {
             if until > now {
                 break;
             }
             if self.remove(id).is_some() {
-                self.dropped = self.dropped.saturating_add(1);
+                self.discard(Ssu2Discard::Expired);
             }
         }
         while let Some(&(until, id)) = self.delivered.front() {
@@ -169,6 +199,7 @@ impl Store {
                         .unwrap()
                         .evictions
                         .fetch_add(1, Ordering::Relaxed);
+                    count(&self.counts, Ssu2Discard::Memory);
                 }
             }
         }
@@ -218,23 +249,25 @@ impl Assembler {
         // Shared by both families. Only fragmented traffic visits this
         // index. Global eviction releases the bytes immediately and leaves
         // at most INCOMPLETE small keys for the owner to unlink.
-        let mut store = self.fragments.0.lock().unwrap();
-        while let Some(&key) = self.partial.values().min()
+        let fragments = self.fragments.clone();
+        let mut store = fragments.0.lock().unwrap();
+        while let Some(&key) = self.order.first()
             && !store.rows.contains_key(&key)
         {
-            self.partial.remove(&key.2);
+            self.unlink(key.2);
         }
         let key = if let Some(&key) = self.partial.get(&id) {
             key
         } else {
             if self.partial.len() == INCOMPLETE {
-                let oldest = *self.partial.values().min().unwrap();
-                self.partial.remove(&oldest.2);
+                let oldest = *self.order.first().unwrap();
+                self.unlink(oldest.2);
                 store.remove(&oldest);
-                self.dropped = self.dropped.saturating_add(1);
+                self.discard(Ssu2Discard::Displaced);
             }
             let key = store.start(budget, id, now, self.evictions.clone())?;
             self.partial.insert(id, key);
+            self.order.insert(key);
             key
         };
         let current = &store.rows[&key];
@@ -269,7 +302,7 @@ impl Assembler {
             return Ok(None);
         }
         let complete = store.remove(&key).unwrap();
-        self.partial.remove(&id);
+        self.unlink(id);
         let charge = store.charge(budget, complete.size + 128, None)?;
         drop(store);
         let mut bytes = Vec::with_capacity(complete.size);
@@ -299,7 +332,7 @@ impl Assembler {
                 ..
             } => id,
             _ => {
-                self.dropped = self.dropped.saturating_add(1);
+                self.discard(Ssu2Discard::Invalid);
                 return None;
             }
         };
@@ -325,8 +358,12 @@ impl Assembler {
         let owned = match result {
             Ok(None) => return None,
             Ok(Some(owned)) if message(&owned.bytes, wall_ms).is_ok() => owned,
-            _ => {
-                self.evict(id);
+            Ok(Some(_)) => {
+                self.evict(id, Ssu2Discard::Invalid);
+                return None;
+            }
+            Err(error) => {
+                self.evict(id, discard_reason(&error));
                 return None;
             }
         };
@@ -341,6 +378,19 @@ impl Assembler {
         Some(Inbound {
             bytes: Bytes::from_owner(owned),
         })
+    }
+}
+
+/// Why a fragment's message was dropped when adding the fragment failed.
+fn discard_reason(error: &Error) -> Ssu2Discard {
+    match error {
+        Error::Budget(_) | Error::Full => Ssu2Discard::Memory,
+        Error::Limit
+        | Error::Exhausted
+        | Error::Replay
+        | Error::Block
+        | Error::Message
+        | Error::Timeout => Ssu2Discard::Invalid,
     }
 }
 
@@ -376,4 +426,47 @@ fn shared_eviction_matches_ordered_deadlines_with_ties_and_reused_slots() {
         assert!(store.timers.first().is_none());
         assert_eq!(budget.used(Class::Reassembly), 0);
     }
+}
+
+#[test]
+fn session_partials_leave_in_deadline_order_and_count_why() {
+    let budget = Budget::new(64).unwrap();
+    let fragments = Fragments::shared(&budget).unwrap();
+    let mut a = Assembler::default();
+    a.shared(&fragments);
+    let now = Instant::now();
+    let first = |id: u32| {
+        let mut data = vec![0u8; 16];
+        data[1..5].copy_from_slice(&id.to_be_bytes());
+        data
+    };
+    for n in 0..=INCOMPLETE as u32 {
+        let data = first(n + 1);
+        let at = now + Duration::from_millis(u64::from(n));
+        assert!(a.accept(&budget, Block::First(&data), at, 0).is_none());
+        assert_eq!(a.order.len(), a.partial.len());
+        assert_eq!(a.order.first(), a.partial.values().min());
+    }
+    // The ninth displaced the oldest.
+    assert_eq!(fragments.discards().get(Ssu2Discard::Displaced), 1);
+    let next = now + Duration::from_millis(1) + TTL;
+    assert_eq!(a.due(), Some(next));
+    a.expire(next);
+    assert_eq!(fragments.discards().get(Ssu2Discard::Expired), 1);
+    assert_eq!(a.order.first(), a.partial.values().min());
+    a.expire(now + Duration::from_secs(60));
+    assert!(a.order.is_empty() && a.partial.is_empty());
+    assert_eq!(
+        fragments.discards().get(Ssu2Discard::Expired),
+        INCOMPLETE as u64
+    );
+    assert_eq!(a.discarded(), INCOMPLETE as u64 + 1);
+    let unnumbered = Block::Follow {
+        id: 1,
+        number: 0,
+        last: false,
+        data: &[1],
+    };
+    assert!(a.accept(&budget, unnumbered, now, 0).is_none());
+    assert_eq!(fragments.discards().get(Ssu2Discard::Invalid), 1);
 }

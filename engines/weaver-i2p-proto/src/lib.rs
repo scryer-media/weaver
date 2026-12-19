@@ -29,6 +29,7 @@ pub mod signature;
 pub mod ssu2;
 pub mod streaming;
 pub mod su3;
+pub mod termination;
 pub mod tunnel;
 
 pub use ids::{DestHash, RouterHash};

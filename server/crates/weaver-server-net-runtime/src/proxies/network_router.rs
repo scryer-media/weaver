@@ -21,7 +21,7 @@ use tokio::{
 };
 use weaver_i2p_router::{
     AcceptError, BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Generation, Listener,
-    MayOpen, RouteKey, Routed, RouterNet, Stream,
+    MayOpen, RandomUnavailable, RouteKey, Routed, RouterNet, Stream,
 };
 use weaver_tunnel::{
     TunnelError, TunnelStream,
@@ -30,6 +30,8 @@ use weaver_tunnel::{
 
 #[path = "network_router/bootstrap.rs"]
 mod bootstrap;
+#[path = "network_router/events.rs"]
+pub mod events;
 #[path = "network_router/journal.rs"]
 mod journal;
 pub(crate) use journal::follow;
@@ -50,8 +52,18 @@ fn random_failed() -> bool {
     RANDOM_FAILED.load(Ordering::Acquire)
 }
 
-#[derive(Clone, Copy)]
-pub struct SystemEnv;
+/// The production environment. Its clones share one event record, the
+/// generation's own.
+#[derive(Clone)]
+pub struct SystemEnv {
+    events: Arc<events::Events>,
+}
+
+impl SystemEnv {
+    pub fn new(events: Arc<events::Events>) -> Self {
+        Self { events }
+    }
+}
 
 impl Env for SystemEnv {
     fn now(&self) -> Instant {
@@ -68,11 +80,18 @@ impl Env for SystemEnv {
             bytes.fill(0);
         }
     }
-    fn check_random(&mut self) -> io::Result<()> {
+    fn check_random(&mut self) -> Result<(), RandomUnavailable> {
         check(getrandom::fill, &RANDOM_FAILED)
     }
     fn random_failed(&self) -> bool {
         random_failed()
+    }
+    fn emit(&self, event: &weaver_i2p_router::events::Event) {
+        let wall_ms = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        self.events.record(event, wall_ms);
+        tracing::debug!(target: "weaver::i2p::router", ?event, "i2p router event");
     }
 }
 
@@ -82,9 +101,9 @@ impl Env for SystemEnv {
 fn check(
     source: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
     failed: &AtomicBool,
-) -> io::Result<()> {
+) -> Result<(), RandomUnavailable> {
     if failed.load(Ordering::Acquire) {
-        return Err(io::Error::other("random source unavailable"));
+        return Err(RandomUnavailable);
     }
     draw(source, failed, &mut [0; 32])
 }
@@ -95,10 +114,10 @@ fn draw(
     source: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
     failed: &AtomicBool,
     bytes: &mut [u8],
-) -> io::Result<()> {
+) -> Result<(), RandomUnavailable> {
     source(bytes).map_err(|_| {
         failed.store(true, Ordering::Release);
-        io::Error::other("random source unavailable")
+        RandomUnavailable
     })
 }
 

@@ -334,13 +334,15 @@ impl Network {
             && let Some(record) = a.directory.get(&via)
             && let Ok(id) = self.hub.start_connect(env, record, None)
         {
-            state.links.connecting.insert(
+            state.links.dialing(
                 via,
                 links::Dial {
                     since: env.now(),
                     last: false,
                     fallback: false,
                 },
+                crate::directory::Transport::Ssu2,
+                env,
             );
             state.links.pending.insert((self.family, id), via);
         }
@@ -371,7 +373,8 @@ impl Network {
                     && state.links.dial_failed(
                         hash,
                         crate::directory::Transport::Ssu2,
-                        &a.tcp.shared.metrics,
+                        crate::events::LinkError::Introduction,
+                        env,
                     )
                 {
                     state.links.failed(&a.owner.budget, hash, env.now());
@@ -411,28 +414,29 @@ impl Network {
                 if state.links.pending.remove(&(family, id)).is_some() {
                     a.directory
                         .link_worked(&hash, crate::directory::Transport::Ssu2);
-                    state.links.dial_worked(
-                        &hash,
-                        crate::directory::Transport::Ssu2,
-                        &a.tcp.shared.metrics,
-                    );
+                    state
+                        .links
+                        .dial_worked(&hash, crate::directory::Transport::Ssu2, env);
                 }
                 state.connected(hash, env);
                 if self.hub.link(id)?.observed().is_some() {
                     self.via = Some(id)
                 }
             }
-            udp::Event::Ended { id, .. } => {
+            udp::Event::Ended { id, reason } => {
+                let reason = crate::events::LinkError::of_udp(&reason);
                 if let Some(peer) = state.links.pending.remove(&(family, id))
-                    && state.links.dial_failed(
-                        peer,
-                        crate::directory::Transport::Ssu2,
-                        &a.tcp.shared.metrics,
-                    )
+                    && state
+                        .links
+                        .dial_failed(peer, crate::directory::Transport::Ssu2, reason, env)
                 {
                     state.links.failed(&a.owner.budget, peer, env.now());
                 }
                 if let Some(peer) = state.links.ended(family, id) {
+                    env.emit(&crate::events::Event::Link(crate::events::Link::Ended {
+                        transport: crate::directory::Transport::Ssu2,
+                        reason,
+                    }));
                     if let Some(ctl) = &mut self.controller {
                         ctl.disconnect(peer)
                     } else if self.disconnected.len() < DISCONNECTED {

@@ -19,7 +19,9 @@ use crate::{
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use weaver_i2p_proto::ssu2::packet::{self, Block, PeerTest, RelayRequest, RelayResponse};
+use weaver_i2p_proto::ssu2::packet::{
+    self, Block, PeerTest, PeerTestCode, RelayCode, RelayRequest, RelayResponse,
+};
 use zeroize::Zeroizing;
 
 const SKEW: u32 = 120;
@@ -438,7 +440,11 @@ impl Controller {
             }
             Block::RelayRequest(request) => match self.forward_request(clock, from, request) {
                 Err(error @ (Error::Full | Error::Signature)) => {
-                    let code = if error == Error::Full { 3 } else { 4 };
+                    let code = if error == Error::Full {
+                        RelayCode::BobLimit
+                    } else {
+                        RelayCode::BobSignature
+                    };
                     self.reject_relay(clock, from.peer.hash, self.local, request.nonce, code)
                 }
                 other => other,
@@ -452,7 +458,7 @@ impl Controller {
                         from.peer.hash,
                         from.peer.hash,
                         request.nonce,
-                        70,
+                        RelayCode::CharlieAliceUnknown,
                     );
                 };
                 let error = match self.answer_request(
@@ -470,9 +476,9 @@ impl Controller {
                     Err(error) => error,
                 };
                 let code = match error {
-                    Error::Address => 65,
-                    Error::Full => 66,
-                    Error::Signature => 67,
+                    Error::Address => RelayCode::CharlieUnsupportedAddress,
+                    Error::Full => RelayCode::CharlieLimit,
+                    Error::Signature => RelayCode::CharlieSignature,
                     _ => return Err(error),
                 };
                 self.reject_relay(clock, from.peer.hash, from.peer.hash, request.nonce, code)

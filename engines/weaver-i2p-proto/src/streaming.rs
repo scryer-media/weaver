@@ -177,6 +177,9 @@ impl Verifier {
 pub struct Received {
     pub packet: Packet,
     pub signer: Option<Verifier>,
+    /// The sender's resend delay byte, in seconds. Receivers ignore it as
+    /// a timer, but its value on a SYN names the sender's initial timeout.
+    pub resend_delay: u8,
 }
 
 impl Frame {
@@ -207,6 +210,7 @@ impl Frame {
         let header = HEADER + 4 * count;
         let head = wire.get(..header).ok_or(Error::Size)?;
         let flags = short(&head[header - 4..header - 2]);
+        let resend_delay = head[header - 5];
         let syn = flags & SYN != 0;
         let close = flags & CLOSE != 0;
         let reset = flags & RESET != 0;
@@ -307,6 +311,7 @@ impl Frame {
                 payload: Bytes::copy_from_slice(&self.wire[end..]),
             },
             signer,
+            resend_delay,
         })
     }
 }

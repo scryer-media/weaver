@@ -17,10 +17,11 @@ import re
 import subprocess
 import sys
 
-from lab import HERE, I2PD, JAVA, IMAGES, STATE as ROOT, podman
+from lab import (ENGINE, HERE, I2PD, IMAGES, ISOLATION, JAVA, PREFIX, STATE as ROOT,
+                 image_present, network_create, network_facts, podman)
 
 STATE = ROOT / "relay"
-NETWORK = "weaver-relay-77"
+NETWORK = "weaver-relay-77" if ENGINE == "podman" else f"{PREFIX}-relay-77"
 OWNER = "weaver.relay.owner"
 RUN = os.environ.get("RELAY_RUN", "")
 HOSTS = {"i2pd": 2, "java": 3, "pipe": 4}
@@ -55,11 +56,11 @@ def owned(name):
     require(owner == RUN, "Relay run mismatch")
     if name == "network":
         item = json.loads(podman("network", "inspect", identity))[0]
-        require(item["id"] == identity and item["name"] == NETWORK,
+        net_id, net_name, labels, internal, dns = network_facts(item)
+        require(net_id == identity and net_name == NETWORK,
                 "Relay network ownership mismatch")
-        require(item["internal"] and not item["dns_enabled"],
+        require(internal and not dns,
                 "Refusing a network with external access or DNS")
-        labels = item["labels"]
     else:
         item = json.loads(podman("container", "inspect", identity))[0]
         require(item["Id"] == identity and item["Name"].lstrip("/") == NETWORK + "-" + name,
@@ -89,7 +90,7 @@ def down():
             if name == "network":
                 podman("network", "rm", identity)
             else:
-                podman("rm", "-f", "--time=0", identity)
+                podman("rm", "-f", *(("--time=0",) if ENGINE == "podman" else ()), identity)
             path.unlink()
     for record in ("key", "owner"):
         (STATE / record).unlink(missing_ok=True)
@@ -98,7 +99,7 @@ def down():
 def seed(name, info, key):
     identity = checked(name)
     subdir = "/tmp/interop/netDb/r" + key[0]
-    subprocess.run(["podman", "exec", "-i", "--user", USERS[name], identity, "sh", "-ec",
+    subprocess.run([ENGINE, "exec", "-i", "--user", USERS[name], identity, "sh", "-ec",
                     'mkdir -p "$1"; cat > "$1/routerInfo-$2.dat"', "seed", subdir, key],
                    input=info, check=True)
 
@@ -121,22 +122,21 @@ def start():
             "Expected the published network 77 router")
     key = base64.b64encode(hashlib.sha256(info[:end]).digest(), altchars=b"-~").decode("ascii")
     for role in HOSTS:
-        podman("image", "exists", IMAGES[role])
+        image_present(IMAGES[role])
     STATE.mkdir(parents=True, exist_ok=True)
     require(not any(STATE.iterdir()), "Recorded relay fixture exists. Run relay.py down first.")
     write("owner", RUN)
     try:
         write("key", key)
         label = OWNER + "=" + RUN
-        podman("network", "create", "--internal", "--disable-dns", "--subnet",
-               "10.80.190.0/24", "--label", label, NETWORK)
+        network_create("10.80.190.0/24", label, NETWORK)
         network = json.loads(podman("network", "inspect", NETWORK))[0]
-        remember("network", network["id"])
+        remember("network", network_facts(network)[0])
         owned("network")
         for role in HOSTS:
             identity = podman(
                 "run", "-d", "--network", NETWORK, "--label", label, "--pull=never",
-                "--image-volume=ignore", "--http-proxy=false", "--dns=none",
+                *ISOLATION,
                 "--cap-drop=all", "--security-opt=no-new-privileges",
                 "--entrypoint", "/bin/sh", "--ip", f"10.80.190.{HOSTS[role]}",
                 "--name", NETWORK + "-" + role, IMAGES[role], "-c", "exec tail -f /dev/null",
@@ -191,7 +191,7 @@ def published():
     target = sys.stdin.buffer.read(52)
     require(re.fullmatch(rb"[a-z2-7]{52}", target), "Invalid destination")
     identity = checked("i2pd")
-    with subprocess.Popen(["podman", "exec", identity, "tail", "-n", "+1",
+    with subprocess.Popen([ENGINE, "exec", identity, "tail", "-n", "+1",
                            "-f", "/tmp/interop/router.log"], stdout=subprocess.PIPE) as log:
         try:
             for row in log.stdout:
@@ -207,7 +207,7 @@ def bridge(action, name):
     identity = checked("pipe")
     program = (HERE / "relay_sidecar.py").read_text(encoding="utf-8")
     args = [action, name, read("key", "[a-zA-Z0-9~-]{43}=")]
-    os.execvp("podman", ["podman", "exec", "-i", identity,
+    os.execvp(ENGINE, [ENGINE, "exec", "-i", identity,
                         "python3", "-u", "-c", program, *args])
 
 

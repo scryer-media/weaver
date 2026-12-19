@@ -36,7 +36,7 @@ pub enum Error {
     Payload,
     ClockSkew,
     Fragment,
-    Rejected(u8),
+    Rejected(crate::termination::Termination),
     Key,
     Crypto,
     Complete,

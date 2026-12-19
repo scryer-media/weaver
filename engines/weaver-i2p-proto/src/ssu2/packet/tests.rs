@@ -204,7 +204,7 @@ fn extension_lengths_and_terminal_order_checked_for_entire_payload() {
         Block::Congestion(&[0]),
         Block::Termination {
             received: 12,
-            reason: 8,
+            reason: crate::termination::Termination::Padding,
             data: &[],
         },
         Block::Padding(&[]),
@@ -251,7 +251,7 @@ fn relay_transcripts_bind_both_routers_and_survive_forwarding() {
     .unwrap();
     assert_eq!(&sent[4..], &intro[36..]);
     let response = RelayResponse {
-        code: 0,
+        code: RelayCode::Accept,
         nonce: 22,
         timestamp: 18,
         version: 2,
@@ -263,7 +263,7 @@ fn relay_transcripts_bind_both_routers_and_survive_forwarding() {
     .unwrap();
     response.verify(&public(), INTRODUCER).unwrap();
     let rejected = RelayResponse {
-        code: 4,
+        code: RelayCode::BobSignature,
         address: None,
         token: None,
         ..response
@@ -290,10 +290,23 @@ fn relay_transcripts_bind_both_routers_and_survive_forwarding() {
 }
 
 #[test]
+fn relay_and_peer_test_codes_round_trip_every_byte() {
+    for byte in 0..=u8::MAX {
+        let relay = RelayCode::from_wire(byte);
+        let test = PeerTestCode::from_wire(byte);
+        assert_eq!((relay.wire(), test.wire()), (byte, byte));
+        assert_eq!(relay.from_introducer(), (1..=63).contains(&byte));
+        assert_eq!(test.from_bob(), (1..=63).contains(&byte));
+        // A named code is never read as unknown.
+        assert_eq!(RelayCode::from_wire(RelayCode::Unknown(byte).wire()), relay);
+    }
+}
+
+#[test]
 fn peer_test_messages_bind_nonce_route_and_signature_context() {
     let request = PeerTest {
         message: 1,
-        code: 0,
+        code: PeerTestCode::Accept,
         router: None,
         nonce: 31,
         timestamp: 5,

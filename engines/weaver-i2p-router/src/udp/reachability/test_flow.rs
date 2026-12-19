@@ -154,7 +154,7 @@ impl Controller {
         self.fresh_nonce(clock.now, nonce)?;
         let request = PeerTest {
             message: 1,
-            code: 0,
+            code: PeerTestCode::Accept,
             router: None,
             nonce,
             timestamp: clock.wall,
@@ -197,13 +197,13 @@ impl Controller {
                 Err(error) => error,
             };
             let code = match (test.message, error) {
-                (1, Error::Address) => 5,
-                (1, Error::Signature) => 4,
-                (1, Error::Full) => 3,
-                (2, Error::Address) => 65,
-                (2, Error::Full) => 66,
-                (2, Error::Signature) => 67,
-                (2, Error::Unexpected) if other.is_none() => 70,
+                (1, Error::Address) => PeerTestCode::BobUnsupportedAddress,
+                (1, Error::Signature) => PeerTestCode::BobSignature,
+                (1, Error::Full) => PeerTestCode::BobLimit,
+                (2, Error::Address) => PeerTestCode::CharlieUnsupportedAddress,
+                (2, Error::Full) => PeerTestCode::CharlieLimit,
+                (2, Error::Signature) => PeerTestCode::CharlieSignature,
+                (2, Error::Unexpected) if other.is_none() => PeerTestCode::CharlieAliceUnknown,
                 (_, e) => return Err(e),
             };
             match self.fresh_nonce(clock.now, test.nonce) {
@@ -246,7 +246,8 @@ impl Controller {
         test: PeerTest,
         other: Option<Peer>,
     ) -> Result<Vec<Action>> {
-        if from.remote != test.address || test.code != 0 || test.router.is_some() {
+        if from.remote != test.address || test.code != PeerTestCode::Accept || test.router.is_some()
+        {
             return Err(Error::Address);
         }
         self.fresh_nonce(clock.now, test.nonce)?;
@@ -255,7 +256,7 @@ impl Controller {
             self.remember(clock.now, test.nonce, None);
             let reject = PeerTest {
                 message: 4,
-                code: 2,
+                code: PeerTestCode::BobNoCharlie,
                 router: Some(RouterHash::new([0; 32])),
                 ..test
             };
@@ -298,7 +299,7 @@ impl Controller {
             .ok_or(Error::Unexpected)?;
         self.distinct(initiator, via.hash)?;
         self.fresh_nonce(clock.now, test.nonce)?;
-        if test.code != 0
+        if test.code != PeerTestCode::Accept
             || initiator
                 .endpoint
                 .is_some_and(|addr| addr.ip() != test.address.ip())
@@ -355,7 +356,7 @@ impl Controller {
         else {
             return Err(Error::Unexpected);
         };
-        if helper.hash != from.hash || test.address != observed || (1..=63).contains(&test.code) {
+        if helper.hash != from.hash || test.address != observed || test.code.from_bob() {
             return Err(Error::Unexpected);
         }
         test.verify(&helper.public, self.local, Some(initiator))?;
@@ -367,7 +368,7 @@ impl Controller {
         };
         Ok(vec![Action::Control {
             to: initiator,
-            record: (test.code == 0).then_some(helper.hash),
+            record: (test.code == PeerTestCode::Accept).then_some(helper.hash),
             block: Block::PeerTest(fourth),
         }])
     }
@@ -387,7 +388,7 @@ impl Controller {
         {
             return Err(Error::Unexpected);
         }
-        if test.code != 0 {
+        if test.code != PeerTestCode::Accept {
             // Rejections arrive over the authenticated link and never
             // establish reachability or cause a datagram to be emitted.
             self.pending.remove(&test.nonce);

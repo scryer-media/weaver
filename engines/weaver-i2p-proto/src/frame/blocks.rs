@@ -20,7 +20,7 @@ pub enum Block<'a> {
     I2np(&'a [u8]),
     Termination {
         received: u64,
-        reason: u8,
+        reason: crate::termination::Termination,
         data: &'a [u8],
     },
     Padding(&'a [u8]),
@@ -62,7 +62,7 @@ impl Block<'_> {
                 data,
             } => {
                 out.extend_from_slice(&received.to_be_bytes());
-                out.push(*reason);
+                out.push(reason.wire());
                 out.extend_from_slice(data);
             }
         }
@@ -144,6 +144,20 @@ impl Opened {
     pub fn terminated(&self) -> bool {
         self.terminated
     }
+
+    /// The reason of the frame's Termination block, if it has one.
+    pub fn termination(&self) -> Option<crate::termination::Termination> {
+        if !self.terminated {
+            return None;
+        }
+        self.blocks().find_map(|block| {
+            if let Block::Termination { reason, .. } = block {
+                Some(reason)
+            } else {
+                None
+            }
+        })
+    }
 }
 
 impl<'a> Iterator for Blocks<'a> {
@@ -162,7 +176,7 @@ impl<'a> Iterator for Blocks<'a> {
                 3 => Block::I2np(bytes),
                 4 => Block::Termination {
                     received: u64::from_be_bytes(bytes[..8].try_into().ok()?),
-                    reason: bytes[8],
+                    reason: crate::termination::Termination::from_wire(bytes[8]),
                     data: &bytes[9..],
                 },
                 254 => Block::Padding(bytes),

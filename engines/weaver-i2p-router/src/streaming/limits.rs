@@ -39,9 +39,9 @@ pub enum Limit {
     Opening,
     /// The peer choked the stream.
     Choke,
-    /// The congestion window is full.
+    /// The path controller's cap on bytes in flight is reached.
     Window,
-    /// The ring of unacknowledged sequence numbers is full.
+    /// The peer accepts no sequence further past its lowest missing one.
     Ring,
     /// No usable outbound tunnel or lease.
     Path,
@@ -53,7 +53,7 @@ pub enum Limit {
     Lease,
     /// Both meters at once.
     Tied,
-    /// A meter waits for an answer before it sends again.
+    /// A silent path admits only its next probe.
     Probe,
     /// A packet was admitted.
     Sending,
@@ -98,12 +98,12 @@ impl Limit {
 /// The sender's window at a sample.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct WindowSample {
-    /// Congestion window, in packets.
-    pub window: u32,
-    /// Packets in flight.
-    pub flight: u32,
-    /// Slow-start threshold, in packets.
-    pub threshold: u32,
+    /// The path controller's cap on bytes in flight.
+    pub cap: u64,
+    /// Bytes in flight.
+    pub flight: u64,
+    /// Sequences the peer accepts past its lowest missing one.
+    pub span: u32,
     pub smoothed_rtt: Option<Duration>,
     pub min_rtt: Option<Duration>,
     pub rto: Duration,
@@ -171,7 +171,7 @@ impl fmt::Display for LimitSample {
         let m = self.meters.unwrap_or_default();
         write!(
             f,
-            "limits stream={} at_ms={} t_ms={} end={} sent={} resent={} heard={} advanced={} cwnd={} flight={} threshold={} srtt_ms={} min_rtt_ms={} rto_ms={} ack_wait_ms={} local_Bps={} local_cap_Bps={} granted={} local_loss={} via_moves={} lease_moves={} lease_Bps={} lease_loss={}",
+            "limits stream={} at_ms={} t_ms={} end={} sent={} resent={} heard={} advanced={} cap_B={} flight_B={} span={} srtt_ms={} min_rtt_ms={} rto_ms={} ack_wait_ms={} local_Bps={} local_cap_Bps={} granted={} local_loss={} via_moves={} lease_moves={} lease_Bps={} lease_loss={}",
             self.stream,
             self.at.as_millis(),
             self.age.as_millis(),
@@ -180,9 +180,9 @@ impl fmt::Display for LimitSample {
             self.resent,
             self.heard,
             self.advanced,
-            w.window,
+            w.cap,
             w.flight,
-            w.threshold,
+            w.span,
             ms(w.smoothed_rtt),
             ms(w.min_rtt),
             w.rto.as_millis(),

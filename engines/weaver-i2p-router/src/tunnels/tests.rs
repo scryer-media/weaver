@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use crate::driver::metrics::{DropReason, Drops};
+use crate::driver::metrics::{DropReason, Drops, EXPIRY_SLOTS, FirstFragment, FragmentExpiries};
 use tunnel::Fragment;
 
 mod metrics;
@@ -55,6 +55,7 @@ fn completed_messages_keep_credit_when_link_memory_is_full() {
         .assemble(
             budget,
             id(1),
+            0,
             now,
             Fragment::First {
                 delivery: Delivery::Local,
@@ -68,13 +69,13 @@ fn completed_messages_keep_credit_when_link_memory_is_full() {
     assert_eq!(budget.used(Class::Reassembly), 0);
     assert!(
         pool.fragments
-            .assemble(budget, id(1), now, first(7))
+            .assemble(budget, id(1), 0, now, first(7))
             .unwrap()
             .is_none()
     );
     let joined = pool
         .fragments
-        .assemble(budget, id(1), now, last(7))
+        .assemble(budget, id(1), 0, now, last(7))
         .unwrap()
         .unwrap();
     assert_eq!(&*joined.wire, b"headtail");
@@ -88,7 +89,7 @@ fn completed_messages_keep_credit_when_link_memory_is_full() {
 fn reordered_fragments_stay_with_their_tunnel_and_do_not_extend_deadlines() {
     let mut pool = pool();
     let now = Instant::now();
-    let later = now + Duration::from_secs(10);
+    let later = now + Duration::from_secs(5);
     let mut seen = Vec::new();
     let mut deliver = |wire: &[u8]| seen.push(wire.to_vec());
     for (path, when, piece) in [
@@ -102,8 +103,8 @@ fn reordered_fragments_stay_with_their_tunnel_and_do_not_extend_deadlines() {
             .unwrap();
     }
     assert_eq!(seen, [b"headtail"]);
-    assert_eq!(pool.next_expiry(), Some(now + Duration::from_secs(30)));
-    pool.expire(now + Duration::from_secs(30));
+    assert_eq!(pool.next_expiry(), Some(now + Duration::from_secs(8)));
+    pool.expire(now + Duration::from_secs(8));
     assert_eq!(pool.dropped_messages(), 1);
     assert_eq!(pool.drops().get(DropReason::FragmentExpired), 1);
     assert_eq!(pool.budget.used(Class::Reassembly), 0);
@@ -149,6 +150,73 @@ fn oldest_evicted_across_tunnels_and_per_path_limit_is_independent() {
     // The 32 partial messages still on the closed tunnel.
     assert_eq!(pool.drops().get(DropReason::TunnelClosed), 32);
     assert_eq!(pool.dropped_messages(), 34);
+}
+
+#[test]
+fn expired_partials_count_by_first_fragment_and_tunnel_index() {
+    let mut pool = pool();
+    let now = Instant::now();
+    let budget = &pool.budget;
+    let garlic = Fragment::First {
+        delivery: Delivery::Local,
+        id: Some(1),
+        data: &[11, 0, 0],
+    };
+    let _ = pool
+        .fragments
+        .assemble(budget, id(1), 3, now, garlic)
+        .unwrap();
+    // The first fragment of this one never arrives.
+    let _ = pool
+        .fragments
+        .assemble(budget, id(2), 20, now, last(2))
+        .unwrap();
+    pool.expire(now + Duration::from_millis(7999));
+    assert_eq!(pool.fragment_expiries(), FragmentExpiries::default());
+    pool.expire(now + Duration::from_secs(8));
+    let expiries = pool.fragment_expiries();
+    assert_eq!(expiries.first(FirstFragment::Garlic), 1);
+    assert_eq!(expiries.first(FirstFragment::Missing), 1);
+    assert_eq!(expiries.slot(3), 1);
+    assert_eq!(expiries.slot(EXPIRY_SLOTS - 1), 1);
+    assert_eq!(pool.drops().get(DropReason::FragmentExpired), 2);
+}
+
+#[test]
+fn inbound_tunnels_take_the_lowest_free_index() {
+    let mut pool = pool();
+    let owner = Owner::Address(DestHash::new([1; 32]));
+    let path = |pool: &Pool, inbound| Path {
+        owner,
+        gateway: Gateway {
+            router: RouterHash::new([2; 32]),
+            tunnel: id(9),
+        },
+        hops: vec![RouterHash::new([2; 32])],
+        inbound,
+        until: Instant::now() + LIFETIME,
+        layers: vec![],
+        grant: None,
+        recorded: Default::default(),
+        slot: SLOTS,
+        _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
+    };
+    for n in 1..=3 {
+        let p = path(&pool, true);
+        pool.install(id(n), p);
+    }
+    let p = path(&pool, false);
+    pool.install(id(4), p);
+    let slots = |pool: &Pool| {
+        (1..=4)
+            .map(|n| pool.active.get(&id(n)).map(|p| p.slot))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slots(&pool), [Some(0), Some(1), Some(2), Some(SLOTS)]);
+    pool.remove(id(2));
+    let p = path(&pool, true);
+    pool.install(id(2), p);
+    assert_eq!(slots(&pool)[1], Some(1));
 }
 
 #[test]
@@ -229,6 +297,7 @@ fn scope_cancellation_and_ten_minute_lifetime() {
                 layers: vec![],
                 grant: Some(42_000),
                 recorded: Default::default(),
+                slot: SLOTS,
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
             },
         );

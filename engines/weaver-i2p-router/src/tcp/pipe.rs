@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Manual interop only. Carry bytes through Podman exec without a host
-//! listener, host DNS lookup, or a routable socket in the test process.
+//! Manual interop only. Carry bytes through the lab's container engine
+//! exec without a host listener, host DNS lookup, or a routable socket in
+//! the test process.
 
 use std::{
     fs, io,
@@ -27,6 +28,33 @@ use crate::{
 
 const GENERATION: Generation = Generation(1);
 const HELPER: &str = include_str!("../../tests/interop/pipe.py");
+
+/// The container engine the lab runs on, as `tests/interop/lab.py` reads it
+/// from `WEAVER_I2P_LAB_ENGINE`.
+#[derive(Clone, Copy)]
+enum Engine {
+    Podman,
+    Docker,
+}
+
+impl Engine {
+    fn configured() -> Self {
+        match std::env::var("WEAVER_I2P_LAB_ENGINE").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("podman") => Self::Podman,
+            Ok("docker") => Self::Docker,
+            Ok(_) | Err(std::env::VarError::NotUnicode(_)) => {
+                panic!("WEAVER_I2P_LAB_ENGINE must be podman or docker")
+            }
+        }
+    }
+
+    fn program(self) -> &'static str {
+        match self {
+            Self::Podman => "podman",
+            Self::Docker => "docker",
+        }
+    }
+}
 
 struct Reference {
     name: &'static str,
@@ -85,7 +113,7 @@ impl RouterNet for Reference {
             }
             // The passed name selects a hard-coded private endpoint in
             // the helper too. Never pass an address from the RouterInfo.
-            let mut child = Command::new("podman")
+            let mut child = Command::new(Engine::configured().program())
                 .args([
                     "exec",
                     "-i",

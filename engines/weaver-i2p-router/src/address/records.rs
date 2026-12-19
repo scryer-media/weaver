@@ -126,8 +126,9 @@ impl Validated {
 
 /// How long before its last lease ends a destination in use is looked up
 /// again, and how long past that end its newest leases stay usable while
-/// the lookup runs. i2pd's `LEASE_ENDDATE_THRESHOLD` (51 s) for both.
-pub(super) const LEAD: u32 = 51;
+/// the lookup runs. i2pd's `LEASE_ENDDATE_THRESHOLD` (51 s) for both. A
+/// stream leaves a lease at the same lead.
+pub(super) const LEAD: u32 = crate::streaming::LEASE_LEAD;
 pub(super) const GRACE: u32 = 51;
 /// The least time between two such lookups for one destination.
 pub(super) const REFRESH_SPACING: u32 = 30;

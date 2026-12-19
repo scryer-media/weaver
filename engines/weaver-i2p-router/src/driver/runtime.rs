@@ -109,7 +109,7 @@ struct StateLoop {
     signed: Option<recovery::Publication>,
     links: Links,
     owners: owners::Owners,
-    lookups: HashMap<RouterHash, (lookup::Direct, Instant)>,
+    lookups: HashMap<RouterHash, (lookup::Direct, Instant, crate::events::LookupKind)>,
     wanted: VecDeque<RouterHash>,
     explore: Instant,
     // The next referral fetch while serving demand.
@@ -281,7 +281,17 @@ impl Active<'_> {
         {
             return false;
         }
-        self.tunnels.expire_observed(now, changed);
+        self.tunnels.expire_observed(now, changed, |inbound| {
+            env.emit(&crate::events::Event::Tunnel(
+                crate::events::Tunnel::Expired {
+                    direction: if inbound {
+                        crate::events::Direction::Inbound
+                    } else {
+                        crate::events::Direction::Outbound
+                    },
+                },
+            ))
+        });
         self.relay.tick(&mut self.tunnels, now);
         if include_save && now >= self.run.next_save() {
             *save = self
@@ -602,6 +612,9 @@ impl Active<'_> {
                 // The datagram hubs belong to this loop, not to the report.
                 report.transports.ssu2 =
                     report.state != State::RouteDown && input.hubs.iter().any(Option::is_some);
+                let drained = self.counts.drained_bytes();
+                let counts = crate::driver::deltas::Counts::of(&report, drained);
+                self.progress.deltas.report(env, now, &counts);
                 status.send_replace(report);
                 state.report = now + Duration::from_secs(1);
             }

@@ -8,6 +8,7 @@
 use crate::{
     Capabilities, DestHash, Generation, Opened,
     budget::{Budget, Charge, Class},
+    driver::metrics::Discard,
     names,
 };
 use bytes::Bytes;
@@ -63,6 +64,53 @@ pub enum Error {
 pub use weaver_i2p_proto::session::{LeaseSetType, Refusal, Unreached};
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// An inbound message an address did not take: the error, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Dropped {
+    pub(crate) error: Error,
+    pub(crate) reason: Discard,
+}
+
+impl Dropped {
+    /// A full or stopping router is the reason, whatever the step.
+    pub(crate) fn of(error: Error, reason: Discard) -> Self {
+        let reason = match error {
+            Error::Busy => Discard::Busy,
+            Error::Down | Error::Random => Discard::Stopped,
+            Error::Settings
+            | Error::Unreachable
+            | Error::Open(_)
+            | Error::Listener
+            | Error::Name(_) => reason,
+        };
+        Self { error, reason }
+    }
+    pub(crate) fn new(reason: Discard) -> Self {
+        Self::of(Error::Unreachable, reason)
+    }
+}
+
+impl From<Dropped> for Error {
+    fn from(dropped: Dropped) -> Self {
+        dropped.error
+    }
+}
+
+/// Names the reason a failed step of an inbound message discards it.
+pub(crate) trait Because<T> {
+    fn because(self, reason: Discard) -> std::result::Result<T, Dropped>;
+}
+impl<T> Because<T> for Result<T> {
+    fn because(self, reason: Discard) -> std::result::Result<T, Dropped> {
+        self.map_err(|error| Dropped::of(error, reason))
+    }
+}
+impl<T> Because<T> for Option<T> {
+    fn because(self, reason: Discard) -> std::result::Result<T, Dropped> {
+        self.ok_or(Dropped::new(reason))
+    }
+}
 
 pub(crate) const MAX_QUANTITY: u8 = 16;
 

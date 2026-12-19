@@ -111,9 +111,9 @@ def native():
     # Cached rust:1.100-trixie. Never pull a replacement during a trial.
     image = "docker.io/library/rust@sha256:197e079cca950a0a98a9f397bc58ba4a2f5880904437a92cd43c02bf42245401"
     identity = lab.podman(
-        "run", "-d", "--pull=never", "--network", lab.NET, "--dns=none",
-        "--http-proxy=false", "--cap-drop=all", "--security-opt=no-new-privileges",
-        "--label", lab.LABEL, "--name", "weaver-ntcp2-native",
+        "run", "-d", "--pull=never", "--network", lab.NET, *lab.ISOLATION,
+        "--cap-drop=all", "--security-opt=no-new-privileges",
+        "--label", lab.LABEL, "--name", f"{lab.PREFIX}-native",
         "--ip", "10.77.190.8", "-w", "/tmp", image, "sleep", "infinity",
     ).decode().strip()
     lab.record("native", identity)
@@ -299,12 +299,12 @@ def transfer(ids, role, mode, waves, *, qualify=False):
         if role == "weaver":
             ready(origin)
             lab.podman("exec", identity, "chmod", "755", "/tmp/native")
-            subprocess.run(["podman", "exec", "-i", identity, "sh", "-ec",
+            subprocess.run([lab.ENGINE, "exec", "-i", identity, "sh", "-ec",
                             "cat > destination.bin"], input=b"".join(targets), check=True)
             if qualify:
                 reader = stack.enter_context(ThreadPoolExecutor(max_workers=1))
             router = stack.enter_context(subprocess.Popen([
-                "podman", "exec", "--env", f"LAB_STREAMS={width}",
+                lab.ENGINE, "exec", "--env", f"LAB_STREAMS={width}",
                 "--env", f"LAB_WAVES={waves + WARMUP}",
                 *(["--env", f"LAB_CASE={mode}"] if extra else []),
                 *(["--env", "WEAVER_I2P_TRACE_PACING=1"]
@@ -326,7 +326,7 @@ def transfer(ids, role, mode, waves, *, qualify=False):
         ready(origin)
         if mode == "parallel":
             report_tunnels(before, tunnel_counts(ids, probe_role, trace), qualify=qualify)
-        sampler = start(["podman", "exec", "-i", identity, "sh", "-ec", SAMPLE,
+        sampler = start([lab.ENGINE, "exec", "-i", identity, "sh", "-ec", SAMPLE,
                          "measure", "native" if role == "weaver" else "i2pd-daemon"])
         if trace:
             probes = stack.enter_context(ThreadPoolExecutor(max_workers=2))

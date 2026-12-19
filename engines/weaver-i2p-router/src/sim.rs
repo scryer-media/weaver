@@ -38,6 +38,8 @@ struct World {
     wall: SystemTime,
     nodes: BTreeMap<SocketAddr, Node>,
     sequence: u64,
+    /// Every event emitted, oldest first.
+    events: Vec<crate::events::Event>,
 }
 
 struct Node {
@@ -107,11 +109,17 @@ impl Simulation {
             wall,
             nodes: BTreeMap::new(),
             sequence: 0,
+            events: Vec::new(),
         })))
     }
 
     fn world(&self) -> MutexGuard<'_, World> {
         self.0.lock().unwrap()
+    }
+
+    /// Takes the events emitted since the last call.
+    pub(crate) fn events(&self) -> Vec<crate::events::Event> {
+        std::mem::take(&mut self.world().events)
     }
 
     pub(crate) fn env(&self, seed: u64) -> SimEnv {
@@ -172,6 +180,11 @@ pub(crate) struct SimEnv {
 }
 
 impl SimEnv {
+    /// Takes the events emitted in this simulation since the last call.
+    pub(crate) fn events(&self) -> Vec<crate::events::Event> {
+        self.sim.events()
+    }
+
     /// An environment that draws what this one will draw next.
     pub(crate) fn fork(&self) -> SimEnv {
         SimEnv {
@@ -200,6 +213,10 @@ impl Env for SimEnv {
             z ^= z >> 31;
             chunk.copy_from_slice(&z.to_le_bytes()[..chunk.len()]);
         }
+    }
+
+    fn emit(&self, event: &crate::events::Event) {
+        self.sim.world().events.push(*event);
     }
 }
 

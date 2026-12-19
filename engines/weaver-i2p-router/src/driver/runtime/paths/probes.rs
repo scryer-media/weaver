@@ -129,13 +129,21 @@ impl Probes {
             self.expires = None;
             let mut tried = HashSet::new();
             for ((inbound, _), test) in self.pending.drain() {
-                for id in [inbound, test.outbound] {
+                for (id, direction) in [
+                    (inbound, crate::events::Direction::Inbound),
+                    (test.outbound, crate::events::Direction::Outbound),
+                ] {
                     if tried.insert(id)
                         && !self.flowed.contains_key(&id)
                         && !self.confirmed.contains(&id)
-                        && !self.missed.insert(id)
                     {
-                        failed.push(id);
+                        if self.missed.insert(id) {
+                            env.emit(&crate::events::Event::Tunnel(
+                                crate::events::Tunnel::TestMissed { direction },
+                            ));
+                        } else {
+                            failed.push(id);
+                        }
                     }
                 }
             }

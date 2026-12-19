@@ -3,6 +3,29 @@
 
 //! Authenticated link input, nested tunnel messages and worker completions.
 use super::*;
+use crate::driver::metrics::Discard;
+
+/// Why tunnel data at one of this router's inbound endpoints was refused.
+fn endpoint_discard(error: &tunnels::Error) -> Discard {
+    match error {
+        tunnels::Error::Expired => Discard::EndedTunnel,
+        tunnels::Error::Stale => Discard::Expired,
+        tunnels::Error::Replay => Discard::Replayed,
+        tunnels::Error::Scope => Discard::NotForUs,
+        tunnels::Error::Full | tunnels::Error::Budget(_) => Discard::Busy,
+        tunnels::Error::Random | tunnels::Error::Clock => Discard::Stopped,
+        tunnels::Error::Unknown => Discard::UnknownTunnel,
+        tunnels::Error::Path
+        | tunnels::Error::Delivery
+        | tunnels::Error::Fragment
+        | tunnels::Error::TooLong
+        | tunnels::Error::Message
+        | tunnels::Error::Build(_)
+        | tunnels::Error::Codec(_)
+        | tunnels::Error::Link(_)
+        | tunnels::Error::Datagram(_) => Discard::Malformed,
+    }
+}
 
 impl StateLoop {
     fn build(
@@ -29,7 +52,7 @@ impl StateLoop {
                         metrics.transit.received(bytes);
                     }
                 } else if encrypted {
-                    metrics.unclassified.discarded(bytes);
+                    metrics.unclassified.discarded(Discard::Build, bytes);
                 } else {
                     metrics.transit.discarded(bytes);
                 }
@@ -38,7 +61,7 @@ impl StateLoop {
         } else {
             let metrics = &a.tcp.shared.metrics;
             if encrypted {
-                metrics.unclassified.discarded(bytes);
+                metrics.unclassified.discarded(Discard::Build, bytes);
             } else {
                 metrics.transit.discarded(bytes);
             }
@@ -67,7 +90,7 @@ impl StateLoop {
         let metrics = &a.tcp.shared.metrics;
         let bytes = wire.len();
         let Ok(msg) = Message::parse(Header::Short, wire, 65535) else {
-            metrics.unclassified.discarded(bytes);
+            metrics.unclassified.discarded(Discard::Malformed, bytes);
             return Ok(());
         };
         let ms = tcp::wall(env)?;
@@ -79,7 +102,7 @@ impl StateLoop {
                 MessageType::VariableTunnelBuild
                 | MessageType::TunnelBuild
                 | MessageType::ShortTunnelBuild => a.tunnels.upkeep.discarded(bytes),
-                _ => metrics.unclassified.discarded(bytes),
+                _ => metrics.unclassified.discarded(Discard::Expired, bytes),
             }
             return Ok(());
         }
@@ -98,7 +121,7 @@ impl StateLoop {
                     hash: port.peer(),
                     generation: a.generation,
                 };
-                if let Some((request, _)) = self.lookups.get_mut(&target)
+                if let Some((request, _, _)) = self.lookups.get_mut(&target)
                     && let Ok(reply) = request.reply(peer, a.hash(), wire, ms)
                 {
                     let workers = a.owner.workers.clone();
@@ -131,7 +154,7 @@ impl StateLoop {
             }
             MessageType::TunnelData => {
                 let Ok(mut body) = <[u8; 1028]>::try_from(msg.payload) else {
-                    metrics.unclassified.discarded(bytes);
+                    metrics.unclassified.discarded(Discard::Malformed, bytes);
                     return Ok(());
                 };
                 // An unkeyed filter means the source failed: stop.
@@ -147,6 +170,9 @@ impl StateLoop {
                         if let Some(paths) = self.owners.get_mut(&owner)
                             && paths.received(id, &item, env.now())
                         {
+                            env.emit(&crate::events::Event::Tunnel(
+                                crate::events::Tunnel::TestPassed,
+                            ));
                             pool.maintenance
                                 .received(Header::Standard.size() + item.payload.len());
                             return;
@@ -177,7 +203,7 @@ impl StateLoop {
                                     | MessageType::DatabaseStore
                                     | MessageType::DeliveryStatus
                             );
-                            if let Err(error) = addr.receive_packet(
+                            if let Err(dropped) = addr.receive_packet(
                                 env,
                                 owner,
                                 id,
@@ -188,9 +214,9 @@ impl StateLoop {
                                 if directory {
                                     a.counts.directory.discarded(size);
                                 } else {
-                                    metrics.unclassified.discarded(size);
+                                    metrics.unclassified.discarded(dropped.reason, size);
                                 }
-                                if matches!(error, address::Error::Busy) {
+                                if dropped.error == address::Error::Busy {
                                     metrics.discard(size);
                                 }
                             }
@@ -199,8 +225,10 @@ impl StateLoop {
                 );
                 if matches!(received, Err(tunnels::Error::Unknown)) {
                     self.forward(a, env, port, &msg);
-                } else if received.is_err() {
-                    metrics.unclassified.discarded(bytes);
+                } else if let Err(error) = received {
+                    metrics
+                        .unclassified
+                        .discarded(endpoint_discard(&error), bytes);
                 }
             }
             MessageType::TunnelGateway => {
@@ -208,10 +236,10 @@ impl StateLoop {
             }
             MessageType::DeliveryStatus => {
                 if !matches!(a.relay.acknowledge(env, port, &msg), Ok(true)) {
-                    metrics.unclassified.discarded(bytes);
+                    metrics.unclassified.discarded(Discard::Reply, bytes);
                 }
             }
-            _ => metrics.unclassified.discarded(bytes),
+            _ => metrics.unclassified.discarded(Discard::Unexpected, bytes),
         }
         Ok(())
     }
@@ -233,11 +261,8 @@ impl StateLoop {
                         if let Some(peer) = target {
                             a.directory
                                 .link_worked(&peer, crate::directory::Transport::Ntcp2);
-                            self.links.dial_worked(
-                                &peer,
-                                crate::directory::Transport::Ntcp2,
-                                &a.tcp.shared.metrics,
-                            );
+                            self.links
+                                .dial_worked(&peer, crate::directory::Transport::Ntcp2, env);
                         }
                         self.connected(link.peer(), env);
                         let _ = self.links.install(a, link, env.clone());
@@ -252,7 +277,8 @@ impl StateLoop {
                             } else if self.links.dial_failed(
                                 peer,
                                 crate::directory::Transport::Ntcp2,
-                                &a.tcp.shared.metrics,
+                                crate::events::LinkError::of_tcp(&err),
+                                env,
                             ) {
                                 // A dial is not a tunnel. Only build results
                                 // shape hop history.
@@ -262,7 +288,11 @@ impl StateLoop {
                     }
                 }
             }
-            Event::Closed(hash) => {
+            Event::Closed(hash, reason) => {
+                env.emit(&crate::events::Event::Link(crate::events::Link::Ended {
+                    transport: crate::directory::Transport::Ntcp2,
+                    reason,
+                }));
                 self.links.closed(hash, None);
             }
             Event::Read(peer, mut socket, input) => {
@@ -293,35 +323,69 @@ impl StateLoop {
                 }
             }
             Event::Verified(bytes, ri) => {
+                use crate::events::{Admission, NetDb, RecordSource, Refusal};
                 self.links.checks -= 1;
-                if ri.is_none_or(|(record, _charge)| a.directory.direct(record).is_err()) {
+                let result = match ri.map(|(record, _charge)| a.directory.direct(record)) {
+                    Some(Ok(true)) => Admission::Added,
+                    Some(Ok(false)) => Admission::Unchanged,
+                    Some(Err(error)) => Admission::Refused(Refusal::of(&error)),
+                    None => Admission::Refused(Refusal::Record),
+                };
+                if let Admission::Refused(_) = result {
                     a.tcp.shared.metrics.direct_directory.discarded(bytes);
                 }
+                env.emit(&crate::events::Event::NetDb(NetDb::Record {
+                    source: RecordSource::Direct,
+                    result,
+                }));
             }
             Event::Lookup(target, bytes, result) => {
-                let Some((request, _)) = self.lookups.remove(&target) else {
+                use crate::events::{Lookup, Refusal};
+                let Some((request, expires, kind)) = self.lookups.remove(&target) else {
                     a.tcp.shared.metrics.direct_directory.discarded(bytes);
                     return Ok(());
                 };
-                let outcome = result
-                    .and_then(|reply| a.directory.finish_lookup(reply, a.generation, ms).ok());
-                if outcome.is_some() {
+                let outcome = result.ok_or(Refusal::Record).and_then(|reply| {
+                    a.directory
+                        .finish_lookup(reply, a.generation, ms)
+                        .map_err(|error| Refusal::of(&error))
+                });
+                if outcome.is_ok() {
                     self.unanswered_since = None;
                 }
-                match outcome {
-                    Some(lookup::Outcome::Referrals(peers)) => {
+                let ended = match outcome {
+                    Ok(lookup::Outcome::Referrals(peers)) => {
                         for hash in peers {
                             if hash != a.hash() && !a.directory.contains(&hash) {
                                 self.want(hash)
                             }
                         }
+                        Lookup::Referred
                     }
-                    None => {
+                    Ok(lookup::Outcome::Stored { changed }) => {
+                        use crate::events::{Admission, NetDb, RecordSource};
+                        env.emit(&crate::events::Event::NetDb(NetDb::Record {
+                            source: RecordSource::Lookup,
+                            result: if changed {
+                                Admission::Added
+                            } else {
+                                Admission::Unchanged
+                            },
+                        }));
+                        Lookup::Found
+                    }
+                    Err(refusal) => {
                         a.tcp.shared.metrics.direct_directory.discarded(bytes);
                         let _ = a.directory.cancel_lookup(&request);
+                        Lookup::Refused(refusal)
                     }
-                    _ => {}
-                }
+                };
+                env.emit(&super::discovery::lookup_ended(
+                    kind,
+                    expires,
+                    env.now(),
+                    ended,
+                ));
             }
             Event::Seed(result) => {
                 self.seeding = false;

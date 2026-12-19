@@ -5,9 +5,11 @@
 //! a static key in its signed LeaseSet before it can reach the stream layer.
 
 use super::{
-    Error, Result,
+    Because, Dropped, Error, Result,
     records::{Cache, Keys},
 };
+use crate::driver::metrics::Discard;
+use crate::events::{Event, Garlic, Outbox, SessionPhase, Side};
 use crate::{
     DestHash, Env,
     budget::{Budget, Charge, Class},
@@ -77,6 +79,7 @@ pub(super) struct Crypto {
     recent: Replay,
     openings: Openings,
     updates: BTreeSet<(u32, Slot)>,
+    pub(super) events: Outbox,
     _address: crate::budget::Address,
     _charge: Charge,
 }
@@ -185,6 +188,10 @@ impl From<lease::Error> for Error {
 }
 
 impl Crypto {
+    fn garlic(&mut self, event: Garlic) {
+        self.events.emit(Event::Garlic(event));
+    }
+
     pub fn new(keys: Keys, budget: Budget) -> Result<Self> {
         let charge = budget
             .destination(DESTINATION_RESERVE)
@@ -211,6 +218,7 @@ impl Crypto {
             lru: crate::timers::Timers::new(MAX_SESSIONS),
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
+            events: Outbox::default(),
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
             _address: address,
@@ -351,6 +359,14 @@ impl Crypto {
     pub fn expire(&mut self, now: u32) {
         self.cache.expire(now);
         while let Some(peer) = self.timers.fire(now) {
+            if let Some(state) = self.peers.get(&peer) {
+                let phase = match state.phase {
+                    Phase::Opening(_) => SessionPhase::Opening,
+                    Phase::Answering(_) => SessionPhase::Answering,
+                    Phase::Active(_) => SessionPhase::Active,
+                };
+                self.garlic(Garlic::Expired { phase });
+            }
             self.remove(peer);
         }
         while let Some(&(until, peer)) = self.retirement.first() {
@@ -431,6 +447,9 @@ impl Crypto {
             Some(victim)
         };
         if let Some(victim) = victim {
+            if displace != Displace::Restart(victim) {
+                self.garlic(Garlic::Displaced);
+            }
             self.unlink(victim);
         }
         self.tick = self.tick.wrapping_add(1);
@@ -482,10 +501,16 @@ impl Crypto {
 
     fn activate(&mut self, slot: Slot, session: Session, now: u32) -> Result<()> {
         if session.tags().any(|tag| self.tags.contains_key(&tag)) {
+            self.garlic(Garlic::Exhausted);
             self.remove(slot);
             return Err(Error::Unreachable);
         }
         let state = self.peers.get_mut(&slot).unwrap();
+        let by = match state.phase {
+            Phase::Opening(_) => Side::Local,
+            Phase::Answering(_) | Phase::Active(_) => Side::Remote,
+        };
+        let ms = now.saturating_sub(state.created).saturating_mul(1000);
         if let Phase::Opening(init) = &state.phase {
             for tag in init.tags() {
                 self.tags.remove(&tag);
@@ -497,6 +522,7 @@ impl Crypto {
         }
         state.phase = Phase::Active(Box::new(session));
         state.created = now;
+        self.garlic(Garlic::Established { by, ms });
         self.update(slot, Some(now))?;
         self.prefer(slot);
         Ok(())
@@ -525,6 +551,7 @@ impl Crypto {
         }
         if conflict {
             self.tags.retain(|_, p| *p != owner);
+            self.garlic(Garlic::Exhausted);
             self.remove(peer);
             return Err(Error::Unreachable);
         }
@@ -705,6 +732,9 @@ impl Crypto {
             if wire.is_ok() && data.is_some() {
                 state.carried = true;
             }
+            if matches!(wire, Err(ratchet::Error::Exhausted)) {
+                self.events.emit(Event::Garlic(Garlic::Exhausted));
+            }
             self.update(slot, (wire.is_ok() && data.is_some()).then_some(now))?;
             wire?
         } else {
@@ -739,6 +769,10 @@ impl Crypto {
                     local,
                     stale.map_or(Displace::Any, Displace::Restart),
                 )?;
+                self.garlic(Garlic::Opened { by: Side::Local });
+                if stale.is_some() {
+                    self.garlic(Garlic::Restarted);
+                }
                 if let Some(old) = stale
                     && let Some(state) = self.peers.get_mut(&old)
                 {
@@ -807,33 +841,43 @@ impl Crypto {
         }
     }
 
-    pub fn receive(&mut self, outer: Message<'_>, now: u32) -> Result<Received> {
+    pub fn receive(
+        &mut self,
+        outer: Message<'_>,
+        now: u32,
+    ) -> std::result::Result<Received, Dropped> {
         self.expire(now);
         let ms = u64::from(now) * 1000;
-        if outer.kind != MessageType::Garlic || expired(outer.expiration_ms, ms) {
-            return Err(Error::Unreachable);
+        if outer.kind != MessageType::Garlic {
+            return Err(Dropped::new(Discard::Unexpected));
+        }
+        if expired(outer.expiration_ms, ms) {
+            return Err(Dropped::new(Discard::Expired));
         }
         let (len, wire) = outer
             .payload
             .split_first_chunk::<4>()
-            .ok_or(Error::Unreachable)?;
+            .because(Discard::Malformed)?;
         if u32::from_be_bytes(*len) as usize != wire.len() {
-            return Err(Error::Unreachable);
+            return Err(Dropped::new(Discard::Malformed));
         }
-        let tag = *wire.first_chunk::<8>().ok_or(Error::Unreachable)?;
+        let tag = *wire.first_chunk::<8>().because(Discard::Malformed)?;
         let known = self
             .tags
             .get(&tag)
             .and_then(|&i| self.owners[usize::from(i)]);
         let mut opening = None;
         let plain = if let Some(peer) = known {
-            self.tagged(peer, tag, wire, now)?
+            self.tagged(peer, tag, wire, now)
+                .because(Discard::SessionFailed)?
         } else {
-            let mut unknown = ratchet::Opening::new(wire)?;
+            let mut unknown = ratchet::Opening::new(wire)
+                .map_err(Error::from)
+                .because(Discard::NoSession)?;
             let key = unknown.replay_key();
             // A recorded opening is refused before any key agreement.
             if self.recent.contains(&key, now) {
-                return Err(Error::Unreachable);
+                return Err(Dropped::new(Discard::Replayed));
             }
             let ((responder, plain), kem) = [
                 Some(MlKem::MlKem768),
@@ -853,7 +897,7 @@ impl Crypto {
                     .ok()
                     .map(|r| (r, kem))
             })
-            .ok_or(Error::Unreachable)?;
+            .because(Discard::NoSession)?;
 
             let remote = Key {
                 public: responder.peer(),
@@ -865,7 +909,9 @@ impl Crypto {
         // Share the authenticated allocation across cloves and keep its
         // zeroizing owner until the stream decoder drops the last slice.
         let plain = Bytes::from_owner(plain);
-        let blocks = payload::decode(&plain)?;
+        let blocks = payload::decode(&plain)
+            .map_err(Error::from)
+            .because(Discard::Malformed)?;
         let mut data = Vec::new();
         let mut record = None;
         let mut reply = opening.is_some();
@@ -874,7 +920,7 @@ impl Crypto {
             let msg = match block {
                 Block::Clove(msg) => msg,
                 Block::Destination(owner, msg) if *owner == self.keys.hash => msg,
-                Block::Destination(..) => return Err(Error::Unreachable),
+                Block::Destination(..) => return Err(Dropped::new(Discard::NotForUs)),
                 Block::Ack(acks) => {
                     if let Some(slot) = known {
                         let state = self.peers.get_mut(&slot).unwrap();
@@ -906,25 +952,30 @@ impl Crypto {
                 _ => continue,
             };
             if expired(msg.expiration_ms, ms) {
-                return Err(Error::Unreachable);
+                return Err(Dropped::new(Discard::Expired));
             }
             match msg.kind {
                 MessageType::DatabaseStore if record.is_none() => {
-                    record = Some(lease::decode_store(msg)?.verify(now)?)
+                    record = Some(
+                        lease::decode_store(msg)
+                            .and_then(|store| store.verify(now))
+                            .map_err(Error::from)
+                            .because(Discard::LeaseSet)?,
+                    )
                 }
                 MessageType::Data if msg.payload.len() <= weaver_i2p_proto::streaming::MAX_DATA => {
                     data.push(plain.slice_ref(msg.payload))
                 }
                 MessageType::DeliveryStatus => {}
-                _ => return Err(Error::Unreachable),
+                _ => return Err(Dropped::new(Discard::Unexpected)),
             }
         }
         let peer = known
             .map(|slot| slot.0)
             .or_else(|| record.as_ref().map(|r| r.hash()))
-            .ok_or(Error::Unreachable)?;
+            .because(Discard::UnknownSender)?;
         if peer == self.keys.hash {
-            return Err(Error::Unreachable);
+            return Err(Dropped::new(Discard::NotForUs));
         }
         let learned = record.is_some();
         if let Some(record) = record {
@@ -932,46 +983,55 @@ impl Crypto {
                 .as_ref()
                 .map(|(_, key, _)| *key)
                 .or_else(|| known.map(|id| self.peers[&id].remote))
-                .ok_or(Error::Unreachable)?;
+                .because(Discard::LeaseSet)?;
             if record.hash() != peer || !record.keys().any(|k| k == remote) {
-                return Err(Error::Unreachable);
+                return Err(Dropped::new(Discard::LeaseSet));
             }
-            self.cache.learn(
-                &self.budget,
-                &record,
-                now,
-                known.is_some_and(|id| self.peers[&id].local),
-            )?;
+            self.cache
+                .learn(
+                    &self.budget,
+                    &record,
+                    now,
+                    known.is_some_and(|id| self.peers[&id].local),
+                )
+                .because(Discard::LeaseSet)?;
+            self.events
+                .emit(Event::Lease(crate::events::LeaseSet::PeerUpdated {
+                    source: crate::events::LeaseSource::Garlic,
+                }));
         }
         let slot = if let Some((responder, remote, key)) = opening {
-            let destination = self.cache.get(peer, now).ok_or(Error::Unreachable)?;
+            let destination = self.cache.get(peer, now).because(Discard::UnknownSender)?;
             if !destination.keys.contains(&remote) {
-                return Err(Error::Unreachable);
+                return Err(Dropped::new(Discard::LeaseSet));
             }
             let local = destination.local;
             if !self.openings.admit(peer, now) {
-                return Err(Error::Busy);
+                return Err(Dropped::of(Error::Busy, Discard::Busy));
             }
             let displace = if self.recent.admits(now) {
                 Displace::Any
             } else {
                 Displace::Unused
             };
-            let id = self.install(
-                peer,
-                Phase::Answering(Some(Box::new(responder))),
-                remote,
-                now,
-                local,
-                displace,
-            )?;
+            let id = self
+                .install(
+                    peer,
+                    Phase::Answering(Some(Box::new(responder))),
+                    remote,
+                    now,
+                    local,
+                    displace,
+                )
+                .because(Discard::Busy)?;
+            self.garlic(Garlic::Opened { by: Side::Remote });
             // Past the period's cap the opening is answered but not
             // recorded; a replay of it then meets the per-remote opening
             // rate, and takes only a slot that never carried data.
             self.recent.insert(&key, now);
             id
         } else {
-            known.ok_or(Error::Unreachable)?
+            known.because(Discard::UnknownSender)?
         };
         if !data.is_empty() {
             self.carried(slot);
@@ -980,6 +1040,7 @@ impl Crypto {
             reply |= s.needs_reply();
         }
         if terminated {
+            self.garlic(Garlic::Terminated);
             self.remove(slot);
             reply = false;
         }
@@ -1095,16 +1156,25 @@ mod tests {
             .unwrap();
         assert_eq!(open.gateway.tunnel, 2);
         assert!(a.peers[&a.primary(bob).unwrap()].remote.kem == Some(MlKem::MlKem768));
-        assert!(c.receive(parse(&open), NOW).is_err());
+        assert_eq!(
+            c.receive(parse(&open), NOW).err().map(|d| d.reason),
+            Some(Discard::NoSession)
+        );
         let mut delayed = parse(&open);
         delayed.expiration_ms = u64::from(NOW) * 1000 - 60_001;
-        assert!(b.receive(delayed, NOW).is_err());
+        assert_eq!(
+            b.receive(delayed, NOW).err().map(|d| d.reason),
+            Some(Discard::Expired)
+        );
         delayed.expiration_ms += 1;
         let got = b.receive(delayed, NOW).unwrap();
         assert!(got.reply);
         assert_eq!(got.peer, alice);
         assert_eq!(got.data[0].as_ref(), b"\0\0\0\x05start");
-        assert!(b.receive(parse(&open), NOW).is_err());
+        assert_eq!(
+            b.receive(parse(&open), NOW).err().map(|d| d.reason),
+            Some(Discard::Replayed)
+        );
         assert!(!a.can_seal_inline(bob, NOW));
         assert!(!b.can_seal_inline(alice, NOW));
         let back = b
@@ -1123,7 +1193,10 @@ mod tests {
             b.receive(parse(&x), NOW).unwrap().data[0].as_ref(),
             b"\0\0\0\x03one"
         );
-        assert!(b.receive(parse(&x), NOW).is_err());
+        assert_eq!(
+            b.receive(parse(&x), NOW).err().map(|d| d.reason),
+            Some(Discard::NoSession)
+        );
         b.expire(NOW + 600);
         assert!(b.peers.is_empty() && b.tags.is_empty());
         assert!(b.cache.get(alice, NOW + 600).is_none());
@@ -1297,7 +1370,10 @@ mod tests {
         assert_eq!(got.data.len(), 1);
         let (peers, slots) = (a.peers.len(), a.by_peer[&b.keys.hash].len());
         let primary = a.primary(b.keys.hash);
-        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Unreachable));
+        assert_eq!(
+            a.receive(parse(&open), NOW).err().map(|d| d.reason),
+            Some(Discard::Replayed)
+        );
         assert_eq!(a.peers.len(), peers);
         assert_eq!(a.by_peer[&b.keys.hash].len(), slots);
         assert_eq!(a.primary(b.keys.hash), primary);
@@ -1325,7 +1401,10 @@ mod tests {
         assert!(!b.tags.contains_key(&tag));
         let (peers, sessions) = (b.peers.len(), b.by_peer[&a.keys.hash].len());
         let key = ratchet::replay_key(&message.payload[4..]).unwrap();
-        assert_eq!(b.receive(parse(&sent), NOW).err(), Some(Error::Unreachable));
+        assert_eq!(
+            b.receive(parse(&sent), NOW).err().map(|d| d.reason),
+            Some(Discard::NoSession)
+        );
         // Read as an opening it fails authentication: nothing installed,
         // nothing recorded.
         assert_eq!(b.peers.len(), peers);
@@ -1352,7 +1431,10 @@ mod tests {
         let slot = a.primary(b.keys.hash).unwrap();
         a.remove(slot);
         assert!(a.peers.is_empty());
-        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Unreachable));
+        assert_eq!(
+            a.receive(parse(&open), NOW).err().map(|d| d.reason),
+            Some(Discard::Replayed)
+        );
         assert!(a.peers.is_empty());
     }
 
@@ -1371,13 +1453,23 @@ mod tests {
         // The refusal is the opening rate's: agreement ran and the record
         // was learned, sessions had room, and the bucket for this remote
         // is empty.
-        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert_eq!(
+            a.receive(parse(&open), NOW)
+                .err()
+                .map(|d| (d.error, d.reason)),
+            Some((Error::Busy, Discard::Busy))
+        );
         assert!(a.cache.get(b.keys.hash, NOW).is_some());
         assert_eq!(a.by_peer[&b.keys.hash].len(), PER_PEER);
         assert!(!a.openings.admit(b.keys.hash, NOW));
         let later = NOW + openings::INTERVAL;
         assert!(a.receive(parse(&open), later).unwrap().reply);
-        assert_eq!(a.receive(parse(&open), later).err(), Some(Error::Busy));
+        assert_eq!(
+            a.receive(parse(&open), later)
+                .err()
+                .map(|d| (d.error, d.reason)),
+            Some((Error::Busy, Discard::Busy))
+        );
         assert_eq!(a.by_peer[&b.keys.hash].len(), PER_PEER);
     }
 
@@ -1428,9 +1520,19 @@ mod tests {
         let open = fresh
             .send(&mut env, a.keys.hash, Some(b"\0\0\0\x03new"), NOW)
             .unwrap();
-        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert_eq!(
+            a.receive(parse(&open), NOW)
+                .err()
+                .map(|d| (d.error, d.reason)),
+            Some((Error::Busy, Discard::Busy))
+        );
         // Its replay, also unrecorded, is refused the same way.
-        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert_eq!(
+            a.receive(parse(&open), NOW)
+                .err()
+                .map(|d| (d.error, d.reason)),
+            Some((Error::Busy, Discard::Busy))
+        );
         assert_eq!(a.by_peer[&peer], before);
         for b in &mut peers {
             still_decrypts(&mut env, &mut a, b);
@@ -1491,7 +1593,12 @@ mod tests {
         let mut late = party(&mut env, 5);
         know(&mut late, &busy);
         let open = late.send(&mut env, busy.keys.hash, None, NOW).unwrap();
-        assert_eq!(busy.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert_eq!(
+            busy.receive(parse(&open), NOW)
+                .err()
+                .map(|d| (d.error, d.reason)),
+            Some((Error::Busy, Discard::Busy))
+        );
         assert_eq!(busy.peers.len(), held);
         assert!(quiet[1..].iter().all(|&q| busy.primary(q).is_some()));
         assert!(busy.primary(late.keys.hash).is_none());
@@ -1518,7 +1625,12 @@ mod tests {
         assert_eq!(a.by_peer[&peer].len(), PER_PEER);
         assert!(!a.by_peer[&peer].contains(&idle));
         // The next unrecorded opening finds every slot in use.
-        assert_eq!(a.receive(parse(&open), NOW).err(), Some(Error::Busy));
+        assert_eq!(
+            a.receive(parse(&open), NOW)
+                .err()
+                .map(|d| (d.error, d.reason)),
+            Some((Error::Busy, Discard::Busy))
+        );
         for (n, b) in peers.iter_mut().enumerate() {
             if n != 2 {
                 still_decrypts(&mut env, &mut a, b);
@@ -1540,7 +1652,12 @@ mod tests {
         for open in admitted {
             assert!(a.receive(parse(open), NOW).unwrap().reply);
         }
-        assert_eq!(a.receive(parse(refused), NOW).err(), Some(Error::Busy));
+        assert_eq!(
+            a.receive(parse(refused), NOW)
+                .err()
+                .map(|d| (d.error, d.reason)),
+            Some((Error::Busy, Discard::Busy))
+        );
         assert_eq!(a.by_peer[&b.keys.hash].len(), PER_PEER);
         let later = NOW + openings::INTERVAL;
         let open = b.send(&mut env, target, None, later).unwrap();
@@ -1574,6 +1691,66 @@ mod tests {
         a.receive(parse(&back), NOW).unwrap();
         a.expire(NOW + 601);
         assert!(a.tags.is_empty() && a.lru.first().is_none() && a.by_peer.is_empty());
+    }
+
+    #[test]
+    fn a_session_reports_its_opening_establishment_restart_and_expiry() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(43);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        let right = b.keys.hash;
+        know(&mut a, &b);
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        b.receive(parse(&open), NOW + 1).unwrap();
+        let reply = b.send(&mut env, a.keys.hash, None, NOW + 2).unwrap();
+        a.receive(parse(&reply), NOW + 3).unwrap();
+        let garlic = |c: &mut Crypto| -> Vec<Garlic> {
+            c.events
+                .take()
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::Garlic(g) => Some(g),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            garlic(&mut a),
+            [
+                Garlic::Opened { by: Side::Local },
+                Garlic::Established {
+                    by: Side::Local,
+                    ms: 3000
+                },
+            ]
+        );
+        assert_eq!(
+            garlic(&mut b),
+            [
+                Garlic::Opened { by: Side::Remote },
+                Garlic::Established {
+                    by: Side::Remote,
+                    ms: 1000
+                },
+            ]
+        );
+        // Silent past both bounds: the next send restarts.
+        let now = NOW + 3 + RESTART + 1;
+        a.send(&mut env, right, Some(b"\0\0\0\x04open"), now)
+            .unwrap();
+        assert_eq!(
+            garlic(&mut a),
+            [Garlic::Opened { by: Side::Local }, Garlic::Restarted]
+        );
+        // The new session goes unanswered and the old one runs out.
+        a.expire(now + 600 + 3);
+        let ended = garlic(&mut a);
+        assert!(ended.contains(&Garlic::Expired {
+            phase: SessionPhase::Opening
+        }));
+        assert!(ended.contains(&Garlic::Expired {
+            phase: SessionPhase::Active
+        }));
     }
 
     #[test]

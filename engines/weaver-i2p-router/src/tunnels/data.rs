@@ -224,9 +224,12 @@ impl Pool {
         for layer in &path.layers {
             layer.decrypt(body)?
         }
-        let owner = path.owner;
+        let (owner, slot) = (path.owner, path.slot);
         for fragment in tunnel::parse(body)? {
-            let Some(item) = self.fragments.assemble(&self.budget, id, now, fragment)? else {
+            let Some(item) = self
+                .fragments
+                .assemble(&self.budget, id, slot, now, fragment)?
+            else {
                 continue;
             };
             let joined;
@@ -240,7 +243,7 @@ impl Pool {
             };
             let msg = incoming.msg;
             if weaver_i2p_proto::i2np::expired(msg.expiration_ms, ms) {
-                return Err(Error::Message);
+                return Err(Error::Stale);
             }
             deliver(self, owner, id, msg, incoming);
         }

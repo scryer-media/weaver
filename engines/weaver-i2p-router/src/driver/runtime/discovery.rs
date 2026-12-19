@@ -16,6 +16,26 @@ const LOOKUPS: usize = 16;
 // One full round of answers waits to be fetched; more are dropped.
 pub(super) const WANTED: usize = MAX_ROUND * MAX_RESULTS;
 
+/// How long a router lookup waits for its answer.
+pub(super) const LOOKUP_WAIT: Duration = Duration::from_secs(20);
+
+/// A lookup that ended at `now`; it was sent `LOOKUP_WAIT` before
+/// `expires`.
+pub(super) fn lookup_ended(
+    kind: crate::events::LookupKind,
+    expires: Instant,
+    now: Instant,
+    result: crate::events::Lookup,
+) -> crate::events::Event {
+    let sent = expires.checked_sub(LOOKUP_WAIT).unwrap_or(now);
+    let ms = now.saturating_duration_since(sent).as_millis();
+    crate::events::Event::NetDb(crate::events::NetDb::LookupEnded {
+        kind,
+        ms: u32::try_from(ms).unwrap_or(u32::MAX),
+        result,
+    })
+}
+
 /// Exploratory lookups per round: 800 / known routers, 1 to 9, as i2pd.
 pub(super) fn rounds(known: usize) -> usize {
     (800 / known.max(1)).clamp(1, MAX_ROUND)
@@ -77,11 +97,17 @@ impl StateLoop {
             return Ok(());
         }
         let ms = tcp::wall(env)?;
-        self.lookups.retain(|_, (request, expires)| {
+        self.lookups.retain(|_, (request, expires, kind)| {
             if *expires > now {
                 return true;
             }
             let _ = a.directory.cancel_lookup(request);
+            env.emit(&lookup_ended(
+                *kind,
+                *expires,
+                now,
+                crate::events::Lookup::TimedOut,
+            ));
             false
         });
         let known = a.known();
@@ -168,8 +194,16 @@ impl StateLoop {
                 a.directory.queue_on(peer, local, target, id, ms, enqueue)
             };
             if let Ok(request) = queued {
+                let kind = if explore {
+                    crate::events::LookupKind::Exploratory
+                } else {
+                    crate::events::LookupKind::Router
+                };
                 self.lookups
-                    .insert(target, (request, now + Duration::from_secs(20)));
+                    .insert(target, (request, now + LOOKUP_WAIT, kind));
+                env.emit(&crate::events::Event::NetDb(
+                    crate::events::NetDb::LookupSent { kind },
+                ));
                 return true;
             }
         }
@@ -252,14 +286,12 @@ impl StateLoop {
                     false,
                 ),
             };
-            self.links.connecting.insert(
-                peer,
-                links::Dial {
-                    since: now,
-                    last,
-                    fallback: next.is_some(),
-                },
-            );
+            let dial = links::Dial {
+                since: now,
+                last,
+                fallback: next.is_some(),
+            };
+            self.links.dialing(peer, dial, first, env);
             if first == Kind::Ssu2 {
                 for net in hubs.iter_mut().flatten() {
                     if let Ok(id) = net.hub.start_connect(env, ri, None) {
@@ -270,23 +302,26 @@ impl StateLoop {
                         continue 'peers;
                     }
                 }
-                a.tcp
-                    .shared
-                    .metrics
-                    .dialed(Kind::Ssu2, next.is_some(), false);
+                dial.ended(
+                    Kind::Ssu2,
+                    crate::events::Dial::Failed(crate::events::LinkError::Unstarted),
+                    env,
+                );
                 if last {
                     self.links.connecting.remove(&peer);
                     self.links.failed(&a.owner.budget, peer, now);
                     continue;
                 }
                 // SSU2 could not start, so NTCP2 is this router's last try.
-                self.links.connecting.insert(
+                self.links.dialing(
                     peer,
                     links::Dial {
                         since: now,
                         last: true,
                         fallback: true,
                     },
+                    Kind::Ntcp2,
+                    env,
                 );
             }
             let tcp = a.tcp.clone();

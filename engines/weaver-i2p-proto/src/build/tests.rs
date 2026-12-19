@@ -244,11 +244,14 @@ fn a_refused_reply_reports_every_hops_code() {
         request
             .finish_with_replies(&message(kind, &payload), NOW * 1000, &mut replies)
             .err(),
-        Some(Error::Rejected { hop: 0, code: 30 })
+        Some(Error::Rejected {
+            hop: 0,
+            code: Code::Bandwidth
+        })
     );
     assert_eq!(
         replies.iter().collect::<Vec<_>>(),
-        [(0, 30), (1, 0), (2, 50)]
+        [(0, Code::Bandwidth), (1, Code::Agree), (2, Code::Critical)]
     );
     // A reply with a slot that fails to authenticate reports no codes.
     let (request, mut payload) = exchange_codes(OUT, 3, 4, &[30, 0, 50]);
@@ -277,7 +280,10 @@ fn validates_all_replies_before_honoring_rejection() {
     let (request, payload) = exchange(OUT, 3, 4, 20);
     assert_eq!(
         request.finish(&message(kind, &payload), NOW * 1000).err(),
-        Some(Error::Rejected { hop: 0, code: 20 })
+        Some(Error::Rejected {
+            hop: 0,
+            code: Code::Transient
+        })
     );
     let (request, mut payload) = exchange(OUT, 3, 4, 20);
     payload[1 + usize::from(request.hops[2].slot) * WIDTH + 217] ^= 1;

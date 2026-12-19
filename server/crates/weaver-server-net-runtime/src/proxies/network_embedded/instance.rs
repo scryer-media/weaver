@@ -212,8 +212,13 @@ impl Instance {
             return Err(unavailable());
         }
         let mut activation = Activation(Some(&sockets));
+        let events = Arc::new(router::events::Events::new());
         let control = configured
-            .serve_guarded(router::SystemEnv, signers, permit.clone())
+            .serve_guarded(
+                router::SystemEnv::new(events.clone()),
+                signers,
+                permit.clone(),
+            )
             .await
             .map_err(|e| {
                 *self.state.lock().expect("router state") = State::failure(&e);
@@ -242,6 +247,7 @@ impl Instance {
             applied: watch::Sender::new((config.limits.inbound_kib, config.limits.outbound_kib)),
             control: Some(control),
             discovering,
+            events,
             lifetime: watch::Sender::new(()),
             names: Arc::new(Mutex::new(names)),
             sockets,

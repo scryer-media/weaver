@@ -36,12 +36,10 @@ pub(crate) struct Links {
     resend_bytes: AtomicU64,
     handshake_resends: AtomicU64,
     handshake_resend_bytes: AtomicU64,
-    // Indexed by `dial_slot`.
-    dials: [AtomicU64; 8],
     tcp_framing: AtomicU64,
     udp_framing: AtomicU64,
     pub(crate) direct_directory: Totals,
-    pub(crate) unclassified: Totals,
+    pub(crate) unclassified: Unclassified,
     pub(crate) transit: Arc<Totals>,
 }
 impl Links {
@@ -67,27 +65,6 @@ impl Links {
             self.handshake_resends.load(Relaxed),
             self.handshake_resend_bytes.load(Relaxed),
         )
-    }
-    /// A dial on `transport` ended. `fallback` is a dial made after the
-    /// other transport failed.
-    pub(crate) fn dialed(&self, transport: crate::directory::Transport, fallback: bool, ok: bool) {
-        self.dials[dial_slot(transport, fallback, ok)].fetch_add(1, Relaxed);
-    }
-    pub(crate) fn dials(&self) -> Dials {
-        use crate::directory::Transport;
-        let read = |transport| {
-            let at = |fallback, ok| self.dials[dial_slot(transport, fallback, ok)].load(Relaxed);
-            DialOutcomes {
-                first_succeeded: at(false, true),
-                first_failed: at(false, false),
-                fallback_succeeded: at(true, true),
-                fallback_failed: at(true, false),
-            }
-        };
-        Dials {
-            ntcp2: read(Transport::Ntcp2),
-            ssu2: read(Transport::Ssu2),
-        }
     }
     // Count bytes added by sealing at the frame boundary, even when a
     // later write fails. Never infer overhead from unrelated wire totals.
@@ -235,7 +212,13 @@ impl IssueReason {
             },
             Failure::Envelope(Su3::Expired) => Self::Expired,
             Failure::Envelope(Su3::WrongSigner) => Self::WrongSigner,
-            Failure::Envelope(_) => Self::InvalidEnvelope,
+            Failure::Envelope(
+                Su3::TooLarge
+                | Su3::InvalidHeader
+                | Su3::InvalidLength
+                | Su3::InvalidSignature
+                | Su3::InvalidTimestamp,
+            ) => Self::InvalidEnvelope,
             Failure::Archive => Self::InvalidArchive,
             Failure::Limit => Self::Limit,
             Failure::Empty => Self::Empty,
@@ -368,6 +351,245 @@ impl Drops {
     }
 }
 
+/// Why an SSU2 message that arrived in fragments was dropped before it was
+/// whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ssu2Discard {
+    /// Its fragments did not all arrive within the reassembly age.
+    Expired,
+    /// Its session had too many partial messages, and it was the oldest.
+    Displaced,
+    /// The shared reassembly memory was full, and it was the oldest.
+    Memory,
+    /// A fragment conflicted with the others, or the joined message was
+    /// not a valid one.
+    Invalid,
+}
+
+impl Ssu2Discard {
+    pub const ALL: [Self; 4] = [Self::Expired, Self::Displaced, Self::Memory, Self::Invalid];
+}
+
+/// Dropped SSU2 fragmented messages, by reason.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Ssu2Discards([u64; Ssu2Discard::ALL.len()]);
+
+impl From<[u64; Ssu2Discard::ALL.len()]> for Ssu2Discards {
+    /// Counts in the order of [`Ssu2Discard::ALL`].
+    fn from(counts: [u64; Ssu2Discard::ALL.len()]) -> Self {
+        Self(counts)
+    }
+}
+
+impl Ssu2Discards {
+    pub fn get(&self, reason: Ssu2Discard) -> u64 {
+        self.0[reason as usize]
+    }
+}
+
+/// The I2NP type of an expired partial message's first fragment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstFragment {
+    /// The first fragment never arrived.
+    Missing,
+    Garlic,
+    Data,
+    DeliveryStatus,
+    DatabaseStore,
+    DatabaseLookup,
+    DatabaseSearchReply,
+    /// A tunnel build request or reply of any form.
+    TunnelBuild,
+    TunnelData,
+    TunnelGateway,
+    Other,
+}
+
+impl FirstFragment {
+    pub const ALL: [Self; 11] = [
+        Self::Missing,
+        Self::Garlic,
+        Self::Data,
+        Self::DeliveryStatus,
+        Self::DatabaseStore,
+        Self::DatabaseLookup,
+        Self::DatabaseSearchReply,
+        Self::TunnelBuild,
+        Self::TunnelData,
+        Self::TunnelGateway,
+        Self::Other,
+    ];
+
+    /// From the first byte of the fragment: the I2NP type.
+    pub(crate) fn of(kind: Option<u8>) -> Self {
+        match kind {
+            Some(1) => Self::DatabaseStore,
+            Some(2) => Self::DatabaseLookup,
+            Some(3) => Self::DatabaseSearchReply,
+            Some(10) => Self::DeliveryStatus,
+            Some(11) => Self::Garlic,
+            Some(18) => Self::TunnelData,
+            Some(19) => Self::TunnelGateway,
+            Some(20) => Self::Data,
+            Some(21..=26) => Self::TunnelBuild,
+            Some(_) | None => Self::Other,
+        }
+    }
+}
+
+/// Inbound tunnel indexes with their own label; the rest count in the last.
+pub const EXPIRY_SLOTS: usize = crate::tunnels::SLOTS as usize + 1;
+
+/// Partial inbound messages that expired, by the type of their first
+/// fragment and by inbound tunnel index.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct FragmentExpiries {
+    by_first: [u64; FirstFragment::ALL.len()],
+    by_slot: [u64; EXPIRY_SLOTS],
+}
+
+impl From<([u64; FirstFragment::ALL.len()], [u64; EXPIRY_SLOTS])> for FragmentExpiries {
+    /// Counts in the order of [`FirstFragment::ALL`], then by index.
+    fn from((by_first, by_slot): ([u64; FirstFragment::ALL.len()], [u64; EXPIRY_SLOTS])) -> Self {
+        Self { by_first, by_slot }
+    }
+}
+
+impl FragmentExpiries {
+    pub(crate) fn add(&mut self, first: FirstFragment, slot: u8) {
+        let n = &mut self.by_first[first as usize];
+        *n = n.saturating_add(1);
+        let n = &mut self.by_slot[usize::from(slot).min(EXPIRY_SLOTS - 1)];
+        *n = n.saturating_add(1);
+    }
+    pub fn first(&self, first: FirstFragment) -> u64 {
+        self.by_first[first as usize]
+    }
+    /// Index `EXPIRY_SLOTS - 1` holds every tunnel past the labelled ones.
+    pub fn slot(&self, slot: usize) -> u64 {
+        self.by_slot[slot]
+    }
+}
+
+/// Why an inbound message that no other purpose claimed was discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discard {
+    /// It could not be parsed at the layer that received it.
+    Malformed,
+    /// The message, or a clove inside it, was past its expiry.
+    Expired,
+    /// Tunnel data for a tunnel this router neither ends nor relays.
+    UnknownTunnel,
+    /// It came through one of this router's inbound tunnels after the
+    /// tunnel, or its address's use of it, had ended.
+    EndedTunnel,
+    /// It belonged to another address, carried a clove for another
+    /// destination, or named this destination as its sender.
+    NotForUs,
+    /// Garlic whose tag no session holds, and that no new-session key opens.
+    NoSession,
+    /// Garlic whose tag a session holds, that the session could not open.
+    SessionFailed,
+    /// A repeated tunnel packet or new-session message.
+    Replayed,
+    /// No session or lease set named the sender.
+    UnknownSender,
+    /// A lease set it carried failed verification or did not match its
+    /// session.
+    LeaseSet,
+    /// A message or clove type this router does not take there.
+    Unexpected,
+    /// A lookup, verification or publication reply that fits no request.
+    Reply,
+    /// Garlic sent over a link that was not a build request this router
+    /// could take.
+    Build,
+    /// A capacity or rate limit.
+    Busy,
+    /// The router or the address was stopping.
+    Stopped,
+}
+
+impl Discard {
+    pub const ALL: [Self; 15] = [
+        Self::Malformed,
+        Self::Expired,
+        Self::UnknownTunnel,
+        Self::EndedTunnel,
+        Self::NotForUs,
+        Self::NoSession,
+        Self::SessionFailed,
+        Self::Replayed,
+        Self::UnknownSender,
+        Self::LeaseSet,
+        Self::Unexpected,
+        Self::Reply,
+        Self::Build,
+        Self::Busy,
+        Self::Stopped,
+    ];
+}
+
+/// Discarded messages and their bytes, by reason.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Discards {
+    messages: [u64; Discard::ALL.len()],
+    bytes: [u64; Discard::ALL.len()],
+}
+
+impl From<[[u64; Discard::ALL.len()]; 2]> for Discards {
+    /// Message counts, then byte counts, in the order of [`Discard::ALL`].
+    fn from([messages, bytes]: [[u64; Discard::ALL.len()]; 2]) -> Self {
+        Self { messages, bytes }
+    }
+}
+
+impl Discards {
+    pub fn messages(&self, reason: Discard) -> u64 {
+        self.messages[reason as usize]
+    }
+    pub fn bytes(&self, reason: Discard) -> u64 {
+        self.bytes[reason as usize]
+    }
+    pub(crate) fn merged(mut self, other: &Self) -> Self {
+        for (n, m) in self.messages.iter_mut().zip(other.messages) {
+            *n = n.saturating_add(m);
+        }
+        for (n, m) in self.bytes.iter_mut().zip(other.bytes) {
+            *n = n.saturating_add(m);
+        }
+        self
+    }
+}
+
+/// Totals for messages no other purpose claimed. Each discard names why.
+#[derive(Default)]
+pub(crate) struct Unclassified {
+    totals: Totals,
+    messages: [AtomicU64; Discard::ALL.len()],
+    bytes: [AtomicU64; Discard::ALL.len()],
+}
+
+impl Unclassified {
+    pub(crate) fn received(&self, n: usize) {
+        self.totals.received(n);
+    }
+    pub(crate) fn discarded(&self, reason: Discard, n: usize) {
+        self.totals.discarded(n);
+        self.messages[reason as usize].fetch_add(1, Relaxed);
+        self.bytes[reason as usize].fetch_add(n as u64, Relaxed);
+    }
+    pub(crate) fn read(&self) -> MessageBytes {
+        self.totals.read()
+    }
+    pub(crate) fn discards(&self) -> Discards {
+        Discards {
+            messages: std::array::from_fn(|i| self.messages[i].load(Relaxed)),
+            bytes: std::array::from_fn(|i| self.bytes[i].load(Relaxed)),
+        }
+    }
+}
+
 /// Hops that refused a tunnel build, by the class of their refusal.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct BuildRefusals {
@@ -388,23 +610,6 @@ impl BuildRefusals {
         };
         *n = n.saturating_add(1);
     }
-}
-
-/// How the dials on one transport ended.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct DialOutcomes {
-    /// A router's first dial in a pass, on this transport.
-    pub first_succeeded: u64,
-    pub first_failed: u64,
-    /// The dial on this transport after the other one failed.
-    pub fallback_succeeded: u64,
-    pub fallback_failed: u64,
-}
-
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Dials {
-    pub ntcp2: DialOutcomes,
-    pub ssu2: DialOutcomes,
 }
 
 /// What a destination's lease set lookups and publications came to.
@@ -449,6 +654,7 @@ pub(super) struct Progress {
     pub refusals: BuildRefusals,
     /// Hops a refusal sent on leave, or whose leave it lengthened.
     pub leaves: u64,
+    pub deltas: super::deltas::Deltas,
 }
 
 impl Progress {
@@ -646,14 +852,6 @@ impl Totals {
     }
 }
 
-fn dial_slot(transport: crate::directory::Transport, fallback: bool, ok: bool) -> usize {
-    let transport = match transport {
-        crate::directory::Transport::Ntcp2 => 0,
-        crate::directory::Transport::Ssu2 => 4,
-    };
-    transport + usize::from(fallback) * 2 + usize::from(ok)
-}
-
 /// One step of a lease set lookup or publication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LeaseEvent {
@@ -734,8 +932,9 @@ pub struct StreamEvents {
 pub(crate) struct AddressBytes {
     pub(crate) streams: Totals,
     pub(crate) directory: Totals,
-    pub(crate) unclassified: Totals,
+    pub(crate) unclassified: Unclassified,
     stream_resend_bytes: AtomicU64,
+    drained_bytes: AtomicU64,
     // Indexed by `LeaseEvent`.
     lease_sets: [AtomicU64; 12],
     // Indexed by `StreamEvent`.
@@ -800,6 +999,13 @@ impl AddressBytes {
     }
     pub(crate) fn stream_resend(&self, bytes: usize) {
         self.stream_resend_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+    /// A message that arrived on an inbound tunnel kept only to drain.
+    pub(crate) fn drained(&self, bytes: usize) {
+        self.drained_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+    pub(crate) fn drained_bytes(&self) -> u64 {
+        self.drained_bytes.load(Relaxed)
     }
     pub(crate) fn stream_resend_bytes(&self) -> u64 {
         self.stream_resend_bytes.load(Relaxed)

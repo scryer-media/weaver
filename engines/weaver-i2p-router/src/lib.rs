@@ -21,6 +21,7 @@ pub mod bootstrap;
 pub mod budget;
 pub(crate) mod directory;
 pub mod driver;
+pub mod events;
 pub mod names;
 pub(crate) mod ports;
 pub mod recovery;
@@ -47,7 +48,7 @@ pub(crate) mod sim;
 pub use ports::{
     BoxFuture,
     bootstrap::{Bootstrap, BootstrapError, SourceId},
-    env::Env,
+    env::{Env, RandomUnavailable},
     net::{
         AcceptError, AddressSource, ByteStream, Capabilities, Datagrams, Family, FamilyCaps,
         Generation, Listener, MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,

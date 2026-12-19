@@ -21,7 +21,7 @@ def command(pipe, action):
     code = ("import sys, types\npeer = sys.modules['peer'] = types.ModuleType('peer')\n"
             f"exec({support!r}, peer.__dict__)\n"
             + (lab.HERE / "compare_sidecar.py").read_text())
-    args = ["podman", "exec", "-i"]
+    args = [lab.ENGINE, "exec", "-i"]
     if os.environ.get("WEAVER_I2P_TRACE_WAVES") == "1":
         args.extend(["--env", "WEAVER_I2P_TRACE_WAVES=1"])
     args.extend([pipe, "python3", "-B", "-u", "-c", code, action])
@@ -305,6 +305,6 @@ if __name__ == "__main__":
     elif action == "shared":
         shared(ids["pipe"])
     elif action in sessions:
-        os.execvp("podman", command(ids["pipe"], action))
+        os.execvp(lab.ENGINE, command(ids["pipe"], action))
     else:
         measure(action, ids.get(action))

@@ -208,15 +208,21 @@ impl Request {
         key
     }
 
-    /// Code 0 requests acceptance, 30 refuses. Supply fresh random padding.
-    /// Without a capacity estimate, refuse a required bandwidth minimum.
-    pub fn respond(self, code: u8, padding: &[u8; 199], now_ms: u64) -> Result<Forward, Error> {
+    /// `Agree` requests acceptance, `Bandwidth` refuses. Supply fresh
+    /// random padding. Without a capacity estimate, refuse a required
+    /// bandwidth minimum.
+    pub fn respond(
+        self,
+        code: super::Code,
+        padding: &[u8; 199],
+        now_ms: u64,
+    ) -> Result<Forward, Error> {
         self.respond_with_bandwidth(code, padding, now_ms, 0)
     }
 
     pub fn respond_with_bandwidth(
         mut self,
-        code: u8,
+        code: super::Code,
         padding: &[u8; 199],
         now_ms: u64,
         available_kbps: u32,
@@ -224,11 +230,12 @@ impl Request {
         if now_ms > self.deadline {
             return Err(Error::Expired);
         }
-        if !matches!(code, 0 | 30) {
+        if !matches!(code, super::Code::Agree | super::Code::Bandwidth) {
             return Err(Error::InvalidReply);
         }
-        let accept =
-            code == 0 && self.supported && self.bandwidth.minimum.unwrap_or(0) <= available_kbps;
+        let accept = code == super::Code::Agree
+            && self.supported
+            && self.bandwidth.minimum.unwrap_or(0) <= available_kbps;
         let mut reply = Zeroizing::new(Vec::with_capacity(self.onion.width()));
         if accept && let Some(offer) = self.bandwidth.offer(available_kbps).filter(|&v| v > 0) {
             options::encode(&mut reply, &[(b'b', offer)]);

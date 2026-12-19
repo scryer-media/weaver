@@ -3,7 +3,8 @@
 
 use super::{catalog as f, encode::Encoder};
 use weaver_server_core::proxies::network_metrics::i2p::{
-    Class, DialOutcomes, DropReason, FIRST_ANSWER_BOUNDS, Reason, Snapshot, State,
+    Class, Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, Reason, Snapshot,
+    Ssu2Discard, State,
 };
 
 // Derive the full label set and the exhaustive match together. A new router
@@ -35,7 +36,15 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     });
     let reason = match *state {
         State::Blocked(reason) => Some(reason),
-        _ => None,
+        State::Off
+        | State::Idle
+        | State::Bootstrapping
+        | State::Connecting
+        | State::Building
+        | State::Ready
+        | State::Degraded
+        | State::RouteDown
+        | State::Stopping => None,
     };
     indicator!(out, &f::I2P_BLOCKED_REASON, "reason", reason, {
         Reason::NeedsSources => "needs_sources",
@@ -50,6 +59,22 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     let Some(d) = diagnostics else { return };
     out.sample(&f::I2P_KNOWN_ROUTERS, &[], d.known_routers);
     out.sample(&f::I2P_CURRENT_ROUTERS, &[], d.current_routers);
+    out.sample(&f::I2P_FLOODFILLS, &[("window", "all")], d.floodfills);
+    out.sample(
+        &f::I2P_FLOODFILLS,
+        &[("window", "current")],
+        d.current_floodfills,
+    );
+    out.sample(
+        &f::I2P_SELECTION_CUTOFF,
+        &[("list", "hops")],
+        d.hop_cutoff_ms / 1000,
+    );
+    out.sample(
+        &f::I2P_SELECTION_CUTOFF,
+        &[("list", "floodfills")],
+        d.floodfill_cutoff_ms / 1000,
+    );
     out.sample(&f::I2P_LINKS, &[("transport", "tcp")], d.tcp_links);
     out.sample(&f::I2P_LINKS, &[("transport", "udp")], d.udp_links);
     out.sample(
@@ -114,29 +139,49 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
             d.drops.get(reason),
         );
     }
-    for (transport, dials) in [("ntcp2", &d.dials.ntcp2), ("ssu2", &d.dials.ssu2)] {
-        let DialOutcomes {
-            first_succeeded,
-            first_failed,
-            fallback_succeeded,
-            fallback_failed,
-        } = *dials;
-        for (attempt, result, count) in [
-            ("first", "success", first_succeeded),
-            ("first", "failed", first_failed),
-            ("fallback", "success", fallback_succeeded),
-            ("fallback", "failed", fallback_failed),
-        ] {
-            out.sample(
-                &f::I2P_DIALS,
-                &[
-                    ("transport", transport),
-                    ("attempt", attempt),
-                    ("result", result),
-                ],
-                count,
-            );
-        }
+    for first in FirstFragment::ALL {
+        let label = match first {
+            FirstFragment::Missing => "missing",
+            FirstFragment::Garlic => "garlic",
+            FirstFragment::Data => "data",
+            FirstFragment::DeliveryStatus => "delivery_status",
+            FirstFragment::DatabaseStore => "database_store",
+            FirstFragment::DatabaseLookup => "database_lookup",
+            FirstFragment::DatabaseSearchReply => "database_search_reply",
+            FirstFragment::TunnelBuild => "tunnel_build",
+            FirstFragment::TunnelData => "tunnel_data",
+            FirstFragment::TunnelGateway => "tunnel_gateway",
+            FirstFragment::Other => "other",
+        };
+        out.sample(
+            &f::I2P_FRAGMENT_EXPIRIES_BY_FIRST,
+            &[("first", label)],
+            d.fragment_expiries.first(first),
+        );
+    }
+    const TUNNELS: [&str; EXPIRY_SLOTS] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+        "other",
+    ];
+    for (slot, label) in TUNNELS.into_iter().enumerate() {
+        out.sample(
+            &f::I2P_FRAGMENT_EXPIRIES_BY_TUNNEL,
+            &[("tunnel", label)],
+            d.fragment_expiries.slot(slot),
+        );
+    }
+    for reason in Ssu2Discard::ALL {
+        let label = match reason {
+            Ssu2Discard::Expired => "expired",
+            Ssu2Discard::Displaced => "displaced",
+            Ssu2Discard::Memory => "memory",
+            Ssu2Discard::Invalid => "invalid",
+        };
+        out.sample(
+            &f::I2P_SSU2_FRAGMENT_DISCARDS,
+            &[("reason", label)],
+            d.ssu2_discards.get(reason),
+        );
     }
     out.sample(&f::I2P_MAINTENANCE_WAKEUPS, &[], d.maintenance_wakeups);
 
@@ -168,6 +213,36 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         out.sample(&f::I2P_MESSAGE_QUEUED_BYTES, &labels, bytes.queued);
         out.sample(&f::I2P_MESSAGE_RECEIVED_BYTES, &labels, bytes.received);
         out.sample(&f::I2P_MESSAGE_DISCARDED_BYTES, &labels, bytes.discarded);
+    }
+    for reason in Discard::ALL {
+        let label = match reason {
+            Discard::Malformed => "malformed",
+            Discard::Expired => "expired",
+            Discard::UnknownTunnel => "unknown_tunnel",
+            Discard::EndedTunnel => "ended_tunnel",
+            Discard::NotForUs => "not_for_us",
+            Discard::NoSession => "no_session",
+            Discard::SessionFailed => "session_failed",
+            Discard::Replayed => "replayed",
+            Discard::UnknownSender => "unknown_sender",
+            Discard::LeaseSet => "lease_set",
+            Discard::Unexpected => "unexpected",
+            Discard::Reply => "reply",
+            Discard::Build => "build",
+            Discard::Busy => "busy",
+            Discard::Stopped => "stopped",
+        };
+        let labels = [("reason", label)];
+        out.sample(
+            &f::I2P_UNCLASSIFIED_DISCARDS,
+            &labels,
+            d.discards.messages(reason),
+        );
+        out.sample(
+            &f::I2P_UNCLASSIFIED_DISCARD_BYTES,
+            &labels,
+            d.discards.bytes(reason),
+        );
     }
 
     let builds = &d.builds;

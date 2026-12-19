@@ -32,6 +32,7 @@ use crate::{
     tcp::{self, Shared, Tcp},
 };
 use std::{future::poll_fn, net::SocketAddr, sync::Arc, time::Duration};
+use weaver_i2p_proto::termination::Termination;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -53,8 +54,8 @@ pub enum Error {
     Negotiation(#[from] weaver_i2p_proto::ssu2::handshake::Error),
     #[error(transparent)]
     Data(#[from] data::Error),
-    #[error("SSU2 peer closed the link ({0})")]
-    Closed(u8),
+    #[error("SSU2 peer closed the link ({0:?})")]
+    Closed(Termination),
     #[error("SSU2 handshake expired")]
     Expired,
     #[error("SSU2 link idle")]
@@ -74,18 +75,18 @@ impl Error {
     /// this error (SSU2 spec, Termination block). None when nothing may be
     /// sent: the socket or route is gone, or the peer already confirmed
     /// our Termination.
-    fn termination(&self) -> Option<u8> {
+    fn termination(&self) -> Option<Termination> {
         match self {
-            Self::Socket | Self::Send | Self::Route | Self::Closed(1) => None,
-            Self::Closed(_) => Some(1),
-            Self::Idle => Some(2),
-            Self::Shutdown => Some(3),
-            Self::Data(data::Error::Timeout) => Some(14),
-            Self::Data(data::Error::Block | data::Error::Message) => Some(10),
+            Self::Socket | Self::Send | Self::Route | Self::Closed(Termination::Received) => None,
+            Self::Closed(_) => Some(Termination::Received),
+            Self::Idle => Some(Termination::Idle),
+            Self::Shutdown => Some(Termination::Shutdown),
+            Self::Data(data::Error::Timeout) => Some(Termination::Timeout),
+            Self::Data(data::Error::Block | data::Error::Message) => Some(Termination::Payload),
             Self::Full
             | Self::Budget(_)
-            | Self::Data(data::Error::Full | data::Error::Budget(_)) => Some(19),
-            Self::Replaced => Some(22),
+            | Self::Data(data::Error::Full | data::Error::Budget(_)) => Some(Termination::Limits),
+            Self::Replaced => Some(Termination::Replaced),
             Self::Address
             | Self::Packet
             | Self::Handshake
@@ -93,7 +94,7 @@ impl Error {
             | Self::Expired
             | Self::Worker
             | Self::Data(data::Error::Limit | data::Error::Exhausted | data::Error::Replay) => {
-                Some(0)
+                Some(Termination::Normal)
             }
         }
     }

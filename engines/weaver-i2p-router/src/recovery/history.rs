@@ -84,14 +84,24 @@ const RECENT: Duration = Duration::from_secs(330);
 const LONGEST: Duration = Duration::from_secs(4400);
 
 impl Decline {
-    /// The class of a refusal's reply code.
-    pub fn of(code: u8) -> Self {
-        match code {
-            0..TRANSIENT_CODE => Self::Probabilistic,
-            TRANSIENT_CODE..BANDWIDTH_CODE => Self::Transient,
-            BANDWIDTH_CODE..CRITICAL_CODE => Self::Bandwidth,
-            CRITICAL_CODE..=u8::MAX => Self::Critical,
-        }
+    /// The class of a reply code, None for an agreement. An unnamed code
+    /// takes the class of the range it falls in, as Java's
+    /// `TunnelHistory` does.
+    pub fn of(code: build::Code) -> Option<Self> {
+        use build::Code;
+        Some(match code {
+            Code::Agree => return None,
+            Code::Probabilistic => Self::Probabilistic,
+            Code::Transient => Self::Transient,
+            Code::Bandwidth => Self::Bandwidth,
+            Code::Critical => Self::Critical,
+            Code::Unknown(code) => match code {
+                0..TRANSIENT_CODE => Self::Probabilistic,
+                TRANSIENT_CODE..BANDWIDTH_CODE => Self::Transient,
+                BANDWIDTH_CODE..CRITICAL_CODE => Self::Bandwidth,
+                CRITICAL_CODE..=u8::MAX => Self::Critical,
+            },
+        })
     }
 
     /// How long selection leaves the hop out after the `streak`th refusal
@@ -125,7 +135,7 @@ impl Replies {
         };
         for ((index, code), slot) in codes.iter().zip(&mut replies.hops) {
             let Some(&hash) = path.get(index) else { break };
-            *slot = (hash, (code != 0).then(|| Decline::of(code)));
+            *slot = (hash, Decline::of(code));
             replies.len += 1;
         }
         replies
@@ -487,7 +497,11 @@ mod tests {
             (50..=255, Critical),
         ] {
             for code in codes {
-                assert_eq!(Decline::of(code), class, "{code}");
+                assert_eq!(
+                    Decline::of(build::Code::from_wire(code)),
+                    Some(class),
+                    "{code}"
+                );
             }
         }
         let secs = |class: Decline, streak| class.leave(streak).as_secs();
@@ -550,7 +564,11 @@ mod tests {
     #[test]
     fn every_hop_of_a_refused_reply_counts_each_refuser_on_its_own_leave() {
         let [first, second, third] = [1, 2, 3].map(|n| RouterHash::new([n; 32]));
-        let codes = build::Replies::from_codes(&[30, 0, 50]);
+        let codes = build::Replies::from_codes(&[
+            build::Code::Bandwidth,
+            build::Code::Agree,
+            build::Code::Critical,
+        ]);
         let replies = Replies::of(&[first, second, third], &codes);
         assert_eq!(
             replies.iter().collect::<Vec<_>>(),

@@ -443,14 +443,14 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
             right,
             &[Block::Termination {
                 received: 0,
-                reason: 4,
+                reason: weaver_i2p_proto::termination::Termination::DataAead,
                 data: &[],
             }],
         )
         .unwrap();
     b.hub.flush(&mut b.env).await.unwrap();
     assert!(
-        matches!(a.hub.next(&mut a.env).await,Ok(Event::Ended{id,reason:Error::Closed(4)}) if id==left)
+        matches!(a.hub.next(&mut a.env).await,Ok(Event::Ended{id,reason:Error::Closed(weaver_i2p_proto::termination::Termination::DataAead)}) if id==left)
     );
     assert!(a.hub.id(b.info.hash()).is_none());
 }
@@ -485,18 +485,18 @@ async fn a_received_termination_is_answered_with_termination_received() {
             right,
             &[Block::Termination {
                 received: 0,
-                reason: 0,
+                reason: weaver_i2p_proto::termination::Termination::Normal,
                 data: &[],
             }],
         )
         .unwrap();
     b.hub.flush(&mut b.env).await.unwrap();
     assert!(
-        matches!(a.hub.next(&mut a.env).await, Ok(Event::Ended { id, reason: Error::Closed(0) }) if id == left)
+        matches!(a.hub.next(&mut a.env).await, Ok(Event::Ended { id, reason: Error::Closed(weaver_i2p_proto::termination::Termination::Normal) }) if id == left)
     );
     a.hub.flush(&mut a.env).await.unwrap();
     assert!(
-        matches!(b.hub.next(&mut b.env).await, Ok(Event::Ended { id, reason: Error::Closed(1) }) if id == right)
+        matches!(b.hub.next(&mut b.env).await, Ok(Event::Ended { id, reason: Error::Closed(weaver_i2p_proto::termination::Termination::Received) }) if id == right)
     );
     // "Termination received" is not answered.
     b.hub.flush(&mut b.env).await.unwrap();
@@ -748,7 +748,7 @@ async fn shutdown_tells_every_peer_the_router_stopped() {
         matches!(a.hub.next(&mut a.env).await, Ok(Event::Ended { id, reason: Error::Shutdown }) if id == left)
     );
     assert!(
-        matches!(b.hub.next(&mut b.env).await, Ok(Event::Ended { id, reason: Error::Closed(3) }) if id == right)
+        matches!(b.hub.next(&mut b.env).await, Ok(Event::Ended { id, reason: Error::Closed(weaver_i2p_proto::termination::Termination::Shutdown) }) if id == right)
     );
 }
 

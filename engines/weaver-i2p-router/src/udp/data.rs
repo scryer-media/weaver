@@ -315,7 +315,11 @@ impl Data {
 
     /// The link's last packet: an ACK of what was received, then a
     /// Termination with `reason`. It elicits no ACK and is never resent.
-    pub fn terminate(&mut self, reason: u8, now: Instant) -> Result<Output> {
+    pub fn terminate(
+        &mut self,
+        reason: weaver_i2p_proto::termination::Termination,
+        now: Instant,
+    ) -> Result<Output> {
         let charge = self.scratch()?;
         let received = self.receive.received();
         let end = packet::encode(&[Block::Termination {

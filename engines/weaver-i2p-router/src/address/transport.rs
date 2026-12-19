@@ -140,6 +140,7 @@ impl Requests {
             retries: VecDeque::new(),
             ready: VecDeque::new(),
             prefer_fresh: false,
+            events: crate::events::Outbox::default(),
         })
     }
 }
@@ -164,6 +165,8 @@ struct Attempt {
     tries: u8,
     until: Instant,
     answers: Answers,
+    /// Why a store goes out; lookups ignore it.
+    trigger: crate::events::Trigger,
 }
 
 /// What the floodfills asked for one lookup said, for its failure cause.
@@ -197,6 +200,7 @@ impl Attempt {
             tries: 0,
             until: now + LOOKUP_TIMEOUT,
             answers: Answers::default(),
+            trigger: crate::events::Trigger::Paths,
         }
     }
 }
@@ -218,6 +222,7 @@ struct Batch {
 
 struct Publication {
     tokens: Vec<(u32, TunnelId)>,
+    sent: Instant,
     until: Instant,
     attempt: Attempt,
     // Drawn with the stores: the acknowledgement path has no randomness.
@@ -228,6 +233,8 @@ struct Publication {
 /// sent it. Only the exact signed record counts as held.
 struct Verify {
     revision: u64,
+    /// When the store it verifies went out.
+    sent: Instant,
     record: Bytes,
     stored: Vec<RouterHash>,
     at: Instant,
@@ -297,6 +304,16 @@ impl Backlog {
     }
 }
 
+use crate::events::LeaseSet;
+
+fn lease_event(event: LeaseSet) -> crate::events::Event {
+    crate::events::Event::Lease(event)
+}
+
+fn millis(elapsed: Duration) -> u32 {
+    u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX)
+}
+
 pub struct Transport {
     counts: Arc<crate::driver::metrics::AddressBytes>,
     port: Port,
@@ -326,6 +343,7 @@ pub struct Transport {
     retries: VecDeque<(Instant, Attempt)>,
     ready: VecDeque<Attempt>,
     prefer_fresh: bool,
+    events: crate::events::Outbox,
 }
 
 pub struct Outgoing {
@@ -670,7 +688,10 @@ impl Transport {
         if self.published.as_ref().is_some_and(|p| p.until <= now) {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::PublishUnconfirmed, 1);
-            self.ready.push_back(self.published.take().unwrap().attempt);
+            self.events.emit(lease_event(LeaseSet::Unconfirmed));
+            let mut attempt = self.published.take().unwrap().attempt;
+            attempt.trigger = crate::events::Trigger::Unconfirmed;
+            self.ready.push_back(attempt);
         }
         if self
             .verify
@@ -792,6 +813,19 @@ impl Transport {
     }
 
     pub fn try_next(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+    ) -> Result<Option<Outgoing>> {
+        // Events from timers that ran since the last call.
+        self.events.flush(env);
+        let next = self.try_next_one(pool, dir, env);
+        self.events.flush(env);
+        next
+    }
+
+    fn try_next_one(
         &mut self,
         pool: &Pool,
         dir: &mut Directory,
@@ -921,6 +955,7 @@ impl Transport {
         msg: Message<'_>,
     ) -> Result<()> {
         self.receive_packet(env, owner, id, msg, None, None)
+            .map_err(Error::from)
     }
 
     pub(crate) fn receive_packet(
@@ -931,38 +966,62 @@ impl Transport {
         msg: Message<'_>,
         incoming: Option<Incoming<'_>>,
         backlog: Option<&mut Backlog>,
-    ) -> Result<()> {
-        self.route.check()?;
-        if self.owner() != owner
-            || !(self.inbound.contains(&id)
-                || (msg.kind == MessageType::Garlic
-                    && self
-                        .draining
-                        .iter()
-                        .any(|&(old, end)| old == id && env.now() < end)))
-        {
-            return Err(Error::Unreachable);
+    ) -> std::result::Result<(), Dropped> {
+        let result = self.receive_one(env, owner, id, msg, incoming, backlog);
+        self.events.flush(env);
+        result
+    }
+
+    fn receive_one(
+        &mut self,
+        env: &impl Env,
+        owner: Owner,
+        id: TunnelId,
+        msg: Message<'_>,
+        incoming: Option<Incoming<'_>>,
+        backlog: Option<&mut Backlog>,
+    ) -> std::result::Result<(), Dropped> {
+        self.route.check().because(Discard::Stopped)?;
+        if self.owner() != owner {
+            return Err(Dropped::new(Discard::NotForUs));
         }
-        let now = seconds(env)?;
+        if !(self.inbound.contains(&id)
+            || (msg.kind == MessageType::Garlic
+                && self
+                    .draining
+                    .iter()
+                    .any(|&(old, end)| old == id && env.now() < end)))
+        {
+            return Err(Dropped::new(Discard::EndedTunnel));
+        }
+        if !self.inbound.contains(&id) {
+            self.counts
+                .drained(msg.payload.len() + Header::Standard.size());
+        }
+        let now = seconds(env).because(Discard::Stopped)?;
         if expired(msg.expiration_ms, u64::from(now) * 1000) {
-            return Err(Error::Unreachable);
+            return Err(Dropped::new(Discard::Expired));
         }
         if msg.kind == MessageType::DeliveryStatus {
-            let published = self.published.as_ref().ok_or(Error::Unreachable)?;
+            let published = self.published.as_ref().because(Discard::Reply)?;
             if published.until <= env.now()
                 || msg.payload.len() != 12
                 || !published.tokens.iter().any(|(token, path)| {
                     id == *path && msg.payload.starts_with(&token.to_be_bytes())
                 })
             {
-                return Err(Error::Unreachable);
+                return Err(Dropped::new(Discard::Reply));
             }
-            self.port.published()?;
+            self.port.published().because(Discard::Reply)?;
             let publication = self.published.take().unwrap();
             self.acknowledged = true;
             if let Out::Store(revision, Some(record)) = publication.attempt.item {
+                self.events.emit(lease_event(LeaseSet::Confirmed {
+                    ms: millis(env.now().saturating_duration_since(publication.sent)),
+                }));
                 self.verify = Some(Verify {
                     revision,
+                    sent: publication.sent,
                     record,
                     stored: publication.attempt.tried,
                     at: env.now() + VERIFY_AFTER + publication.jitter,
@@ -977,12 +1036,12 @@ impl Transport {
             return Ok(());
         }
         if msg.kind != MessageType::Garlic {
-            return Err(Error::Unreachable);
+            return Err(Dropped::new(Discard::Unexpected));
         }
         let tag: [u8; 8] = msg
             .payload
             .get(4..12)
-            .ok_or(Error::Unreachable)?
+            .because(Discard::Malformed)?
             .try_into()
             .unwrap();
         if self
@@ -991,17 +1050,21 @@ impl Transport {
             .and_then(|v| v.query.as_ref())
             .is_some_and(|q| q.tag == tag)
         {
-            return self.verify_reply(env, id, tag, msg, now);
+            return self
+                .verify_reply(env, id, tag, msg, now)
+                .because(Discard::Reply);
         }
         if self.resolver.claims(&tag) {
-            self.resolver.receive(
-                &self.workers,
-                (self.port.owner, self.route.generation, id),
-                tag,
-                msg,
-                env.now(),
-                u64::from(now) * 1000,
-            )?;
+            self.resolver
+                .receive(
+                    &self.workers,
+                    (self.port.owner, self.route.generation, id),
+                    tag,
+                    msg,
+                    env.now(),
+                    u64::from(now) * 1000,
+                )
+                .because(Discard::Reply)?;
             self.counts
                 .directory
                 .received(msg.payload.len() + Header::Standard.size());
@@ -1009,22 +1072,24 @@ impl Transport {
         }
         if let Some(query) = self.lookups.get(&tag) {
             if id != query.inbound || self.batches[&query.target].until <= env.now() {
-                return Err(Error::Unreachable);
+                return Err(Dropped::new(Discard::Reply));
             }
-            let key = query.key.as_deref().ok_or(Error::Unreachable)?;
-            let decoded = lease::open_reply(&msg, key, &tag, now)?;
-            let inner =
-                Message::parse(Header::Standard, &decoded, 9216).map_err(|_| Error::Unreachable)?;
+            let key = query.key.as_deref().because(Discard::Reply)?;
+            let decoded = lease::open_reply(&msg, key, &tag, now)
+                .map_err(Error::from)
+                .because(Discard::Reply)?;
+            let inner = Message::parse(Header::Standard, &decoded, 9216)
+                .map_err(|_| Dropped::new(Discard::Reply))?;
             if !inner.payload.starts_with(query.target.as_bytes()) {
-                return Err(Error::Unreachable);
+                return Err(Dropped::new(Discard::Reply));
             }
             match inner.kind {
                 MessageType::DatabaseSearchReply => {
-                    let n = usize::from(*inner.payload.get(32).ok_or(Error::Unreachable)?);
+                    let n = usize::from(*inner.payload.get(32).because(Discard::Reply)?);
                     if inner.payload.len() != 65 + n * 32
                         || !inner.payload.ends_with(query.router.as_bytes())
                     {
-                        return Err(Error::Unreachable);
+                        return Err(Dropped::new(Discard::Reply));
                     }
                     let hints: Vec<_> = inner.payload[33..33 + n * 32]
                         .as_chunks::<32>()
@@ -1045,9 +1110,9 @@ impl Transport {
                     self.negative(tag, &hints, env.now());
                 }
                 MessageType::DatabaseStore => {
-                    let record = inner.payload.get(37..).ok_or(Error::Unreachable)?;
+                    let record = inner.payload.get(37..).because(Discard::Reply)?;
                     if record.len() > lease::MAX_BYTES || inner.payload[33..37] != [0; 4] {
-                        return Err(Error::Unreachable);
+                        return Err(Dropped::new(Discard::Reply));
                     }
                     // A lease set this router cannot use answers the lookup:
                     // the floodfills hold it, and the others hold the same.
@@ -1063,21 +1128,23 @@ impl Transport {
                             .received(msg.payload.len() + Header::Standard.size());
                         return Ok(());
                     }
-                    self.resolver.validate(
-                        (
-                            &self.workers,
-                            self.route.generation,
-                            &self.budget,
-                            &self.port.input,
-                        ),
-                        query,
-                        tag,
-                        record,
-                        now,
-                    )?;
+                    self.resolver
+                        .validate(
+                            (
+                                &self.workers,
+                                self.route.generation,
+                                &self.budget,
+                                &self.port.input,
+                            ),
+                            query,
+                            tag,
+                            record,
+                            now,
+                        )
+                        .because(Discard::Reply)?;
                     self.lookups.get_mut(&tag).unwrap().key = None;
                 }
-                _ => return Err(Error::Unreachable),
+                _ => return Err(Dropped::new(Discard::Reply)),
             }
             self.counts
                 .directory
@@ -1085,31 +1152,40 @@ impl Transport {
             return Ok(());
         }
         let (wire, charge) = if let Some(raw) = incoming {
-            raw.retain(&self.budget).map_err(|_| Error::Busy)?
+            raw.retain(&self.budget)
+                .map_err(|_| Dropped::new(Discard::Busy))?
         } else {
             let charge = self
                 .budget
                 .charge(Class::Reassembly, msg.payload.len() + 16)
-                .map_err(|_| Error::Busy)?;
-            let wire = crate::tunnels::Standard::encode(msg).map_err(|_| Error::Unreachable)?;
+                .map_err(|_| Dropped::new(Discard::Busy))?;
+            let wire = crate::tunnels::Standard::encode(msg)
+                .map_err(|_| Dropped::new(Discard::Malformed))?;
             (wire, charge)
         };
         let input = Input::Packet(wire, charge);
         let sender = &self.port.input;
         if let Some(queue) = backlog {
             if !queue.is_empty() {
-                queue.push(&self.budget, sender, input)?;
+                queue
+                    .push(&self.budget, sender, input)
+                    .because(Discard::Busy)?;
             } else {
                 match sender.try_send(input) {
                     Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(input)) => {
-                        queue.push(&self.budget, sender, input)?
+                    Err(mpsc::error::TrySendError::Full(input)) => queue
+                        .push(&self.budget, sender, input)
+                        .because(Discard::Busy)?,
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        return Err(Dropped::of(Error::Down, Discard::Stopped));
                     }
-                    Err(mpsc::error::TrySendError::Closed(_)) => return Err(Error::Down),
                 }
             }
         } else {
-            sender.try_send(input).map_err(admission)?;
+            sender
+                .try_send(input)
+                .map_err(admission)
+                .because(Discard::Busy)?;
         }
         Ok(())
     }

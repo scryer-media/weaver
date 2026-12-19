@@ -253,7 +253,7 @@ pub(super) enum Event {
         Box<std::result::Result<Link, tcp::Error>>,
     ),
     Read(RouterHash, Box<Socket>, Option<Input>),
-    Closed(RouterHash),
+    Closed(RouterHash, crate::events::LinkError),
     Verified(usize, Option<(Verified, Charge)>),
     Lookup(RouterHash, usize, Option<lookup::Checked<lookup::Direct>>),
     Seed(std::result::Result<crate::Routed<bootstrap::Batch>, bootstrap::Error>),
@@ -269,16 +269,21 @@ pub(super) struct Socket {
 }
 
 impl Socket {
-    async fn turn(&mut self, env: &impl Env) -> Result<Option<Input>> {
+    /// The next frame, or why the link ended.
+    async fn turn(
+        &mut self,
+        env: &impl Env,
+    ) -> std::result::Result<Option<Input>, crate::events::LinkError> {
+        use crate::events::{LinkError, Termination};
         loop {
             let deadline = self.last + Duration::from_secs(180);
             let writing = self.link.writing();
             let wake = self.write_deadline.unwrap_or(self.ping).min(deadline);
             if writing && env.now() >= wake {
-                return Err(tcp::Error::Expired.into());
+                return Err(LinkError::Expired);
             }
             if env.now() >= deadline {
-                return Err(tcp::Error::Expired.into());
+                return Err(LinkError::Idle);
             }
             let paused = !self.backlog.is_empty();
             tokio::select! {
@@ -290,29 +295,36 @@ impl Socket {
                         self.link.progress_frame(env, true).await
                     }
                 }, if !paused || writing => {
-                    let frame = result?;
+                    let frame = result.map_err(|e| LinkError::of_tcp(&e))?;
                     match &frame {
-                        Some((body, _)) if body.terminated() => return Err(tcp::Error::Closed.into()),
+                        Some((body, _)) if body.terminated() => {
+                            return Err(LinkError::Terminated(
+                                body.termination().unwrap_or(Termination::Normal),
+                            ));
+                        }
                         None => self.write_deadline = None,
                         _ => {}
                     }
                     return Ok(frame)
                 }
                 _=self.port.wake.notified(),if !writing=>{},
-                _=wait(env.now(),Some(wake))=>{if writing {return Err(tcp::Error::Expired.into());}}
+                _=wait(env.now(),Some(wake))=>{if writing {return Err(LinkError::Expired);}}
             }
-            if self.port.queue_tcp(&mut self.link, env.now())? {
+            if self
+                .port
+                .queue_tcp(&mut self.link, env.now())
+                .map_err(|_| LinkError::Route)?
+            {
                 self.last = env.now();
             } else if env.now() >= self.ping {
-                if let Err(error) = self
-                    .link
-                    .queue(&[Block::DateTime((tcp::wall(env)? / 1000) as u32)])
-                {
+                if let Err(error) = self.link.queue(&[Block::DateTime(
+                    (tcp::wall(env).map_err(|_| LinkError::Date)? / 1000) as u32,
+                )]) {
                     if matches!(error, tcp::Error::Budget(_)) {
                         self.ping = env.now() + Duration::from_secs(15);
                         continue;
                     }
-                    return Err(error.into());
+                    return Err(LinkError::of_tcp(&error));
                 }
             } else {
                 continue;
@@ -348,9 +360,93 @@ impl Index {
     }
 }
 
+/// The routers we hold a link to, each with the port its traffic leaves
+/// on. Keyed by hash, and dense by position so a uniform draw of linked
+/// routers costs the draw, not a walk of every link.
+pub(super) struct Held<V> {
+    map: HashMap<RouterHash, (V, usize)>,
+    order: Vec<RouterHash>,
+}
+
+impl<V> Default for Held<V> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: Vec::new(),
+        }
+    }
+}
+
+impl<V> Held<V> {
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+    pub fn contains_key(&self, hash: &RouterHash) -> bool {
+        self.map.contains_key(hash)
+    }
+    pub fn get(&self, hash: &RouterHash) -> Option<&V> {
+        self.map.get(hash).map(|(port, _)| port)
+    }
+    pub fn insert(&mut self, hash: RouterHash, port: V) -> Option<V> {
+        match self.map.get_mut(&hash) {
+            Some((held, _)) => Some(std::mem::replace(held, port)),
+            None => {
+                self.map.insert(hash, (port, self.order.len()));
+                self.order.push(hash);
+                None
+            }
+        }
+    }
+    /// Keeps the port already held for `hash`, if any.
+    pub fn insert_absent(&mut self, hash: RouterHash, port: V) {
+        if !self.map.contains_key(&hash) {
+            self.insert(hash, port);
+        }
+    }
+    pub fn remove(&mut self, hash: &RouterHash) -> Option<V> {
+        let (port, at) = self.map.remove(hash)?;
+        self.order.swap_remove(at);
+        if let Some(moved) = self.order.get(at) {
+            self.map.get_mut(moved).expect("held link").1 = at;
+        }
+        Some(port)
+    }
+    /// Up to `SAMPLE` distinct linked routers drawn uniformly, by Floyd's
+    /// sampling: one fill of random bytes whatever the number of links.
+    pub fn sample(&self, env: &mut impl Env) -> Vec<RouterHash> {
+        const SAMPLE: usize = 128;
+        let len = self.order.len();
+        let n = SAMPLE.min(len);
+        let mut bytes = [0u8; SAMPLE * 8];
+        env.fill(&mut bytes[..n * 8]);
+        let mut draws = bytes.as_chunks::<8>().0.iter();
+        let mut picked = std::collections::HashSet::with_capacity(n);
+        let mut out = Vec::with_capacity(n);
+        for end in len - n..len {
+            let draw = u64::from_be_bytes(*draws.next().expect("one draw per pick"));
+            let at = ((u128::from(draw) * (end as u128 + 1)) >> 64) as usize;
+            let at = if picked.insert(at) {
+                at
+            } else {
+                picked.insert(end);
+                end
+            };
+            out.push(self.order[at]);
+        }
+        out
+    }
+}
+
+impl<V> std::ops::Index<&RouterHash> for Held<V> {
+    type Output = V;
+    fn index(&self, hash: &RouterHash) -> &V {
+        self.get(hash).expect("held link")
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Links {
-    pub ports: HashMap<RouterHash, Port>,
+    pub ports: Held<Port>,
     pub jobs: FuturesUnordered<crate::BoxFuture<'static, Event>>,
     pub connecting: HashMap<RouterHash, Dial>,
     pub pending: HashMap<(Family, u64), RouterHash>,
@@ -379,13 +475,38 @@ pub(super) struct Dial {
     pub fallback: bool,
 }
 
+impl Dial {
+    fn attempt(self) -> crate::events::Attempt {
+        if self.fallback {
+            crate::events::Attempt::Fallback
+        } else {
+            crate::events::Attempt::First
+        }
+    }
+    /// The dial ended on `transport`.
+    pub(super) fn ended(
+        self,
+        transport: crate::directory::Transport,
+        result: crate::events::Dial,
+        env: &impl Env,
+    ) {
+        let ms = env.now().saturating_duration_since(self.since).as_millis();
+        env.emit(&crate::events::Event::Link(crate::events::Link::Dialed {
+            transport,
+            attempt: self.attempt(),
+            ms: u32::try_from(ms).unwrap_or(u32::MAX),
+            result,
+        }));
+    }
+}
+
 impl Links {
     pub fn resume<E: Env + Sync>(&self, mut socket: Box<Socket>, env: E) {
         self.jobs.push(Box::pin(async move {
             let peer = socket.link.peer();
             match socket.turn(&env).await {
                 Ok(items) => Event::Read(peer, socket, items),
-                Err(_) => Event::Closed(peer),
+                Err(reason) => Event::Closed(peer, reason),
             }
         }))
     }
@@ -510,11 +631,12 @@ impl Links {
         &mut self,
         peer: RouterHash,
         tried: crate::directory::Transport,
-        metrics: &crate::driver::metrics::Links,
+        reason: crate::events::LinkError,
+        env: &impl Env,
     ) -> bool {
         let dial = self.connecting.remove(&peer);
         if let Some(dial) = dial {
-            metrics.dialed(tried, dial.fallback, false);
+            dial.ended(tried, crate::events::Dial::Failed(reason), env);
         }
         if self.ports.contains_key(&peer) {
             return false;
@@ -532,11 +654,25 @@ impl Links {
         &self,
         peer: &RouterHash,
         transport: crate::directory::Transport,
-        metrics: &crate::driver::metrics::Links,
+        env: &impl Env,
     ) {
         if let Some(dial) = self.connecting.get(peer) {
-            metrics.dialed(transport, dial.fallback, true);
+            dial.ended(transport, crate::events::Dial::Linked, env);
         }
+    }
+    /// Starts a dial to `peer` on `transport`.
+    pub fn dialing(
+        &mut self,
+        peer: RouterHash,
+        dial: Dial,
+        transport: crate::directory::Transport,
+        env: &impl Env,
+    ) {
+        self.connecting.insert(peer, dial);
+        env.emit(&crate::events::Event::Link(crate::events::Link::Dialing {
+            transport,
+            attempt: dial.attempt(),
+        }));
     }
     pub fn banned(&self, peer: RouterHash, now: Instant) -> bool {
         self.attempts
@@ -593,7 +729,7 @@ impl Links {
             .insert((family, id), (port.clone(), sessions.len()));
         sessions.push(id);
         self.by_peer.insert((family, hash), id);
-        self.ports.entry(hash).or_insert(port);
+        self.ports.insert_absent(hash, port);
         Ok(())
     }
     pub fn other(&self, family: Family, id: u64, sample: u32) -> Option<RouterHash> {
@@ -842,4 +978,43 @@ fn link_growth_charges_both_allocations_and_retains_storage_after_drain() {
     drop(queues);
     assert_eq!(budget.used(Class::Links), 0);
     assert_eq!(budget.used(Class::Relay), 0);
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::Held;
+    use crate::{RouterHash, sim::Simulation};
+
+    #[test]
+    fn a_draw_of_linked_routers_reaches_every_link_and_survives_removal() {
+        let mut env = Simulation::new(std::time::SystemTime::UNIX_EPOCH).env(7);
+        let mut held = Held::default();
+        for n in 0..300u16 {
+            let mut hash = [0; 32];
+            hash[..2].copy_from_slice(&n.to_be_bytes());
+            assert!(held.insert(RouterHash::new(hash), n).is_none());
+        }
+        // Removal keeps every position and value consistent.
+        for n in (0..300u16).step_by(3) {
+            let mut hash = [0; 32];
+            hash[..2].copy_from_slice(&n.to_be_bytes());
+            assert_eq!(held.remove(&RouterHash::new(hash)), Some(n));
+        }
+        assert_eq!(held.len(), 200);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let draw = held.sample(&mut env);
+            assert_eq!(draw.len(), 128);
+            let distinct: std::collections::HashSet<_> = draw.iter().collect();
+            assert_eq!(distinct.len(), 128);
+            for hash in draw {
+                let n = u16::from_be_bytes([hash.as_bytes()[0], hash.as_bytes()[1]]);
+                assert_eq!(held[&hash], n);
+                assert_ne!(n % 3, 0);
+                seen.insert(hash);
+            }
+        }
+        // Past 128 links, every link can be drawn, not only the first 128.
+        assert_eq!(seen.len(), 200);
+    }
 }

@@ -6,6 +6,7 @@
 use super::super::NetworkRuntime;
 #[cfg(feature = "test-support")]
 use super::router;
+use super::router::events::{Events, Role};
 use super::storage_handle;
 use std::sync::{Arc, Weak, atomic::Ordering};
 #[cfg(feature = "test-support")]
@@ -100,6 +101,32 @@ impl NetworkRuntime {
     /// storage. Reads atomics only and waits on nothing.
     pub fn i2p_change_pending(&self) -> bool {
         self.embedded.mutations.available_permits() == 0 || self.i2p_reload_pending()
+    }
+
+    /// The event record of each running generation, by role. A role held
+    /// by more than one generation is reported once, for the first found.
+    pub fn i2p_events(&self) -> Vec<(Role, Arc<Events>)> {
+        let mut out: Vec<(Role, Arc<Events>)> = Vec::with_capacity(Role::ALL.len());
+        for instance in self
+            .embedded
+            .routes
+            .lock()
+            .expect("router routes")
+            .values()
+            .filter_map(Weak::upgrade)
+        {
+            if let Some(run) = instance.running.lock().expect("router run").as_ref() {
+                let role = if run.discovering {
+                    Role::Discovering
+                } else {
+                    Role::Serving
+                };
+                if !out.iter().any(|(held, _)| *held == role) {
+                    out.push((role, run.events.clone()));
+                }
+            }
+        }
+        out
     }
 
     pub fn i2p_diagnostics(&self) -> (State, Option<Diagnostics>) {

@@ -79,7 +79,7 @@ impl Peer {
         let request = Message::parse(Header::Short, &self.wire, 2048).unwrap();
         let output = participate::Request::open(&request, self.peer(), &self.key, NOW)
             .unwrap()
-            .respond_with_bandwidth(code, &[23; 199], NOW, available)
+            .respond_with_bandwidth(build::Code::from_wire(code), &[23; 199], NOW, available)
             .unwrap();
         Message {
             kind: output.kind,
@@ -166,7 +166,7 @@ fn starting_a_build_leaves_due_timers_for_owner_notifications() {
     let other = Owner::Address(DestHash::new([4; 32]));
     pool.build(&mut env, other, &[&record], None, &mut link)
         .unwrap();
-    pool.expire_observed(env.now(), |_| panic!("expired too early"));
+    pool.expire_observed(env.now(), |_| panic!("expired too early"), |_| {});
 
     // Both deadlines pass between maintenance and the next build.
     sim.advance(BUILD_LIMIT);
@@ -186,10 +186,17 @@ fn starting_a_build_leaves_due_timers_for_owner_notifications() {
         Err(Error::Expired)
     ));
     let mut changed = Vec::new();
-    pool.expire_observed(env.now(), |owner| changed.push(owner));
-    pool.expire_observed(env.now(), |_| panic!("duplicate expiry"));
+    let mut ended = Vec::new();
+    pool.expire_observed(
+        env.now(),
+        |owner| changed.push(owner),
+        |inbound| ended.push(inbound),
+    );
+    pool.expire_observed(env.now(), |_| panic!("duplicate expiry"), |_| {});
     changed.sort_unstable();
     assert_eq!(changed, [ADDRESS, other]);
+    // Only the built tunnel reached its end; the pending build timed out.
+    assert_eq!(ended.len(), 1);
     assert_eq!(pool.snapshot().timeout, 1);
     assert_eq!(pool.active_count(), 0);
     assert!(pool.pending(fresh));
@@ -360,6 +367,7 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
                 layers: vec![layer()],
                 grant: None,
                 recorded: Default::default(),
+                slot: SLOTS,
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
             },
         );
@@ -450,6 +458,7 @@ fn inbound_at(pool: &mut Pool, last: &Peer, now: Instant, n: u32) -> (TunnelId, 
             layers: vec![Layer::new(&[4; 32], &[5; 32]).unwrap()],
             grant: None,
             recorded: Default::default(),
+            slot: SLOTS,
             _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
         },
     );

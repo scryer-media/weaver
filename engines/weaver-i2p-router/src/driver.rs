@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! One owner for a route, identity, storage and verified router records.
+mod deltas;
 pub(crate) mod metrics;
 mod runtime;
 pub use runtime::Control;
@@ -18,9 +19,10 @@ use crate::{
     worker::Workers,
 };
 pub use metrics::{
-    AddressEvents, BootstrapTotals, BuildRefusals, DialOutcomes, Dials, DropReason, Drops,
-    FIRST_ANSWER_BOUNDS, IssueReason, LeaseSets, MessageBytes, NumberedPass, RECENT_SEED_PASSES,
-    Reason, SeedPass, SeedPasses, SourceIssue, StreamEvents, Transports,
+    AddressEvents, BootstrapTotals, BuildRefusals, Discard, Discards, DropReason, Drops,
+    EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, FragmentExpiries, IssueReason, LeaseSets,
+    MessageBytes, NumberedPass, RECENT_SEED_PASSES, Reason, SeedPass, SeedPasses, SourceIssue,
+    Ssu2Discard, Ssu2Discards, StreamEvents, Transports,
 };
 pub use status::{Demand, Diagnostics, State};
 #[cfg(test)]
@@ -537,8 +539,9 @@ impl<'a> Active<'a> {
             Ok(_) | Err(bootstrap::Error::Route) => return Err(Error::Route),
             Err(error) => {
                 self.progress.failed(&error, self.owner.port.sources());
-                if matches!(error, bootstrap::Error::Failed(_)) {
-                    self.retry.failed(env.now())
+                if let bootstrap::Error::Failed(rejected) = &error {
+                    self.retry.failed(env.now());
+                    self.seed_events(env, crate::events::Pass::Failed, &rejected.report, 0);
                 }
                 return Err(error.into());
             }
@@ -550,9 +553,26 @@ impl<'a> Active<'a> {
         // ends the import of the records after it.
         let mut added = 0;
         let current = self.current();
-        batch.apply(|record| match self.directory.bootstrap(record) {
-            Ok(changed) => added += usize::from(changed),
-            Err(error) => report.skipped.add(bootstrap::Skip::of(&error)),
+        batch.apply(|record| {
+            use crate::events::{Admission, Event, NetDb, RecordSource, Refusal};
+            let result = match self.directory.bootstrap(record) {
+                Ok(changed) => {
+                    added += usize::from(changed);
+                    if changed {
+                        Admission::Added
+                    } else {
+                        Admission::Unchanged
+                    }
+                }
+                Err(error) => {
+                    report.skipped.add(bootstrap::Skip::of(&error));
+                    Admission::Refused(Refusal::of(&error))
+                }
+            };
+            env.emit(&Event::NetDb(NetDb::Record {
+                source: RecordSource::Reseed,
+                result,
+            }));
         });
         check(&self.caps, self.generation)?;
         if !self.needs_seed() {
@@ -573,6 +593,11 @@ impl<'a> Active<'a> {
             self.retry.complete = true;
             self.retry.idle(env.now());
         }
+        let tally = bootstrap::Report {
+            tried: report.tried,
+            productive: report.productive,
+            skipped: Default::default(),
+        };
         self.progress.imported(
             added,
             report,
@@ -580,7 +605,32 @@ impl<'a> Active<'a> {
             single_source,
             self.owner.port.sources(),
         );
+        self.seed_events(env, crate::events::Pass::Imported, &tally, added);
         Ok((added, single_source))
+    }
+
+    /// A reseed pass's events: each failed source, then the pass.
+    fn seed_events(
+        &self,
+        env: &impl Env,
+        outcome: crate::events::Pass,
+        report: &bootstrap::Report,
+        added: usize,
+    ) {
+        use crate::events::{Event, Reseed};
+        for issue in self.progress.issues.iter() {
+            env.emit(&Event::Reseed(Reseed::SourceFailed {
+                position: issue.position,
+                reason: issue.reason,
+            }));
+        }
+        let narrow = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+        env.emit(&Event::Reseed(Reseed::Finished {
+            outcome,
+            tried: narrow(report.tried),
+            productive: narrow(report.productive),
+            imported: u32::try_from(added).unwrap_or(u32::MAX),
+        }));
     }
 
     #[cfg(test)]

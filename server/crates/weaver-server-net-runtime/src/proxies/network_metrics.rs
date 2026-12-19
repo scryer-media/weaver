@@ -28,12 +28,27 @@ pub mod i2p {
         bootstrap::Skipped,
         budget::{Class, Snapshot as Memory, Usage},
         driver::{
-            BootstrapTotals, BuildRefusals, Diagnostics, DialOutcomes, Dials, DropReason, Drops,
-            FIRST_ANSWER_BOUNDS, LeaseSets, MessageBytes, Reason, State, StreamEvents,
+            BootstrapTotals, BuildRefusals, Diagnostics, Discard, Discards, DropReason, Drops,
+            EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, FragmentExpiries, LeaseSets,
+            MessageBytes, Reason, Ssu2Discard, Ssu2Discards, State, StreamEvents,
         },
         relay::Counters as RelayCounters,
         tunnels::Snapshot as Builds,
     };
+
+    /// The router's events as the host counted them.
+    pub mod events {
+        pub use crate::proxies::network_runtime::router::events::{
+            DURATION_BOUNDS_MS, Events, Histogram, RING, Role, admissions, build_results,
+            dial_results, garlic_events, lookup_results, tunnel_tests,
+        };
+        pub use weaver_i2p_router::events::{
+            Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, Direction, Event,
+            Garlic, Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup,
+            LookupKind, Near, NetDb, Pass, Pool, RecordSource, Refusal, Removal, Reseed,
+            SessionPhase, Side, Termination, Transport, Trigger, Tunnel,
+        };
+    }
 
     pub type Snapshot = (State, Option<Diagnostics>);
 }

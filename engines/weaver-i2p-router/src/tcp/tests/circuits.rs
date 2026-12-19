@@ -86,7 +86,7 @@ pub(super) async fn next(link: &mut Link, kind: MessageType) -> Vec<Vec<u8>> {
                             }
                         }
                         Block::Termination { reason, .. } => {
-                            panic!("peer disconnected with reason {reason}")
+                            panic!("peer disconnected with reason {reason:?}")
                         }
                         _ => {}
                     }
