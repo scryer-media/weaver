@@ -46,6 +46,7 @@ impl Dialer for Scripted {
             peer: Some("127.0.0.1:119".parse().unwrap()),
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -589,6 +590,7 @@ impl Dialer for OwnNaming {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     async fn resolve(&self, _host: &str) -> Result<Resolution, DialError> {

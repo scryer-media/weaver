@@ -937,6 +937,7 @@ mod tests {
             peer: Some(PEER.into()),
             source: None,
             setup: None,
+            read_mark: None,
         };
         let leg = Arc::new(Revocable::new(Arc::new(Listening(Arc::new(Taking(
             Mutex::new(Some(arriving)),

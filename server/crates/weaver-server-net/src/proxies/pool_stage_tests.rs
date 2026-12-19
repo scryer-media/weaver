@@ -83,6 +83,7 @@ impl Dialer for Fixture {
             peer: Some("127.0.0.1:119".parse().unwrap()),
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {

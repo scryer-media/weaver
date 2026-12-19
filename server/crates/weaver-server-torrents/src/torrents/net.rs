@@ -301,7 +301,43 @@ impl AsyncReadVectored for Counted {
     }
 }
 
-fn halves(stream: DialedStream) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
+// A tunnel stream's read half whose read mark goes to the socket beneath
+// it through the handle the stream was dialled with.
+struct Marking {
+    read: BoxAsyncReadVectored,
+    mark: weaver_tunnel::ReadMark,
+}
+
+impl AsyncRead for Marking {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncReadVectored for Marking {
+    fn poll_read_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        vec: &mut [IoSliceMut<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.read).poll_read_vectored(cx, vec)
+    }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.mark.set(bytes);
+    }
+}
+
+// A kernel socket takes its read mark itself; a tunnel stream takes one
+// through `mark`, when it was dialled with one.
+fn halves(
+    stream: DialedStream,
+    mark: Option<weaver_tunnel::ReadMark>,
+) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
     match stream {
         DialedStream::Socket(socket) => {
             let (read, write) = socket.into_split();
@@ -309,7 +345,12 @@ fn halves(stream: DialedStream) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
         }
         DialedStream::Tunnel(stream) => {
             let (read, write) = tokio::io::split(stream);
-            (Box::new(read.into_vectored_compat()), Box::new(write))
+            let read: BoxAsyncReadVectored = Box::new(read.into_vectored_compat());
+            let read: BoxAsyncReadVectored = match mark {
+                Some(mark) => Box::new(Marking { read, mark }),
+                None => read,
+            };
+            (read, Box::new(write))
         }
     }
 }
@@ -442,7 +483,7 @@ impl SocketFactory for LegSockets {
                 .map_err(io::Error::other)?
                 .map_err(|error| io::Error::other(error.to_string()))?;
             let rides = self.tunnels.hold(addr, &dialed.path);
-            let (read, write) = halves(dialed.stream);
+            let (read, write) = halves(dialed.stream, dialed.read_mark);
             let read = Counted {
                 read,
                 outcome: dialed.outcome,
@@ -1517,7 +1558,7 @@ impl StreamListener for Arriving {
                 .peer
                 .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
             let rides = self.tunnels.hold(peer, &accepted.path);
-            let (read, write) = halves(accepted.stream);
+            let (read, write) = halves(accepted.stream, accepted.read_mark);
             let read = Counted {
                 read,
                 outcome: accepted.outcome,
@@ -2004,6 +2045,10 @@ mod carried_tests;
 #[cfg(test)]
 #[path = "net/no_i2p_tests.rs"]
 mod no_i2p_tests;
+
+#[cfg(all(test, unix))]
+#[path = "net/read_mark_tests.rs"]
+mod read_mark_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2630,6 +2675,7 @@ mod tests {
                 peer: Some(peer),
                 source: Some(self.local_addr()),
                 setup: None,
+                read_mark: None,
             })
         }
     }

@@ -48,6 +48,7 @@ impl Dialer for Leg {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
@@ -204,6 +205,7 @@ impl Dialer for OwnNaming {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {

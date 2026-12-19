@@ -80,6 +80,7 @@ impl Dialer for AddressPlanned {
             setup: Some(SetupHandle::new(move |reached| {
                 plan.record_setup(peer, reached)
             })),
+            read_mark: None,
         })
     }
     async fn resolve(

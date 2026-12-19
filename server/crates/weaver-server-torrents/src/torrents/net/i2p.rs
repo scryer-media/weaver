@@ -230,7 +230,7 @@ fn up_generation(state: &SessionState) -> Option<u64> {
 // A stream the leg opened or accepted, its bytes read counted as the leg
 // counts a TCP peer link's. It has no address, so no path is held by one.
 fn counted(dialed: Dialed) -> Halves {
-    let (read, write) = halves(dialed.stream);
+    let (read, write) = halves(dialed.stream, dialed.read_mark);
     let read = Counted {
         read,
         outcome: dialed.outcome,

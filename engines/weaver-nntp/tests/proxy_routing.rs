@@ -65,6 +65,7 @@ impl weaver_tunnel::pipe::Dialer for BridgeDialer {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {

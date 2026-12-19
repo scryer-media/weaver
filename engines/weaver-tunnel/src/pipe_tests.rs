@@ -131,6 +131,7 @@ async fn a_dialed_tunnel_stream_dropped_off_the_runtime_closes_inside_it() {
         peer: None,
         source: None,
         setup: None,
+        read_mark: None,
     };
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = closed.clone();
@@ -435,6 +436,7 @@ impl Dialer for Answered {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -1261,6 +1263,7 @@ impl Dialer for OwnNaming {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     async fn resolve(&self, _host: &str) -> Result<Resolution, DialError> {
@@ -1799,6 +1802,7 @@ impl Dialer for Mapped {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -2345,6 +2349,7 @@ impl Dialer for SlowDns {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -2380,6 +2385,7 @@ impl Dialer for Late {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {

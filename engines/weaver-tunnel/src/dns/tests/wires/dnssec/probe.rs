@@ -304,6 +304,7 @@ fn dialed(stream: Box<dyn crate::TunnelStream>) -> crate::pipe::Dialed {
         peer: None,
         source: None,
         setup: None,
+        read_mark: None,
     }
 }
 

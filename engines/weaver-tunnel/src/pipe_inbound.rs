@@ -533,6 +533,7 @@ impl InboundListener for SessionListener {
             peer: Some(peer),
             source: Some(local),
             setup: None,
+            read_mark: None,
         })
     }
 }

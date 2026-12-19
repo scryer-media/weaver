@@ -52,6 +52,7 @@ impl Dialer for FixtureDialer {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {

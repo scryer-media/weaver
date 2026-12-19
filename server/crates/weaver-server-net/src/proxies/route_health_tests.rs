@@ -511,6 +511,7 @@ impl weaver_tunnel::pipe::Dialer for Stage {
                     peer: None,
                     source: None,
                     setup: None,
+                    read_mark: None,
                 })
             }
         }
