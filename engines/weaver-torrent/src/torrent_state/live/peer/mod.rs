@@ -240,6 +240,8 @@ const I2P_MIN_REQUEST_QUEUE: usize = 5;
 // The shortest request timeout over I2P: the 2 s floor of other links, times
 // the four libtorrent gives I2P's inactivity timeout.
 const I2P_MIN_REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+// The most of a peer's round trip that its queue over I2P covers.
+const I2P_MAX_BASE_ROUND_TRIP: Duration = Duration::from_secs(10);
 // libtorrent `peer_connection::second_tick`: slow start ends once the payload
 // a peer delivered in a second rose by no more than this over the second
 // before.
@@ -1576,6 +1578,8 @@ pub(crate) struct LivePeerState {
     block_time: BlockTime,
     // How long a request takes from being sent to its block arriving.
     round_trip: BlockTime,
+    // The shortest of those over the last 15 to 30 s.
+    base_round_trip: WindowMin,
 
     // While the peer is in slow start; None once it is over.
     slow_start: Option<SlowStart>,
@@ -1763,6 +1767,7 @@ impl LivePeerState {
             reads_resumed: Instant::now(),
             block_time: BlockTime::default(),
             round_trip: BlockTime::default(),
+            base_round_trip: WindowMin::new(Instant::now()),
             slow_start: Some(SlowStart::new(now)),
             snubbed: false,
             request_slots_changed: Default::default(),
@@ -2061,18 +2066,26 @@ impl LivePeerState {
     /// [`REQUEST_QUEUE_TIME`] at the pace it has delivered them. At least
     /// [`MIN_REQUEST_QUEUE`] while it is not snubbed.
     ///
-    /// Over I2P the blocks it delivers in [`REQUEST_QUEUE_TIME`] and its mean
-    /// round trip, so that 3 s of blocks wait beyond those still on the
-    /// path, and at least [`I2P_MIN_REQUEST_QUEUE`].
+    /// Over I2P the blocks it delivers in [`REQUEST_QUEUE_TIME`] and its
+    /// base round trip, the shortest send-to-arrival time of the last 15 to
+    /// 30 s, held to [`I2P_MAX_BASE_ROUND_TRIP`]; at least
+    /// [`I2P_MIN_REQUEST_QUEUE`]. Where the path's latency limits the peer,
+    /// the base is that latency and 3 s of blocks wait beyond those on the
+    /// path. Where its upload limits it, our own requests waiting at the peer
+    /// lengthen the base, and the queue grows with it only to the cap: above
+    /// the floor, a peer never holds more than 13 s of blocks at the pace it
+    /// delivers them.
     pub fn desired_queue_size(&self, max: usize) -> usize {
         if self.snubbed {
             return 1;
         }
         let (window, least) = if self.over_i2p() {
-            (
-                REQUEST_QUEUE_TIME + self.round_trip.mean(),
-                I2P_MIN_REQUEST_QUEUE,
-            )
+            let base = self
+                .base_round_trip
+                .at(Instant::now())
+                .unwrap_or(Duration::ZERO)
+                .min(I2P_MAX_BASE_ROUND_TRIP);
+            (REQUEST_QUEUE_TIME + base, I2P_MIN_REQUEST_QUEUE)
         } else {
             (REQUEST_QUEUE_TIME, MIN_REQUEST_QUEUE)
         };
@@ -2197,6 +2210,7 @@ impl LivePeerState {
         let answer = if let Some(sent) = self.inflight_requests.remove(chunk) {
             self.requests_changed();
             self.round_trip.add(now - sent);
+            self.base_round_trip.add(now, now - sent);
             RemoveInflightRequestResult::Expected
         } else {
             self.answer_to_no_request()
@@ -2737,6 +2751,56 @@ pub(crate) enum RemoveInflightRequestResult {
     Unexpected,
 }
 
+/// The shortest sample over the last 15 to 30 s: the shortest of the 15 s
+/// span being counted and of the one before it.
+#[derive(Debug)]
+struct WindowMin {
+    // When the span being counted began.
+    since: Instant,
+    current: Option<Duration>,
+    previous: Option<Duration>,
+}
+
+impl WindowMin {
+    const SPAN: Duration = Duration::from_secs(15);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            current: None,
+            previous: None,
+        }
+    }
+
+    /// The spans as they stand at `now`: when it began, the one being
+    /// counted, and the one before.
+    fn spans(&self, now: Instant) -> (Instant, Option<Duration>, Option<Duration>) {
+        if now < self.since + Self::SPAN {
+            (self.since, self.current, self.previous)
+        } else if now < self.since + 2 * Self::SPAN {
+            (self.since + Self::SPAN, None, self.current)
+        } else {
+            (now, None, None)
+        }
+    }
+
+    fn add(&mut self, now: Instant, sample: Duration) {
+        let (since, current, previous) = self.spans(now);
+        self.since = since;
+        self.current = Some(current.map_or(sample, |c| c.min(sample)));
+        self.previous = previous;
+    }
+
+    /// The shortest sample of the two spans at `now`; None without one.
+    fn at(&self, now: Instant) -> Option<Duration> {
+        let (_, current, previous) = self.spans(now);
+        match (current, previous) {
+            (Some(c), Some(p)) => Some(c.min(p)),
+            (one, None) | (None, one) => one,
+        }
+    }
+}
+
 /// The requests outstanding to a peer, written as the set of them.
 struct InflightDebug<'a>(&'a HashMap<InflightRequest, Instant>);
 
@@ -2849,11 +2913,6 @@ impl BlockTime {
             _ => self.mean_secs + 4.0 * self.deviation_secs,
         };
         Duration::from_secs_f64(secs).clamp(Self::MIN_TIMEOUT, Self::MAX_TIMEOUT)
-    }
-
-    /// The mean sample; zero until there is one.
-    fn mean(&self) -> Duration {
-        Duration::from_secs_f64(self.mean_secs)
     }
 
     /// The mean sample with four mean deviations added; zero until there is
@@ -3468,7 +3527,7 @@ mod tests {
         // Asks for blocks up to the desired queue.
         fn top_up(&mut self, live: &mut LivePeerState) {
             while live.can_hold_another_request(self.max) {
-                let chunk = block(self.sent % 64);
+                let chunk = wide_block(self.sent % 1024);
                 self.sent += 1;
                 assert!(live.add_inflight_request(chunk));
                 let due = (Instant::now() + self.latency).max(self.last_due + self.spacing);
@@ -3487,35 +3546,78 @@ mod tests {
         }
     }
 
-    // i2psnark PeerState.MIN_PIPELINE is 5. With a 3.5 s round trip the
-    // blocks a peer delivers in 3 s are fewer than are on the path, so
-    // three seconds of delivery is not enough to queue: over I2P the queue
-    // covers 3 s beyond the round trip, and grows each round trip until
-    // the most allowed.
-    #[tokio::test(start_paused = true)]
-    async fn over_i2p_the_queue_covers_the_round_trip_and_grows_to_the_most_allowed() {
-        let mut live = live_over(ConnectionKind::I2p);
-        assert_eq!(live.desired_queue_size(40), 5);
-        let latency = Duration::from_millis(3500);
-        let mut path = Path::new(latency, Duration::from_millis(50), 40);
-        let start = Instant::now();
-        // The deepest queue in each round trip.
-        let mut peaks: Vec<usize> = Vec::new();
-        for _ in 0..300 {
-            let depth = path.next(&mut live).await;
-            let round = usize::try_from((Instant::now() - start).as_millis() / 3500).unwrap();
-            if peaks.len() <= round {
-                peaks.resize(round + 1, 0);
-            }
-            peaks[round] = peaks[round].max(depth);
+    // Block `i` of a torrent of one piece of 1024 blocks.
+    fn wide_block(i: u32) -> ChunkInfo {
+        let lengths = Lengths::new(1024 * 16384, 1024 * 16384).unwrap();
+        let piece = lengths.validate_piece_index(0).unwrap();
+        lengths
+            .chunk_info_from_received_data(piece, i * 16384, 16384)
+            .unwrap()
+    }
+
+    // Runs `path` for `blocks` blocks; after each, the depth is held to 13 s
+    // of blocks at the peer's pace (or the floor of five) and to `max`. The
+    // depths, oldest first.
+    async fn run(path: &mut Path, live: &mut LivePeerState, blocks: usize) -> Vec<usize> {
+        let mut depths = Vec::with_capacity(blocks);
+        for _ in 0..blocks {
+            let depth = path.next(live).await;
+            let held = live
+                .block_time
+                .blocks_in(Duration::from_secs(13))
+                .unwrap()
+                .max(5)
+                .min(path.max);
+            assert!(depth <= held, "{depth} > {held}");
+            depths.push(depth);
         }
-        let peaks = &peaks[1..];
-        assert!(peaks[0] > 5, "{peaks:?}");
-        let full = peaks.iter().position(|&p| p == 40).unwrap();
-        assert!(peaks[..=full].windows(2).all(|w| w[0] < w[1]), "{peaks:?}");
-        assert!(peaks[full..].iter().all(|&p| p == 40), "{peaks:?}");
-        assert_eq!(live.desired_queue_size(40), 40);
-        assert_eq!(live.desired_queue_size(12), 12);
+        depths
+    }
+
+    // i2psnark PeerState.MIN_PIPELINE is 5. Over a 3.5 s path to a peer that
+    // sends at once, the queue covers the path's round trip as well as 3 s
+    // of delivery, and so reaches i2psnark's 12 requests (`reqq`) and stays.
+    #[tokio::test(start_paused = true)]
+    async fn over_i2p_the_queue_covers_a_paths_round_trip() {
+        let mut live = live_over(ConnectionKind::I2p);
+        assert_eq!(live.desired_queue_size(12), 5);
+        let mut path = Path::new(Duration::from_millis(3500), Duration::ZERO, 12);
+        let depths = run(&mut path, &mut live, 300).await;
+        // The first round trips fill the path; from the fifth on the queue
+        // stays full.
+        assert!(depths[..50].contains(&12), "{depths:?}");
+        assert!(depths[50..].iter().all(|&d| d == 12), "{depths:?}");
+    }
+
+    // A peer whose upload limits it, 20 blocks a second, behind a 3.5 s or
+    // a 2 s path, with room for 500 requests: our requests waiting at the
+    // peer lengthen its round trip, and the queue grows with it only until
+    // the base reaches 10 s, 13 s of blocks, 260 at its pace. It holds there
+    // and never reaches 500, while the send-to-arrival times run past 10 s.
+    #[tokio::test(start_paused = true)]
+    async fn over_i2p_a_peer_whose_upload_limits_it_holds_at_most_13_seconds_of_blocks() {
+        for latency in [Duration::from_millis(3500), Duration::from_secs(2)] {
+            let mut live = live_over(ConnectionKind::I2p);
+            let mut path = Path::new(latency, Duration::from_millis(50), 500);
+            let depths = run(&mut path, &mut live, 3000).await;
+            assert!(depths.iter().all(|&d| d <= 260), "{latency:?}");
+            let settled = &depths[2000..];
+            let (low, high) = (
+                *settled.iter().min().unwrap(),
+                *settled.iter().max().unwrap(),
+            );
+            assert!(low >= 250 && high <= 260, "{latency:?}: {low}..{high}");
+            assert!(live.round_trip.mean_secs > 10.0, "{latency:?}");
+            assert!(live.base_round_trip.at(Instant::now()).unwrap() > Duration::from_secs(10));
+            assert_eq!(
+                live.desired_queue_size(500),
+                live.block_time
+                    .blocks_in(Duration::from_secs(13))
+                    .unwrap()
+                    .min(500),
+                "{latency:?}"
+            );
+        }
     }
 
     // A peer over I2P at a steady 3.5 s round trip, held to i2psnark's 12
