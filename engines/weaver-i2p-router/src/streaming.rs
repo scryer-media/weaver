@@ -458,7 +458,11 @@ impl Streams {
                 return Ok(());
             }
             let flow = self.flows.get_mut(&id).unwrap();
-            if remote == 0 || (flow.remote == 0 && !packet.syn) {
+            // An opening stream takes the peer's SYN, or its signed CLOSE
+            // numbered 0 when it sent nothing first. The proto layer has
+            // verified that CLOSE against the destination we dialled.
+            let closed_first = packet.close && packet.seq == 0;
+            if remote == 0 || (flow.remote == 0 && !packet.syn && !closed_first) {
                 return Err(Error::Peer);
             }
             let opening = flow.remote == 0;

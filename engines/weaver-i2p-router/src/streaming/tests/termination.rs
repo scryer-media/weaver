@@ -42,6 +42,63 @@ async fn dropped_fin_and_lost_final_ack_are_repaired_without_duplicate_delivery(
     assert_eq!(&buf[..5], b"reply");
 }
 
+// Decodes what `a` sent, verifying a signed packet with a's key.
+fn acks_of(pair: &Pair, out: &Outbound) -> Packet {
+    let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
+    let key = pair.b.flows.values().next().map(|flow| &flow.verifier);
+    wire::decode(&out.data)
+        .unwrap()
+        .verify(a, b, key, 1)
+        .unwrap()
+        .packet
+}
+
+// The CLOSE an i2pd responder sends when it sent nothing before it:
+// flags 0x000a (CLOSE, SIGNED), sequence 0, no payload.
+#[tokio::test]
+async fn a_signed_close_numbered_zero_answers_an_opening_stream_and_is_acknowledged() {
+    let mut pair = Pair::new();
+    let (id, left) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 3211, 8080)
+        .unwrap();
+    let mut left = left.stream;
+    let _syn = pair.a.output(&pair.env).await.unwrap().unwrap();
+    let close = Packet {
+        send_id: id,
+        receive_id: 77,
+        ack: Some(0),
+        close: true,
+        ..Packet::default()
+    };
+    let data = pair
+        .b
+        .local
+        .encode(&close, pair.a.local.hash(), 8080, 3211, 2)
+        .unwrap();
+    let peer = pair.b.local.hash();
+    pair.a
+        .input(&mut pair.env, peer, data.clone())
+        .await
+        .unwrap();
+    assert!(pair.a.is_established(id).unwrap());
+    assert_eq!(pair.a.completed(), Some(id));
+    let mut buf = [0; 1];
+    assert!(matches!(once(left.read(&mut buf)), Poll::Ready(Ok(0))));
+    for _ in 0..2 {
+        let ack = pair.a.output(&pair.env).await.unwrap().unwrap();
+        let ack = acks_of(&pair, &ack);
+        assert_eq!((ack.send_id, ack.seq, ack.ack), (77, 0, Some(0)));
+        assert!(!ack.close && !ack.reset);
+        assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+        // The peer did not hear the ACK and repeats its CLOSE.
+        pair.a
+            .input(&mut pair.env, peer, data.clone())
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn silent_peer_after_final_write_fails_the_stream_without_fabricating_eof() {
     let mut pair = Pair::new();

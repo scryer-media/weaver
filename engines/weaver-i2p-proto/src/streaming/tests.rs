@@ -154,6 +154,48 @@ fn signed_syn_binds_peer_recipient_and_payload_and_close_uses_prior_key() {
 }
 
 #[test]
+fn signed_close_at_sequence_zero_is_accepted_without_payload() {
+    let sender = local();
+    let recipient = DestHash::new([7; 32]);
+    let key = Verifier::destination(&sender.destination).unwrap();
+    let close = |payload: &'static [u8]| Packet {
+        send_id: 3,
+        receive_id: 5,
+        ack: Some(0),
+        close: true,
+        payload: Bytes::from_static(payload),
+        ..Packet::default()
+    };
+    let data = sender.encode(&close(b""), recipient, 0, 80, 2).unwrap();
+    let frame = decode(&data).unwrap();
+    assert_eq!(&frame.wire[18..20], &[0x00, 0x0a]);
+    let received = frame
+        .verify(sender.hash(), recipient, Some(&key), 0)
+        .unwrap()
+        .packet;
+    assert!(received.close && received.seq == 0 && received.payload.is_empty());
+    // Sequence 0 never carries data, signed or not.
+    let data = sender.encode(&close(b"x"), recipient, 0, 80, 2).unwrap();
+    let refused = decode(&data)
+        .unwrap()
+        .verify(sender.hash(), recipient, Some(&key), 0);
+    assert!(matches!(refused, Err(Error::Flags)));
+    // Without the signature the CLOSE is refused.
+    let mut wire = decode(&sender.encode(&close(b""), recipient, 0, 80, 2).unwrap())
+        .unwrap()
+        .wire;
+    wire[19] &= !(SIGNED as u8);
+    let options = short(&wire[20..22]) as usize;
+    wire.drain(22 + options - 64..22 + options);
+    wire[20..22].copy_from_slice(&((options - 64) as u16).to_be_bytes());
+    let unsigned = decode(&compressed(&wire)).unwrap();
+    assert!(matches!(
+        unsigned.verify(sender.hash(), recipient, Some(&key), 0),
+        Err(Error::Flags)
+    ));
+}
+
+#[test]
 fn compressed_packet_requires_intact_crc_single_member_and_bounded_output() {
     let raw = [0; MAX_PACKET];
     let mut valid = compressed(&raw);

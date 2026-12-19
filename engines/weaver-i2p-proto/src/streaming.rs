@@ -284,7 +284,9 @@ impl Frame {
         } else if !options.is_empty() {
             return Err(Error::Options);
         }
-        if seq == 0 && !syn && !reset && (close || end != self.wire.len()) {
+        // Sequence 0 without SYN is an ACK, or the signed CLOSE of a peer
+        // that sent nothing before it (i2pd's first packet). Never data.
+        if seq == 0 && !syn && !reset && end != self.wire.len() {
             return Err(Error::Flags);
         }
         Ok(Received {

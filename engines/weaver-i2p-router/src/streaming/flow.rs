@@ -65,7 +65,10 @@ impl Flow {
         if packet.ack.is_some_and(|through| through >= self.tx.next) {
             return Err(Error::Sequence);
         }
-        if packet.seq == 0 && !packet.syn {
+        // A peer that sent nothing before its signed CLOSE numbers it 0
+        // (i2pd `Stream::SendClose`); it answers an opening stream. On an
+        // established stream sequence 0 is an ACK only, as in i2pd.
+        if packet.seq == 0 && !packet.syn && !(packet.close && self.remote == 0) {
             self.tx.acknowledge(&packet, now)?;
             // An idle peer may request an RTT sample with a standalone
             // zero-delay ACK. Answer once without soliciting a reply.
@@ -74,6 +77,10 @@ impl Flow {
                 // A ready data segment can carry this ACK on a resume.
                 self.ack = Some(now);
                 self.next_ack_request = Some(now + ACK_DELAY);
+            }
+            // A repeated CLOSE numbered 0 lost our ACK; send it again.
+            if packet.close {
+                self.ack = Some(now);
             }
             return Ok(());
         }
