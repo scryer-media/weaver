@@ -674,11 +674,24 @@ impl Session {
                                 session.connection_slots.try_accept()
                             };
                             let Some(slot) = slot else {
-                                debug!(%peer, "at the session's connection limit, closing incoming connection");
+                                if kind == ConnectionKind::Rtc {
+                                    debug!(%peer, "WebRTC channel has no reserved connection slot, closing it");
+                                } else {
+                                    debug!(%peer, "at the session's connection limit, closing incoming connection");
+                                }
                                 session.stats.incoming.ended(kind, IncomingEnd::SessionLimit);
                                 continue;
                             };
-                            let span = debug_span!(parent: session.rs(), "incoming", addr=%peer);
+                            let span = debug_span!(
+                                parent: session.rs(),
+                                "incoming",
+                                addr = %peer,
+                                %kind,
+                                offered = tracing::field::Empty,
+                            );
+                            if let Some(offer) = &link.rtc {
+                                span.record("offered", offer.ours);
+                            }
                             let rtc_check = link.rtc.as_ref().map(|offer| offer.checked.clone());
                             futs.push(
                                 session.check_link(link, tls)
@@ -689,7 +702,7 @@ impl Session {
                                         (live, checked, slot, home)
                                     })
                                     .map_err(|e| {
-                                        debug!("error checking incoming connection: {e:#}");
+                                        debug!("error checking connection: {e:#}");
                                         e
                                     })
                                     .instrument(span)

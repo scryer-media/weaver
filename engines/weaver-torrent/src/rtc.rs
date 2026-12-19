@@ -56,6 +56,9 @@ pub enum Unavailable {
     /// The route has no UDP socket yet.
     #[error("waiting for a UDP socket on this route")]
     NoUdp,
+    /// The thread that drives WebRTC on this route could not start.
+    #[error("WebRTC driver could not start")]
+    NoDriver,
     /// The route does not carry UDP.
     #[error("route does not carry UDP")]
     NoDatagrams,

@@ -549,6 +549,16 @@ impl Drop for Peer {
             Err(exit) => self.metrics.exit(exit),
         }
         let ending = self.ending();
+        tracing::debug!(
+            remote = ?self.marked.or_else(|| self.addresses.first().copied()),
+            ours = self.dest.ours,
+            stage = ?self.stage,
+            reason = ?self.reason,
+            ms = self.started.elapsed().as_millis(),
+            peer = %String::from_utf8_lossy(&self.dest.peer.0[..8]),
+            remembered = ending == super::Ending::Failed,
+            "WebRTC setup or channel ended"
+        );
         if let Some(held) = &mut self.held {
             held.ended(ending);
         } else if let Some(slots) = &mut self.slots {

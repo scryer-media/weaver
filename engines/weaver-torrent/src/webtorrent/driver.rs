@@ -352,7 +352,7 @@ impl Endpoint {
             &self.metrics.events.driver_start_failures
         };
         counter.fetch_add(1, Relaxed);
-        *retry = (result == Err(Unavailable::NoUdp))
+        *retry = matches!(result, Err(Unavailable::NoUdp | Unavailable::NoDriver))
             .then(|| tokio::time::sleep(Duration::from_secs(30)).boxed().shared());
         result
     }
@@ -398,15 +398,33 @@ impl Endpoint {
                 builder.on_thread_unpark(move || {
                     metrics.unparks.fetch_add(1, Relaxed);
                 });
-                let Ok(runtime) = builder.enable_all().build() else {
-                    return;
+                let runtime = match builder.enable_all().build() {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = tx.send(Err(error));
+                        return;
+                    }
                 };
-                if tx.send(runtime.handle().clone()).is_ok() {
+                if tx.send(Ok(runtime.handle().clone())).is_ok() {
                     runtime.block_on(thread_stop.cancelled());
                 }
             })
-            .map_err(|_| Unavailable::NoUdp)?;
-        let handle = rx.await.map_err(|_| Unavailable::NoUdp)?;
+            .map_err(|error| {
+                tracing::warn!(%error, "WebRTC driver thread could not start");
+                Unavailable::NoDriver
+            })?;
+        let handle = match rx.await {
+            Ok(Ok(handle)) => handle,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "WebRTC driver runtime could not be built");
+                return Err(Unavailable::NoDriver);
+            }
+            // The thread ends before it answers only when it panics.
+            Err(_) => {
+                tracing::warn!("WebRTC driver thread ended before it started");
+                return Err(Unavailable::NoDriver);
+            }
+        };
         let run = Arc::new(Run {
             active: Arc::downgrade(&self.active),
             session: Arc::downgrade(&session),
@@ -447,6 +465,13 @@ impl Endpoint {
                 }
             });
         }
+        tracing::info!(
+            parent: session.rs(),
+            route = %bind,
+            shares_utp_socket = self.shared.is_some(),
+            stun = %self.server,
+            "WebRTC endpoint started"
+        );
         active.run = Some(run);
         Ok(())
     }

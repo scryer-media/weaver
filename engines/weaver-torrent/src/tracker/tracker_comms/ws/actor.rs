@@ -39,6 +39,16 @@ pub(super) fn spawn(
             Ok(Ended::Orderly) => false,
             Ok(Ended::ByTracker) | Err(_) => true,
         };
+        let tracker = redacted_tracker_url(actor.socket.key.url.as_str());
+        match &result {
+            Ok(Ended::Orderly) => {
+                tracing::debug!(%tracker, ended = "orderly", lost, "WebSocket tracker connection ended")
+            }
+            Ok(Ended::ByTracker) => {
+                tracing::debug!(%tracker, ended = "by the tracker", lost, "WebSocket tracker connection ended")
+            }
+            Err(_) => {}
+        }
         if let Err(error) = result {
             let reason = CloseReason::from_error(&error);
             actor.counts.websocket(match reason {
@@ -52,7 +62,7 @@ pub(super) fn spawn(
                 CloseReason::Budget => Ws::Budget,
             });
             let _ = actor.socket.reason.set(reason);
-            tracing::debug!(%reason, "WebSocket tracker connection ended");
+            tracing::debug!(%tracker, ended = %reason, lost, "WebSocket tracker connection ended");
         }
         actor.retire(lost && !cancel.is_cancelled());
     });
@@ -438,6 +448,10 @@ impl Actor {
                 })?;
         self.counts.websocket(Ws::Open);
         self.opened = Some(Instant::now());
+        tracing::debug!(
+            tracker = %redacted_tracker_url(self.socket.key.url.as_str()),
+            "WebSocket tracker connection open"
+        );
         let mut send_at = Instant::now();
         let mut ping = send_at + FLOOR;
         let mut awaiting_pong = false;

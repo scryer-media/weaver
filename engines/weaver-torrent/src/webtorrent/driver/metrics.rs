@@ -26,7 +26,7 @@ const ENDS: [&str; 10] = [
     "ended_peer_closed",
     "ended_shutdown",
 ];
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Exit {
     PortUnavailable,
     AddressConflict,
