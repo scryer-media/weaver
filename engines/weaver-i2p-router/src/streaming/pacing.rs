@@ -444,7 +444,6 @@ pub(super) struct Lane {
     pub reserved: Option<Instant>,
     booked: [Option<Duration>; 2],
     adjacent: Option<(Instant, u8)>,
-    pub coalesce_until: Option<Instant>,
     pub repairing_since: Option<Instant>,
     // An ACK has advanced since this path was chosen.
     answered: bool,
@@ -529,7 +528,6 @@ impl Pacing {
         lane.parked = None;
         lane.reserved = None;
         lane.adjacent = None;
-        lane.coalesce_until = None;
         if let Some(hops) = lane.hops() {
             let path = lane.path.take().unwrap();
             let pair = (path.via, lane.peer.unwrap());
@@ -939,9 +937,6 @@ impl Pacing {
                 }
             {
                 meter.loss(now, sent, gap, bytes);
-            }
-            if meter.loss.is_some() {
-                lane.coalesce_until = Some(now + INTERVAL * 2);
             }
             // Reserve only the limiting clock. A slow destination must
             // not park unrelated traffic using the same outbound tunnel.

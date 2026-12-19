@@ -321,7 +321,6 @@ async fn one_fresh_segment_probes_a_missing_tail_ack_before_repair() {
             assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
         }
         let flow = pair.a.flows.values_mut().next().unwrap();
-        flow.lane.coalesce_until = Some(pair.env.now() + Duration::from_secs(2));
         let delay = Duration::from_millis(250);
         flow.tx.rto = delay;
         pair.sim.advance(delay);
@@ -506,7 +505,6 @@ async fn temporary_path_pause_keeps_the_original_repairs_loss_evidence() {
     let (repair, token) = pair.routed(true, 700).await.unwrap();
     let flow = pair.a.flows.values().next().unwrap();
     assert!(flow.lane.parked.is_none());
-    assert!(flow.lane.coalesce_until.is_some());
     token.unwrap().sent(pair.env.now());
     pair.b
         .input(&mut pair.env, pair.a.local.hash(), repair.data)
@@ -632,7 +630,6 @@ async fn measured_resends_separate_fresh_probes_and_cut_at_batch_commit() {
     pair.a.drain_receipts();
     let delay = Duration::from_millis(250);
     let flow = pair.a.flows.values_mut().next().unwrap();
-    flow.lane.coalesce_until = Some(pair.env.now() + Duration::from_secs(2));
     flow.tx.rto = delay;
 
     measure_resends();
@@ -867,14 +864,13 @@ fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
         tx.acknowledge(&report, now).unwrap();
         assert!(tx.retransmit(now).unwrap().is_none());
     }
-    // Extending the boundary to include a missing tail proves no progress.
+    // Extending the boundary to include a missing tail proves no progress,
+    // and nothing sent after the tail has arrived, so neither is lost.
     report.ack = Some(3);
     report.nacks.push(3);
     for _ in 0..2 {
         tx.acknowledge(&report, now).unwrap();
     }
-    // The new tail may itself be repaired. The old hole must stay off the fast queue.
-    assert_eq!(tx.retransmit(now).unwrap().unwrap().data[0], 3);
     assert!(tx.retransmit(now).unwrap().is_none());
     report.nacks.pop();
     for _ in 0..2 {
@@ -940,7 +936,10 @@ fn a_repaired_flight_is_credited_once_and_backs_off_until_a_fresh_sample() {
     let measured = tx.rto;
     tx.remember(message(1861), now, false);
     tx.remember(message(201), now, false);
-    let retry = now + measured;
+    // The first expiry is a tail probe; the timer then runs from it.
+    let probe = now + measured;
+    assert!(tx.retransmit(probe).unwrap().is_some());
+    let retry = probe + measured;
     for _ in 0..2 {
         assert!(tx.retransmit(retry).unwrap().is_some());
     }
@@ -954,7 +953,7 @@ fn a_repaired_flight_is_credited_once_and_backs_off_until_a_fresh_sample() {
     // The resends answered nothing about the round trip. The next flight
     // keeps the backoff until one of its own packets is measured.
     tx.remember(message(1861), received, false);
-    assert_eq!(tx.deadline(received), Some(received + measured * 2));
+    assert_eq!(tx.timeout_due().unwrap().1, received + measured * 2);
     tx.acknowledge(&ack(3), received + Duration::from_millis(100))
         .unwrap();
     assert!(tx.rto < measured * 2);
@@ -1043,7 +1042,9 @@ fn a_timeout_answered_by_data_sent_before_it_restores_the_window() {
     let sent = now;
     let head = tx.next;
     let window = fill(&pair, &mut tx, sent);
-    let at = tx.deadline(sent).unwrap();
+    let probe = tx.deadline(sent).unwrap();
+    assert!(tx.retransmit(probe).unwrap().is_some());
+    let at = tx.deadline(probe).unwrap();
     assert_eq!(
         tx.retransmit(at).unwrap().unwrap().data,
         numbered(&pair, head).data
@@ -1070,7 +1071,9 @@ fn a_real_loss_still_collapses_the_window_and_keeps_the_backoff() {
         let head = tx.next;
         let window = fill(&pair, &mut tx, now);
         let last = tx.next - 1;
-        let at = tx.deadline(now).unwrap();
+        let probe = tx.deadline(now).unwrap();
+        assert!(tx.retransmit(probe).unwrap().is_some());
+        let at = tx.deadline(probe).unwrap();
         let prior = tx.rto;
         assert_eq!(
             tx.retransmit(at).unwrap().unwrap().data,
@@ -1109,38 +1112,36 @@ fn a_real_loss_still_collapses_the_window_and_keeps_the_backoff() {
 fn burst_loss_recovers_all_holes_and_backs_off_once() {
     let pair = Pair::new();
     let now = pair.env.now();
-    for fast in [false, true] {
-        let mut tx = SendWindow::new();
-        for n in 0..5 {
-            tx.remember(
-                Outbound {
-                    peer: pair.b.local.hash(),
-                    data: Bytes::from(vec![n]),
-                    turn: 0,
-                    _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
-                },
-                now,
-                false,
-            );
-        }
-        let ack = Packet {
-            ack: Some(4),
-            nacks: vec![0, 2, 3],
-            ..Packet::default()
-        };
-        tx.acknowledge(&ack, now).unwrap();
-        if fast {
-            tx.acknowledge(&ack, now).unwrap();
-        }
-        let initial = tx.rto;
-        let due = if fast { now } else { now + initial };
-        for n in [0, 2, 3] {
-            let item = tx.retransmit(due).unwrap().unwrap();
-            assert_eq!(item.data[0], n);
-        }
-        assert!(tx.retransmit(due).unwrap().is_none());
-        assert_eq!(tx.rto, if fast { initial } else { initial * 2 });
+    let mut tx = SendWindow::new();
+    for n in 0..5 {
+        tx.remember(
+            Outbound {
+                peer: pair.b.local.hash(),
+                data: Bytes::from(vec![n]),
+                turn: 0,
+                _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
+            },
+            now,
+            false,
+        );
     }
+    let ack = Packet {
+        ack: Some(4),
+        nacks: vec![0, 2, 3],
+        ..Packet::default()
+    };
+    // One report shows every hole; repeating it changes nothing.
+    for _ in 0..2 {
+        tx.acknowledge(&ack, now).unwrap();
+    }
+    let (initial, window) = (tx.rto, tx.limits_view(now).window);
+    for n in [0, 2, 3] {
+        let item = tx.retransmit(now).unwrap().unwrap();
+        assert_eq!(item.data[0], n);
+    }
+    assert!(tx.retransmit(now).unwrap().is_none());
+    assert_eq!(tx.rto, initial);
+    assert_eq!(tx.limits_view(now).window, (window / 2).max(3));
 }
 
 #[test]
@@ -1624,10 +1625,9 @@ async fn holes_are_nacked_and_duplicates_never_reach_the_reader() {
         .unwrap();
     assert_eq!(counts.stream_resend_bytes(), 0);
     let peer = pair.a.local.hash();
-    for _ in 0..2 {
-        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
-        assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
-    }
+    // The second byte arrives, and its ACK names the first missing.
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(once(right.read_u8()).is_pending());
     let resend = pair
         .a
@@ -1642,6 +1642,7 @@ async fn holes_are_nacked_and_duplicates_never_reach_the_reader() {
         .await
         .unwrap();
     pair.b.input(&mut pair.env, peer, lost.data).await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
     for byte in 1..=3 {
         assert!(matches!(once(right.read_u8()),Poll::Ready(Ok(b)) if b==byte));
     }
@@ -2063,13 +2064,17 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
         Err(Error::Budget(_))
     ));
     assert_eq!(woken(&wakes), 1);
-    // The reply times out and is resent on the next tunnel and lease,
-    // which releases the stream's old path, before the reader runs.
-    loop {
+    // The reply's first expiry is a tail probe on its path. It then times
+    // out and is resent on the next tunnel and lease, which releases the
+    // stream's old path, before the reader runs.
+    let mut sends = 0;
+    while route(&mut pair).unwrap() == first {
         let at = pair.b.next_deadline().expect("the reply's resend");
         pair.sim
             .advance(at.saturating_duration_since(pair.env.now()));
-        if let Some((_, token)) = pair
+        // Each send's receipt arms the next expiry; an ACK owed to a may
+        // leave first.
+        while let Some((_, token)) = pair
             .b
             .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
             .await
@@ -2077,10 +2082,11 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
         {
             if let Some(token) = token {
                 token.sent(pair.env.now());
+                sends += 1;
             }
-            break;
         }
     }
+    assert_eq!(sends, 2);
     let moved = route(&mut pair).unwrap();
     assert!(moved.0 != first.0 && moved.1 != first.1);
     // The reader still takes what it holds, below its mark, and the reserve
@@ -2219,9 +2225,19 @@ async fn walk_leases(tunnels: [u32; 3]) {
     });
     let grants = via.map(|id| (id, 4000));
     left.write_all(b"lost").await.unwrap();
-    // Each send of the packet, by tunnel and lease.
+    // Each send of the packet, by tunnel and lease. The one tail probe
+    // goes on the path in use and moves nothing.
     let mut paths = Vec::new();
     loop {
+        let probe = pair
+            .a
+            .flows
+            .values()
+            .next()
+            .unwrap()
+            .tx
+            .repair(pair.env.now())
+            .is_some_and(|r| r.cause == window::Cause::TailProbe);
         let next = pair
             .a
             .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
@@ -2234,7 +2250,12 @@ async fn walk_leases(tunnels: [u32; 3]) {
             continue;
         };
         let token = token.unwrap();
-        paths.push((token.path.via.get().get(), token.path.lease.tunnel));
+        let path = (token.path.via.get().get(), token.path.lease.tunnel);
+        if probe {
+            assert_eq!(paths.last(), Some(&path));
+        } else {
+            paths.push(path);
+        }
         token.sent(pair.env.now());
         // Only the third lease delivers.
         if paths.len() == 3 {

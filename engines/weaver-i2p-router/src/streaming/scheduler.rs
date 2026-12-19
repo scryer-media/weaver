@@ -174,7 +174,9 @@ impl Scheduler {
         let old = active.or(flow.lane.parked);
         // A timeout of a packet sent wholly on the current path is the
         // evidence that moves an unanswered stream to the next path.
-        let flight = if repair.is_some_and(|r| !r.gap && r.losses(&flow.tx) == [true; 2]) {
+        let flight = if repair
+            .is_some_and(|r| r.cause == window::Cause::Timeout && r.losses(&flow.tx) == [true; 2])
+        {
             pacing::Flight::TimedOut
         } else if flow.tx.empty() {
             pacing::Flight::Drained
@@ -215,7 +217,12 @@ impl Scheduler {
             self.full.push(flow.id);
             return Err(None);
         };
-        let loss = repair.map(|r| (r.sent, r.gap, r.losses(&flow.tx)));
+        // A tail probe is sent to draw an ACK; it is no evidence of loss.
+        let loss = repair.and_then(|r| match r.cause {
+            window::Cause::Timeout => Some((r.sent, false, r.losses(&flow.tx))),
+            window::Cause::Lost => Some((r.sent, true, r.losses(&flow.tx))),
+            window::Cause::TailProbe => None,
+        });
         #[cfg(test)]
         {
             flow.lane.trace_id = flow.id;
@@ -263,12 +270,12 @@ impl Scheduler {
         ready: &Ready,
     ) -> Result<Decision> {
         flow.refresh_receive(now);
+        flow.tx.detect_due(now);
         let retry = flow.tx.retry_pending(now);
         let mut repair = flow.tx.repair(now);
-        let probe = repair.is_some_and(|r| !r.gap)
-            && flow.lane.coalesce_until.is_some_and(|at| now < at)
-            && flow.tx.can_probe(now)
-            && !flow.rx.has_gaps()
+        // A tail probe carries fresh data when there is room for it.
+        let probe = repair.is_some_and(|r| r.cause == window::Cause::TailProbe)
+            && flow.tx.room(now)
             && flow.queued_data_size(now).is_some();
         if probe {
             repair = None;
