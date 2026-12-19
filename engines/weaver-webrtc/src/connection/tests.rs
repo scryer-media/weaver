@@ -866,13 +866,53 @@ fn setup_timeout_preserves_ice_progress_after_releasing_the_transport() {
 }
 
 #[test]
+fn a_setup_that_hears_nothing_for_ten_seconds_ends() {
+    use crate::ice::IceProgress;
+
+    let mut net = Network::new(false);
+    let mut packet = Vec::new();
+    assert_eq!(net.a.check(&mut packet, net.now), Some(net.from_b));
+    let silent = net.now + SILENT_SETUP_TIME;
+    assert!(net.a.deadline().is_some_and(|at| at <= silent));
+    net.a.timeout(silent - Duration::from_millis(1));
+    assert_eq!(net.a.state(), State::Checking);
+    net.a.timeout(silent);
+    assert_eq!(net.a.state(), State::Closed(Reason::SetupTimeout));
+    assert_eq!(net.a.timeout_ice(), Some(IceProgress::NoBinding));
+}
+
+#[test]
+fn a_setup_that_heard_the_remote_runs_to_the_full_setup_time() {
+    let mut net = Network::new(false);
+    let mut packet = Vec::new();
+    // B hears A's check at once. A hears B's reply just before ten seconds.
+    assert_eq!(net.a.check(&mut packet, net.now), Some(net.from_b));
+    net.b.receive(&mut packet, net.from_a, net.now);
+    assert_eq!(net.b.transmit(&mut packet, net.now), Some(net.from_a));
+    let heard = net.now + SILENT_SETUP_TIME - Duration::from_millis(1);
+    net.a.receive(&mut packet, net.from_b, heard);
+    let late = net.now + SETUP_TIME - Duration::from_millis(1);
+    for peer in [&mut net.a, &mut net.b] {
+        peer.timeout(net.now + SILENT_SETUP_TIME);
+        peer.timeout(late);
+        assert!(
+            !matches!(peer.state(), State::Closed(_)),
+            "{:?}",
+            peer.state()
+        );
+        peer.timeout(net.now + SETUP_TIME);
+        assert_eq!(peer.state(), State::Closed(Reason::SetupTimeout));
+    }
+}
+
+#[test]
 fn slow_ice_does_not_spend_the_first_dtls_retry() {
     let mut net = Network::new(true);
     let mut packet = Vec::new();
     assert_eq!(net.a.check(&mut packet, net.now), Some(net.from_b));
     net.b.receive(&mut packet, net.from_a, net.now);
     assert_eq!(net.b.transmit(&mut packet, net.now), Some(net.from_a));
-    let ready = net.now + Duration::from_secs(28);
+    let ready = net.now + Duration::from_secs(9);
     net.a.receive(&mut packet, net.from_b, ready);
     assert_eq!(net.a.transmit(&mut packet, ready), Some(net.from_b));
     assert_eq!(packet[0], 22);
@@ -900,7 +940,7 @@ fn timeout_covers_all_stages_and_releases_grants() {
     net.b.receive(&mut packet, net.from_a, net.now);
     assert_eq!(net.b.transmit(&mut packet, net.now), Some(net.from_a));
     net.a
-        .receive(&mut packet, net.from_b, net.now + Duration::from_secs(28));
+        .receive(&mut packet, net.from_b, net.now + Duration::from_secs(9));
     assert_eq!(net.a.state(), State::Securing);
     net.a.timeout(net.now + SETUP_TIME);
     assert_eq!(net.a.state(), State::Closed(Reason::SetupTimeout));

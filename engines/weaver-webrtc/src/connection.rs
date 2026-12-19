@@ -27,6 +27,9 @@ const MIN_GRANT: usize = 64 << 10;
 const MAX_RECEIVE: usize = 2 << 20;
 const MAX_SEND: usize = 1 << 20;
 const SETUP_TIME: Duration = Duration::from_secs(30);
+/// A setup that has heard no authenticated STUN message from the remote
+/// by then ends as a setup timeout.
+const SILENT_SETUP_TIME: Duration = Duration::from_secs(10);
 const MAX_REPLIES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +188,7 @@ struct Live {
     datagram_limit: usize,
     now: Instant,
     expires: Instant,
+    silent_expires: Instant,
     alert: Option<Reason>,
 }
 
@@ -272,6 +276,7 @@ impl Connection {
         let grants = Grants::new(&setup.budget)?;
         let now = setup.now;
         let expires = now.checked_add(SETUP_TIME).ok_or(Reason::SetupTimeout)?;
+        let silent_expires = now + SILENT_SETUP_TIME;
         let dtls = Dtls::new(
             role,
             setup.identity,
@@ -314,6 +319,7 @@ impl Connection {
                 datagram_limit: dtls::MAX_DATAGRAM,
                 now,
                 expires,
+                silent_expires,
                 alert: None,
             })),
             Counters::default(),
@@ -559,7 +565,8 @@ impl Connection {
         };
         let mut next = peer.ice.deadline(peer.now);
         if peer.grants.handshake.is_some() {
-            next = Some(next.map_or(peer.expires, |at| at.min(peer.expires)));
+            let expires = peer.setup_expires();
+            next = Some(next.map_or(expires, |at| at.min(expires)));
         }
         if peer.path.is_some() {
             let transport = if peer.dtls.is_connected() {
@@ -607,6 +614,16 @@ impl Live {
         Ok(target)
     }
 
+    /// When the setup ends unless it opens first: sooner while nothing
+    /// authenticated has come from the remote.
+    fn setup_expires(&self) -> Instant {
+        if self.ice.progress == IceProgress::NoBinding {
+            self.silent_expires.min(self.expires)
+        } else {
+            self.expires
+        }
+    }
+
     fn state(&self) -> State {
         if self.alert.is_some() {
             return State::Closing;
@@ -626,7 +643,7 @@ impl Live {
 
     fn before(&mut self, now: Instant) -> Result<(), Reason> {
         self.now = now;
-        if self.grants.handshake.is_some() && now >= self.expires {
+        if self.grants.handshake.is_some() && now >= self.setup_expires() {
             return Err(Reason::SetupTimeout);
         }
         self.ice.timeout(now);
