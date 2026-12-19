@@ -1285,7 +1285,9 @@ impl NetworkRuntime {
             .get(&id)
             .ok_or(RouteError::Missing("proxy does not exist"))?;
         if !profile.enabled {
-            return Ok(Arc::new(Unavailable(format!("proxy {id} is disabled"))));
+            return Ok(Arc::new(Unavailable(weaver_tunnel::Skip::ProxyDisabled(
+                id,
+            ))));
         }
         profile.check_i2p_mode().map_err(RouteError::Refused)?;
         // A canonical hop has the profile's timeout, independent of its first
@@ -1469,10 +1471,13 @@ impl NetworkRuntime {
                                     return Err(RouteError::Invalid("WireGuard must be the first hop on an egress or sit directly on another WireGuard hop".into()));
                                 }
                                 let Some(carrier) = inner.clone().carrier_datagrams() else {
-                                    return Ok(Arc::new(Unavailable(format!(
-                                        "proxy {beneath} cannot carry proxy {id}: {}",
-                                        inner.describe()
-                                    ))));
+                                    return Ok(Arc::new(Unavailable(
+                                        weaver_tunnel::Skip::CannotCarry {
+                                            beneath: *beneath,
+                                            proxy: id,
+                                            carrier: inner.describe(),
+                                        },
+                                    )));
                                 };
                                 // Its endpoint is asked through the tunnel
                                 // beneath, with the proxy's own names.
@@ -1609,7 +1614,7 @@ impl NetworkRuntime {
                     stage.set_members(Vec::new());
                 }
             }
-            return Ok(Arc::new(Unavailable(format!("pool {id} is disabled"))));
+            return Ok(Arc::new(Unavailable(weaver_tunnel::Skip::PoolDisabled(id))));
         }
         let members = pool
             .member_ids
@@ -1669,7 +1674,9 @@ impl NetworkRuntime {
             return Ok(LiveLeg {
                 definition: leg.clone(),
                 warning: Some(warning.clone()),
-                stage: Arc::new(Revocable::new(Arc::new(Unavailable(warning)))),
+                stage: Arc::new(Revocable::new(Arc::new(Unavailable(
+                    weaver_tunnel::Skip::EgressMissing(leg.egress_id),
+                )))),
                 address_plan: None,
                 ladder: None,
                 signature: format!("missing:{}", leg.egress_id),
@@ -2433,7 +2440,7 @@ fn i2p_session_options(tunnels: I2pTunnels) -> Result<I2pSessionOptions, RouteEr
     })
 }
 
-struct Unavailable(String);
+struct Unavailable(weaver_tunnel::Skip);
 #[async_trait::async_trait]
 impl Dialer for Unavailable {
     // Every dial fails: no leg is reached.
@@ -2450,7 +2457,7 @@ impl Dialer for Unavailable {
         Duration::ZERO
     }
     fn describe(&self) -> String {
-        self.0.clone()
+        self.0.to_string()
     }
 }
 

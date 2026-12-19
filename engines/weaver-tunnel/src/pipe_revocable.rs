@@ -42,7 +42,7 @@ impl LegHeld {
                 let owned = self
                     .sockets
                     .track(socket2::SockRef::from(&socket))
-                    .map_err(|e| DialError::Skipped(e.to_string()))?;
+                    .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
                 dialed.outcome.on_close(move || {
                     let _ = &owned;
                 });
@@ -53,11 +53,11 @@ impl LegHeld {
                     .slots
                     .clone()
                     .try_acquire_owned()
-                    .map_err(|_| DialError::Skipped("leg stream limit reached".into()))?;
+                    .map_err(|_| DialError::Skipped(crate::Skip::LegStreamLimit))?;
                 let stream = self
                     .streams
                     .track(stream, permit)
-                    .map_err(|e| DialError::Skipped(e.to_string()))?;
+                    .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
                 DialedStream::Tunnel(Box::new(stream))
             }
         };
@@ -65,7 +65,7 @@ impl LegHeld {
         let mut outcomes = self.outcomes.lock().expect("leg outcomes");
         self.sockets
             .check()
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
         outcomes.retain(|o| o.strong_count() > 0);
         outcomes.push(Arc::downgrade(&dialed.outcome));
         Ok(dialed)
@@ -79,10 +79,10 @@ impl LegHeld {
         let _pending = self
             .streams
             .begin_dial()
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
         let dialed = tokio::select! {
             biased;
-            _ = self.streams.cancelled() => return Err(DialError::Skipped("leg revoked".into())),
+            _ = self.streams.cancelled() => return Err(DialError::Skipped(crate::Skip::LegRevoked)),
             result = open => result?,
         };
         self.hold(dialed)
@@ -190,7 +190,7 @@ impl Dialer for Revocable {
         self.held
             .sockets
             .check()
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
         Names::scope(self.names(), self.inner.resolve(host)).await
     }
     fn room(&self, purpose: &super::Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
@@ -679,7 +679,7 @@ mod tests {
             None
         }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-            Err(DialError::Skipped("carries datagrams only".into()))
+            Err(DialError::Skipped(crate::Skip::DatagramsOnly))
         }
         fn datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
             Some(Arc::clone(&self.0) as Arc<dyn DatagramTransport>)
@@ -913,7 +913,7 @@ mod tests {
             None
         }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-            Err(DialError::Skipped("takes connections only".into()))
+            Err(DialError::Skipped(crate::Skip::ConnectionsOnly))
         }
         fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
             Some(Arc::clone(&self.0) as Arc<dyn Inbound>)

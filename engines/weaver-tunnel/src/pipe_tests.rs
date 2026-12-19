@@ -1422,10 +1422,8 @@ fn only_a_full_tunnel_or_session_budget_is_a_capacity_refusal() {
     assert!(exhausted.is_capacity(), "{exhausted}");
     assert!(DialError::AtCapacity(Default::default()).is_capacity());
     for other in [
-        // Only the variant is capacity: the same words in a skip are not.
-        DialError::Skipped(SESSION_BUDGET_EXHAUSTED.into()),
-        DialError::Skipped("leg revoked".into()),
-        DialError::Skipped("all rungs are unavailable".into()),
+        DialError::Skipped(crate::Skip::LegRevoked),
+        DialError::Skipped(crate::Skip::RungsUnavailable),
         DialError::Timeout {
             stage: "network route".into(),
         },
@@ -2501,7 +2499,7 @@ impl Dialer for Carrying {
         None
     }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-        Err(DialError::Skipped("carries datagrams only".into()))
+        Err(DialError::Skipped(crate::Skip::DatagramsOnly))
     }
     fn datagrams(self: Arc<Self>) -> Option<Arc<dyn crate::endpoint::DatagramTransport>> {
         Some(Arc::new(NoPeers))
@@ -4339,7 +4337,10 @@ fn a_watched_hop_tells_each_turn_once() {
     assert_eq!(turns.taken(), vec![None]);
     failure.record(closed());
     failure.record(closed());
-    failure.note(&DialError::Skipped("full".into()), Duration::from_secs(1));
+    failure.note(
+        &DialError::Skipped(crate::Skip::LegStreamLimit),
+        Duration::from_secs(1),
+    );
     assert_eq!(turns.taken(), vec![Some(closed())]);
     assert_eq!(failure.of(7).map(|hop| hop.proxy), Some(7));
     failure.clear();

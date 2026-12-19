@@ -134,7 +134,7 @@ impl Dialer for Leg {
             let peer = SocketAddr::new(target.addresses[0], target.port);
             return Ok(connected(peer, stream));
         }
-        Err(DialError::Skipped("test dial recorded".into()))
+        Err(DialError::Skipped(weaver_tunnel::Skip::NoDestination))
     }
     fn datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
         Some(self)

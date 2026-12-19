@@ -427,7 +427,7 @@ mod tests {
     fn every_dial_error_has_its_own_result_label() {
         let io = || std::io::Error::other("x");
         let errors = [
-            DialError::Skipped("x".into()),
+            DialError::Skipped(crate::Skip::NoDestination),
             DialError::AtCapacity(Default::default()),
             DialError::Bind(io()),
             DialError::Egress(io()),

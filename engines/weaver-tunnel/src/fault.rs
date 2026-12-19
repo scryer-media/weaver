@@ -444,7 +444,7 @@ impl DialError {
     pub fn fault(&self, wait: Duration) -> ProxyFault {
         match self {
             Self::Skipped(reason) => ProxyFault::Other {
-                detail: reason.clone(),
+                detail: reason.to_string(),
             },
             Self::AtCapacity(_) | Self::SessionBudget => ProxyFault::Other {
                 detail: self.to_string(),

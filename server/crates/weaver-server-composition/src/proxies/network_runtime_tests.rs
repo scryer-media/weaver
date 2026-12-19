@@ -348,8 +348,8 @@ async fn a_member_removed_from_a_server_pool_is_recalled_alone() {
     assert_eq!(member_ids(&pool), vec![1, 3]);
     assert_eq!(pins[0].stale(), None);
     assert_eq!(
-        pins[1].stale().as_deref(),
-        Some("proxy 2 is no longer a member of pool 7")
+        pins[1].stale(),
+        Some(weaver_tunnel::Skip::NotAMember { proxy: 2, pool: 7 })
     );
     assert_eq!(pins[2].stale(), None);
     runtime.shutdown().await;
@@ -375,7 +375,10 @@ async fn a_member_edited_in_a_server_pool_is_renewed_alone() {
     assert!(Arc::ptr_eq(&first_stage(&route), &stage));
     assert!(!stage.is_revoked());
     assert_eq!(first.stale(), None);
-    assert_eq!(second.stale().as_deref(), Some("proxy 2 changed in pool 7"));
+    assert_eq!(
+        second.stale(),
+        Some(weaver_tunnel::Skip::MemberReplaced { proxy: 2, pool: 7 })
+    );
     runtime.shutdown().await;
 }
 

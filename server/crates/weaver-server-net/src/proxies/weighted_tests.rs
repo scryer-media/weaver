@@ -37,7 +37,7 @@ impl Dialer for Scripted {
                     "offline",
                 )));
             }
-            2 => return Err(DialError::Skipped("cooling".into())),
+            2 => return Err(DialError::Skipped(weaver_tunnel::Skip::RouteChanged)),
             3 => std::future::pending::<()>().await,
             _ => {}
         }

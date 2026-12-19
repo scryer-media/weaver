@@ -103,7 +103,7 @@ impl Dialer for CarriedRoute {
     }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         self.0.tcp.fetch_add(1, Ordering::Relaxed);
-        Err(DialError::Skipped("datagram-only route".into()))
+        Err(DialError::Skipped(weaver_tunnel::Skip::DatagramsOnly))
     }
     async fn resolve(&self, _: &str) -> Result<Resolution, DialError> {
         Ok(Resolution::Addresses(Vec::new()))

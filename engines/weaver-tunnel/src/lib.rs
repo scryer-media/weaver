@@ -18,6 +18,7 @@ pub mod fault;
 pub mod i2p;
 pub mod metrics;
 pub mod pipe;
+pub use pipe::Skip;
 pub mod resolution;
 pub mod revocation;
 pub use proxy_tunnels::endpoint;

@@ -43,7 +43,7 @@ impl Dialer for Leg {
         self.dialed.lock().unwrap().push(target.clone());
         let stream = tokio::net::TcpStream::connect(self.exit)
             .await
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(weaver_tunnel::Skip::LegRevoked))?;
         Ok(Dialed {
             stream: DialedStream::Socket(stream),
             outcome: Arc::default(),
@@ -193,7 +193,7 @@ impl Dialer for OwnNaming {
         };
         let stream = tokio::net::TcpStream::connect(exit)
             .await
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(weaver_tunnel::Skip::LegRevoked))?;
         Ok(Dialed {
             stream: DialedStream::Socket(stream),
             outcome: Arc::default(),

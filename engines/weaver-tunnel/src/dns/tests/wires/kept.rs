@@ -604,7 +604,7 @@ impl Dialer for Beneath {
         None
     }
     async fn dial(&self, _: &Target) -> Result<crate::pipe::Dialed, DialError> {
-        Err(DialError::Skipped("nothing beneath".into()))
+        Err(DialError::Skipped(crate::Skip::NoDestination))
     }
     fn budget(&self) -> Duration {
         Duration::from_secs(1)

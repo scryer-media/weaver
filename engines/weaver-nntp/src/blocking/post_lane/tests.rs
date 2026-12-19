@@ -1025,7 +1025,7 @@ fn every_error() -> Vec<NntpError> {
     };
     let errors = vec![
         NntpError::Route(Arc::new(weaver_tunnel::pipe::DialError::Skipped(
-            "route down".into(),
+            weaver_tunnel::Skip::RouteChanged,
         ))),
         NntpError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Tls(tokio_rustls::rustls::Error::HandshakeNotComplete),

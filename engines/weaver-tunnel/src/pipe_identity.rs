@@ -384,7 +384,7 @@ mod tests {
             None
         }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-            Err(DialError::Skipped("beneath".into()))
+            Err(DialError::Skipped(crate::Skip::NoDestination))
         }
         fn budget(&self) -> Duration {
             Duration::from_secs(30)

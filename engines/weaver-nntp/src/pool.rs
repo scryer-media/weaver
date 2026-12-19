@@ -4933,7 +4933,7 @@ mod tests {
         ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError>
         {
             Err(weaver_tunnel::pipe::DialError::Skipped(
-                "never dialled".into(),
+                weaver_tunnel::Skip::NoDestination,
             ))
         }
         fn over_limit_cleared(&self) {

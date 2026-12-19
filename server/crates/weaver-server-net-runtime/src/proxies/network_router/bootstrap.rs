@@ -367,7 +367,7 @@ impl FetchPath for Path {
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         let refused = |refusal| {
             self.refuse(refusal);
-            DialError::Skipped("source address refused".into())
+            DialError::Skipped(weaver_tunnel::Skip::SourceRefused)
         };
         *self.refused.lock().expect("starter refusal") = None;
         if host != self.host {
@@ -524,7 +524,7 @@ mod tests {
             assert_eq!(Names::current().unwrap().choice(), &self.choice);
             assert_eq!((&*target.host, target.port), ("source.example", 443));
             self.dials.lock().unwrap().push(target.addresses.clone());
-            Err(DialError::Skipped("test".into()))
+            Err(DialError::Skipped(weaver_tunnel::Skip::NoDestination))
         }
         async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
             assert_eq!(Names::current().unwrap().choice(), &self.choice);

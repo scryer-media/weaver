@@ -2497,7 +2497,7 @@ mod tests {
             _: &Target,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
             Err(weaver_tunnel::pipe::DialError::Skipped(
-                "datagrams only".into(),
+                weaver_tunnel::Skip::DatagramsOnly,
             ))
         }
         async fn resolve(&self, host: &str) -> Result<Resolution, weaver_tunnel::pipe::DialError> {
@@ -2692,7 +2692,7 @@ mod tests {
             _: &Target,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
             Err(weaver_tunnel::pipe::DialError::Skipped(
-                "takes connections only".into(),
+                weaver_tunnel::Skip::ConnectionsOnly,
             ))
         }
         fn inbound(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::pipe::Inbound>> {
@@ -3191,7 +3191,7 @@ mod tests {
             _: &Target,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
             Err(weaver_tunnel::pipe::DialError::Skipped(
-                "listens only".into(),
+                weaver_tunnel::Skip::ConnectionsOnly,
             ))
         }
         fn datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
@@ -3373,7 +3373,9 @@ mod tests {
             &self,
             _: &Target,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
-            Err(weaver_tunnel::pipe::DialError::Skipped("names only".into()))
+            Err(weaver_tunnel::pipe::DialError::Skipped(
+                weaver_tunnel::Skip::NamesOnly,
+            ))
         }
         async fn resolve(&self, _: &str) -> Result<Resolution, weaver_tunnel::pipe::DialError> {
             Ok(self

@@ -148,7 +148,7 @@ impl TorrentLeg {
         let member = self.member.as_ref()?;
         match held(&self.stage, member) {
             Ok(pin) => pin.blocked(),
-            Err(gone) => Some(gone),
+            Err(gone) => Some(gone.to_string()),
         }
     }
     /// The first proxy hop on the leg's path whose own last attempt failed,
@@ -177,11 +177,11 @@ impl TorrentLeg {
             };
             loop {
                 if stage.is_revoked() {
-                    return member.gone.get().cloned();
+                    return member.gone.get().map(ToString::to_string);
                 }
                 let pin = match held(&stage, &member) {
                     Ok(pin) => pin,
-                    Err(gone) => return Some(gone),
+                    Err(gone) => return Some(gone.to_string()),
                 };
                 tokio::select! {
                     () = stage.cancelled() => {}
@@ -193,7 +193,7 @@ impl TorrentLeg {
 }
 // The member `member` holds now, or why it holds none, `stage` revoked once
 // it holds none.
-fn held(stage: &Revocable, member: &PinnedMember) -> Result<Arc<MemberPin>, String> {
+fn held(stage: &Revocable, member: &PinnedMember) -> Result<Arc<MemberPin>, weaver_tunnel::Skip> {
     member.current().inspect_err(|_| stage.revoke())
 }
 impl Drop for TorrentLeg {
@@ -224,7 +224,7 @@ struct PinnedMember {
     pools: RunningPools,
     egress_id: u32,
     pin: Mutex<Arc<MemberPin>>,
-    gone: std::sync::OnceLock<String>,
+    gone: std::sync::OnceLock<weaver_tunnel::Skip>,
 }
 impl PinnedMember {
     fn pin(&self) -> Arc<MemberPin> {
@@ -235,7 +235,7 @@ impl PinnedMember {
     }
     // The member held now, moved to another pool on the egress when its own
     // let it go; or why there is none.
-    fn current(&self) -> Result<Arc<MemberPin>, String> {
+    fn current(&self) -> Result<Arc<MemberPin>, weaver_tunnel::Skip> {
         if let Some(gone) = self.gone.get() {
             return Err(gone.clone());
         }
@@ -487,7 +487,7 @@ impl PinnedMemberI2p {
         self.member
             .dialing()?
             .i2p()
-            .ok_or_else(|| DialError::Skipped("the member held is not an I2P leg".into()))
+            .ok_or_else(|| DialError::Skipped(weaver_tunnel::Skip::NotI2pLeg))
     }
 }
 #[async_trait::async_trait]

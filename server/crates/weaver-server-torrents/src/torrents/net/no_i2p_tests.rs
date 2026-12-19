@@ -36,12 +36,12 @@ impl Dialer for Counted {
 
     async fn dial(&self, _target: &Target) -> Result<Dialed, DialError> {
         self.dials.fetch_add(1, Ordering::SeqCst);
-        Err(DialError::Skipped("counted".into()))
+        Err(DialError::Skipped(weaver_tunnel::Skip::NoDestination))
     }
 
     async fn resolve(&self, _host: &str) -> Result<Resolution, DialError> {
         self.lookups.fetch_add(1, Ordering::SeqCst);
-        Err(DialError::Skipped("counted".into()))
+        Err(DialError::Skipped(weaver_tunnel::Skip::NoDestination))
     }
 }
 

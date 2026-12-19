@@ -219,7 +219,7 @@ impl Member {
         F: std::future::Future<Output = Result<Dialed, DialError>>,
     {
         if self.retiring.load(Ordering::Acquire) {
-            return Err(DialError::Skipped("pool member removed".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::PoolMemberRemoved));
         }
         if let Some(reason) = self.status.lock().expect("pool member").blocked.clone() {
             return Err(DialError::Fatal(reason));
@@ -398,7 +398,7 @@ impl PoolState {
                 .get(&member.id)
                 .is_some_and(|m| Arc::ptr_eq(m, member))
         {
-            return Err(DialError::Skipped("pool member changed".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::PoolMemberChanged));
         }
         Ok(())
     }
@@ -421,7 +421,7 @@ impl PoolState {
         if !self.record(member, |plan| {
             plan.connected(member.id, elapsed, Instant::now().into_std())
         }) {
-            return Err(DialError::Skipped("pool member changed".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::PoolMemberChanged));
         }
         Ok(self.decorate(member.clone(), dialed))
     }
@@ -514,11 +514,14 @@ impl PoolState {
                 .next_attempt(Instant::now().into_std());
             match action {
                 Attempt::Wait(_) => notified.await,
-                Attempt::Fail(_, message) => {
-                    let _ = reply
-                        .take()
-                        .unwrap()
-                        .send(Err(self.pool_error(DialError::Skipped(message))));
+                Attempt::Fail(kind, _) => {
+                    let _ =
+                        reply
+                            .take()
+                            .unwrap()
+                            .send(Err(self.pool_error(DialError::Skipped(
+                                weaver_tunnel::Skip::NoCandidate(kind),
+                            ))));
                     return;
                 }
                 Attempt::Dial {
@@ -529,7 +532,7 @@ impl PoolState {
                     if let Some(announce) = announce {
                         announce.log(&format!("pool {}", self.id));
                     }
-                    let mut last = DialError::Skipped("no enabled pool member".into());
+                    let mut last = DialError::Skipped(weaver_tunnel::Skip::NoPoolMember);
                     let mut last_notes = None;
                     for id in order {
                         let member = self.members.read().expect("pool members").get(&id).cloned();
@@ -596,7 +599,7 @@ impl PoolState {
                             .filter_map(|id| members.get(id).cloned())
                             .collect()
                     };
-                    let mut last = DialError::Skipped("no enabled pool member".into());
+                    let mut last = DialError::Skipped(weaver_tunnel::Skip::NoPoolMember);
                     let mut last_notes = None;
                     let mut race = JoinSet::new();
                     for member in members {
@@ -995,7 +998,7 @@ impl PoolStage {
         self.lease_members()
             .into_iter()
             .next()
-            .ok_or_else(|| DialError::Skipped("no enabled pool member".into()))
+            .ok_or_else(|| DialError::Skipped(weaver_tunnel::Skip::NoPoolMember))
     }
     pub fn lease(&self) -> Result<Arc<dyn Dialer>, DialError> {
         self.lease_member().map(|(_, stage)| stage)
@@ -1088,15 +1091,15 @@ pub struct MemberPin {
 impl MemberPin {
     /// Why the member held is no longer the pool's, when it is not: the pool
     /// stopped, let the proxy go, or holds it as it is now after an edit.
-    pub fn stale(&self) -> Option<String> {
+    pub fn stale(&self) -> Option<weaver_tunnel::Skip> {
         let (pool, id) = (self.state.id, self.member.id);
         if self.state.stopped.load(Ordering::Acquire) {
-            return Some(format!("pool {pool} stopped"));
+            return Some(weaver_tunnel::Skip::PoolGone { pool });
         }
         match self.state.members.read().expect("pool members").get(&id) {
-            None => Some(format!("proxy {id} is no longer a member of pool {pool}")),
+            None => Some(weaver_tunnel::Skip::NotAMember { proxy: id, pool }),
             Some(member) if !Arc::ptr_eq(member, &self.member) => {
-                Some(format!("proxy {id} changed in pool {pool}"))
+                Some(weaver_tunnel::Skip::MemberReplaced { proxy: id, pool })
             }
             Some(_) => None,
         }
@@ -1264,7 +1267,7 @@ impl Dialer for PoolStage {
     }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         if self.state.stopped.load(Ordering::Acquire) {
-            return Err(DialError::Skipped("pool stopped".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::PoolStopped));
         }
         let (reply, answer) = oneshot::channel();
         // The pool dials in a task of its own. The names of the route
@@ -1284,7 +1287,7 @@ impl Dialer for PoolStage {
         }
         match answer
             .await
-            .map_err(|_| DialError::Skipped("pool stopped".into()))?
+            .map_err(|_| DialError::Skipped(weaver_tunnel::Skip::PoolStopped))?
         {
             // The member that answered last is not the only one whose room
             // the caller waits for: a socket freed on any member, or a change

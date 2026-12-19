@@ -607,7 +607,7 @@ mod tests {
             None
         }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-            Err(DialError::Skipped("names only".into()))
+            Err(DialError::Skipped(weaver_tunnel::Skip::NamesOnly))
         }
         async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
             self.0.lock().unwrap().push(host.into());

@@ -711,7 +711,7 @@ impl From<Refused> for Capacity {
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
     #[error("{0}")]
-    Skipped(String),
+    Skipped(Skip),
     #[error("all route legs are at capacity")]
     AtCapacity(Capacity),
     // The WireGuard session budget has no session left for the dial. Read as
@@ -742,6 +742,72 @@ pub enum DialError {
 // left for it: what `DialError::SessionBudget` says.
 pub const SESSION_BUDGET_EXHAUSTED: &str =
     "WireGuard session budget is exhausted; retry after an idle session retires";
+
+// Why a dial was not attempted: nothing was sent, and it is no evidence
+// about the path.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Skip {
+    #[error("all rungs are unavailable")]
+    RungsUnavailable,
+    #[error("{host}: this rung resolves it to none of the addresses checked")]
+    NoneOfCheckedAddresses { host: String },
+    #[error("no compatible destination address")]
+    NoCompatibleAddress,
+    #[error("no destination")]
+    NoDestination,
+    #[error("carries datagrams only")]
+    DatagramsOnly,
+    #[error("takes connections only")]
+    ConnectionsOnly,
+    #[error("names only")]
+    NamesOnly,
+    #[error("leg revoked")]
+    LegRevoked,
+    #[error("leg stream limit reached")]
+    LegStreamLimit,
+    #[error("leg changed during feed connection")]
+    LegChanged,
+    #[error("leg changed during connection setup")]
+    LegChangedInSetup,
+    #[error("the member held is not an I2P leg")]
+    NotI2pLeg,
+    #[error("route changed")]
+    RouteChanged,
+    #[error("source address refused")]
+    SourceRefused,
+    #[error("no enabled pool member")]
+    NoPoolMember,
+    #[error("pool member changed")]
+    PoolMemberChanged,
+    #[error("pool member removed")]
+    PoolMemberRemoved,
+    #[error("pool members changed")]
+    PoolMembersChanged,
+    #[error("pool stopped")]
+    PoolStopped,
+    // No member of a pool could be tried, and the last try ended this way.
+    #[error("no pool member answered: {0}")]
+    NoCandidate(io::ErrorKind),
+    #[error("proxy {0} is disabled")]
+    ProxyDisabled(u32),
+    #[error("pool {0} is disabled")]
+    PoolDisabled(u32),
+    #[error("proxy {beneath} cannot carry proxy {proxy}: {carrier}")]
+    CannotCarry {
+        beneath: u32,
+        proxy: u32,
+        carrier: String,
+    },
+    #[error("egress {0} is missing")]
+    EgressMissing(u32),
+    // A pool member a holder kept is no longer the pool's.
+    #[error("pool {pool} stopped")]
+    PoolGone { pool: u32 },
+    #[error("proxy {proxy} is no longer a member of pool {pool}")]
+    NotAMember { proxy: u32, pool: u32 },
+    #[error("proxy {proxy} changed in pool {pool}")]
+    MemberReplaced { proxy: u32, pool: u32 },
+}
 
 impl DialError {
     // Why the far end, not the route, could not be reached, as a tunnel's
@@ -1347,7 +1413,7 @@ impl Dialer for Egress {
                 .into_iter()
                 .map(|ip| SocketAddr::new(ip, target.port))
                 .collect();
-            let mut last = DialError::Skipped("no compatible destination address".into());
+            let mut last = DialError::Skipped(crate::Skip::NoCompatibleAddress);
             for (index, peer) in peers.iter().enumerate() {
                 // Reserve part of the remaining budget for every other resolved address.
                 let remaining = self.timeout.saturating_sub(started.elapsed());
@@ -2223,7 +2289,7 @@ impl SessionHop {
             .await
             .unwrap_or_else(|_| Err(self.ran_out())),
             SessionDial::Named(target, destinations) => {
-                let mut connected = Err(DialError::Skipped("no destination".into()));
+                let mut connected = Err(DialError::Skipped(crate::Skip::NoDestination));
                 for (index, destination) in destinations.iter().enumerate() {
                     tried = destination.as_str();
                     // Reserve part of the remaining budget for every other address.
@@ -2796,10 +2862,9 @@ pub async fn as_named_by<'a>(
                 .filter(|ip| own.contains(ip))
                 .collect();
             if kept.is_empty() {
-                return Err(DialError::Skipped(format!(
-                    "{}: this rung resolves it to none of the addresses checked",
-                    target.host
-                )));
+                return Err(DialError::Skipped(Skip::NoneOfCheckedAddresses {
+                    host: target.host.to_string(),
+                }));
             }
             kept
         }
@@ -2842,7 +2907,7 @@ impl Dialer for Fallback {
         }
     }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
-        let mut last = DialError::Skipped("all rungs are unavailable".into());
+        let mut last = DialError::Skipped(crate::Skip::RungsUnavailable);
         let mut capacity_changes = Capacity::default();
         let answering = self.answering();
         for (index, rung) in self.rungs.iter().enumerate() {

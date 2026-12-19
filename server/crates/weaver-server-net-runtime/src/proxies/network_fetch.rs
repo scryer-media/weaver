@@ -145,7 +145,7 @@ impl FetchPath for FetchAttempt {
         self.carried
             .store(false, std::sync::atomic::Ordering::Release);
         if self.guard.is_revoked() {
-            return Err(DialError::Skipped("leg revoked".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::LegRevoked));
         }
         weaver_tunnel::pipe::Names::scope(self.names(), self.stage.resolve(host)).await
     }
@@ -202,7 +202,7 @@ impl TunnelProvider for FetchAttempt {
         // request it fails is not read as the path's, and the walk skips the
         // leg's other attempts.
         self.place()
-            .ok_or_else(|| DialError::Skipped("leg changed during feed connection".into()))
+            .ok_or_else(|| DialError::Skipped(weaver_tunnel::Skip::LegChanged))
             .and_then(|position| {
                 self.route.weighted.track_external(
                     position,
@@ -558,7 +558,7 @@ impl BlockedPool {
     fn error(&self) -> DialError {
         self.0
             .blocked()
-            .unwrap_or_else(|| DialError::Skipped("pool members changed".into()))
+            .unwrap_or_else(|| DialError::Skipped(weaver_tunnel::Skip::PoolMembersChanged))
     }
 }
 #[async_trait::async_trait]

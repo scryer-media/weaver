@@ -556,9 +556,7 @@ impl Weighted {
         let generation = {
             let mut state = self.shared.state.lock().expect("leg allocation");
             if !self.holds(position, stage) {
-                return Err(DialError::Skipped(
-                    "leg changed during feed connection".into(),
-                ));
+                return Err(DialError::Skipped(weaver_tunnel::Skip::LegChanged));
             }
             state.legs[position].opening += 1;
             state.legs[position].generation
@@ -739,9 +737,7 @@ impl Opening {
             .filter(|l| l.generation == self.generation)
         else {
             self.completed = true;
-            return Err(DialError::Skipped(
-                "leg changed during connection setup".into(),
-            ));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::LegChangedInSetup));
         };
         leg.opening -= 1;
         dialed.path.leg = Some(self.position);
@@ -896,7 +892,7 @@ impl Dialer for Weighted {
             .expect("route stages")
             .get(position)
             .cloned()
-            .ok_or_else(|| DialError::Skipped("route changed".into()))?;
+            .ok_or_else(|| DialError::Skipped(weaver_tunnel::Skip::RouteChanged))?;
         stage.resolve(host).await
     }
     fn budget(&self) -> Duration {
