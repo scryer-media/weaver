@@ -188,18 +188,32 @@ impl Peer {
         }
     }
 
-    /// The live lease `draw` picks, or for a resend the one `turn` places
-    /// after it, in lease set order.
+    /// The lease `draw` picks, or for a resend the one `turn` places after
+    /// it, in lease set order. See `pick`.
     pub fn gateway(&self, now: u32, draw: u32, turn: u8) -> Result<Lease> {
-        let count = self.leases.iter().filter(|l| l.expires > now).count();
-        let first = ((u64::from(draw) * count as u64) >> 32) as usize;
-        self.leases
+        pick(&self.leases, now, draw, turn).ok_or(Error::Unreachable)
+    }
+}
+
+/// Only leases with more than `LEAD` left are picked: one that close to
+/// its end may lose its tunnel before the packet arrives, and i2pd moves
+/// a stream off it then. With none, the live lease that ends last.
+fn pick(leases: &[Lease], now: u32, draw: u32, turn: u8) -> Option<Lease> {
+    let fresh = |l: &&Lease| l.expires > now.saturating_add(LEAD);
+    let count = leases.iter().filter(fresh).count();
+    if count == 0 {
+        return leases
             .iter()
             .filter(|l| l.expires > now)
-            .nth((first + usize::from(turn)) % count.max(1))
-            .copied()
-            .ok_or(Error::Unreachable)
+            .max_by_key(|l| l.expires)
+            .copied();
     }
+    let first = ((u64::from(draw) * count as u64) >> 32) as usize;
+    leases
+        .iter()
+        .filter(fresh)
+        .nth((first + usize::from(turn)) % count)
+        .copied()
 }
 
 const CAPACITY: usize = 512;
@@ -528,4 +542,24 @@ fn a_full_router_directory_leaves_each_address_its_own_floor() {
         }
         assert_eq!(cache.rows.len(), 5);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_lease_within_51_s_of_its_end_is_picked_only_when_no_other_is_live() {
+    use weaver_i2p_proto::RouterHash;
+    let lease = |tunnel, expires| Lease {
+        gateway: RouterHash::new([tunnel as u8; 32]),
+        tunnel,
+        expires,
+    };
+    let now = 1_000;
+    let leases = [lease(1, now + 51), lease(2, now + 52), lease(3, now + 600)];
+    let picked = |turn| pick(&leases, now, 0, turn).unwrap().tunnel;
+    assert_eq!([picked(0), picked(1), picked(2)], [2, 3, 2]);
+    let ending = [lease(1, now + 40), lease(2, now + 10), lease(3, now)];
+    for turn in 0..3 {
+        assert_eq!(pick(&ending, now, u32::MAX, turn).unwrap().tunnel, 1);
+    }
+    assert!(pick(&[lease(1, now)], now, 0, 0).is_none());
 }
