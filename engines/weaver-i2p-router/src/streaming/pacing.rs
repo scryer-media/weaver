@@ -544,6 +544,15 @@ impl Lane {
 }
 
 impl Pacing {
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.meters.capacity()
+            + self.on_via.capacity()
+            + self.peers.capacity()
+            + self.attached.capacity()
+            + self.kept.capacity()
+    }
+
     pub fn idle(&mut self) {
         debug_assert!(self.meters.values().all(|m| m.users == 0) && self.peers.is_empty());
         self.on_via = HashMap::new();
@@ -650,6 +659,9 @@ impl Pacing {
         ids.remove(&lane.id);
         if ids.is_empty() {
             self.on_via.remove(&path.via);
+            super::shrink::trim(&mut self.on_via);
+        } else {
+            super::shrink::trim(ids);
         }
         let entry = self.peers.get_mut(&peer).unwrap();
         entry.lanes -= 1;
@@ -657,7 +669,9 @@ impl Pacing {
             for hop in self.peers.remove(&peer).unwrap().kept {
                 self.meters.remove(&hop);
             }
+            super::shrink::trim(&mut self.peers);
         }
+        super::shrink::trim(&mut self.meters);
     }
 
     #[cfg(test)]

@@ -48,6 +48,7 @@ impl Streams {
             *count -= 1;
             if *count == 0 {
                 self.scheduler.outstanding.remove(&done.id);
+                super::shrink::trim(&mut self.scheduler.outstanding);
             }
             if let Some(flow) = self.flows.get_mut(&done.id)
                 && flow.tx.complete(done.seq, done.sent)
@@ -126,6 +127,14 @@ impl Scheduler {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.outstanding.capacity()
+            + self.full.room()
+            + self.local.capacity()
+            + self.remote.capacity()
+    }
+
     pub(super) fn pending(&self, id: u32) -> bool {
         self.outstanding.contains_key(&id)
     }
@@ -136,13 +145,19 @@ impl Scheduler {
     }
 
     fn remove_path_wait(&mut self, id: u32, peer: DestHash) {
-        self.local.remove(&id);
+        if self.local.remove(&id) {
+            super::shrink::trim(&mut self.local);
+        }
         if let Some(wait) = self.remote.get_mut(&peer)
             && wait.streams.remove(&id)
-            && wait.streams.is_empty()
         {
-            self.remote.remove(&peer);
-            self.requests.remove(&peer);
+            if wait.streams.is_empty() {
+                self.remote.remove(&peer);
+                self.requests.remove(&peer);
+                super::shrink::trim(&mut self.remote);
+            } else {
+                super::shrink::trim(&mut wait.streams);
+            }
         }
     }
 

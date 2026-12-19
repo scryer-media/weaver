@@ -61,10 +61,16 @@ struct Neighbors {
 }
 
 impl Order {
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.by_id.capacity()
+    }
+
     pub(super) fn remove(&mut self, id: u32) {
         let Some(Neighbors { prev, next }) = self.by_id.remove(&id) else {
             return;
         };
+        super::shrink::trim(&mut self.by_id);
         if let Some(before) = prev {
             self.by_id.get_mut(&before).unwrap().next = next;
         } else {
@@ -115,6 +121,11 @@ impl Ready {
 
     pub fn remove(&self, id: u32) {
         self.ordered.lock().unwrap().remove(id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.ordered.lock().unwrap().room()
     }
 }
 

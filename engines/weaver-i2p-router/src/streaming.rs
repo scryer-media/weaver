@@ -31,6 +31,7 @@ mod output;
 mod pacing;
 mod pipe;
 mod scheduler;
+mod shrink;
 mod tally;
 #[cfg(test)]
 mod tests;
@@ -283,12 +284,16 @@ impl PeerChanges {
     }
 
     fn pop(&mut self) -> Option<(DestHash, Liveness)> {
+        let mut found = None;
         while let Some(peer) = self.order.pop_front() {
             if let Some(Some(change)) = self.pending.remove(&peer) {
-                return Some((peer, change));
+                found = Some((peer, change));
+                break;
             }
         }
-        None
+        shrink::trim(&mut self.order);
+        shrink::trim(&mut self.pending);
+        found
     }
 }
 
@@ -374,6 +379,24 @@ impl Streams {
             turn: None,
             _charge: charge,
         })
+    }
+
+    /// Entries the address's tables can hold without growing.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.flows.capacity()
+            + self.per_peer.capacity()
+            + self.held.capacity()
+            + self.unreported.capacity()
+            + self.completed.capacity()
+            + self.incoming.capacity()
+            + self.rejects.capacity()
+            + self.peer_changes.order.capacity()
+            + self.peer_changes.pending.capacity()
+            + self.timers.len()
+            + self.ready.room()
+            + self.scheduler.room()
+            + self.pacing.room()
     }
 
     /// Count stream events into the address's totals.
@@ -529,6 +552,8 @@ impl Streams {
     pub fn completed(&mut self) -> Option<u32> {
         let id = self.completed.pop_front()?;
         self.unreported.remove(&id);
+        shrink::trim(&mut self.completed);
+        shrink::trim(&mut self.unreported);
         Some(id)
     }
 
@@ -881,6 +906,7 @@ impl Streams {
                 drop(entry.charge.take(pacing::LEASE_METER_BYTES));
             }
             entry.ids.swap_remove(flow.peer_slot);
+            shrink::trim(&mut entry.ids);
             if let Some(&moved) = entry.ids.get(flow.peer_slot) {
                 self.flows.get_mut(&moved).unwrap().peer_slot = flow.peer_slot;
             }
@@ -904,6 +930,10 @@ impl Streams {
                 self.incoming.remove(&(flow.peer, flow.remote));
             }
             flow.mail.retire(error);
+            shrink::trim(&mut self.flows);
+            shrink::trim(&mut self.per_peer);
+            shrink::trim(&mut self.held);
+            shrink::trim(&mut self.incoming);
         }
     }
 

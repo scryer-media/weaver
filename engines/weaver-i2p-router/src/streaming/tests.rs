@@ -2704,3 +2704,40 @@ async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
         "{seen:?}"
     );
 }
+
+#[tokio::test]
+async fn streams_that_close_give_back_their_charge_and_their_tables_room() {
+    let mut pair = Pair::new();
+    pair.a.cap = None;
+    let used = |pair: &Pair| {
+        (
+            pair.budget.used(Class::Streams),
+            pair.budget.used(Class::Control),
+        )
+    };
+    let (before, room) = (used(&pair), pair.a.room());
+    let mut handles = Vec::new();
+    for index in 0..1000 {
+        let (_, handle) = pair
+            .a
+            .open(&mut pair.env, destination(index), 0, 0)
+            .unwrap();
+        handles.push(handle);
+    }
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    let full = pair.a.room();
+    assert!(full >= 1000 * 4, "{full}");
+    assert!(used(&pair).0 > before.0);
+    drop(handles);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    while pair.a.completed().is_some() {}
+    while pair.a.peer_changes().is_some() {}
+    assert_eq!(pair.a.stream_count(), 0);
+    assert_eq!(used(&pair), before);
+    // Each table keeps at most its floor once empty.
+    assert!(
+        pair.a.room() <= room + 16 * shrink::FLOOR,
+        "{} of {full}, idle {room}",
+        pair.a.room()
+    );
+}

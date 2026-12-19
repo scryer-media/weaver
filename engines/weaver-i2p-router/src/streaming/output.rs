@@ -217,6 +217,7 @@ impl Streams {
                 .signed(reply.peer, reply.from, reply.to, packet, 0, charge)
                 .await;
             self.rejects.pop_front();
+            super::shrink::trim(&mut self.rejects);
             if let Ok(message) = message {
                 self.counts.stream(StreamEvent::ResetSent);
                 self.tally.reset_sent(cause);
