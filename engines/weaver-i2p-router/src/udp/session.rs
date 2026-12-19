@@ -546,10 +546,8 @@ impl Hub {
             }
             turns += 1;
             self.check_route()?;
-            self.core
-                .admission
-                .minter
-                .rotate(env, establish::seconds(env)?);
+            let now = env.now();
+            self.core.admission.minter.rotate(env, now);
             for _ in 0..4 {
                 if !self.core.events.is_empty() {
                     break;

@@ -132,6 +132,12 @@ impl Simulation {
         }
     }
 
+    /// Steps the wall clock alone, as an operator or a time daemon may.
+    /// The monotonic clock is untouched.
+    pub(crate) fn set_wall(&self, wall: SystemTime) {
+        self.world().wall = wall;
+    }
+
     pub(crate) fn router(&self, addr: SocketAddr, key: RouteKey, caps: FamilyCaps) -> SimNet {
         assert_ne!(addr.port(), 0);
         let node = Node {

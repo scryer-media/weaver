@@ -777,7 +777,7 @@ impl Hub {
         };
         let ids = initial.ids();
         let version = initial.version();
-        self.core.admission.minter.rotate(env, sec);
+        self.core.admission.minter.rotate(env, now);
         // A granted token is accepted even while the listener is closed.
         // One this router issued, in a Retry or a New Token block, only
         // while it is open.
@@ -791,7 +791,7 @@ impl Hub {
         } else if a.sessions.matches(addr, offered, now) {
             Some(Used::Session)
         } else {
-            a.minter.check(addr, offered, sec).map(Used::Retry)
+            a.minter.check(addr, offered, now).map(Used::Retry)
         };
         let n = u32::from_be_bytes(random(env));
         let body = encode(&[Block::DateTime(sec), Block::Address(addr)])?;
@@ -817,7 +817,7 @@ impl Hub {
                 .core
                 .admission
                 .minter
-                .mint(addr, sec)
+                .mint(addr, now)
                 .ok_or(Error::Full)?;
             let retry = initial.retry(n, token, &body)?;
             // Never an amplifier: the answer is no larger than what asked.
@@ -872,9 +872,9 @@ impl Hub {
 impl Hub {
     /// The Retry token this router sends `addr` now.
     pub(in super::super) fn retry_token(&mut self, env: &mut impl Env, addr: SocketAddr) -> u64 {
-        let sec = seconds(env).unwrap();
-        self.core.admission.minter.rotate(env, sec);
-        self.core.admission.minter.mint(addr, sec).unwrap().0
+        let now = env.now();
+        self.core.admission.minter.rotate(env, now);
+        self.core.admission.minter.mint(addr, now).unwrap().0
     }
 
     /// Counts one Retry towards `ip`'s prefix, as a spoofed source would.

@@ -957,6 +957,29 @@ async fn a_retry_token_admits_one_session_request() {
 }
 
 #[tokio::test]
+async fn a_spent_retry_token_stays_spent_when_the_wall_clock_steps_back() {
+    let sim = world();
+    let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+    let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
+    b.hub.allow_incoming(true);
+    let from = address(3);
+    let minted = b.env.wall();
+    let token = b.hub.retry_token(&mut b.env, from);
+    let first = session_request(&mut c.env, &b.info, 20, token);
+    assert!(b.hub.admits(&mut b.env, from, first));
+    // Three 8-second buckets on, a check forgets the spent set of the
+    // first.
+    sim.advance(Duration::from_secs(24));
+    let other = address(4);
+    let probe = session_request(&mut c.env, &b.info, 22, 1);
+    assert!(!b.hub.admits(&mut b.env, other, probe));
+    // The wall clock returns to the bucket the token was minted in.
+    sim.set_wall(minted);
+    let again = session_request(&mut c.env, &b.info, 24, token);
+    assert!(!b.hub.admits(&mut b.env, from, again));
+}
+
+#[tokio::test]
 async fn a_new_token_admits_once_and_only_from_the_address_it_was_sent_to() {
     let sim = world();
     let mut a = Node::new(&sim, 1, 1360, false).await.open().await;
