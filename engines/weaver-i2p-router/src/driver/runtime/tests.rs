@@ -930,6 +930,51 @@ fn exploration_rounds_and_intervals_follow_i2pd() {
 }
 
 #[tokio::test]
+async fn referrals_wait_for_their_own_timer_and_a_full_round_is_kept() {
+    let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let hidden = Verified::parse(active.hidden.clone(), tcp::wall(&clock).unwrap()).unwrap();
+    active.directory().bootstrap(hidden).unwrap();
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    state.idle = None;
+    // Nine answers of sixteen routers each wait; one more is dropped.
+    for i in 0..discovery::WANTED {
+        state.want(RouterHash::new([i as u8 + 1; 32]));
+    }
+    state.want(RouterHash::new([250; 32]));
+    assert_eq!(state.wanted.len(), discovery::WANTED);
+    assert!(!state.wanted.contains(&RouterHash::new([250; 32])));
+    // A fetch due before the round runs alone.
+    let round = now + Duration::from_secs(40);
+    state.explore = round;
+    state.fetch = now;
+    let mut dial = Vec::new();
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    assert_eq!(state.explore, round);
+    // No floodfill is linked: the router goes to the back and the next
+    // fetch waits three seconds.
+    assert_eq!(state.wanted.front(), Some(&RouterHash::new([2; 32])));
+    assert_eq!(state.wanted.back(), Some(&RouterHash::new([1; 32])));
+    assert_eq!(state.fetch, now + Duration::from_secs(3));
+    // Before that, nothing runs.
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    assert_eq!(state.wanted.front(), Some(&RouterHash::new([2; 32])));
+    assert_eq!(state.fetch, now + Duration::from_secs(3));
+}
+
+#[tokio::test]
 async fn a_link_dial_never_shapes_hop_history() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
     let mut active = configured

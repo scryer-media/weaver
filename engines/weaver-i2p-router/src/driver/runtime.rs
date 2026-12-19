@@ -112,6 +112,8 @@ struct StateLoop {
     lookups: HashMap<RouterHash, (lookup::Direct, Instant)>,
     wanted: VecDeque<RouterHash>,
     explore: Instant,
+    // The next referral fetch while serving demand.
+    fetch: Instant,
     unanswered_since: Option<Instant>,
     seeding: bool,
     idle: Option<Instant>,
@@ -182,6 +184,7 @@ impl StateLoop {
             lookups: HashMap::new(),
             wanted: VecDeque::new(),
             explore: now,
+            fetch: now,
             unanswered_since: None,
             seeding: false,
             idle: Some(now),
@@ -196,9 +199,10 @@ impl StateLoop {
     }
     fn resume_demand(&mut self, now: Instant, current: usize) {
         if self.idle.take().is_some() {
-            if current < discovery::MIN_ROUTERS || !self.wanted.is_empty() {
+            if current < discovery::MIN_ROUTERS {
                 self.explore = self.explore.min(now + Duration::from_secs(3));
             }
+            self.fetch = now;
             if let Some(router) = self.owners.get_mut(&Owner::Router) {
                 router.refresh(now);
             }
@@ -229,6 +233,7 @@ impl StateLoop {
             .into_iter()
             .chain(self.owners.get(&Owner::Router).map(Paths::deadline))
             .chain([self.explore])
+            .chain((self.idle.is_none() && !self.wanted.is_empty()).then_some(self.fetch))
             .chain(transition)
             .min()
     }

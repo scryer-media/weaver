@@ -4,6 +4,7 @@
 //! Directory exploration, bootstrap, and route-scoped link selection.
 use super::*;
 use crate::directory::Transport as Kind;
+use weaver_i2p_proto::routing::MAX_RESULTS;
 
 // i2pd's floor for a usable directory: NETDB_MIN_ROUTERS and
 // NETDB_MIN_FLOODFILLS. Below either, exploration runs every URGENT.
@@ -12,6 +13,8 @@ const MIN_FLOODFILLS: usize = 5;
 const URGENT: Duration = Duration::from_secs(3);
 const MAX_ROUND: usize = 9;
 const LOOKUPS: usize = 16;
+// One full round of answers waits to be fetched; more are dropped.
+pub(super) const WANTED: usize = MAX_ROUND * MAX_RESULTS;
 
 /// Exploratory lookups per round: 800 / known routers, 1 to 9, as i2pd.
 pub(super) fn rounds(known: usize) -> usize {
@@ -38,7 +41,7 @@ impl StateLoop {
         self.owners.connected(peer, now);
     }
     pub(super) fn want(&mut self, peer: RouterHash) {
-        if self.wanted.len() < 64
+        if self.wanted.len() < WANTED
             && !self.wanted.contains(&peer)
             && !self.lookups.contains_key(&peer)
         {
@@ -57,8 +60,9 @@ impl StateLoop {
         now.saturating_duration_since(since) >= Duration::from_secs(3 * 45)
     }
 
-    /// A round of exploratory lookups on i2pd's schedule, and one fetch
-    /// of a wanted router.
+    /// Exploration and referral fetches. A round of exploratory lookups
+    /// runs on i2pd's schedule; the routers they name are fetched one at
+    /// a time on a short timer while serving demand, else one per round.
     pub(super) fn explore(
         &mut self,
         a: &mut Active<'_>,
@@ -66,7 +70,10 @@ impl StateLoop {
         dial: &mut Vec<RouterHash>,
     ) -> Result<()> {
         let now = env.now();
-        if self.explore > now {
+        let round = self.explore <= now;
+        let fetch =
+            !self.wanted.is_empty() && (round || (self.idle.is_none() && self.fetch <= now));
+        if !round && !fetch {
             return Ok(());
         }
         let ms = tcp::wall(env)?;
@@ -78,30 +85,37 @@ impl StateLoop {
             false
         });
         let known = a.known();
-        // A sparse directory is urgent only while serving demand. Keep
-        // idle exploration on the normal cadence even below the target.
-        let urgent = self.idle.is_none()
-            && (a.current() < MIN_ROUTERS || a.directory.current_floodfills() < MIN_FLOODFILLS);
-        self.explore = now
-            + if urgent {
-                URGENT
-            } else {
-                interval(known, random(env))
-            };
-        for _ in 0..rounds(known) {
-            if self.lookups.len() >= LOOKUPS || known == 0 {
-                break;
+        if round {
+            // A sparse directory is urgent only while serving demand. Keep
+            // idle exploration on the normal cadence even below the target.
+            let urgent = self.idle.is_none()
+                && (a.current() < MIN_ROUTERS || a.directory.current_floodfills() < MIN_FLOODFILLS);
+            self.explore = now
+                + if urgent {
+                    URGENT
+                } else {
+                    interval(known, random(env))
+                };
+            for _ in 0..rounds(known) {
+                if self.lookups.len() >= LOOKUPS || known == 0 {
+                    break;
+                }
+                let mut hash = [0; 32];
+                env.fill(&mut hash);
+                self.ask(a, env, dial, RouterHash::new(hash), true, ms);
             }
-            let mut hash = [0; 32];
-            env.fill(&mut hash);
-            self.ask(a, env, dial, RouterHash::new(hash), true, ms);
         }
-        if self.lookups.len() < LOOKUPS
-            && known != 0
-            && let Some(target) = self.wanted.pop_front()
-            && !self.ask(a, env, dial, target, false, ms)
-        {
-            self.want(target);
+        if fetch {
+            self.fetch = now + Duration::from_millis(360 + u64::from(random(env) % 540));
+            if self.lookups.len() < LOOKUPS && known != 0 {
+                let target = self.wanted.pop_front().expect("wanted");
+                if !self.ask(a, env, dial, target, false, ms) {
+                    // No floodfill is linked yet: the dials just queued
+                    // need time, so wait as long as an urgent round.
+                    self.fetch = now + URGENT;
+                    self.want(target);
+                }
+            }
         }
         Ok(())
     }
