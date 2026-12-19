@@ -1267,6 +1267,10 @@ pub struct StagedNzbUploadResult {
     pub total_files: Option<u32>,
     pub total_bytes: Option<u64>,
     pub error: Option<String>,
+    /// For a zip, tar or 7z upload, each NZB it holds, staged on its own.
+    /// The archive itself is not staged and has no id. Empty for any other
+    /// upload.
+    pub members: Vec<StagedNzbUploadResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, InputObject, Default)]

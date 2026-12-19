@@ -316,6 +316,110 @@ async fn stage_upload_and_submit_staged_nzb() {
     );
 }
 
+fn stage_archive_upload(
+    h: &TestHarness,
+    upload: UploadValue,
+    identity: CallerIdentity,
+) -> impl std::future::Future<Output = async_graphql::Response> + '_ {
+    let mut request = Request::new(
+        r#"
+        mutation StageArchive($input: StageNzbUploadInput!) {
+            stageNzbUpload(input: $input) {
+                accepted
+                stagedUploadId
+                filename
+                error
+                members {
+                    accepted
+                    stagedUploadId
+                    filename
+                    displayName
+                    error
+                }
+            }
+        }
+        "#,
+    )
+    .data(CallerScope::Local)
+    .data(identity)
+    .variables(Variables::from_json(
+        json!({ "input": { "nzbUpload": null } }),
+    ));
+    request.set_upload("variables.input.nzbUpload", upload);
+    h.schema.execute(request)
+}
+
+fn nzb_zip(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in members {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[tokio::test]
+async fn staging_an_archive_stages_each_nzb_it_holds() {
+    let h = TestHarness::new().await;
+    let identity = local_identity(13);
+    let archive = nzb_zip(&[
+        ("archive-one.nzb", minimal_nzb("archive-one").into_bytes()),
+        ("readme.txt", b"not an nzb".to_vec()),
+        (
+            "folder/archive-two.nzb",
+            minimal_nzb("archive-two").into_bytes(),
+        ),
+        ("broken.nzb", b"<nzb>".to_vec()),
+    ]);
+    let upload = assert_upload_accepts(&archive, "batch.zip", "application/zip");
+
+    let staged_resp = stage_archive_upload(&h, upload, identity.clone()).await;
+    assert_no_errors(&staged_resp);
+    let staged = &response_data(&staged_resp)["stageNzbUpload"];
+    assert!(staged["accepted"].as_bool().unwrap());
+    assert!(staged["stagedUploadId"].is_null(), "{staged}");
+    assert_eq!(staged["filename"].as_str().unwrap(), "batch.zip");
+    let members = staged["members"].as_array().unwrap();
+    let names: Vec<_> = members
+        .iter()
+        .map(|member| member["filename"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["archive-one.nzb", "archive-two.nzb", "broken.nzb"]);
+    assert!(members[0]["accepted"].as_bool().unwrap(), "{staged}");
+    assert!(members[1]["accepted"].as_bool().unwrap(), "{staged}");
+    assert!(!members[2]["accepted"].as_bool().unwrap(), "{staged}");
+    assert!(members[2]["stagedUploadId"].is_null(), "{staged}");
+    assert!(members[2]["error"].as_str().is_some(), "{staged}");
+
+    let ids: Vec<String> = members[..2]
+        .iter()
+        .map(|member| member["stagedUploadId"].as_str().unwrap().to_string())
+        .collect();
+    let submit_resp = submit_staged(&h, identity, ids).await;
+    assert_no_errors(&submit_resp);
+    assert_eq!(
+        response_data(&submit_resp)["submitStagedNzbs"]["acceptedCount"]
+            .as_u64()
+            .unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn staging_an_archive_without_an_nzb_is_rejected() {
+    let h = TestHarness::new().await;
+    let archive = nzb_zip(&[("readme.txt", b"not an nzb".to_vec())]);
+    let upload = assert_upload_accepts(&archive, "loose.zip", "application/zip");
+
+    let staged_resp = stage_archive_upload(&h, upload, local_identity(14)).await;
+    assert_no_errors(&staged_resp);
+    let staged = &response_data(&staged_resp)["stageNzbUpload"];
+    assert!(!staged["accepted"].as_bool().unwrap(), "{staged}");
+    assert!(staged["error"].as_str().is_some(), "{staged}");
+    assert_eq!(staged["members"].as_array().unwrap().len(), 0);
+}
+
 #[tokio::test]
 async fn discard_staged_uploads_is_idempotent() {
     let h = TestHarness::new().await;

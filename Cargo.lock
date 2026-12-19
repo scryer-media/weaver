@@ -6871,6 +6871,7 @@ dependencies = [
  "weaver-posting",
  "weaver-server-core",
  "weaver-yenc",
+ "zip",
  "zstd",
 ]
 

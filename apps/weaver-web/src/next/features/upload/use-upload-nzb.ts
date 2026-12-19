@@ -34,6 +34,15 @@ const STAGE_NZB_UPLOAD_OPERATION = `
       totalFiles
       totalBytes
       error
+      members {
+        accepted
+        stagedUploadId
+        filename
+        displayName
+        totalFiles
+        totalBytes
+        error
+      }
     }
   }
 `;
@@ -87,7 +96,11 @@ export type SubmissionKind = "NZB" | "TORRENT";
 
 export type UploadNzbEntry = {
   localId: string;
+  /** The picked file; for an NZB found in an archive, that archive. */
   file: File;
+  /** For an NZB found in an archive: its name, and the archive's row it replaced. */
+  memberName?: string;
+  archiveId?: string;
   status: UploadNzbEntryStatus;
   /** Set once staging has read the file; a torrent is not staged, it is sent whole on submit. */
   kind?: SubmissionKind;
@@ -116,10 +129,26 @@ type StageNzbUploadResponse = {
       totalFiles?: number | null;
       totalBytes?: number | null;
       error?: string | null;
+      members?: StagedArchiveMember[] | null;
     } | null;
   };
   errors?: Array<{ message: string }>;
 };
+
+type StagedArchiveMember = {
+  accepted: boolean;
+  stagedUploadId?: string | null;
+  filename?: string | null;
+  displayName?: string | null;
+  totalFiles?: number | null;
+  totalBytes?: number | null;
+  error?: string | null;
+};
+
+/** The name a row shows and is known by: an archive member's own, else the file's. */
+export function entryName(entry: UploadNzbEntry): string {
+  return entry.memberName ?? entry.file.name;
+}
 
 type SubmitStagedNzbsResponse = {
   data?: {
@@ -505,6 +534,42 @@ export function useUploadNzb(options: {
               ),
             );
           }
+          return;
+        }
+        // An archive is not staged itself: each NZB it holds takes its row.
+        const members = payload.data?.stageNzbUpload?.members ?? [];
+        if (members.length > 0 && !graphqlErrorMessage(payload)) {
+          const memberEntries = members.map<UploadNzbEntry>((member) => ({
+            localId: makeLocalId(),
+            file: entry.file,
+            memberName: member.filename ?? entry.file.name,
+            archiveId: entry.localId,
+            kind: "NZB",
+            status:
+              member.accepted && member.stagedUploadId ? "staged" : "failed",
+            stagedUploadId: member.stagedUploadId ?? undefined,
+            error:
+              member.accepted && member.stagedUploadId
+                ? undefined
+                : (member.error ?? t("upload.rejected")),
+            displayName: member.displayName ?? member.filename ?? undefined,
+            totalFiles: member.totalFiles ?? undefined,
+            totalBytes: member.totalBytes ?? undefined,
+          }));
+          if (!isEntryCurrent(entry.localId, generation)) {
+            discardKnownStageIds(
+              memberEntries
+                .map((member) => member.stagedUploadId)
+                .filter((value): value is string => !!value),
+              !mountedRef.current,
+            );
+            return;
+          }
+          setEntriesState((current) =>
+            current.flatMap((candidate) =>
+              candidate.localId === entry.localId ? memberEntries : [candidate],
+            ),
+          );
           return;
         }
         const stageError =
@@ -1042,7 +1107,14 @@ export function useUploadNzb(options: {
   const failedCount = entries.filter(
     (entry) => entry.status === "failed",
   ).length;
-  const totalBytes = entries.reduce((sum, entry) => sum + entry.file.size, 0);
+  // An archive's members share its file, which is counted once.
+  const counted = new Set<string>();
+  const totalBytes = entries.reduce((sum, entry) => {
+    const key = entry.archiveId ?? entry.localId;
+    if (counted.has(key)) return sum;
+    counted.add(key);
+    return sum + entry.file.size;
+  }, 0);
 
   return {
     categories: categoryData?.categories ?? [],
