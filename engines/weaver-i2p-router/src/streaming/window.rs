@@ -27,6 +27,15 @@ const MAX_RTO: Duration = Duration::from_secs(45);
 /// The ACK delay assumed of a peer until one is seen on the stream: Java
 /// holds an unrequested ACK this long.
 const ASSUMED_ACK_WAIT: Duration = Duration::from_millis(500);
+/// The most a learned ACK delay may hold the timer back. Java bounds an
+/// unrequested ACK to its delay, 500 ms by default, and i2pd to
+/// min(RTT/10, 200 ms); a longer wait is the network's or a choke's, and
+/// the variance in the timer already covers jitter.
+const MAX_ACK_WAIT: Duration = ASSUMED_ACK_WAIT;
+/// The lowest delay option that chokes. i2pd sends 60000 when its ACK
+/// cannot list every gap and reads 60000 and above as a choke; Java sends
+/// 61000 and never asks for a delay this long otherwise.
+const CHOKE_DELAY: u16 = 60_000;
 
 fn slot(n: u32) -> usize {
     n as usize % WINDOW
@@ -396,6 +405,15 @@ pub(super) struct SendWindow {
     probe: Option<(u32, Instant)>,
     fast_recovery: bool,
     pause: Option<Instant>,
+    // The ACK-through of the packet that last changed the choke. An older
+    // packet, one that reports less, never changes it again.
+    choke_mark: Option<u32>,
+    // The highest sequence sent when the choke arrived. An ACK through it
+    // shows the peer took what it had been sent, as i2pd lifts its own.
+    choke_through: u32,
+    // When a choke was last stated. A packet sent by then waited behind
+    // the choke and gives no round-trip or ACK-delay sample.
+    choked_at: Option<Instant>,
     pub finished: bool,
 }
 
@@ -427,6 +445,9 @@ impl SendWindow {
             probe: None,
             fast_recovery: false,
             pause: None,
+            choke_mark: None,
+            choke_through: 0,
+            choked_at: None,
             finished: false,
         }
     }
@@ -546,6 +567,7 @@ impl SendWindow {
     }
 
     fn observe_ack_wait(&mut self, wait: Duration) {
+        let wait = wait.min(MAX_ACK_WAIT);
         self.ack_wait = Some(self.ack_wait.map_or(wait, |old| wait.max(old - old / 8)));
     }
 
@@ -569,13 +591,30 @@ impl SendWindow {
 
     pub fn acknowledge(&mut self, packet: &Packet, now: Instant) -> Result<()> {
         self.clean_since = None;
-        // Every packet states whether its sender is choking: Java repeats
-        // the choke on each packet until it lifts, and i2pd sets it on the
-        // one ACK that reports a full receive queue.
-        self.pause = packet
-            .delay
-            .filter(|&ms| ms >= 60_000)
-            .map(|ms| now + Duration::from_millis(u64::from(ms)));
+        // Only a packet carrying the delay option states the choke: Java
+        // repeats it on each packet while choking and sends 0 to lift it.
+        // i2pd states it once and lifts it by acknowledging what was sent
+        // before it; that is checked once this ACK is applied. A packet
+        // reporting less than the one that last changed the choke was sent
+        // before it, and changes nothing.
+        let current = match (packet.ack, self.choke_mark) {
+            (Some(through), Some(mark)) => through >= mark,
+            _ => true,
+        };
+        match packet.delay {
+            Some(ms) if current && ms >= CHOKE_DELAY => {
+                self.pause = Some(now + Duration::from_millis(u64::from(ms)));
+                self.choke_mark = packet.ack;
+                self.choke_through = self.next.saturating_sub(1);
+                self.choked_at = Some(now);
+            }
+            Some(_) if current && self.pause.is_some() => {
+                self.pause = None;
+                self.choke_mark = packet.ack;
+            }
+            _ => {}
+        }
+        let lifts = current && packet.delay.is_none() && self.pause.is_some();
         let Some(through) = packet.ack else {
             return Ok(());
         };
@@ -681,7 +720,10 @@ impl SendWindow {
                     sent.retries == 0 && stamp < flight.started
                 };
             }
-            if sent.retries == 0 && sent.path == self.path && !early {
+            // A packet outstanding across a choke waited for the peer to
+            // read; its ACK measures the choke, not the path or the delay.
+            let across = self.choked_at.is_some_and(|at| stamp <= at);
+            if sent.retries == 0 && sent.path == self.path && !early && !across {
                 // Samples from the flight a timeout collapsed waited behind
                 // it; they never shorten the timer that backed off.
                 if recovery.is_none_or(|flight| stamp >= flight.started) {
@@ -716,6 +758,10 @@ impl SendWindow {
             && let Some(mean) = self.smoothed
         {
             self.reset_rto(mean);
+        }
+        if lifts && (through >= self.choke_through || self.order[SENT].head.is_none()) {
+            self.pause = None;
+            self.choke_mark = Some(through);
         }
         if let Some(flight) = self.recovery
             && head
@@ -1144,9 +1190,97 @@ mod tests {
         assert_eq!(seq, 1);
         assert!(tx.complete(seq, Some(due)));
         assert!(!tx.room(due));
-        tx.acknowledge(&ack(1), due + Duration::from_millis(100))
+        // i2pd's next ACK, through what was sent before the choke, lifts it.
+        let later = due + Duration::from_millis(100);
+        tx.acknowledge(
+            &Packet {
+                ack: Some(3),
+                nacks: vec![2],
+                ..Packet::default()
+            },
+            later,
+        )
+        .unwrap();
+        assert!(tx.room(later));
+    }
+
+    #[test]
+    fn only_a_current_packet_changes_the_choke() {
+        let mut tx = SendWindow::new();
+        let start = Instant::now();
+        for _ in 0..4 {
+            tx.remember(message(), start, false);
+        }
+        let now = start + Duration::from_millis(100);
+        let choke = |through, delay| Packet {
+            ack: Some(through),
+            delay,
+            ..Packet::default()
+        };
+        tx.acknowledge(&choke(1, Some(61_000)), now).unwrap();
+        assert!(!tx.room(now));
+        // A packet the peer sent before choking, arriving late.
+        tx.acknowledge(&ack(0), now).unwrap();
+        assert!(!tx.room(now));
+        // A newer one without the delay option, short of what was sent
+        // before the choke, leaves it in place.
+        tx.acknowledge(&choke(2, None), now).unwrap();
+        assert!(!tx.room(now));
+        // Java's resume lifts it, and a stale choke behind it does not
+        // set it again.
+        tx.acknowledge(&choke(2, Some(0)), now).unwrap();
+        assert!(tx.room(now));
+        tx.acknowledge(&choke(1, Some(61_000)), now).unwrap();
+        assert!(tx.room(now));
+        // i2pd's lowest choke value chokes.
+        tx.acknowledge(&choke(2, Some(60_000)), now).unwrap();
+        assert!(!tx.room(now));
+    }
+
+    #[test]
+    fn a_choke_gives_no_delay_sample_and_a_learned_delay_has_a_ceiling() {
+        let start = Instant::now();
+        let rtt = Duration::from_millis(100);
+        let mut tx = SendWindow::new();
+        tx.remember(message(), start, false);
+        tx.acknowledge(&ack(0), start + rtt).unwrap();
+        let sent = start + rtt;
+        tx.remember(message(), sent, false);
+        tx.remember(message(), sent, false);
+        let choked = sent + rtt;
+        tx.acknowledge(
+            &Packet {
+                ack: Some(1),
+                delay: Some(61_000),
+                ..Packet::default()
+            },
+            choked,
+        )
+        .unwrap();
+        let (smoothed, wait) = (tx.smoothed, tx.ack_wait);
+        // Released after thirty seconds of choke.
+        let lifted = choked + Duration::from_secs(30);
+        tx.acknowledge(
+            &Packet {
+                ack: Some(2),
+                delay: Some(0),
+                ..Packet::default()
+            },
+            lifted,
+        )
+        .unwrap();
+        assert!(tx.room(lifted));
+        assert_eq!((tx.smoothed, tx.ack_wait), (smoothed, wait));
+        assert!(tx.rto < Duration::from_secs(1));
+        // A peer that holds its ACK for three seconds is taken to hold it
+        // no longer than the longest delayed ACK the references send.
+        let mut tx = SendWindow::new();
+        tx.remember(message(), start, false);
+        tx.acknowledge(&ack(0), start + rtt).unwrap();
+        tx.remember(message(), start + rtt, false);
+        tx.acknowledge(&ack(1), start + rtt * 2 + Duration::from_secs(3))
             .unwrap();
-        assert!(tx.room(due + Duration::from_millis(100)));
+        assert_eq!(tx.ack_wait, Some(MAX_ACK_WAIT));
     }
 
     #[test]
