@@ -346,6 +346,87 @@ async fn a_socks_proxy_beneath_carries_the_leg_to_its_bridge() {
     fixture.runtime.shutdown().await;
 }
 
+// A WireGuard tunnel beneath carries the leg's handle to its bridge as it
+// is: a stream the handle opens reaches the bridge only inside the
+// tunnel, and nothing on the way resolves a name, at the tunnel, the
+// route's servers or this machine's.
+#[tokio::test]
+async fn a_wireguard_tunnel_beneath_carries_the_legs_handle_to_its_bridge() {
+    use weaver_tunnel::test_support::{
+        TEST_PEER_ADDRESS, WireGuardTestPeer, WireGuardTestPeerOptions,
+    };
+    const WG: u32 = 2;
+    let bridge = SamBridgeDouble::new();
+    let listening = bridge.listen().await;
+    // The tunnel's peer carries what reaches its port inside the tunnel to
+    // the bridge.
+    let tunnel = WireGuardTestPeer::start_for_downloads(
+        WireGuardTestPeerOptions::default(),
+        Some(listening.addr),
+        Duration::ZERO,
+        false,
+    )
+    .await;
+    let fixture = fixture(
+        Rung::Chain { ids: vec![WG, I2P] },
+        vec![wireguard_profile(
+            WG,
+            &tunnel,
+            "127.0.0.1".into(),
+            tunnel.endpoint().port(),
+        )],
+    )
+    .await;
+    let mut config = fixture.runtime.configuration.read().unwrap().clone();
+    config.profiles.insert(
+        I2P,
+        ProxyProfile {
+            revision: 2,
+            host: TEST_PEER_ADDRESS.to_string(),
+            port: tunnel.http_port(),
+            ..i2p_at(0)
+        },
+    );
+    fixture.runtime.apply_configuration(config).unwrap();
+
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    let (peer, accepting) = peer_at(&bridge, "site.i2p").await;
+    let destination = peer.local_destination().unwrap();
+    let opened = handle
+        .open(
+            weaver_tunnel::i2p::Peer::Hash(destination.hash()),
+            0,
+            weaver_tunnel::i2p::session::Caller::SHARED,
+        )
+        .await
+        .unwrap();
+    let _accepted = accepting.accept().await.unwrap();
+
+    assert_eq!(opened.path.proxies, [WG, I2P]);
+    let connects = commands_like(&bridge, "STREAM CONNECT");
+    assert_eq!(connects.len(), 1, "{connects:?}");
+    assert!(connects[0].contains(&format!(
+        "DESTINATION={}",
+        weaver_tunnel::i2p::B32Host::b32_host(&destination.hash())
+    )));
+    // The bridge was reached inside the tunnel, never past it: the
+    // fixture's own bridge saw nothing, and the tunnel's peer carried no
+    // request of its own.
+    assert!(fixture.bridge.state(|state| state.connects().is_empty()));
+    assert!(tunnel.requests().is_empty());
+    assert!(tunnel.dns_queries().is_empty());
+    assert!(
+        commands_like(&bridge, "NAMING LOOKUP")
+            .iter()
+            .all(|line| line.contains("NAME=ME")),
+    );
+    assert!(nothing_asked(&fixture.dns));
+    drop(opened);
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}
+
 // An I2P leg carries no datagrams: none are offered, and its listener
 // binds none. It listens at its session's destination.
 #[tokio::test]
