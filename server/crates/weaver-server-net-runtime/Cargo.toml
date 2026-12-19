@@ -60,4 +60,6 @@ crypto-bigint = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# `test-util` for the paused clock.
+tokio = { workspace = true, features = ["test-util"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }

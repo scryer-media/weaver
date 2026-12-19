@@ -4,14 +4,15 @@
 //! The built-in router's log. Lines come from differences between two
 //! redacted reports, so a steady router writes nothing, and no address,
 //! destination, router hash, source URL or key can reach a line.
-use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use std::time::Duration;
+use tokio::{sync::watch, time::Instant};
 use weaver_i2p_router::{
     Generation,
-    driver::{AddressEvents, Diagnostics, SeedPass, State, Transports},
+    driver::{AddressEvents, Diagnostics, SeedPass, SeedPasses, State, Transports},
 };
 
-/// Aggregate tunnel and link lines are written at most this often.
+/// Aggregate tunnel and link lines are written at most this often. A
+/// change held back by this bound is written when it lapses.
 const DETAIL_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +23,10 @@ enum Line {
     Relay(bool),
     Addresses { created: u64, retired: u64 },
     Published(u64),
-    Seed(SeedPass),
+    Seed { number: u64, pass: SeedPass },
+    /// Passes that finished between two reads of the report and fell out
+    /// of the router's kept list before they were written.
+    SeedsNotShown(u64),
     Detail(Detail),
 }
 
@@ -42,7 +46,7 @@ struct Detail {
 }
 
 /// The part of a report the log reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct View {
     generation: Generation,
     state: State,
@@ -51,9 +55,7 @@ struct View {
     transports: Transports,
     relay: bool,
     addresses: AddressEvents,
-    /// Reseed passes finished in this process.
-    passes: u64,
-    last_seed: Option<SeedPass>,
+    seeds: SeedPasses,
     detail: Detail,
 }
 
@@ -67,11 +69,7 @@ impl View {
             transports: report.transports,
             relay: report.settings.relay.is_some(),
             addresses: report.addresses,
-            passes: report
-                .bootstrap
-                .succeeded
-                .saturating_add(report.bootstrap.failed),
-            last_seed: report.last_seed,
+            seeds: report.seed_passes.clone(),
             detail: Detail::of(report),
         }
     }
@@ -103,8 +101,12 @@ struct Journal {
     transports: Option<Transports>,
     relay: Option<bool>,
     addresses: AddressEvents,
+    /// The number of the last reseed pass written.
     passes: u64,
+    /// The counts last written, and when.
     detail: Option<(Detail, Instant)>,
+    /// Counts that changed after the last line, held back by the bound.
+    held: Option<Detail>,
 }
 
 impl Journal {
@@ -145,22 +147,45 @@ impl Journal {
             lines.push(Line::Published(seen.published - base.published));
         }
         self.addresses = seen;
-        let passes = report.passes;
-        if passes != self.passes {
-            if let Some(pass) = report.last_seed.filter(|_| passes > self.passes) {
-                lines.push(Line::Seed(pass));
+        let seeds = &report.seeds;
+        if seeds.count > self.passes {
+            let kept = seeds.recent.first().map_or(seeds.count + 1, |p| p.number);
+            let lost = kept.saturating_sub(self.passes + 1);
+            if lost > 0 {
+                lines.push(Line::SeedsNotShown(lost));
             }
-            self.passes = passes;
+            for p in seeds.recent.iter().filter(|p| p.number > self.passes) {
+                lines.push(Line::Seed {
+                    number: p.number,
+                    pass: p.pass,
+                });
+            }
+            self.passes = seeds.count;
         }
         let detail = report.detail;
-        let due = match self.detail {
-            None => true,
-            Some((last, at)) => last != detail && now.duration_since(at) >= DETAIL_EVERY,
-        };
-        if due {
-            self.detail = Some((detail, now));
-            lines.push(Line::Detail(detail));
+        match self.detail {
+            Some((last, _)) if last == detail => self.held = None,
+            Some((_, at)) if now < at + DETAIL_EVERY => self.held = Some(detail),
+            _ => self.write_detail(detail, now, lines),
         }
+    }
+    /// When the held counts are due, if any are held.
+    fn due(&self) -> Option<Instant> {
+        let (_, at) = self.detail?;
+        self.held.map(|_| at + DETAIL_EVERY)
+    }
+    /// Writes the held counts once their bound has lapsed.
+    fn lapse(&mut self, now: Instant, lines: &mut Vec<Line>) {
+        if let Some(detail) = self.held
+            && self.due().is_some_and(|at| now >= at)
+        {
+            self.write_detail(detail, now, lines);
+        }
+    }
+    fn write_detail(&mut self, detail: Detail, now: Instant, lines: &mut Vec<Line>) {
+        self.detail = Some((detail, now));
+        self.held = None;
+        lines.push(Line::Detail(detail));
     }
 }
 
@@ -184,9 +209,10 @@ fn write(line: Line) {
         Line::Published(count) => {
             tracing::info!(count, "built-in I2P router published lease sets")
         }
-        Line::Seed(pass) => {
+        Line::Seed { number, pass } => {
             let s = pass.report.skipped;
             tracing::info!(
+                pass = number,
                 succeeded = pass.succeeded,
                 tried = pass.report.tried,
                 productive = pass.report.productive,
@@ -198,6 +224,9 @@ fn write(line: Line) {
                 skipped_refused = s.refused,
                 "built-in I2P router reseed pass"
             )
+        }
+        Line::SeedsNotShown(count) => {
+            tracing::info!(count, "built-in I2P router reseed passes not shown")
         }
         Line::Detail(d) => tracing::debug!(
             builds_attempted = d.attempted,
@@ -231,15 +260,64 @@ async fn follow_views<T>(
         let view = view(&status.borrow_and_update());
         journal.observe(&view, Instant::now(), &mut lines);
         lines.drain(..).for_each(&mut write);
-        if status.changed().await.is_err() {
-            return;
+        loop {
+            tokio::select! {
+                changed = status.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
+                }
+                () = held(journal.due()) => {
+                    journal.lapse(Instant::now(), &mut lines);
+                    lines.drain(..).for_each(&mut write);
+                }
+            }
         }
+    }
+}
+
+/// A timer for held counts. With nothing held there is no timer.
+async fn held(due: Option<Instant>) {
+    match due {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weaver_i2p_router::driver::{NumberedPass, RECENT_SEED_PASSES};
+
+    fn pass(imported: u64) -> SeedPass {
+        SeedPass {
+            succeeded: true,
+            imported,
+            report: Default::default(),
+        }
+    }
+
+    /// The router's kept list after `count` passes, pass `n` importing `n`.
+    fn seeds(count: u64) -> SeedPasses {
+        let first = count.saturating_sub(RECENT_SEED_PASSES as u64) + 1;
+        SeedPasses {
+            count,
+            recent: (first..=count)
+                .map(|number| NumberedPass {
+                    number,
+                    pass: pass(number),
+                })
+                .collect(),
+        }
+    }
+
+    fn seed(number: u64) -> Line {
+        Line::Seed {
+            number,
+            pass: pass(number),
+        }
+    }
 
     fn view() -> View {
         View {
@@ -253,8 +331,7 @@ mod tests {
             },
             relay: false,
             addresses: AddressEvents::default(),
-            passes: 0,
-            last_seed: None,
+            seeds: SeedPasses::default(),
             detail: Detail {
                 attempted: 0,
                 success: 0,
@@ -316,7 +393,7 @@ mod tests {
         let mut written = Vec::new();
         tx.send_modify(|v| v.state = State::Ready);
         drop(tx);
-        follow_views(&mut rx, |v| *v, |line| written.push(line)).await;
+        follow_views(&mut rx, |v| v.clone(), |line| written.push(line)).await;
         assert_eq!(written.len(), 5);
         assert_eq!(written[0], Line::State(State::Ready));
     }
@@ -353,15 +430,9 @@ mod tests {
         let now = Instant::now();
         let mut report = view();
         let mut journal = Journal::default();
-        let pass = SeedPass {
-            succeeded: true,
-            imported: 70,
-            report: Default::default(),
-        };
         report.addresses.created = 1;
         report.addresses.published = 1;
-        report.passes = 1;
-        report.last_seed = Some(pass);
+        report.seeds = seeds(1);
         lines(&mut journal, &report, now);
         assert_eq!(lines(&mut journal, &report, now), []);
         // The next generation counts from zero to the same numbers.
@@ -373,7 +444,7 @@ mod tests {
                 retired: 0,
             },
             Line::Published(1),
-            Line::Seed(pass),
+            seed(1),
         ] {
             assert!(written.contains(&line), "{line:?} in {written:?}");
         }
@@ -386,14 +457,41 @@ mod tests {
         let mut report = view();
         let mut journal = Journal::default();
         lines(&mut journal, &report, now);
-        let pass = SeedPass {
-            succeeded: true,
-            imported: 70,
-            report: Default::default(),
-        };
-        report.passes = 1;
-        report.last_seed = Some(pass);
-        assert_eq!(lines(&mut journal, &report, now), [Line::Seed(pass)]);
+        report.seeds = seeds(1);
+        assert_eq!(lines(&mut journal, &report, now), [seed(1)]);
+        assert_eq!(lines(&mut journal, &report, now), []);
+    }
+
+    #[test]
+    fn passes_finished_between_two_reads_each_write_their_line() {
+        let now = Instant::now();
+        let mut report = view();
+        let mut journal = Journal::default();
+        lines(&mut journal, &report, now);
+        report.seeds = seeds(1);
+        assert_eq!(lines(&mut journal, &report, now), [seed(1)]);
+        // Three passes finish before the log reads the report again.
+        report.seeds = seeds(4);
+        assert_eq!(
+            lines(&mut journal, &report, now),
+            [seed(2), seed(3), seed(4)]
+        );
+        assert_eq!(lines(&mut journal, &report, now), []);
+    }
+
+    #[test]
+    fn a_burst_past_the_kept_list_names_how_many_passes_were_not_shown() {
+        let now = Instant::now();
+        let mut report = view();
+        let mut journal = Journal::default();
+        report.seeds = seeds(2);
+        lines(&mut journal, &report, now);
+        let kept = RECENT_SEED_PASSES as u64;
+        report.seeds = seeds(2 + 5 + kept);
+        let written = lines(&mut journal, &report, now);
+        let mut expected = vec![Line::SeedsNotShown(5)];
+        expected.extend((8..8 + kept).map(seed));
+        assert_eq!(written, expected);
         assert_eq!(lines(&mut journal, &report, now), []);
     }
 
@@ -415,5 +513,56 @@ mod tests {
         ));
         // Unchanged counts are not written again however long it waits.
         assert_eq!(lines(&mut journal, &report, at + DETAIL_EVERY * 10), []);
+        assert_eq!(journal.due(), None);
+    }
+
+    #[test]
+    fn a_steady_router_holds_nothing_and_needs_no_timer() {
+        let now = Instant::now();
+        let report = view();
+        let mut journal = Journal::default();
+        lines(&mut journal, &report, now);
+        for n in 1..=5 {
+            lines(&mut journal, &report, now + DETAIL_EVERY * n);
+            assert_eq!(journal.due(), None);
+        }
+    }
+
+    #[test]
+    fn counts_that_change_back_within_the_bound_are_no_longer_held() {
+        let now = Instant::now();
+        let mut report = view();
+        let mut journal = Journal::default();
+        lines(&mut journal, &report, now);
+        report.detail.udp_links = 2;
+        lines(&mut journal, &report, now + Duration::from_secs(1));
+        assert_eq!(journal.due(), Some(now + DETAIL_EVERY));
+        report.detail.udp_links = 0;
+        lines(&mut journal, &report, now + Duration::from_secs(2));
+        assert_eq!(journal.due(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_counts_are_written_when_the_bound_lapses_without_another_report() {
+        let (tx, mut rx) = watch::channel(view());
+        let (lines_tx, mut written) = tokio::sync::mpsc::unbounded_channel();
+        let start = Instant::now();
+        let follow = tokio::spawn(async move {
+            follow_views(&mut rx, |v| v.clone(), |line| {
+                let _ = lines_tx.send(line);
+            })
+            .await
+        });
+        for _ in 0..5 {
+            written.recv().await.unwrap();
+        }
+        tx.send_modify(|v| v.detail.tcp_links = 3);
+        // No further report: the held line is written when the bound lapses.
+        let line = written.recv().await.unwrap();
+        assert!(matches!(line, Line::Detail(d) if d.tcp_links == 3), "{line:?}");
+        assert!(Instant::now() >= start + DETAIL_EVERY);
+        drop(tx);
+        follow.await.unwrap();
+        assert!(written.recv().await.is_none());
     }
 }

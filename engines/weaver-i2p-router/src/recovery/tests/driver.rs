@@ -115,7 +115,7 @@ async fn a_reseed_is_imported_and_counted_whether_its_records_are_fresh_or_days_
             "{age_ms}"
         );
         assert_eq!(
-            status.last_seed,
+            status.seed_passes.last(),
             Some(SeedPass {
                 succeeded: true,
                 imported: 2,

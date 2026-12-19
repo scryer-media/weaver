@@ -85,7 +85,7 @@ pub(super) fn sample_i2p() -> Snapshot {
             outbound: 30,
         },
         source_issues: Default::default(),
-        last_seed: None,
+        seed_passes: Default::default(),
         addresses: Default::default(),
         transports: Default::default(),
         bootstrap: BootstrapTotals {

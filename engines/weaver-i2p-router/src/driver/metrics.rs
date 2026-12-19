@@ -106,6 +106,42 @@ pub struct SeedPass {
     pub report: bootstrap::Report,
 }
 
+/// Reseed passes kept for the log, so passes finished between two reads
+/// of the report are each still written.
+pub const RECENT_SEED_PASSES: usize = 8;
+
+/// A finished reseed pass and its number in this generation, from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NumberedPass {
+    pub number: u64,
+    pub pass: SeedPass,
+}
+
+/// The reseed passes that gave a result in this generation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeedPasses {
+    /// The number of the newest pass; every pass before it was numbered.
+    pub count: u64,
+    /// The last `RECENT_SEED_PASSES` passes, oldest first.
+    pub recent: Arc<[NumberedPass]>,
+}
+
+impl SeedPasses {
+    pub fn last(&self) -> Option<SeedPass> {
+        self.recent.last().map(|p| p.pass)
+    }
+    fn record(&mut self, pass: SeedPass) {
+        self.count += 1;
+        let keep = self.recent.len().min(RECENT_SEED_PASSES - 1);
+        let number = self.count;
+        self.recent = self.recent[self.recent.len() - keep..]
+            .iter()
+            .copied()
+            .chain([NumberedPass { number, pass }])
+            .collect();
+    }
+}
+
 /// Why one accepted source failed its last pass. Carries no authority,
 /// path, storage id or nested transport error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,7 +260,7 @@ pub(super) struct Progress {
     pub addresses: AddressEvents,
     pub seeds: BootstrapTotals,
     pub issues: Arc<[SourceIssue]>,
-    pub last: Option<SeedPass>,
+    pub passes: SeedPasses,
     pub wakeups: u64,
     pub selection_misses: u64,
 }
@@ -245,7 +281,7 @@ impl Progress {
                 self.issues = source_issues(order, &rejected.failures);
                 self.seeds.source_failures += rejected.failures.len() as u64;
                 self.seeds.skipped.merge(rejected.report.skipped);
-                self.last = Some(SeedPass {
+                self.passes.record(SeedPass {
                     succeeded: false,
                     imported: 0,
                     report: rejected.report,
@@ -271,7 +307,7 @@ impl Progress {
         self.seeds.succeeded += 1;
         self.seeds.imported += added as u64;
         self.seeds.skipped.merge(report.skipped);
-        self.last = Some(SeedPass {
+        self.passes.record(SeedPass {
             succeeded: true,
             imported: added as u64,
             report,
@@ -279,6 +315,20 @@ impl Progress {
         self.seeds.source_failures += failures.len() as u64;
         self.seeds.single_source += u64::from(single);
     }
+}
+
+#[test]
+fn reseed_passes_are_numbered_and_only_the_last_few_are_kept() {
+    let mut progress = Progress::default();
+    for n in 0..20 {
+        progress.imported(n, bootstrap::Report::default(), &[], false, Vec::new());
+    }
+    let passes = &progress.passes;
+    assert_eq!(passes.count, 20);
+    assert_eq!(passes.recent.len(), RECENT_SEED_PASSES);
+    let numbers: Vec<u64> = passes.recent.iter().map(|p| p.number).collect();
+    assert_eq!(numbers, (13..=20).collect::<Vec<_>>());
+    assert_eq!(passes.last().map(|p| p.imported), Some(19));
 }
 
 #[test]
@@ -314,7 +364,7 @@ fn a_pass_whose_only_source_was_out_of_date_is_a_failed_source_with_its_skips() 
     );
     assert_eq!(seeds.skipped.age, 75);
     assert_eq!(
-        progress.last,
+        progress.passes.last(),
         Some(SeedPass {
             succeeded: false,
             imported: 0,

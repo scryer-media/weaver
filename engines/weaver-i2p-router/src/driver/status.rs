@@ -115,7 +115,7 @@ pub struct Diagnostics {
     pub dropped_messages: u64,
     pub bootstrap: BootstrapTotals,
     pub source_issues: Arc<[SourceIssue]>,
-    pub last_seed: Option<SeedPass>,
+    pub seed_passes: SeedPasses,
     pub addresses: AddressEvents,
     pub transports: Transports,
     pub maintenance_wakeups: u64,
@@ -199,7 +199,7 @@ impl Active<'_> {
             dropped_messages: self.tunnels.dropped_messages(),
             bootstrap: self.progress.seeds,
             source_issues: self.progress.issues.clone(),
-            last_seed: self.progress.last,
+            seed_passes: self.progress.passes.clone(),
             addresses: self.progress.addresses,
             transports: Transports {
                 ntcp2: valid && self.listener.is_some(),
