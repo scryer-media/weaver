@@ -330,17 +330,21 @@ impl Peer {
                 self.channel.shutdown.cancel();
                 self.channel.core.lock().close(Instant::now());
             }
-            // A paused or removed torrent no longer has a live peer
-            // table. Its close may use only its last admitted path.
+            // Once the torrent is finished, only the last admitted path is
+            // used. A refusal seen as it finishes falls back to that path.
             let hash = self.dest.hash;
+            let last_path = |addr: SocketAddr, admitted: Option<SocketAddr>| {
+                admitted == Some(addr)
+                    && run.session.upgrade().is_some_and(|s| {
+                        s.may_reach(addr.ip()).is_ok() && !s.refuses_port(addr.port())
+                    })
+            };
             let permitted = |addr: SocketAddr, admitted: Option<SocketAddr>| {
-                if closing && finish.is_cancelled() {
-                    admitted == Some(addr)
-                        && run.session.upgrade().is_some_and(|s| {
-                            s.may_reach(addr.ip()).is_ok() && !s.refuses_port(addr.port())
-                        })
+                if finish.is_cancelled() {
+                    last_path(addr, admitted)
                 } else {
                     run.permitted(hash, addr)
+                        || (finish.is_cancelled() && last_path(addr, admitted))
                 }
             };
             let mut full = true;
