@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Mixed comparison only. The current-thread bridge opens its four streams
+//! Private shared and mixed trials. The current-thread bridge opens streams
 //! sequentially in echo order. Never print wire IDs or path identities.
 use std::{cell::RefCell, collections::BTreeMap, time::Instant};
 
@@ -13,6 +13,10 @@ pub(super) struct Bin {
     pub probes: usize,
     pub repairs: usize,
     pub acks: usize,
+    pub incoming: usize,
+    pub gaps: usize,
+    pub replies: usize,
+    pub selective: usize,
     pub acked_cost: u64,
     pub wait_us: [u128; 3],
     pub rate: [u64; 2],
@@ -47,7 +51,7 @@ pub(super) fn opened(id: u32) {
 pub(crate) fn arm() {
     TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
-            assert_eq!(trace.ids.len(), 4);
+            assert!(matches!(trace.ids.len(), 3 | 4));
             trace.armed = true;
         }
     });
@@ -82,7 +86,7 @@ impl Trace {
     fn record(&mut self, id: u32, now: Instant, update: impl FnOnce(&mut Bin)) {
         let Some(start) = self.start else { return };
         let ms = now.duration_since(start).as_millis() / 100 * 100;
-        if ms >= 60_000 {
+        if ms >= 300_000 {
             self.truncated = true;
             return;
         }
@@ -98,7 +102,7 @@ impl Trace {
         );
         for ((ms, stream), b) in self.bins {
             eprintln!(
-                "mixed_pacing offset_ms={ms} stream={stream} write={} read={} fresh={} probes={} repairs={} acks={} acked_cost={} local_wait_us={} lease_wait_us={} tied_wait_us={} local_Bps={} lease_Bps={}",
+                "mixed_pacing offset_ms={ms} stream={stream} write={} read={} fresh={} probes={} repairs={} acks={} acked_cost={} local_wait_us={} lease_wait_us={} tied_wait_us={} local_Bps={} lease_Bps={} incoming={} gaps={} replies={} selective={}",
                 b.written,
                 b.read,
                 b.fresh,
@@ -111,6 +115,10 @@ impl Trace {
                 b.wait_us[2],
                 b.rate[0],
                 b.rate[1],
+                b.incoming,
+                b.gaps,
+                b.replies,
+                b.selective,
             );
         }
     }
@@ -131,7 +139,7 @@ fn mixed_trace_uses_open_order_and_excludes_warmup_and_sampler_wait() {
     let mut trace = take().unwrap();
     let zero = trace.start.unwrap();
     trace.record(9, zero + Duration::from_millis(100), |bin| bin.acks += 1);
-    trace.record(9, zero + Duration::from_secs(60), |_| panic!("past cap"));
+    trace.record(9, zero + Duration::from_secs(300), |_| panic!("past cap"));
     assert!(trace.truncated);
     assert_eq!(trace.bins.len(), 2);
     assert_eq!(trace.bins[&(0, 3)].written, 7);

@@ -9,7 +9,7 @@ use super::*;
 use crate::{RouterHash, tunnels::TunnelId};
 use weaver_i2p_proto::lease::Lease;
 
-const INTERVAL: Duration = Duration::from_millis(500);
+pub(super) const INTERVAL: Duration = Duration::from_millis(500);
 // Six full Streaming packets per half-second, accounting for two
 // tunnel cells apiece. This is a starting estimate, not a ceiling.
 const INITIAL: u64 = 24 * 1024;
@@ -384,6 +384,17 @@ pub(super) struct Lane {
     pub repairing_since: Option<Instant>,
 }
 
+impl Lane {
+    fn progress(&mut self) {
+        self.repairing_since = None;
+        // A probe wait has no place in either queue. Real reservations
+        // must keep their position even when an ACK arrives early.
+        if self.booked == [None; 2] {
+            self.reserved = None;
+        }
+    }
+}
+
 impl Pacing {
     pub fn idle(&mut self) {
         debug_assert!(self.meters.is_empty());
@@ -553,7 +564,7 @@ impl Pacing {
         if bytes > 0
             && let Some(path) = lane.path
         {
-            lane.repairing_since = None;
+            lane.progress();
             let [via, lease] = path.hops();
             let remote = self.meters.get_mut(&lease).unwrap();
             let clean = remote.loss.is_none();
@@ -582,7 +593,7 @@ impl Pacing {
     // does not establish capacity or buy cross-lease probe credit.
     pub fn migrated_progress(&mut self, lane: &mut Lane, now: Instant) {
         if let Some(path) = lane.path {
-            lane.repairing_since = None;
+            lane.progress();
             for hop in path.hops() {
                 self.meters.get_mut(&hop).unwrap().progress(now);
             }
@@ -650,6 +661,7 @@ impl Pacing {
             lane.reserved = Some(now);
             return true;
         }
+        let mut probe = now;
         let mut due = [now; 2];
         for (i, hop) in hops.iter().enumerate() {
             let meter = self.meters.get_mut(hop).unwrap();
@@ -671,6 +683,7 @@ impl Pacing {
             } else {
                 due[i] = now.max(meter.available(now, repair.is_some()));
             }
+            probe = probe.max(meter.probe);
             due[i] = due[i].max(meter.dispatch).max(meter.probe);
         }
         let at = due[0].max(due[1]);
@@ -688,6 +701,13 @@ impl Pacing {
             }
             bin.rate = hops.map(|hop| self.meters[&hop].rate);
         });
+        // Silence is a temporary gate, not a booking against future
+        // bandwidth. A first packet after idle may be acknowledged
+        // before the next probe. Preserve any existing queue position.
+        if at > now && at == probe && lane.booked == [None; 2] {
+            lane.reserved = Some(at);
+            return false;
+        }
         if at == now && repair.is_some() {
             lane.repairing_since.get_or_insert(now);
         }
@@ -1439,6 +1459,30 @@ mod tests {
             assert_eq!(new.lease == old.lease, progress);
             assert_eq!(pacing.meters.len(), 2);
         }
+    }
+
+    #[test]
+    fn progress_ends_a_probe_wait_without_refunding_a_grant_or_a_booking() {
+        let start = Instant::now();
+        let via = TunnelId::fixture(1);
+        let mut lane = Lane::default();
+        let mut pacing = Pacing::default();
+        pacing.select(&mut lane, &[via], &[lease(1)], 0, 1, start);
+        pacing.limit(via, 8 * CELL);
+        let now = start + INTERVAL * 4;
+        assert!(pacing.admit(&mut lane, now, 1700, Some((start, true))));
+        lane.reserved = None;
+        assert!(!pacing.admit(&mut lane, now, 1700, None));
+        assert_eq!(lane.reserved, Some(now + INTERVAL));
+        let early = now + Duration::from_millis(20);
+        pacing.ack(&mut lane, early, 2 * CELL);
+        assert!(lane.reserved.is_none());
+        assert!(!pacing.admit(&mut lane, early, 1700, None));
+        let booked = now + Duration::from_millis(248);
+        assert_eq!(lane.reserved, Some(booked));
+        pacing.migrated_progress(&mut lane, early);
+        assert_eq!(lane.reserved, Some(booked));
+        assert!(pacing.admit(&mut lane, booked, 1700, None));
     }
 
     #[test]

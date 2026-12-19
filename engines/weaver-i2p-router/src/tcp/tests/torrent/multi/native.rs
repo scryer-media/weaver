@@ -145,7 +145,9 @@ fn private_native_origin() {
                 .await
                 .unwrap();
             let mut streams = Vec::new();
-            if case == "mixed" && std::env::var("WEAVER_I2P_TRACE_PACING").as_deref() == Ok("1") {
+            if (case == "mixed" || (case.is_empty() && count == 3))
+                && std::env::var("WEAVER_I2P_TRACE_PACING").as_deref() == Ok("1")
+            {
                 crate::streaming::trace::enable();
             }
             for hash in hashes {

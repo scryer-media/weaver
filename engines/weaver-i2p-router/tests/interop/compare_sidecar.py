@@ -70,7 +70,8 @@ def shared_echo(host, handle, waves, confirm=False, *, preflight=False):
     def echo(index, stream):
         nonlocal first_measured
         # Separate forward delivery from time between an echo and the
-        # next request. Never subtract timestamps from different hosts.
+        # next request. Origin and echo run in the same pipe container,
+        # so their monotonic start markers share one clock.
         previous = None
         longest_body = longest_turn = (0.0, 0)
         with closing(stream):
@@ -94,11 +95,14 @@ def shared_echo(host, handle, waves, confirm=False, *, preflight=False):
                 stream.flush()
                 previous = time.monotonic()
                 if utc is not None:
-                    print(f"wave_side=echo start_utc_s={utc}", file=sys.stderr)
+                    sys.stderr.write(
+                        f"wave_side=echo start_utc_s={utc} start_mono_s={first_measured:.6f}\n")
                 if trace and 5 <= wave <= 68:
-                    print(f"wave_side=echo stream={index} wave={wave - 4} "
-                          f"offset_s={began - first_measured:.6f} body_s={received:.6f}",
-                          file=sys.stderr)
+                    # Keep the newline in the same write as its record.
+                    sys.stderr.write(
+                        f"wave_side=echo stream={index} wave={wave - 4} "
+                        f"offset_s={began - first_measured:.6f} body_s={received:.6f} "
+                        f"flush_s={previous - began - received:.6f}\n")
             require(exact(stream, 1) == b"+", "missing shared echo acknowledgement")
             if confirm:
                 confirm_peer(stream)
@@ -261,12 +265,17 @@ def shared_origin():
                 # the first measured echo. Ordinary echoes start with zero.
                 require(stream.read(1) == b"B", "unverified return blackout")
             echo = bytearray()
+            trace_wave = trace and 4 <= wave < 68
+            longest = 0.0
+            before_gap = 0
             while len(echo) < WAVE:
                 chunk = stream.read1(WAVE - len(echo))
                 require(chunk, "short shared reference echo")
                 now = time.monotonic()
                 if not echo:
                     first = now
+                if trace_wave and now - last > longest:
+                    longest, before_gap = now - last, len(echo)
                 gap = max(gap, now - last)
                 last = now
                 echo.extend(chunk)
@@ -279,10 +288,12 @@ def shared_origin():
                     renewed_at = wave
                 if renewed_at is not None and wave - renewed_at == count:
                     break
-            if trace and 4 <= wave < 68:
-                print(f"wave_side=origin stream={index} wave={wave - 3} "
-                      f"offset_s={sent - began:.6f} first_byte_s={first - sent:.6f} "
-                      f"last_byte_s={last - sent:.6f}", file=sys.stderr)
+            if trace_wave:
+                sys.stderr.write(
+                    f"wave_side=origin stream={index} wave={wave - 3} "
+                    f"offset_s={sent - began:.6f} first_byte_s={first - sent:.6f} "
+                    f"last_byte_s={last - sent:.6f} gap_s={longest:.6f} "
+                    f"before_gap_bytes={before_gap}\n")
         else:
             require(not replacing, "unverified post-replacement delivery")
         return time.monotonic() - began, gap, wave - start + 1
@@ -330,7 +341,8 @@ def shared_origin():
                     require(exact(sys.stdin.buffer, 1) == b"+", "missing sampler start")
                 began = time.monotonic()
                 if start and trace:
-                    print(f"wave_side=origin start_utc_s={int(time.time()) % 86400}", file=sys.stderr)
+                    print(f"wave_side=origin start_utc_s={int(time.time()) % 86400} "
+                          f"start_mono_s={began:.6f}", file=sys.stderr)
                 tasks = [workers.submit(transfer, i, s, start, count) for i, s in enumerate(streams)]
                 totals = [task.result() for task in tasks]
                 elapsed = time.monotonic() - began

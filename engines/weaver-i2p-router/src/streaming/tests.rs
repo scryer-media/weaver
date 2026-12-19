@@ -1001,6 +1001,41 @@ fn selective_acks_unlink_retries_across_window_wrap() {
 }
 
 #[tokio::test]
+async fn standalone_rtt_probe_gets_one_plain_ack_without_a_reply_loop() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    let id = *pair.a.flows.keys().next().unwrap();
+    for expected in [true, false, true] {
+        let flow = pair.a.flows.get_mut(&id).unwrap();
+        flow.input(
+            Packet {
+                delay: Some(0),
+                ack: Some(0),
+                ..Packet::default()
+            },
+            pair.env.now(),
+            &pair.budget,
+        )
+        .unwrap();
+        pair.a.ready.push(id);
+        let reply = pair.a.output(&pair.env).await.unwrap();
+        assert_eq!(reply.is_some(), expected);
+        if let Some(reply) = reply {
+            let peer = pair.a.local.hash();
+            let packet = Decoded::standalone(&reply.data, peer, pair.b.local.hash(), 1)
+                .unwrap()
+                .received
+                .packet;
+            assert_eq!((packet.seq, packet.ack, packet.delay), (0, Some(0), None));
+            pair.b.input(&mut pair.env, peer, reply.data).await.unwrap();
+            assert!(pair.b.output(&pair.env).await.unwrap().is_none());
+        } else {
+            pair.sim.advance(ACK_DELAY);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_lost_resume_gets_one_retry_and_progress_cancels_it() {
     for lost in [true, false] {
         let mut pair = Pair::new();
@@ -1176,6 +1211,115 @@ async fn delivers_both_directions_and_half_closes_without_losing_buffered_data()
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(matches!(once(left.read(&mut buf)), Poll::Ready(Ok(5))));
     assert_eq!(&buf[..5], b"reply");
+}
+
+#[tokio::test]
+async fn lost_gap_reports_repeat_twice_and_stop_on_delivery_or_silence() {
+    for fill_after in [0, 1, 2, 3] {
+        let mut pair = Pair::new();
+        let (mut left, mut right) = pair.connect().await;
+        let a = pair.a.local.hash();
+        let b = pair.b.local.hash();
+        left.write_u8(1).await.unwrap();
+        let missing = pair.a.output(&pair.env).await.unwrap().unwrap();
+        for n in 2..=3 {
+            left.write_u8(n).await.unwrap();
+            assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        }
+        for report in 0..=2 {
+            if report > 0 {
+                let delay = if report == 1 {
+                    pacing::INTERVAL - ACK_DELAY
+                } else {
+                    pacing::INTERVAL * 2
+                };
+                assert_eq!(pair.b.next_deadline(), Some(pair.env.now() + delay));
+                pair.sim.advance(delay);
+            }
+            let out = pair.b.output(&pair.env).await.unwrap().unwrap();
+            let packet = Decoded::standalone(&out.data, b, a, 1)
+                .unwrap()
+                .received
+                .packet;
+            assert_eq!(packet.ack, Some(3));
+            assert_eq!(packet.nacks, [1]);
+            assert!(pair.b.output(&pair.env).await.unwrap().is_none());
+            if report == fill_after {
+                pair.b
+                    .input(&mut pair.env, a, missing.data.clone())
+                    .await
+                    .unwrap();
+                let out = pair.b.output(&pair.env).await.unwrap().unwrap();
+                let packet = Decoded::standalone(&out.data, b, a, 1)
+                    .unwrap()
+                    .received
+                    .packet;
+                assert_eq!(packet.ack, Some(3));
+                assert!(packet.nacks.is_empty());
+                break;
+            }
+            if report == 0 {
+                right.write_u8(4).await.unwrap();
+                assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+                pair.sim.advance(ACK_DELAY);
+                assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+                assert!(pair.b.output(&pair.env).await.unwrap().is_none());
+            }
+        }
+        pair.sim.advance(pacing::INTERVAL * 8);
+        assert!(pair.b.output(&pair.env).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn partial_and_final_gap_fills_report_immediately_even_with_reverse_data() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    let a = pair.a.local.hash();
+    let b = pair.b.local.hash();
+    let mut packets = Vec::new();
+    for byte in 1..=4 {
+        left.write_u8(byte).await.unwrap();
+        packets.push(pair.a.output(&pair.env).await.unwrap().unwrap().data);
+    }
+    // Two out-of-order packets arrive in one pump turn. No clock
+    // advances between the selective reports and the final cumulative ACK.
+    pair.b
+        .input(&mut pair.env, a, packets[1].clone())
+        .await
+        .unwrap();
+    for (index, missing) in [(3, vec![1, 3]), (0, vec![3]), (2, vec![])] {
+        pair.b
+            .input(&mut pair.env, a, packets[index].clone())
+            .await
+            .unwrap();
+        if !missing.is_empty() {
+            right.write_u8(9).await.unwrap();
+        }
+        let ack = pair.b.output(&pair.env).await.unwrap().unwrap();
+        let report = Decoded::standalone(&ack.data, b, a, 1)
+            .unwrap()
+            .received
+            .packet;
+        assert_eq!(report.seq, 0);
+        assert_eq!(report.ack, Some(4));
+        assert_eq!(report.nacks, missing);
+        if !missing.is_empty() {
+            let data = pair.b.output(&pair.env).await.unwrap().unwrap();
+            let reverse = Decoded::standalone(&data.data, b, a, 1)
+                .unwrap()
+                .received
+                .packet;
+            assert_eq!(reverse.ack, None);
+            assert!(reverse.nacks.is_empty());
+            pair.a.input(&mut pair.env, b, data.data).await.unwrap();
+            assert!(matches!(once(left.read_u8()), Poll::Ready(Ok(9))));
+        }
+        assert!(pair.b.output(&pair.env).await.unwrap().is_none());
+    }
+    for byte in 1..=4 {
+        assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(n)) if n == byte));
+    }
 }
 
 #[tokio::test]

@@ -292,6 +292,23 @@ class Comparison(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 sidecar.duplex_wave(stream, 5, origin=origin)
 
+    def test_shared_echo_trace_uses_one_clock_and_excludes_warmup(self):
+        streams = [MagicMock() for _ in range(3)]
+        for stream in streams:
+            stream.readline.return_value = base64.b64encode(bytes(387)) + b"\n"
+            stream.read.side_effect = io.BytesIO(bytes(WAVE * 6) + b"+").read
+        trace = io.StringIO()
+        with (patch.object(sys, "stderr", trace), patch.object(sys, "stdout", io.StringIO()),
+              patch.object(sidecar, "TRACE_WAVES", True),
+              patch.object(sidecar, "sam", side_effect=streams), patch.object(sidecar, "request")):
+            sidecar.shared_echo("test", b"ID=test", 6)
+        output = trace.getvalue()
+        self.assertEqual(output.count(" start_mono_s="), 1)
+        self.assertEqual(output.count(" flush_s="), 6)
+        for stream in range(3):
+            for wave in (1, 2):
+                self.assertEqual(output.count(f"wave_side=echo stream={stream} wave={wave} "), 1)
+
     def test_mixed_origin_uses_one_session_and_two_destinations(self):
         targets = [base64.b64encode(bytes([i]) + bytes(386)) for i in (1, 2)]
         command = b"\n".join(targets) + b"\n+++++++"
@@ -318,6 +335,9 @@ class Comparison(unittest.TestCase):
         output = trace.getvalue()
         self.assertEqual(output.count("first_byte_s="), 8)
         self.assertEqual(output.count("last_byte_s="), 8)
+        self.assertEqual(output.count(" start_mono_s="), 1)
+        self.assertEqual(output.count(" gap_s="), 8)
+        self.assertEqual(output.count("before_gap_bytes=0"), 8)
         self.assertIn("wave_side=origin start_utc_s=", output)
         self.assertIn("transit_verified=196608 direct_verified=65536", output)
 

@@ -55,12 +55,24 @@ impl Flow {
             return Err(Error::Sequence);
         }
         if packet.seq == 0 && !packet.syn {
-            return self.tx.acknowledge(&packet, now);
+            self.tx.acknowledge(&packet, now)?;
+            // An idle peer may request an RTT sample with a standalone
+            // zero-delay ACK. Answer once without soliciting a reply.
+            // Always process the incoming ACK, even within the cooldown.
+            if packet.delay == Some(0) && self.next_ack_request.is_none_or(|at| now >= at) {
+                // A ready data segment can carry this ACK on a resume.
+                self.ack = Some(now);
+                self.next_ack_request = Some(now + ACK_DELAY);
+            }
+            return Ok(());
         }
         let new = self.remote == 0;
         let remote = packet.receive_id;
         let mtu = usize::from(packet.mtu.unwrap_or(1730)).min(MTU);
         let requested = packet.delay == Some(0);
+        // A newly contiguous packet can close one or several reported
+        // holes. Tell the peer immediately, even if another hole remains.
+        let had_gap = self.rx.has_gaps();
         let immediate = if new {
             // Retain the reply before releasing the SYN it acknowledges.
             let immediate = self.rx.insert(&packet, budget)?;
@@ -80,7 +92,15 @@ impl Flow {
             self.tx.acknowledge(&packet, now)?;
             self.rx.insert(&packet, budget)?
         };
-        self.rx.deliver(&self.mail);
+        let advanced = self.rx.deliver(&self.mail);
+        if !had_gap || advanced {
+            self.gap_repeats = 0;
+        }
+        #[cfg(test)]
+        trace::record(self.id, now, |bin| {
+            bin.incoming += 1;
+            bin.gaps += usize::from(self.rx.has_gaps());
+        });
         if !immediate || self.rx.closed || self.rx.blocked {
             // New in-order data shows progress. An old duplicate or
             // standalone ACK does not establish that a resume arrived.
@@ -96,7 +116,7 @@ impl Flow {
             (2, ACK_DELAY)
         };
         self.ack = Some(
-            if requested || immediate || self.unacked >= batch || self.rx.blocked {
+            if requested || immediate || had_gap || self.unacked >= batch || self.rx.blocked {
                 now
             } else {
                 self.ack.unwrap_or(now + delay)
@@ -109,6 +129,7 @@ impl Flow {
     // full receive queue can expose a gap and require a selective ACK.
     pub(super) fn refresh_receive(&mut self, now: Instant) {
         if self.rx.deliver(&self.mail) {
+            self.gap_repeats = 0;
             self.ack = Some(now);
         }
     }
@@ -163,7 +184,12 @@ impl Flow {
             return Err(Error::Sequence);
         }
         let selective = matches!(kind, Kind::Ack);
-        (packet.ack, packet.nacks) = self.rx.ack(selective);
+        // A full reverse packet cannot carry the selective report. A
+        // lower cumulative ACK would clear i2pd's pending NACKs, so
+        // leave feedback to the standalone ACK while the gap is open.
+        if !matches!(kind, Kind::Data) || !self.rx.has_gaps() {
+            (packet.ack, packet.nacks) = self.rx.ack(selective);
+        }
         if self.rx.blocked {
             // Java recognizes a choke above 60 s. The exact value 61 s
             // also identifies a Java peer to i2pd and changes its limits.
@@ -186,7 +212,20 @@ impl Flow {
         close: bool,
         pending: bool,
     ) {
-        self.ack = None;
+        if !self.rx.has_gaps() {
+            self.ack = None;
+        } else if matches!(kind, Kind::Ack) {
+            // One flight of selective ACKs can be lost together. Repeat
+            // after one and then two meter intervals, only while the
+            // same hole persists. Repeating indefinitely would keep
+            // restarting the peer's retransmission timer. Reverse data
+            // carries NO_ACK and must leave this deadline intact.
+            if self.unacked == 0 {
+                self.gap_repeats = self.gap_repeats.saturating_add(1);
+            }
+            self.ack =
+                (self.gap_repeats < 2).then(|| now + pacing::INTERVAL * (1 << self.gap_repeats));
+        }
         self.unacked = 0;
         // A lost window update can silence the peer for the entire
         // choke interval. Repeat it once if no data follows.
@@ -202,6 +241,11 @@ impl Flow {
         }
         self.choked = self.rx.blocked;
         if matches!(kind, Kind::Ack) {
+            #[cfg(test)]
+            trace::record(self.id, now, |bin| {
+                bin.replies += 1;
+                bin.selective += usize::from(self.rx.has_gaps());
+            });
             return;
         }
         self.idle = now + IDLE;
