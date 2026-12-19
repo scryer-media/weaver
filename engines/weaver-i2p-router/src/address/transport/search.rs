@@ -571,6 +571,7 @@ impl Transport {
             return;
         }
         self.acknowledged = false;
+        self.last_publish = Some(now);
         self.ready.push_back(Attempt {
             tried: verify.stored,
             ..Attempt::new(Out::Store(verify.revision, Some(verify.record)), now)

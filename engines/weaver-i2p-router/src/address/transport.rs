@@ -134,6 +134,8 @@ impl Requests {
             published: None,
             acknowledged: false,
             verify: None,
+            last_publish: None,
+            held: None,
             queued: None,
             retries: VecDeque::new(),
             ready: VecDeque::new(),
@@ -151,6 +153,9 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(50);
 const VERIFY_AFTER: Duration = Duration::from_secs(5);
 const VERIFY_JITTER_MS: u32 = 3000;
 const VERIFY_EVERY: Duration = Duration::from_secs(100);
+// At or above i2pd's 20 s minimum; three publishes in 90 s stay inside
+// Java's flood throttle of three per key in 90 s.
+const PUBLISH_INTERVAL: Duration = Duration::from_secs(30);
 
 struct Attempt {
     item: Out,
@@ -313,6 +318,10 @@ pub struct Transport {
     published: Option<Publication>,
     acknowledged: bool,
     verify: Option<Verify>,
+    // When the latest fresh revision was first sent, and a newer one
+    // waiting for PUBLISH_INTERVAL to pass.
+    last_publish: Option<Instant>,
+    held: Option<Out>,
     queued: Option<Out>,
     retries: VecDeque<(Instant, Attempt)>,
     ready: VecDeque<Attempt>,
@@ -643,6 +652,12 @@ impl Transport {
                     .as_ref()
                     .map(|v| v.query.as_ref().map_or(v.at, |q| q.until)),
             )
+            .chain(
+                self.held
+                    .as_ref()
+                    .and(self.last_publish)
+                    .map(|at| at + PUBLISH_INTERVAL),
+            )
             .min()
     }
 
@@ -664,6 +679,17 @@ impl Transport {
             .is_some_and(|q| q.until <= now)
         {
             self.verify_failed(now);
+        }
+        if self.held.is_some()
+            && self
+                .last_publish
+                .is_none_or(|at| at + PUBLISH_INTERVAL <= now)
+        {
+            let item = self.held.take().unwrap();
+            if matches!(item, Out::Store(revision, _) if revision == self.port.revision()) {
+                self.last_publish = Some(now);
+                self.ready.push_back(Attempt::new(item, now));
+            }
         }
         while let Some(&(until, target)) = self.lookup_deadlines.first() {
             if until > now {
@@ -746,10 +772,21 @@ impl Transport {
         };
         self.prefer_fresh = false;
         // Discard a signature superseded while waiting on output capacity.
-        if let Out::Store(revision, record) = &item
-            && (*revision != self.port.revision() || record.is_none())
-        {
-            return Ok(None);
+        if let Out::Store(revision, record) = &item {
+            if *revision != self.port.revision() || record.is_none() {
+                return Ok(None);
+            }
+            // The newest revision replaces one still waiting. The first
+            // publish of a destination is not delayed.
+            if self
+                .last_publish
+                .is_some_and(|at| now < at + PUBLISH_INTERVAL)
+            {
+                self.held = Some(item);
+                return Ok(None);
+            }
+            self.held = None;
+            self.last_publish = Some(now);
         }
         Ok(Some(Attempt::new(item, now)))
     }

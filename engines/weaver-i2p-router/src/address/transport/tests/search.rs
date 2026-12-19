@@ -208,6 +208,7 @@ impl Fixture {
         // and its verification are behind it; those have their own tests.
         assert!(addr.verify.is_some());
         addr.verify = None;
+        addr.last_publish = None;
         let _address = tokio::select! {
             result=&mut opening=>result.unwrap(),
             _=addr.closed()=>panic!("unexpected closure"),
@@ -1275,4 +1276,36 @@ async fn a_floodfill_that_holds_the_record_verifies_it_and_is_asked_again_in_100
     f.addr.expire(f.env.now()).unwrap();
     let packet = f.next().unwrap();
     assert!(matches!(packet.pending, Pending::Verify(_)));
+}
+
+#[tokio::test]
+async fn lease_changes_within_30_s_publish_twice_and_the_second_carries_the_newest() {
+    let mut f = Fixture::new().await;
+    let owner = f.addr.owner();
+    let sent = f.addr.counts.lease_sets().publishes_sent;
+    let hops: Vec<_> = (33..37)
+        .map(|n| Hop::new(n).establish(&mut f.pool, &mut f.env, owner, None))
+        .collect();
+    for (i, &id) in hops.iter().enumerate() {
+        f.addr
+            .attach(&f.pool, &f.env, &[f.inbound, id], &[f.outbound])
+            .unwrap();
+        poll_fn(|cx| f.addr.poll_ready(cx)).await;
+        if i == 0 {
+            f.stores();
+        } else {
+            assert!(f.next().is_none());
+        }
+        f.sim.advance(Duration::from_secs(5));
+        f.addr.expire(f.env.now()).unwrap();
+    }
+    assert!(f.next().is_none());
+    f.sim.advance(PUBLISH_INTERVAL - Duration::from_secs(20));
+    f.addr.expire(f.env.now()).unwrap();
+    f.stores();
+    let Out::Store(revision, _) = f.addr.published.as_ref().unwrap().attempt.item else {
+        panic!()
+    };
+    assert_eq!(revision, f.addr.port.revision());
+    assert_eq!(f.addr.counts.lease_sets().publishes_sent, sent + 2);
 }
