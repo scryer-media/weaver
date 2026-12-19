@@ -53,12 +53,68 @@ fn refused(refusal: NetworkRefusal) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, refusal)
 }
 
-fn invalid_route() -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::InvalidInput,
-        "incompatible built-in I2P route",
-    )
+/// Why the saved I2P router settings do not fit the built-in router's
+/// saved route. It travels inside the `io::Error` the checks return, as a
+/// [`NetworkRefusal`] does, for a caller to decide on by variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum I2pRouteMismatch {
+    /// No saved route ends in an enabled built-in I2P proxy.
+    NoPath,
+    /// Saved routes end in built-in I2P proxies on different paths.
+    PathsDiffer,
+    /// Finding the public endpoint needs a direct path on an enabled
+    /// egress.
+    DiscoveryNeedsDirectPath,
+    /// On a direct path, the listen port is not the public endpoint's.
+    ListenPortDiffers,
+    /// The public endpoint is not a public address with an unprivileged
+    /// port.
+    EndpointNotPublic,
+    /// The path's egress, or a proxy on it, is turned off or gone.
+    PathDisabled,
+    /// The path's last proxy does not forward the endpoint's port, has no
+    /// room for the router's packets at its MTU, or has no tunnel address
+    /// of the endpoint's family.
+    ExitUnfit,
+    /// The router's DNS profile is not one that finds a proxy's address.
+    DnsProfileUnfit,
+    /// A relay is published with no public endpoint.
+    EndpointMissing,
+    /// The public endpoint was saved for a path other than the current one.
+    EndpointStale,
+    /// The public endpoint's family is not the relay's.
+    FamilyDiffers,
+    /// A relay is not published while the router is firewalled.
+    Firewalled,
 }
+
+impl std::fmt::Display for I2pRouteMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoPath => "no saved route ends in an enabled built-in I2P proxy",
+            Self::PathsDiffer => "built-in I2P proxies end saved routes on different paths",
+            Self::DiscoveryNeedsDirectPath => {
+                "finding the public endpoint needs a direct path on an enabled egress"
+            }
+            Self::ListenPortDiffers => "the listen port is not the public endpoint's port",
+            Self::EndpointNotPublic => "the public endpoint is not a public address and port",
+            Self::PathDisabled => "the built-in I2P path is turned off",
+            Self::ExitUnfit => "the built-in I2P path's last proxy cannot carry the endpoint",
+            Self::DnsProfileUnfit => "the I2P router's DNS profile cannot find proxy addresses",
+            Self::EndpointMissing => "a published relay needs a public endpoint",
+            Self::EndpointStale => "the public endpoint was saved for another path",
+            Self::FamilyDiffers => "the public endpoint's family is not the relay's",
+            Self::Firewalled => "a firewalled router publishes no relay",
+        })
+    }
+}
+
+impl std::error::Error for I2pRouteMismatch {}
+
+fn mismatch(cause: I2pRouteMismatch) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, cause)
+}
+
 impl NetworkRuntime {
     /// Whether `scope`'s torrent route has a path that ends in an enabled
     /// I2P profile, resolved as the route itself resolves its paths.
@@ -104,6 +160,16 @@ impl NetworkRuntime {
         discover: bool,
     ) -> std::io::Result<RouteKey> {
         let config = self.configuration.read().expect("network configuration");
+        Self::i2p_path_in(&config, endpoint, discover).map_err(mismatch)
+    }
+    // The one path every saved route that ends in an enabled built-in I2P
+    // proxy takes, checked for discovery or for the public `endpoint`.
+    fn i2p_path_in(
+        config: &Configuration,
+        endpoint: Option<(std::net::SocketAddr, Option<u16>)>,
+        discover: bool,
+    ) -> Result<RouteKey, I2pRouteMismatch> {
+        use I2pRouteMismatch::*;
         let mut path = None;
         for policy in config.policies.values() {
             for (_, egress, ids) in test_via::paths(&policy.route(), &config.pools) {
@@ -116,26 +182,26 @@ impl NetworkRuntime {
                 if p.i2p_mode != I2pMode::BuiltIn || !p.enabled {
                     continue;
                 }
-                if discover
-                    && (!prefix.is_empty()
-                        || !config.egresses.get(&egress).is_some_and(|e| e.enabled))
-                {
-                    return Err(invalid_route());
+                let egress_on = config.egresses.get(&egress).is_some_and(|e| e.enabled);
+                if discover && (!prefix.is_empty() || !egress_on) {
+                    return Err(DiscoveryNeedsDirectPath);
                 }
                 if let Some((addr, listen_port)) = endpoint {
                     if prefix.is_empty() && listen_port.is_some_and(|port| port != addr.port()) {
-                        return Err(invalid_route());
+                        return Err(ListenPortDiffers);
                     }
-                    if !router::public_endpoint(addr)
-                        || !config.egresses.get(&egress).is_some_and(|e| e.enabled)
+                    if !router::public_endpoint(addr) {
+                        return Err(EndpointNotPublic);
+                    }
+                    if !egress_on
                         || prefix
                             .iter()
                             .any(|id| !config.profiles.get(id).is_some_and(|hop| hop.enabled))
                     {
-                        return Err(invalid_route());
+                        return Err(PathDisabled);
                     }
                     if let Some(exit) = prefix.last() {
-                        let hop = config.profiles.get(exit).ok_or_else(invalid_route)?;
+                        let hop = config.profiles.get(exit).ok_or(PathDisabled)?;
                         if !matches!(hop.port_forwarding(),weaver_tunnel::pipe::PortForwarding::Fixed(port) if port==addr.port())
                             || router::payload(Family::of(&addr), hop.mtu).is_none()
                             || !hop.tunnel_addresses.iter().any(|address| {
@@ -144,17 +210,17 @@ impl NetworkRuntime {
                                     .is_ok_and(|cidr| cidr.address.is_ipv4() == addr.is_ipv4())
                             })
                         {
-                            return Err(invalid_route());
+                            return Err(ExitUnfit);
                         }
                     }
                 }
-                let key = path_key(&config, egress, prefix);
+                let key = path_key(config, egress, prefix);
                 if path.replace(key).is_some_and(|k| k != key) {
-                    return Err(invalid_route());
+                    return Err(PathsDiffer);
                 }
             }
         }
-        path.ok_or_else(invalid_route)
+        path.ok_or(NoPath)
     }
     pub fn validate_i2p_settings(
         &self,
@@ -164,13 +230,14 @@ impl NetworkRuntime {
         value.validate()?;
         if let Some(dns) = value.dns_profile_id {
             let config = self.configuration.read().expect("network configuration");
-            let dns = u32::try_from(dns).map_err(|_| invalid_route())?;
+            let dns =
+                u32::try_from(dns).map_err(|_| mismatch(I2pRouteMismatch::DnsProfileUnfit))?;
             if !config
                 .dns
                 .profile(dns)
                 .is_some_and(|p| p.selectable_as(DnsProfileKind::ProxyName))
             {
-                return Err(invalid_route());
+                return Err(mismatch(I2pRouteMismatch::DnsProfileUnfit));
             }
             // The built-in proxies and the router bootstrap through one
             // resolver; the refusal says so by its code.
@@ -186,15 +253,110 @@ impl NetworkRuntime {
                 self.i2p_path(None, true)?;
                 return Ok(());
             }
-            let (key, endpoint) = value.public_endpoint.ok_or_else(invalid_route)?;
+            let (key, endpoint) = value
+                .public_endpoint
+                .ok_or_else(|| mismatch(I2pRouteMismatch::EndpointMissing))?;
             let current = self.i2p_path(Some((endpoint, value.listen_port)), false)?;
-            if key != current
-                || Family::of(&endpoint) != relay.family
-                || value.reachability == Reachability::Firewalled
-            {
-                return Err(invalid_route());
+            if key != current {
+                return Err(mismatch(I2pRouteMismatch::EndpointStale));
+            }
+            if Family::of(&endpoint) != relay.family {
+                return Err(mismatch(I2pRouteMismatch::FamilyDiffers));
+            }
+            if value.reachability == Reachability::Firewalled {
+                return Err(mismatch(I2pRouteMismatch::Firewalled));
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{Configuration, NetworkRuntime};
+    use super::{I2pRouteMismatch, path_key};
+    use crate::proxies::{
+        EgressInterface, LegPath, ProxyProfile, RouteLeg, RoutingPolicy, Rung, SYSTEM_EGRESS_ID,
+    };
+    use std::collections::{HashMap, HashSet};
+
+    // One saved route to a built-in I2P proxy, direct on the System egress.
+    fn configuration() -> Configuration {
+        let proxy: ProxyProfile = serde_json::from_value(serde_json::json!({
+            "id": 10, "name": "i2p", "kind": "I2p", "enabled": true,
+            "host": "", "port": 0, "tunnel_addresses": [], "mtu": 1500,
+            "timeout_seconds": 5, "revision": 1, "i2p_mode": "BuiltIn"
+        }))
+        .unwrap();
+        Configuration {
+            consumers: HashSet::new(),
+            consumer_labels: Vec::new(),
+            egresses: HashMap::from([(SYSTEM_EGRESS_ID, EgressInterface::system())]),
+            profiles: HashMap::from([(10, proxy)]),
+            pools: HashMap::new(),
+            policies: HashMap::from([(
+                "torrent".to_owned(),
+                RoutingPolicy {
+                    legs: vec![RouteLeg {
+                        egress_id: SYSTEM_EGRESS_ID,
+                        weight: 100,
+                        path: LegPath::Ladder {
+                            rungs: vec![Rung::Proxy { id: 10 }],
+                            direct_fallback: false,
+                        },
+                    }],
+                    ..Default::default()
+                },
+            )]),
+            warnings: HashMap::new(),
+            socket_ledger: HashMap::new(),
+            dns: Default::default(),
+        }
+    }
+
+    // Each check of the built-in path refuses with its own cause, and the
+    // cause rides in the `io::Error` the runtime returns.
+    #[test]
+    fn a_path_that_does_not_fit_is_refused_by_its_cause() {
+        use I2pRouteMismatch::*;
+        let config = configuration();
+        let path = |endpoint, discover| NetworkRuntime::i2p_path_in(&config, endpoint, discover);
+        let public = ([8, 8, 8, 8], 17777).into();
+        let key = path_key(&config, SYSTEM_EGRESS_ID, &[]);
+        assert_eq!(path(None, false), Ok(key));
+        assert_eq!(path(None, true), Ok(key));
+        assert_eq!(path(Some((public, Some(17777))), false), Ok(key));
+        assert_eq!(
+            path(Some((public, Some(17776))), false),
+            Err(ListenPortDiffers)
+        );
+        assert_eq!(
+            path(Some((([127, 0, 0, 1], 17777).into(), None)), false),
+            Err(EndpointNotPublic)
+        );
+
+        let mut off = configuration();
+        off.egresses.get_mut(&SYSTEM_EGRESS_ID).unwrap().enabled = false;
+        assert_eq!(
+            NetworkRuntime::i2p_path_in(&off, None, true),
+            Err(DiscoveryNeedsDirectPath)
+        );
+        assert_eq!(
+            NetworkRuntime::i2p_path_in(&off, Some((public, None)), false),
+            Err(PathDisabled)
+        );
+
+        let mut none = configuration();
+        none.policies.clear();
+        assert_eq!(NetworkRuntime::i2p_path_in(&none, None, false), Err(NoPath));
+
+        let carried = super::mismatch(EndpointStale);
+        assert_eq!(carried.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            carried
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<I2pRouteMismatch>()),
+            Some(&EndpointStale)
+        );
     }
 }
