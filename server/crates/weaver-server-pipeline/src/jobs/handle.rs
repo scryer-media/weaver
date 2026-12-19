@@ -2028,6 +2028,22 @@ impl SchedulerHandle {
         Ok(())
     }
 
+    // Record the saved WebRTC setting for the pipeline, which re-applies the
+    // tuning on its own turn. Work already running keeps its limits. The
+    // setting it already holds posts nothing.
+    pub fn set_webrtc(&self, webrtc: bool) {
+        if self.state.queue.read(|inner| inner.globals.webrtc) == webrtc {
+            return;
+        }
+        self.state.queue.write_intent(|inner| {
+            if inner.globals.webrtc == webrtc {
+                return Change::unchanged(());
+            }
+            inner.globals.webrtc = webrtc;
+            Change::changed(())
+        });
+    }
+
     // Put the schedule's hardware profile in force, or with `None` return to
     // the operator's choice (called by the schedule evaluator).
     pub async fn set_scheduled_hardware_profile(

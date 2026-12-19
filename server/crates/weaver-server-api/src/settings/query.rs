@@ -81,10 +81,11 @@ impl SettingsQuery {
         })
         .await;
 
-        Ok(
-            crate::settings::types::HardwareProfileSettings::resolve(selected, &probe)
-                .with_in_force(handle.hardware_profile_in_force()),
-        )
+        Ok(crate::settings::types::HardwareProfileSettings::resolve(
+            selected,
+            &probe,
+            handle.hardware_profile_in_force(),
+        ))
     }
 
     /// Whether first-run setup is still owed to this install.

@@ -1762,6 +1762,9 @@ pub struct Pipeline {
     // the schedule asked for it. It governs only while this machine can
     // honour it.
     pub(super) scheduled_hardware_profile: Option<crate::runtime::HardwareProfile>,
+    // Whether the saved WebRTC setting is on, so the tuning counts WebRTC's
+    // memory.
+    pub webrtc: bool,
     // Shared atomic metrics.
     pub metrics: Arc<PipelineMetrics>,
     // Per-job state.

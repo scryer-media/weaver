@@ -331,16 +331,19 @@ impl HardwareProfile {
     // help here: the decoder narrows itself to a couple of workers on that
     // shape whatever it is offered, so the wider counts below are spent only
     // on the archives that can use them.
-    pub fn tuning(self, probe: &SystemProfile) -> ProfileTuning {
+    //
+    // `webrtc` is whether the saved WebRTC setting is on: its memory is
+    // counted only then, and otherwise left to the other budgets.
+    pub fn tuning(self, probe: &SystemProfile, webrtc: bool) -> ProfileTuning {
         let profile = if self.allowed_on(cfg!(target_os = "android")) {
             self
         } else {
             Self::Efficient
         };
-        profile.tuning_for_machine(probe)
+        profile.tuning_for_machine(probe, webrtc)
     }
 
-    fn tuning_for_machine(self, probe: &SystemProfile) -> ProfileTuning {
+    fn tuning_for_machine(self, probe: &SystemProfile, webrtc: bool) -> ProfileTuning {
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
@@ -358,6 +361,7 @@ impl HardwareProfile {
                 repair_slots: row.max_concurrent_extractions,
                 holds_cap_bytes: row.direct_store_resident_default_cap_bytes,
             },
+            webrtc,
         );
         ProfileTuning {
             sevenz_decode_memory_bytes: memory_plan.archive_bytes,

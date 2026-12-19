@@ -74,7 +74,7 @@ fn a_1792_mib_pod_on_efficient_plans_half_of_its_limit() {
         HardwareProfile::recommended(&pod),
         HardwareProfile::Efficient
     );
-    let tuning = HardwareProfile::Efficient.tuning(&pod);
+    let tuning = HardwareProfile::Efficient.tuning(&pod, true);
     let plan = tuning.memory_plan;
 
     assert_eq!(plan.memory_bytes, 1792 * MIB);
@@ -91,7 +91,7 @@ fn a_1792_mib_pod_on_efficient_plans_half_of_its_limit() {
 fn every_offered_profile_plans_at_most_half_of_memory() {
     for machine in machines() {
         for profile in HardwareProfile::available(&machine) {
-            let plan = profile.tuning(&machine).memory_plan;
+            let plan = profile.tuning(&machine, true).memory_plan;
             assert!(
                 plan.planned_bytes() <= plan.limit_bytes() || plan.at_floor(),
                 "{profile:?} on {:?}: {plan:?}",
@@ -109,7 +109,7 @@ fn from_one_and_a_half_gibibytes_the_plan_fits_without_its_floors() {
             continue;
         }
         for profile in HardwareProfile::available(&machine) {
-            let plan = profile.tuning(&machine).memory_plan;
+            let plan = profile.tuning(&machine, true).memory_plan;
             assert!(
                 plan.planned_bytes() <= plan.limit_bytes() && !plan.at_floor(),
                 "{profile:?} on {:?}: {plan:?}",
@@ -125,8 +125,8 @@ fn from_one_and_a_half_gibibytes_the_plan_fits_without_its_floors() {
 fn the_plan_never_raises_a_limit() {
     for machine in machines() {
         for profile in HardwareProfile::ALL {
-            let tuning = profile.tuning(&machine);
-            let named = profile.tuning(&host(16, 1024 * GIB, None, StorageClass::Ssd));
+            let tuning = profile.tuning(&machine, true);
+            let named = profile.tuning(&host(16, 1024 * GIB, None, StorageClass::Ssd), true);
             assert!(tuning.sevenz_decode_memory_bytes <= named.sevenz_decode_memory_bytes);
             assert!(tuning.decode_window_bytes <= named.decode_window_bytes);
             assert!(tuning.decode_window_bytes <= tuning.sevenz_decode_memory_bytes);
@@ -151,7 +151,7 @@ fn a_large_machine_keeps_every_value_its_profile_names() {
                 (HardwareProfile::Balanced, GIB, GIB),
                 (HardwareProfile::Performance, 4 * GIB, 4 * GIB),
             ] {
-                let tuning = profile.tuning(&machine);
+                let tuning = profile.tuning(&machine, true);
                 assert_eq!(tuning.sevenz_decode_memory_bytes, archive, "{profile:?}");
                 assert_eq!(tuning.decode_window_bytes, window, "{profile:?}");
                 assert_eq!(
@@ -194,7 +194,7 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
                 "{profile:?} at {memory_gib} GiB"
             );
             assert_eq!(
-                profile.tuning(&machine).repair_memory_bytes,
+                profile.tuning(&machine, true).repair_memory_bytes,
                 granted,
                 "{profile:?} at {memory_gib} GiB"
             );
@@ -210,7 +210,7 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
         (16, HardwareProfile::Performance),
     ] {
         let machine = host(8, memory_gib * GIB, None, StorageClass::Ssd);
-        let tuning = profile.tuning(&machine);
+        let tuning = profile.tuning(&machine, true);
         let share = tuning.par3_memory.of(memory_gib * GIB);
         assert!(
             tuning.repair_memory_bytes < share,
@@ -224,7 +224,9 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
 fn webrtc_capacity_is_included_once_across_all_routes() {
     for (cores, mib) in [(1, 512), (2, 1792), (8, 8192)] {
         let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageClass::Ssd);
-        let plan = HardwareProfile::recommended(&pod).tuning(&pod).memory_plan;
+        let plan = HardwareProfile::recommended(&pod)
+            .tuning(&pod, true)
+            .memory_plan;
         let other = plan.decode_backlog_bytes
             + plan.waiting_for_disk_bytes
             + plan.holds_resident_bytes
@@ -239,9 +241,61 @@ fn webrtc_capacity_is_included_once_across_all_routes() {
         assert!(plan.webrtc.window >= plan.webrtc.handshakes);
         assert_eq!(
             plan.webrtc,
-            HardwareProfile::Efficient.tuning(&pod).memory_plan.webrtc
+            HardwareProfile::Efficient
+                .tuning(&pod, true)
+                .memory_plan
+                .webrtc
         );
     }
+}
+
+// With WebRTC off the plan counts none of its memory, keeps its sizes, and
+// gives the room to the fitted limits.
+#[test]
+fn webrtc_off_counts_no_webrtc_memory() {
+    for (cores, mib) in [(1, 512), (2, 1792), (8, 8192)] {
+        let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageClass::Ssd);
+        let asked = Asked {
+            archive_bytes: 2 * GIB,
+            window_bytes: GIB,
+            repair_bytes: GIB,
+            repair_slots: 2,
+            holds_cap_bytes: None,
+        };
+        let on = MemoryPlan::fit(&pod, mib * MIB, asked, true);
+        let off = MemoryPlan::fit(&pod, mib * MIB, asked, false);
+        assert!(on.webrtc_counted);
+        assert!(!off.webrtc_counted);
+        assert_eq!(off.webrtc, on.webrtc);
+        assert_eq!(on.counted_bytes() - off.counted_bytes(), on.webrtc.bytes());
+        assert!(off.fitted_bytes() >= on.fitted_bytes(), "{mib} MiB");
+    }
+}
+
+// A profile's tuning with WebRTC off counts none of its memory and gives the
+// room to the fitted limits; on a host where the plan shrinks them, at least
+// one grows. Everything the plan does not fit stays the same.
+#[test]
+fn tuning_with_webrtc_off_gives_its_room_to_the_other_budgets() {
+    let pod = host(2, 16 * GIB, Some(1792 * MIB), StorageClass::Ssd);
+    let mut grew = false;
+    for profile in HardwareProfile::available(&pod) {
+        let on = profile.tuning(&pod, true);
+        let off = profile.tuning(&pod, false);
+        assert!(!off.memory_plan.webrtc_counted);
+        assert_eq!(
+            on.memory_plan.counted_bytes() - off.memory_plan.counted_bytes(),
+            on.memory_plan.webrtc.bytes()
+        );
+        assert_eq!(off.memory_plan.webrtc, on.memory_plan.webrtc);
+        assert!(off.sevenz_decode_memory_bytes >= on.sevenz_decode_memory_bytes);
+        assert!(off.repair_memory_bytes >= on.repair_memory_bytes);
+        assert!(off.decode_window_bytes >= on.decode_window_bytes);
+        grew |= off.memory_plan.fitted_bytes() > on.memory_plan.fitted_bytes();
+        assert_eq!(off.extract_threads, on.extract_threads);
+        assert_eq!(off.decode_threads, on.decode_threads);
+    }
+    assert!(grew);
 }
 
 // The plan counts the holds' resident limit the pipeline derives, and the
@@ -249,7 +303,7 @@ fn webrtc_capacity_is_included_once_across_all_routes() {
 #[test]
 fn the_plan_counts_the_limits_sized_elsewhere_as_they_are() {
     let pod = host(4, 8 * GIB, Some(1792 * MIB), StorageClass::Hdd);
-    let plan = HardwareProfile::Efficient.tuning(&pod).memory_plan;
+    let plan = HardwareProfile::Efficient.tuning(&pod, true).memory_plan;
     assert_eq!(
         plan.holds_resident_bytes,
         holds_resident_default_bytes(Some(1792 * MIB), Some(256 * MIB))

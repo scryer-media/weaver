@@ -992,6 +992,9 @@ impl Pipeline {
         if globals.scheduled_hardware_profile != self.scheduled_hardware_profile {
             self.set_scheduled_hardware_profile(globals.scheduled_hardware_profile);
         }
+        if globals.webrtc != self.webrtc {
+            self.set_webrtc(globals.webrtc);
+        }
         if let Some(paths) = globals.runtime_paths
             && (self.intermediate_dir != paths.intermediate
                 || self.complete_dir != paths.complete

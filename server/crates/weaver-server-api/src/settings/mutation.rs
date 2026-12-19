@@ -179,10 +179,11 @@ impl SettingsMutation {
             .await
             .map_err(crate::observability::scheduler_error)?;
 
-        Ok(
-            crate::settings::types::HardwareProfileSettings::resolve(Some(chosen), &detected)
-                .with_in_force(handle.hardware_profile_in_force()),
-        )
+        Ok(crate::settings::types::HardwareProfileSettings::resolve(
+            Some(chosen),
+            &detected,
+            handle.hardware_profile_in_force(),
+        ))
     }
 
     /// Update general settings.
@@ -500,6 +501,11 @@ impl SettingsMutation {
                 if let Some(cap) = upload_cap_update {
                     cfg.upload_cap = cap;
                 }
+                // The WebRTC setting, when this save changes it.
+                let webrtc_changed = torrent_update
+                    .as_ref()
+                    .filter(|torrent| torrent.webrtc != cfg.torrent.webrtc)
+                    .map(|torrent| torrent.webrtc);
                 if let Some(ref torrent) = torrent_update {
                     cfg.torrent = torrent.clone();
                 }
@@ -515,11 +521,11 @@ impl SettingsMutation {
                     )
                 });
                 let settings = GeneralSettings::from(&*cfg);
-                (settings, runtime_paths)
+                (settings, runtime_paths, webrtc_changed)
             },
         )
         .await;
-        let (settings, runtime_paths) = match saved {
+        let (settings, runtime_paths, webrtc_changed) = match saved {
             Ok(saved) => saved,
             Err(error) => {
                 if let (Some(was), Some(torrents)) = (wind_down_was, torrents) {
@@ -543,6 +549,11 @@ impl SettingsMutation {
                     .set_max_concurrent_nzbs(limit)
                     .await
                     .map_err(crate::observability::scheduler_error)?;
+            }
+            // The pipeline re-applies the tuning on its own turn, so WebRTC's
+            // memory is counted only while the setting is on.
+            if let Some(webrtc) = webrtc_changed {
+                handle.set_webrtc(webrtc);
             }
 
             // Apply directory changes immediately so new jobs use them without restart.

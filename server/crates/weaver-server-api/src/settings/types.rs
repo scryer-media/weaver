@@ -69,8 +69,8 @@ pub struct HardwareProfileOption {
 }
 
 impl HardwareProfileOption {
-    fn resolve(profile: HardwareProfile, probe: &SystemProfile) -> Self {
-        let tuning = profile.tuning(probe);
+    fn resolve(profile: HardwareProfile, probe: &SystemProfile, webrtc: bool) -> Self {
+        let tuning = profile.tuning(probe, webrtc);
         Self {
             profile: profile.into(),
             sevenz_decode_memory_bytes: tuning.sevenz_decode_memory_bytes,
@@ -106,8 +106,14 @@ pub struct HardwareProfileSettings {
 }
 
 impl HardwareProfileSettings {
-    // The whole answer, resolved against one probe of the machine.
-    pub(crate) fn resolve(selected: Option<HardwareProfile>, probe: &SystemProfile) -> Self {
+    // The whole answer, resolved against one probe of the machine, with the
+    // WebRTC setting the pipeline has in force (off before it reports one).
+    pub(crate) fn resolve(
+        selected: Option<HardwareProfile>,
+        probe: &SystemProfile,
+        in_force: Option<weaver_server_core::HardwareProfileInForce>,
+    ) -> Self {
+        let webrtc = in_force.is_some_and(|in_force| in_force.webrtc);
         let available = HardwareProfile::available(probe);
         Self {
             // A saved choice the machine can no longer honour is not what
@@ -118,7 +124,7 @@ impl HardwareProfileSettings {
             recommended: HardwareProfile::recommended(probe).into(),
             options: available
                 .iter()
-                .map(|profile| HardwareProfileOption::resolve(*profile, probe))
+                .map(|profile| HardwareProfileOption::resolve(*profile, probe, webrtc))
                 .collect(),
             available: available.into_iter().map(Into::into).collect(),
             detected: DetectedHardware {
@@ -131,11 +137,12 @@ impl HardwareProfileSettings {
                 .into(),
             scheduled: None,
         }
+        .with_in_force(in_force)
     }
 
     // The same answer with the profile the pipeline reports in force. Without
     // a report, the choice or the recommendation is what is in force.
-    pub(crate) fn with_in_force(
+    fn with_in_force(
         mut self,
         in_force: Option<weaver_server_core::HardwareProfileInForce>,
     ) -> Self {

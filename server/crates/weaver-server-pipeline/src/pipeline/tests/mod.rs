@@ -636,6 +636,7 @@ pub async fn new_direct_pipeline_at_roots(
                 same_filesystem: true,
             },
         },
+        false,
     )
     .await
 }
@@ -652,6 +653,7 @@ pub async fn new_direct_pipeline_on_machine(
     total_connections: usize,
     direct_store: Option<crate::settings::DirectStoreOverrides>,
     profile: SystemProfile,
+    webrtc: bool,
 ) -> (Pipeline, PathBuf, PathBuf) {
     let mut db = Database::open(&db_path).unwrap();
     // Jobs added through the handle persist their archive password, which
@@ -664,7 +666,10 @@ pub async fn new_direct_pipeline_on_machine(
     let config: SharedConfig = Arc::new(RwLock::new(Config {
         upload_cap: None,
         seeding: None,
-        torrent: Default::default(),
+        torrent: crate::settings::TorrentConfig {
+            webrtc,
+            ..Default::default()
+        },
         posting: Default::default(),
         data_dir: data_dir.display().to_string(),
         hardware_profile: None,

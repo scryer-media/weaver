@@ -470,6 +470,9 @@ pub struct HardwareProfileInForce {
     // `None` when no rule does, or when the rule's profile is one this
     // machine cannot honour and the choice stands instead.
     pub scheduled: Option<weaver_server_base::runtime::hardware_profile::HardwareProfile>,
+    // Whether the saved WebRTC setting is on, so the tuning in force counts
+    // WebRTC's memory.
+    pub webrtc: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

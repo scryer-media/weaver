@@ -456,13 +456,15 @@ pub(crate) async fn run(
         let memory_handle = handle.clone();
         let machine = Arc::clone(&system_profile);
         env.memory = Arc::new(move || {
-            let profile = memory_handle
-                .hardware_profile_in_force()
-                .map(|in_force| in_force.active);
+            let in_force = memory_handle.hardware_profile_in_force();
             let machine = machine
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            RunMemory::of(profile, &machine)
+            RunMemory::of(
+                in_force.map(|in_force| in_force.active),
+                &machine,
+                in_force.is_some_and(|in_force| in_force.webrtc),
+            )
         });
         PostingService::start(db.clone(), env, enabled).await
     };

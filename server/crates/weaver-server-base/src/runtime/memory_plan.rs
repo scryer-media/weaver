@@ -132,6 +132,8 @@ pub struct MemoryPlan {
     pub holds_resident_bytes: u64,
     pub nntp_read_bytes: u64,
     pub webrtc: WebRtcPlan,
+    // Whether WebRTC is on, so its memory is counted. Off, it claims none.
+    pub webrtc_counted: bool,
     // Fitted.
     pub archive_bytes: u64,
     pub window_bytes: u64,
@@ -141,8 +143,9 @@ pub struct MemoryPlan {
 
 impl MemoryPlan {
     // The plan for `asked` on the machine `probe` describes, which may use
-    // `memory_bytes`.
-    pub fn fit(probe: &SystemProfile, memory_bytes: u64, asked: Asked) -> Self {
+    // `memory_bytes`. WebRTC's memory is counted only when `webrtc` is on;
+    // its sizes are kept either way.
+    pub fn fit(probe: &SystemProfile, memory_bytes: u64, asked: Asked, webrtc: bool) -> Self {
         let base = BacklogSizing::for_runtime_memory(
             probe.memory.available_bytes,
             probe.memory.cgroup_limit,
@@ -190,6 +193,7 @@ impl MemoryPlan {
                 memory_bytes,
                 super::hardware_profile::HardwareProfile::effective_cores(probe),
             ),
+            webrtc_counted: webrtc,
             archive_bytes: asked.archive_bytes,
             window_bytes: asked.window_bytes.min(asked.archive_bytes),
             repair_bytes: asked.repair_bytes,
@@ -227,7 +231,11 @@ impl MemoryPlan {
             .saturating_add(self.waiting_for_disk_bytes)
             .saturating_add(self.holds_resident_bytes)
             .saturating_add(self.nntp_read_bytes)
-            .saturating_add(self.webrtc.bytes())
+            .saturating_add(if self.webrtc_counted {
+                self.webrtc.bytes()
+            } else {
+                0
+            })
     }
 
     // What the fitted limits claim: the archive decoding pool, and every
