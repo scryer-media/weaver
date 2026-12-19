@@ -50,9 +50,30 @@ impl Flow {
         }
     }
 
-    pub(super) fn queued_data_size(&self) -> Option<usize> {
-        let payload = self.mail.lock().outgoing.front()?.bytes.len();
-        Some(wire::data_size(payload, self.rx.blocked || self.choked))
+    pub(super) fn queued_data_size(&self, now: Instant) -> Option<usize> {
+        let app = self.mail.lock();
+        let payload = app.outgoing.front()?.bytes.len();
+        let delay = self.delay(now, Some(app.outgoing.len()));
+        Some(wire::data_size(payload, delay.is_some()))
+    }
+
+    // One option carries the choke, the resume and the ACK request. A
+    // choke wins. Java and i2pd read any lower value as an unchoke and 0
+    // as a request to ACK at once, which a resume wants as well. Only a
+    // data packet, given the chunks queued with it, asks for an ACK.
+    fn delay(&self, now: Instant, queued: Option<usize>) -> Option<u16> {
+        if self.rx.blocked {
+            // Java recognizes a choke above 60 s. The exact value 61 s
+            // also identifies a Java peer to i2pd and changes its limits.
+            Some(60_001)
+        } else if self.choked
+            || self.resume_at.is_some_and(|at| at <= now)
+            || queued.is_some_and(|queued| self.tx.asks_ack(now, queued <= 1))
+        {
+            Some(0)
+        } else {
+            None
+        }
     }
 
     // Retains `packet`. One refused for memory, in order or ahead of a
@@ -213,12 +234,11 @@ impl Flow {
         if !matches!(kind, Kind::Data) || !self.rx.has_gaps() {
             (packet.ack, packet.nacks) = self.rx.ack(selective);
         }
-        if self.rx.blocked {
-            // Java recognizes a choke above 60 s. The exact value 61 s
-            // also identifies a Java peer to i2pd and changes its limits.
-            packet.delay = Some(60_001);
-        } else if self.choked || self.resume_at.is_some_and(|at| at <= now) {
-            packet.delay = Some(0);
+        let data = matches!(kind, Kind::Data);
+        packet.delay = self.delay(now, data.then(|| app.outgoing.len()));
+        drop(app);
+        if data && packet.delay == Some(0) {
+            self.tx.ask_ack(now);
         }
         Ok(Some(Prepared {
             packet,

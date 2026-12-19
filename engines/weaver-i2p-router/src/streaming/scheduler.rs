@@ -237,7 +237,7 @@ impl Scheduler {
             && flow.lane.coalesce_until.is_some_and(|at| now < at)
             && flow.tx.can_probe(now)
             && !flow.rx.has_gaps()
-            && flow.queued_data_size().is_some();
+            && flow.queued_data_size(now).is_some();
         if probe {
             repair = None;
         }
@@ -258,7 +258,7 @@ impl Scheduler {
                 if flow.remote == 0 || !flow.tx.room(now) {
                     return None;
                 }
-                flow.queued_data_size()
+                flow.queued_data_size(now)
             });
         #[cfg(test)]
         let mut candidates = None;

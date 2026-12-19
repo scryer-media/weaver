@@ -264,14 +264,27 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
 async fn reservations_match_encoded_size_at_the_tunnel_cell_boundary() {
     let mut pair = Pair::new();
     let (mut left, _right) = pair.connect().await;
-    for (payload, choked, cells) in [(815, false, 1), (815, true, 2), (816, false, 2)] {
+    for (payload, choked, asks, cells) in [
+        (815, false, false, 1),
+        (815, true, false, 2),
+        (815, false, true, 2),
+        (816, false, false, 2),
+    ] {
         left.write_all(&vec![0; payload]).await.unwrap();
+        if !asks {
+            // A packet that ends the flight asks for an ACK.
+            left.write_all(&[0]).await.unwrap();
+        }
+        let now = pair.env.now();
         let flow = pair.a.flows.values_mut().next().unwrap();
         flow.choked = choked;
-        let size = flow.queued_data_size().unwrap();
+        let size = flow.queued_data_size(now).unwrap();
         let sent = pair.a.output(&pair.env).await.unwrap().unwrap();
         assert_eq!(size, sent.data.len());
         assert_eq!(pacing::cost(size), cells * 1024);
+        if !asks {
+            pair.a.output(&pair.env).await.unwrap().unwrap();
+        }
     }
 }
 
@@ -335,6 +348,12 @@ async fn one_fresh_segment_probes_a_missing_tail_ack_before_repair() {
         pair.sim.advance(ACK_DELAY);
         assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
         if lost {
+            // The adjacent segments' ACKs were never delivered, so the
+            // timer allows for the wait that loss looked like.
+            let now = pair.env.now();
+            let flow = pair.a.flows.values().next().unwrap();
+            let at = flow.tx.deadline(now).unwrap();
+            pair.sim.advance(at.saturating_duration_since(now));
             let repair = pair.a.output(&pair.env).await.unwrap().unwrap();
             assert_eq!(repair.data, first.data);
         } else {
@@ -908,7 +927,7 @@ fn delayed_ack_uses_the_measured_rtt_with_a_floor_and_ceiling() {
 }
 
 #[test]
-fn a_repaired_flight_is_credited_once_and_does_not_delay_the_next_flight() {
+fn a_repaired_flight_is_credited_once_and_backs_off_until_a_fresh_sample() {
     let pair = Pair::new();
     let mut tx = SendWindow::new();
     let message = |len| Outbound {
@@ -939,8 +958,146 @@ fn a_repaired_flight_is_credited_once_and_does_not_delay_the_next_flight() {
     tx.acknowledge(&ack(2), received).unwrap();
     tx.acknowledge(&ack(2), received).unwrap();
     assert_eq!(tx.delivered, 3 * 1024);
+    // The resends answered nothing about the round trip. The next flight
+    // keeps the backoff until one of its own packets is measured.
     tx.remember(message(1861), received, false);
-    assert_eq!(tx.deadline(received), Some(received + measured));
+    assert_eq!(tx.deadline(received), Some(received + measured * 2));
+    tx.acknowledge(&ack(3), received + Duration::from_millis(100))
+        .unwrap();
+    assert!(tx.rto < measured * 2);
+}
+
+fn numbered(pair: &Pair, n: u32) -> Outbound {
+    Outbound {
+        peer: pair.b.local.hash(),
+        data: Bytes::from(n.to_be_bytes().to_vec()),
+        turn: 0,
+        _charge: Arc::new(pair.budget.charge(Class::Streams, 4).unwrap()),
+    }
+}
+
+fn ack_through(seq: u32, nacks: Vec<u32>) -> Packet {
+    Packet {
+        ack: Some(seq),
+        nacks,
+        ..Packet::default()
+    }
+}
+
+// Sends what the window allows at `now`, returning how many packets went.
+fn fill(pair: &Pair, tx: &mut SendWindow, now: Instant) -> u32 {
+    let first = tx.next;
+    while tx.room(now) {
+        tx.remember(numbered(pair, tx.next), now, false);
+    }
+    tx.next - first
+}
+
+// The opening packet is answered after one 100 ms round trip.
+fn opened(pair: &Pair) -> (SendWindow, Instant) {
+    let mut tx = SendWindow::new();
+    let start = pair.env.now();
+    tx.remember(numbered(pair, 0), start, false);
+    let now = start + Duration::from_millis(100);
+    tx.acknowledge(&ack_through(0, vec![]), now).unwrap();
+    (tx, now)
+}
+
+#[test]
+fn a_peer_holding_every_ack_half_a_second_never_trips_the_timer() {
+    // The peer ignores ACK requests and answers 500 ms after the first
+    // packet it has not acknowledged, as Java does unasked.
+    let pair = Pair::new();
+    let way = Duration::from_millis(50);
+    let hold = Duration::from_millis(500);
+    let (mut tx, mut now) = opened(&pair);
+    let mut flight = 0;
+    for _ in 0..6 {
+        let sent = fill(&pair, &mut tx, now);
+        assert!(sent > flight, "the window grew from {flight} to {sent}");
+        flight = sent;
+        let answer = now + way + hold + way;
+        assert!(tx.deadline(now).unwrap() > answer);
+        now = answer;
+        tx.acknowledge(&ack_through(tx.next - 1, vec![]), now)
+            .unwrap();
+        assert!(tx.empty());
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_honours_the_request_acks_the_end_of_a_flight_at_once() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    left.write_all(b"end").await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    // No time passes: the ACK leaves as the packet arrives.
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    assert!(pair.a.flows.values().next().unwrap().tx.empty());
+    let mut data = [0; 3];
+    right.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data, b"end");
+}
+
+#[test]
+fn a_timeout_answered_by_data_sent_before_it_restores_the_window() {
+    let pair = Pair::new();
+    let (mut tx, mut now) = opened(&pair);
+    fill(&pair, &mut tx, now);
+    now += Duration::from_millis(100);
+    tx.acknowledge(&ack_through(tx.next - 1, vec![]), now)
+        .unwrap();
+    let sent = now;
+    let head = tx.next;
+    let window = fill(&pair, &mut tx, sent);
+    let at = tx.deadline(sent).unwrap();
+    assert_eq!(tx.retransmit(at).unwrap().unwrap().data, numbered(&pair, head).data);
+    assert!(!tx.room(at));
+    // The peer held one ACK for the whole flight; it lands after the resend.
+    let answer = at + Duration::from_millis(100);
+    tx.acknowledge(&ack_through(tx.next - 1, vec![]), answer)
+        .unwrap();
+    assert!(tx.empty());
+    assert!(fill(&pair, &mut tx, answer) >= window);
+    assert!(tx.rto > answer - sent - Duration::from_millis(100));
+}
+
+#[test]
+fn a_real_loss_still_collapses_the_window_and_keeps_the_backoff() {
+    for reported in [false, true] {
+        let pair = Pair::new();
+        let (mut tx, mut now) = opened(&pair);
+        fill(&pair, &mut tx, now);
+        now += Duration::from_millis(100);
+        tx.acknowledge(&ack_through(tx.next - 1, vec![]), now)
+            .unwrap();
+        let head = tx.next;
+        let window = fill(&pair, &mut tx, now);
+        let last = tx.next - 1;
+        let at = tx.deadline(now).unwrap();
+        let prior = tx.rto;
+        assert_eq!(tx.retransmit(at).unwrap().unwrap().data, numbered(&pair, head).data);
+        let backed = tx.rto;
+        assert_eq!(backed, prior * 2);
+        let answer = at + Duration::from_millis(100);
+        if reported {
+            // A report sent before the resend arrived names the head
+            // missing, so a later ACK covering it is the resend's.
+            tx.acknowledge(&ack_through(head + 4, vec![head]), at + Duration::from_millis(10))
+                .unwrap();
+            tx.acknowledge(&ack_through(last, vec![]), answer).unwrap();
+            assert!(tx.empty());
+        } else {
+            // The whole flight was lost: the answer covers the resend only.
+            tx.acknowledge(&ack_through(head, vec![]), answer).unwrap();
+            while tx.retransmit(answer).unwrap().is_some() {}
+            tx.acknowledge(&ack_through(last, vec![]), answer + Duration::from_millis(100))
+                .unwrap();
+            assert!(tx.empty());
+        }
+        assert!(fill(&pair, &mut tx, answer + Duration::from_millis(100)) < window);
+        assert_eq!(tx.rto, backed);
+    }
 }
 
 #[test]

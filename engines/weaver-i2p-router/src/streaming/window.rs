@@ -22,6 +22,11 @@ use crate::budget::{Budget, Charge, Class};
 
 pub(super) const WINDOW: usize = 512;
 const INITIAL_RTO: Duration = Duration::from_secs(9);
+const MIN_RTO: Duration = Duration::from_millis(100);
+const MAX_RTO: Duration = Duration::from_secs(45);
+/// The ACK delay assumed of a peer until one is seen on the stream: Java
+/// holds an unrequested ACK this long.
+const ASSUMED_ACK_WAIT: Duration = Duration::from_millis(500);
 
 fn slot(n: u32) -> usize {
     n as usize % WINDOW
@@ -336,6 +341,14 @@ struct Recovery {
     started: Instant,
     prior_rto: Duration,
     end: u32,
+    // The packet whose timeout began the recovery, its first transmission,
+    // and the window before the collapse. A report naming it missing
+    // proves the loss.
+    head: u32,
+    original: Instant,
+    window: usize,
+    threshold: usize,
+    lost: bool,
 }
 
 /// How long the shortest round trip stays the floor for early ACKs.
@@ -364,6 +377,12 @@ pub(super) struct SendWindow {
     // minimum holds for MIN_RTT_WINDOW and a path change drops it.
     min_rtt: Option<(Duration, Instant)>,
     variance: Duration,
+    // How long past the shortest round trip the peer has held an ACK for
+    // the oldest packet it covers, as a decaying maximum. None until a
+    // data packet's ACK is seen.
+    ack_wait: Option<Duration>,
+    // When a data packet last asked the peer for an immediate ACK.
+    asked: Option<Instant>,
     pub rto: Duration,
     order: [Order; 3],
     fast_count: usize,
@@ -392,6 +411,8 @@ impl SendWindow {
             smoothed: None,
             min_rtt: None,
             variance: Duration::ZERO,
+            ack_wait: None,
+            asked: None,
             rto: INITIAL_RTO,
             order: [Order::default(); 3],
             fast_count: 0,
@@ -495,7 +516,6 @@ impl SendWindow {
             }
         };
         self.smoothed = Some(mean);
-        self.reset_rto(mean);
     }
 
     // Keep ACKs close enough to the sender's delivery clock to avoid
@@ -508,10 +528,33 @@ impl SendWindow {
     }
 
     fn reset_rto(&mut self, mean: Duration) {
-        // A paced sender may have only one packet outstanding. Allow a
-        // delayed ACK (up to 200 ms on i2pd) before declaring a timeout.
-        self.rto =
-            (mean + self.variance * 4).clamp(Duration::from_millis(250), Duration::from_secs(45));
+        // The timer runs from the oldest packet in flight, which the peer
+        // may ACK only after its own delay. Never fire before that delay
+        // would end, with the jitter allowance i2pd adds to its own.
+        let floor = mean + self.variance * 2 + self.ack_wait.unwrap_or(ASSUMED_ACK_WAIT);
+        self.rto = (mean + self.variance * 4)
+            .max(floor)
+            .clamp(MIN_RTO, MAX_RTO);
+    }
+
+    fn observe_ack_wait(&mut self, wait: Duration) {
+        self.ack_wait = Some(self.ack_wait.map_or(wait, |old| wait.max(old - old / 8)));
+    }
+
+    /// Whether the next data packet asks the peer to ACK at once: when it
+    /// leaves less than a third of the window open, or ends the flight.
+    /// At most once per quarter of the shortest round trip, so the peer
+    /// answers with at most four extra ACKs per round trip while the ACK
+    /// clock never leaves the window empty for longer than that quarter.
+    pub fn asks_ack(&self, now: Instant, last: bool) -> bool {
+        let left = self.window.saturating_sub(self.count + 1);
+        let interval = self.min_rtt(now).map_or(super::ACK_DELAY, |min| min / 4);
+        (last || left * 3 < self.window)
+            && self.asked.is_none_or(|at| now.saturating_duration_since(at) >= interval)
+    }
+
+    pub fn ask_ack(&mut self, now: Instant) {
+        self.asked = Some(now);
     }
 
     pub fn acknowledge(&mut self, packet: &Packet, now: Instant) -> Result<()> {
@@ -547,9 +590,21 @@ impl SendWindow {
             .peekable();
         let mut clean = packet.nacks.is_empty() && self.probe.is_none_or(|(tail, _)| tail < base);
         let mut sample = None;
+        // The oldest single transmission this report covers.
+        let mut oldest: Option<Instant> = None;
+        let recovery = self.recovery;
+        // Whether this report covers the packet that timed out, and shows
+        // that its first transmission arrived.
+        let mut head = false;
+        let mut original = false;
         for seq in self.base..=through {
             let i = slot(seq);
             if gaps.next_if_eq(&seq).is_some() {
+                if let Some(flight) = &mut self.recovery
+                    && flight.head == seq
+                {
+                    flight.lost = true;
+                }
                 if let Some(sent) = &mut self.slots[i]
                     && sent.phase == Phase::InFlight
                     && highest.is_some_and(|n| n >= sent.fast_from)
@@ -605,8 +660,26 @@ impl SendWindow {
             if clean {
                 self.clean_since = Some(self.clean_since.unwrap_or(stamp).min(stamp));
             }
+            if let Some(flight) = recovery {
+                head |= seq == flight.head;
+                // An ACK sooner than any answer to the resend, or one for a
+                // packet of the flight that was never resent, answers data
+                // sent before the timeout.
+                original |= if seq == flight.head {
+                    early
+                } else {
+                    sent.retries == 0 && stamp < flight.started
+                };
+            }
             if sent.retries == 0 && sent.path == self.path && !early {
-                sample = Some(now.saturating_duration_since(stamp));
+                // Samples from the flight a timeout collapsed waited behind
+                // it; they never shorten the timer that backed off.
+                if recovery.is_none_or(|flight| stamp >= flight.started) {
+                    sample = Some(now.saturating_duration_since(stamp));
+                }
+                if seq != 0 {
+                    oldest = Some(oldest.map_or(stamp, |at| at.min(stamp)));
+                }
             }
             self.count -= 1;
             self.credits += 1;
@@ -624,18 +697,48 @@ impl SendWindow {
         if let Some(sample) = sample {
             self.sample(sample, now);
         }
-        if self.recovery.is_some_and(|flight| self.base >= flight.end) {
-            // A paced stream can refill the window before the repaired
-            // flight drains. Newer packets should not inherit its backoff.
-            // A repaired SYN has no unambiguous RTT sample yet.
+        if let Some(stamp) = oldest
+            && let Some(min) = self.min_rtt(now)
+        {
+            self.observe_ack_wait(now.saturating_duration_since(stamp).saturating_sub(min));
+        }
+        if sample.is_some()
+            && let Some(mean) = self.smoothed
+        {
+            self.reset_rto(mean);
+        }
+        if let Some(flight) = self.recovery
+            && head
+            && original
+            && !flight.lost
+        {
+            self.undo(flight, now);
+        } else if self.recovery.is_some_and(|flight| self.base >= flight.end) {
+            // The backoff stays until a sample from a packet sent after
+            // the timeout replaces it. A repaired SYN has no unambiguous
+            // RTT sample yet.
             self.recovery = None;
-            if let Some(mean) = self.smoothed {
-                self.reset_rto(mean);
-            } else {
+            if self.smoothed.is_none() {
                 self.rto = INITIAL_RTO;
             }
         }
         Ok(())
+    }
+
+    // The timer fired before the peer's ACK for data it already held.
+    // Restore the window it collapsed, and keep the timer above the wait
+    // just seen for the packet that timed out.
+    fn undo(&mut self, flight: Recovery, now: Instant) {
+        self.recovery = None;
+        self.window = self.window.max(flight.window);
+        self.threshold = flight.threshold;
+        self.credits = 0;
+        let rtt = self.min_rtt(now).or(self.smoothed).unwrap_or_default();
+        self.observe_ack_wait(now.saturating_duration_since(flight.original).saturating_sub(rtt));
+        self.rto = flight.prior_rto;
+        if let Some(mean) = self.smoothed {
+            self.reset_rto(mean);
+        }
     }
 
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
@@ -786,19 +889,20 @@ impl SendWindow {
             packet.retries += 1;
             packet.nacks = 0;
             packet.fast_from = self.next;
-            self.repaired(now, previous, fast);
+            self.repaired(seq, now, previous, fast);
         }
         self.enqueue(SENT, seq);
         true
     }
 
-    fn repaired(&mut self, now: Instant, previous: Instant, fast: bool) {
+    fn repaired(&mut self, seq: u32, now: Instant, previous: Instant, fast: bool) {
         // Keep the old deadlines for the rest of this flight. Back off
         // once for its loss, even when packets were sent slightly apart.
         let timeout = !fast
             && self
                 .recovery
                 .is_none_or(|flight| previous >= flight.started);
+        let (window, threshold) = (self.window, self.threshold);
         if timeout || fast && !self.fast_recovery {
             self.threshold = (self.window / 2).max(3);
             self.window = if timeout { 3 } else { self.threshold };
@@ -809,8 +913,13 @@ impl SendWindow {
                 started: now,
                 prior_rto: self.rto,
                 end: self.next,
+                head: seq,
+                original: previous,
+                window,
+                threshold,
+                lost: false,
             });
-            self.rto = (self.rto * 2).min(Duration::from_secs(45));
+            self.rto = (self.rto * 2).min(MAX_RTO);
         }
         if fast {
             self.fast_count -= 1;
@@ -932,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn repair_backoff_ends_when_the_original_flight_is_acked() {
+    fn repair_backoff_outlasts_the_original_flight_until_a_fresh_sample() {
         let mut tx = SendWindow::new();
         let start = Instant::now();
         tx.remember(message(), start, false);
@@ -954,7 +1063,7 @@ mod tests {
         tx.acknowledge(&ack(2), retry + Duration::from_millis(50))
             .unwrap();
         assert!(!tx.empty());
-        assert_eq!(tx.deadline(retry), Some(retry + measured));
+        assert_eq!(tx.deadline(retry), Some(retry + measured * 2));
         assert_eq!(tx.smoothed, Some(Duration::from_millis(100)));
     }
 
