@@ -325,7 +325,10 @@ fn only_an_accepted_test_vouches_for_the_record_it_names() {
     let Block::PeerTest(test) = control(&refused, pb.hash) else {
         panic!()
     };
-    assert_eq!((test.message, test.code), (3, 67));
+    assert_eq!(
+        (test.message, test.code),
+        (3, PeerTestCode::CharlieSignature)
+    );
     assert_eq!(c.controller.take_vouched(), None);
     let (_, mut env, mut a, mut b, mut c) = setup();
     let (four, _) = start(&mut env, &mut a, &mut b, &mut c);
@@ -659,7 +662,7 @@ fn missing_initiator_is_refused_over_the_authenticated_sessions_without_punching
         reject,
         Block::PeerTest(PeerTest {
             message: 3,
-            code: 70,
+            code: PeerTestCode::CharlieAliceUnknown,
             ..
         })
     ));
@@ -672,7 +675,7 @@ fn missing_initiator_is_refused_over_the_authenticated_sessions_without_punching
         reject,
         Block::PeerTest(PeerTest {
             message: 4,
-            code: 70,
+            code: PeerTestCode::CharlieAliceUnknown,
             ..
         })
     ));
@@ -709,7 +712,10 @@ fn missing_relay_tag_returns_signed_refusal_instead_of_waiting_for_timeout() {
     let reject = control(&response, a.session.peer.hash);
     assert!(matches!(
         reject,
-        Block::RelayResponse(RelayResponse { code: 5, .. })
+        Block::RelayResponse(RelayResponse {
+            code: RelayCode::BobRelayTagNotFound,
+            ..
+        })
     ));
     assert!(
         a.controller

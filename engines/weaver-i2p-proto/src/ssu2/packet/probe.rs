@@ -26,7 +26,7 @@ fn route(blocks: &[Block<'_>], version: u8) -> Result<(u8, u64), Error> {
             (TEST, test.nonce, test.message == 6)
         }
         [Block::Address(_), Block::RelayResponse(response)]
-            if response.code == 0 && (2..=4).contains(&version) =>
+            if response.code == super::RelayCode::Accept && (2..=4).contains(&version) =>
         {
             (PUNCH, response.nonce, false)
         }

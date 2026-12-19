@@ -1394,7 +1394,7 @@ async fn a_packet_record_enters_only_as_the_senders_own_or_a_vouched_third_party
     let test = |router| {
         Block::PeerTest(PeerTest {
             message: 4,
-            code: 0,
+            code: weaver_i2p_proto::ssu2::packet::PeerTestCode::Accept,
             router: Some(router),
             nonce: 1,
             timestamp: 0,

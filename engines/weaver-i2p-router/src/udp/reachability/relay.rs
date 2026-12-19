@@ -238,7 +238,7 @@ impl Controller {
         to: RouterHash,
         introducer: RouterHash,
         nonce: u32,
-        code: u8,
+        code: RelayCode,
     ) -> Result<Vec<Action>> {
         if self.fresh_nonce(clock.now, nonce).is_ok() {
             self.remember(clock.now, nonce, None);
@@ -273,7 +273,13 @@ impl Controller {
             .filter(|v| v.1 > clock.now)
             .map(|v| v.0)
         else {
-            return self.reject_relay(clock, from.peer.hash, self.local, request.nonce, 5);
+            return self.reject_relay(
+                clock,
+                from.peer.hash,
+                self.local,
+                request.nonce,
+                RelayCode::BobRelayTagNotFound,
+            );
         };
         self.distinct(target, from.peer.hash)?;
         request.verify(&from.peer.public, self.local, target.hash)?;
@@ -328,7 +334,7 @@ impl Controller {
             return Err(Error::Unexpected);
         }
         let response = RelayResponse {
-            code: 0,
+            code: RelayCode::Accept,
             nonce: request.nonce,
             timestamp: clock.wall,
             version: 2,
@@ -373,7 +379,7 @@ impl Controller {
         let nonce = response.nonce;
         let actions = match self.role(clock.now, nonce)? {
             Role::ForwardRelay { initiator, target } if from == Some(target.hash) => {
-                if (1..=63).contains(&response.code) {
+                if response.code.from_introducer() {
                     return Err(Error::Unexpected);
                 }
                 response.verify(&target.public, self.local)?;
@@ -382,13 +388,13 @@ impl Controller {
             Role::Dial { introducer, target }
                 if from.is_none_or(|hash| hash == introducer.hash) =>
             {
-                let signer = if (1..=63).contains(&response.code) {
+                let signer = if response.code.from_introducer() {
                     introducer
                 } else {
                     target
                 };
                 response.verify(&signer.public, introducer.hash)?;
-                if response.code != 0 {
+                if response.code != RelayCode::Accept {
                     Vec::new()
                 } else {
                     let token = response.token.filter(|t| *t != 0).ok_or(Error::Packet)?;
