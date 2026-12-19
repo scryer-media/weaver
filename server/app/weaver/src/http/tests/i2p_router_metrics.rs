@@ -5,7 +5,7 @@ use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
     BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, DialOutcomes, Dials, Discards,
     Drops, FragmentExpiries, Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters,
-    Skipped, Snapshot, State, StreamEvents, Usage,
+    Skipped, Snapshot, Ssu2Discards, State, StreamEvents, Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -31,6 +31,7 @@ pub(super) fn sample_i2p() -> Snapshot {
         udp_framing_bytes: 83,
         dropped_messages: 8,
         drops: Drops::from([201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211]),
+        ssu2_discards: Ssu2Discards::from([441, 442, 443, 444]),
         fragment_expiries: FragmentExpiries::from((
             std::array::from_fn(|i| 401 + i as u64),
             std::array::from_fn(|i| 421 + i as u64),
@@ -343,6 +344,10 @@ fragment_expiries_by_tunnel_total{tunnel="13"} 434
 fragment_expiries_by_tunnel_total{tunnel="14"} 435
 fragment_expiries_by_tunnel_total{tunnel="15"} 436
 fragment_expiries_by_tunnel_total{tunnel="other"} 437
+ssu2_fragment_discards_total{reason="expired"} 441
+ssu2_fragment_discards_total{reason="displaced"} 442
+ssu2_fragment_discards_total{reason="memory"} 443
+ssu2_fragment_discards_total{reason="invalid"} 444
 dials_total{transport="ntcp2",attempt="first",result="success"} 221
 dials_total{transport="ntcp2",attempt="first",result="failed"} 222
 dials_total{transport="ntcp2",attempt="fallback",result="success"} 223

@@ -21,7 +21,7 @@ pub use metrics::{
     AddressEvents, BootstrapTotals, BuildRefusals, DialOutcomes, Dials, Discard, Discards,
     DropReason, Drops, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, FragmentExpiries,
     IssueReason, LeaseSets, MessageBytes, NumberedPass, RECENT_SEED_PASSES, Reason, SeedPass,
-    SeedPasses, SourceIssue, StreamEvents, Transports,
+    SeedPasses, SourceIssue, Ssu2Discard, Ssu2Discards, StreamEvents, Transports,
 };
 pub use status::{Demand, Diagnostics, State};
 #[cfg(test)]

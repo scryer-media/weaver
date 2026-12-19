@@ -4,7 +4,7 @@
 use super::{catalog as f, encode::Encoder};
 use weaver_server_core::proxies::network_metrics::i2p::{
     Class, DialOutcomes, Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment,
-    Reason, Snapshot, State,
+    Reason, Snapshot, Ssu2Discard, State,
 };
 
 // Derive the full label set and the exhaustive match together. A new router
@@ -144,6 +144,19 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
             &f::I2P_FRAGMENT_EXPIRIES_BY_TUNNEL,
             &[("tunnel", label)],
             d.fragment_expiries.slot(slot),
+        );
+    }
+    for reason in Ssu2Discard::ALL {
+        let label = match reason {
+            Ssu2Discard::Expired => "expired",
+            Ssu2Discard::Displaced => "displaced",
+            Ssu2Discard::Memory => "memory",
+            Ssu2Discard::Invalid => "invalid",
+        };
+        out.sample(
+            &f::I2P_SSU2_FRAGMENT_DISCARDS,
+            &[("reason", label)],
+            d.ssu2_discards.get(reason),
         );
     }
     for (transport, dials) in [("ntcp2", &d.dials.ntcp2), ("ssu2", &d.dials.ssu2)] {

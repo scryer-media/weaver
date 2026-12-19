@@ -30,7 +30,7 @@ pub mod i2p {
         driver::{
             BootstrapTotals, BuildRefusals, Diagnostics, DialOutcomes, Dials, Discard, Discards,
             DropReason, Drops, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, FragmentExpiries,
-            LeaseSets, MessageBytes, Reason, State, StreamEvents,
+            LeaseSets, MessageBytes, Reason, Ssu2Discard, Ssu2Discards, State, StreamEvents,
         },
         relay::Counters as RelayCounters,
         tunnels::Snapshot as Builds,

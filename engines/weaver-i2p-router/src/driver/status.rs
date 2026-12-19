@@ -131,6 +131,8 @@ pub struct Diagnostics {
     pub drops: metrics::Drops,
     /// Partial inbound messages that expired, by first fragment and tunnel index.
     pub fragment_expiries: metrics::FragmentExpiries,
+    /// SSU2 messages dropped before they were whole, by reason.
+    pub ssu2_discards: metrics::Ssu2Discards,
     pub bootstrap: BootstrapTotals,
     pub source_issues: Arc<[SourceIssue]>,
     pub seed_passes: SeedPasses,
@@ -231,6 +233,13 @@ impl Active<'_> {
             dropped_messages: drops.total(),
             drops,
             fragment_expiries: self.tunnels.fragment_expiries(),
+            ssu2_discards: self
+                .tcp
+                .shared
+                .udp_fragments
+                .get()
+                .map(crate::udp::Fragments::discards)
+                .unwrap_or_default(),
             bootstrap: self.progress.seeds,
             source_issues: self.progress.issues.clone(),
             seed_passes: self.progress.passes.clone(),

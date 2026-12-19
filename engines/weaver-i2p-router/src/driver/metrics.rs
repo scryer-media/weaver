@@ -368,6 +368,42 @@ impl Drops {
     }
 }
 
+/// Why an SSU2 message that arrived in fragments was dropped before it was
+/// whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ssu2Discard {
+    /// Its fragments did not all arrive within the reassembly age.
+    Expired,
+    /// Its session had too many partial messages, and it was the oldest.
+    Displaced,
+    /// The shared reassembly memory was full, and it was the oldest.
+    Memory,
+    /// A fragment conflicted with the others, or the joined message was
+    /// not a valid one.
+    Invalid,
+}
+
+impl Ssu2Discard {
+    pub const ALL: [Self; 4] = [Self::Expired, Self::Displaced, Self::Memory, Self::Invalid];
+}
+
+/// Dropped SSU2 fragmented messages, by reason.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Ssu2Discards([u64; Ssu2Discard::ALL.len()]);
+
+impl From<[u64; Ssu2Discard::ALL.len()]> for Ssu2Discards {
+    /// Counts in the order of [`Ssu2Discard::ALL`].
+    fn from(counts: [u64; Ssu2Discard::ALL.len()]) -> Self {
+        Self(counts)
+    }
+}
+
+impl Ssu2Discards {
+    pub fn get(&self, reason: Ssu2Discard) -> u64 {
+        self.0[reason as usize]
+    }
+}
+
 /// The I2NP type of an expired partial message's first fragment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirstFragment {
