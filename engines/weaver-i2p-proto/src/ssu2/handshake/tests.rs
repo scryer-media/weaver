@@ -106,7 +106,7 @@ fn start(version: u8) -> (Created, Confirming) {
     let (b, plain) = initial.accept(&receiver(), COOKIE, NOW).unwrap();
     assert_eq!(plain, request());
     let (waiting, second) = b.created(0x23456789, &[45; 32], &response()).unwrap();
-    let (created, plain) = a.created(&second, NOW).unwrap();
+    let (created, plain) = a.created(&second, NOW).unwrap().unwrap();
     assert_eq!(plain, response());
     (created, waiting)
 }
@@ -162,7 +162,7 @@ fn classic_wire_matches_independent_openssl_calculation() {
             "bd42b64a9193b00494896fafe929e4289a2c1af43e4fc312ee1c92e2147d8f2f"
         )
     );
-    let (created, _) = a.created(&second, NOW).unwrap();
+    let (created, _) = a.created(&second, NOW).unwrap().unwrap();
     let (secrets, packets) = created.confirm(&local(), &info(8), 1200).unwrap();
     assert_eq!(
         hex::encode(&packets[0]),
@@ -280,7 +280,34 @@ fn hybrid_transcript_binds_responder_hash_and_authenticates_both_kem_fields() {
         .unwrap();
     let (_, mut second) = b.created(91, &[11; 32], &response()).unwrap();
     second[90] ^= 1;
-    assert!(matches!(a.created(&second, NOW), Err(Error::Crypto)));
+    assert!(matches!(a.created(&second, NOW), Ok(None)));
+    second[90] ^= 1;
+    let (_, plain) = a.created(&second, NOW).unwrap().unwrap();
+    assert_eq!(plain, response());
+}
+
+#[test]
+fn unauthenticated_created_leaves_the_initiator_waiting() {
+    let t = target(2);
+    let (a, first) = Initiator::request(&t, IDS, 17, COOKIE, &[99; 32], &request()).unwrap();
+    let (b, _) = Initial::parse(&first, &t)
+        .unwrap()
+        .accept(&receiver(), COOKIE, NOW)
+        .unwrap();
+    let (_, second) = b.created(91, &[11; 32], &response()).unwrap();
+    for forged in [
+        vec![0; second.len()],
+        second[..second.len() - 1].to_vec(),
+        {
+            let mut tag = second.clone();
+            *tag.last_mut().unwrap() ^= 1;
+            tag
+        },
+    ] {
+        assert!(matches!(a.created(&forged, NOW), Ok(None)));
+    }
+    let (_, plain) = a.created(&second, NOW).unwrap().unwrap();
+    assert_eq!(plain, response());
 }
 
 #[test]

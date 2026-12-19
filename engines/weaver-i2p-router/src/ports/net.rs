@@ -170,9 +170,48 @@ impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static> ByteStream for T
 /// Where TCP links arrive. Dropping it stops listening.
 pub trait Listener: Send + Sync + 'static {
     /// The next link, and the address it came from. Dropping the future
-    /// loses no link. An error is final: the listener is done, and the
-    /// router asks for another.
+    /// loses no link. An error is final unless it was made by
+    /// [`transient`](<dyn Listener>::transient): a final error means the
+    /// listener is done (its route was revoked or it was closed), and the
+    /// router drops it and asks for another. A transient error (a socket
+    /// limit, or a failure of one arriving connection) leaves the listener
+    /// in place, and the router waits before it accepts again.
     fn accept(&self) -> BoxFuture<'_, io::Result<(Stream, SocketAddr)>>;
+}
+
+impl dyn Listener {
+    /// Wraps an accept failure that leaves the listener usable.
+    pub fn transient(cause: io::Error) -> io::Error {
+        io::Error::new(cause.kind(), Transient(cause))
+    }
+
+    /// Whether `error` came from [`transient`](<dyn Listener>::transient).
+    pub fn is_transient(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|e| e.is::<Transient>())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("accept failed, listener kept: {0}")]
+struct Transient(io::Error);
+
+/// What a failed [`Listener::accept`] means for the listener.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AcceptFailure {
+    /// The listener is done; drop it and bind another.
+    Final,
+    /// Keep the listener and accept again after a pause.
+    Transient,
+}
+
+impl AcceptFailure {
+    pub(crate) fn of(error: &io::Error) -> Self {
+        if <dyn Listener>::is_transient(error) {
+            Self::Transient
+        } else {
+            Self::Final
+        }
+    }
 }
 
 /// A UDP socket, polled by the router's one task, a batch at a time.

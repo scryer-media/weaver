@@ -6,9 +6,34 @@ use super::*;
 // Allow a direct, unsolicited test to arrive before opening a NAT mapping.
 const WAIT_FOR_FIVE: Duration = Duration::from_secs(4);
 
+/// The relay's network: an IPv4 /16 or an IPv6 /32.
+fn relay_prefix(ip: IpAddr) -> [u8; 5] {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            [4, a, b, 0, 0]
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, c, d, ..] = ip.octets();
+            [6, a, b, c, d]
+        }
+    }
+}
+
+/// One test that could move the published endpoint. A second, through
+/// a relay of another router in another network, must agree with it.
+#[derive(Clone, Copy)]
+pub(super) struct Vote {
+    relay: RouterHash,
+    prefix: [u8; 5],
+    observed: SocketAddr,
+    until: Instant,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Trial {
     via: RouterHash,
+    relay: SocketAddr,
     request: PeerTest,
     helper: Option<Peer>,
     early: Option<(SocketAddr, PeerTest)>,
@@ -67,6 +92,41 @@ impl Trial {
 }
 
 impl Controller {
+    /// The endpoint moves only when the helper was already known, sits in
+    /// another network than its relay, and two such tests through relays
+    /// in two networks agree.
+    fn vote(&mut self, now: Instant, trial: &Trial, observed: SocketAddr) {
+        let Some(helper) = trial.helper else { return };
+        let prefix = relay_prefix(trial.relay.ip());
+        let independent = helper
+            .endpoint
+            .is_some_and(|addr| relay_prefix(addr.ip()) != prefix);
+        if !helper.listed || !independent {
+            return;
+        }
+        match self.vote.take() {
+            Some(first)
+                if first.until > now
+                    && first.observed == observed
+                    && first.relay != trial.via
+                    && first.prefix != prefix =>
+            {
+                self.confirmed = Some(observed);
+            }
+            Some(first) if first.until > now && first.observed == observed => {
+                self.vote = Some(first);
+            }
+            _ => {
+                self.vote = Some(Vote {
+                    relay: trial.via,
+                    prefix,
+                    observed,
+                    until: now + VOTE_LIFETIME,
+                });
+            }
+        }
+    }
+
     pub fn begin_test(
         &mut self,
         env: &mut impl Env,
@@ -98,6 +158,7 @@ impl Controller {
         .sign(&self.seed, via.peer.hash, None)?;
         let trial = Trial {
             via: via.peer.hash,
+            relay: via.remote,
             request,
             helper: None,
             early: None,
@@ -266,6 +327,7 @@ impl Controller {
                 agreement,
             }),
         );
+        self.vouched = Some(initiator.hash);
         Ok(vec![
             Action::send(via.hash, Block::PeerTest(agreement)),
             probe,
@@ -331,6 +393,7 @@ impl Controller {
         self.endpoint(helper.endpoint.ok_or(Error::Address)?)?;
         test.verify(&helper.public, from.hash, Some(self.local))?;
         trial.helper = Some(helper);
+        self.vouched = Some(helper.hash);
         trial.send_after = Some(clock.now + WAIT_FOR_FIVE);
         let mut actions = Vec::new();
         if let Some((source, early)) = trial.early.take()
@@ -424,10 +487,11 @@ impl Controller {
                 // adopt an endpoint after the helper independently reports
                 // the same address and port as the original session.
                 if trial.reachable && observed == trial.request.address {
-                    self.confirmed = Some(observed);
+                    self.vote(clock.now, &trial, observed);
                     self.status = Status::Reachable;
                     return Ok(Vec::new());
                 }
+                self.vote = None;
                 self.status = if observed.port() == trial.request.address.port() {
                     Status::Firewalled
                 } else {

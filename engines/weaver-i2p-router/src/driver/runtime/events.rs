@@ -96,17 +96,27 @@ impl Active<'_> {
                 state.owners.clear();
                 self.retry.at=None;
                 self.begin_stop(env);
+                for net in input.hubs.iter_mut().flatten() {
+                    // A hub whose route or socket is gone has no peer to tell.
+                    let _ = net.hub.shutdown(env).await;
+                }
             }
             result=async{
                 if accept_at.is_some_and(|at| at > now) {wait(now, accept_at).await;}
                 listener.unwrap().accept().await
             },if self.listener.is_some()&&!stopping&&state.links.inbound<self.tcp.opening_limit=>{
                 match result {
-                    Ok((stream,addr))=>state.links.accept(self.tcp.clone(),stream,addr,env.clone()),
-                    Err(_)=>{
-                        self.listener = None;
-                        input.rebinding = Some(rebind_listener(self.tcp.clone(), tokio::time::sleep));
+                    Ok((stream,addr))=>{
+                        self.tcp.accept_succeeded();
+                        state.links.accept(self.tcp.clone(),stream,addr,env.clone())
                     }
+                    Err(error)=>match crate::ports::net::AcceptFailure::of(&error) {
+                        crate::ports::net::AcceptFailure::Transient=>self.tcp.accept_failed(env.now()),
+                        crate::ports::net::AcceptFailure::Final=>{
+                            self.listener = None;
+                            input.rebinding = Some(rebind_listener(self.tcp.clone(), tokio::time::sleep));
+                        }
+                    },
                 }
             }
             open=input.requests.next(env.clone()),if !stopping=>match open {

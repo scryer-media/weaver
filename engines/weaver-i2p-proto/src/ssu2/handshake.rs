@@ -353,7 +353,30 @@ impl Initiator {
         ))
     }
 
-    pub fn created(mut self, wire: &[u8], now: u64) -> Result<(Created, Vec<u8>)> {
+    /// `Ok(None)` when `wire` does not authenticate as this handshake's
+    /// SessionCreated. The initiator is left unchanged, so it can still
+    /// take the genuine one. An error follows only an authenticated
+    /// SessionCreated whose payload is refused.
+    pub fn created(&self, wire: &[u8], now: u64) -> Result<Option<(Created, Vec<u8>)>> {
+        let Ok((state, ids, y, payload)) = self.open_created(wire) else {
+            return Ok(None);
+        };
+        validate(CREATED, &payload, Some(now))?;
+        Ok(Some((
+            Created {
+                state,
+                ids,
+                intro: self.target.intro,
+                ephemeral: y,
+            },
+            payload,
+        )))
+    }
+
+    // Every step works on a copy of the transcript. `mix` replaces the
+    // cipher and nonce first, so the copy needs only the chaining key and
+    // hash, and the stored state stays as it was after SessionRequest.
+    fn open_created(&self, wire: &[u8]) -> Result<(SymmetricState, Ids, [u8; 32], Vec<u8>)> {
         let header_key = self.state.ssu2_header(b"SessCreateHeader")?;
         let wire = unmask(wire, Header::Handshake, &self.target, &header_key)?;
         let (ids, _) = incoming(&self.target, &wire, CREATED)?;
@@ -362,25 +385,17 @@ impl Initiator {
         }
         let y = *wire[32..].first_chunk().ok_or(Error::Length)?;
         public(&y)?;
-        mix(&mut self.state, &wire[..32], &y, self.secret.agree(&y)?)?;
+        let mut state = self.state.ratchet_reply();
+        mix(&mut state, &wire[..32], &y, self.secret.agree(&y)?)?;
         let mut rest = &wire[64..];
-        if let Some(key) = self.kem {
+        if let Some(key) = &self.kem {
             let (_, _, size) = self.target.kem()?.ok_or(Error::Version)?;
-            let ciphertext = decrypt(&mut self.state, &mut rest, size + 16)?;
-            self.state.mix_key(key.decapsulate(&ciphertext)?.as_ref())?;
+            let ciphertext = decrypt(&mut state, &mut rest, size + 16)?;
+            state.mix_key(key.decapsulate(&ciphertext)?.as_ref())?;
         }
         let n = rest.len();
-        let payload = decrypt(&mut self.state, &mut rest, n)?;
-        validate(CREATED, &payload, Some(now))?;
-        Ok((
-            Created {
-                state: self.state,
-                ids,
-                intro: self.target.intro,
-                ephemeral: y,
-            },
-            payload,
-        ))
+        let payload = decrypt(&mut state, &mut rest, n)?;
+        Ok((state, ids, y, payload))
     }
 }
 

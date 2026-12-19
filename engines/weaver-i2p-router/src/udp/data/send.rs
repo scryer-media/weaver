@@ -365,8 +365,10 @@ impl Sender {
         count: u8,
         ranges: &[u8],
         now: Instant,
+        wall_ms: u64,
     ) -> Result<()> {
         let floor = self.next.saturating_sub(WINDOW as u32);
+        let mut failed = None;
         let mut upper = through;
         let mut sample = None;
         for range in packet::ack_ranges(through, count, ranges).map_err(|_| Error::Block)? {
@@ -376,8 +378,10 @@ impl Sender {
             // Only explicit gaps are NACKs. Packets below the last range
             // are neither acknowledged nor declared lost.
             for n in (range.end().saturating_add(1).max(floor))..=upper {
-                if through - n >= 3 {
-                    self.retry(n, now, 0, true)?;
+                if through - n >= 3
+                    && let Err(reason) = self.retry(n, now, wall_ms, true)
+                {
+                    failed.get_or_insert(reason);
                 }
             }
             for n in ((*range.start()).max(floor)..=*range.end()).rev() {
@@ -408,7 +412,8 @@ impl Sender {
                 self.variance = sample / 2;
             }
         }
-        Ok(())
+        // The whole ACK is applied before a message out of retries is reported.
+        failed.map_or(Ok(()), Err)
     }
 }
 

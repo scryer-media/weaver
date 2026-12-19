@@ -14,6 +14,10 @@ struct Node {
 }
 
 fn node(id: u8) -> Node {
+    node_at(id, [192, 0, 2, id])
+}
+
+fn node_at(id: u8, ip: [u8; 4]) -> Node {
     let seed = [id; 32];
     let public = Ed25519KeyPair::from_seed_unchecked(&seed)
         .unwrap()
@@ -23,12 +27,13 @@ fn node(id: u8) -> Node {
         .unwrap();
     let hash = RouterHash::new([id; 32]);
     let intro = [id + 10; 32];
-    let remote = SocketAddr::new(IpAddr::from([192, 0, 2, id]), 12000 + u16::from(id));
+    let remote = SocketAddr::new(IpAddr::from(ip), 12000 + u16::from(id));
     let peer = Peer {
         hash,
         public,
         intro,
         endpoint: Some(remote),
+        listed: true,
     };
     let controller = Controller::new(
         &Budget::new(64).unwrap(),
@@ -178,10 +183,127 @@ fn unsolicited_signed_test_works_in_either_order_and_no_replay_can_repeat_it() {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(a.controller.take_confirmed(), Some(a.session.remote));
+        // Relay and helper share a network, so the test cannot move the
+        // published endpoint however often it repeats.
         assert_eq!(a.controller.take_confirmed(), None);
         assert_eq!(a.controller.next_deadline(), None);
     }
+}
+
+/// Runs one whole test from A through relay B and helper C. A learns C
+/// as `helper`.
+fn run(env: &mut SimEnv, a: &mut Node, b: &mut Node, c: &mut Node, helper: Peer) {
+    let (four, mut five) = start(env, a, b, c);
+    assert!(
+        a.controller
+            .session(env, GENERATION, b.session, four, Some(helper), None)
+            .unwrap()
+            .is_empty()
+    );
+    let actions = a
+        .controller
+        .probe(env, GENERATION, c.session.remote, &mut five)
+        .unwrap();
+    let mut six = probe(&actions, c.session.remote);
+    let reply = c
+        .controller
+        .probe(env, GENERATION, a.session.remote, &mut six)
+        .unwrap();
+    let mut seven = probe(&reply, a.session.remote);
+    a.controller
+        .probe(env, GENERATION, c.session.remote, &mut seven)
+        .unwrap();
+    assert_eq!(a.controller.status(), Status::Reachable);
+}
+
+#[test]
+fn only_agreeing_tests_through_independent_relays_move_the_endpoint() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(NOW.into()));
+    let mut env = sim.env(41);
+    let mut a = node_at(1, [203, 0, 113, 1]);
+    let mut c = node_at(3, [192, 0, 2, 3]);
+    let mut near = node_at(5, [198, 51, 9, 5]);
+    let mut b = node_at(2, [198, 51, 100, 2]);
+    let mut neighbour = node_at(4, [198, 51, 7, 4]);
+    let mut far = node_at(6, [100, 64, 0, 6]);
+    let next = |env: &mut SimEnv, a: &mut Node, b: &mut Node, c: &mut Node, helper| {
+        run(env, a, b, c, helper);
+        // The helper punches toward one address at most every five seconds.
+        sim.advance(Duration::from_secs(6));
+        a.controller.take_confirmed()
+    };
+    let helper = c.session.peer;
+    let unlisted = Peer {
+        listed: false,
+        ..helper
+    };
+    // A helper that arrived with the test, or one in its relay's network,
+    // never votes.
+    assert_eq!(next(&mut env, &mut a, &mut b, &mut c, unlisted), None);
+    assert_eq!(next(&mut env, &mut a, &mut far, &mut c, unlisted), None);
+    let near_peer = near.session.peer;
+    assert_eq!(next(&mut env, &mut a, &mut b, &mut near, near_peer), None);
+    // So a valid first vote is still needed, and repeats through the same
+    // relay or its network do not add a second.
+    assert_eq!(next(&mut env, &mut a, &mut b, &mut c, helper), None);
+    assert_eq!(next(&mut env, &mut a, &mut b, &mut c, helper), None);
+    assert_eq!(next(&mut env, &mut a, &mut neighbour, &mut c, helper), None);
+    assert_eq!(
+        next(&mut env, &mut a, &mut far, &mut c, helper),
+        Some(a.session.remote)
+    );
+    assert_eq!(a.controller.take_confirmed(), None);
+}
+
+#[test]
+fn only_an_accepted_test_vouches_for_the_record_it_names() {
+    let (_, mut env, mut a, mut b, mut c) = setup();
+    let (pa, pb, pc) = (a.session.peer, b.session.peer, c.session.peer);
+    let one = a
+        .controller
+        .begin_test(&mut env, GENERATION, b.session, a.session.remote)
+        .unwrap();
+    let two = b
+        .controller
+        .session(
+            &mut env,
+            GENERATION,
+            a.session,
+            control(&one, pb.hash),
+            Some(pc),
+            None,
+        )
+        .unwrap();
+    // The relay's chosen helper comes from its own links, not a record.
+    assert_eq!(b.controller.take_vouched(), None);
+    let two = control(&two, pc.hash);
+    // A record under the initiator's hash with another key is refused with
+    // a reply, and that reply vouches for no one.
+    let forged = Peer {
+        public: pb.public,
+        ..pa
+    };
+    let refused = c
+        .controller
+        .session(&mut env, GENERATION, b.session, two, Some(forged), None)
+        .unwrap();
+    let Block::PeerTest(test) = control(&refused, pb.hash) else {
+        panic!()
+    };
+    assert_eq!((test.message, test.code), (3, 67));
+    assert_eq!(c.controller.take_vouched(), None);
+    let (_, mut env, mut a, mut b, mut c) = setup();
+    let (four, _) = start(&mut env, &mut a, &mut b, &mut c);
+    // The helper answered the test, so it vouches for the initiator.
+    assert_eq!(c.controller.take_vouched(), Some(pa.hash));
+    assert!(
+        a.controller
+            .session(&mut env, GENERATION, b.session, four, Some(pc), None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(a.controller.take_vouched(), Some(pc.hash));
+    assert_eq!(a.controller.take_vouched(), None);
 }
 
 #[test]
@@ -345,6 +467,7 @@ fn first_verified_relay_result_wins_and_grant_precedes_hole_punch() {
         let Action::Grant { from, token } = reply[0] else {
             panic!()
         };
+        assert_eq!(c.controller.take_vouched(), Some(a.session.peer.hash));
         assert_eq!(from, a.session.remote);
         let mut punch = probe(&reply, a.session.remote);
         let forwarded = b

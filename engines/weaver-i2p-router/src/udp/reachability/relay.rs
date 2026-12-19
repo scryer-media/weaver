@@ -55,6 +55,7 @@ impl Peer {
             public,
             intro,
             endpoint,
+            listed: true,
         })
     }
 

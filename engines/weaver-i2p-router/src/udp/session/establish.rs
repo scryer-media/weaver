@@ -30,7 +30,17 @@ fn worker_error(error: tcp::Error) -> Error {
 
 pub(super) enum Done {
     Send(Stage, Vec<Bytes>),
-    Confirm(Endpoint, hs::Secrets, Vec<Vec<u8>>, Option<SocketAddr>),
+    /// Back to `Stage` with nothing sent and the resend timer unchanged.
+    Wait(Stage),
+    /// The link's keys, the Session Confirmed datagrams, the address the
+    /// peer saw, and a New Token the peer gave in Session Created.
+    Confirm(
+        Endpoint,
+        hs::Secrets,
+        Vec<Vec<u8>>,
+        Option<SocketAddr>,
+        Option<(u32, u64)>,
+    ),
     More(u8, Box<hs::Confirming>),
     Inbound(Box<(Verified, Endpoint, hs::Confirmed, Bytes)>),
 }
@@ -54,7 +64,8 @@ pub(super) async fn completion(jobs: &mut HashMap<SocketAddr, Job>) -> (SocketAd
     .await
 }
 
-type Token = (u64, Instant, Option<(Ids, u64)>);
+// A token granted for one expected relay or peer test connection.
+type Token = (u64, Instant);
 
 #[derive(Default)]
 pub(super) struct Admission {
@@ -67,6 +78,8 @@ pub(super) struct Admission {
     shares: Shares,
     retries: Rate,
     pub(super) probes: Rate,
+    pub(super) minter: tokens::Minter,
+    prefixes: tokens::PrefixRate,
 }
 
 #[derive(Default)]
@@ -102,10 +115,15 @@ impl Shares {
 }
 
 impl Admission {
+    /// Endpoints holding a granted token. Retry tokens are never stored.
+    #[cfg(test)]
+    pub(super) fn grants(&self) -> usize {
+        self.tokens.len()
+    }
     pub(super) fn granted(&self, from: SocketAddr, now: Instant) -> bool {
         self.tokens
             .get(&from)
-            .is_some_and(|v| v.iter().any(|(_, t, _)| *t > now))
+            .is_some_and(|v| v.iter().any(|(_, t)| *t > now))
     }
 }
 
@@ -169,10 +187,6 @@ fn encode(blocks: &[Block<'_>]) -> Result<Vec<u8>> {
 
 impl Core {
     pub(super) fn close_listener(&mut self) {
-        self.admission.tokens.retain(|_, entries| {
-            entries.retain(|(_, _, challenge)| challenge.is_none());
-            !entries.is_empty()
-        });
         let cancel: Vec<_> = self
             .flights
             .iter()
@@ -262,7 +276,7 @@ impl Core {
             self.schedule(addr, f);
         }
     }
-    fn install(&mut self, mut link: Link, inbound: Option<Verified>) -> Result<()> {
+    fn install(&mut self, mut link: Link, inbound: Option<Verified>, now: Instant) -> Result<()> {
         let id = link.ids.local;
         if let Some(old) = self.peers.get(&link.peer()).copied() {
             // Only an authenticated new inbound session can replace a
@@ -270,7 +284,7 @@ impl Core {
             if inbound.is_none() {
                 return Err(Error::Full);
             }
-            self.remove(old, Error::Replaced);
+            self.remove(old, Error::Replaced, now);
         }
         link.live = Some(self.shared.metrics.udp.open());
         self.peers.insert(link.peer(), id);
@@ -282,16 +296,9 @@ impl Core {
 }
 
 impl Hub {
+    /// Expect one connection from `from` with `token`, for a relay or a
+    /// peer test. It is accepted even while the listener is closed.
     pub fn grant(&mut self, env: &impl Env, from: SocketAddr, token: u64) -> Result<()> {
-        self.reserve(env, from, token, None)
-    }
-    fn reserve(
-        &mut self,
-        env: &impl Env,
-        from: SocketAddr,
-        token: u64,
-        challenge: Option<(Ids, u64)>,
-    ) -> Result<()> {
         self.check_route()?;
         if token == 0 || from.port() == 0 || Family::of(&from) != self.core.limit.family {
             return Err(Error::Address);
@@ -311,17 +318,9 @@ impl Hub {
             return Err(Error::Full);
         }
         let entries = a.tokens.entry(from).or_default();
-        if challenge.is_none() {
-            entries.retain(|x| x.2.is_some());
-        }
-        if entries.len() == 4 {
-            let old = entries
-                .iter()
-                .position(|x| x.2.is_some())
-                .ok_or(Error::Full)?;
-            entries.remove(old);
-        }
-        entries.push_back((token, now + TOKEN_TTL, challenge));
+        // A new grant for an endpoint replaces the one before it.
+        entries.clear();
+        entries.push_back((token, now + TOKEN_TTL));
         a.expiry.push_back((now + TOKEN_TTL, from));
         Ok(())
     }
@@ -372,10 +371,18 @@ impl Hub {
             backoff: SECOND,
             _charge: charge,
         };
-        if let Some((_, token)) = introduced {
-            if token == 0 {
-                return Err(Error::Handshake);
-            }
+        let held = match introduced {
+            Some((_, 0)) => return Err(Error::Handshake),
+            Some((_, token)) => Some(token),
+            // A token the peer sent in an earlier session skips the
+            // Token Request round trip. If the peer no longer accepts it,
+            // its Retry restarts the handshake with a fresh one.
+            None => self
+                .core
+                .held
+                .take(peer.hash(), endpoint.addr, seconds(env)?),
+        };
+        if let Some(token) = held {
             self.submit(
                 endpoint.addr,
                 flight,
@@ -466,6 +473,7 @@ impl Hub {
             timer: None,
             ready: None,
             blocked: false,
+            token_at: now,
             _charge: charge,
         })
     }
@@ -537,21 +545,30 @@ impl Hub {
                 let secret = self.local.secret.clone();
                 let signed = self.local.signed.clone();
                 self.submit(addr, f, move || {
-                    let (created, body) = state.created(&wire, ms / 1000)?;
-                    let observed = packet::blocks(&body)
-                        .map_err(packet_error)?
-                        .iter()
-                        .find_map(|b| match b {
-                            Block::Address(a) => Some(*a),
-                            _ => None,
-                        });
+                    // Only an authenticated SessionCreated advances or ends
+                    // the handshake. Anything else from that endpoint leaves
+                    // it waiting, under its own deadline and resends.
+                    let Some((created, body)) = state.created(&wire, ms / 1000)? else {
+                        return Ok(Done::Wait(Stage::Created(peer, state, previous)));
+                    };
+                    let blocks = packet::blocks(&body).map_err(packet_error)?;
+                    let observed = blocks.iter().find_map(|b| match b {
+                        Block::Address(a) => Some(*a),
+                        _ => None,
+                    });
+                    // Some peers send their New Token here rather than after
+                    // Session Confirmed.
+                    let token = blocks.iter().find_map(|b| match b {
+                        Block::NewToken { expires, token } => Some((*expires, *token)),
+                        _ => None,
+                    });
                     let payload = encode(&[Block::RouterInfo {
                         flags: 0,
                         fragment: 1,
                         data: &signed,
                     }])?;
                     let (keys, wires) = created.confirm(&secret, &payload, peer.limit.bytes())?;
-                    Ok(Done::Confirm(peer, keys, wires, observed))
+                    Ok(Done::Confirm(peer, keys, wires, observed, token))
                 });
             }
             Stage::Ack(mut link) => {
@@ -564,18 +581,21 @@ impl Hub {
                 if msg.dest != ids.local {
                     return Err(Error::Packet);
                 }
-                let batch = link
-                    .data
-                    .input(msg.number, msg.immediate, &msg.blocks, now, ms)?;
+                let data::Input { batch, ended } =
+                    link.data
+                        .input(msg.number, msg.immediate, &msg.blocks, now, ms)?;
+                if let Some(reason) = ended {
+                    return Err(reason.into());
+                }
                 for block in &msg.blocks {
                     if let Block::Termination { reason, .. } = *block {
                         return Err(Error::Closed(reason));
                     }
                 }
                 link.slot = Some(f._charge.1);
-                self.core.install(*link, None)?;
+                self.core.install(*link, None, now)?;
                 self.core
-                    .controls(ids.local, addr, &msg.blocks, msg.payload, now);
+                    .controls(ids.local, addr, &msg.blocks, msg.payload, now, ms);
                 if !batch.is_empty() {
                     self.core.events.push_back(Event::Messages {
                         id: ids.local,
@@ -664,13 +684,26 @@ impl Hub {
                 self.core.schedule(addr, f);
                 return Ok(());
             }
+            Done::Wait(state) => {
+                f.state = state;
+                for packet in buffered.into_iter().rev() {
+                    self.inbox.push_front((addr, packet));
+                }
+                self.core.schedule(addr, f);
+                return Ok(());
+            }
             Done::Send(state, bytes) => {
                 f.state = state;
                 bytes
             }
-            Done::Confirm(peer, keys, wires, observed) => {
+            Done::Confirm(peer, keys, wires, observed, token) => {
                 let mut link = self.make_link(peer, ids, keys, true, now)?;
                 link.observed = observed;
+                if let Some((expires, token)) = token {
+                    self.core
+                        .held
+                        .insert(link.peer(), addr, token, expires, seconds(env)?);
+                }
                 f.state = Stage::Ack(Box::new(link));
                 wires.into_iter().map(Bytes::from).collect()
             }
@@ -681,15 +714,19 @@ impl Hub {
                 }
                 let mut link = self.make_link(peer, ids, confirmed.secrets, false, now)?;
                 let blocks = packet::blocks(&confirmed.payload).map_err(packet_error)?;
-                let batch = link.data.input(0, true, &blocks, now, wall(env)?)?;
+                let ms = wall(env)?;
+                let data::Input { batch, ended } = link.data.input(0, true, &blocks, now, ms)?;
+                if let Some(reason) = ended {
+                    return Err(reason.into());
+                }
                 // The flight is released at installation. Keep the replay
                 // datagram charged until authenticated traffic confirms ACK.
                 let retained = link.shared.budget.charge(Class::Links, wire.len() + 32)?;
                 link.confirmed = Some((wire, retained));
                 link.slot = Some(f._charge.1);
-                self.core.install(link, Some(ri))?;
+                self.core.install(link, Some(ri), now)?;
                 self.core
-                    .controls(ids.local, addr, &blocks[1..], &confirmed.payload, now);
+                    .controls(ids.local, addr, &blocks[1..], &confirmed.payload, now, ms);
                 if !batch.is_empty() {
                     self.core.events.push_back(Event::Messages {
                         id: ids.local,
@@ -719,21 +756,22 @@ impl Hub {
         };
         let ids = initial.ids();
         let version = initial.version();
-        let cache = self
+        self.core.admission.minter.rotate(env, sec);
+        // A granted token is accepted even while the listener is closed.
+        // One this router issued, in a Retry or a New Token block, only
+        // while it is open.
+        let offered = initial.token();
+        let granted = self
             .core
             .admission
             .tokens
             .get(&addr)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|x| x.1 > now);
-        let token = cache
-            .clone()
-            .find(|&(t, _, challenge)| {
-                t == initial.token() && challenge.is_none_or(|(expected, _)| ids == expected)
-            })
-            .map(|x| x.0);
+            .is_some_and(|v| v.iter().any(|&(t, until)| t == offered && until > now));
+        let issued = self.core.accept
+            && [tokens::Kind::Retry, tokens::Kind::Session]
+                .into_iter()
+                .any(|kind| self.core.admission.minter.check(kind, addr, offered, sec));
+        let token = (granted || issued).then_some(offered);
         let n = u32::from_be_bytes(random(env));
         let body = encode(&[Block::DateTime(sec), Block::Address(addr)])?;
         let (Some(x), Some(token)) = (initial.ephemeral(), token) else {
@@ -748,19 +786,17 @@ impl Hub {
             if wire.len() < 48 + body.len() {
                 return Err(Error::Packet);
             }
-            let challenge = Some((ids, initial.token()));
-            let cached = cache.into_iter().find(|x| x.2 == challenge);
-            if !self.core.admission.challenge(env, addr, now) {
+            if !self.core.admission.prefixes.allow(addr.ip(), now)
+                || !self.core.admission.challenge(env, addr, now)
+            {
                 return Err(Error::Full);
             }
-            let token = match cached {
-                Some((t, _, _)) => t,
-                None => {
-                    let t = u64::from_be_bytes(random(env));
-                    self.reserve(env, addr, t, challenge)?;
-                    t
-                }
-            };
+            let (token, _) = self
+                .core
+                .admission
+                .minter
+                .mint(tokens::Kind::Retry, addr, sec)
+                .ok_or(Error::Full)?;
             let retry = initial.retry(n, token, &body)?;
             self.probe(addr, retry.into())?;
             return Ok(());
@@ -802,10 +838,10 @@ impl Hub {
     pub(in super::super) async fn admit_one(&mut self, env: &mut impl Env, source: SocketAddr) {
         let mut packet = None;
         self.socket
-            .receive(env, |addr, wire| {
+            .receive(env, |addr, wire, _| {
                 assert_eq!(addr, source);
                 assert!(packet.replace(Bytes::copy_from_slice(wire)).is_none());
-                true
+                Some(Gate::Handshake)
             })
             .await
             .unwrap();
@@ -814,7 +850,7 @@ impl Hub {
     }
 }
 
-fn seconds(env: &impl Env) -> Result<u32> {
+pub(super) fn seconds(env: &impl Env) -> Result<u32> {
     env.wall_seconds().ok_or(Error::Expired)
 }
 

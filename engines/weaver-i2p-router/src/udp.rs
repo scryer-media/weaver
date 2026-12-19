@@ -63,8 +63,40 @@ pub enum Error {
     Replaced,
     #[error("SSU2 worker unavailable")]
     Worker,
+    #[error("SSU2 router stopped")]
+    Shutdown,
     #[error(transparent)]
     Budget(#[from] crate::budget::Error),
+}
+
+impl Error {
+    /// The Termination reason sent to the peer when a live link ends for
+    /// this error (SSU2 spec, Termination block). None when nothing may be
+    /// sent: the socket or route is gone, or the peer already confirmed
+    /// our Termination.
+    fn termination(&self) -> Option<u8> {
+        match self {
+            Self::Socket | Self::Send | Self::Route | Self::Closed(1) => None,
+            Self::Closed(_) => Some(1),
+            Self::Idle => Some(2),
+            Self::Shutdown => Some(3),
+            Self::Data(data::Error::Timeout) => Some(14),
+            Self::Data(data::Error::Block | data::Error::Message) => Some(10),
+            Self::Full
+            | Self::Budget(_)
+            | Self::Data(data::Error::Full | data::Error::Budget(_)) => Some(19),
+            Self::Replaced => Some(22),
+            Self::Address
+            | Self::Packet
+            | Self::Handshake
+            | Self::Negotiation(_)
+            | Self::Expired
+            | Self::Worker
+            | Self::Data(data::Error::Limit | data::Error::Exhausted | data::Error::Replay) => {
+                Some(0)
+            }
+        }
+    }
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -72,6 +104,10 @@ type Result<T> = std::result::Result<T, Error>;
 const BATCH: usize = 64;
 const MAX: usize = 1500;
 const EMPTY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
+
+/// The smallest IP MTU SSU2 runs on, for both families. At it a payload is
+/// 1252 bytes on IPv4 and 1232 on IPv6.
+pub const MIN_MTU: u16 = 1280;
 
 /// The provider reports UDP payload bytes. RouterInfo advertises a full
 /// IP MTU. Only the latter includes IP and UDP headers.
@@ -89,13 +125,15 @@ impl Limit {
         }
     }
     pub fn route(family: Family, payload: u16) -> Option<Self> {
-        (payload >= 1280).then_some(Self {
-            family,
-            payload: payload.min(MAX as u16 - Self::overhead(family)),
-        })
+        (u32::from(payload) + u32::from(Self::overhead(family)) >= u32::from(MIN_MTU)).then_some(
+            Self {
+                family,
+                payload: payload.min(MAX as u16 - Self::overhead(family)),
+            },
+        )
     }
     pub fn peer(self, mtu: u16) -> Result<Self> {
-        if !(1280..=1500).contains(&mtu) {
+        if !(MIN_MTU..=1500).contains(&mtu) {
             return Err(Error::Address);
         }
         Ok(Self {
@@ -124,6 +162,41 @@ impl Limit {
 enum Ready {
     Sent(usize),
     Received(usize),
+}
+
+/// Input before authentication has its own allowance, so handshakes
+/// and probes cannot spend or stall what established sessions receive.
+/// Inbound handshakes are admitted at most 16 a second, and a hybrid
+/// handshake with its RouterInfo is under 8 KiB, so this is four times
+/// the most that admitted handshakes can carry.
+pub(crate) const HANDSHAKE_KIB: u32 = 512;
+
+/// The meter a received datagram is charged to.
+#[derive(Clone, Copy)]
+pub(crate) enum Gate {
+    /// A datagram for an established session.
+    Session,
+    /// Handshake, probe and other input before authentication.
+    Handshake,
+}
+
+/// Which meters have credit for the datagram being delivered.
+pub(crate) struct Gates<'a> {
+    session: &'a tcp::Meter,
+    handshake: &'a tcp::Meter,
+    now: std::time::Instant,
+}
+
+impl Gates<'_> {
+    fn meter(&self, gate: Gate) -> &tcp::Meter {
+        match gate {
+            Gate::Session => self.session,
+            Gate::Handshake => self.handshake,
+        }
+    }
+    pub fn open(&self, gate: Gate) -> bool {
+        self.meter(gate).delay(self.now).is_zero()
+    }
 }
 
 pub struct Socket {
@@ -188,12 +261,14 @@ impl Socket {
     }
 
     /// A nonblocking callback sees each admitted datagram in its original
-    /// buffer. Return false for a failed first check. Only accepted bytes
+    /// buffer. It returns the meter to charge, after checking that meter
+    /// has credit, or None for a failed first check. Only accepted bytes
     /// spend inbound bandwidth.
-    pub async fn receive(
+    #[cfg(test)]
+    pub(crate) async fn receive(
         &mut self,
         env: &impl Env,
-        accept: impl FnMut(SocketAddr, &mut [u8]) -> bool,
+        accept: impl FnMut(SocketAddr, &mut [u8], &Gates<'_>) -> Option<Gate>,
     ) -> Result<usize> {
         let Ready::Received(count) = self.drive(env, &[], true).await? else {
             return Err(Error::Packet);
@@ -205,18 +280,22 @@ impl Socket {
         &mut self,
         count: usize,
         now: std::time::Instant,
-        mut accept: impl FnMut(SocketAddr, &mut [u8]) -> bool,
+        mut accept: impl FnMut(SocketAddr, &mut [u8], &Gates<'_>) -> Option<Gate>,
     ) -> usize {
         let mut accepted = 0;
+        let gates = Gates {
+            session: &self.shared.input,
+            handshake: &self.shared.udp_handshake[usize::from(self.limit.family == Family::V6)],
+            now,
+        };
         for (item, buf) in self.info[..count].iter().zip(self.buffers.iter_mut()) {
             if item.len >= 40
                 && item.len <= self.limit.bytes()
                 && item.from.port() != 0
                 && Family::of(&item.from) == self.limit.family
-                && self.shared.input.delay(now).is_zero()
-                && accept(item.from, &mut buf[..item.len])
+                && let Some(gate) = accept(item.from, &mut buf[..item.len], &gates)
             {
-                self.shared.input.spent(now, item.len);
+                gates.meter(gate).spent(now, item.len);
                 accepted += 1;
             } else {
                 self.shared.metrics.discard(item.len);

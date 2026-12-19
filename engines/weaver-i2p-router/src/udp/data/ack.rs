@@ -32,6 +32,11 @@ impl Receiver {
         self.due
     }
 
+    /// The receive nonce: one past the newest packet number accepted.
+    pub fn received(&self) -> u64 {
+        self.high.map_or(0, |high| u64::from(high) + 1)
+    }
+
     pub fn confirmed(&mut self, now: Instant) {
         self.due = Some(now);
         self.confirm = true;

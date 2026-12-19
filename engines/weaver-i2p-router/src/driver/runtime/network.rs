@@ -257,6 +257,9 @@ impl Network {
                 .borrow()
                 .family(self.family)
                 .and_then(|family| family.inbound);
+            if saved.is_none_or(|(addr, _)| addr != endpoint) {
+                self.hub.address_changed();
+            }
             self.verified_until = saved
                 .filter(|(addr, _)| *addr == endpoint)
                 .map(|_| env.now() + Duration::from_secs(360));
@@ -384,7 +387,7 @@ impl Network {
                     let _ = a.directory.direct(ri);
                 }
                 if let Err(error) = state.links.install_udp(a, family, id, hash) {
-                    self.hub.reject(id);
+                    self.hub.reject(env, id);
                     return Err(error);
                 }
                 state.links.pending.remove(&(family, id));
@@ -463,23 +466,28 @@ impl Network {
                 self.control(a, move |c, g| {
                     let mut actions = Vec::new();
                     let blocks = packet::blocks(&payload).unwrap_or_default();
+                    // A record enters the directory only as the sender's own,
+                    // or as the third party of a block accepted below.
+                    let own = session.peer.hash;
                     let record = blocks
                         .iter()
                         .copied()
                         .find(|block| matches!(block, packet::Block::RouterInfo { .. }))
-                        .and_then(|block| udp::forwarded(block, ms).ok())
-                        .filter(|ri| {
-                            blocks.iter().copied().any(|block| match block {
-                                packet::Block::PeerTest(p) => p.router == Some(ri.hash()),
-                                packet::Block::RelayIntro { initiator, .. } => {
-                                    initiator == ri.hash()
-                                }
-                                _ => false,
-                            })
-                        });
-                    if let Some(ri) = record.as_ref()
-                        && let Ok(peer) = Peer::from_verified(ri, limit, None)
+                        .and_then(|block| udp::forwarded(block, ms).ok());
+                    let named = record.as_ref().is_some_and(|ri| {
+                        blocks.iter().copied().any(|block| match block {
+                            packet::Block::PeerTest(p) => p.router == Some(ri.hash()),
+                            packet::Block::RelayIntro { initiator, .. } => initiator == ri.hash(),
+                            _ => false,
+                        })
+                    });
+                    let mut vouched = false;
+                    if named
+                        && let Some(ri) = record.as_ref()
+                        && let Ok(mut peer) = Peer::from_verified(ri, limit, None)
                     {
+                        // Only lookups made before this packet fill others.
+                        peer.listed = others.contains_key(&ri.hash());
                         others.insert(ri.hash(), peer);
                     }
                     for block in blocks {
@@ -492,13 +500,17 @@ impl Network {
                             _ => None,
                         }
                         .copied();
-                        if let Ok(reply) = c.session(&mut clock, g, session, block, other, local) {
+                        let result = c.session(&mut clock, g, session, block, other, local);
+                        let accepted = c.take_vouched();
+                        vouched |= named && record.as_ref().map(Verified::hash) == accepted;
+                        if let Ok(reply) = result {
                             if actions.len() + reply.len() > Action::MAX_BATCH {
                                 return Reply::default();
                             }
                             actions.extend(reply)
                         }
                     }
+                    let record = record.filter(|ri| ri.hash() == own || vouched);
                     Reply {
                         compressed: Action::prepare_record(&actions, wire),
                         actions,

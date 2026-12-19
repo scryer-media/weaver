@@ -34,6 +34,7 @@ fn transfer(target: &mut Data, out: &Output, now: Instant) -> Vec<Inbound> {
     target
         .input(out.number, out.immediate, &blocks, now, 0)
         .unwrap()
+        .batch
 }
 
 #[test]
@@ -171,7 +172,8 @@ fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
         let packet = key.open(&mut encrypted).unwrap();
         let received = receiver
             .input(packet.number, true, &packet.blocks, at, 0)
-            .unwrap();
+            .unwrap()
+            .batch;
         assert_eq!(received.len(), 1);
         assert_eq!(received[0].bytes, local);
         let ack = receiver.output(at, 0).unwrap().unwrap();
@@ -359,6 +361,11 @@ fn reordering_fast_retransmission_and_reduced_path_keep_fragment_boundaries() {
         a.control(&[Block::Padding(&[0; MIN_UDP])], now),
         Err(Error::Limit)
     ));
+    // Restoring the earlier limit lets a full-size datagram through again.
+    assert!(matches!(a.restore_limit(MIN_UDP - 1), Err(Error::Limit)));
+    a.restore_limit(1400).unwrap();
+    let full = a.control(&[Block::Padding(&[0; 1300])], now).unwrap();
+    assert!(full.payload.len() + OVERHEAD > MIN_UDP);
     let retained = received[0].bytes.clone();
     drop(received);
     assert!(budget.used(Class::Reassembly) > 0);
@@ -394,6 +401,59 @@ fn retransmission_and_expiry_only_run_on_injected_deadlines() {
     ));
     a.queue(wire(9, 50), now, 180_000).unwrap();
     assert!(a.output(now, 180_000).unwrap().is_some());
+}
+
+#[test]
+fn an_ack_that_exhausts_retries_still_delivers_its_packet_then_ends_the_link() {
+    let mut a = data(&Budget::new(64).unwrap());
+    let mut now = epoch();
+    a.queue(wire(7, 50), now, 0).unwrap();
+    a.output(now, 0).unwrap().unwrap();
+    for _ in 1..=5 {
+        now = a.next_deadline().unwrap();
+        assert!(a.output(now, 0).unwrap().unwrap().resent);
+    }
+    // Packet 5 carries the last try. Packets 6 to 8 carry other messages.
+    for id in 10..13 {
+        a.queue(wire(id, 50), now, 0).unwrap();
+        a.output(now, 0).unwrap().unwrap();
+    }
+    let message = wire(3, 40);
+    let blocks = [
+        Block::Ack {
+            through: 8,
+            count: 2,
+            ranges: &[1, 5],
+        },
+        Block::I2np(&message),
+    ];
+    let input = a.input(0, false, &blocks, now, 0).unwrap();
+    assert_eq!(input.batch.len(), 1);
+    assert_eq!(input.batch[0].bytes, message);
+    assert!(matches!(input.ended, Some(Error::Timeout)));
+    // The rest of the ACK was applied: nothing is left to resend.
+    assert!(a.output(now, 0).unwrap().is_none());
+}
+
+#[test]
+fn an_ack_drops_a_lost_fragment_that_has_expired_instead_of_resending_it() {
+    let mut a = data(&Budget::new(64).unwrap());
+    let now = epoch();
+    for id in 20..25 {
+        a.queue(wire(id, 50), now, 0).unwrap();
+        a.output(now, 0).unwrap().unwrap();
+    }
+    // Packet 1 is declared lost three packets below the ACK.
+    let ack = [Block::Ack {
+        through: 4,
+        count: 2,
+        ranges: &[1, 1],
+    }];
+    // Each message expires at 120 s, and its fragments 60 s after that.
+    let input = a.input(0, false, &ack, now, 180_001).unwrap();
+    assert!(input.ended.is_none());
+    assert_eq!(a.discarded(), 1);
+    assert!(a.output(now, 180_001).unwrap().is_none());
 }
 
 #[test]

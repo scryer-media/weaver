@@ -107,6 +107,7 @@ pub struct Accepted<'a> {
     slot: OwnedSemaphorePermit,
     inbound: OwnedSemaphorePermit,
     _opening: OwnedSemaphorePermit,
+    _source: sources::Source,
     _charge: Charge,
 }
 
@@ -240,6 +241,7 @@ impl Tcp {
         addr: std::net::SocketAddr,
     ) -> Result<Accepted<'_>> {
         let target = self.incoming[usize::from(addr.is_ipv6())].ok_or(Error::Address)?;
+        let source = sources::Sources::open(&self.sources, addr.ip())?;
         let inbound = self
             .inbound
             .clone()
@@ -254,6 +256,7 @@ impl Tcp {
         Ok(Accepted {
             inbound,
             _opening: opening,
+            _source: source,
             tcp: self,
             stream,
             addr,

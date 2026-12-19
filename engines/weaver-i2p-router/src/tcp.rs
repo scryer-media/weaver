@@ -9,6 +9,7 @@ mod link;
 #[cfg(test)]
 mod pipe;
 pub(crate) mod record;
+mod sources;
 #[cfg(test)]
 pub(crate) mod tests;
 mod traffic;
@@ -23,6 +24,7 @@ use crate::{
     worker,
 };
 use bytes::Bytes;
+pub(crate) use sources::prefix;
 use std::{
     collections::{HashSet, VecDeque},
     future::Future,
@@ -30,7 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use traffic::Meter;
+pub(crate) use traffic::Meter;
 use weaver_i2p_proto::{frame, noise::X25519, ntcp2};
 
 type Result<T> = std::result::Result<T, Error>;
@@ -167,6 +169,9 @@ pub(crate) struct Shared {
     pub(crate) budget: Budget,
     pub(crate) input: Meter,
     pub(crate) output: Meter,
+    /// UDP input before authentication, one per family. It is not
+    /// charged to `input`.
+    pub(crate) udp_handshake: [Meter; 2],
     pub(crate) transit: crate::relay::WireLimit,
 }
 
@@ -183,6 +188,7 @@ pub struct Tcp {
     inbound: Arc<Semaphore>,
     opening: Arc<Semaphore>,
     pub(crate) opening_limit: usize,
+    sources: Arc<Mutex<sources::Sources>>,
     admission: Mutex<Admission>,
     _control: Charge,
 }
@@ -196,6 +202,9 @@ const REPLAYS: usize = PER_SECOND * (138 + 16);
 
 #[derive(Default)]
 struct Admission {
+    /// Until when accepting waits after a transient failure, and the pause
+    /// that set it.
+    accept_pause: Option<(Instant, Duration)>,
     inbound: VecDeque<Instant>,
     starts: VecDeque<Instant>,
     seen: HashSet<[u8; 32]>,
@@ -331,6 +340,10 @@ impl Tcp {
             budget,
             input: Meter::new(env.now(), limits.inbound_kib)?,
             output: Meter::new(env.now(), limits.outbound_kib)?,
+            udp_handshake: [
+                Meter::new(env.now(), Some(crate::udp::HANDSHAKE_KIB))?,
+                Meter::new(env.now(), Some(crate::udp::HANDSHAKE_KIB))?,
+            ],
             transit: crate::relay::WireLimit::new(env.now()),
         });
         Ok(Self {
@@ -346,6 +359,7 @@ impl Tcp {
             inbound: Arc::new(Semaphore::new(usize::from(limits.links) / 2)),
             opening: Arc::new(Semaphore::new((usize::from(limits.links) / 2).clamp(1, 64))),
             opening_limit: (usize::from(limits.links) / 2).clamp(1, 64),
+            sources: Default::default(),
             admission: Mutex::new(Admission::default()),
             _control: control,
         })
@@ -370,7 +384,29 @@ impl Tcp {
         .into_iter()
         .filter(|(limit, starts)| starts.len() >= *limit)
         .filter_map(|(_, starts)| starts.front().map(|at| *at + Duration::from_secs(1)))
+        .chain(admission.accept_pause.map(|(until, _)| until))
         .fold(now, Instant::max)
+    }
+
+    /// A transient accept failure pauses accepting: one second, doubling
+    /// on each further failure up to thirty.
+    pub(crate) fn accept_failed(&self, now: Instant) {
+        if let Ok(mut admission) = self.admission.lock() {
+            let pause = admission
+                .accept_pause
+                .map_or(Duration::from_secs(1), |(_, last)| {
+                    (last * 2).min(Duration::from_secs(30))
+                });
+            admission.accept_pause = Some((now + pause, pause));
+        }
+    }
+
+    /// A link arrived, so the next failure starts the pause again at one
+    /// second.
+    pub(crate) fn accept_succeeded(&self) {
+        if let Ok(mut admission) = self.admission.lock() {
+            admission.accept_pause = None;
+        }
     }
 
     pub fn accepted_bytes(&self) -> u64 {

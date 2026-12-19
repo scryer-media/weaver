@@ -32,6 +32,8 @@ const MAX_ISSUED: usize = 100;
 const MAX_LEARNED: usize = 20;
 const PUNCH_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_PUNCHES: usize = 20;
+// A first agreeing test waits this long for a second through another relay.
+const VOTE_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
 pub enum Error {
@@ -72,6 +74,9 @@ pub struct Peer {
     pub public: [u8; 32],
     pub intro: [u8; 32],
     pub endpoint: Option<SocketAddr>,
+    /// The record was in the directory before the packet that names it.
+    /// A record that arrives with the test it serves cannot vouch for it.
+    pub listed: bool,
 }
 
 /// The remote address is the authenticated, path-validated socket endpoint.
@@ -216,6 +221,8 @@ pub struct Controller {
     intro: Zeroizing<[u8; 32]>,
     status: Status,
     confirmed: Option<SocketAddr>,
+    vote: Option<test_flow::Vote>,
+    vouched: Option<RouterHash>,
     issued: HashMap<u32, (Peer, Instant)>,
     learned: HashMap<RouterHash, (Introducer, Instant)>,
     requested: HashMap<RouterHash, Instant>,
@@ -246,6 +253,8 @@ impl Controller {
             intro: Zeroizing::new(*intro),
             status: Status::Unknown,
             confirmed: None,
+            vote: None,
+            vouched: None,
             issued: HashMap::new(),
             learned: HashMap::new(),
             requested: HashMap::new(),
@@ -263,6 +272,13 @@ impl Controller {
 
     pub(crate) fn take_confirmed(&mut self) -> Option<SocketAddr> {
         self.confirmed.take()
+    }
+
+    /// The third party whose record the last `session` block accepted:
+    /// the initiator of an answered introduction or test, or the helper of
+    /// an agreed test. A refused block vouches for no one.
+    pub(crate) fn take_vouched(&mut self) -> Option<RouterHash> {
+        self.vouched.take()
     }
 
     fn clock(&self, env: &impl Env, generation: Generation) -> Result<Clock> {
@@ -399,6 +415,7 @@ impl Controller {
         other: Option<Peer>,
         local_address: Option<SocketAddr>,
     ) -> Result<Vec<Action>> {
+        self.vouched = None;
         let clock = self.clock(env, generation)?;
         self.established(from)?;
         match block {
@@ -445,7 +462,10 @@ impl Controller {
                     request,
                     local_address,
                 ) {
-                    Ok(actions) => return Ok(actions),
+                    Ok(actions) => {
+                        self.vouched = Some(initiator);
+                        return Ok(actions);
+                    }
                     Err(error) => error,
                 };
                 let code = match error {

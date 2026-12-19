@@ -71,6 +71,29 @@ pub struct Inbound {
     pub bytes: Bytes,
 }
 
+/// What one authenticated packet delivered.
+pub struct Input {
+    pub batch: Vec<Inbound>,
+    /// Set when an ACK in the packet left a message of ours with no
+    /// retries: the owner removes the link for this reason.
+    pub ended: Option<Error>,
+}
+
+impl Input {
+    /// No message was delivered. Says nothing about `ended`.
+    pub fn is_empty(&self) -> bool {
+        self.batch.is_empty()
+    }
+}
+
+impl IntoIterator for Input {
+    type Item = Inbound;
+    type IntoIter = std::vec::IntoIter<Inbound>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.batch.into_iter()
+    }
+}
+
 fn message(bytes: &[u8], wall_ms: u64) -> Result<Message<'_>> {
     let msg = Message::parse(Header::Short, bytes, MAX_MESSAGE).map_err(|_| Error::Message)?;
     if weaver_i2p_proto::i2np::expired(msg.expiration_ms, wall_ms)
@@ -140,6 +163,16 @@ impl Data {
         Ok(())
     }
 
+    /// Returns the limit to one this link held before a reduction, once
+    /// the path that needed the reduction is settled.
+    pub(super) fn restore_limit(&mut self, udp_limit: usize) -> Result<()> {
+        if udp_limit < MIN_UDP {
+            return Err(Error::Limit);
+        }
+        self.limit = udp_limit.min(MAX_UDP);
+        Ok(())
+    }
+
     pub(super) fn probing(&mut self) -> Duration {
         self.send.reduce();
         self.send.rto()
@@ -188,6 +221,8 @@ impl Data {
 
     /// Authenticate the whole packet first. The owner may handle other
     /// blocks only on success, including path changes and token updates.
+    /// A packet that authenticates is used whole: its messages are in the
+    /// result even when its ACK ends the link.
     pub fn input(
         &mut self,
         number: u32,
@@ -195,7 +230,7 @@ impl Data {
         blocks: &[Block<'_>],
         now: Instant,
         wall_ms: u64,
-    ) -> Result<Vec<Inbound>> {
+    ) -> Result<Input> {
         if blocks.len() > packet::MAX_BLOCKS {
             return Err(Error::Block);
         }
@@ -220,6 +255,7 @@ impl Data {
             .accept(number, immediate, eliciting, now, self.send.delay())?;
         self.assembly.expire(now);
         let mut out = Vec::new();
+        let mut ended = None;
         for block in blocks {
             match *block {
                 Block::Ack {
@@ -227,7 +263,12 @@ impl Data {
                     count,
                     ranges,
                 } => {
-                    self.send.acknowledge(through, count, ranges, now)?;
+                    // The packet is already counted as received, so every
+                    // block in it is used before an ACK outcome ends the link.
+                    if let Err(reason) = self.send.acknowledge(through, count, ranges, now, wall_ms)
+                    {
+                        ended.get_or_insert(reason);
+                    }
                 }
                 Block::First(_) | Block::Follow { .. } | Block::I2np(_) => {
                     // A malformed or evicted message cannot suppress another
@@ -239,7 +280,7 @@ impl Data {
                 _ => {}
             }
         }
-        Ok(out)
+        Ok(Input { batch: out, ended })
     }
 
     /// Repeat ACK 0 after an authenticated Session Confirmed retransmit.
@@ -267,6 +308,33 @@ impl Data {
             resent: false,
             number,
             immediate,
+            payload,
+            _charge: charge,
+        })
+    }
+
+    /// The link's last packet: an ACK of what was received, then a
+    /// Termination with `reason`. It elicits no ACK and is never resent.
+    pub fn terminate(&mut self, reason: u8, now: Instant) -> Result<Output> {
+        let charge = self.scratch()?;
+        let received = self.receive.received();
+        let end = packet::encode(&[Block::Termination {
+            received,
+            reason,
+            data: &[],
+        }])
+        .map_err(|_| Error::Block)?;
+        let mut payload = Vec::with_capacity(self.limit - OVERHEAD);
+        let room = (self.limit - OVERHEAD).saturating_sub(end.len());
+        if received > 0 && room >= 8 {
+            self.receive.append(&mut payload, room)?;
+        }
+        payload.extend_from_slice(&end);
+        let number = self.send.issue(now)?;
+        Ok(Output {
+            resent: false,
+            number,
+            immediate: false,
             payload,
             _charge: charge,
         })

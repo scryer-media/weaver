@@ -160,12 +160,18 @@ pub(super) fn local(
 
 /// The Noise static key and the address we actually saw must belong to the
 /// signed identity. A hidden initiator advertises its key without a host.
+/// A router may publish several addresses of one family, so the source
+/// needs to match only one of them: IPv4 exactly, IPv6 by its /64, as a
+/// router may use any address in its prefix as a source. It is refused
+/// only when it publishes hosts of that family and none matches.
 pub(super) fn bind(
     ri: &VerifiedRouterInfo<'_>,
     static_key: &[u8; 32],
     observed: Option<IpAddr>,
 ) -> Result<RouterHash> {
+    let observed = observed.map(|ip| ip.to_canonical());
     let mut matched = false;
+    let (mut published, mut seen) = (false, false);
     for opts in addresses(ri) {
         let Ok(candidate) = key::<32>(opts.get(b"s")) else {
             continue;
@@ -177,8 +183,10 @@ pub(super) fn bind(
             let Ok(ip) = number::<IpAddr>(host) else {
                 continue;
             };
-            if ip.is_ipv4() == actual.is_ipv4() && ip != actual {
-                return Err(Error::Address);
+            let ip = ip.to_canonical();
+            if ip.is_ipv4() == actual.is_ipv4() {
+                published = true;
+                seen |= same_source(ip, actual);
             }
         }
         if candidate != *static_key {
@@ -186,7 +194,17 @@ pub(super) fn bind(
         }
         matched = true;
     }
+    if published && !seen {
+        return Err(Error::Address);
+    }
     matched.then(|| ri.hash()).ok_or(Error::Identity)
+}
+
+fn same_source(published: IpAddr, actual: IpAddr) -> bool {
+    match (published, actual) {
+        (IpAddr::V6(p), IpAddr::V6(a)) => p.octets()[..8] == a.octets()[..8],
+        _ => published == actual,
+    }
 }
 
 #[test]
@@ -255,4 +273,61 @@ fn malformed_ntcp_address_does_not_hide_a_usable_signed_peer() {
         ri.hash()
     );
     assert!(bind(&ri, &[2; 32], Some("192.0.2.2".parse().unwrap())).is_err());
+}
+
+#[test]
+fn an_inbound_source_matching_any_published_address_of_its_family_is_accepted() {
+    use weaver_i2p_proto::record::{LocalAddress, LocalRouterInfo};
+    let key = I2P.encode([2; 32]);
+    let options = |host: &'static [u8]| -> [(&'static [u8], &[u8]); 4] {
+        [
+            (b"host", host),
+            (b"port", b"443"),
+            (b"s", key.as_bytes()),
+            (b"v", b"2"),
+        ]
+    };
+    let published = [
+        options(b"198.51.100.1"),
+        options(b"198.51.100.7"),
+        options(b"2001:db8:1:2::1"),
+    ];
+    let addresses: Vec<_> = published
+        .iter()
+        .zip(1..)
+        .map(|(options, cost)| LocalAddress {
+            cost,
+            transport: b"NTCP2",
+            options,
+        })
+        .collect();
+    let mut buf = [0; ROUTER_INFO_MAX];
+    let wire = LocalRouterInfo {
+        encryption_key: &[5; 32],
+        padding: &[6; 32],
+        published_ms: 1000,
+        addresses: &addresses,
+        options: &[(b"netId", b"77")],
+    }
+    .sign(&[7; 32], &mut buf)
+    .unwrap();
+    let ri = signed(wire, 77, 1000).unwrap();
+    let check = |ip: &str| bind(&ri, &[2; 32], Some(ip.parse().unwrap()));
+    for accepted in [
+        "198.51.100.1",
+        "198.51.100.7",
+        "::ffff:198.51.100.7",
+        "2001:db8:1:2::1",
+        "2001:db8:1:2:aaaa::99",
+    ] {
+        assert_eq!(check(accepted).unwrap(), ri.hash(), "{accepted}");
+    }
+    for refused in ["198.51.100.2", "2001:db8:1:3::1"] {
+        assert!(matches!(check(refused), Err(Error::Address)), "{refused}");
+    }
+    // The static key is still checked against every address.
+    assert!(matches!(
+        bind(&ri, &[3; 32], Some("198.51.100.7".parse().unwrap())),
+        Err(Error::Identity)
+    ));
 }

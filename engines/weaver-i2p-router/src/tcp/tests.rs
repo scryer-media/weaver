@@ -6,7 +6,7 @@ use super::*;
 use crate::{AddressSource, FamilyCaps, sim::Simulation};
 use base64::Engine;
 use frame::Block;
-use std::{net::SocketAddr, time::SystemTime};
+use std::{io, net::SocketAddr, time::SystemTime};
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType},
     record::{LocalAddress, LocalRouterInfo},
@@ -512,4 +512,121 @@ async fn early_data_and_replayed_request_are_rejected_before_reply() {
         }
         assert_eq!(tcp.sent_bytes(), 0);
     }
+}
+
+#[tokio::test]
+async fn one_source_cannot_hold_every_inbound_handshake() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let mut env = sim.env(31);
+    let addr = "10.0.0.2:1200".parse().unwrap();
+    let server = Arc::new(sim.router(
+        addr,
+        ROUTE,
+        FamilyCaps {
+            udp_payload_max: None,
+            inbound: Some((addr, AddressSource::Forwarded)),
+        },
+    ));
+    let client = |host: &str| {
+        sim.router(
+            host.parse().unwrap(),
+            ROUTE,
+            FamilyCaps {
+                udp_payload_max: None,
+                inbound: None,
+            },
+        )
+    };
+    let (one, neighbour, third, elsewhere) = (
+        client("10.0.0.1:1000"),
+        client("10.0.0.3:1000"),
+        client("10.0.0.4:1000"),
+        client("10.0.9.1:1000"),
+    );
+    let (wire, key) = identity(&mut env, Some(addr));
+    let tcp = Tcp::new(
+        server,
+        ROUTE,
+        &env,
+        Budget::new(64).unwrap(),
+        Limits::default(),
+        wire,
+        key,
+    )
+    .await
+    .unwrap();
+    let listener = tcp.listen().await.unwrap();
+    let mut open = Vec::new();
+    let mut streams = Vec::new();
+    for (net, admitted) in [
+        (&one, true),
+        (&one, true),
+        (&one, false),
+        (&neighbour, true),
+        (&neighbour, true),
+        // The /24 already holds four.
+        (&third, false),
+        (&elsewhere, true),
+    ] {
+        streams.push(net.connect(addr).await.unwrap().value);
+        match listener.accept(&env).await {
+            Ok(accepted) => {
+                assert!(admitted);
+                open.push(accepted);
+            }
+            Err(error) => {
+                assert!(!admitted);
+                assert!(matches!(error, Error::Busy));
+            }
+        }
+    }
+    // A finished handshake frees its source's place.
+    open.remove(0);
+    streams.push(one.connect(addr).await.unwrap().value);
+    assert!(listener.accept(&env).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_transient_accept_failure_pauses_accepting_and_keeps_the_listener() {
+    use crate::ports::net::AcceptFailure;
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let mut env = sim.env(32);
+    let addr = "10.0.0.2:1200".parse().unwrap();
+    let server = Arc::new(sim.router(
+        addr,
+        ROUTE,
+        FamilyCaps {
+            udp_payload_max: None,
+            inbound: Some((addr, AddressSource::Forwarded)),
+        },
+    ));
+    let (wire, key) = identity(&mut env, Some(addr));
+    let tcp = Tcp::new(
+        server,
+        ROUTE,
+        &env,
+        Budget::new(64).unwrap(),
+        Limits::default(),
+        wire,
+        key,
+    )
+    .await
+    .unwrap();
+    let limit = io::Error::new(io::ErrorKind::WouldBlock, "router socket limit reached");
+    let transient = <dyn crate::Listener>::transient(limit);
+    assert_eq!(transient.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(AcceptFailure::of(&transient), AcceptFailure::Transient);
+    let revoked = io::Error::from(io::ErrorKind::NetworkDown);
+    assert_eq!(AcceptFailure::of(&revoked), AcceptFailure::Final);
+    let now = env.now();
+    assert_eq!(tcp.next_accept(now), now);
+    // Each further failure doubles the pause, up to thirty seconds.
+    for pause in [1, 2, 4, 8, 16, 30, 30] {
+        tcp.accept_failed(now);
+        assert_eq!(tcp.next_accept(now), now + Duration::from_secs(pause));
+    }
+    tcp.accept_succeeded();
+    assert_eq!(tcp.next_accept(now), now);
+    tcp.accept_failed(now);
+    assert_eq!(tcp.next_accept(now), now + Duration::from_secs(1));
 }

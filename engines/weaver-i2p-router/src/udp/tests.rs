@@ -40,10 +40,10 @@ fn address(host: u8) -> SocketAddr {
     SocketAddr::from(([10, 77, 191, host], 19555))
 }
 
-fn caps(host: u8, max: u16, inbound: bool) -> FamilyCaps {
+fn caps(addr: SocketAddr, max: u16, inbound: bool) -> FamilyCaps {
     FamilyCaps {
         udp_payload_max: Some(max),
-        inbound: inbound.then_some((address(host), AddressSource::Forwarded)),
+        inbound: inbound.then_some((addr, AddressSource::Forwarded)),
     }
 }
 
@@ -52,6 +52,8 @@ struct Fault {
     fail_send: AtomicBool,
     fail_recv: AtomicBool,
     inject: AtomicBool,
+    // Precede every batch with a forged copy of its first datagram.
+    forge: AtomicBool,
     rebind: AtomicBool,
     size: AtomicUsize,
 }
@@ -98,7 +100,7 @@ impl Datagrams for FaultSocket {
             }
             return self.0.poll_send(cx, &mapped);
         }
-        if !self.1.inject.swap(false, Ordering::Relaxed) {
+        if !self.1.inject.swap(false, Ordering::Relaxed) && !self.1.forge.load(Ordering::Relaxed) {
             return self.0.poll_send(cx, batch);
         }
         let packet = batch[0];
@@ -206,13 +208,24 @@ impl Node {
     }
 
     async fn seeded(sim: &Simulation, host: u8, max: u16, public: bool, seed: u64) -> Self {
+        Self::at(sim, address(host), max, public, host != 1, seed).await
+    }
+
+    async fn at(
+        sim: &Simulation,
+        addr: SocketAddr,
+        max: u16,
+        public: bool,
+        inbound: bool,
+        seed: u64,
+    ) -> Self {
         let mut env = sim.env(seed);
         let net = Arc::new(Network {
-            net: sim.router(address(host), KEY, caps(host, max, host != 1)),
+            net: sim.router(addr, KEY, caps(addr, max, inbound)),
             fault: Arc::default(),
         });
         let (signed, tcp, keys) = if public {
-            published(&mut env, address(host))
+            published(&mut env, addr)
         } else {
             test_identity(&mut env, &net.capabilities().borrow())
         };
@@ -379,6 +392,303 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
 }
 
 #[tokio::test]
+async fn unauthenticated_datagrams_leave_an_outbound_handshake_waiting() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
+    b.hub.allow_incoming(true);
+    // Each Retry and SessionCreated reaches the initiator first as a copy
+    // with a corrupted header, from the responder's own endpoint.
+    b.net.fault.forge.store(true, Ordering::Relaxed);
+    let opening = a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    assert_eq!(left, opening);
+    assert_eq!(a.hub.id(b.info.hash()), Some(left));
+    assert_eq!(b.hub.id(a.info.hash()), Some(right));
+}
+
+#[tokio::test]
+async fn a_received_termination_is_answered_with_termination_received() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    b.hub
+        .control(
+            &b.env,
+            right,
+            &[Block::Termination {
+                received: 0,
+                reason: 0,
+                data: &[],
+            }],
+        )
+        .unwrap();
+    b.hub.flush(&b.env).await.unwrap();
+    assert!(
+        matches!(a.hub.next(&mut a.env).await, Ok(Event::Ended { id, reason: Error::Closed(0) }) if id == left)
+    );
+    a.hub.flush(&a.env).await.unwrap();
+    assert!(
+        matches!(b.hub.next(&mut b.env).await, Ok(Event::Ended { id, reason: Error::Closed(1) }) if id == right)
+    );
+    // "Termination received" is not answered.
+    b.hub.flush(&b.env).await.unwrap();
+    assert!(a.hub.id(b.info.hash()).is_none());
+    assert!(b.hub.id(a.info.hash()).is_none());
+}
+
+#[tokio::test]
+async fn routers_at_the_smallest_ip_mtu_complete_a_handshake_and_publish_it() {
+    let sim = world();
+    // An IPv4 path with an IP MTU of 1280 carries 1252-byte payloads; the
+    // simulation drops any datagram larger than that.
+    let mut a = Node::new(&sim, 1, 1252, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1252, true).await.open().await;
+    let published =
+        record::endpoint(&b.info, Limit::route(Family::V4, 1252).unwrap(), None).unwrap();
+    assert_eq!(published.limit.mtu(), 1280);
+    assert_eq!(published.target.version, 3);
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((left, _), (right, peer)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    assert_eq!(peer.unwrap().hash(), a.info.hash());
+    let bytes = message(&b.env, 7);
+    b.hub
+        .writable(right)
+        .unwrap()
+        .queue(&b.env, bytes.clone())
+        .unwrap();
+    b.hub.flush(&b.env).await.unwrap();
+    a.message(left, &bytes).await;
+}
+
+#[tokio::test]
+async fn a_new_token_in_session_created_is_held_for_the_next_session() {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    // b answers by hand, as a peer that puts its New Token in Session
+    // Created rather than after Session Confirmed.
+    let b = Node::new(&sim, 2, 1472, true).await;
+    let mut socket = Socket::open(&b.tcp, Family::V4).await.unwrap().unwrap();
+    let target = record::endpoint(&b.info, Limit::route(Family::V4, 1472).unwrap(), None)
+        .unwrap()
+        .target;
+    let sec = || (tcp::wall(&b.env).unwrap() / 1000) as u32;
+    async fn read(socket: &mut Socket, env: &SimEnv) -> Vec<u8> {
+        let mut got = Vec::new();
+        socket
+            .receive(env, |_, wire, _| {
+                if got.is_empty() {
+                    got = wire.to_vec();
+                }
+                Some(Gate::Handshake)
+            })
+            .await
+            .unwrap();
+        got
+    }
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let script = async {
+        let wire = read(&mut socket, &b.env).await;
+        let initial = hs::Initial::parse(&wire, &target).unwrap();
+        assert!(initial.ephemeral().is_none());
+        let body = packet::encode(&[Block::DateTime(sec()), Block::Address(address(1))]).unwrap();
+        let retry = initial.retry(5, 77, &body).unwrap();
+        let to = address(1);
+        socket
+            .send(
+                &b.env,
+                &[Outgoing {
+                    to,
+                    payload: &retry,
+                }],
+            )
+            .await
+            .unwrap();
+        let wire = read(&mut socket, &b.env).await;
+        let initial = hs::Initial::parse(&wire, &target).unwrap();
+        let (reply, _) = initial.accept(&b.keys.0, 77, u64::from(sec())).unwrap();
+        let body = packet::encode(&[
+            Block::DateTime(sec()),
+            Block::Address(address(1)),
+            Block::NewToken {
+                expires: sec() + 3000,
+                token: 0x5eed,
+            },
+        ])
+        .unwrap();
+        let (_, created) = reply.created(6, &[9; 32], &body).unwrap();
+        socket
+            .send(
+                &b.env,
+                &[Outgoing {
+                    to,
+                    payload: &created,
+                }],
+            )
+            .await
+            .unwrap();
+        // Session Confirmed shows a accepted Session Created.
+        read(&mut socket, &b.env).await
+    };
+    assert_eq!(a.hub.held(), 0);
+    tokio::select! {
+        biased;
+        _ = a.connected() => unreachable!("b never acknowledges Session Confirmed"),
+        confirmed = script => assert!(!confirmed.is_empty()),
+    }
+    assert_eq!(a.hub.held(), 1);
+}
+
+#[tokio::test]
+async fn a_new_token_from_the_last_session_skips_the_token_request() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    // b's New Token reaches a ahead of b's message.
+    let bytes = message(&b.env, 5);
+    b.hub
+        .writable(right)
+        .unwrap()
+        .queue(&b.env, bytes.clone())
+        .unwrap();
+    b.hub.flush(&b.env).await.unwrap();
+    a.message(left, &bytes).await;
+    a.hub.shutdown(&a.env).await.unwrap();
+    assert!(matches!(
+        a.hub.next(&mut a.env).await,
+        Ok(Event::Ended { .. })
+    ));
+    assert!(matches!(
+        b.hub.next(&mut b.env).await,
+        Ok(Event::Ended { .. })
+    ));
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    a.hub.flush(&a.env).await.unwrap();
+    // The first datagram is a Session Request that b admits for key
+    // agreement: no Token Request, no Retry.
+    b.hub.admit_one(&mut b.env, address(1)).await;
+    let ((_, _), (_, peer)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    assert_eq!(peer.unwrap().hash(), a.info.hash());
+}
+
+#[tokio::test]
+async fn handshake_input_has_its_own_meter_and_never_spends_the_session_meter() {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1360, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+    let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    // One datagram per message, so a's window never waits on an ACK.
+    let small = |env: &SimEnv, id: u32| -> Bytes {
+        let mut payload = 96u32.to_be_bytes().to_vec();
+        payload.resize(100, id as u8);
+        Message {
+            kind: MessageType::Data,
+            id,
+            payload: &payload,
+            expiration_ms: tcp::wall(env).unwrap() + 60_000,
+        }
+        .encode(Header::Short, 65535)
+        .unwrap()
+        .into()
+    };
+    // Take a's New Token first, so b reads only what a sends below.
+    let first = small(&a.env, 39);
+    a.hub
+        .writable(left)
+        .unwrap()
+        .queue(&a.env, first.clone())
+        .unwrap();
+    a.hub.flush(&a.env).await.unwrap();
+    b.message(right, &first).await;
+    let target = record::endpoint(&b.info, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
+    let request = |n| {
+        let body =
+            packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 32])]).unwrap();
+        Bytes::from(
+            hs::token_request(
+                &target.target,
+                hs::Ids {
+                    local: 2,
+                    remote: 3,
+                },
+                n,
+                &body,
+            )
+            .unwrap(),
+        )
+    };
+    let (ours, theirs) = (
+        b.hub.link(right).unwrap().shared.clone(),
+        a.hub.link(left).unwrap().shared.clone(),
+    );
+    let handshake = &ours.udp_handshake[0];
+    for (n, admitted) in [(1, true), (2, false)] {
+        if !admitted {
+            // Exhaust the handshake allowance.
+            handshake.spent(b.env.now(), 1 << 30);
+        }
+        let wire = request(n);
+        let len = wire.len() as u64;
+        c.hub.probe(address(2), wire).unwrap();
+        c.hub.flush(&c.env).await.unwrap();
+        let (session, before, sent, dropped) = (
+            ours.input.bytes.load(Ordering::Relaxed),
+            handshake.bytes.load(Ordering::Relaxed),
+            theirs.output.bytes.load(Ordering::Relaxed),
+            b.hub.discarded_bytes(),
+        );
+        // c's request reaches b ahead of a's message.
+        let bytes = small(&a.env, 40 + n);
+        a.hub
+            .writable(left)
+            .unwrap()
+            .queue(&a.env, bytes.clone())
+            .unwrap();
+        a.hub.flush(&a.env).await.unwrap();
+        b.message(right, &bytes).await;
+        assert_eq!(
+            ours.input.bytes.load(Ordering::Relaxed) - session,
+            theirs.output.bytes.load(Ordering::Relaxed) - sent
+        );
+        let charged = handshake.bytes.load(Ordering::Relaxed) - before;
+        assert_eq!(charged, if admitted { len } else { 0 });
+        assert_eq!(
+            b.hub.discarded_bytes() - dropped,
+            if admitted { 0 } else { len }
+        );
+    }
+}
+
+#[tokio::test]
+async fn shutdown_tells_every_peer_the_router_stopped() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    a.hub.shutdown(&a.env).await.unwrap();
+    assert!(
+        matches!(a.hub.next(&mut a.env).await, Ok(Event::Ended { id, reason: Error::Shutdown }) if id == left)
+    );
+    assert!(
+        matches!(b.hub.next(&mut b.env).await, Ok(Event::Ended { id, reason: Error::Closed(3) }) if id == right)
+    );
+}
+
+#[tokio::test]
 async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traffic() {
     let sim = world();
     let mut a = Node::new(&sim, 1, 1280, false).await.open().await;
@@ -405,7 +715,7 @@ async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traf
         .queue(&a.env, message(&a.env, 3))
         .unwrap();
     a.net.net.change(None);
-    a.net.net.change(Some((KEY, caps(1, 1280, false))));
+    a.net.net.change(Some((KEY, caps(address(1), 1280, false))));
     assert!(matches!(a.hub.flush(&a.env).await, Err(Error::Route)));
     assert!(matches!(a.hub.link(left), Err(Error::Route)));
     assert!(matches!(a.hub.writable(left), Err(Error::Route)));
@@ -431,7 +741,7 @@ async fn terminal_datagram_errors_release_the_binding_and_require_a_new_socket()
     ));
     b.net.fault.fail_recv.store(true, Ordering::Relaxed);
     assert!(matches!(
-        rx.receive(&b.env, |_, _| true).await,
+        rx.receive(&b.env, |_, _, _| Some(Gate::Session)).await,
         Err(Error::Socket)
     ));
     assert_eq!(a.net.net.bindings().udp, 0);
@@ -440,7 +750,7 @@ async fn terminal_datagram_errors_release_the_binding_and_require_a_new_socket()
     let mut tx = Socket::open(&a.tcp, Family::V4).await.unwrap().unwrap();
     let mut rx = Socket::open(&b.tcp, Family::V4).await.unwrap().unwrap();
     assert_eq!(tx.generation(), generation);
-    let (read, write) = tokio::join!(biased; rx.receive(&b.env,|from,bytes|from==address(1) && bytes==packet.payload),tx.send(&a.env,std::slice::from_ref(&packet)));
+    let (read, write) = tokio::join!(biased; rx.receive(&b.env,|from,bytes,_|(from==address(1) && bytes==packet.payload).then_some(Gate::Session)),tx.send(&a.env,std::slice::from_ref(&packet)));
     assert_eq!(write.unwrap(), 1);
     assert_eq!(read.unwrap(), 1);
     assert_eq!(a.tcp.sent_bytes(), 40);
@@ -479,9 +789,9 @@ async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revoca
     assert_eq!(a.tcp.sent_bytes(), 1320);
     assert_eq!(
         receiver
-            .receive(&b.env, |from, wire| {
+            .receive(&b.env, |from, wire, _| {
                 assert_eq!(from, address(1));
-                wire == valid.payload
+                (wire == valid.payload).then_some(Gate::Session)
             })
             .await
             .unwrap(),
@@ -498,7 +808,7 @@ async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revoca
     }
     let signal = Arc::new(Signal(AtomicBool::new(false)));
     let waker = Waker::from(signal.clone());
-    let mut waiting = std::pin::pin!(receiver.receive(&b.env, |_, _| true));
+    let mut waiting = std::pin::pin!(receiver.receive(&b.env, |_, _, _| Some(Gate::Session)));
     assert!(
         waiting
             .as_mut()
@@ -514,7 +824,8 @@ async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revoca
 #[tokio::test]
 async fn subminimum_payload_and_missing_family_never_open_udp() {
     let sim = world();
-    let a = Node::new(&sim, 1, 1279, false).await;
+    // 1251 bytes is an IPv4 IP MTU of 1279.
+    let a = Node::new(&sim, 1, 1251, false).await;
     for family in [Family::V4, Family::V6] {
         assert!(Socket::open(&a.tcp, family).await.unwrap().is_none());
     }
@@ -524,7 +835,14 @@ async fn subminimum_payload_and_missing_family_never_open_udp() {
 #[test]
 fn mtu_and_negotiation_boundaries_include_the_correct_headers() {
     for (family, overhead) in [(Family::V4, 28), (Family::V6, 48)] {
-        assert!(Limit::route(family, 1279).is_none());
+        // The floor is an IP MTU of 1280, headers included.
+        assert!(Limit::route(family, (1279 - overhead) as u16).is_none());
+        assert_eq!(
+            Limit::route(family, (1280 - overhead) as u16)
+                .unwrap()
+                .mtu(),
+            1280
+        );
         let max = Limit::route(family, u16::MAX).unwrap();
         assert_eq!(max.mtu(), 1500);
         assert_eq!(max.bytes(), 1500 - overhead);
@@ -538,7 +856,7 @@ fn mtu_and_negotiation_boundaries_include_the_correct_headers() {
 }
 
 #[tokio::test]
-async fn repeated_challenges_leave_room_for_a_new_source_without_amplification() {
+async fn repeated_challenges_from_one_prefix_leave_room_for_another_without_amplification() {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};
     let sim = world();
     let mut listener = Node::new(&sim, 2, 1360, true).await.open().await;
@@ -577,7 +895,12 @@ async fn repeated_challenges_leave_room_for_a_new_source_without_amplification()
         peer.hub.flush(&peer.env).await.unwrap();
         sources.push(peer);
     }
-    let mut fresh = Node::new(&sim, 1, 1360, false).await.open().await;
+    // A source outside the busy /24 still gets its Retry.
+    let elsewhere = SocketAddr::from(([10, 77, 192, 1], 19555));
+    let mut fresh = Node::at(&sim, elsewhere, 1360, false, false, 1)
+        .await
+        .open()
+        .await;
     let id = fresh
         .hub
         .connect(&mut fresh.env, &listener.info, None)
@@ -587,13 +910,14 @@ async fn repeated_challenges_leave_room_for_a_new_source_without_amplification()
         tokio::try_join!(fresh.connected(), listener.connected()).unwrap();
     assert_eq!(opened, id);
     assert_eq!(peer.unwrap().hash(), fresh.info.hash());
+    assert_eq!(listener.hub.grants(), 0);
     assert_eq!(short.net.net.queued().udp, 0);
     assert_eq!(
         sources
             .iter()
             .map(|p| p.net.net.queued().udp)
             .sum::<usize>(),
-        13
+        usize::from(session::PREFIX_PER_SECOND)
     );
 }
 
@@ -637,6 +961,16 @@ async fn cancelled_queued_verification_resumes_while_established_links_make_prog
     b.hub.allow_incoming(true);
     a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
     let ((sender, _), (receiver, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    // Take the New Token a sends once its session is installed, so the
+    // next datagram b reads is c's request.
+    let first = message(&a.env, 90);
+    a.hub
+        .writable(sender)
+        .unwrap()
+        .queue(&a.env, first.clone())
+        .unwrap();
+    a.hub.flush(&a.env).await.unwrap();
+    b.message(receiver, &first).await;
     b.hub.grant(&b.env, address(3), 77).unwrap();
     c.hub
         .connect(&mut c.env, &b.info, Some((address(2), 77)))
@@ -752,7 +1086,7 @@ async fn authenticated_rebind_replaces_old_endpoint_then_idles_out() {
 }
 
 #[tokio::test]
-async fn authenticated_migration_requires_path_echo_and_reduces_pmtu() {
+async fn authenticated_migration_requires_path_echo_and_lowers_pmtu_until_validated() {
     let sim = world();
     let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
     let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
@@ -778,6 +1112,8 @@ async fn authenticated_migration_requires_path_echo_and_reduces_pmtu() {
     pump(&mut a);
     pump(&mut b);
     assert_eq!(b.hub.link(right).unwrap().remote(), address(3));
+    // The validated path carries the link's own limit again.
+    assert_eq!(b.hub.link(right).unwrap().limit().mtu(), 1500);
     b.hub
         .control(&b.env, right, &[Block::RelayTagRequest])
         .unwrap();

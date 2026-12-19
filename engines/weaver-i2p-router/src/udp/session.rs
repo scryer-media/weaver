@@ -18,9 +18,15 @@ use weaver_i2p_proto::{
 use zeroize::Zeroizing;
 
 mod establish;
+mod tokens;
 use crate::timers;
+#[cfg(test)]
+pub(super) use tokens::PREFIX_PER_SECOND;
 
 const IDLE: Duration = Duration::from_secs(165);
+/// A New Token is sent at installation and again before the last one
+/// can expire, since a session can outlive a token.
+const REISSUE: Duration = Duration::from_secs(25 * 60);
 
 fn wall(env: &impl Env) -> Result<u64> {
     env.wall_millis().ok_or(Error::Expired)
@@ -45,6 +51,8 @@ pub enum Event {
 
 struct Path {
     candidate: SocketAddr,
+    /// The link's limit before validation lowered it to the minimum.
+    restore: Limit,
     challenge: [u8; 16],
     next: Instant,
     wait: Duration,
@@ -69,6 +77,8 @@ pub struct Link {
     timer: Option<u32>,
     ready: Option<u32>,
     blocked: bool,
+    // When the peer is next sent a New Token for its endpoint.
+    token_at: Instant,
     _charge: Charge,
 }
 
@@ -117,7 +127,7 @@ impl Link {
         now: Instant,
     ) {
         if self.path.as_ref().is_some_and(|p| p.expires <= now) {
-            self.path = None;
+            self.end_path();
         }
         if let Some(path) = &self.path
             && blocks
@@ -128,11 +138,11 @@ impl Link {
                 self.data.changed_ip();
             }
             self.endpoint.addr = path.candidate;
-            self.path = None;
+            self.end_path();
             return;
         }
         if self.remote() == from {
-            self.path = None;
+            self.end_path();
             return;
         }
         let rto = self.data.probing();
@@ -143,9 +153,10 @@ impl Link {
             if self.data.reduce_limit(limit.bytes()).is_err() {
                 return;
             }
-            self.endpoint.limit = limit;
+            let restore = std::mem::replace(&mut self.endpoint.limit, limit);
             self.path = Some(Path {
                 candidate: from,
+                restore,
                 challenge: random(env),
                 next: now,
                 wait: rto,
@@ -153,12 +164,22 @@ impl Link {
             });
         }
     }
+    /// Ends a path attempt, validated or not. Either way the link now
+    /// runs on a proven path, so the limit it had before returns.
+    fn end_path(&mut self) {
+        let Some(path) = self.path.take() else {
+            return;
+        };
+        if self.data.restore_limit(path.restore.bytes()).is_ok() {
+            self.endpoint.limit = path.restore;
+        }
+    }
     fn challenge(&mut self, now: Instant) -> Result<Option<Wire>> {
         let Some(path) = self.path.as_mut() else {
             return Ok(None);
         };
         if now >= path.expires {
-            self.path = None;
+            self.end_path();
             return Ok(None);
         }
         if path.next > now {
@@ -269,6 +290,7 @@ struct Core {
     out: VecDeque<Wire>,
     events: VecDeque<Event>,
     admission: establish::Admission,
+    held: tokens::Held,
     accept: bool,
     probes: bool,
 }
@@ -322,6 +344,7 @@ impl Hub {
             out: VecDeque::new(),
             events: VecDeque::new(),
             admission: Default::default(),
+            held: Default::default(),
             accept: false,
             probes: false,
         };
@@ -377,8 +400,47 @@ impl Hub {
     pub(crate) fn discard(&self, bytes: usize) {
         self.core.shared.metrics.discard(bytes);
     }
-    pub(crate) fn reject(&mut self, id: u64) {
-        self.core.remove(id, Error::Full);
+    /// Our published endpoint changed. Tokens peers issued to the old
+    /// one are no longer valid.
+    #[cfg(test)]
+    pub(super) fn grants(&self) -> usize {
+        self.core.admission.grants()
+    }
+    /// New Tokens this router holds for its next sessions.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> usize {
+        self.core.held.len()
+    }
+    pub(crate) fn address_changed(&mut self) {
+        self.core.held.clear();
+    }
+    pub(crate) fn reject(&mut self, env: &impl Env, id: u64) {
+        self.core.remove(id, Error::Full, env.now());
+    }
+    /// Ends every link for router shutdown: each peer is sent a
+    /// Termination with reason "router shutdown" before this returns.
+    pub async fn shutdown(&mut self, env: &impl Env) -> Result<()> {
+        self.check_route()?;
+        let now = env.now();
+        let ids: Vec<u64> = self.core.links.keys().copied().collect();
+        for id in ids {
+            self.core.remove(id, Error::Shutdown, now);
+        }
+        while !self.core.out.is_empty() {
+            let batch: Vec<_> = self
+                .core
+                .out
+                .iter()
+                .take(BATCH)
+                .map(|(to, bytes)| Outgoing {
+                    to: *to,
+                    payload: bytes,
+                })
+                .collect();
+            let n = self.socket.send(env, &batch).await?;
+            self.core.out.drain(..n);
+        }
+        Ok(())
     }
     pub fn next_deadline(&self) -> Option<Instant> {
         self.core
@@ -484,6 +546,10 @@ impl Hub {
             }
             turns += 1;
             self.check_route()?;
+            self.core
+                .admission
+                .minter
+                .rotate(env, establish::seconds(env)?);
             for _ in 0..4 {
                 if !self.core.events.is_empty() {
                     break;
@@ -549,14 +615,24 @@ impl Hub {
             let core = &mut self.core;
             let inbox = &mut self.inbox;
             let intro = &self.local.target.intro;
-            self.socket.deliver(count, env.now(), |addr, wire| {
+            self.socket.deliver(count, env.now(), |addr, wire, gates| {
                 let Ok(id) = packet::destination(wire, intro) else {
-                    return false;
+                    return None;
                 };
                 let now = env.now();
+                // A datagram for an established session is recognised
+                // first and only ever charged to the session meter.
                 if core.links.contains_key(&id) {
-                    let Ok(ms) = wall(env) else { return false };
-                    return core.input(id, addr, wire, now, ms, env);
+                    if !gates.open(Gate::Session) {
+                        return None;
+                    }
+                    let Ok(ms) = wall(env) else { return None };
+                    return core
+                        .input(id, addr, wire, now, ms, env)
+                        .then_some(Gate::Session);
+                }
+                if !gates.open(Gate::Handshake) {
+                    return None;
                 }
                 let pending = core.flights.get(&addr).is_some_and(|f| match &f.state {
                     Stage::Token(peer) | Stage::Created(peer, ..) => {
@@ -572,9 +648,9 @@ impl Hub {
                         || hs::Initial::parse(wire, &self.local.target).is_ok());
                 if pending || fresh {
                     inbox.push_back((addr, Bytes::copy_from_slice(wire)));
-                    return true;
+                    return Some(Gate::Handshake);
                 }
-                false
+                None
             });
         }
     }
@@ -639,8 +715,17 @@ impl Core {
         None
     }
 
-    fn remove(&mut self, id: u64, reason: Error) {
-        if let Some(link) = self.links.remove(&id) {
+    /// The peer is told with a Termination unless the link ended by its
+    /// own "termination received" or the route is gone.
+    fn remove(&mut self, id: u64, reason: Error, now: Instant) {
+        if let Some(mut link) = self.links.remove(&id) {
+            if let Some(code) = reason.termination()
+                && self.shared.route.check().is_ok()
+                && let Ok(item) = link.data.terminate(code, now)
+                && let Ok(wire) = link.seal(item)
+            {
+                self.out.push_back((link.remote(), wire));
+            }
             self.peers.remove(&link.peer());
             self.ready.rounds.release(link.ready);
             self.timers.release(link.timer);
@@ -675,9 +760,9 @@ impl Core {
         if msg.dest != id {
             return false;
         }
-        let Ok(batch) = link
-            .data
-            .input(msg.number, msg.immediate, &msg.blocks, now, ms)
+        let Ok(data::Input { batch, ended }) =
+            link.data
+                .input(msg.number, msg.immediate, &msg.blocks, now, ms)
         else {
             return false;
         };
@@ -691,7 +776,10 @@ impl Core {
         if !batch.is_empty() {
             self.events.push_back(Event::Messages { id, batch });
         }
-        self.controls(id, from, &msg.blocks, msg.payload, now);
+        self.controls(id, from, &msg.blocks, msg.payload, now, ms);
+        if let Some(reason) = ended {
+            self.remove(id, reason.into(), now);
+        }
         true
     }
     fn controls(
@@ -701,6 +789,7 @@ impl Core {
         blocks: &[Block<'_>],
         payload: &[u8],
         now: Instant,
+        ms: u64,
     ) {
         let Some(link) = self.links.get_mut(&id) else {
             return;
@@ -710,7 +799,7 @@ impl Core {
         for block in blocks {
             match *block {
                 Block::Termination { reason, .. } => {
-                    self.remove(id, Error::Closed(reason));
+                    self.remove(id, Error::Closed(reason), now);
                     return;
                 }
                 Block::PathChallenge(bytes) if !echoed && self.out.len() < BATCH => {
@@ -720,6 +809,10 @@ impl Core {
                     {
                         self.out.push_back((from, wire));
                     }
+                }
+                Block::NewToken { expires, token } if from == link.remote() => {
+                    self.held
+                        .insert(link.peer(), from, token, expires, (ms / 1000) as u32);
                 }
                 Block::RelayRequest(_)
                 | Block::RelayIntro { .. }
@@ -757,7 +850,29 @@ impl Core {
             self.ready.rounds.release(link.ready.take());
             self.timers.cancel(link.timer);
             if now >= link.idle {
-                self.remove(id, Error::Idle);
+                self.remove(id, Error::Idle, now);
+                continue;
+            }
+            if now >= link.token_at
+                && let Some((token, expires)) = self.admission.minter.mint(
+                    tokens::Kind::Session,
+                    link.remote(),
+                    (ms / 1000) as u32,
+                )
+            {
+                link.token_at = now + REISSUE;
+                let sent = link
+                    .data
+                    .control(&[Block::NewToken { expires, token }], now)
+                    .map_err(Error::from)
+                    .and_then(|item| link.seal(item));
+                match sent {
+                    Ok(wire) => {
+                        self.out.push_back((link.remote(), wire));
+                        self.ready.insert(&mut link.ready, id);
+                    }
+                    Err(error) => self.remove(id, error, now),
+                }
                 continue;
             }
             match link.challenge(now) {
@@ -768,7 +883,7 @@ impl Core {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.remove(id, error);
+                    self.remove(id, error, now);
                     continue;
                 }
             }
@@ -784,7 +899,7 @@ impl Core {
                         self.out.push_back((link.remote(), wire));
                         self.ready.insert(&mut link.ready, id);
                     }
-                    Err(reason) => self.remove(id, reason),
+                    Err(reason) => self.remove(id, reason, now),
                 },
                 Ok(None) => {
                     let due = link
@@ -792,9 +907,10 @@ impl Core {
                         .next_deadline()
                         .map_or(link.idle, |t| t.min(link.idle));
                     let due = link.path.as_ref().map_or(due, |p| due.min(p.next));
+                    let due = due.min(link.token_at);
                     self.timers.set(&mut link.timer, due, id);
                 }
-                Err(e) => self.remove(id, e.into()),
+                Err(e) => self.remove(id, e.into(), now),
             }
         }
         Ok(())

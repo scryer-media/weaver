@@ -625,7 +625,10 @@ async fn udp_receive_yields_after_refusals_and_preserves_the_prefix() {
 
 #[tokio::test]
 async fn route_limits_and_address_checks_apply_to_control_too() {
-    assert_eq!(payload(Family::V6, 1327), None);
+    assert_eq!(payload(Family::V6, 1279), None);
+    assert_eq!(payload(Family::V6, 1280), Some(1232));
+    assert_eq!(payload(Family::V4, 1279), None);
+    assert_eq!(payload(Family::V4, 1280), Some(1252));
     assert_eq!(payload(Family::V6, 1328), Some(1280));
     assert_eq!(payload(Family::V4, 1360), Some(1332));
     let (sockets, wire) = fixture(1332);
@@ -736,7 +739,8 @@ impl std::task::Wake for Signal {
 async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connect() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     #[derive(Clone, Default)]
-    struct Fixed(Arc<Mutex<VecDeque<Dialed>>>);
+    // None is an arrival that failed.
+    struct Fixed(Arc<Mutex<VecDeque<Option<Dialed>>>>);
     #[async_trait::async_trait]
     impl InboundListener for Fixed {
         fn local_addr(&self) -> SocketAddr {
@@ -744,7 +748,7 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
         }
         async fn accept(&self) -> Result<Dialed, TunnelError> {
             if let Some(dialed) = self.0.lock().unwrap().pop_front() {
-                return Ok(dialed);
+                return dialed.ok_or_else(|| TunnelError::Engine("aborted".into()));
             }
             pending().await
         }
@@ -808,9 +812,14 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
     let (private, mut refused) = tokio::io::duplex(8);
     let (public, mut remote) = tokio::io::duplex(8);
     fixed.0.lock().unwrap().extend([
-        connected(LAN.into(), private),
-        connected(REMOTE.into(), public),
+        None,
+        Some(connected(LAN.into(), private)),
+        Some(connected(REMOTE.into(), public)),
     ]);
+    // One failed arrival leaves the listener open, and frees its socket.
+    let failed = listener.accept().await.err().unwrap();
+    assert!(<dyn Listener>::is_transient(&failed));
+    assert_eq!(sockets.account.held(), 1);
     let (mut stream, from) = listener.accept().await.unwrap();
     assert_eq!(from, SocketAddr::from(REMOTE));
     assert_eq!(refused.read(&mut [0]).await.unwrap(), 0);
@@ -852,7 +861,10 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
     assert!(dialing.awake() && accepting.awake());
     let mut cx = Context::from_waker(Waker::noop());
     assert!(matches!(dial.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
-    assert!(matches!(accept.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+    let Poll::Ready(Err(revoked)) = accept.as_mut().poll(&mut cx) else {
+        panic!("accept outlived revocation")
+    };
+    assert!(!<dyn Listener>::is_transient(&revoked));
     assert_eq!(sockets.account.held(), 0);
 }
 

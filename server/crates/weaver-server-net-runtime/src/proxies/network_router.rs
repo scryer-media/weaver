@@ -51,13 +51,24 @@ impl Env for SystemEnv {
     }
 }
 
-/// The configured inner IP MTU, after subtracting both packet headers.
-pub fn payload(family: Family, mtu: u16) -> Option<u16> {
-    let headers = match family {
+fn headers(family: Family) -> u16 {
+    match family {
         Family::V4 => 28,
         Family::V6 => 48,
-    };
-    mtu.min(1500).checked_sub(headers).filter(|n| *n >= 1280)
+    }
+}
+
+/// Whether a UDP payload limit fits SSU2's smallest IP MTU once both packet
+/// headers are added back.
+fn carries_ssu2(family: Family, payload: u16) -> bool {
+    u32::from(payload) + u32::from(headers(family)) >= u32::from(weaver_i2p_router::udp::MIN_MTU)
+}
+
+/// The configured inner IP MTU, after subtracting both packet headers.
+pub fn payload(family: Family, mtu: u16) -> Option<u16> {
+    mtu.min(1500)
+        .checked_sub(headers(family))
+        .filter(|n| carries_ssu2(family, *n))
 }
 
 fn public(ip: IpAddr) -> bool {
@@ -182,7 +193,7 @@ impl Sockets {
             });
             caps.udp_payload_max = caps
                 .udp_payload_max
-                .filter(|n| *n >= 1280)
+                .filter(|n| carries_ssu2(family, *n))
                 .map(|n| n.min(payload(family, 1500).unwrap()));
             caps
         };
@@ -400,11 +411,14 @@ impl Listener for Incoming {
                 .clone()
                 .ok_or_else(down)?;
             loop {
-                let charge = self.0.account.take()?;
+                // A full socket ledger and a failed arrival leave the
+                // listener open; only revocation or closing ends it.
+                let charge = self.0.account.take().map_err(<dyn Listener>::transient)?;
                 let dialed = tokio::select! {
                     biased;
                     _ = self.0.leg.cancelled() => return Err(down()),
-                    accepted = socket.socket.accept() => accepted.map_err(|_|down())?,
+                    accepted = socket.socket.accept() => accepted
+                        .map_err(|e| <dyn Listener>::transient(io::Error::other(e)))?,
                 };
                 if let Some(from) = dialed.peer.filter(|from| admitted(*from, self.0.family)) {
                     return Ok((stream(charged_stream(dialed, charge)), from));
