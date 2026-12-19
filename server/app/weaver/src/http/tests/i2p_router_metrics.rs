@@ -56,6 +56,7 @@ pub(super) fn sample_i2p() -> Snapshot {
             unsupported: 240,
             timed_out: 245,
             lookups_failed: 246,
+            cached_misses: 0,
             publishes_sent: 247,
             publishes_confirmed: 248,
             publishes_unconfirmed: 249,
