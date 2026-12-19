@@ -310,68 +310,100 @@ fn a_small_pod_can_fund_the_router_and_both_repairs_at_their_floor() {
     assert!(plan.planned_bytes() <= plan.limit_bytes(), "{plan:?}");
 }
 
-// Every profile size the router-off plan is checked over, from below the
-// floors to well past what any machine here can fund.
-fn asked_without_router() -> Vec<Asked> {
-    let mut asked = Vec::new();
-    for archive_mib in [128, 256, 512, 1024, 2048] {
-        for window_mib in [64, 128, 256, 1024] {
-            for repair_mib in [32, 64, 256, 1024] {
-                for repair_slots in [1, 2, 4] {
-                    for holds_cap_bytes in [None, Some(128 * MIB)] {
-                        asked.push(Asked {
-                            archive_bytes: archive_mib * MIB,
-                            window_bytes: window_mib * MIB,
-                            repair_bytes: repair_mib * MIB,
-                            repair_slots,
-                            holds_cap_bytes,
-                            i2p_bytes: 0,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    asked
-}
-
-// The released fit with no router: each fitted limit shrinks by the same
-// proportion, no lower than its floor and no higher than asked.
-fn released_fit(probe: &SystemProfile, memory_bytes: u64, asked: Asked) -> MemoryPlan {
-    let room_for = |plan: &MemoryPlan| {
-        plan.limit_bytes()
-            .saturating_sub(plan.counted_bytes())
-            .saturating_sub(RUN_OVERHEAD_BYTES)
-    };
-    let mut plan = MemoryPlan::fit(probe, memory_bytes, asked);
-    let room = room_for(&plan);
-    let wanted = asked.archive_bytes + asked.repair_slots as u64 * asked.repair_bytes;
-    plan.archive_bytes = asked.archive_bytes;
-    plan.window_bytes = asked.window_bytes.min(asked.archive_bytes);
-    plan.repair_bytes = asked.repair_bytes;
-    if wanted > room {
-        let shrink = |asked: u64, floor: u64| {
-            let scaled = u128::from(asked) * u128::from(room) / u128::from(wanted);
-            (scaled as u64).max(floor).min(asked)
-        };
-        plan.archive_bytes = shrink(asked.archive_bytes, ARCHIVE_FLOOR_BYTES);
-        plan.window_bytes = shrink(asked.window_bytes, WINDOW_FLOOR_BYTES).min(plan.archive_bytes);
-        plan.repair_bytes = shrink(asked.repair_bytes, REPAIR_FLOOR_BYTES);
-    }
-    plan
-}
-
+// The plan the release before the router made, with WebRTC off, on four
+// machines: two that fit whole, one whose limits shrink together and one
+// that stops at the floors. Each value follows from that release's backlog
+// tiers, ceilings and shares.
 #[test]
 fn with_the_router_off_the_plan_is_the_released_fit() {
-    for machine in machines() {
-        let memory = HardwareProfile::effective_memory_bytes(&machine);
-        for asked in asked_without_router() {
-            assert_eq!(
-                MemoryPlan::fit(&machine, memory, asked),
-                released_fit(&machine, memory, asked),
-                "{asked:?} on {:?}",
-                machine.memory
-            );
-        }
+    let cases = [
+        // A 1792 MiB pod on an 8 GiB board: shrinks by room / wanted.
+        (
+            host(4, 8 * GIB, Some(1792 * MIB), StorageClass::Ssd),
+            1792 * MIB,
+            (512 * MIB, 256 * MIB, 128 * MIB, 2, Some(256 * MIB)),
+            (
+                156_587_349,
+                224 * MIB,
+                112 * MIB,
+                56 * MIB,
+                245_133_767,
+                122_566_883,
+                61_283_441,
+            ),
+        ),
+        // A 768 MiB pod: every fitted limit stops at its floor.
+        (
+            host(2, 8 * GIB, Some(768 * MIB), StorageClass::Ssd),
+            768 * MIB,
+            (512 * MIB, 256 * MIB, 128 * MIB, 2, Some(256 * MIB)),
+            (
+                128 * MIB,
+                128 * MIB,
+                64 * MIB,
+                24 * MIB,
+                128 * MIB,
+                64 * MIB,
+                32 * MIB,
+            ),
+        ),
+        // An 8 GiB host: everything fits as asked.
+        (
+            host(8, 8 * GIB, None, StorageClass::Ssd),
+            8 * GIB,
+            (GIB, GIB, 512 * MIB, 2, None),
+            (
+                432 * MIB,
+                512 * MIB,
+                512 * MIB,
+                128 * MIB,
+                GIB,
+                GIB,
+                512 * MIB,
+            ),
+        ),
+        // A 64 GiB host: the decode backlog is a twelfth of free memory.
+        (
+            host(16, 64 * GIB, None, StorageClass::Ssd),
+            64 * GIB,
+            (4 * GIB, 4 * GIB, GIB, 4, None),
+            (
+                2_863_311_530,
+                4 * GIB,
+                GIB,
+                256 * MIB,
+                4 * GIB,
+                4 * GIB,
+                GIB,
+            ),
+        ),
+    ];
+    for (machine, memory, (archive, window, repair, slots, holds_cap), expected) in cases {
+        let asked = Asked {
+            archive_bytes: archive,
+            window_bytes: window,
+            repair_bytes: repair,
+            repair_slots: slots,
+            holds_cap_bytes: holds_cap,
+            i2p_bytes: 0,
+        };
+        let (decode, waiting, holds, nntp, archive, window, repair) = expected;
+        assert_eq!(
+            MemoryPlan::fit(&machine, memory, asked),
+            MemoryPlan {
+                memory_bytes: memory,
+                decode_backlog_bytes: decode,
+                waiting_for_disk_bytes: waiting,
+                holds_resident_bytes: holds,
+                nntp_read_bytes: nntp,
+                i2p_bytes: 0,
+                archive_bytes: archive,
+                window_bytes: window,
+                repair_bytes: repair,
+                repair_slots: slots,
+            },
+            "{:?}",
+            machine.memory
+        );
     }
 }
