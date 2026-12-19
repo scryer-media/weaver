@@ -224,9 +224,12 @@ impl Pool {
         for layer in &path.layers {
             layer.decrypt(body)?
         }
-        let owner = path.owner;
+        let (owner, slot) = (path.owner, path.slot);
         for fragment in tunnel::parse(body)? {
-            let Some(item) = self.fragments.assemble(&self.budget, id, now, fragment)? else {
+            let Some(item) = self
+                .fragments
+                .assemble(&self.budget, id, slot, now, fragment)?
+            else {
                 continue;
             };
             let joined;

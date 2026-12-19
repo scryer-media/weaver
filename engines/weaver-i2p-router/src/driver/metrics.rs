@@ -368,6 +368,90 @@ impl Drops {
     }
 }
 
+/// The I2NP type of an expired partial message's first fragment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstFragment {
+    /// The first fragment never arrived.
+    Missing,
+    Garlic,
+    Data,
+    DeliveryStatus,
+    DatabaseStore,
+    DatabaseLookup,
+    DatabaseSearchReply,
+    /// A tunnel build request or reply of any form.
+    TunnelBuild,
+    TunnelData,
+    TunnelGateway,
+    Other,
+}
+
+impl FirstFragment {
+    pub const ALL: [Self; 11] = [
+        Self::Missing,
+        Self::Garlic,
+        Self::Data,
+        Self::DeliveryStatus,
+        Self::DatabaseStore,
+        Self::DatabaseLookup,
+        Self::DatabaseSearchReply,
+        Self::TunnelBuild,
+        Self::TunnelData,
+        Self::TunnelGateway,
+        Self::Other,
+    ];
+
+    /// From the first byte of the fragment: the I2NP type.
+    pub(crate) fn of(kind: Option<u8>) -> Self {
+        match kind {
+            Some(1) => Self::DatabaseStore,
+            Some(2) => Self::DatabaseLookup,
+            Some(3) => Self::DatabaseSearchReply,
+            Some(10) => Self::DeliveryStatus,
+            Some(11) => Self::Garlic,
+            Some(18) => Self::TunnelData,
+            Some(19) => Self::TunnelGateway,
+            Some(20) => Self::Data,
+            Some(21..=26) => Self::TunnelBuild,
+            Some(_) | None => Self::Other,
+        }
+    }
+}
+
+/// Inbound tunnel indexes with their own label; the rest count in the last.
+pub const EXPIRY_SLOTS: usize = crate::tunnels::SLOTS as usize + 1;
+
+/// Partial inbound messages that expired, by the type of their first
+/// fragment and by inbound tunnel index.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct FragmentExpiries {
+    by_first: [u64; FirstFragment::ALL.len()],
+    by_slot: [u64; EXPIRY_SLOTS],
+}
+
+impl From<([u64; FirstFragment::ALL.len()], [u64; EXPIRY_SLOTS])> for FragmentExpiries {
+    /// Counts in the order of [`FirstFragment::ALL`], then by index.
+    fn from((by_first, by_slot): ([u64; FirstFragment::ALL.len()], [u64; EXPIRY_SLOTS])) -> Self {
+        Self { by_first, by_slot }
+    }
+}
+
+impl FragmentExpiries {
+    pub(crate) fn add(&mut self, first: FirstFragment, slot: u8) {
+        let n = &mut self.by_first[first as usize];
+        *n = n.saturating_add(1);
+        let n = &mut self.by_slot[usize::from(slot).min(EXPIRY_SLOTS - 1)];
+        *n = n.saturating_add(1);
+    }
+    pub fn first(&self, first: FirstFragment) -> u64 {
+        self.by_first[first as usize]
+    }
+    /// Index `EXPIRY_SLOTS - 1` holds every tunnel past the labelled ones.
+    pub fn slot(&self, slot: usize) -> u64 {
+        self.by_slot[slot]
+    }
+}
+
 /// Why an inbound message that no other purpose claimed was discarded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Discard {

@@ -3,7 +3,8 @@
 
 use super::{catalog as f, encode::Encoder};
 use weaver_server_core::proxies::network_metrics::i2p::{
-    Class, DialOutcomes, Discard, DropReason, FIRST_ANSWER_BOUNDS, Reason, Snapshot, State,
+    Class, DialOutcomes, Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment,
+    Reason, Snapshot, State,
 };
 
 // Derive the full label set and the exhaustive match together. A new router
@@ -112,6 +113,37 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
             &f::I2P_DROPPED_MESSAGES,
             &[("reason", label)],
             d.drops.get(reason),
+        );
+    }
+    for first in FirstFragment::ALL {
+        let label = match first {
+            FirstFragment::Missing => "missing",
+            FirstFragment::Garlic => "garlic",
+            FirstFragment::Data => "data",
+            FirstFragment::DeliveryStatus => "delivery_status",
+            FirstFragment::DatabaseStore => "database_store",
+            FirstFragment::DatabaseLookup => "database_lookup",
+            FirstFragment::DatabaseSearchReply => "database_search_reply",
+            FirstFragment::TunnelBuild => "tunnel_build",
+            FirstFragment::TunnelData => "tunnel_data",
+            FirstFragment::TunnelGateway => "tunnel_gateway",
+            FirstFragment::Other => "other",
+        };
+        out.sample(
+            &f::I2P_FRAGMENT_EXPIRIES_BY_FIRST,
+            &[("first", label)],
+            d.fragment_expiries.first(first),
+        );
+    }
+    const TUNNELS: [&str; EXPIRY_SLOTS] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+        "other",
+    ];
+    for (slot, label) in TUNNELS.into_iter().enumerate() {
+        out.sample(
+            &f::I2P_FRAGMENT_EXPIRIES_BY_TUNNEL,
+            &[("tunnel", label)],
+            d.fragment_expiries.slot(slot),
         );
     }
     for (transport, dials) in [("ntcp2", &d.dials.ntcp2), ("ssu2", &d.dials.ssu2)] {

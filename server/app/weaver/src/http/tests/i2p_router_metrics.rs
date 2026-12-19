@@ -4,8 +4,8 @@
 use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
     BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, DialOutcomes, Dials, Discards,
-    Drops, Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot,
-    State, StreamEvents, Usage,
+    Drops, FragmentExpiries, Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters,
+    Skipped, Snapshot, State, StreamEvents, Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -31,6 +31,10 @@ pub(super) fn sample_i2p() -> Snapshot {
         udp_framing_bytes: 83,
         dropped_messages: 8,
         drops: Drops::from([201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211]),
+        fragment_expiries: FragmentExpiries::from((
+            std::array::from_fn(|i| 401 + i as u64),
+            std::array::from_fn(|i| 421 + i as u64),
+        )),
         dials: Dials {
             ntcp2: DialOutcomes {
                 first_succeeded: 221,
@@ -311,6 +315,34 @@ dropped_messages_total{reason="lane_full"} 208
 dropped_messages_total{reason="no_link"} 209
 dropped_messages_total{reason="seal_failed"} 210
 dropped_messages_total{reason="send_failed"} 211
+fragment_expiries_by_first_total{first="missing"} 401
+fragment_expiries_by_first_total{first="garlic"} 402
+fragment_expiries_by_first_total{first="data"} 403
+fragment_expiries_by_first_total{first="delivery_status"} 404
+fragment_expiries_by_first_total{first="database_store"} 405
+fragment_expiries_by_first_total{first="database_lookup"} 406
+fragment_expiries_by_first_total{first="database_search_reply"} 407
+fragment_expiries_by_first_total{first="tunnel_build"} 408
+fragment_expiries_by_first_total{first="tunnel_data"} 409
+fragment_expiries_by_first_total{first="tunnel_gateway"} 410
+fragment_expiries_by_first_total{first="other"} 411
+fragment_expiries_by_tunnel_total{tunnel="0"} 421
+fragment_expiries_by_tunnel_total{tunnel="1"} 422
+fragment_expiries_by_tunnel_total{tunnel="2"} 423
+fragment_expiries_by_tunnel_total{tunnel="3"} 424
+fragment_expiries_by_tunnel_total{tunnel="4"} 425
+fragment_expiries_by_tunnel_total{tunnel="5"} 426
+fragment_expiries_by_tunnel_total{tunnel="6"} 427
+fragment_expiries_by_tunnel_total{tunnel="7"} 428
+fragment_expiries_by_tunnel_total{tunnel="8"} 429
+fragment_expiries_by_tunnel_total{tunnel="9"} 430
+fragment_expiries_by_tunnel_total{tunnel="10"} 431
+fragment_expiries_by_tunnel_total{tunnel="11"} 432
+fragment_expiries_by_tunnel_total{tunnel="12"} 433
+fragment_expiries_by_tunnel_total{tunnel="13"} 434
+fragment_expiries_by_tunnel_total{tunnel="14"} 435
+fragment_expiries_by_tunnel_total{tunnel="15"} 436
+fragment_expiries_by_tunnel_total{tunnel="other"} 437
 dials_total{transport="ntcp2",attempt="first",result="success"} 221
 dials_total{transport="ntcp2",attempt="first",result="failed"} 222
 dials_total{transport="ntcp2",attempt="fallback",result="success"} 223

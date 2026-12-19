@@ -29,8 +29,8 @@ pub mod i2p {
         budget::{Class, Snapshot as Memory, Usage},
         driver::{
             BootstrapTotals, BuildRefusals, Diagnostics, DialOutcomes, Dials, Discard, Discards,
-            DropReason, Drops, FIRST_ANSWER_BOUNDS, LeaseSets, MessageBytes, Reason, State,
-            StreamEvents,
+            DropReason, Drops, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, FragmentExpiries,
+            LeaseSets, MessageBytes, Reason, State, StreamEvents,
         },
         relay::Counters as RelayCounters,
         tunnels::Snapshot as Builds,

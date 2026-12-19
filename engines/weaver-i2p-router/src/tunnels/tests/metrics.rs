@@ -360,6 +360,7 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
                 layers: vec![layer()],
                 grant: None,
                 recorded: Default::default(),
+                slot: SLOTS,
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
             },
         );
@@ -450,6 +451,7 @@ fn inbound_at(pool: &mut Pool, last: &Peer, now: Instant, n: u32) -> (TunnelId, 
             layers: vec![Layer::new(&[4; 32], &[5; 32]).unwrap()],
             grant: None,
             recorded: Default::default(),
+            slot: SLOTS,
             _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
         },
     );

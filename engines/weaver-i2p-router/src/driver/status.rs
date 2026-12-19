@@ -129,6 +129,8 @@ pub struct Diagnostics {
     /// The sum of `drops`.
     pub dropped_messages: u64,
     pub drops: metrics::Drops,
+    /// Partial inbound messages that expired, by first fragment and tunnel index.
+    pub fragment_expiries: metrics::FragmentExpiries,
     pub bootstrap: BootstrapTotals,
     pub source_issues: Arc<[SourceIssue]>,
     pub seed_passes: SeedPasses,
@@ -228,6 +230,7 @@ impl Active<'_> {
             stream_events: self.counts.stream_events(),
             dropped_messages: drops.total(),
             drops,
+            fragment_expiries: self.tunnels.fragment_expiries(),
             bootstrap: self.progress.seeds,
             source_issues: self.progress.issues.clone(),
             seed_passes: self.progress.passes.clone(),

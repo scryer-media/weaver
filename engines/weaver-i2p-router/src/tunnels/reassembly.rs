@@ -5,12 +5,13 @@
 //! prevents a late duplicate from extending the lifetime of a message.
 
 use super::*;
-use crate::driver::metrics::{DropReason, Drops};
+use crate::driver::metrics::{DropReason, Drops, FirstFragment, FragmentExpiries};
 use weaver_i2p_proto::tunnel::Fragment;
 
 const MAX_PARTIAL: usize = 32;
 const MAX_BYTES: usize = 65535;
-const AGE: Duration = Duration::from_secs(30);
+// i2pd's I2NP_MESSAGE_EXPIRATION_TIMEOUT for a partial message.
+const AGE: Duration = Duration::from_secs(8);
 type Key = (TunnelId, u32);
 
 /// A single fragment borrows the authenticated tunnel packet. A joined
@@ -27,12 +28,14 @@ pub(super) struct Reassembly {
     head: Option<Key>,
     tail: Option<Key>,
     pub drops: Drops,
+    pub expiries: FragmentExpiries,
 }
 
 struct Partial {
     prev: Option<Key>,
     next: Option<Key>,
     until: Instant,
+    slot: u8,
     mask: u64,
     last: Option<u8>,
     size: usize,
@@ -80,9 +83,16 @@ impl Reassembly {
     }
     pub fn expire(&mut self, now: Instant) {
         while let Some(id) = self.head {
-            if self.entries[&id].until > now {
+            let partial = &self.entries[&id];
+            if partial.until > now {
                 break;
             }
+            let first = partial.parts[0]
+                .as_ref()
+                .map_or(FirstFragment::Missing, |(data, _)| {
+                    FirstFragment::of(data.first().copied())
+                });
+            self.expiries.add(first, partial.slot);
             self.evict(id, DropReason::FragmentExpired);
         }
     }
@@ -98,7 +108,7 @@ impl Reassembly {
         }
     }
 
-    fn create(&mut self, budget: &Budget, id: Key, now: Instant) -> Result<()> {
+    fn create(&mut self, budget: &Budget, id: Key, slot: u8, now: Instant) -> Result<()> {
         if let Some(ids) = self.tunnels.get(&id.0)
             && ids.len() >= MAX_PARTIAL
         {
@@ -113,6 +123,7 @@ impl Reassembly {
                 prev: self.tail,
                 next: None,
                 until,
+                slot,
                 mask: 0,
                 last: None,
                 size: 0,
@@ -138,7 +149,7 @@ impl Reassembly {
         fragment: Fragment<'_>,
         deliver: &mut impl FnMut(&[u8]),
     ) -> Result<()> {
-        if let Some(item) = self.assemble(budget, tunnel, now, fragment)? {
+        if let Some(item) = self.assemble(budget, tunnel, 0, now, fragment)? {
             deliver(&item.wire);
         }
         Ok(())
@@ -148,6 +159,7 @@ impl Reassembly {
         &mut self,
         budget: &Budget,
         tunnel: TunnelId,
+        slot: u8,
         now: Instant,
         fragment: Fragment<'a>,
     ) -> Result<Option<Complete<'a>>> {
@@ -183,7 +195,7 @@ impl Reassembly {
             return Err(Error::Fragment);
         }
         if !self.entries.contains_key(&id) {
-            self.create(budget, id, now)?;
+            self.create(budget, id, slot, now)?;
         }
         let partial = &self.entries[&id];
         let bit = 1u64 << n;

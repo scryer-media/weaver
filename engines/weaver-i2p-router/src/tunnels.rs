@@ -86,6 +86,9 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// Inbound tunnels of one owner given an index label; the rest share one.
+pub(crate) const SLOTS: u8 = 16;
+
 pub(crate) mod sealed {
     pub trait Authenticated {}
 }
@@ -188,6 +191,9 @@ struct Path {
     /// Keys this inbound tunnel recorded this second at the endpoint
     /// filter.
     recorded: Allowance,
+    /// The lowest index free among its owner's inbound tunnels when it
+    /// was installed. A label, never an identifier.
+    slot: u8,
     _charge: Charge,
 }
 
@@ -239,6 +245,8 @@ impl Snapshot {
 struct Directions {
     inbound: usize,
     outbound: usize,
+    /// Inbound slot indexes in use, one bit each.
+    slots: u16,
 }
 
 pub struct Pool {
@@ -365,6 +373,11 @@ impl Pool {
     pub fn drops(&self) -> crate::driver::metrics::Drops {
         self.fragments.drops.merged(&self.output_drops)
     }
+    /// Inbound messages that expired before they were whole, by the type
+    /// of their first fragment and by inbound tunnel index.
+    pub fn fragment_expiries(&self) -> crate::driver::metrics::FragmentExpiries {
+        self.fragments.expiries
+    }
     pub(crate) fn discard_output(&mut self, reason: crate::driver::metrics::DropReason) {
         self.output_drops.add(reason);
     }
@@ -408,9 +421,13 @@ impl Pool {
         Some(p)
     }
 
-    fn install(&mut self, id: TunnelId, path: Path) {
+    fn install(&mut self, id: TunnelId, mut path: Path) {
         let counts = self.owners.entry(path.owner).or_default();
         if path.inbound {
+            path.slot = counts.slots.trailing_ones() as u8;
+            if path.slot < SLOTS {
+                counts.slots |= 1 << path.slot;
+            }
             counts.inbound += 1;
             self.stats.inbound += 1;
         } else {
@@ -429,6 +446,9 @@ impl Pool {
         if let Some(path) = self.active.remove(&id) {
             let counts = self.owners.get_mut(&path.owner).expect("active owner");
             if path.inbound {
+                if path.slot < SLOTS {
+                    counts.slots &= !(1 << path.slot);
+                }
                 counts.inbound -= 1;
                 self.stats.inbound -= 1;
             } else {
@@ -677,6 +697,7 @@ impl Pool {
             until: now.checked_add(LIFETIME).ok_or(Error::Clock)?,
             layers: Vec::new(),
             recorded: Allowance::default(),
+            slot: SLOTS,
             _charge: state,
         };
         let expires = now.checked_add(BUILD_LIMIT).ok_or(Error::Clock)?;

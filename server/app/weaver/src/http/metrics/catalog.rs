@@ -971,6 +971,10 @@ metric_families! {
         "I2P data frame envelope bytes prepared, excluding handshakes and inner block framing.");
     I2P_DROPPED_MESSAGES = ("weaver_i2p_router_dropped_messages_total", Counter, ["reason"],
         "I2P messages dropped by the router, by reason.");
+    I2P_FRAGMENT_EXPIRIES_BY_FIRST = ("weaver_i2p_router_fragment_expiries_by_first_total", Counter, ["first"],
+        "Partial I2P messages that expired, by the I2NP type of their first fragment.");
+    I2P_FRAGMENT_EXPIRIES_BY_TUNNEL = ("weaver_i2p_router_fragment_expiries_by_tunnel_total", Counter, ["tunnel"],
+        "Partial I2P messages that expired, by inbound tunnel index.");
     I2P_DIALS = ("weaver_i2p_router_dials_total", Counter, ["transport", "attempt", "result"],
         "Finished I2P router dials by transport, first or fallback attempt, and outcome.");
     I2P_MAINTENANCE_WAKEUPS = ("weaver_i2p_router_maintenance_wakeups_total", Counter, [],
