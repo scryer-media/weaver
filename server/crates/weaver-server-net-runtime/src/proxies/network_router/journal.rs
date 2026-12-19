@@ -18,12 +18,21 @@ const DETAIL_EVERY: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Line {
     State(State),
-    Reachability { published: bool, hidden: bool },
+    Reachability {
+        published: bool,
+        hidden: bool,
+    },
     Transports(Transports),
     Relay(bool),
-    Addresses { created: u64, retired: u64 },
+    Addresses {
+        created: u64,
+        retired: u64,
+    },
     Published(u64),
-    Seed { number: u64, pass: SeedPass },
+    Seed {
+        number: u64,
+        pass: SeedPass,
+    },
     /// Passes that finished between two reads of the report and fell out
     /// of the router's kept list before they were written.
     SeedsNotShown(u64),
@@ -548,9 +557,13 @@ mod tests {
         let (lines_tx, mut written) = tokio::sync::mpsc::unbounded_channel();
         let start = Instant::now();
         let follow = tokio::spawn(async move {
-            follow_views(&mut rx, |v| v.clone(), |line| {
-                let _ = lines_tx.send(line);
-            })
+            follow_views(
+                &mut rx,
+                |v| v.clone(),
+                |line| {
+                    let _ = lines_tx.send(line);
+                },
+            )
             .await
         });
         for _ in 0..5 {
@@ -559,7 +572,10 @@ mod tests {
         tx.send_modify(|v| v.detail.tcp_links = 3);
         // No further report: the held line is written when the bound lapses.
         let line = written.recv().await.unwrap();
-        assert!(matches!(line, Line::Detail(d) if d.tcp_links == 3), "{line:?}");
+        assert!(
+            matches!(line, Line::Detail(d) if d.tcp_links == 3),
+            "{line:?}"
+        );
         assert!(Instant::now() >= start + DETAIL_EVERY);
         drop(tx);
         follow.await.unwrap();
