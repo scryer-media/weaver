@@ -1216,6 +1216,42 @@ async fn built_in_relay_requires_the_saved_path_and_matching_public_port() {
     runtime.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_published_relay_names_its_route_by_the_current_key_only() {
+    use sha2::{Digest, Sha256};
+    use weaver_server_db::persistence::i2p::{Reachability, Settings};
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let runtime = &fixture.runtime;
+    let mut config = runtime.configuration.read().unwrap().clone();
+    let profile = config.profiles.get_mut(&I2P).unwrap();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    profile.host.clear();
+    profile.port = 0;
+    profile.revision += 1;
+    runtime.apply_configuration(config).unwrap();
+    let key = runtime.i2p_route_key().unwrap();
+    let mut settings = Settings::default();
+    settings.router.relay = Some(Default::default());
+    settings.reachability = Reachability::Published;
+    settings.listen_port = Some(17777);
+    let endpoint = ([8, 8, 8, 8], 17777).into();
+    settings.public_endpoint = Some((key, endpoint));
+    runtime.validate_i2p_settings(&settings).unwrap();
+    // The route as an earlier build named it: a hash of its debug text.
+    let config = runtime.configuration.read().unwrap().clone();
+    let dns = config.profiles[&I2P].dns_profile_id;
+    for (id, egress) in &config.egresses {
+        let text = format!("i2p-v1:{id}:{:?}:[]:{dns}", Some(&egress.binding));
+        let mut earlier = key;
+        earlier.0 = Sha256::digest(text.as_bytes()).into();
+        assert!(earlier != key);
+        settings.public_endpoint = Some((earlier, endpoint));
+        assert!(runtime.validate_i2p_settings(&settings).is_err(), "{text}");
+    }
+    assert!(nothing_asked(&fixture.dns));
+    runtime.shutdown().await;
+}
+
 // Reads `stream` until it ends: what is read before it ends, then how.
 async fn ended(stream: weaver_tunnel::pipe::DialedStream) -> std::io::Result<usize> {
     use tokio::io::AsyncReadExt;

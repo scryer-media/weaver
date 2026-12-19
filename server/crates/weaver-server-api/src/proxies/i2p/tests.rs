@@ -168,3 +168,63 @@ fn served_schema_retains_profile_fields_and_exposes_only_redacted_status() {
         }
     }
 }
+
+/// The body of the served definition `head`, such as `type I2pSourceIssue`.
+fn served(sdl: &str, head: &str) -> String {
+    let (_, after) = sdl
+        .split_once(&format!("\n{head} {{"))
+        .unwrap_or_else(|| panic!("missing {head}"));
+    after.split_once("\n}").unwrap().0.to_owned()
+}
+
+#[test]
+fn a_source_issue_reason_is_served_as_an_enum_value() {
+    let sdl = crate::export_schema_sdl();
+    let issue = served(&sdl, "type I2pSourceIssue");
+    assert!(issue.contains("reason: I2pSourceIssueReason!"), "{issue}");
+    let reasons = served(&sdl, "enum I2pSourceIssueReason");
+    for value in ["UNKNOWN_SOURCE", "ROUTE_DOWN", "WRONG_SIGNER", "DUPLICATE"] {
+        assert!(reasons.contains(value), "missing {value}");
+    }
+}
+
+#[test]
+fn a_memory_class_is_served_as_an_enum_value() {
+    let sdl = crate::export_schema_sdl();
+    let usage = served(&sdl, "type I2pMemoryUsage");
+    assert!(usage.contains("class: I2pMemoryClass!"), "{usage}");
+    let classes = served(&sdl, "enum I2pMemoryClass");
+    for value in [
+        "CONTROL",
+        "LINKS",
+        "STREAMS",
+        "SESSIONS",
+        "REASSEMBLY",
+        "DIRECTORY",
+        "RELAY",
+    ] {
+        assert!(classes.contains(value), "missing {value}");
+    }
+}
+
+#[test]
+fn every_served_i2p_name_is_i2p_then_pascal_case() {
+    let sdl = crate::export_schema_sdl();
+    let names: Vec<&str> = sdl
+        .lines()
+        .filter_map(|line| {
+            let (kind, rest) = line.split_once(' ')?;
+            matches!(
+                kind,
+                "type" | "enum" | "input" | "interface" | "union" | "scalar"
+            )
+            .then(|| rest.split([' ', '{']).next().unwrap())
+        })
+        .filter(|name| name.to_ascii_lowercase().starts_with("i2p"))
+        .collect();
+    for name in &names {
+        let rest = name.strip_prefix("I2p").unwrap_or_else(|| panic!("{name}"));
+        assert!(rest.starts_with(|c: char| c.is_ascii_uppercase()), "{name}");
+    }
+    assert!(names.contains(&"I2pRouterStatus"), "{names:?}");
+}

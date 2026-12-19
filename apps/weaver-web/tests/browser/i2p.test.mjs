@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { dirname, join } from "node:path";
 import { buildSchema, graphql } from "graphql";
 import { createServer } from "vite";
+import { nextEn } from "../../src/next/i18n/en.ts";
 import { testIds } from "../../src/next/testids/settings.ts";
 
 const { chromium } = await import(
@@ -187,4 +188,59 @@ test("a local SU3 replaces HTTPS and can be accepted without DNS", async (t) => 
   const doc = JSON.parse(accepted.variables.json);
   assert.equal(doc.su3Base64, buffer.toString("base64"));
   assert.deepEqual(doc.sources, []);
+});
+
+async function acceptWhilePending(t) {
+  const { page, action, field, calls, router } = await open(t, true);
+  await field("https-sources").fill("https://other.invalid/");
+  await action("preview-edits").click();
+  await action("edit-sources").waitFor();
+  await field("trust").click();
+  router.changePending = true;
+  await action("accept").click();
+  await action("sources").waitFor();
+  // The router has answered at least once that the change is still applying.
+  await expect
+    .poll(() => calls.filter((c) => c.operationName === "I2pStatus").length)
+    .toBeGreaterThan(0);
+  await expect(
+    page.getByRole("status").filter({ hasText: "Saved" }),
+    "nothing is saved while the router still applies the change",
+  ).toHaveCount(0);
+  return { page, router };
+}
+
+test("an accepted list reads saved only once the router has applied it", async (t) => {
+  const { page, router } = await acceptWhilePending(t);
+  router.changePending = false;
+  await expect(page.getByTestId("i2p-settled")).toHaveText("1");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Saved" }),
+    "the applied change reads saved",
+  ).toHaveCount(1);
+});
+
+test("a change that leaves the router blocked never reads saved", async (t) => {
+  const { page, router } = await acceptWhilePending(t);
+  router.changePending = false;
+  router.reason = "STORAGE";
+  await expect(page.getByTestId("i2p-settled")).toHaveText("1");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Saved" }),
+    "a blocked change is not reported saved",
+  ).toHaveCount(0);
+});
+
+test("a reviewed list shows its labels, counts and values only", async (t) => {
+  const { page } = await open(t, true);
+  // One source and one name: the case that once carried notes.
+  const block = page
+    .getByTestId(testIds.row("i2p-proposal-sources", "1"))
+    .locator("xpath=../..");
+  const lines = await block.locator("xpath=./p").allInnerTexts();
+  assert.deepEqual(lines, [
+    "HTTPS · 1",
+    `${nextEn["next.i2p.signers"]} · 1`,
+    `${nextEn["next.i2p.names"]} · 1`,
+  ]);
 });
