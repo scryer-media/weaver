@@ -999,6 +999,39 @@ async fn a_retry_token_admits_one_session_request() {
 }
 
 #[tokio::test]
+async fn a_retry_token_refused_for_capacity_is_spent_and_the_host_needs_a_new_retry() {
+    let sim = world();
+    let node = Node::new(&sim, 2, 1360, true).await;
+    let slots = node.tcp.shared.udp_inbound.clone();
+    let mut b = node.open().await;
+    let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
+    b.hub.allow_incoming(true);
+    let from = address(3);
+    // Every inbound handshake slot is taken.
+    let held = slots
+        .clone()
+        .try_acquire_many_owned(u32::try_from(slots.available_permits()).unwrap())
+        .unwrap();
+    let token = b.hub.retry_token(&mut b.env, from);
+    let refused = session_request(&mut c.env, &b.info, 22, token);
+    assert!(!b.hub.admits(&mut b.env, from, refused));
+    drop(held);
+    // The capacity is back, but the token was spent when it matched:
+    // the resend is answered with a new Retry, not key agreement.
+    let sent = b.hub.outgoing();
+    let again = session_request(&mut c.env, &b.info, 24, token);
+    assert!(!b.hub.admits(&mut b.env, from, again));
+    assert_eq!(b.hub.outgoing(), sent + 1);
+    // Retry tokens are minted per 8-second bucket, so the new one
+    // differs from the spent one once the bucket turns.
+    sim.advance(Duration::from_secs(8));
+    let fresh = b.hub.retry_token(&mut b.env, from);
+    assert_ne!(fresh, token);
+    let request = session_request(&mut c.env, &b.info, 26, fresh);
+    assert!(b.hub.admits(&mut b.env, from, request));
+}
+
+#[tokio::test]
 async fn a_spent_retry_token_stays_spent_when_the_wall_clock_steps_back() {
     let sim = world();
     let mut b = Node::new(&sim, 2, 1360, true).await.open().await;

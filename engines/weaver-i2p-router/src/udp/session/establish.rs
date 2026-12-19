@@ -809,6 +809,13 @@ impl Hub {
         } else {
             a.minter.check(addr, offered, now).map(Used::Retry)
         };
+        // A Retry token is spent once it matches, whatever happens to the
+        // request after: one refused by the challenge or capacity needs a
+        // new Retry, so one token never buys more than one key agreement
+        // attempt.
+        if let (Some(_), Some(Used::Retry(bucket))) = (initial.ephemeral(), used) {
+            self.core.admission.minter.spend(bucket, offered);
+        }
         let n = u32::from_be_bytes(random(env));
         let body = encode(&[Block::DateTime(sec), Block::Address(addr)])?;
         let (Some(x), Some(used)) = (initial.ephemeral(), used) else {
@@ -856,7 +863,7 @@ impl Hub {
         match used {
             Used::Grant => a.grants.remove(addr),
             Used::Session => a.sessions.remove(addr),
-            Used::Retry(bucket) => a.minter.spend(bucket, token),
+            Used::Retry(_) => {}
         }
         let secret = self.local.secret.clone();
         let ephemeral = Zeroizing::new(random(env));
