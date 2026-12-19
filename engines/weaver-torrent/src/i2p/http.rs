@@ -174,7 +174,10 @@ pub(crate) async fn get(
     complete(&mut headers, url)?;
     let decode = headers.get(header::ACCEPT_ENCODING) == Some(&HeaderValue::from_static(ENCODINGS));
     // A stream to a host on I2P names no port: 0 is the router's default.
-    let dialed = leg.open(peer, 0).await.map_err(HttpFault::Open)?;
+    let dialed = leg
+        .open(peer, 0, weaver_tunnel::i2p::session::Caller::SHARED)
+        .await
+        .map_err(HttpFault::Open)?;
     if let Some(opened) = opened {
         opened.stamp();
     }

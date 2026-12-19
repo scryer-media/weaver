@@ -484,6 +484,12 @@ pub(crate) struct RunCounters {
 }
 
 impl ManagedTorrentShared {
+    /// Whom the torrent's I2P opens are for: its id, given at add and
+    /// kept for the run.
+    pub(crate) fn caller(&self) -> weaver_tunnel::i2p::session::Caller {
+        weaver_tunnel::i2p::session::Caller::of_index(self.id)
+    }
+
     /// The check of `files` is past what was saved and reads them back.
     /// When any of them is there, nothing saved vouching for it, that is
     /// a full check to libtorrent, which stops announcing before it

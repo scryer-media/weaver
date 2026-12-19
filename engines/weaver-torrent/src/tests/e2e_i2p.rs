@@ -557,3 +557,59 @@ async fn a_connection_we_make_over_i2p_opens_with_the_plain_handshake_under_ever
     }
     tracker_task.abort();
 }
+
+// Each torrent opens its I2P streams under a caller of its own, the same
+// for every open it makes, so the router can share its pending opens
+// between torrents.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_torrent_opens_its_i2p_streams_under_a_caller_of_its_own() {
+    use weaver_tunnel::i2p::session::Caller;
+    let net = FakeI2p::default();
+    let (leecher_end, probe) = (net.endpoint(4), net.endpoint(3));
+    let (tracker_addr, tracker_task) = tracker(probe.hash().unwrap()).await;
+    let route = Arc::new(I2pRoute {
+        endpoint: Arc::clone(&leecher_end),
+        connect_tcp: AtomicUsize::new(0),
+    });
+    let clients = Arc::new(ToTracker::at(tracker_addr));
+    let dir = TempDir::new().unwrap();
+    let leecher = session(&dir, &route, &clients).await;
+    let mut wanted = Vec::new();
+    let mut held = Vec::new();
+    for name in ["e2e_i2p_caller_a", "e2e_i2p_caller_b"] {
+        let torrent = TestTorrent::new(name, 16 * 1024, 1024).await.unwrap();
+        let fetched = MemoryStorageFactory::default();
+        let handle = add(
+            &leecher,
+            &torrent,
+            &fetched,
+            AddTorrentOptions {
+                trackers: Some(vec![TRACKER.to_owned()]),
+                ..Default::default()
+            },
+        )
+        .await;
+        wanted.push(Caller::of_index(handle.id()));
+        held.push((handle, fetched, torrent));
+    }
+    assert_ne!(wanted[0], wanted[1]);
+
+    // Each torrent dials the one peer its tracker names: the probe.
+    let mut links = Vec::new();
+    while !wanted
+        .iter()
+        .all(|caller| leecher_end.callers.lock().contains(caller))
+    {
+        let (halves, _) = probe.accept().await.unwrap();
+        links.push(halves);
+    }
+    let callers = leecher_end.callers.lock().clone();
+    assert!(
+        callers.iter().all(|caller| wanted.contains(caller)),
+        "{callers:?}"
+    );
+    assert!(!callers.contains(&Caller::SHARED));
+
+    leecher.stop().await;
+    tracker_task.abort();
+}

@@ -54,6 +54,8 @@ pub(crate) struct FakeEndpoint {
     datagrams: Mutex<Option<(mpsc::UnboundedSender<SentDatagram>, Replies)>>,
     /// Datagram ports bound on it.
     pub binds: AtomicUsize,
+    /// Whom each stream it was asked to open was for, in order.
+    pub callers: Mutex<Vec<weaver_tunnel::i2p::session::Caller>>,
 }
 
 /// A datagram an endpoint's port sent.
@@ -119,6 +121,7 @@ impl FakeI2p {
             accepted: Arc::default(),
             datagrams: Mutex::new(None),
             binds: AtomicUsize::new(0),
+            callers: Mutex::new(Vec::new()),
         });
         endpoint.open(1);
         endpoint
@@ -243,7 +246,13 @@ impl I2pLeg for FakeEndpoint {
         Capabilities::default()
     }
 
-    async fn open(&self, peer: Peer<'_>, _: u16) -> Result<Dialed, DialError> {
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        _: u16,
+        caller: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.callers.lock().push(caller);
         self.stream_to(hash_of(peer)?).await.map(dialed)
     }
 

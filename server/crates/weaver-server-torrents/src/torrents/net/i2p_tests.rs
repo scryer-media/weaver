@@ -19,7 +19,12 @@ impl I2pLeg for NamedOnly {
     fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
         weaver_tunnel::i2p::session::Capabilities::default()
     }
-    async fn open(&self, _: Peer<'_>, _: u16) -> Result<Dialed, DialError> {
+    async fn open(
+        &self,
+        _: Peer<'_>,
+        _: u16,
+        _: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
         panic!("unexpected open")
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {

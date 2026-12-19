@@ -29,7 +29,7 @@ use tokio::{
     task::JoinHandle,
 };
 use weaver_i2p_proto::session::{
-    Capabilities, DatagramKind, DatagramKinds, Fault, Lost, NameFault, Received, Sender,
+    Caller, Capabilities, DatagramKind, DatagramKinds, Fault, Lost, NameFault, Received, Sender,
 };
 use weaver_i2p_router::{
     Opened, Stream,
@@ -295,7 +295,7 @@ impl TunnelProvider for BuiltInLeg {
             Named::Destination(destination) => Peer::Destination(destination),
         };
         self.prepare().await?;
-        let opened = I2pLeg::open(self, peer, port)
+        let opened = I2pLeg::open(self, peer, port, Caller::SHARED)
             .await
             .map_err(super::leg::opened_by_host)?;
         Ok(opened.stream.into_tunnel())
@@ -316,7 +316,7 @@ impl I2pLeg for BuiltInLeg {
         Self::CAPABILITIES
     }
 
-    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+    async fn open(&self, peer: Peer<'_>, port: u16, _caller: Caller) -> Result<Dialed, DialError> {
         let peer = self.named(peer)?;
         // Without a live address there is no session to open on, whether
         // none was made, the leg ended it or the router did.

@@ -196,14 +196,19 @@ impl I2pLeg for Provider {
     fn capabilities(&self) -> Capabilities {
         BuiltInLeg::CAPABILITIES
     }
-    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
         if self.0.closed.load(Ordering::Acquire) {
             return Err(DialError::I2p(Fault::NoSession));
         }
         self.leg()
             .await
             .map_err(|cause| DialError::I2p(cause.fault()))?
-            .open(peer, port)
+            .open(peer, port, caller)
             .await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {

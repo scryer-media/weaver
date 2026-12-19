@@ -114,16 +114,28 @@ impl Drop for Idle<'_> {
 
 /// Counts one transport's attempt: started when the connect starts, and
 /// ended once, as it ended, or, when it is dropped unfinished, as timed out
-/// when the dial's time ran out and as failed otherwise.
+/// when the dial's time ran out and as failed otherwise. `caller` is whom
+/// the attempt is for, which a route that shares its opens between its
+/// users is told.
 pub(crate) struct Tally<'a> {
     pub(super) stat: &'a SingleStatAtomic,
     pub(super) expired: &'a AtomicBool,
+    pub(super) caller: weaver_tunnel::i2p::session::Caller,
 }
 
 impl<'a> Tally<'a> {
     #[cfg(test)]
     pub(crate) fn new(stat: &'a SingleStatAtomic, expired: &'a AtomicBool) -> Self {
-        Self { stat, expired }
+        Self {
+            stat,
+            expired,
+            caller: weaver_tunnel::i2p::session::Caller::SHARED,
+        }
+    }
+
+    /// Whom the attempt is for.
+    pub(crate) fn caller(&self) -> weaver_tunnel::i2p::session::Caller {
+        self.caller
     }
 
     pub(crate) async fn count<R, E: Failed>(
@@ -806,6 +818,7 @@ mod tests {
                 |kind| Tally {
                     stat: &self.stats[kind as usize],
                     expired: &self.expired,
+                    caller: weaver_tunnel::i2p::session::Caller::SHARED,
                 },
                 PeerHandle::from(TO),
                 transports,
@@ -1148,6 +1161,7 @@ mod tests {
             |kind| Tally {
                 stat: &rig.stats[kind as usize],
                 expired: &rig.expired,
+                caller: weaver_tunnel::i2p::session::Caller::SHARED,
             },
             PeerHandle::from(TO),
             Transports::Any,

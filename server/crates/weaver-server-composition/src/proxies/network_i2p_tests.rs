@@ -1228,7 +1228,8 @@ async fn a_built_in_i2p_proxy_without_sources_never_uses_sam() {
         handle
             .open(
                 weaver_tunnel::i2p::Peer::Hash(weaver_tunnel::i2p::DestHash::new([8; 32])),
-                0
+                0,
+                weaver_tunnel::i2p::session::Caller::SHARED,
             )
             .await
             .is_err()
@@ -1336,12 +1337,20 @@ async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
     let destination = peer.local_destination().unwrap();
 
     let by_hash = handle
-        .open(weaver_tunnel::i2p::Peer::Hash(destination.hash()), 0)
+        .open(
+            weaver_tunnel::i2p::Peer::Hash(destination.hash()),
+            0,
+            weaver_tunnel::i2p::session::Caller::SHARED,
+        )
         .await
         .unwrap();
     let _hashed = listening.accept().await.unwrap();
     let by_destination = handle
-        .open(weaver_tunnel::i2p::Peer::Destination(&destination), 0)
+        .open(
+            weaver_tunnel::i2p::Peer::Destination(&destination),
+            0,
+            weaver_tunnel::i2p::session::Caller::SHARED,
+        )
         .await
         .unwrap();
     let _whole = listening.accept().await.unwrap();
@@ -1371,7 +1380,11 @@ async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
         assert!(!matches!(ended(dialed.stream).await, Ok(read) if read > 0));
     }
     let Err(error) = handle
-        .open(weaver_tunnel::i2p::Peer::Hash(destination.hash()), 0)
+        .open(
+            weaver_tunnel::i2p::Peer::Hash(destination.hash()),
+            0,
+            weaver_tunnel::i2p::session::Caller::SHARED,
+        )
         .await
     else {
         panic!("a revoked leg's handle opened a stream");
@@ -1394,6 +1407,7 @@ async fn a_route_edit_ends_what_the_legs_handle_opened() {
         .open(
             weaver_tunnel::i2p::Peer::Hash(peer.local_hash().unwrap()),
             0,
+            weaver_tunnel::i2p::session::Caller::SHARED,
         )
         .await
         .unwrap();
@@ -1429,10 +1443,14 @@ async fn a_peer_accepted_through_the_route_is_named_by_its_hash() {
             bridge
                 .wait_for(|state| state.waiting_accepts(me) == 1)
                 .await;
-            let _dialed =
-                weaver_tunnel::i2p::I2pLeg::open(peer, weaver_tunnel::i2p::Peer::Hash(me), 0)
-                    .await
-                    .unwrap();
+            let _dialed = weaver_tunnel::i2p::I2pLeg::open(
+                peer,
+                weaver_tunnel::i2p::Peer::Hash(me),
+                0,
+                weaver_tunnel::i2p::session::Caller::SHARED,
+            )
+            .await
+            .unwrap();
             let (accepted, named) = listener.accept_identified().await.unwrap();
             assert_eq!(accepted.read_mark.is_some(), MARKS);
             drop(listener);

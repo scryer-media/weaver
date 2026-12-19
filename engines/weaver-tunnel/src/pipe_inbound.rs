@@ -153,8 +153,13 @@ impl crate::i2p::I2pLeg for HopI2p {
     fn capabilities(&self) -> weaver_i2p_proto::session::Capabilities {
         self.leg.capabilities()
     }
-    async fn open(&self, peer: crate::i2p::Peer<'_>, port: u16) -> Result<Dialed, DialError> {
-        self.hop.dial_i2p(self.leg.open(peer, port)).await
+    async fn open(
+        &self,
+        peer: crate::i2p::Peer<'_>,
+        port: u16,
+        caller: crate::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.hop.dial_i2p(self.leg.open(peer, port, caller)).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.hop.prepare().await.map_err(|error| match error {
@@ -237,8 +242,13 @@ impl crate::i2p::I2pLeg for RungI2p {
     fn capabilities(&self) -> weaver_i2p_proto::session::Capabilities {
         self.leg.capabilities()
     }
-    async fn open(&self, peer: crate::i2p::Peer<'_>, port: u16) -> Result<Dialed, DialError> {
-        self.opened(self.leg.open(peer, port).await)
+    async fn open(
+        &self,
+        peer: crate::i2p::Peer<'_>,
+        port: u16,
+        caller: crate::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.opened(self.leg.open(peer, port, caller).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Ok(Box::new(RungListener {

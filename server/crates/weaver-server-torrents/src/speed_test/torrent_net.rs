@@ -706,6 +706,7 @@ mod tests {
             &self,
             _: weaver_tunnel::i2p::Peer<'_>,
             _: u16,
+            _: weaver_tunnel::i2p::session::Caller,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
             Err(weaver_tunnel::pipe::DialError::I2p(
                 weaver_tunnel::i2p::session::Fault::NoSession,

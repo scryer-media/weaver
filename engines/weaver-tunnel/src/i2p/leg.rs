@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use tokio::sync::watch;
-use weaver_i2p_proto::session::{Capabilities, DatagramKind, Fault, Received, Sender, Unsupported};
+use weaver_i2p_proto::session::{
+    Caller, Capabilities, DatagramKind, Fault, Received, Sender, Unsupported,
+};
 
 use super::{DestHash, Destination, I2pTunnelProvider, SessionState};
 use crate::{
@@ -77,8 +79,8 @@ pub trait I2pLeg: Send + Sync {
     fn session_state(&self) -> watch::Receiver<SessionState>;
     /// What the session can do beyond streams.
     fn capabilities(&self) -> Capabilities;
-    /// Opens a stream to `peer` at `port`.
-    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError>;
+    /// Opens a stream to `peer` at `port`, for `caller`.
+    async fn open(&self, peer: Peer<'_>, port: u16, caller: Caller) -> Result<Dialed, DialError>;
     /// Listens at the session's destination. Each accepted stream comes with
     /// the hash of the peer's destination.
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError>;
@@ -123,7 +125,8 @@ impl I2pLeg for I2pTunnelProvider {
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
     }
-    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
+    // A SAM bridge shares its opens as it does; it is not told the caller.
+    async fn open(&self, peer: Peer<'_>, port: u16, _: Caller) -> Result<Dialed, DialError> {
         let stream = self.open_stream(peer, port).await?;
         let read_mark = stream.read_mark();
         Ok(Dialed {

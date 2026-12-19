@@ -102,14 +102,18 @@ impl I2pSession {
         self.local.clone()
     }
 
-    /// A stream to the destination whose hash is `to`.
-    pub async fn connect(&self, to: DestHash) -> Result<Halves, DialError> {
+    /// A stream to the destination whose hash is `to`, for `caller`.
+    pub async fn connect(
+        &self,
+        to: DestHash,
+        caller: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Halves, DialError> {
         // The open runs as a task of its own: its future is not Sync, and
         // the session's are.
         let leg = Arc::clone(&self.leg);
-        let mut open = Abort(tokio::spawn(
-            async move { leg.open(Peer::Hash(to), 0).await },
-        ));
+        let mut open = Abort(tokio::spawn(async move {
+            leg.open(Peer::Hash(to), 0, caller).await
+        }));
         let dialed = match (&mut open.0).await {
             Ok(opened) => opened?,
             Err(error) => match error.try_into_panic() {

@@ -571,6 +571,8 @@ pub(crate) struct PeerConnection<H> {
     transports: Transports,
     // An SSL torrent's: an outgoing connection is TLS under its CA.
     ssl: Option<Arc<SslTorrent>>,
+    // Whom an outgoing connection is dialled for.
+    caller: weaver_tunnel::i2p::session::Caller,
 }
 
 // The timers and timeouts connections set and make on this thread: a test
@@ -1085,6 +1087,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             connector,
             transports: Transports::Any,
             ssl: None,
+            caller: weaver_tunnel::i2p::session::Caller::SHARED,
         }
     }
 
@@ -1097,6 +1100,11 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
     /// an SSL torrent; the encryption policy is not read then.
     pub fn under(self, ssl: Option<Arc<SslTorrent>>) -> Self {
         Self { ssl, ..self }
+    }
+
+    /// The outgoing connection is dialled for `caller`.
+    pub(crate) fn for_caller(self, caller: weaver_tunnel::i2p::session::Caller) -> Self {
+        Self { caller, ..self }
     }
 
     // By the time this is called:
@@ -1267,6 +1275,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         .unwrap_or_else(|| self.connector.dial_orders())
                         .pick(self.handler.seeding()),
                 ),
+                self.caller,
             )
             .await;
         if let Some(opened) = seen.get() {

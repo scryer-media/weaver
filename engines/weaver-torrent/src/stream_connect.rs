@@ -568,6 +568,7 @@ impl StreamConnector {
         wants: Option<&TcpWants>,
         seen: &UtpSeen,
         order: Option<DialOrder>,
+        caller: weaver_tunnel::i2p::session::Caller,
     ) -> Result<(Link<mse::Outbound>, Meter, Encryption)> {
         // The attempts still running when the time runs out end as timed
         // out: the flag is set before the dial, and with it its attempts, is
@@ -583,7 +584,9 @@ impl StreamConnector {
             home,
             caps,
         } = {
-            let dial = self.dial_noting(to, transports, &expired, wants, seen, &started, order);
+            let dial = self.dial_noting(
+                to, transports, &expired, wants, seen, &started, order, caller,
+            );
             tokio::pin!(dial);
             let deadline = tokio::time::sleep(connect_timeout);
             tokio::pin!(deadline);
@@ -716,13 +719,14 @@ impl StreamConnector {
             &UtpSeen::default(),
             &started,
             None,
+            weaver_tunnel::i2p::session::Caller::SHARED,
         )
         .await
     }
 
-    // `dial`, in `order` or else the session's dial order, with a failed
-    // uTP attempt noted in `seen`, and `started` told as TCP starts behind a
-    // failed uTP attempt.
+    // `dial`, in `order` or else the session's dial order, for `caller`,
+    // with a failed uTP attempt noted in `seen`, and `started` told as TCP
+    // starts behind a failed uTP attempt.
     #[allow(clippy::too_many_arguments)]
     async fn dial_noting(
         &self,
@@ -733,9 +737,10 @@ impl StreamConnector {
         seen: &UtpSeen,
         started: &tokio::sync::Notify,
         order: Option<DialOrder>,
+        caller: weaver_tunnel::i2p::session::Caller,
     ) -> Result<Link> {
         let Some(addr) = to.addr() else {
-            return self.dial_hostless(to, transports, expired).await;
+            return self.dial_hostless(to, transports, expired, caller).await;
         };
         let addr = crate::network::canonical_socket_addr(addr);
         if addr.port() == 0 {
@@ -757,6 +762,7 @@ impl StreamConnector {
         let tally = |kind| Tally {
             stat: self.get_stat(kind, is_v6),
             expired,
+            caller,
         };
         let utp = Noting {
             inner: &self.utp,
@@ -800,6 +806,7 @@ impl StreamConnector {
         to: PeerHandle,
         transports: Transports,
         expired: &AtomicBool,
+        caller: weaver_tunnel::i2p::session::Caller,
     ) -> Result<Link> {
         let uncounted = SingleStatAtomic::default();
         dial::race(
@@ -808,6 +815,7 @@ impl StreamConnector {
             |_| Tally {
                 stat: &uncounted,
                 expired,
+                caller,
             },
             to,
             transports,
@@ -937,6 +945,7 @@ mod tests {
                 None,
                 &UtpSeen::default(),
                 None,
+                weaver_tunnel::i2p::session::Caller::SHARED,
             )
             .await
             .map(|(link, meter, encryption)| (link.kind, link.read, link.write, meter, encryption))
@@ -1534,7 +1543,8 @@ mod tests {
                 None,
                 &seen,
                 &started,
-                None
+                None,
+                weaver_tunnel::i2p::session::Caller::SHARED,
             )
         );
         assert_eq!(seen.get(), None);
@@ -1574,6 +1584,7 @@ mod tests {
             &seen,
             &started,
             None,
+            weaver_tunnel::i2p::session::Caller::SHARED,
         );
         tokio::pin!(dial);
         let dialed = tokio::select! {
@@ -1644,6 +1655,7 @@ mod tests {
                     &seen,
                     &started,
                     Some(DialOrder::UtpOnly),
+                    weaver_tunnel::i2p::session::Caller::SHARED,
                 )
                 .await
                 .err()
@@ -1726,6 +1738,7 @@ mod tests {
                 &seen,
                 &started,
                 Some(DialOrder::TcpFirst),
+                weaver_tunnel::i2p::session::Caller::SHARED,
             )
         );
         accepted.unwrap();
@@ -1821,6 +1834,7 @@ mod tests {
                 let tally = Tally {
                     stat: connector.get_stat(ConnectionKind::Tcp, false),
                     expired: &expired,
+                    caller: weaver_tunnel::i2p::session::Caller::SHARED,
                 };
                 assert!(transport.dial(peer, tally).await.unwrap().is_none());
             }

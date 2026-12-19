@@ -11,6 +11,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use weaver_tunnel::TunnelError;
 use weaver_tunnel::i2p::fixture::destination;
+use weaver_tunnel::i2p::session::Caller;
 use weaver_tunnel::i2p::{
     Destination, I2pLeg, LocalSession, Peer, SESSION_RETRY_FIRST, SessionState,
 };
@@ -123,7 +124,7 @@ impl I2pLeg for FakeLeg {
     fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
         weaver_tunnel::i2p::session::Capabilities::default()
     }
-    async fn open(&self, peer: Peer<'_>, _: u16) -> Result<Dialed, DialError> {
+    async fn open(&self, peer: Peer<'_>, _: u16, _: Caller) -> Result<Dialed, DialError> {
         let hash = match peer {
             Peer::Hash(hash) => hash,
             Peer::Destination(destination) => destination.hash(),
@@ -269,13 +270,16 @@ async fn a_peer_is_dialled_by_its_hash_and_a_failure_names_none() {
     let controls = Controls::new();
     let (leg, _) = fake(&controls, false);
     let endpoint = I2pSession::new(leg);
-    let (mut read, _write) = endpoint.connect(DestHash::new([4; 32])).await.unwrap();
+    let (mut read, _write) = endpoint
+        .connect(DestHash::new([4; 32]), Caller::SHARED)
+        .await
+        .unwrap();
     let mut hello = [0; 5];
     read.read_exact(&mut hello).await.unwrap();
     assert_eq!(&hello, b"hello");
 
     let refused = endpoint
-        .connect(DestHash::new([9; 32]))
+        .connect(DestHash::new([9; 32]), Caller::SHARED)
         .await
         .err()
         .unwrap();

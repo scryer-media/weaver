@@ -242,6 +242,30 @@ impl Sender {
     }
 }
 
+/// Which of a router's users an open is for, so the router shares its
+/// pending opens fairly between them: one per torrent, given at add and
+/// kept for the run, and [`Caller::SHARED`] for every other user. It is no
+/// identity, and is never written out.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Caller(u32);
+
+impl Caller {
+    /// The one key of every user that is not a torrent.
+    pub const SHARED: Self = Self(u32::MAX);
+
+    /// The key of the user at index `index`, its low 32 bits.
+    pub fn of_index(index: usize) -> Self {
+        let bytes = index.to_le_bytes();
+        Self(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+}
+
+impl fmt::Debug for Caller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Caller")
+    }
+}
+
 /// A raw datagram a bound port received: who sent it, from which of its
 /// ports, and what it holds.
 pub struct Received {

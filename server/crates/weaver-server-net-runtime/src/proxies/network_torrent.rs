@@ -461,8 +461,13 @@ impl I2pLeg for CarriedI2p {
     fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
         self.leg.capabilities()
     }
-    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
-        self.counted(self.leg.open(peer, port).await)
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.counted(self.leg.open(peer, port, caller).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Ok(Box::new(CarriedListener {
@@ -503,8 +508,13 @@ impl I2pLeg for PinnedMemberI2p {
     fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
         self.leg.capabilities()
     }
-    async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
-        self.current()?.open(peer, port).await
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.current()?.open(peer, port, caller).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.current()

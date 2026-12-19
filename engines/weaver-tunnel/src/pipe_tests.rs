@@ -4816,9 +4816,19 @@ async fn typed_i2p_peers_use_the_session_and_keep_sam_and_revocation_semantics()
                 .wait_for(|state| state.waiting_accepts(peer.hash()) == 1)
                 .await;
             if by_hash {
-                leg.open(crate::i2p::Peer::Hash(peer.hash()), 0).await
+                leg.open(
+                    crate::i2p::Peer::Hash(peer.hash()),
+                    0,
+                    crate::i2p::session::Caller::SHARED,
+                )
+                .await
             } else {
-                leg.open(crate::i2p::Peer::Destination(&peer), 0).await
+                leg.open(
+                    crate::i2p::Peer::Destination(&peer),
+                    0,
+                    crate::i2p::session::Caller::SHARED,
+                )
+                .await
             }
         })
         .await;
@@ -4829,7 +4839,12 @@ async fn typed_i2p_peers_use_the_session_and_keep_sam_and_revocation_semantics()
         if by_hash {
             route.revoke();
             assert!(matches!(
-                leg.open(crate::i2p::Peer::Hash(peer.hash()), 0).await,
+                leg.open(
+                    crate::i2p::Peer::Hash(peer.hash()),
+                    0,
+                    crate::i2p::session::Caller::SHARED
+                )
+                .await,
                 Err(DialError::Skipped(_))
             ));
         }

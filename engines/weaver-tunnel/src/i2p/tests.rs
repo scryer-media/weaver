@@ -854,9 +854,14 @@ async fn a_whole_destination_is_opened_without_a_lookup_and_is_never_a_host() {
         bridge
             .wait_for(|state| state.waiting_accepts(them.hash()) == 1)
             .await;
-        let opened = I2pLeg::open(&dialer, crate::i2p::Peer::Destination(&them), 0)
-            .await
-            .unwrap();
+        let opened = I2pLeg::open(
+            &dialer,
+            crate::i2p::Peer::Destination(&them),
+            0,
+            crate::i2p::session::Caller::SHARED,
+        )
+        .await
+        .unwrap();
         let mut outgoing = opened.stream.into_tunnel();
         outgoing.write_all(b"x").await.unwrap();
         let (accepted, peer) = listening.accept_identified().await.unwrap();
@@ -903,7 +908,13 @@ async fn a_whole_destination_is_opened_without_a_lookup_and_is_never_a_host() {
     huge.extend_from_slice(&[0; 0x1000]);
     let huge = Destination::from_bytes(&huge).unwrap();
     assert!(matches!(
-        I2pLeg::open(&dialer, crate::i2p::Peer::Destination(&huge), 0).await,
+        I2pLeg::open(
+            &dialer,
+            crate::i2p::Peer::Destination(&huge),
+            0,
+            crate::i2p::session::Caller::SHARED
+        )
+        .await,
         Err(DialError::I2p(Fault::Name(NameFault::TooLong)))
     ));
     assert_eq!(
@@ -1216,7 +1227,13 @@ async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_no
         let leg = leg(&bridge);
         leg.prepare().await.unwrap();
         bridge.script(SamCommand::StreamConnect, Scripted::Result(code.into()));
-        let opened = I2pLeg::open(&leg, crate::i2p::Peer::Hash(destination(9).hash()), 80).await;
+        let opened = I2pLeg::open(
+            &leg,
+            crate::i2p::Peer::Hash(destination(9).hash()),
+            80,
+            crate::i2p::session::Caller::SHARED,
+        )
+        .await;
         let Err(DialError::I2p(said)) = opened else {
             panic!("{code} was not refused by the router");
         };
@@ -1293,9 +1310,14 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
         opened.push(tokio::spawn(async move {
             match host {
                 Some(host) => dialer.dial(&host, 80).await.map(drop).is_ok(),
-                None => I2pLeg::open(&dialer, crate::i2p::Peer::Destination(&them), 80)
-                    .await
-                    .is_ok(),
+                None => I2pLeg::open(
+                    &dialer,
+                    crate::i2p::Peer::Destination(&them),
+                    80,
+                    crate::i2p::session::Caller::SHARED,
+                )
+                .await
+                .is_ok(),
             }
         }));
         bridge
@@ -1336,7 +1358,14 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
 
     // A dial by hash names its `.b32.i2p` address.
     listener.shutdown().await;
-    let error = match I2pLeg::open(&dialer, crate::i2p::Peer::Hash(them.hash()), 0).await {
+    let error = match I2pLeg::open(
+        &dialer,
+        crate::i2p::Peer::Hash(them.hash()),
+        0,
+        crate::i2p::session::Caller::SHARED,
+    )
+    .await
+    {
         Ok(_) => panic!("the listener is gone"),
         Err(error) => error,
     };

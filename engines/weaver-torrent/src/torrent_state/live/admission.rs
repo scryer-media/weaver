@@ -472,6 +472,7 @@ impl TorrentStateLive {
         )
         .over(transports)
         .under(self.shared.ssl.clone())
+        .for_caller(self.shared.caller())
     }
 
     pub(super) async fn task_peer_adder(self: Arc<Self>) -> crate::Result<()> {
