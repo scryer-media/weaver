@@ -115,6 +115,7 @@ impl Probes {
         links: &Links,
         env: &mut impl Env,
         requests: &mut Vec<RouterHash>,
+        failed: &mut Vec<TunnelId>,
     ) -> bool {
         let now = env.now();
         if now < self.deadline() {
@@ -133,7 +134,7 @@ impl Probes {
                         && !self.confirmed.contains(&id)
                         && !self.missed.insert(id)
                     {
-                        pool.remove(id);
+                        failed.push(id);
                         retired = true;
                     }
                 }
@@ -236,6 +237,7 @@ fn idle_tunnels_and_early_probe_expiry_do_not_reduce_renewal_demand() {
             &links,
             &mut env,
             &mut requests,
+            &mut Vec::new(),
         );
     };
     for &active in &live[1][..2] {

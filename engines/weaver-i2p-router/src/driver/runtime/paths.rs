@@ -142,6 +142,34 @@ impl Build {
             .flat_map(recovery::Replies::refusals)
     }
 }
+/// Takes tunnels that failed their tests out of the pool's live set, so
+/// the next lease set leaves them out. An inbound one keeps receiving
+/// until its own expiry, as a surplus tunnel drains: its relays hold it
+/// that long anyway, and a sender may still hold the previous lease set.
+/// `drain` keeps it receiving and says whether it could; the rest are
+/// removed. Returns whether the live set changed.
+fn retire<C>(
+    live: &mut [Vec<TunnelId>; 2],
+    failed: &[TunnelId],
+    context: &mut C,
+    mut drain: impl FnMut(&mut C, TunnelId) -> bool,
+    mut remove: impl FnMut(&mut C, TunnelId),
+) -> bool {
+    let mut changed = false;
+    for &id in failed {
+        let inbound = live[0].contains(&id);
+        for ids in live.iter_mut() {
+            let before = ids.len();
+            ids.retain(|&x| x != id);
+            changed |= ids.len() != before;
+        }
+        if !(inbound && drain(context, id)) {
+            remove(context, id);
+        }
+    }
+    changed
+}
+
 struct Selection {
     hops: Vec<RouterHash>,
     inbound: bool,
@@ -337,12 +365,29 @@ impl Paths {
                 self.due = now + self.failed_build(retry)
             }
         }
-        if self
-            .probes
-            .update(self.owner, &self.live, &mut a.tunnels, links, env, requests)
-        {
+        let mut failed = Vec::new();
+        if self.probes.update(
+            self.owner,
+            &self.live,
+            &mut a.tunnels,
+            links,
+            env,
+            requests,
+            &mut failed,
+        ) {
             self.due = now;
         }
+        self.dirty |= retire(
+            &mut self.live,
+            &failed,
+            &mut (&mut self.address, &mut a.tunnels),
+            |(address, tunnels), id| {
+                address
+                    .as_mut()
+                    .is_some_and(|addr| addr.drain_inbound(tunnels, id, now))
+            },
+            |(_, tunnels), id| tunnels.remove(id),
+        );
         let mut renew = now + Duration::from_secs(510);
         let mut needs = [false; 2];
         for (i, ids) in self.live.iter_mut().enumerate() {
@@ -782,4 +827,34 @@ fn a_build_credits_every_hop_a_refusal_one_hop_and_silence_a_share_of_each() {
         build.outcomes(true, 40),
         [(a, built), (b, built), (c, built)]
     );
+}
+
+#[test]
+fn a_failed_inbound_tunnel_leaves_the_live_set_and_drains_while_an_outbound_one_is_removed() {
+    let [i1, i2, o1, o2] = [1, 2, 3, 4].map(TunnelId::fixture);
+    let mut live = [vec![i1, i2], vec![o1, o2]];
+    let mut seen = (Vec::new(), Vec::new());
+    assert!(retire(
+        &mut live,
+        &[i1, o1],
+        &mut seen,
+        |(drained, _), id| {
+            drained.push(id);
+            true
+        },
+        |(_, removed), id| removed.push(id),
+    ));
+    // The next lease set is built from the live set alone.
+    assert!(live == [vec![i2], vec![o2]]);
+    assert!(seen == (vec![i1], vec![o1]));
+    // With no room to drain, or no address, it is removed.
+    let mut removed = Vec::new();
+    assert!(retire(
+        &mut live,
+        &[i2],
+        &mut removed,
+        |_, _| false,
+        |removed, id| removed.push(id)
+    ));
+    assert!(removed == [i2]);
 }
