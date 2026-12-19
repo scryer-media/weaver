@@ -446,18 +446,29 @@ impl Endpoint {
                 }
             })
             .map_err(|error| {
-                tracing::warn!(%error, "WebRTC driver thread could not start");
+                weaver_log_throttle::warn_throttled!(
+                    every = std::time::Duration::from_secs(60),
+                    %error,
+                    "WebRTC driver thread could not start"
+                );
                 Unavailable::NoDriver
             })?;
         let handle = match rx.await {
             Ok(Ok(handle)) => handle,
             Ok(Err(error)) => {
-                tracing::warn!(%error, "WebRTC driver runtime could not be built");
+                weaver_log_throttle::warn_throttled!(
+                    every = std::time::Duration::from_secs(60),
+                    %error,
+                    "WebRTC driver runtime could not be built"
+                );
                 return Err(Unavailable::NoDriver);
             }
             // The thread ends before it answers only when it panics.
             Err(_) => {
-                tracing::warn!("WebRTC driver thread ended before it started");
+                weaver_log_throttle::warn_throttled!(
+                    every = std::time::Duration::from_secs(60),
+                    "WebRTC driver thread ended before it started"
+                );
                 return Err(Unavailable::NoDriver);
             }
         };
@@ -503,7 +514,7 @@ impl Endpoint {
         }
         tracing::info!(
             parent: session.rs(),
-            route = %bind,
+            bind = %bind,
             shares_utp_socket = self.shared.is_some(),
             stun = %self.server,
             "WebRTC endpoint started"

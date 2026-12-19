@@ -545,7 +545,11 @@ impl Drop for Peer {
             Err(exit) => self.metrics.exit(exit),
         }
         let ending = self.ending();
-        tracing::debug!(
+        // One line a minute for each peer id: a peer whose setups keep
+        // failing is tried again after each wait.
+        weaver_log_throttle::debug_throttled!(
+            every = std::time::Duration::from_secs(60),
+            per = self.dest.peer.0,
             remote = ?self.marked.or_else(|| self.addresses.first().copied()),
             ours = self.dest.ours,
             stage = ?self.stage,

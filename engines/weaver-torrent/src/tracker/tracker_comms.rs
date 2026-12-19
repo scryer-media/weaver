@@ -2828,7 +2828,9 @@ impl TrackerComms {
                     }
                     e = futures.next(), if !futures.is_empty() => {
                         if let Some((info_hash, Err(e))) = e {
-                            debug!(
+                            weaver_log_throttle::debug_throttled!(
+                                every = std::time::Duration::from_secs(60),
+                                per = info_hash,
                                 ?info_hash,
                                 error = %redacted_tracker_text(&format!("{e:#}")),
                                 "tracker task failed"

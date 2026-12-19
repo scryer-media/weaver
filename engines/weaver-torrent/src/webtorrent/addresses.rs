@@ -325,7 +325,7 @@ struct Advance {
     /// The server in use is now another entry of the list.
     moved: bool,
     /// This step ended a pass over the list in which no server resolved
-    /// or answered, and it is the first such pass since one last did.
+    /// or answered.
     all_failed: bool,
 }
 
@@ -339,7 +339,7 @@ impl Health {
         self.passed += 1;
         let mut all_failed = false;
         if self.index(len) == 0 {
-            all_failed = !self.answered && !self.down;
+            all_failed = !self.answered;
             self.down |= !self.answered;
             self.answered = false;
         }
@@ -382,10 +382,17 @@ impl StunServer {
         let step = self.health.lock().advance(self.names.len());
         if step.moved {
             metrics.stun.server_changes.fetch_add(1, Relaxed);
-            tracing::info!(old, new = self.name(), "STUN server in use changed");
+            // A list that keeps failing moves on every step.
+            weaver_log_throttle::info_throttled!(
+                every = std::time::Duration::from_secs(60),
+                old,
+                new = self.name(),
+                "STUN server in use changed"
+            );
         }
         if step.all_failed {
-            tracing::warn!(
+            weaver_log_throttle::warn_throttled!(
+                every = std::time::Duration::from_secs(60),
                 servers = self.names.len(),
                 "no STUN server of the list resolved or answered"
             );
@@ -677,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_list_warns_once_per_outage_and_recovers_once() {
+    fn every_failed_pass_is_reported_and_an_outage_recovers_once() {
         let moved = |all_failed| Advance {
             moved: true,
             all_failed,
@@ -687,12 +694,12 @@ mod tests {
         assert!(!health.answered());
         assert_eq!(health.advance(2), moved(false));
         assert_eq!(health.advance(2), moved(false));
-        // A whole pass with no answer warns once, and later passes that
-        // keep failing do not warn again.
+        // Each whole pass with no answer is reported; the log throttle
+        // bounds how often the lines are written.
         assert_eq!(health.advance(2), moved(false));
         assert_eq!(health.advance(2), moved(true));
         assert_eq!(health.advance(2), moved(false));
-        assert_eq!(health.advance(2), moved(false));
+        assert_eq!(health.advance(2), moved(true));
         assert_eq!(health.index(2), 0);
         // The first answer after the outage recovers it, the next does not.
         assert!(health.answered());
@@ -710,6 +717,6 @@ mod tests {
                 all_failed: true
             }
         );
-        assert!(!one.advance(1).all_failed);
+        assert!(one.advance(1).all_failed);
     }
 }

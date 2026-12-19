@@ -43,10 +43,24 @@ pub(super) fn spawn(
         match &result {
             Ok(Ended::Orderly) => {
                 actor.counts.websocket(Ws::Orderly);
-                tracing::debug!(%tracker, ended = "orderly", lost, "WebSocket tracker connection ended")
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_secs(60),
+                    per = tracker,
+                    %tracker,
+                    ended = "orderly",
+                    lost,
+                    "WebSocket tracker connection ended"
+                )
             }
             Ok(Ended::ByTracker) => {
-                tracing::debug!(%tracker, ended = "by the tracker", lost, "WebSocket tracker connection ended")
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_secs(60),
+                    per = tracker,
+                    %tracker,
+                    ended = "by the tracker",
+                    lost,
+                    "WebSocket tracker connection ended"
+                )
             }
             Err(_) => {}
         }
@@ -63,7 +77,16 @@ pub(super) fn spawn(
                 CloseReason::Budget => Ws::Budget,
             });
             let _ = actor.socket.reason.set(reason);
-            tracing::debug!(%tracker, ended = %reason, lost, "WebSocket tracker connection ended");
+            // A tracker that refuses or drops its socket is dialled again
+            // after each backoff.
+            weaver_log_throttle::debug_throttled!(
+                every = std::time::Duration::from_secs(60),
+                per = tracker,
+                %tracker,
+                ended = %reason,
+                lost,
+                "WebSocket tracker connection ended"
+            );
         }
         actor.retire(lost && !cancel.is_cancelled());
     });
@@ -456,8 +479,11 @@ impl Actor {
                 })?;
         self.counts.websocket(Ws::Open);
         self.opened = Some(Instant::now());
-        tracing::debug!(
-            tracker = %redacted_tracker_url(self.socket.key.url.as_str()),
+        let tracker = redacted_tracker_url(self.socket.key.url.as_str());
+        weaver_log_throttle::debug_throttled!(
+            every = std::time::Duration::from_secs(60),
+            per = tracker,
+            %tracker,
             "WebSocket tracker connection open"
         );
         let mut send_at = Instant::now();
