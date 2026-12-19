@@ -43,6 +43,11 @@ pub(crate) const MIN_ROUTER_VERSION: [u16; 3] = [0, 9, 62];
 // fresh path and publication within the address opening deadline.
 const BUILD_LIMIT: Duration = Duration::from_secs(30);
 const MAX_PENDING: usize = 32;
+// What one active or pending path holds in the indices, with a distinct
+// owner and hash table slack.
+const PATH_BYTES: usize = 512 + 128;
+// Paths are charged this many at a time as builds are admitted.
+const PATH_STEP: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -265,6 +270,10 @@ pub struct Pool {
     tags: HashMap<[u8; 8], TunnelId>,
     timers: BTreeSet<(Instant, TunnelId)>,
     _indices: Charge,
+    // The paths' indices, in steps of PATH_STEP up to the limit. Grown at
+    // admission; given back down to twice the use, and the maps shrunk,
+    // once a quarter or less of it is used, and wholly with no path.
+    paths: Option<Charge>,
     fragments: reassembly::Reassembly,
     output_drops: crate::driver::metrics::Drops,
 }
@@ -299,9 +308,10 @@ impl Pool {
         if !(1..=4096).contains(&limit) {
             return Err(Error::Full);
         }
-        // Reserve for a distinct owner per active path, including hash
-        // table slack. The last path removal prunes its owner entry.
-        let indices = budget.charge(Class::Control, limit * (512 + 128) + MAX_PENDING * 1024)?;
+        // The pending builds' indices are held from the start; the paths'
+        // are charged as builds are admitted. The last path removal prunes
+        // its owner entry.
+        let indices = budget.charge(Class::Control, MAX_PENDING * 1024)?;
         Ok(Self {
             local,
             generation,
@@ -318,6 +328,7 @@ impl Pool {
             tags: HashMap::new(),
             timers: BTreeSet::new(),
             _indices: indices,
+            paths: None,
             fragments: Default::default(),
             output_drops: Default::default(),
         })
@@ -428,7 +439,54 @@ impl Pool {
             self.tags.remove(&tag);
         }
         self.timers.remove(&(p.expires, id));
+        self.shrink_paths();
         Some(p)
+    }
+
+    // Charge the indices for one more path.
+    fn room_for_path(&mut self) -> Result<()> {
+        let need = self.pending.len() + self.active.len() + 1;
+        let have = self.paths.as_ref().map_or(0, Charge::bytes) / PATH_BYTES;
+        if need <= have {
+            return Ok(());
+        }
+        let step = need.next_multiple_of(PATH_STEP).min(self.limit.max(need));
+        let more = match self
+            .budget
+            .charge(Class::Control, (step - have) * PATH_BYTES)
+        {
+            Ok(more) => more,
+            Err(_) => self
+                .budget
+                .charge(Class::Control, (need - have) * PATH_BYTES)?,
+        };
+        match &mut self.paths {
+            Some(paths) => paths.merge(more)?,
+            None => self.paths = Some(more),
+        }
+        Ok(())
+    }
+
+    fn shrink_paths(&mut self) {
+        let used = self.pending.len() + self.active.len();
+        let have = self.paths.as_ref().map_or(0, Charge::bytes) / PATH_BYTES;
+        if used == 0 && have > 0 {
+            self.paths = None;
+            self.active.shrink_to(0);
+            self.owners.shrink_to(0);
+            self.pending.shrink_to(0);
+            return;
+        }
+        if have < 4 * PATH_STEP || used * 4 > have {
+            return;
+        }
+        let keep = (2 * used).next_multiple_of(PATH_STEP).max(PATH_STEP);
+        if let Some(paths) = &mut self.paths {
+            drop(paths.take((have - keep) * PATH_BYTES));
+        }
+        self.active.shrink_to(keep);
+        self.owners.shrink_to(keep);
+        self.pending.shrink_to(MAX_PENDING.min(keep));
     }
 
     fn install(&mut self, id: TunnelId, mut path: Path) {
@@ -470,6 +528,7 @@ impl Pool {
             }
             self.timers.remove(&(path.until, id));
             self.fragments.remove(id);
+            self.shrink_paths();
         } else if self.take(id).is_some() {
             if expired {
                 self.stats.failed(&Error::Expired);
@@ -602,6 +661,7 @@ impl Pool {
             _ if link.peer() != peers[0].hash() => return Err(Error::Path),
             _ => None,
         };
+        self.room_for_path()?;
         let work = self.budget.charge(Class::Control, 32768)?;
         let state = self.budget.charge(
             Class::Control,
