@@ -443,3 +443,95 @@ async fn a_lookup_past_the_naming_window_is_recorded_as_timed_out_and_judged_by_
     assert_eq!(resolution.trust, None);
     assert_eq!(since(&before), []);
 }
+
+// A caller reads why a lookup found no address as a value beside its
+// error, which says what it says without one. A test dial around it
+// records the same lookup.
+#[tokio::test(start_paused = true)]
+async fn a_failed_lookup_says_why_beside_an_unchanged_error() {
+    use crate::resolution::record::Explained;
+    let zone = Zone::new(|_, _, query| respond(query, 3, &[], &[soa(900, 120)]));
+    async fn missing(naming: &Naming, zone: &Zone) -> String {
+        naming
+            .resolve(&Through(zone), PROXY, "missing.test", WINDOW)
+            .await
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+    }
+    let plain = missing(
+        &Naming::proxy_servers_own(vec![server()], Trust::AsSent),
+        &zone,
+    )
+    .await;
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
+    let outer = Arc::new(Recording::default());
+    let explained = Explained::default();
+    let said = outer.scope(explained.scope(missing(&naming, &zone))).await;
+    assert_eq!(said, plain);
+    assert_eq!(
+        explained.failure("missing.test"),
+        Some(LookupFailure::NoSuchName)
+    );
+    let recorded = outer.finish("missing.test", 80, None).unwrap();
+    assert_eq!(
+        recorded.error.map(|error| error.failure),
+        Some(LookupFailure::NoSuchName)
+    );
+    // Held, the negative answer says the same.
+    let held = Explained::default();
+    held.scope(missing(&naming, &zone)).await;
+    assert_eq!(
+        held.failure("missing.test"),
+        Some(LookupFailure::NoSuchName)
+    );
+
+    // A name that resolves has no failure.
+    let found = Zone::new(|_, qtype, query| match qtype {
+        1 => v4(query, 300),
+        _ => nodata(query),
+    });
+    let explained = Explained::default();
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
+    explained
+        .scope(naming.resolve(&Through(&found), PROXY, "fixture.test", WINDOW))
+        .await
+        .unwrap();
+    assert_eq!(explained.failure("fixture.test"), None);
+}
+
+// A lookup its caller gave up on while it was out timed out, and the dial
+// recording around it still hears that it was asked.
+#[tokio::test]
+async fn a_lookup_given_up_while_out_timed_out() {
+    use crate::resolution::record::Explained;
+    let outer = Arc::new(Recording::default());
+    let explained = Explained::default();
+    outer
+        .scope(async {
+            let out = explained.scope(async {
+                record::asking("slow.test", || {
+                    record::Asker::servers(&[server()], Trust::AsSent)
+                });
+                std::future::pending::<()>().await
+            });
+            tokio::select! {
+                biased;
+                () = out => unreachable!("the lookup never ends"),
+                () = std::future::ready(()) => {}
+            }
+        })
+        .await;
+    assert_eq!(
+        explained.failure("slow.test"),
+        Some(LookupFailure::TimedOut)
+    );
+    assert_eq!(
+        outer
+            .finish("slow.test", 80, None)
+            .unwrap()
+            .error
+            .map(|error| error.failure),
+        Some(LookupFailure::TimedOut)
+    );
+}

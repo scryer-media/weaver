@@ -195,7 +195,7 @@ impl Asker {
 
 // What was noted of one name. The first note of each kind stands: the
 // innermost lookup notes its answer before the callers above it see one.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Entry {
     asker: Option<Asker>,
     cached: Option<bool>,
@@ -208,6 +208,7 @@ struct Entry {
 }
 
 // A datagram socket a tunnel engine bound to reach its peer.
+#[derive(Clone)]
 struct Bound {
     peer: SocketAddr,
     // Whether the engine asked the tunnel beneath for the peer's address,
@@ -241,7 +242,20 @@ impl Recording {
 
     // Takes `other`'s notes. A note this recording already holds stands.
     pub fn adopt(&self, other: &Self) {
-        let taken = std::mem::take(&mut *other.names.lock().expect("resolution recording"));
+        let names = std::mem::take(&mut *other.names.lock().expect("resolution recording"));
+        let bound = std::mem::take(&mut *other.bound.lock().expect("resolution recording"));
+        self.merge(names, bound);
+    }
+
+    // Takes a copy of `other`'s notes, which keeps them. A note this
+    // recording already holds stands.
+    fn copy(&self, other: &Self) {
+        let names = other.names.lock().expect("resolution recording").clone();
+        let bound = other.bound.lock().expect("resolution recording").clone();
+        self.merge(names, bound);
+    }
+
+    fn merge(&self, taken: HashMap<String, Entry>, bound: Vec<Bound>) {
         let mut names = self.names.lock().expect("resolution recording");
         for (host, note) in taken {
             let entry = names.entry(host).or_default();
@@ -256,11 +270,11 @@ impl Recording {
             entry.from = entry.from.or(note.from);
             entry.judged = entry.judged.or(note.judged);
         }
-        let taken = std::mem::take(&mut *other.bound.lock().expect("resolution recording"));
+        drop(names);
         self.bound
             .lock()
             .expect("resolution recording")
-            .extend(taken);
+            .extend(bound);
     }
 
     // How `host` was resolved for a dial to it at `port`, as far as the
@@ -367,6 +381,55 @@ impl Recording {
             connected: None,
             error: Some(error),
         })
+    }
+}
+
+// Why one lookup found no address, as the resolvers on its path said it,
+// kept beside the error the lookup returns: a caller reads the failure as
+// a value, never from the error's words. Its notes reach the recording the
+// task runs in as well, when there is one, so a test dial records the same.
+#[derive(Default)]
+pub struct Explained(Arc<Recording>);
+
+impl Explained {
+    // Runs `lookup` noting into this. Whether it ends or is dropped, the
+    // notes are then copied to the recording the task runs in, if any.
+    pub async fn scope<F: Future>(&self, lookup: F) -> F::Output {
+        let _hand_on = HandOn {
+            from: &self.0,
+            to: Recording::current(),
+        };
+        self.0.scope(lookup).await
+    }
+
+    // Why the lookup of `host` found no address. None when it found one,
+    // when a proxy was handed the name, or when nothing asked for it. A
+    // lookup still out when its caller gave up timed out.
+    pub fn failure(&self, host: &str) -> Option<LookupFailure> {
+        let names = self.0.names.lock().expect("resolution recording");
+        let entry = names.get(&key(host))?;
+        match &entry.answer {
+            Some(Ok(_)) => None,
+            Some(Err(error)) => Some(error.failure),
+            None => entry
+                .asker
+                .as_ref()
+                .filter(|asker| asker.by != ResolvedBy::Proxy)
+                .map(|_| LookupFailure::TimedOut),
+        }
+    }
+}
+
+struct HandOn<'a> {
+    from: &'a Recording,
+    to: Option<Arc<Recording>>,
+}
+
+impl Drop for HandOn<'_> {
+    fn drop(&mut self) {
+        if let Some(to) = &self.to {
+            to.copy(self.from);
+        }
     }
 }
 
