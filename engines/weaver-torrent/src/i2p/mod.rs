@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! I2P peers: dialled and accepted through the route's [`I2pEndpoint`],
+//! I2P peers: dialled and accepted through the route's I2P leg,
 //! never by the engine itself. A peer is named by its
 //! [`PeerHandle::I2p`] in the session's peer book, which holds the hash of
 //! its destination.
@@ -10,7 +10,7 @@
 //! - A link to or from our own destination is dropped (libtorrent 2.0
 //!   `peer_list::add_i2p_peer` never lists it, src/peer_list.cpp:709-713).
 //! - A link lives only as long as the destination it was made under: a new
-//!   one (a new generation of [`I2pEndpoint::local`]) ends every link of
+//!   one (a new generation of [`Local`]) ends every link of
 //!   the one before.
 //! - What the peer model does with an I2P peer (not saved, never gossiped
 //!   over ut_pex, never holepunched, outside the IP filter and the
@@ -18,6 +18,10 @@
 
 #[cfg(test)]
 pub(crate) mod fake;
+mod session;
+
+use session::I2pSession;
+pub(crate) use session::Local;
 
 use std::io::{self, IoSliceMut};
 use std::pin::Pin;
@@ -31,7 +35,7 @@ use tracing::debug;
 use url::Url;
 
 use crate::Error;
-use crate::network::{DestHash, I2pEndpoint, I2pLocal};
+use crate::network::DestHash;
 use crate::peer_book::{Endpoint, PeerBook};
 use crate::peer_handle::{Network, PeerHandle};
 use crate::stream_connect::{ConnectionKind, Link, PeerTransport, Tally, Transports};
@@ -42,9 +46,9 @@ use crate::vectored_traits::AsyncReadVectored;
 /// The session's I2P transport: its outgoing links, and the acceptor of
 /// its incoming ones.
 pub(crate) struct I2pTransport {
-    endpoint: Arc<dyn I2pEndpoint>,
+    session: I2pSession,
     book: Arc<PeerBook>,
-    local: watch::Receiver<Option<I2pLocal>>,
+    local: watch::Receiver<Option<Local>>,
 }
 
 impl std::fmt::Debug for I2pTransport {
@@ -56,18 +60,25 @@ impl std::fmt::Debug for I2pTransport {
 }
 
 impl I2pTransport {
-    pub fn new(endpoint: Arc<dyn I2pEndpoint>, book: Arc<PeerBook>) -> Self {
-        let local = endpoint.local();
+    pub fn new(leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>, book: Arc<PeerBook>) -> Self {
+        let session = I2pSession::new(leg);
+        let local = session.local();
         Self {
-            endpoint,
+            session,
             book,
             local,
         }
     }
 
     /// This side of the session now.
-    pub fn local(&self) -> Option<I2pLocal> {
+    pub fn local(&self) -> Option<Local> {
         self.local.borrow().clone()
+    }
+
+    /// Waits until this side of the session has no destination.
+    #[cfg(test)]
+    pub(crate) async fn no_local(&self) {
+        let _ = self.local.clone().wait_for(Option::is_none).await;
     }
 
     /// The handle of the peer at `hash`, entered in the book; None for our
@@ -130,7 +141,7 @@ impl PeerTransport for I2pTransport {
                 return Err(Error::ConnectingToOurselves);
             }
             let (read, write) = tally
-                .count(self.endpoint.connect(hash))
+                .count(self.session.connect(hash))
                 .await
                 .map_err(Error::I2pConnect)?;
             debug!(%to, "connected over I2P");
@@ -181,7 +192,7 @@ impl crate::listen::Accept for I2pAcceptor {
 
     async fn accept(&self) -> anyhow::Result<Link> {
         loop {
-            let ((read, write), from) = self.0.endpoint.accept().await?;
+            let ((read, write), from) = self.0.session.accept().await?;
             let Some(local) = self.0.local() else {
                 debug!("an I2P link came with no destination of ours; closing it");
                 continue;
@@ -205,7 +216,7 @@ struct Generational {
 impl Generational {
     fn new(
         inner: BoxAsyncReadVectored,
-        mut local: watch::Receiver<Option<I2pLocal>>,
+        mut local: watch::Receiver<Option<Local>>,
         generation: u64,
     ) -> Self {
         let ended = Box::pin(async move {

@@ -28,7 +28,7 @@ use crate::{
 struct Loopback;
 
 impl SocketFactory for Loopback {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         None
     }
 

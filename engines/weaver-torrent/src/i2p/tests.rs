@@ -7,12 +7,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::fake::{FakeEndpoint, FakeI2p};
 use super::*;
 use crate::listen::Accept;
+use crate::network::I2pLeg;
 use crate::peer_book::PEER_BOOK_LIMIT;
 use crate::stream_connect::SingleStatAtomic;
 
 fn transport(endpoint: &Arc<FakeEndpoint>) -> Arc<I2pTransport> {
     Arc::new(I2pTransport::new(
-        Arc::clone(endpoint) as Arc<dyn I2pEndpoint>,
+        Arc::clone(endpoint) as Arc<dyn I2pLeg>,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
     ))
 }
@@ -65,6 +66,7 @@ async fn only_an_i2p_peer_is_dialled_and_only_with_a_destination() {
         assert!(dial(&ours, other).await.unwrap().is_none());
     }
     a.close();
+    ours.no_local().await;
     assert!(!ours.ready());
     assert!(!ours.may_dial(to, Transports::Any));
     assert!(dial(&ours, to).await.unwrap().is_none());
@@ -109,7 +111,8 @@ async fn a_failed_or_slow_connect_is_counted() {
     assert!(matches!(failed, Error::I2pConnect(_)), "{failed:?}");
     assert!(failed.is_dial_failure());
     let counted = stat.snapshot();
-    assert_eq!((counted.attempts, counted.refused), (1, 1));
+    // The fake's refusal is a SYN no one answered.
+    assert_eq!((counted.attempts, counted.timeouts), (1, 1));
 
     a.set_delay(Duration::from_secs(30));
     let start = tokio::time::Instant::now();

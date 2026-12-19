@@ -124,7 +124,7 @@ impl StreamListener for CountingListener {
 }
 
 impl SocketFactory for CountingFactory {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         None
     }
 
@@ -419,7 +419,7 @@ impl Drop for HeldWant {
 }
 
 impl SocketFactory for CrowdedTcp {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         self.inner.i2p()
     }
 

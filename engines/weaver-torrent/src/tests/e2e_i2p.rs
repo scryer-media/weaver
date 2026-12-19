@@ -19,7 +19,7 @@ use super::embedder_util::{MemoryStorageFactory, TestTorrent};
 use crate::core::net::{ClientShape, HttpClients, HttpTarget};
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::network::{
-    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, DestHash, I2pEndpoint,
+    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, DestHash, I2pLeg,
     SocketFactory, StreamListener,
 };
 use crate::peer_protocol::Handshake;
@@ -62,8 +62,8 @@ impl SocketFactory for I2pRoute {
         Box::pin(crate::test_support::udp_at(addr))
     }
 
-    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
-        Some(Arc::clone(&self.endpoint) as Arc<dyn I2pEndpoint>)
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        Some(Arc::clone(&self.endpoint) as Arc<dyn I2pLeg>)
     }
 }
 
@@ -278,7 +278,7 @@ struct NoI2p {
 }
 
 impl SocketFactory for NoI2p {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         None
     }
 

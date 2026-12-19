@@ -4,7 +4,7 @@
 use super::*;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::network::{
-    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pEndpoint, SocketFactory,
+    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pLeg, SocketFactory,
     StreamListener,
 };
 use crate::peer_book::DestHash;
@@ -39,8 +39,8 @@ impl SocketFactory for OnI2p {
         Box::pin(crate::test_support::udp_at(addr))
     }
 
-    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
-        Some(Arc::clone(&self.0) as Arc<dyn I2pEndpoint>)
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        Some(Arc::clone(&self.0) as Arc<dyn I2pLeg>)
     }
 }
 

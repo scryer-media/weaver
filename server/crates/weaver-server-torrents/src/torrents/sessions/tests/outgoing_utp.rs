@@ -128,7 +128,7 @@ struct RoutedFactory {
 }
 
 impl SocketFactory for RoutedFactory {
-    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
         self.sockets.i2p()
     }
 

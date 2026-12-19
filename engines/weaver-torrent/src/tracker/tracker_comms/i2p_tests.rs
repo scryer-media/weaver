@@ -27,7 +27,7 @@ use super::{
 use crate::core::net::{BoxFuture, ClientShape, HttpClients, HttpTarget, Resolved, Resolver};
 use crate::i2p::I2pTransport;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
-use crate::network::{DestHash, I2pEndpoint};
+use crate::network::{DestHash, I2pLeg};
 use crate::peer_book::{Endpoint, PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_handle::PeerHandle;
 use crate::tracker::tracker_comms_http::I2pPeers;
@@ -91,7 +91,7 @@ impl Resolver for Counting {
 /// The session's I2P transport over `endpoint`.
 fn transport(endpoint: &Arc<FakeEndpoint>) -> Arc<I2pTransport> {
     Arc::new(I2pTransport::new(
-        Arc::clone(endpoint) as Arc<dyn I2pEndpoint>,
+        Arc::clone(endpoint) as Arc<dyn I2pLeg>,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
     ))
 }
@@ -246,7 +246,8 @@ async fn an_i2p_tracker_hears_our_destination_and_port_6881_at_every_event() {
         &token,
     )
     .await;
-    let ip = "ip=dest7~gen1-AAAA.i2p";
+    let ip = format!("ip={}.i2p", FakeEndpoint::local_at(7, 1).as_base64());
+    let ip = ip.as_str();
 
     let (conn, q) = read_announce(&listener).await;
     assert_eq!(
@@ -522,7 +523,8 @@ async fn an_i2p_tracker_without_our_destination_fails_and_is_tried_again() {
     endpoint.open(2);
     let (conn, q) = read_announce(&listener).await;
     assert_eq!(query_param(&q, "event"), Some("started"));
-    assert_eq!(query_param(&q, "ip"), Some("dest7~gen2-AAAA.i2p"));
+    let ip = format!("{}.i2p", FakeEndpoint::local_at(7, 2).as_base64());
+    assert_eq!(query_param(&q, "ip"), Some(ip.as_str()));
     respond(conn, compact(&[], 0)).await;
     peers.stop().await;
     token.cancel();

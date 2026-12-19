@@ -82,7 +82,7 @@ struct Factory {
 }
 
 impl SocketFactory for Factory {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         None
     }
 
@@ -323,7 +323,7 @@ struct Counted {
 }
 
 impl SocketFactory for Counted {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         None
     }
 

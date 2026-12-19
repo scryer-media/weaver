@@ -66,7 +66,7 @@ const NO_TIMEOUT: Duration = Duration::MAX;
 pub(crate) struct Dialed(pub(crate) mpsc::UnboundedSender<(SocketAddr, DuplexStream)>);
 
 impl SocketFactory for Dialed {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         None
     }
 
@@ -113,7 +113,7 @@ pub(crate) struct StalledDials {
 }
 
 impl SocketFactory for StalledDials {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         None
     }
 
@@ -204,7 +204,7 @@ pub(crate) struct WatchedDials(
 );
 
 impl SocketFactory for WatchedDials {
-    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
         None
     }
 

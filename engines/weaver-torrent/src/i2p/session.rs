@@ -1,34 +1,69 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! A leg's I2P exit as the torrent engine reaches it: the session's I2P
-//! peers are dialled and accepted through the route's `I2pLeg`, whichever
-//! router stands behind it.
+//! The route's I2P leg as the session holds it: the leg's session state
+//! followed as this side's destination, peers dialled by the hash of
+//! theirs, and one listener at ours, whichever router stands behind the
+//! leg.
 
-use std::io;
+use std::io::{self, IoSliceMut};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::{mpsc, watch};
-use weaver_torrent::network::{
-    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DestHash, I2pEndpoint, I2pLocal,
-};
+use weaver_tunnel::bridge::ConnectionOutcome;
+use weaver_tunnel::i2p::session::Fault;
 use weaver_tunnel::i2p::{I2pLeg, Peer, SESSION_RETRY_FIRST, SessionState};
-use weaver_tunnel::pipe::{DialError, Dialed, InboundListener, PeerIdentity, cooldown_from};
+use weaver_tunnel::pipe::{
+    DialError, Dialed, DialedStream, InboundListener, PeerIdentity, cooldown_from,
+};
 
-use super::{Abort, Counted, halves};
+use crate::network::DestHash;
+use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
+use crate::vectored_traits::{AsyncReadVectored, AsyncReadVectoredIntoCompat};
 
-type Halves = (BoxAsyncReadVectored, BoxAsyncWrite);
+pub(crate) type Halves = (BoxAsyncReadVectored, BoxAsyncWrite);
 type Accepted = (Halves, DestHash);
 
-/// The I2P endpoint of a leg whose exit is an I2P hop. It follows the
-/// leg's session as the engine's `local`, dials peers by the hash of their
-/// destination, and keeps one listener at the session's destination,
-/// opened the first time a peer is asked for. Opening that listener brings
-/// the session up, so a session that only seeds is reachable without
-/// having dialled anyone.
-pub struct LegI2p {
+/// This side of the session: what peers dial to reach it. Each session
+/// seen up after none, or after another, is a new generation, whatever
+/// the router numbers it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Local {
+    pub generation: u64,
+    /// The full destination, base64 as I2P writes it: what a tracker is
+    /// told in `ip=`.
+    pub destination: Arc<str>,
+    /// The destination's hash: what peers are told of it.
+    pub hash: DestHash,
+}
+
+// A destination is never written: a log names its generation.
+impl std::fmt::Debug for Local {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Local")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Abort<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Abort<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The leg, held for the session. It keeps one listener at the session's
+/// destination, opened the first time a peer is asked for. Opening that
+/// listener brings the session up, so a session that only seeds is
+/// reachable without having dialled anyone.
+pub(crate) struct I2pSession {
     leg: Arc<dyn I2pLeg>,
-    local: watch::Receiver<Option<I2pLocal>>,
+    local: watch::Receiver<Option<Local>>,
     _follower: Abort<()>,
     // What the listener's task hands on: one stream at a time waits here
     // for `accept`, so an accept dropped before it takes one loses none.
@@ -42,7 +77,7 @@ struct Listening {
     _task: Option<Abort<()>>,
 }
 
-impl LegI2p {
+impl I2pSession {
     pub fn new(leg: Arc<dyn I2pLeg>) -> Self {
         let state = leg.session_state();
         let mut follower = Follower::default();
@@ -61,6 +96,39 @@ impl LegI2p {
         }
     }
 
+    /// This side of the session, None while it has none (not yet open, or
+    /// lost).
+    pub fn local(&self) -> watch::Receiver<Option<Local>> {
+        self.local.clone()
+    }
+
+    /// A stream to the destination whose hash is `to`.
+    pub async fn connect(&self, to: DestHash) -> Result<Halves, DialError> {
+        // The open runs as a task of its own: its future is not Sync, and
+        // the session's are.
+        let leg = Arc::clone(&self.leg);
+        let mut open = Abort(tokio::spawn(
+            async move { leg.open(Peer::Hash(to), 0).await },
+        ));
+        let dialed = match (&mut open.0).await {
+            Ok(opened) => opened?,
+            Err(error) => match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                // Only a runtime that is ending cancels it.
+                Err(_) => return Err(DialError::I2p(Fault::NoSession)),
+            },
+        };
+        Ok(counted(dialed))
+    }
+
+    /// The next stream a peer opened, with the hash of its destination.
+    pub async fn accept(&self) -> io::Result<Accepted> {
+        self.start_listening();
+        self.inbox.lock().await.recv().await.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::BrokenPipe, "the I2P listener has stopped")
+        })
+    }
+
     // The listener's task, started the first time a peer is asked for.
     fn start_listening(&self) {
         let mut listening = self
@@ -74,9 +142,7 @@ impl LegI2p {
     }
 }
 
-// Turns the leg's session state into the engine's `local`. A generation is
-// the endpoint's own: each session seen up after none, or after another, is
-// a new one, whatever the router numbers it.
+// Turns the leg's session state into the session's `local`.
 #[derive(Default)]
 struct Follower {
     generation: u64,
@@ -84,7 +150,7 @@ struct Follower {
 }
 
 impl Follower {
-    fn local(&mut self, state: &SessionState) -> Option<I2pLocal> {
+    fn local(&mut self, state: &SessionState) -> Option<Local> {
         let SessionState::Up(session) = state else {
             self.current = None;
             return None;
@@ -95,7 +161,7 @@ impl Follower {
             self.current = Some(key);
             self.generation += 1;
         }
-        Some(I2pLocal {
+        Some(Local {
             generation: self.generation,
             destination: session.destination.as_base64().into(),
             hash,
@@ -103,11 +169,11 @@ impl Follower {
     }
 
     // Wakes on each change of the state alone; ends when the leg's state
-    // ends, leaving no destination, or when the endpoint is dropped.
+    // ends, leaving no destination, or when the session is dropped.
     async fn run(
         mut self,
         mut state: watch::Receiver<SessionState>,
-        publish: watch::Sender<Option<I2pLocal>>,
+        publish: watch::Sender<Option<Local>>,
     ) {
         while state.changed().await.is_ok() {
             let local = self.local(&state.borrow_and_update());
@@ -184,7 +250,7 @@ async fn serve(
             accepted = listener.accept_identified() => accepted,
             down = ended(state) => {
                 return match down {
-                    Ok(_) => Served::SessionEnded,
+                    Ok(()) => Served::SessionEnded,
                     Err(_) => Served::Unwanted,
                 };
             }
@@ -223,74 +289,100 @@ fn up_generation(state: &SessionState) -> Option<u64> {
     }
 }
 
-// A stream the leg opened or accepted, its bytes read counted as the leg
-// counts a TCP peer link's. It has no address, so no path is held by one.
+// A stream the leg opened or accepted, its bytes read counted as the route
+// counts a TCP peer link's.
 fn counted(dialed: Dialed) -> Halves {
-    let (read, write) = halves(dialed.stream, dialed.read_mark);
+    let (read, write) = match dialed.stream {
+        DialedStream::Socket(socket) => {
+            let (read, write) = socket.into_split();
+            (
+                Box::new(read) as BoxAsyncReadVectored,
+                Box::new(write) as BoxAsyncWrite,
+            )
+        }
+        DialedStream::Tunnel(stream) => {
+            let (read, write) = tokio::io::split(stream);
+            let read: BoxAsyncReadVectored = Box::new(read.into_vectored_compat());
+            let read: BoxAsyncReadVectored = match dialed.read_mark {
+                Some(mark) => Box::new(Marking { read, mark }),
+                None => read,
+            };
+            (read, Box::new(write) as BoxAsyncWrite)
+        }
+    };
     let read = Counted {
         read,
         outcome: dialed.outcome,
-        _rides: None,
     };
-    (Box::new(read) as BoxAsyncReadVectored, write)
+    (Box::new(read), write)
 }
 
-// What a failed dial says, without the peer it was to: a hash is never
-// written.
-fn dial_failed(error: &DialError) -> io::Error {
-    let (kind, said) = match error {
-        DialError::Destination(_) | DialError::Refused(_) => (
-            io::ErrorKind::ConnectionRefused,
-            "the I2P peer could not be reached",
-        ),
-        DialError::I2p(fault) if fault.is_destinations() => (
-            io::ErrorKind::ConnectionRefused,
-            "the I2P peer could not be reached",
-        ),
-        DialError::I2p(_) => (io::ErrorKind::Other, "the I2P leg failed"),
-        DialError::Timeout { .. } => (io::ErrorKind::TimedOut, "the I2P dial timed out"),
-        DialError::AtCapacity(_) | DialError::SessionBudget => {
-            (io::ErrorKind::WouldBlock, "the I2P leg has no room")
-        }
-        DialError::Skipped(_) => (io::ErrorKind::NotConnected, "the I2P leg is not open"),
-        DialError::Bind(_) | DialError::Egress(_) | DialError::Hop { .. } | DialError::Fatal(_) => {
-            (io::ErrorKind::Other, "the I2P leg failed")
-        }
-    };
-    io::Error::new(kind, said)
+struct Counted {
+    read: BoxAsyncReadVectored,
+    outcome: Arc<ConnectionOutcome>,
 }
 
-impl I2pEndpoint for LegI2p {
-    fn local(&self) -> watch::Receiver<Option<I2pLocal>> {
-        self.local.clone()
+impl AsyncRead for Counted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.read).poll_read(cx, buf);
+        self.outcome.read(buf.filled().len() - before);
+        polled
+    }
+}
+
+impl AsyncReadVectored for Counted {
+    fn poll_read_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        vec: &mut [IoSliceMut<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.read).poll_read_vectored(cx, vec);
+        if let Poll::Ready(Ok(read)) = polled {
+            self.outcome.read(read);
+        }
+        polled
     }
 
-    fn connect(&self, to: DestHash) -> BoxFuture<'_, io::Result<Halves>> {
-        Box::pin(async move {
-            // The dial runs as a task of its own: its future is not Sync,
-            // and the session's are.
-            let leg = Arc::clone(&self.leg);
-            let mut dial = Abort(tokio::spawn(
-                async move { leg.open(Peer::Hash(to), 0).await },
-            ));
-            let dialed = (&mut dial.0)
-                .await
-                .map_err(io::Error::other)?
-                .map_err(|error| dial_failed(&error))?;
-            Ok(counted(dialed))
-        })
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.read.set_read_mark(bytes);
+    }
+}
+
+// A tunnel stream's read half whose read mark goes to the socket beneath
+// it through the handle the stream was opened with.
+struct Marking {
+    read: BoxAsyncReadVectored,
+    mark: weaver_tunnel::ReadMark,
+}
+
+impl AsyncRead for Marking {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncReadVectored for Marking {
+    fn poll_read_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        vec: &mut [IoSliceMut<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.read).poll_read_vectored(cx, vec)
     }
 
-    fn accept(&self) -> BoxFuture<'_, io::Result<Accepted>> {
-        self.start_listening();
-        Box::pin(async move {
-            self.inbox.lock().await.recv().await.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::BrokenPipe, "the I2P listener has stopped")
-            })
-        })
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.mark.set(bytes);
     }
 }
 
 #[cfg(test)]
-#[path = "i2p_tests.rs"]
 mod tests;

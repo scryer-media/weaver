@@ -574,7 +574,7 @@ mod tests {
     struct LeavingFrom(IpAddr, crate::network::KernelSockets);
 
     impl crate::network::SocketFactory for LeavingFrom {
-        fn i2p(&self) -> Option<std::sync::Arc<dyn crate::network::I2pEndpoint>> {
+        fn i2p(&self) -> Option<std::sync::Arc<dyn crate::network::I2pLeg>> {
             self.1.i2p()
         }
 

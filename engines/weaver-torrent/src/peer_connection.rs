@@ -2372,7 +2372,7 @@ mod tests {
     struct Unanswered;
 
     impl SocketFactory for Unanswered {
-        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
             None
         }
 

@@ -18,7 +18,7 @@ use crate::core::lengths::ChunkInfo;
 use crate::i2p::I2pTransport;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::mse::EncryptionPolicy;
-use crate::network::{BoxAsyncReadVectored, BoxAsyncWrite, I2pEndpoint};
+use crate::network::{BoxAsyncReadVectored, BoxAsyncWrite, I2pLeg};
 use crate::peer_book::{PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_connection::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_READ_WRITE_TIMEOUT, PeerConnection,
@@ -51,7 +51,7 @@ async fn over_i2p_to<H: PeerConnectionHandler + Send>(
     handler: H,
 ) -> PeerConnection<H> {
     let i2p = Arc::new(I2pTransport::new(
-        Arc::clone(ours) as Arc<dyn I2pEndpoint>,
+        Arc::clone(ours) as Arc<dyn I2pLeg>,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
     ));
     let peer = i2p.intern(theirs.hash().unwrap()).unwrap();

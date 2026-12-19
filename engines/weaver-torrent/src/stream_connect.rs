@@ -314,6 +314,44 @@ impl Failed for std::io::Error {
     }
 }
 
+// An I2P open: the far side's silence is a timeout, a destination no one
+// can reach is unreachable, and the leg's own failures are errors.
+impl Failed for weaver_tunnel::pipe::DialError {
+    fn failure(&self) -> Failure {
+        use weaver_tunnel::i2p::session::{Fault, Unreached};
+        use weaver_tunnel::pipe::DialError;
+        match self {
+            Self::I2p(fault) => match fault {
+                Fault::Unreached(Unreached::NoReply | Unreached::Unanswered) => Failure::TimedOut,
+                Fault::Unreached(
+                    Unreached::NotFound | Unreached::Refused(_) | Unreached::Session,
+                )
+                | Fault::Name(_) => Failure::Unreachable,
+                Fault::Unreached(Unreached::NoTunnels)
+                | Fault::NotReady
+                | Fault::NoSession
+                | Fault::Lost(_)
+                | Fault::Busy
+                | Fault::Settings
+                | Fault::Random
+                | Fault::Unsupported(_)
+                | Fault::DatagramTooLarge { .. }
+                | Fault::Router(_) => Failure::Other,
+            },
+            DialError::Refused(_) => Failure::Refused,
+            DialError::Timeout { .. } => Failure::TimedOut,
+            DialError::Destination(_) => Failure::Unreachable,
+            DialError::Skipped(_)
+            | DialError::AtCapacity(_)
+            | DialError::SessionBudget
+            | DialError::Bind(_)
+            | DialError::Egress(_)
+            | DialError::Hop { .. }
+            | DialError::Fatal(_) => Failure::Other,
+        }
+    }
+}
+
 impl Failed for weaver_utp::Error {
     fn failure(&self) -> Failure {
         match self {
@@ -962,7 +1000,7 @@ mod tests {
     }
 
     impl SocketFactory for Room {
-        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
             self.sockets.i2p()
         }
 
@@ -1058,7 +1096,7 @@ mod tests {
     }
 
     impl SocketFactory for FirstBindFails {
-        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
             self.sockets.i2p()
         }
 
@@ -1191,7 +1229,7 @@ mod tests {
     struct RefusesTcp(Arc<dyn SocketFactory>);
 
     impl SocketFactory for RefusesTcp {
-        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
             self.0.i2p()
         }
 
@@ -1356,7 +1394,7 @@ mod tests {
     }
 
     impl SocketFactory for Watched {
-        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
             self.sockets.i2p()
         }
 
@@ -2063,7 +2101,7 @@ mod tests {
     }
 
     impl SocketFactory for Answering {
-        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pEndpoint>> {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
             self.sockets.i2p()
         }
 

@@ -41,8 +41,9 @@ use weaver_server_pipeline::torrents::net::carrier;
 use weaver_server_pipeline::torrents::net::reachable;
 pub use weaver_server_pipeline::torrents::net::{Exposure, LegKind, Shape};
 
-mod i2p;
-pub use i2p::LegI2p;
+#[cfg(test)]
+#[path = "net/i2p_tests.rs"]
+mod i2p_tests;
 
 /// Peer sockets through a leg's dialer; a leg that pins a source address
 /// also listens and carries UDP on it, and any other leg carries UDP through
@@ -52,14 +53,8 @@ pub struct LegSockets {
     source: Option<IpAddr>,
     tunnels: Arc<PeerTunnels>,
     forwarded: Arc<Forwarded>,
-    // The I2P leg the dialer's exit is, when it is one, and the one endpoint
-    // the session reaches it through, made the first time it is asked for.
-    i2p: Option<I2pExit>,
-}
-
-struct I2pExit {
-    leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>,
-    endpoint: std::sync::OnceLock<Arc<LegI2p>>,
+    // The I2P leg the dialer's exit is, when it is one.
+    i2p: Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>>,
 }
 
 // The port the provider at the leg's tunnel forwards, for the one uTP
@@ -102,10 +97,7 @@ impl Forwarded {
 
 impl LegSockets {
     pub fn new(dialer: Arc<dyn Dialer>, kind: &LegKind) -> Self {
-        let i2p = Arc::clone(&dialer).i2p().map(|leg| I2pExit {
-            leg,
-            endpoint: std::sync::OnceLock::new(),
-        });
+        let i2p = Arc::clone(&dialer).i2p();
         Self {
             dialer,
             source: kind.listen_ip(),
@@ -541,14 +533,9 @@ impl SocketFactory for LegSockets {
         gateway_socket(&self.dialer, local)
     }
 
-    // The leg's I2P endpoint, when its exit is an I2P hop: one for the leg,
-    // however often it is asked for.
-    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
-        let exit = self.i2p.as_ref()?;
-        let endpoint = exit
-            .endpoint
-            .get_or_init(|| Arc::new(LegI2p::new(Arc::clone(&exit.leg))));
-        Some(Arc::clone(endpoint) as Arc<dyn weaver_torrent::network::I2pEndpoint>)
+    // The leg's I2P exit, when it is an I2P hop.
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.i2p.clone()
     }
 }
 

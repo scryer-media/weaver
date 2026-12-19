@@ -16,7 +16,7 @@ pub enum Error {
     #[error("error connecting over uTP: {0:#}")]
     UtpConnect(#[source] weaver_utp::Error),
     #[error("error connecting over I2P: {0:#}")]
-    I2pConnect(#[source] std::io::Error),
+    I2pConnect(#[source] weaver_tunnel::pipe::DialError),
     #[error("can't connect, all connection methods disabled")]
     ConnectDisabled,
     #[error("error connecting: {0}")]

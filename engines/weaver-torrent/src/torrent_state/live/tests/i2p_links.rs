@@ -11,7 +11,7 @@ use futures::FutureExt;
 use super::i2p_pex::{hash, on_i2p};
 use super::*;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
-use crate::network::{DestHash, I2pEndpoint};
+use crate::network::DestHash;
 use crate::peer_protocol::Handshake;
 
 impl Harness {
@@ -81,7 +81,7 @@ fn asked_to_close(rx: &mut PeerRx) -> bool {
 
 /// The hash of the destination the fake network gives endpoint `seed`.
 fn destination(seed: u8) -> DestHash {
-    FakeEndpoint::local_at(seed, 1).hash
+    FakeEndpoint::local_at(seed, 1).hash()
 }
 
 // A second link in the direction of the one the peer holds is refused, and
@@ -327,6 +327,7 @@ async fn with_no_destination_of_ours_an_incoming_link_replaces_our_dial() {
     let (handle, dial, task) = h.spawn_dial(theirs.hash().unwrap());
     ours.connects_held(1).await;
     ours.close();
+    h.live.shared.connector.i2p().unwrap().no_local().await;
 
     let (checked, slot, _theirs) = h.i2p_incoming(theirs.hash().unwrap());
     let added = h.live.add_incoming_peer(checked, slot, None).unwrap();

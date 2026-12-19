@@ -20,7 +20,7 @@ use crate::torrents::net::NoDatagrams;
 pub struct Nowhere;
 
 impl SocketFactory for Nowhere {
-    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
         None
     }
 
@@ -637,7 +637,7 @@ impl StreamListener for Quiet {
 pub struct Unbound;
 
 impl SocketFactory for Unbound {
-    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
         None
     }
 

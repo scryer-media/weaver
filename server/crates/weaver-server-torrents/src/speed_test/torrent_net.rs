@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::watch;
 use weaver_torrent::core::lengths::ValidPieceIndex;
 use weaver_torrent::network::{
-    AsyncReadVectored, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pEndpoint,
+    AsyncReadVectored, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pLeg,
     TcpRoom,
 };
 use weaver_torrent::storage::{
@@ -186,7 +186,7 @@ impl SocketFactory for ProbeSockets {
     }
 
     // The leg's own I2P endpoint, the one way its I2P peers are reached.
-    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
         self.inner.i2p()
     }
 
@@ -640,7 +640,7 @@ mod tests {
 
     impl SocketFactory for Held {
         // The leg reaches no I2P.
-        fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
+        fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
             None
         }
         fn tcp_room(&self) -> TcpRoom {
@@ -689,31 +689,33 @@ mod tests {
     // each told apart from what a factory answers by default, and no
     // clearnet socket at all.
     struct I2pOnly {
-        endpoint: Arc<dyn I2pEndpoint>,
+        endpoint: Arc<dyn I2pLeg>,
     }
 
     struct Endpoint;
 
-    impl I2pEndpoint for Endpoint {
-        fn local(&self) -> watch::Receiver<Option<weaver_torrent::network::I2pLocal>> {
-            watch::channel(None).1
+    #[async_trait::async_trait]
+    impl I2pLeg for Endpoint {
+        fn session_state(&self) -> watch::Receiver<weaver_tunnel::i2p::SessionState> {
+            watch::channel(weaver_tunnel::i2p::SessionState::Down).1
         }
-        fn connect(
-            &self,
-            _: weaver_torrent::network::DestHash,
-        ) -> BoxFuture<'_, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
-            Box::pin(async { Err(io::Error::other("no dial in this test")) })
+        fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+            weaver_tunnel::i2p::session::Capabilities::default()
         }
-        fn accept(
+        async fn open(
             &self,
-        ) -> BoxFuture<
-            '_,
-            io::Result<(
-                (BoxAsyncReadVectored, BoxAsyncWrite),
-                weaver_torrent::network::DestHash,
-            )>,
-        > {
-            Box::pin(std::future::pending())
+            _: weaver_tunnel::i2p::Peer<'_>,
+            _: u16,
+        ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+            Err(weaver_tunnel::pipe::DialError::I2p(
+                weaver_tunnel::i2p::session::Fault::NoSession,
+            ))
+        }
+        async fn listen(
+            &self,
+        ) -> Result<Box<dyn weaver_tunnel::pipe::InboundListener>, weaver_tunnel::TunnelError>
+        {
+            std::future::pending().await
         }
     }
 
@@ -756,7 +758,7 @@ mod tests {
         ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
             Box::pin(async { Err(io::Error::other(NO_CLEARNET)) })
         }
-        fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
+        fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
             Some(self.endpoint.clone())
         }
     }
@@ -765,7 +767,7 @@ mod tests {
     // the leg's answers, never a socket or a route of a factory's default.
     #[tokio::test]
     async fn a_probe_on_an_i2p_leg_gets_the_legs_endpoint_and_no_clearnet_socket() {
-        let endpoint: Arc<dyn I2pEndpoint> = Arc::new(Endpoint);
+        let endpoint: Arc<dyn I2pLeg> = Arc::new(Endpoint);
         let sockets = ProbeSockets::new(
             Arc::new(I2pOnly {
                 endpoint: endpoint.clone(),

@@ -355,7 +355,7 @@ impl Forwarding {
 }
 
 impl crate::network::SocketFactory for Forwarding {
-    fn i2p(&self) -> Option<std::sync::Arc<dyn crate::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn crate::network::I2pLeg>> {
         None
     }
 

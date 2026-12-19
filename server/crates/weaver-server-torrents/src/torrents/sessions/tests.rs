@@ -520,7 +520,7 @@ async fn a_route_shows_where_it_listens_and_how_its_ports_are_mapped() {
 struct NoUdp;
 
 impl SocketFactory for NoUdp {
-    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
         None
     }
 
@@ -2549,7 +2549,7 @@ impl DatagramSocket for Logged {
 }
 
 impl SocketFactory for LoggedDht {
-    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
         None
     }
 
@@ -3116,7 +3116,7 @@ struct Counted {
 }
 
 impl SocketFactory for Counted {
-    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
         self.sockets.i2p()
     }
 
