@@ -120,3 +120,6 @@ pub fn destination(wire: &[u8]) -> Result<DestHash, Error> {
         .map(|d| d.hash())
         .map_err(|_| Error::Invalid)
 }
+
+#[cfg(test)]
+mod tests;
