@@ -184,7 +184,7 @@ async fn receiver(endpoint: Echo) -> (Helper, String, DestHash) {
         .await
         .unwrap();
     let target = Destination::from_base64(remote.trim_end()).unwrap();
-    let hash = target.hash().0;
+    let hash = *target.hash().as_bytes();
     let action = match endpoint {
         Echo::Java => "published",
         _ => "published-multi",

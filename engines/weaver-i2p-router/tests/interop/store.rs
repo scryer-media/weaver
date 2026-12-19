@@ -11,7 +11,11 @@ use crate::{
 };
 use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
-use std::{io, path::Path, sync::Arc};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::io::AsyncReadExt;
 use weaver_server_db::persistence::{
     encryption::EncryptionKey,
@@ -31,14 +35,23 @@ pub(crate) struct Fixture {
     accepted: i2p::Bootstrap,
 }
 
+/// The lab's fixture root, as lab.py derives `STATE`: the repository that
+/// holds this directory (lab.py's `HERE.parents[3]`), then
+/// `target/i2p-interop`. Both take the tree this test was built from.
+fn lab_state() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(4)
+        .expect("tests/interop sits four levels below the repository")
+        .join("target/i2p-interop")
+}
+
 async fn read_file(name: &str, limit: usize) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../target/i2p-interop")
-        .join(name);
+    let path = lab_state().join(name);
     let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
+    tokio::fs::File::open(&path)
         .await
-        .unwrap()
+        .unwrap_or_else(|error| panic!("lab fixture {}: {error}", path.display()))
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .await

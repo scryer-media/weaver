@@ -39,8 +39,55 @@ def require(ok, message):
 
 def exact(stream, size):
     data = stream.read(size)
-    require(len(data) == size, "short stream")
+    require(len(data) == size, f"EOF at offset {len(data)} of {size}")
     return data
+
+
+def phase(*words):
+    # Progress for the test's log, apart from the control lines on stdout.
+    print("PEER", sys.argv[1], *words, file=sys.stderr, flush=True)
+
+
+REPORT_SECS = 2.0
+CHUNK = 1 << 20
+
+
+class Progress:
+    """Prints how far a transfer got, at most once per REPORT_SECS and at its end."""
+
+    def __init__(self, what, size):
+        self.what, self.size = what, size
+        self.started = self.last = time.monotonic()
+
+    def at(self, offset):
+        now = time.monotonic()
+        if now - self.last >= REPORT_SECS or offset == self.size:
+            self.last = now
+            phase(self.what, f"bytes={offset}/{self.size}", f"secs={now - self.started:.1f}")
+
+
+def receive(stream, data, what):
+    # A stream that ended early fails apart from one that carried other bytes.
+    progress = Progress(what, len(data))
+    got = 0
+    while got < len(data):
+        chunk = stream.read1(len(data) - got)
+        require(chunk, f"{what}: EOF at offset {got} of {len(data)}")
+        expected = data[got:got + len(chunk)]
+        if chunk != expected:
+            first = next(i for i, (a, b) in enumerate(zip(chunk, expected)) if a != b)
+            raise SystemExit(f"{what}: mismatch at offset {got + first} of {len(data)}")
+        got += len(chunk)
+        progress.at(got)
+
+
+def send(stream, data, what):
+    # Offsets count bytes handed to SAM, not bytes the far side has read.
+    progress = Progress(what, len(data))
+    for start in range(0, len(data), CHUNK):
+        stream.write(data[start:start + CHUNK])
+        progress.at(min(start + CHUNK, len(data)))
+    stream.flush()
 
 
 def line(stream):
@@ -147,19 +194,15 @@ def bulk_sink(stream):
     # W: the origin writes `size` bytes and waits for "+". R: this side
     # writes them and waits for "+".
     op, size = bulk_header(stream)
+    phase("sink", op.decode("ascii"), f"bytes={size}")
     data = content(0, size)
     if op == b"W":
-        got = 0
-        while got < size:
-            chunk = stream.read1(size - got)
-            require(chunk == data[got:got + len(chunk)] and chunk, "bulk bytes differ")
-            got += len(chunk)
+        receive(stream, data, "sink received")
         stream.write(b"+")
         stream.flush()
     else:
-        stream.write(data)
-        stream.flush()
-        require(exact(stream, 1) == b"+", "missing bulk acknowledgment")
+        send(stream, data, "sink written")
+        receive(stream, b"+", "sink acknowledgment")
     return op
 
 
@@ -167,15 +210,15 @@ def bulk_connect(host, handle, op, size, remote):
     data = content(0, size)
     with closing(sam(host)) as stream:
         request(stream, b"STREAM CONNECT " + handle + b" SILENT=false DESTINATION=" + remote, b"STREAM STATUS")
+        phase("origin connected", op.decode("ascii"), f"bytes={size}")
         started = time.monotonic()
         stream.write(op + struct.pack(">Q", size))
         if op == b"W":
-            stream.write(data)
-            stream.flush()
-            require(exact(stream, 1) == b"+", "missing bulk acknowledgment")
+            send(stream, data, "origin written")
+            receive(stream, b"+", "origin acknowledgment")
         else:
             stream.flush()
-            require(exact(stream, size) == data, "bulk bytes differ")
+            receive(stream, data, "origin received")
             stream.write(b"+")
             stream.flush()
         return time.monotonic() - started
@@ -193,6 +236,7 @@ def bulk_origin(host, op, size, remote, hops):
                 + shape + b"inbound.lengthVariance=0 outbound.lengthVariance=0 "
                 b"i2cp.leaseSetType=3 i2cp.leaseSetEncType=6,4",
                 b"SESSION STATUS")
+        phase("origin session created", f"hops={hops}")
         return bulk_connect(host, handle, op, size, remote)
 
 
@@ -321,6 +365,7 @@ def serve(host):
                 b"inbound.quantity=1 outbound.quantity=1 inbound.allowZeroHop=true outbound.allowZeroHop=true "
                 b"i2cp.dontPublishLeaseSet=false i2cp.leaseSetType=3 i2cp.leaseSetEncType=6,4",
                 b"SESSION STATUS")
+        phase("session created")
         address = request(control, b"NAMING LOOKUP NAME=ME", b"NAMING REPLY")[b"VALUE"]
         peer = destination(address)
         print("READY", address.decode("ascii"), flush=True)
@@ -356,9 +401,11 @@ def serve(host):
                     request(stream, b"STREAM ACCEPT " + session + b" SILENT=false", b"STREAM STATUS")
                     print("ACCEPTING", flush=True)
                     destination(line(stream).split(b" ")[0])
+                    phase("accepted", op.decode("ascii"))
                 elif op in (b"CALL", b"FETCH"):
                     destination(remote)
                     request(stream, b"STREAM CONNECT " + session + b" SILENT=false DESTINATION=" + remote, b"STREAM STATUS")
+                    phase("connected", op.decode("ascii"))
                 else:
                     raise SystemExit("expected SHAPE, ORIGIN, SINK, TRACKER, PEER, CALL or QUIT")
                 if op == b"TRACKER":
@@ -391,6 +438,13 @@ if __name__ == "__main__":
         serve(PEERS[sys.argv[1]])
     except KeyboardInterrupt:
         pass
-    except SystemExit as error:
-        # Name the router whose SAM peer failed.
-        raise SystemExit(f"{sys.argv[1]} peer: {error.code}") from None
+    except (SystemExit, OSError) as error:
+        # Name the router whose SAM peer failed, and hand the test the same
+        # line on stdout so it fails with it.
+        cause = error.code if isinstance(error, SystemExit) else repr(error)
+        message = f"{sys.argv[1]} peer: {cause}"
+        try:
+            print("ERROR", message, flush=True)
+        except OSError:
+            pass
+        raise SystemExit(message) from None
