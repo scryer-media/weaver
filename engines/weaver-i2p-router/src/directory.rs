@@ -20,8 +20,10 @@ use crate::recovery::{Decline, History, Outcome, Profile, Standing};
 
 pub(crate) mod bits;
 pub mod lookup;
+mod wheel;
 
 use bits::Bits;
+use wheel::{Keys, Wheel};
 
 /// The oldest record kept, and the oldest loaded from our own store.
 pub const MAX_AGE_SECS: u64 = 30 * 86400;
@@ -525,6 +527,7 @@ struct Columns {
 pub(crate) const ROW_BYTES: usize = size_of::<RouterHash>()
     + 3 * size_of::<u64>()
     + 4 * size_of::<u32>()
+    + 2 * Wheel::SLOT_BYTES
     + 4
     + crate::recovery::ENTRY_BYTES
     + size_of::<Option<Tier>>()
@@ -561,6 +564,13 @@ impl Columns {
         self.flags[i] = 0;
         self.worked[i] = None;
         self.free.push(index);
+    }
+
+    fn keys(&self) -> Keys<'_> {
+        Keys {
+            published: &self.published_ms,
+            hash: &self.hash,
+        }
     }
 
     fn held(&self, index: u32) -> Option<&Held> {
@@ -626,7 +636,8 @@ struct Records {
     columns: Columns,
     // The destination an address directory's records are learned for.
     owner: Option<DestHash>,
-    oldest: BTreeSet<(u64, RouterHash)>,
+    // Every router by published time, oldest first.
+    oldest: Wheel,
     // Every floodfill, and the current ones, each ordered by hash.
     floodfills: [Floodfills; 2],
     // The hop-capable routers of each tier, by slot.
@@ -635,7 +646,7 @@ struct Records {
     route: Option<crate::Capabilities>,
     // The records published within NETWORK_AGE_SECS. Records leave as
     // they age past it, oldest first, so the sweep never scans.
-    current: BTreeSet<(u64, RouterHash)>,
+    current: Wheel,
     // The occupied slots, densely, for a uniform draw.
     live: Vec<u32>,
     removed: HashSet<RouterHash>,
@@ -702,13 +713,13 @@ impl Records {
             slots: HashMap::new(),
             columns: Columns::default(),
             owner,
-            oldest: BTreeSet::new(),
+            oldest: Wheel::default(),
             floodfills: Default::default(),
             tiers: Default::default(),
             thresholds: Thresholds::default(),
             lookup: lookup::State::new(route.is_some()),
             route,
-            current: BTreeSet::new(),
+            current: Wheel::default(),
             live: Vec::new(),
             removed: HashSet::new(),
             dirty: HashSet::new(),
@@ -928,12 +939,9 @@ impl Records {
             NETWORK_AGE_SECS
         };
         let cutoff = now_ms.saturating_sub(span * 1000);
-        let routers = self
-            .oldest
-            .iter()
-            .rev()
-            .nth(WINDOW_ROUTERS - 1)
-            .map_or(0, |&(date, _)| date);
+        let routers = (self.oldest)
+            .nth_newest(self.columns.keys(), WINDOW_ROUTERS - 1)
+            .unwrap_or(0);
         let mut newest = [0u64; WINDOW_FLOODFILLS];
         for &slot in &self.floodfills[List::All as usize].any {
             let date = self.columns.published_ms[slot as usize];
@@ -954,12 +962,11 @@ impl Records {
     fn age(&mut self, now_ms: u64) {
         self.narrow(now_ms);
         let cutoff = now_ms.saturating_sub(NETWORK_AGE_SECS * 1000);
-        while let Some(&(date, id)) = self.current.first() {
-            if date >= cutoff {
+        while let Some(slot) = self.current.oldest(self.columns.keys()) {
+            if self.columns.published_ms[slot as usize] >= cutoff {
                 break;
             }
-            self.current.pop_first();
-            let slot = self.slots[&id];
+            self.current.remove(self.columns.keys(), slot);
             self.columns.set(slot, CURRENT, false);
             if self.columns.has(slot, FLOODFILL) {
                 self.remove_floodfill(List::Current, slot);
@@ -1036,15 +1043,15 @@ impl Records {
                 self.remove_floodfill(List::Current, slot);
             }
         }
+        self.oldest.remove(self.columns.keys(), slot);
+        if current {
+            self.current.remove(self.columns.keys(), slot);
+        }
         self.columns.close(slot);
-        self.oldest.remove(&(published_ms, hash));
         self.occupied.remove(&(published_ms, hash));
         self.live.swap_remove(position);
         if let Some(&moved) = self.live.get(position) {
             self.columns.position[moved as usize] = position as u32;
-        }
-        if current {
-            self.current.remove(&(published_ms, hash));
         }
         self.dirty.remove(&hash);
         if persisted {
@@ -1107,14 +1114,16 @@ impl Records {
             let protect = self.route.is_some()
                 && !direct_floodfill
                 && self.floodfills[List::All as usize].direct.len() == 1;
-            let victim = |index: &BTreeSet<(u64, RouterHash)>| {
-                index
-                    .iter()
-                    .take(2)
-                    .copied()
+            let keys = self.columns.keys();
+            let oldest = (self.oldest.oldest_two(keys))
+                .map(|s| s.map(|s| (keys.published[s as usize], keys.hash[s as usize])));
+            let mut ordered = self.occupied.iter().copied();
+            let occupied = [ordered.next(), ordered.next()];
+            let victim = |two: [Option<(u64, RouterHash)>; 2]| {
+                (two.into_iter().flatten())
                     .find(|&(_, id)| !protect || id == hash || !self.direct_floodfill(&id))
             };
-            let Some((mut date, mut id)) = victim(&self.oldest) else {
+            let Some((mut date, mut id)) = victim(oldest) else {
                 return Ok(false);
             };
             // Test the eligible victim, which may follow a protected peer.
@@ -1125,7 +1134,7 @@ impl Records {
                     .bytes(self.slots[&id])
                     .is_some_and(|c| Arc::strong_count(c) > 1)
             {
-                let Some(next) = victim(&self.occupied) else {
+                let Some(next) = victim(occupied) else {
                     return Ok(false);
                 };
                 (date, id) = next;
@@ -1157,10 +1166,6 @@ impl Records {
         // aged since.
         let current = record.recent;
         let hop = crate::tunnels::hop_capable(&record);
-        if current {
-            self.current.insert(age_key);
-        }
-        self.oldest.insert(age_key);
         let admitted = admitted.unwrap_or_else(|| {
             self.admissions += 1;
             self.admissions - 1
@@ -1171,6 +1176,10 @@ impl Records {
         let c = &mut self.columns;
         c.position[i] = (self.live.len() - 1) as u32;
         c.published_ms[i] = record.published_ms;
+        self.oldest.insert(c.keys(), slot);
+        if current {
+            self.current.insert(c.keys(), slot);
+        }
         c.admitted[i] = admitted;
         c.worked[i] = worked;
         c.kind[i] = Kind::of(source);
@@ -1198,11 +1207,11 @@ impl Records {
     fn expire(&mut self, now_ms: u64) {
         self.lookup.expire(now_ms);
         let cutoff = now_ms.saturating_sub(MAX_AGE_SECS * 1000);
-        while let Some(&(date, id)) = self.oldest.first() {
-            if date >= cutoff {
+        while let Some(slot) = self.oldest.oldest(self.columns.keys()) {
+            if self.columns.published_ms[slot as usize] >= cutoff {
                 break;
             }
-            self.remove(id);
+            self.remove(self.columns.hash[slot as usize]);
         }
         self.age(now_ms);
     }
