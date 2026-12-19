@@ -17,6 +17,7 @@ use crate::{
     DestHash, Env, Generation, RouterHash,
     budget::{Budget, Charge, Class},
     directory::Verified,
+    recovery,
     tcp::Link,
 };
 use std::{
@@ -713,7 +714,7 @@ impl Pool {
         link: &impl Transport,
         via: Option<TunnelId>,
         reply: &Message<'_>,
-        finished: impl FnOnce(Owner, TunnelId, Option<RouterHash>),
+        finished: impl FnOnce(Owner, TunnelId, Option<recovery::Replies>),
     ) -> Result<TunnelId> {
         if link.generation() != self.generation {
             return Err(Error::Scope);
@@ -757,7 +758,7 @@ impl Pool {
         self.upkeep.received(header.size() + reply.payload.len());
         let owner = pending.path.owner;
         let mut refused = None;
-        let result = pending.authenticate(env, now, reply, |_, peer| refused = Some(peer));
+        let result = pending.authenticate(env, now, reply, |_, replies| refused = Some(replies));
         finished(owner, id, refused);
         let path = result.inspect_err(|error| {
             self.stats.failed(error);
@@ -779,21 +780,24 @@ impl Pending {
         env: &impl Env,
         now: Instant,
         reply: &Message<'_>,
-        refused: impl FnOnce(Owner, RouterHash),
+        refused: impl FnOnce(Owner, recovery::Replies),
     ) -> Result<Path> {
         if self.expires <= now {
             return Err(Error::Expired);
         }
+        let mut codes = build::Replies::default();
         let (keys, grant) = self
             .request
-            .finish_with_bandwidth(reply, wall(env)?)
+            .finish_with_replies(reply, wall(env)?, &mut codes)
             .inspect_err(|error| {
                 // The protocol authenticates every reply slot before
                 // attributing a refusal to an individual participant.
-                if let build::Error::Rejected { hop, .. } = error
-                    && let Some(peer) = self.path.hops.get(*hop)
-                {
-                    refused(self.path.owner, *peer);
+                // Every hop's reply counts, agreeing ones included.
+                if let build::Error::Rejected { .. } = error {
+                    refused(
+                        self.path.owner,
+                        recovery::Replies::of(&self.path.hops, &codes),
+                    );
                 }
             })
             .map_err(Error::Build)?;

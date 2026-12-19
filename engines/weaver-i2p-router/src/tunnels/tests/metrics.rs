@@ -302,7 +302,9 @@ fn only_verified_refusals_count_as_rejections() {
         let mut refusal = None;
         let Err(error) =
             pool.finish_observed(&env, &link, None, &msg(&wire), |owner, build, peer| {
-                refusal = peer.map(|peer| (owner, build, peer));
+                refusal = peer
+                    .and_then(|replies| replies.iter().find_map(|(hop, class)| class.map(|_| hop)))
+                    .map(|peer| (owner, build, peer));
             })
         else {
             panic!("unexpected acceptance");

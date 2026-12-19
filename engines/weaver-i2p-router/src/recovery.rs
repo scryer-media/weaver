@@ -64,7 +64,7 @@ pub(crate) fn test_identity(
 }
 #[cfg(test)]
 pub(crate) mod tests;
-pub use history::{Outcome, Profile, UNIT};
+pub use history::{Decline, Outcome, Profile, Replies, Standing, UNIT};
 
 pub(crate) use crate::ROUTER_PAGE as PAGE;
 const SAVE_INTERVAL: Duration = Duration::from_secs(600);
@@ -375,6 +375,19 @@ impl Running {
 
     pub fn profile(&self, hash: &RouterHash, now: UnixSeconds) -> Option<Profile> {
         self.history.get(hash, now)
+    }
+
+    /// The router's profile, and whether selection leaves it out at `at`.
+    pub fn standing(&self, hash: &RouterHash, now: UnixSeconds, at: Instant) -> Standing {
+        self.history.standing(hash, now, at)
+    }
+
+    /// Leave a router that refused a build out of selection for a while,
+    /// by the refusal's class. Call after [`Self::observe`] records it.
+    pub fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) -> Result<()> {
+        self.check()?;
+        self.history.decline(hash, at, class);
+        Ok(())
     }
 
     /// Record what one tunnel build says about one of its hops. A peer

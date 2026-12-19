@@ -8,19 +8,26 @@ use super::{Error, Result, eligible, wall};
 use crate::{
     Env, RouterHash,
     budget::{Budget, Class},
-    directory::{Directory, Verified},
-    recovery::Profile,
+    directory::{Directory, NETWORK_AGE_SECS, Verified},
+    recovery::{Profile, Standing},
 };
 use std::{collections::HashSet, net::IpAddr};
 use weaver_i2p_proto::routing::MAX_PEERS;
 
 const HOPS: usize = 8;
 const COLD: usize = 2;
-const OCCUPIED: usize = 3;
-const FAILED: usize = 4;
-const CONSTRAINED: usize = 5;
-const SHARED: usize = 6;
-const TIERS: usize = SHARED + 1;
+/// A never-confirmed peer whose record is older than the network's own
+/// age limit ranks after one published within it.
+const STALE: usize = 3;
+const OCCUPIED: usize = 4;
+const FAILED: usize = 5;
+const CONSTRAINED: usize = 6;
+const SHARED: usize = 7;
+/// A hop on leave after it refused a build is drawn only when the other
+/// candidates of the sample cannot complete the path: a small network
+/// still builds through it.
+const DECLINED: usize = 8;
+const TIERS: usize = DECLINED + 1;
 
 /// Prefer successful, responsive peers. Cold peers remain available for
 /// bootstrap, ahead of peers with more failures than successes. Random
@@ -49,13 +56,13 @@ fn index(env: &mut impl Env, len: usize) -> usize {
 /// Return a complete path of 1–8 distinct remote peers in delivery order.
 /// Sample without replacement. A failed bounded draw goes back to the
 /// build scheduler without relaxing any path exclusions.
-pub fn choose<'a>(
+pub fn choose<'a, S: Into<Standing>>(
     dir: &'a Directory,
     local: RouterHash,
     count: usize,
     env: &mut impl Env,
     budget: &Budget,
-    profile: impl Fn(RouterHash) -> Option<Profile>,
+    profile: impl Fn(RouterHash) -> S,
 ) -> Result<Vec<&'a Verified>> {
     choose_avoiding(
         dir,
@@ -74,6 +81,7 @@ pub fn choose<'a>(
 
 /// A single inbound hop is also the return link to a hidden router. Only
 /// consider authenticated neighbors, without dialing a published gateway.
+/// A neighbor on leave after a refusal comes after every other.
 pub(crate) fn one_hop_inbound<'a>(
     dir: &'a Directory,
     local: RouterHash,
@@ -81,10 +89,11 @@ pub(crate) fn one_hop_inbound<'a>(
     linked: impl Iterator<Item = RouterHash>,
     opposite: &[RouterHash],
     occupied: &HashSet<RouterHash>,
+    declined: impl Fn(RouterHash) -> bool,
 ) -> Result<Vec<&'a Verified>> {
     let now = wall(env)?;
     let mut choice = None;
-    let mut best = (true, true, true);
+    let mut best = (true, true, true, true);
     let mut seen = 0;
     for hash in linked.take(128) {
         if hash == local || opposite.first() == Some(&hash) {
@@ -92,6 +101,7 @@ pub(crate) fn one_hop_inbound<'a>(
         }
         let Some(peer) = dir.get(&hash) else { continue };
         let rank = (
+            declined(hash),
             opposite.contains(&hash),
             peer.constrained(now),
             occupied.contains(&hash),
@@ -119,13 +129,13 @@ pub(crate) struct Avoid<'a, F> {
 
 /// Try hops on the opposite path only after exhausting other candidates.
 /// Its first hop can never be our first hop, even in a small network.
-pub(crate) fn choose_avoiding<'a>(
+pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
     dir: &'a Directory,
     local: RouterHash,
     count: usize,
     env: &mut impl Env,
     budget: &Budget,
-    profile: impl Fn(RouterHash) -> Option<Profile>,
+    profile: impl Fn(RouterHash) -> S,
     Avoid {
         opposite,
         occupied,
@@ -154,14 +164,22 @@ pub(crate) fn choose_avoiding<'a>(
         let peer = dir.at(i);
         let hash = peer.hash();
         if hash != local && !cooling(hash) {
-            let rank = if opposite.contains(&hash) {
+            let standing: Standing = profile(hash).into();
+            let rank = if standing.declined {
+                DECLINED
+            } else if opposite.contains(&hash) {
                 SHARED
             } else if peer.constrained(now) {
                 CONSTRAINED
             } else if count == 1 && occupied.contains(&hash) {
-                tier(profile(hash)).max(OCCUPIED)
+                tier(standing.profile).max(OCCUPIED)
             } else {
-                tier(profile(hash))
+                match tier(standing.profile) {
+                    COLD if now.saturating_sub(peer.published_ms()) > NETWORK_AGE_SECS * 1000 => {
+                        STALE
+                    }
+                    rank => rank,
+                }
             };
             tiers[rank].push(peer);
         }
@@ -169,9 +187,9 @@ pub(crate) fn choose_avoiding<'a>(
     let mut path = Vec::with_capacity(count);
     let mut used = Networks::default();
     loop {
-        let explore = index(env, 4) == 0 && !tiers[COLD].is_empty();
+        let explore = index(env, 4) == 0 && tiers[COLD..=STALE].iter().any(|t| !t.is_empty());
         let Some(candidates) = (if explore {
-            Some(&mut tiers[COLD])
+            tiers[COLD..=STALE].iter_mut().find(|t| !t.is_empty())
         } else {
             tiers.iter_mut().find(|t| !t.is_empty())
         }) else {
@@ -288,7 +306,7 @@ impl<'a> Networks<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{ROUTER_INFO_MAX, directory::MAX_AGE_SECS, sim::Simulation};
     use bytes::Bytes;
@@ -298,14 +316,18 @@ mod tests {
         record::{LocalAddress, LocalRouterInfo},
     };
 
-    const LOCAL: RouterHash = RouterHash::new([5; 32]);
-    const NOW: u64 = 1_800_000_000_000;
+    pub(crate) const LOCAL: RouterHash = RouterHash::new([5; 32]);
+    pub(crate) const NOW: u64 = 1_800_000_000_000;
 
     fn env() -> impl Env {
         Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW)).env(17)
     }
 
-    fn peer(seed: u8, hosts: &[&str], family: &[u8], caps: &[u8]) -> Verified {
+    pub(crate) fn peer(seed: u8, hosts: &[&str], family: &[u8], caps: &[u8]) -> Verified {
+        published(seed, hosts, family, caps, NOW)
+    }
+
+    fn published(seed: u8, hosts: &[&str], family: &[u8], caps: &[u8], at: u64) -> Verified {
         let opts: Vec<_> = hosts
             .iter()
             .map(|host| {
@@ -329,7 +351,7 @@ mod tests {
             padding: &[42; 32],
             encryption_key: &X25519::new(&[seed; 32]).unwrap().public_key().unwrap(),
             addresses: &addresses,
-            published_ms: NOW,
+            published_ms: at,
             options: &[
                 (b"caps", caps),
                 (b"family", family),
@@ -378,6 +400,7 @@ mod tests {
                 links.iter().copied(),
                 &opposite,
                 &HashSet::new(),
+                |_| false,
             )
             .map(|path| path[0].hash())
         };
@@ -432,8 +455,16 @@ mod tests {
         assert_eq!(pick(1, &[b]), a);
         assert_eq!(pick(1, &[a, b, d]), c);
         for (links, expected) in [(vec![a, b, c, d], b), (vec![c, a], a), (vec![d], d)] {
-            let path =
-                one_hop_inbound(&dir, LOCAL, &mut env, links.into_iter(), &[], &occupied).unwrap();
+            let path = one_hop_inbound(
+                &dir,
+                LOCAL,
+                &mut env,
+                links.into_iter(),
+                &[],
+                &occupied,
+                |_| false,
+            )
+            .unwrap();
             assert_eq!(path[0].hash(), expected);
         }
     }
@@ -596,6 +627,34 @@ mod tests {
             choose(&dir, LOCAL, 1, &mut later, &budget, profile),
             Err(Error::Path)
         ));
+    }
+
+    #[test]
+    fn a_never_confirmed_peer_published_within_the_network_age_ranks_first() {
+        let budget = Budget::new(64).unwrap();
+        let mut dir = Directory::new(budget.clone()).unwrap();
+        let old = NOW - (NETWORK_AGE_SECS + 1) * 1000;
+        let stale = published(1, &["192.0.2.1"], b"", b"XR", old);
+        let edge = published(
+            2,
+            &["198.51.100.1"],
+            b"",
+            b"XR",
+            NOW - NETWORK_AGE_SECS * 1000,
+        );
+        let (stale_hash, edge_hash) = (stale.hash(), edge.hash());
+        // A record kept from an earlier run may be older than a day.
+        dir.restore(stale).unwrap();
+        dir.direct(edge).unwrap();
+        let (stale, edge) = (stale_hash, edge_hash);
+        let mut env = env();
+        for _ in 0..64 {
+            let path = choose(&dir, LOCAL, 1, &mut env, &budget, |_| None).unwrap();
+            assert_eq!(path[0].hash(), edge);
+        }
+        // With no recent one left, the older record still builds.
+        let path = choose(&dir, LOCAL, 2, &mut env, &budget, |_| None).unwrap();
+        assert!(path.iter().any(|p| p.hash() == stale));
     }
 
     #[test]

@@ -17,7 +17,8 @@ pub mod participate;
 pub use garlic::wrap_inbound;
 
 const WIDTH: usize = 218;
-const MAX: usize = 8;
+/// The most hops one build names.
+pub const MAX: usize = 8;
 const NOISE_N: &[u8] = b"Noise_N_25519_ChaChaPoly_SHA256";
 
 /// One independent seed or cover record per position plus shuffle draws.
@@ -33,6 +34,34 @@ pub enum Error {
     Expired,
     Crypto,
     Rejected { hop: usize, code: u8 },
+}
+
+/// The status code each hop wrote into its reply slot, in path order; 0
+/// is an agreement. Read only from a reply whose every slot authenticated.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Replies {
+    codes: [u8; MAX],
+    len: u8,
+}
+
+impl Replies {
+    /// The codes of the first [`MAX`] hops, in path order.
+    pub fn from_codes(codes: &[u8]) -> Self {
+        let mut replies = Self::default();
+        for (slot, &code) in replies.codes.iter_mut().zip(codes) {
+            *slot = code;
+            replies.len += 1;
+        }
+        replies
+    }
+
+    /// Each hop's index in the path and its code.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
+        self.codes[..usize::from(self.len)]
+            .iter()
+            .copied()
+            .enumerate()
+    }
 }
 
 impl From<CryptoError> for Error {
@@ -259,6 +288,18 @@ impl Request {
         reply: &Message<'_>,
         now_ms: u64,
     ) -> Result<(Vec<Layer>, Option<u32>), Error> {
+        self.finish_with_replies(reply, now_ms, &mut Replies::default())
+    }
+
+    /// As [`Self::finish_with_bandwidth`], and on [`Error::Rejected`] fill
+    /// `replies` with every hop's code, refusing or not. Nothing is written
+    /// unless every slot authenticated.
+    pub fn finish_with_replies(
+        self,
+        reply: &Message<'_>,
+        now_ms: u64,
+        replies: &mut Replies,
+    ) -> Result<(Vec<Layer>, Option<u32>), Error> {
         if crate::i2np::expired(reply.expiration_ms, now_ms) {
             return Err(Error::Expired);
         }
@@ -266,9 +307,9 @@ impl Request {
             let garlic = self.garlic.as_ref().ok_or(Error::InvalidReply)?;
             let clear = garlic.open(reply.payload)?;
             let inner = garlic::clove(&clear)?;
-            self.authenticate(&inner, now_ms)
+            self.authenticate(&inner, now_ms, replies)
         } else {
-            self.authenticate(reply, now_ms)
+            self.authenticate(reply, now_ms, replies)
         }
     }
 
@@ -276,6 +317,7 @@ impl Request {
         self,
         reply: &Message<'_>,
         now_ms: u64,
+        replies: &mut Replies,
     ) -> Result<(Vec<Layer>, Option<u32>), Error> {
         let kind = if self.garlic.is_some() {
             MessageType::OutboundTunnelBuildReply
@@ -294,6 +336,7 @@ impl Request {
         }
         let mut rejection = None;
         let mut bandwidth: Option<u32> = None;
+        let mut codes = Replies::default();
         for (index, hop) in self.hops.iter().enumerate() {
             let start = 1 + usize::from(hop.slot) * WIDTH;
             let mut body = Zeroizing::new(reply.payload[start..start + WIDTH].to_vec());
@@ -306,6 +349,10 @@ impl Request {
                 return Err(Error::InvalidReply);
             }
             let code = body[201];
+            if let Some(slot) = codes.codes.get_mut(index) {
+                *slot = code;
+                codes.len += 1;
+            }
             if code != 0 {
                 rejection.get_or_insert(Error::Rejected { hop: index, code });
             } else if self.minimums[index] > 0
@@ -326,6 +373,7 @@ impl Request {
             }
         }
         if let Some(error) = rejection {
+            *replies = codes;
             return Err(error);
         }
         Ok((

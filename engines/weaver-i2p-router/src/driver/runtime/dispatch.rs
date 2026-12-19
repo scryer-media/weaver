@@ -118,10 +118,10 @@ impl StateLoop {
                     a.tunnels
                         .finish_observed(env, port, None, &msg, |owner, id, peer| {
                             self.owners.changed(owner);
-                            if let Some(peer) = peer
+                            if let Some(replies) = peer
                                 && let Some(paths) = self.owners.get_mut(&owner)
                             {
-                                paths.refused(id, peer);
+                                paths.refused(id, replies);
                             }
                         }),
                     Err(tunnels::Error::Unknown)
@@ -156,10 +156,10 @@ impl StateLoop {
                                 &item,
                                 |owner, build, peer| {
                                     self.owners.changed(owner);
-                                    if let Some(peer) = peer
+                                    if let Some(replies) = peer
                                         && let Some(paths) = self.owners.get_mut(&owner)
                                     {
-                                        paths.refused(build, peer);
+                                        paths.refused(build, replies);
                                     }
                                 }
                             ),

@@ -57,6 +57,11 @@ fn decrypt(secret: X25519, input: &[u8]) -> (SymmetricState, Vec<u8>) {
 // Exercise the onion from a peer's perspective, finding this peer's slot
 // only by the exposed prefix and decrypting it with the peer's private key.
 fn exchange(direction: Direction, n: usize, count: u8, status: u8) -> (Request, Vec<u8>) {
+    exchange_codes(direction, n, count, &[status])
+}
+
+// `codes[i]` is what hop `i` replies; a hop past the end agrees.
+fn exchange_codes(direction: Direction, n: usize, count: u8, codes: &[u8]) -> (Request, Vec<u8>) {
     let path = path(n);
     let (request, mut payload) =
         Request::create(&path, direction, NOW, REPLY, count, &entropy()).unwrap();
@@ -101,9 +106,7 @@ fn exchange(direction: Direction, n: usize, count: u8, status: u8) -> (Request, 
             iv[4] = j as u8;
             if j == slot {
                 let mut reply = vec![0; 202];
-                if i == 0 {
-                    reply[201] = status;
-                }
+                reply[201] = codes.get(i).copied().unwrap_or(0);
                 ChaChaPoly::new(key)
                     .unwrap()
                     .seal(iv, state.handshake_hash(), &mut reply)
@@ -230,6 +233,42 @@ fn independent_key_schedule() {
         hex::encode(&garlic.key[..]),
         "569659b91eb981bb1d18a173ebce89111b60624b9693bb0d66ece26fa0a969ff"
     );
+}
+
+#[test]
+fn a_refused_reply_reports_every_hops_code() {
+    let kind = MessageType::OutboundTunnelBuildReply;
+    let (request, payload) = exchange_codes(OUT, 3, 4, &[30, 0, 50]);
+    let mut replies = Replies::default();
+    assert_eq!(
+        request
+            .finish_with_replies(&message(kind, &payload), NOW * 1000, &mut replies)
+            .err(),
+        Some(Error::Rejected { hop: 0, code: 30 })
+    );
+    assert_eq!(
+        replies.iter().collect::<Vec<_>>(),
+        [(0, 30), (1, 0), (2, 50)]
+    );
+    // A reply with a slot that fails to authenticate reports no codes.
+    let (request, mut payload) = exchange_codes(OUT, 3, 4, &[30, 0, 50]);
+    payload[1 + usize::from(request.hops[1].slot) * WIDTH + 217] ^= 1;
+    let mut replies = Replies::default();
+    assert!(
+        request
+            .finish_with_replies(&message(kind, &payload), NOW * 1000, &mut replies)
+            .is_err()
+    );
+    assert_eq!(replies, Replies::default());
+    // An accepted build reports none either.
+    let (request, payload) = exchange_codes(OUT, 3, 4, &[]);
+    let mut replies = Replies::default();
+    assert!(
+        request
+            .finish_with_replies(&message(kind, &payload), NOW * 1000, &mut replies)
+            .is_ok()
+    );
+    assert_eq!(replies, Replies::default());
 }
 
 #[test]

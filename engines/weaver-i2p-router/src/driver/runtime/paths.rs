@@ -49,23 +49,31 @@ struct Build {
     inbound: bool,
     started: Instant,
     hops: Vec<RouterHash>,
-    refused: Option<RouterHash>,
+    refused: Option<recovery::Replies>,
 }
 
 impl Build {
-    /// A built tunnel credits every hop. An authenticated refusal names
-    /// the one hop that refused. Silence could be any hop, so each is
-    /// debited an equal share of one failure.
-    fn outcomes(&self, built: Option<u32>) -> Vec<(RouterHash, recovery::Outcome)> {
+    /// A built tunnel credits every hop. An authenticated refusal says
+    /// what each hop replied: each that refused is debited one failure,
+    /// each that agreed is credited, as i2pd and Java count them. Silence
+    /// could be any hop, so each is debited an equal share of one failure.
+    /// `ms` is how long the reply, or the wait for it, took.
+    fn outcomes(&self, built: bool, ms: u32) -> Vec<(RouterHash, recovery::Outcome)> {
         use recovery::Outcome;
         match (built, self.refused) {
-            (Some(ms), _) => self
+            (true, _) => self
                 .hops
                 .iter()
                 .map(|&hop| (hop, Outcome::Built { ms }))
                 .collect(),
-            (None, Some(peer)) => vec![(peer, Outcome::Refused)],
-            (None, None) => {
+            (false, Some(replies)) => replies
+                .iter()
+                .map(|(hop, refused)| match refused {
+                    Some(_) => (hop, Outcome::Refused),
+                    None => (hop, Outcome::Agreed { ms }),
+                })
+                .collect(),
+            (false, None) => {
                 let Some(hops) = u8::try_from(self.hops.len())
                     .ok()
                     .and_then(std::num::NonZeroU8::new)
@@ -78,6 +86,15 @@ impl Build {
                     .collect()
             }
         }
+    }
+
+    /// Each hop that refused an unbuilt tunnel, and its refusal's class.
+    /// A tunnel that timed out names no hop.
+    fn declined(&self, built: bool) -> impl Iterator<Item = (RouterHash, recovery::Decline)> {
+        self.refused
+            .filter(|_| !built)
+            .into_iter()
+            .flat_map(recovery::Replies::refusals)
     }
 }
 struct Selection {
@@ -119,11 +136,11 @@ impl Paths {
     pub fn empty(&self) -> bool {
         self.builds.is_empty() && self.live.iter().all(Vec::is_empty)
     }
-    pub fn refused(&mut self, id: TunnelId, peer: RouterHash) {
+    pub fn refused(&mut self, id: TunnelId, replies: recovery::Replies) {
         if let Some(build) = self.builds.iter_mut().find(|b| b.id == id)
-            && build.hops.contains(&peer)
+            && replies.iter().all(|(hop, _)| build.hops.contains(&hop))
         {
-            build.refused = Some(peer);
+            build.refused = Some(replies);
         }
     }
 
@@ -250,8 +267,11 @@ impl Paths {
                 .saturating_duration_since(b.started)
                 .as_millis()
                 .min(u32::MAX as u128) as u32;
-            for (hop, outcome) in b.outcomes(success.then_some(elapsed)) {
+            for (hop, outcome) in b.outcomes(success, elapsed) {
                 a.run.observe(&a.directory, hop, seconds, outcome)?;
+            }
+            for (hop, class) in b.declined(success) {
+                a.run.decline(&hop, now, class)?;
             }
             if success {
                 self.failures = 0;
@@ -411,6 +431,7 @@ impl Paths {
                         .filter(|h| !links.banned(*h, now)),
                     opposite,
                     &occupied,
+                    |h| a.run.standing(&h, seconds, now).declined,
                 )
             } else {
                 tunnels::select::choose_avoiding(
@@ -419,7 +440,7 @@ impl Paths {
                     count.into(),
                     env,
                     &a.owner.budget,
-                    |h| a.run.profile(&h, seconds),
+                    |h| a.run.standing(&h, seconds, now),
                     tunnels::select::Avoid {
                         opposite,
                         occupied: &occupied,
@@ -656,23 +677,36 @@ fn a_build_credits_every_hop_a_refusal_one_hop_and_silence_a_share_of_each() {
         hops: vec![a, b, c],
         refused: None,
     };
+    use recovery::Decline::{Bandwidth, Critical};
     let built = Outcome::Built { ms: 40 };
     assert_eq!(
-        build.outcomes(Some(40)),
+        build.outcomes(true, 40),
         [(a, built), (b, built), (c, built)]
     );
     let silent = Outcome::Silent {
         hops: std::num::NonZeroU8::new(3).unwrap(),
     };
     assert_eq!(
-        build.outcomes(None),
+        build.outcomes(false, 40),
         [(a, silent), (b, silent), (c, silent)]
     );
-    build.refused = Some(b);
-    assert_eq!(build.outcomes(None), [(b, Outcome::Refused)]);
+    assert_eq!(build.declined(false).count(), 0);
+    // Hops 1 and 3 refuse with different classes; hop 2 agreed.
+    let codes = weaver_i2p_proto::build::Replies::from_codes(&[30, 0, 50]);
+    build.refused = Some(recovery::Replies::of(&build.hops, &codes));
+    let agreed = Outcome::Agreed { ms: 40 };
+    assert_eq!(
+        build.outcomes(false, 40),
+        [(a, Outcome::Refused), (b, agreed), (c, Outcome::Refused)]
+    );
+    assert_eq!(
+        build.declined(false).collect::<Vec<_>>(),
+        [(a, Bandwidth), (c, Critical)]
+    );
+    assert_eq!(build.declined(true).count(), 0);
     // A built tunnel credits every hop, even after a stale refusal.
     assert_eq!(
-        build.outcomes(Some(40)),
+        build.outcomes(true, 40),
         [(a, built), (b, built), (c, built)]
     );
 }

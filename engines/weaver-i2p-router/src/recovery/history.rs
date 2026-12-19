@@ -13,9 +13,11 @@ use bytes::Bytes;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU8,
+    time::{Duration, Instant},
 };
 
 use crate::{Delta, HistoryBytes, RouterHash, StoredHistory, UnixSeconds};
+use weaver_i2p_proto::build;
 
 pub(super) const LIMIT: usize = 2600;
 pub(super) const AGE: u64 = 36 * 3600;
@@ -31,11 +33,140 @@ pub const UNIT: u32 = 840;
 pub enum Outcome {
     /// The tunnel was built, and its reply came back after `ms`.
     Built { ms: u32 },
+    /// This hop agreed in an authenticated reply that another hop
+    /// refused, after `ms`. It counts as an agreement, as i2pd
+    /// (`Tunnel.cpp:195-207`, `Profiling.cpp:198-202`) and Java
+    /// (`BuildHandler.java:339-374`) count it.
+    Agreed { ms: u32 },
     /// This hop refused the build in an authenticated reply.
     Refused,
     /// No reply came back. Any one of the build's `hops` may have dropped
     /// it, so each carries an equal share of one failure.
     Silent { hops: NonZeroU8 },
+}
+
+/// Why a hop refused a build, by the class of its reply code. The classes
+/// and their lower bounds are Java's (`TunnelHistory.java:35-41`, sorted at
+/// `incrementRejected`, `TunnelHistory.java:83-96`). Codes below the first
+/// bound are refusals all the same, as i2pd counts any code above zero
+/// (`Profiling.cpp:190-197`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decline {
+    /// Refused at random under a flood of requests.
+    Probabilistic,
+    /// Refused for a passing processor, job or tunnel overload.
+    Transient,
+    /// Refused for bandwidth: what most routers send for any refusal.
+    Bandwidth,
+    /// Refused for a failure of the router itself.
+    Critical,
+}
+
+/// Java's `TUNNEL_REJECT_TRANSIENT_OVERLOAD` (`TunnelHistory.java:37`).
+const TRANSIENT_CODE: u8 = 20;
+/// Java's `TUNNEL_REJECT_BANDWIDTH` (`TunnelHistory.java:39`).
+const BANDWIDTH_CODE: u8 = 30;
+/// Java's `TUNNEL_REJECT_CRIT` (`TunnelHistory.java:41`).
+const CRITICAL_CODE: u8 = 50;
+
+/// Java leaves out a peer that refused for bandwidth within the last 20 s
+/// (`TunnelPeerSelector.java:223-227`): the first leave of a passing
+/// refusal.
+const BRIEF: Duration = Duration::from_secs(20);
+/// i2pd treats a peer that declined as bad for 330 s
+/// (`PEER_PROFILE_DECLINED_RECENTLY_INTERVAL`, `Profiling.h:47`, read at
+/// `Profiling.cpp:256-263`): the longest leave of a passing refusal, and the
+/// first of a critical one.
+const RECENT: Duration = Duration::from_secs(330);
+/// The longest decline interval i2pd defines
+/// (`PEER_PROFILE_MAX_DECLINED_INTERVAL`, `Profiling.h:48`): the longest
+/// leave of a critical refusal.
+const LONGEST: Duration = Duration::from_secs(4400);
+
+impl Decline {
+    /// The class of a refusal's reply code.
+    pub fn of(code: u8) -> Self {
+        match code {
+            0..TRANSIENT_CODE => Self::Probabilistic,
+            TRANSIENT_CODE..BANDWIDTH_CODE => Self::Transient,
+            BANDWIDTH_CODE..CRITICAL_CODE => Self::Bandwidth,
+            CRITICAL_CODE..=u8::MAX => Self::Critical,
+        }
+    }
+
+    /// How long selection leaves the hop out after the `streak`th refusal
+    /// in a row: the class's first leave, doubled for each refusal before
+    /// it, up to the class's longest.
+    fn leave(self, streak: u8) -> Duration {
+        let (first, longest) = match self {
+            Self::Probabilistic | Self::Transient | Self::Bandwidth => (BRIEF, RECENT),
+            Self::Critical => (RECENT, LONGEST),
+        };
+        let doubling = 2u32.saturating_pow(u32::from(streak.saturating_sub(1)));
+        first.saturating_mul(doubling).min(longest)
+    }
+}
+
+/// What each hop of a refused build replied, in path order: agreed, or
+/// refused with the class of its code. Held without allocation: a build
+/// names at most [`build::MAX`] hops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replies {
+    hops: [(RouterHash, Option<Decline>); build::MAX],
+    len: usize,
+}
+
+impl Replies {
+    /// The codes of `codes` against the hops of `path` they belong to.
+    pub fn of(path: &[RouterHash], codes: &build::Replies) -> Self {
+        let mut replies = Self {
+            hops: [(RouterHash::new([0; 32]), None); build::MAX],
+            len: 0,
+        };
+        for ((index, code), slot) in codes.iter().zip(&mut replies.hops) {
+            let Some(&hash) = path.get(index) else { break };
+            *slot = (hash, (code != 0).then(|| Decline::of(code)));
+            replies.len += 1;
+        }
+        replies
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (RouterHash, Option<Decline>)> + '_ {
+        self.hops[..self.len].iter().copied()
+    }
+
+    /// Each hop that refused, and its refusal's class.
+    pub fn refusals(self) -> impl Iterator<Item = (RouterHash, Decline)> {
+        self.hops
+            .into_iter()
+            .take(self.len)
+            .filter_map(|(hop, refused)| refused.map(|class| (hop, class)))
+    }
+}
+
+/// What selection reads of one router, in one lookup.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Standing {
+    pub profile: Option<Profile>,
+    /// It refused a build, and its leave has not run out.
+    pub declined: bool,
+}
+
+impl From<Option<Profile>> for Standing {
+    fn from(profile: Option<Profile>) -> Self {
+        Self {
+            profile,
+            declined: false,
+        }
+    }
+}
+
+/// Refusals in a row since the last accepted build, and when the leave of
+/// the latest runs out. Kept in memory only: a restart forgets it.
+#[derive(Clone, Copy)]
+struct Declined {
+    streak: u8,
+    until: Instant,
 }
 
 /// Counts are in [`UNIT`]s of one whole result.
@@ -92,6 +223,7 @@ struct Entry {
     since: UnixSeconds,
     used: UnixSeconds,
     persisted: bool,
+    declined: Option<Declined>,
 }
 
 #[derive(Default)]
@@ -108,6 +240,35 @@ impl History {
         (row.used.0 >= now.0.saturating_sub(AGE)).then(|| row.profile.decayed(row.since, now).0)
     }
 
+    /// The router's profile and whether it is on leave at `at`, in one
+    /// lookup.
+    pub fn standing(&self, hash: &RouterHash, now: UnixSeconds, at: Instant) -> Standing {
+        let Some(row) = self.entries.get(hash) else {
+            return Standing::default();
+        };
+        Standing {
+            profile: (row.used.0 >= now.0.saturating_sub(AGE))
+                .then(|| row.profile.decayed(row.since, now).0),
+            declined: row.declined.is_some_and(|declined| at < declined.until),
+        }
+    }
+
+    /// A refusal of `class` by a router [`Self::observe`] has a row for:
+    /// selection leaves it out until the refusal's leave runs out. Each
+    /// refusal before the next accepted build lengthens the leave.
+    pub fn decline(&mut self, hash: &RouterHash, at: Instant, class: Decline) {
+        let Some(entry) = self.entries.get_mut(hash) else {
+            return;
+        };
+        let streak = entry
+            .declined
+            .map_or(1, |declined| declined.streak.saturating_add(1));
+        entry.declined = Some(Declined {
+            streak,
+            until: at + class.leave(streak),
+        });
+    }
+
     pub fn restore(&mut self, row: StoredHistory, now: UnixSeconds) {
         if row.format_version == FORMAT
             && row.last_used_at <= now
@@ -122,6 +283,7 @@ impl History {
                     since: UnixSeconds(row.last_used_at.0.saturating_sub(behind.into())),
                     used: row.last_used_at,
                     persisted: true,
+                    declined: None,
                 },
             );
         } else {
@@ -138,6 +300,7 @@ impl History {
             // Keep any tombstone until save. A rejected record may
             // carry a future date that would suppress this replacement.
             persisted: false,
+            declined: None,
         });
         self.oldest.remove(&(entry.used, hash));
         // A wall-clock adjustment cannot make a new observation look
@@ -146,9 +309,10 @@ impl History {
         (entry.profile, entry.since) = entry.profile.decayed(entry.since, entry.used);
         let profile = &mut entry.profile;
         match outcome {
-            Outcome::Built { ms } => {
+            Outcome::Built { ms } | Outcome::Agreed { ms } => {
                 profile.successes = profile.successes.saturating_add(UNIT);
                 profile.last_response_ms = Some(ms);
+                entry.declined = None;
             }
             Outcome::Refused => profile.failures = profile.failures.saturating_add(UNIT),
             Outcome::Silent { hops } => {
@@ -283,6 +447,192 @@ mod tests {
         for hops in 1..=8 {
             assert_eq!(UNIT % hops, 0);
         }
+    }
+
+    #[test]
+    fn a_refusal_sends_its_hop_on_leave_by_class_longer_in_a_row_until_an_accept() {
+        use Decline::*;
+        for (codes, class) in [
+            (1..=19, Probabilistic),
+            (20..=29, Transient),
+            (30..=49, Bandwidth),
+            (50..=255, Critical),
+        ] {
+            for code in codes {
+                assert_eq!(Decline::of(code), class, "{code}");
+            }
+        }
+        let secs = |class: Decline, streak| class.leave(streak).as_secs();
+        for class in [Probabilistic, Transient, Bandwidth] {
+            let leaves: Vec<_> = (1..=7).map(|n| secs(class, n)).collect();
+            assert_eq!(leaves, [20, 40, 80, 160, 320, 330, 330]);
+        }
+        let leaves: Vec<_> = (1..=6).map(|n| secs(Critical, n)).collect();
+        assert_eq!(leaves, [330, 660, 1320, 2640, 4400, 4400]);
+        assert_eq!(secs(Critical, u8::MAX), 4400);
+
+        let now = UnixSeconds(1_000);
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let hash = RouterHash::new([1; 32]);
+        let mut history = History::default();
+        // Only a router with a row can go on leave.
+        history.decline(&hash, start, Bandwidth);
+        assert_eq!(history.standing(&hash, now, start), Standing::default());
+        history.observe(hash, now, Outcome::Refused);
+        history.decline(&hash, start, Bandwidth);
+        let declined = |h: &History, s| h.standing(&hash, now, at(s)).declined;
+        assert!(declined(&history, 0) && declined(&history, 19));
+        assert!(!declined(&history, 20));
+        // A second refusal in a row, after the first leave ran out.
+        history.observe(hash, now, Outcome::Refused);
+        history.decline(&hash, at(20), Bandwidth);
+        assert!(declined(&history, 59) && !declined(&history, 60));
+        // A timeout names no hop: it neither starts nor ends a leave.
+        let three = NonZeroU8::new(3).unwrap();
+        history.observe(hash, now, Outcome::Silent { hops: three });
+        assert!(declined(&history, 59));
+        // An accepted build ends the leave and the run of refusals.
+        history.observe(hash, now, Outcome::Built { ms: 9 });
+        assert!(!declined(&history, 21));
+        history.observe(hash, now, Outcome::Refused);
+        history.decline(&hash, at(100), Critical);
+        assert!(declined(&history, 429) && !declined(&history, 430));
+        // The leave is never saved: a restored row starts with none.
+        let mut delta = Delta::default();
+        history.changes(&mut delta);
+        let mut restored = History::default();
+        restored.restore(delta.history.pop().unwrap(), now);
+        assert!(!restored.standing(&hash, now, at(100)).declined);
+        let silent = RouterHash::new([2; 32]);
+        history.observe(silent, now, Outcome::Silent { hops: three });
+        assert!(!history.standing(&silent, now, start).declined);
+    }
+
+    #[test]
+    fn every_hop_of_a_refused_reply_counts_each_refuser_on_its_own_leave() {
+        let [first, second, third] = [1, 2, 3].map(|n| RouterHash::new([n; 32]));
+        let codes = build::Replies::from_codes(&[30, 0, 50]);
+        let replies = Replies::of(&[first, second, third], &codes);
+        assert_eq!(
+            replies.iter().collect::<Vec<_>>(),
+            [
+                (first, Some(Decline::Bandwidth)),
+                (second, None),
+                (third, Some(Decline::Critical))
+            ]
+        );
+        let now = UnixSeconds(1_000);
+        let start = Instant::now();
+        let mut history = History::default();
+        for (hop, refused) in replies.iter() {
+            let outcome = match refused {
+                Some(_) => Outcome::Refused,
+                None => Outcome::Agreed { ms: 70 },
+            };
+            history.observe(hop, now, outcome);
+        }
+        for (hop, class) in replies.refusals() {
+            history.decline(&hop, start, class);
+        }
+        let on_leave = |hash, s| {
+            history
+                .standing(&hash, now, start + Duration::from_secs(s))
+                .declined
+        };
+        assert!(on_leave(first, 19) && !on_leave(first, 20));
+        assert!(on_leave(third, 329) && !on_leave(third, 330));
+        assert!(!on_leave(second, 0));
+        let get = |hash| history.get(&hash, now).unwrap();
+        assert_eq!(
+            get(second),
+            Profile {
+                successes: UNIT,
+                failures: 0,
+                last_response_ms: Some(70),
+            }
+        );
+        assert_eq!((get(first).failures, get(third).failures), (UNIT, UNIT));
+        // A path shorter than the codes keeps only the hops it names.
+        assert_eq!(Replies::of(&[first], &codes).iter().count(), 1);
+    }
+
+    #[test]
+    fn selection_skips_a_hop_on_leave_while_others_remain_and_builds_through_it_alone() {
+        use crate::{
+            budget::Budget,
+            directory::Directory,
+            sim::Simulation,
+            tunnels::select::{
+                choose,
+                tests::{LOCAL, NOW, peer},
+            },
+        };
+        use std::time::UNIX_EPOCH;
+
+        let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+        let mut env = sim.env(23);
+        let clock = sim.env(24);
+        let budget = Budget::new(64).unwrap();
+        let mut dir = Directory::new(budget.clone()).unwrap();
+        let mut alone = Directory::new(budget.clone()).unwrap();
+        let busy = peer(1, &["192.0.2.1"], b"", b"XR");
+        let hash = busy.hash();
+        alone.direct(peer(1, &["192.0.2.1"], b"", b"XR")).unwrap();
+        dir.direct(busy).unwrap();
+        for (seed, host) in [(2, "198.51.100.1"), (3, "203.0.113.1")] {
+            dir.direct(peer(seed, &[host], b"", b"XR")).unwrap();
+        }
+        let seconds = UnixSeconds(NOW / 1000);
+        // Every hop proven alike, so one refusal is not what leaves it out.
+        let mut history = History::default();
+        for record in dir.iter() {
+            for _ in 0..3 {
+                history.observe(record.hash(), seconds, Outcome::Built { ms: 10 });
+            }
+        }
+        let picks = |dir: &Directory, history: &History, env: &mut _| {
+            let at = crate::Env::now(&clock);
+            (0..64)
+                .filter(|_| {
+                    let path = choose(dir, LOCAL, 1, env, &budget, |h| {
+                        history.standing(&h, seconds, at)
+                    })
+                    .unwrap();
+                    path[0].hash() == hash
+                })
+                .count()
+        };
+        // Before any refusal the hop is drawn.
+        assert!(picks(&dir, &history, &mut env) > 0);
+        history.observe(hash, seconds, Outcome::Refused);
+        history.decline(&hash, crate::Env::now(&clock), Decline::Bandwidth);
+        assert_eq!(picks(&dir, &history, &mut env), 0);
+        // With no other candidate the build still goes out through it.
+        assert_eq!(picks(&alone, &history, &mut env), 64);
+        sim.advance(Duration::from_secs(19));
+        assert_eq!(picks(&dir, &history, &mut env), 0);
+        sim.advance(Duration::from_secs(1));
+        assert!(picks(&dir, &history, &mut env) > 0);
+        // A second refusal in a row doubles the leave.
+        history.observe(hash, seconds, Outcome::Refused);
+        history.decline(&hash, crate::Env::now(&clock), Decline::Bandwidth);
+        sim.advance(Duration::from_secs(39));
+        assert_eq!(picks(&dir, &history, &mut env), 0);
+        sim.advance(Duration::from_secs(1));
+        assert!(picks(&dir, &history, &mut env) > 0);
+        // An accept clears the run: the next leave is the first again.
+        history.observe(hash, seconds, Outcome::Built { ms: 10 });
+        history.observe(hash, seconds, Outcome::Refused);
+        history.decline(&hash, crate::Env::now(&clock), Decline::Bandwidth);
+        sim.advance(Duration::from_secs(20));
+        assert!(picks(&dir, &history, &mut env) > 0);
+        // A timed-out build sends none of its hops on leave.
+        let hops = NonZeroU8::new(3).unwrap();
+        for _ in 0..3 {
+            history.observe(hash, seconds, Outcome::Silent { hops });
+        }
+        assert!(picks(&dir, &history, &mut env) > 0);
     }
 
     #[test]
