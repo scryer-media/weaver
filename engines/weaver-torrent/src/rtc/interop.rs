@@ -861,10 +861,7 @@ async fn a_peer_that_closes_an_open_channel_before_the_handshake_gets_no_new_set
     while endpoint.refusal(hash, announced) == Some(Refusal::Engaged) {
         tokio::task::yield_now().await;
     }
-    assert_eq!(
-        endpoint.refusal(hash, announced),
-        Some(Refusal::ClosedEarly)
-    );
+    assert_eq!(endpoint.refusal(hash, announced), Some(Refusal::Failed));
     assert!(!endpoint.permits(hash, announced));
     assert!(endpoint.permits(hash, Id20::new([8; 20])));
     let offerer = a.rtc.as_ref().unwrap();
@@ -881,7 +878,94 @@ async fn a_peer_that_closes_an_open_channel_before_the_handshake_gets_no_new_set
     );
     let metrics: HashMap<_, _> = b.webrtc_metrics().into_iter().collect();
     assert_eq!(metrics["setups_started"], 1);
-    assert_eq!(metrics["setup_peer_closed_early"], 1);
+    assert_eq!(metrics["setup_peer_failed"], 1);
+    a.stop().await;
+    b.stop().await;
+}
+
+// The far end revokes its offer before it is answered, so it never answers
+// a check. The setup ends by the silent setup rule after 10 seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_whose_setup_heard_nothing_gets_no_new_setup() {
+    use crate::{rtc::RtcEndpoint, webtorrent::Refusal};
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(None);
+    let a = session(&left, &wire, 1, Mode::Dedicated).await;
+    let b = session(&right, &wire, 2, Mode::Dedicated).await;
+    let transfer = Transfer::new("silent", &a, &b).await;
+    let hash = transfer.seed.info_hash();
+    let (silent, stopped) = (Id20::new([7; 20]), Id20::new([9; 20]));
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    let local = IpAddr::from([11, 0, 0, 1]);
+    let endpoint = crate::webtorrent::Endpoint::new(
+        Arc::new(Route {
+            local,
+            public: local,
+            mapping: None,
+            wire: wire.clone(),
+        }),
+        None,
+        String::new(),
+        None,
+    );
+    endpoint.attach(&a);
+    endpoint.watch_udp(tokio::sync::watch::channel(crate::tracker::ToldPorts::both(None)).1);
+    endpoint
+        .prepare(hash, rtc_peer_id(a.identity().peer_id))
+        .await
+        .unwrap();
+    let far = b.rtc.as_ref().unwrap();
+    let far_id = rtc_peer_id(b.identity().peer_id);
+    // An offer whose sender has forgotten it.
+    let forgotten = || async {
+        far.prepare(hash, far_id).await.unwrap();
+        let offer = far.offers(hash, &tracker, 1).unwrap().pop().unwrap();
+        far.end(hash);
+        offer
+    };
+    let offer = forgotten().await;
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&offer, silent))
+            .await
+            .is_some()
+    );
+    while endpoint.refusal(hash, silent) == Some(Refusal::Engaged) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(endpoint.refusal(hash, silent), Some(Refusal::Failed));
+    assert!(!endpoint.permits(hash, silent));
+    let again = forgotten().await;
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&again, silent))
+            .await
+            .is_none()
+    );
+    let metrics: HashMap<_, _> = endpoint
+        .metrics()
+        .into_iter()
+        .map(|(k, n)| (k.name(), n))
+        .collect();
+    assert_eq!(metrics["setups_started"], 1);
+    assert_eq!(metrics["setup_peer_failed"], 1);
+
+    // A setup this side ends is not held against the peer.
+    let offer = forgotten().await;
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, as_offer(&offer, stopped))
+            .await
+            .is_some()
+    );
+    let memory = endpoint.memory(hash).unwrap();
+    assert_eq!(memory(stopped), Some(Refusal::Engaged));
+    endpoint.finish(hash);
+    while memory(stopped) == Some(Refusal::Engaged) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(memory(stopped), None);
+    assert_eq!(memory(silent), Some(Refusal::Failed));
     a.stop().await;
     b.stop().await;
 }

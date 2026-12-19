@@ -109,7 +109,7 @@ route_events!(
     setup_torrent_limit,
     setup_process_limit,
     setup_peer_limit,
-    setup_peer_closed_early,
+    setup_peer_failed,
     setup_accept_limit,
     channels_opened,
     channels_opened_offerer,

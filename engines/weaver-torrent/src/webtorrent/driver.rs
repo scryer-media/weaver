@@ -72,41 +72,44 @@ struct Torrent {
 /// second channel unread. No setup starts with a peer that has a setup
 /// running or holds a channel.
 ///
-/// A peer that closed an open channel before the BitTorrent handshake
-/// completed is skipped for a while: 120 seconds after the first such
-/// close, doubling with each further one in a row, up to 30 minutes. A
-/// completed handshake forgets it.
+/// A peer whose setup failed is skipped for a while: 120 seconds after the
+/// first failure, doubling with each further one in a row, up to 30 minutes.
+/// A setup failed when the remote never answered it, or when the remote
+/// closed the open channel before the BitTorrent handshake completed. Both
+/// count in one streak per peer id. A completed handshake forgets it.
 #[derive(Default)]
 pub(super) struct PeerIds(Mutex<Engagements>);
 #[derive(Default)]
 struct Engagements {
     running: HashMap<Id20, u32>,
-    closed_early: HashMap<Id20, ClosedEarly>,
+    failed: HashMap<Id20, Failure>,
 }
-struct ClosedEarly {
+struct Failure {
     until: Instant,
     streak: u32,
 }
-const CLOSED_EARLY_FIRST: Duration = Duration::from_secs(120);
-const CLOSED_EARLY_MOST: Duration = Duration::from_secs(30 * 60);
-const CLOSED_EARLY_PEERS: usize = 256;
+const FAILED_FIRST: Duration = Duration::from_secs(120);
+const FAILED_MOST: Duration = Duration::from_secs(30 * 60);
+const FAILED_PEERS: usize = 256;
 
 /// Why a setup with a peer id does not start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// A setup or an open channel already has this peer id.
     Engaged,
-    /// The peer closed a channel before the handshake and is skipped.
-    ClosedEarly,
+    /// The peer's last setups failed and it is skipped for now.
+    Failed,
 }
 /// How a channel counted in [`PeerIds`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ending {
     /// The BitTorrent handshake completed on the channel.
     Handshake,
-    /// The channel opened and the remote closed it before the handshake.
-    ClosedEarly,
-    /// Anything else: a setup that never opened, or a local end.
+    /// The remote never answered the setup, or closed the open channel
+    /// before the handshake.
+    Failed,
+    /// Anything else: a local end, a revoke, or a remote that was heard and
+    /// then timed out.
     Other,
 }
 impl PeerIds {
@@ -131,32 +134,32 @@ impl Engagements {
     fn refusal(&self, peer: Id20, now: Instant) -> Option<Refusal> {
         if self.running.contains_key(&peer) {
             Some(Refusal::Engaged)
-        } else if self.closed_early.get(&peer).is_some_and(|c| c.until > now) {
-            Some(Refusal::ClosedEarly)
+        } else if self.failed.get(&peer).is_some_and(|c| c.until > now) {
+            Some(Refusal::Failed)
         } else {
             None
         }
     }
-    fn closed_early(&mut self, peer: Id20, now: Instant) {
-        if !self.closed_early.contains_key(&peer) && self.closed_early.len() >= CLOSED_EARLY_PEERS {
-            self.closed_early.retain(|_, c| c.until > now);
-            if self.closed_early.len() >= CLOSED_EARLY_PEERS
+    fn record_failure(&mut self, peer: Id20, now: Instant) {
+        if !self.failed.contains_key(&peer) && self.failed.len() >= FAILED_PEERS {
+            self.failed.retain(|_, c| c.until > now);
+            if self.failed.len() >= FAILED_PEERS
                 && let Some(soonest) = self
-                    .closed_early
+                    .failed
                     .iter()
                     .min_by_key(|(_, c)| c.until)
                     .map(|(id, _)| *id)
             {
-                self.closed_early.remove(&soonest);
+                self.failed.remove(&soonest);
             }
         }
-        let entry = self.closed_early.entry(peer).or_insert(ClosedEarly {
+        let entry = self.failed.entry(peer).or_insert(Failure {
             until: now,
             streak: 0,
         });
-        let delay = CLOSED_EARLY_FIRST
+        let delay = FAILED_FIRST
             .saturating_mul(1 << entry.streak.min(16))
-            .min(CLOSED_EARLY_MOST);
+            .min(FAILED_MOST);
         entry.streak = entry.streak.saturating_add(1);
         entry.until = now + delay;
     }
@@ -184,9 +187,9 @@ impl Drop for Engaged {
         }
         match self.ending {
             Ending::Handshake => {
-                ids.closed_early.remove(&self.peer);
+                ids.failed.remove(&self.peer);
             }
-            Ending::ClosedEarly => ids.closed_early(self.peer, Instant::now()),
+            Ending::Failed => ids.record_failure(self.peer, Instant::now()),
             Ending::Other => {}
         }
     }
@@ -240,6 +243,13 @@ impl Endpoint {
         forwarded: Option<u16>,
     ) -> Arc<Self> {
         Self::with_resources(factory, shared, server, forwarded, &super::PROCESS)
+    }
+
+    /// Reads the torrent's memory of peer ids, also after it is finished.
+    #[cfg(test)]
+    pub(crate) fn memory(&self, hash: Id20) -> Option<impl Fn(Id20) -> Option<Refusal> + use<>> {
+        let torrent = self.active.lock().torrents.get(&hash)?.clone();
+        Some(move |peer| torrent.engaged.refusal(peer, Instant::now()))
     }
 
     pub fn with_resources(
@@ -455,7 +465,7 @@ impl Endpoint {
             Err(refusal) => {
                 match refusal {
                     Refusal::Engaged => &events.setup_peer_limit,
-                    Refusal::ClosedEarly => &events.setup_peer_closed_early,
+                    Refusal::Failed => &events.setup_peer_failed,
                 }
                 .fetch_add(1, Relaxed);
                 return None;
@@ -910,17 +920,17 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_that_closes_before_the_handshake_waits_and_the_wait_doubles() {
+    fn a_peer_whose_setups_fail_waits_and_the_wait_doubles() {
         let ids = PeerIds::default();
         let peer = Id20::new([1; 20]);
         let start = Instant::now();
         let mut at = start;
         for wait in [120, 240, 480, 960, 1800, 1800] {
-            ids.0.lock().closed_early(peer, at);
+            ids.0.lock().record_failure(peer, at);
             let until = at + Duration::from_secs(wait);
             assert_eq!(
                 ids.refusal(peer, until - Duration::from_millis(1)),
-                Some(Refusal::ClosedEarly),
+                Some(Refusal::Failed),
                 "{wait}"
             );
             assert_eq!(ids.refusal(peer, until), None, "{wait}");
@@ -935,18 +945,18 @@ mod tests {
         let peer = Id20::new([1; 20]);
         let now = Instant::now();
         let mut setup = ids.engage(peer, now).unwrap();
-        setup.ended(Ending::ClosedEarly);
+        setup.ended(Ending::Failed);
         drop(setup);
-        assert_eq!(ids.0.lock().closed_early[&peer].streak, 1);
-        let later = ids.0.lock().closed_early[&peer].until;
+        assert_eq!(ids.0.lock().failed[&peer].streak, 1);
+        let later = ids.0.lock().failed[&peer].until;
         let mut setup = ids.engage(peer, later).unwrap();
         setup.ended(Ending::Handshake);
         drop(setup);
-        assert!(ids.0.lock().closed_early.is_empty());
+        assert!(ids.0.lock().failed.is_empty());
         let mut setup = ids.engage(peer, later).unwrap();
         setup.ended(Ending::Other);
         drop(setup);
-        assert!(ids.0.lock().closed_early.is_empty());
+        assert!(ids.0.lock().failed.is_empty());
     }
 
     #[test]
@@ -959,30 +969,30 @@ mod tests {
             Id20::new(bytes)
         };
         // Peer 0 closes twice and is skipped longest. Peer 1 expires first.
-        ids.0.lock().closed_early(id(0), start);
-        ids.0.lock().closed_early(id(0), start);
+        ids.0.lock().record_failure(id(0), start);
+        ids.0.lock().record_failure(id(0), start);
         for n in 1..256 {
             ids.0
                 .lock()
-                .closed_early(id(n), start + Duration::from_secs(u64::from(n)));
+                .record_failure(id(n), start + Duration::from_secs(u64::from(n)));
         }
         // Peers 1 and 2 have expired by then.
         let late = start + Duration::from_secs(122);
         let mut memory = ids.0.lock();
-        memory.closed_early(id(256), late);
-        assert_eq!(memory.closed_early.len(), 255, "the expired entries went");
-        assert!(!memory.closed_early.contains_key(&id(1)));
-        assert!(!memory.closed_early.contains_key(&id(2)));
-        memory.closed_early(id(257), late);
-        assert_eq!(memory.closed_early.len(), 256);
-        memory.closed_early(id(258), late);
-        assert_eq!(memory.closed_early.len(), 256);
+        memory.record_failure(id(256), late);
+        assert_eq!(memory.failed.len(), 255, "the expired entries went");
+        assert!(!memory.failed.contains_key(&id(1)));
+        assert!(!memory.failed.contains_key(&id(2)));
+        memory.record_failure(id(257), late);
+        assert_eq!(memory.failed.len(), 256);
+        memory.record_failure(id(258), late);
+        assert_eq!(memory.failed.len(), 256);
         assert!(
-            !memory.closed_early.contains_key(&id(3)),
+            !memory.failed.contains_key(&id(3)),
             "the one that expires soonest went next"
         );
         for n in [0, 4, 255, 256, 257, 258] {
-            assert!(memory.closed_early.contains_key(&id(n)), "{n}");
+            assert!(memory.failed.contains_key(&id(n)), "{n}");
         }
     }
 }
