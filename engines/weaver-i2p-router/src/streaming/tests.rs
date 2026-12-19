@@ -1750,6 +1750,94 @@ async fn a_reader_held_below_its_mark_under_a_full_budget_takes_every_byte() {
     assert!(flow.idle > start + IDLE);
 }
 
+#[tokio::test]
+async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
+    use crate::tunnels::TunnelId;
+    const BLOCK: usize = 16 * 1024;
+    let via = [TunnelId::fixture(1), TunnelId::fixture(2)];
+    let leases = [3, 4].map(|n| weaver_i2p_proto::lease::Lease {
+        gateway: crate::RouterHash::new([n; 32]),
+        tunnel: u32::from(n),
+        expires: 600,
+    });
+    let grants = via.map(|id| (id, 64 * 1024));
+    let mut pair = Pair::with_budget(Budget::configured(64).unwrap());
+    let (mut left, mut right) = pair.connect().await;
+    let peer = pair.a.local.hash();
+    let mail = pair.b.flows.values().next().unwrap().mail.clone();
+    mail.set_read_mark(BLOCK);
+    let wakes = Arc::new(Wakes::default());
+    assert!(poll_read(&mut right, &wakes, BLOCK).is_pending());
+    // b's reply goes out on a path and is never answered.
+    right.write_all(b"reply").await.unwrap();
+    let route = |pair: &mut Pair| {
+        let flow = pair.b.flows.values().next().unwrap();
+        flow.lane.path.map(|path| (path.via, path.lease.tunnel))
+    };
+    let (_, token) = pair
+        .b
+        .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+        .await
+        .unwrap()
+        .unwrap();
+    token.unwrap().sent(pair.env.now());
+    // The send's receipt arms the reply's resend.
+    assert!(
+        pair.b
+            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let first = route(&mut pair).unwrap();
+    let mut sent = Vec::new();
+    for n in 0..2 {
+        left.write_all(&[n; MTU]).await.unwrap();
+        sent.push(pair.a.output(&pair.env).await.unwrap().unwrap().data);
+    }
+    let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
+    let _full = pair.budget.charge(Class::Streams, free).unwrap();
+    pair.b
+        .input(&mut pair.env, peer, sent[0].clone())
+        .await
+        .unwrap();
+    assert!(matches!(
+        pair.b.input(&mut pair.env, peer, sent[1].clone()).await,
+        Err(Error::Budget(_))
+    ));
+    assert_eq!(woken(&wakes), 1);
+    // The reply times out and is resent on the next tunnel and lease,
+    // which releases the stream's old path, before the reader runs.
+    loop {
+        let at = pair.b.next_deadline().expect("the reply's resend");
+        pair.sim
+            .advance(at.saturating_duration_since(pair.env.now()));
+        if let Some((_, token)) = pair
+            .b
+            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .await
+            .unwrap()
+        {
+            if let Some(token) = token {
+                token.sent(pair.env.now());
+            }
+            break;
+        }
+    }
+    let moved = route(&mut pair).unwrap();
+    assert!(moved.0 != first.0 && moved.1 != first.1);
+    // The reader still takes what it holds, below its mark, and the reserve
+    // it gives back retains the resent packet.
+    let Poll::Ready(bytes) = poll_read(&mut right, &wakes, BLOCK) else {
+        panic!("the moved stream left the reader parked");
+    };
+    assert_eq!(bytes, [0; MTU]);
+    pair.b
+        .input(&mut pair.env, peer, sent[1].clone())
+        .await
+        .unwrap();
+}
+
 /// What the sender sees while `size`-byte packets arrive one at a time and
 /// the reader takes everything each time it wakes: for each arrival
 /// whether the ACK is due at once and the queue full, then the delay of
