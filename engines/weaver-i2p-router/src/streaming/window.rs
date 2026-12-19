@@ -114,21 +114,28 @@ impl Receive {
     /// or end of stream. Never ACK a packet we couldn't afford to retain.
     pub fn insert(&mut self, packet: &Packet, budget: &Budget) -> Result<bool> {
         let seq = packet.seq;
-        // After the peer's CLOSE, an empty packet next in order (its second
-        // CLOSE) is still counted and acknowledged at its own number, as
-        // Java's `MessageInputStream.messageReceived` does; it delivers
-        // nothing. A repeat is a duplicate and is acknowledged again.
-        if self.closed
-            && seq == self.next
-            && seq != u32::MAX
-            && packet.payload.is_empty()
-            && !self.held(seq)
-        {
-            self.next += 1;
-            self.highest = self.highest.max(seq);
-            return Ok(true);
+        // After the peer's CLOSE only an empty CLOSE next in order (a peer
+        // that numbers each CLOSE it sends repeats it there) is counted and
+        // acknowledged at its own number; it delivers nothing. A repeat is a
+        // duplicate and is acknowledged again. Anything else is dropped
+        // unacknowledged.
+        if self.closed {
+            if seq == self.next
+                && seq != u32::MAX
+                && packet.close
+                && packet.payload.is_empty()
+                && !self.held(seq)
+            {
+                self.next += 1;
+                self.highest = self.highest.max(seq);
+                return Ok(true);
+            }
+            if seq < self.next || self.held(seq) {
+                return Ok(true);
+            }
+            return Err(Error::Ended);
         }
-        if self.closed || seq < self.next || seq - self.next >= WINDOW as u32 || self.held(seq) {
+        if seq < self.next || seq - self.next >= WINDOW as u32 || self.held(seq) {
             return Ok(true);
         }
         if seq == u32::MAX {
@@ -1281,6 +1288,39 @@ mod tests {
             assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.len() == 100));
             assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.is_empty()));
             assert_eq!(reader.wakes.count(), 1);
+        }
+
+        #[test]
+        fn after_the_peers_close_only_its_next_close_is_counted() {
+            let mut reader = Reader::new(BLOCK);
+            let close = |seq| Packet {
+                seq,
+                close: true,
+                ..Packet::default()
+            };
+            reader.arrive(close(0));
+            let next = reader.rx.next;
+            // An empty packet, data, or a CLOSE past the next number are
+            // dropped unacknowledged and leave the count where it was.
+            for packet in [
+                Packet {
+                    seq: next,
+                    ..Packet::default()
+                },
+                data(next, 10),
+                close(next + 1),
+            ] {
+                assert!(matches!(
+                    reader.rx.insert(&packet, &reader.budget),
+                    Err(Error::Ended)
+                ));
+                assert_eq!(reader.rx.next, next);
+            }
+            // The next CLOSE is counted; its repeat is a duplicate.
+            for _ in 0..2 {
+                assert!(reader.rx.insert(&close(next), &reader.budget).unwrap());
+                assert_eq!(reader.rx.next, next + 1);
+            }
         }
 
         #[test]

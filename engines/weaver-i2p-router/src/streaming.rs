@@ -64,6 +64,8 @@ pub enum Error {
     Full,
     #[error("out-of-order hold reached")]
     Held,
+    #[error("packet after the peer's CLOSE")]
+    Ended,
     #[error("stream verification unavailable")]
     Worker,
     #[error("destination closed")]
@@ -498,7 +500,8 @@ impl Streams {
             // An established stream can process the peer's ACK even if
             // another waiter claims the freed bytes before rx does.
             if received.is_ok()
-                || (!opening && matches!(received, Err(Error::Budget(_) | Error::Held)))
+                || (!opening
+                    && matches!(received, Err(Error::Budget(_) | Error::Held | Error::Ended)))
             {
                 if flow.tx.delivered != before {
                     #[cfg(test)]
