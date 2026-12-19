@@ -955,3 +955,34 @@ mod datagram_ports {
         assert_eq!(f.pump.deferred, 0);
     }
 }
+
+// The stream table is the address's share of the Streams class: the
+// open past it is refused and the streams already open stay.
+#[tokio::test]
+async fn the_stream_table_is_sized_from_the_streams_share() {
+    for mib in [64, 128] {
+        let budget = Budget::configured(mib).unwrap();
+        let mut f = Fixture::with_budget(budget.clone()).await;
+        let limit = budget.streams_per_address();
+        assert!(limit > 256, "{mib} MiB gives {limit}");
+        let mut env = f.sim.env(900);
+        let mut held = Vec::new();
+        for seed in 0..limit as u64 {
+            let keys = Keys::generate(&mut f.sim.env(1000 + seed)).unwrap();
+            held.push(
+                f.pump
+                    .streams
+                    .open(&mut env, keys.destination, 0, 80)
+                    .unwrap(),
+            );
+        }
+        let keys = Keys::generate(&mut f.sim.env(999)).unwrap();
+        assert!(
+            f.pump
+                .streams
+                .open(&mut env, keys.destination, 0, 80)
+                .is_err()
+        );
+        assert_eq!(f.pump.streams.stream_count(), limit);
+    }
+}

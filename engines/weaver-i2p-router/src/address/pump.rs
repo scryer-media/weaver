@@ -191,19 +191,22 @@ impl<E: Env + Sync> Pump<E> {
         let work = workers.clone();
         let mut owner = open.endpoint.owner.clone();
         let job = workers.run_wait(generation, 16384, move || {
-            let keys = Keys::generate(&mut env)?;
+            // The address claims its share before the stream table is
+            // sized from it.
+            let crypto = Crypto::new(Keys::generate(&mut env)?, budget.clone())?;
+            let keys = &crypto.keys;
             let streams = Streams::new(
                 keys.destination.clone(),
                 keys.signing.clone(),
                 budget.clone(),
                 work,
                 generation,
-                256,
+                budget.streams_per_address(),
             )
             .map_err(|_| Error::Busy)?;
             let signer =
                 Local::new(keys.destination.clone(), &keys.signing).map_err(|_| Error::Busy)?;
-            Ok::<_, Error>((env, Crypto::new(keys, budget)?, streams, signer))
+            Ok::<_, Error>((env, crypto, streams, signer))
         });
         let result = tokio::select! {
             _=owner.changed()=>return Err(Error::Unreachable),
