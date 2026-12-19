@@ -124,6 +124,14 @@ impl Validated {
     }
 }
 
+/// How long before its last lease ends a destination in use is looked up
+/// again, and how long past that end its newest leases stay usable while
+/// the lookup runs. i2pd's `LEASE_ENDDATE_THRESHOLD` (51 s) for both.
+pub(super) const LEAD: u32 = 51;
+pub(super) const GRACE: u32 = 51;
+/// The least time between two such lookups for one destination.
+pub(super) const REFRESH_SPACING: u32 = 30;
+
 pub(super) struct Peer {
     pub destination: Bytes,
     pub keys: Vec<Key>,
@@ -135,6 +143,11 @@ pub(super) struct Peer {
     recency: Option<u32>,
     deadline: Option<u32>,
     pub local: bool,
+    // In use near its end: the leases carry the grace, and the row lives
+    // until `expires + GRACE`.
+    kept: bool,
+    // The earliest time another refresh may be asked for.
+    asked: u32,
     charge: Charge,
 }
 
@@ -169,6 +182,8 @@ impl Peer {
             recency: None,
             deadline: None,
             local,
+            kept: false,
+            asked: 0,
             charge,
         }
     }
@@ -264,6 +279,33 @@ impl Cache {
             peer.local = true;
             self.order.set(&mut peer.recency, (true, peer.used), hash);
         }
+    }
+
+    /// For a destination being sent to: whether its lease set should be
+    /// looked up now, because its last lease ends within `LEAD` and no
+    /// refresh was asked for in the last `REFRESH_SPACING`. The first time,
+    /// its leases and its row are kept `GRACE` past their end, so sending
+    /// goes on while the lookup runs. Returns `(lookup, kept)`, where `kept`
+    /// says the leases changed.
+    pub fn renew(&mut self, hash: DestHash, now: u32) -> (bool, bool) {
+        let Some(peer) = self.rows.get_mut(&hash) else {
+            return (false, false);
+        };
+        if now.saturating_add(LEAD) < peer.expires || now < peer.asked {
+            return (false, false);
+        }
+        peer.asked = now.saturating_add(REFRESH_SPACING);
+        if peer.kept {
+            return (true, false);
+        }
+        peer.kept = true;
+        for lease in &mut peer.leases {
+            lease.expires = lease.expires.saturating_add(GRACE);
+        }
+        self.expiry.cancel(peer.deadline);
+        self.expiry
+            .set(&mut peer.deadline, peer.expires.saturating_add(GRACE), hash);
+        (true, true)
     }
 
     pub fn accept(&mut self, expected: DestHash, record: Validated, now: u32) -> Result<Bytes> {

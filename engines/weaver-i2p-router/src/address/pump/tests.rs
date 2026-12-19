@@ -414,6 +414,93 @@ async fn expired_dispatch_coalesces_lookup_without_replaying_the_old_segment() {
     assert!(f.port.out.try_recv().is_err());
 }
 
+impl Fixture {
+    fn remote(&mut self, seed: u64, expires: u32) -> Keys {
+        let keys = Keys::generate(&mut self.sim.env(seed)).unwrap();
+        let wire = keys.sign(&lease(expires), NOW).unwrap();
+        let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+            .unwrap()
+            .verify(NOW)
+            .unwrap();
+        let crypto = self.pump.crypto.as_mut().unwrap();
+        crypto.cache.insert(&self.budget, &record, NOW).unwrap();
+        keys
+    }
+
+    // Opens a stream and sends its first segment `after` seconds later.
+    async fn stream_send(&mut self, peer: DestHash, after: u64) {
+        let _dial = self.dial(peer).await;
+        let segment = self.pump.next_stream().await.unwrap().unwrap();
+        self.sim.advance(Duration::from_secs(after));
+        self.pump.send_batch(vec![segment]).await.unwrap();
+        assert!(matches!(self.port.out.try_recv(), Ok(Out::Packet(p, _)) if p.peer == peer));
+    }
+
+    // A control packet to `peer` now, and the lease it went to.
+    async fn control(&mut self, peer: DestHash) -> Option<Lease> {
+        self.pump.transmit(peer, None).await.unwrap();
+        match self.port.out.try_recv() {
+            Ok(Out::Packet(packet, _)) => Some(packet.gateway),
+            _ => None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stream_near_the_lease_end_refreshes_before_it() {
+    let mut f = Fixture::new().await;
+    let keys = f.remote(321, NOW + 60);
+    // At 50 seconds from the end, inside the 51 second lead.
+    f.stream_send(keys.hash, 10).await;
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == keys.hash));
+    assert!(f.port.out.try_recv().is_err());
+    let now = NOW + 10;
+    let wire = keys.sign(&lease(now + 600), now).unwrap();
+    let charge = f
+        .budget
+        .charge(Class::Directory, records::PEER_BYTES)
+        .unwrap();
+    let checked = Validated::verify(keys.hash, &wire, now, charge).unwrap();
+    f.pump
+        .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))
+        .await
+        .unwrap();
+    assert!(f.pump.refresh.is_empty());
+    // Past the old end, sending goes on to the new leases.
+    f.sim.advance(Duration::from_secs(60));
+    assert_eq!(f.control(keys.hash).await.unwrap().expires, now + 600);
+}
+
+#[tokio::test]
+async fn a_slow_refresh_keeps_sending_on_the_newest_lease_for_the_grace() {
+    let mut f = Fixture::new().await;
+    let keys = f.remote(322, NOW + 60);
+    f.stream_send(keys.hash, 10).await;
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == keys.hash));
+    // 30 seconds past the lease's end, the lookup still unanswered.
+    f.sim.advance(Duration::from_secs(80));
+    let used = f.control(keys.hash).await.unwrap();
+    assert_eq!(used.gateway, lease(0)[0].gateway);
+    assert_eq!(used.expires, NOW + 60 + records::GRACE);
+    // Only the one lookup is in flight.
+    assert!(f.port.out.try_recv().is_err());
+    // Past the grace the lease is gone, and nothing is sent to it.
+    f.sim
+        .advance(Duration::from_secs(u64::from(records::GRACE)));
+    assert!(f.control(keys.hash).await.is_none());
+}
+
+#[tokio::test]
+async fn a_destination_without_a_stream_is_not_looked_up() {
+    let mut f = Fixture::new().await;
+    let idle = f.remote(323, NOW + 60);
+    let busy = f.remote(324, NOW + 60);
+    f.stream_send(busy.hash, 30).await;
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == busy.hash));
+    assert!(f.port.out.try_recv().is_err());
+    assert!(!f.pump.refresh.contains_key(&idle.hash));
+}
+
 #[tokio::test]
 async fn expired_lease_refreshes_once_and_deferred_send_survives_control_pressure() {
     let mut f = Fixture::new().await;

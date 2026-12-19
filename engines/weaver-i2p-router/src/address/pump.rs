@@ -659,6 +659,35 @@ impl<E: Env + Sync> Pump<E> {
     }
 
     async fn send_batch(&mut self, items: Vec<Segment>) -> Result<()> {
+        // At most eight segments per batch, so a linear dedup is bounded.
+        let mut peers = Vec::with_capacity(items.len());
+        for (item, _) in &items {
+            if !peers.contains(&item.peer) {
+                peers.push(item.peer);
+            }
+        }
+        self.send_segments(items).await?;
+        let now = seconds(self.env.as_ref().unwrap())?;
+        for peer in peers {
+            self.renew(peer, now).await?;
+        }
+        Ok(())
+    }
+
+    // Only a destination being sent to is looked up ahead of its last
+    // lease's end, so an idle one costs nothing.
+    async fn renew(&mut self, peer: DestHash, now: u32) -> Result<()> {
+        let (lookup, kept) = self.crypto.as_mut().unwrap().cache.renew(peer, now);
+        if kept {
+            self.streams.leases_changed(peer);
+        }
+        if lookup {
+            self.request_refresh(peer).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_segments(&mut self, items: Vec<Segment>) -> Result<()> {
         let mut rest = items.into_iter();
         let crypto = self.crypto.as_mut().unwrap();
         if let Ok(scratch) = crypto.budget.charge(Class::Control, CRYPTO_SCRATCH) {
@@ -860,8 +889,10 @@ impl<E: Env + Sync> Pump<E> {
                     self.finish();
                     if received.reply {
                         if let Some((item, path)) = self.next_stream().await? {
-                            let matched = item.peer == received.peer;
-                            self.transmit_on(item.peer, Some(item), path).await?;
+                            let (peer, matched) = (item.peer, item.peer == received.peer);
+                            self.transmit_on(peer, Some(item), path).await?;
+                            let now = seconds(self.env.as_ref().unwrap())?;
+                            self.renew(peer, now).await?;
                             if matched {
                                 return Ok(());
                             }
