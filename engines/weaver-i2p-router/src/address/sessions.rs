@@ -78,9 +78,10 @@ pub(super) struct Crypto {
 enum Displace {
     /// Any slot the eviction order allows.
     Any,
-    /// Only a free slot, or a slot of the same peer that never carried
-    /// data. An opening the replay filter could not record could be a
-    /// replay, so it never ends a session that is in use.
+    /// Only a free slot, or a slot that never carried data: the same
+    /// peer's first, otherwise the least recently preferred of any peer
+    /// it may replace. An opening the replay filter could not record could
+    /// be a replay, so it never ends a session that is in use.
     Unused,
 }
 
@@ -373,7 +374,13 @@ impl Crypto {
             self.extra.push(charge);
             None
         } else if displace == Displace::Unused {
-            Some(unused.ok_or(Error::Busy)?)
+            let idle = || {
+                self.lru
+                    .first()
+                    .filter(|&((protected, carried, _), _)| !carried && (local || !protected))
+                    .map(|(_, victim)| victim)
+            };
+            Some(unused.or_else(idle).ok_or(Error::Busy)?)
         } else {
             let ((protected, _, _), victim) = self.lru.first().ok_or(Error::Busy)?;
             if !local && protected {
@@ -897,7 +904,7 @@ impl Crypto {
             )?;
             // Past the period's cap the opening is answered but not
             // recorded; a replay of it then meets the per-remote opening
-            // rate, and takes only a slot no session is using.
+            // rate, and takes only a slot that never carried data.
             self.recent.insert(&key, now);
             id
         } else {
@@ -1367,19 +1374,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_unrecorded_opening_takes_no_slot_of_another_peer() {
-        let mut env = Simulation::new(UNIX_EPOCH).env(64);
+    /// A table filled by recorded openings from distinct peers, each of
+    /// which sent `data`, with the replay period then filled. The second
+    /// party holds the rest of the shared budget.
+    fn table_of_one_session_per_peer(
+        env: &mut impl Env,
+        data: Option<&[u8]>,
+    ) -> (Crypto, Crypto, Vec<DestHash>) {
         let budget = Budget::configured(64).unwrap();
-        let mut busy = party_on(&mut env, 1, budget.clone());
-        let _neighbour = party_on(&mut env, 2, budget.clone());
+        let mut busy = party_on(env, 1, budget.clone());
+        let neighbour = party_on(env, 2, budget.clone());
         // Recorded openings until one replaces another peer's session.
         let mut quiet = Vec::new();
         loop {
             assert!(quiet.len() <= MAX_SESSIONS);
-            let mut other = party(&mut env, 4);
+            let mut other = party(env, 4);
             know(&mut other, &busy);
-            let open = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
+            let open = other.send(env, busy.keys.hash, data, NOW).unwrap();
             let before = busy.peers.len();
             assert!(busy.receive(parse(&open), NOW).unwrap().reply);
             quiet.push(other.keys.hash);
@@ -1388,8 +1399,32 @@ mod tests {
             }
         }
         assert!(busy.primary(quiet[0]).is_none());
-        let held = busy.peers.len();
         fill_replay_period(&mut busy, NOW);
+        (busy, neighbour, quiet)
+    }
+
+    #[test]
+    fn an_unrecorded_opening_replaces_another_peers_session_that_never_carried_data() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(64);
+        let (mut busy, _neighbour, quiet) = table_of_one_session_per_peer(&mut env, None);
+        let held = busy.peers.len();
+        let mut late = party(&mut env, 5);
+        know(&mut late, &busy);
+        let open = late.send(&mut env, busy.keys.hash, None, NOW).unwrap();
+        assert!(busy.receive(parse(&open), NOW).unwrap().reply);
+        assert_eq!(busy.peers.len(), held);
+        assert!(busy.primary(late.keys.hash).is_some());
+        // The least recently preferred idle session made room.
+        assert!(busy.primary(quiet[1]).is_none());
+        assert!(quiet[2..].iter().all(|&q| busy.primary(q).is_some()));
+    }
+
+    #[test]
+    fn an_unrecorded_opening_is_busy_when_every_session_carried_data() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(64);
+        let (mut busy, _neighbour, quiet) =
+            table_of_one_session_per_peer(&mut env, Some(b"\0\0\0\x03new"));
+        let held = busy.peers.len();
         let mut late = party(&mut env, 5);
         know(&mut late, &busy);
         let open = late.send(&mut env, busy.keys.hash, None, NOW).unwrap();

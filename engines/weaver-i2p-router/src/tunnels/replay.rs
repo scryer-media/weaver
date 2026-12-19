@@ -6,8 +6,10 @@
 //! keys: at that load, a fresh key matches one of the eight live buckets
 //! by chance at most once in 1,000 openings. Past it, openings are still
 //! answered but not recorded until the next period begins, so a flood never
-//! refuses an honest opening and never raises the false-match rate. A match
-//! only rejects an opening, never traffic on an existing session.
+//! raises the false-match rate. An opening that is not recorded could be a
+//! replay, so it takes a free slot or one whose session never carried data,
+//! and is refused only when every slot carries data. A match only rejects
+//! an opening, never traffic on an existing session.
 
 use aws_lc_rs::digest::{SHA256, digest};
 
