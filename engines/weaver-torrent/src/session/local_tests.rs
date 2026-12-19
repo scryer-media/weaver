@@ -1082,21 +1082,59 @@ async fn trackers_are_held_to_the_ip_filter_only_while_it_applies_to_them() {
     session.stop().await;
 }
 
+// A magnet's WebSocket tracker is one tracker among the others: an
+// announce it accepted is an answer that named no peer, so the fetch goes
+// on to the DHT and local discovery; one listed but not used is skipped;
+// one not yet answered keeps the fetch on its trackers.
 #[test]
-fn webtorrent_magnets_wait_for_signalling_without_discovery() {
+fn a_websocket_tracker_settles_a_fetch_as_any_tracker_does() {
     use super::FetchPhase;
-    let unable = Default::default();
-    let mut rows = answered_naming(Vec::new());
+    use crate::{AnnounceError, AnnounceErrorKind, LastAnnounce, TrackerAnnounce};
+    let none = Default::default();
+    let failed = TrackerAnnounce {
+        url: "http://tracker.example/announce".into(),
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Err(AnnounceError {
+                kind: AnnounceErrorKind::Failed,
+                message: "refused".to_owned(),
+            }),
+        }),
+        ..Default::default()
+    };
     for scheme in ["ws", "wss"] {
-        rows[0].url = format!("{scheme}://tracker.example/announce");
-        assert_eq!(FetchPhase::of(&rows, &unable, true), FetchPhase::Trackers);
-        rows[0].not_used = Some("disabled".into());
-        assert_eq!(FetchPhase::of(&rows, &unable, true), FetchPhase::Waiting);
-        rows[0].not_used = None;
+        let url = format!("{scheme}://tracker.example/announce");
+        let mut accepted = answered_naming(Vec::new());
+        accepted[0].url = url.clone();
+        assert!(accepted[0].is_websocket());
+        assert_eq!(
+            FetchPhase::of(&accepted, &none, true),
+            FetchPhase::Discovery,
+            "{scheme} accepted"
+        );
+
+        let unused = TrackerAnnounce {
+            url: url.clone(),
+            not_used: Some(crate::tracker::TrackerUnused::Disabled),
+            ..Default::default()
+        };
+        assert_eq!(
+            FetchPhase::of(&[unused, failed.clone()], &none, true),
+            FetchPhase::Discovery,
+            "{scheme} unused"
+        );
+
+        let pending = TrackerAnnounce {
+            url,
+            in_flight: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            FetchPhase::of(&[pending, failed.clone()], &none, true),
+            FetchPhase::Trackers,
+            "{scheme} pending"
+        );
     }
-    rows.extend(answered_naming(Vec::new()));
-    assert_eq!(FetchPhase::of(&rows, &unable, true), FetchPhase::Trackers);
-    assert_eq!(FetchPhase::of(&[], &unable, true), FetchPhase::Discovery);
 }
 
 #[test]

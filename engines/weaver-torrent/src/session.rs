@@ -84,10 +84,8 @@ pub use options::{
     FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
-#[cfg(test)]
-pub(crate) use peer_sources::a_tracker_answered;
 pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
-pub(crate) use peer_sources::{Hosts, Networks};
+pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 
 use external_ip::ExternalIps;
 
@@ -221,10 +219,43 @@ impl SessionDatabase {
                 named: info_hashes,
                 encryption,
                 magnet,
+                peers: Default::default(),
                 ended: None,
             },
         );
         Registered::Fetch(key)
+    }
+
+    /// Where the fetch claimed under `key` shows its peer list.
+    fn fetch_peers(&self, key: FetchKey) -> Option<Arc<FetchPeers>> {
+        Some(self.fetching.get(&key)?.peers.clone())
+    }
+
+    /// Where the fetch that `hash` names shows its peer list.
+    #[cfg(test)]
+    pub(crate) fn fetch_peers_of(&self, hash: Id20) -> Option<Arc<FetchPeers>> {
+        match self.index.by_hash(hash)? {
+            Indexed::Fetching(key) => self.fetch_peers(key),
+            Indexed::Torrent(_) => None,
+        }
+    }
+
+    /// Whether the fetch that `hash` names, if one does, lets a WebRTC
+    /// setup with `peer`, or a check of `addr`, go on
+    /// ([`FetchPeers::rtc_permits`]).
+    fn fetch_rtc_permits(
+        &self,
+        hash: Id20,
+        peer: Option<Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        match self.index.by_hash(hash) {
+            Some(Indexed::Fetching(key)) => self
+                .fetching
+                .get(&key)
+                .is_none_or(|claim| claim.peers.rtc_permits(peer, addr)),
+            _ => true,
+        }
     }
 
     fn release_fetch(&mut self, key: FetchKey) -> Option<Claim> {
@@ -380,6 +411,9 @@ struct Claim {
     named: InfoHashes,
     encryption: Option<crate::mse::EncryptionPolicy>,
     magnet: Option<Arc<FetchingMagnet>>,
+    /// The fetch's peer list, which a WebRTC setup for the magnet is
+    /// checked against before it starts.
+    peers: Arc<FetchPeers>,
     /// The hashes another add named that ended so this one goes on.
     ended: Option<InfoHashes>,
 }
@@ -458,6 +492,53 @@ pub(crate) struct FetchingMagnet {
     /// Fires when the session ends the add, from its claim to its torrent
     /// going in: every wait of the add between races it.
     pub end: EndSignal,
+}
+
+/// Where a magnet's fetch shows its peer list, from the moment the fetch
+/// makes it: its bans, and the peer ids it is connected to.
+#[derive(Debug)]
+pub(crate) struct FetchPeers(
+    tokio::sync::watch::Sender<std::sync::Weak<crate::torrent_state::live::peers::PeerStates>>,
+);
+
+impl Default for FetchPeers {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(std::sync::Weak::new()))
+    }
+}
+
+impl FetchPeers {
+    pub(crate) fn show(&self, peers: &Arc<crate::torrent_state::live::peers::PeerStates>) {
+        self.0.send_replace(Arc::downgrade(peers));
+    }
+
+    /// Whether a WebRTC setup with `peer`, or a check of `addr`, may go
+    /// on: no ban of the fetch covers `addr`, and the fetch holds no
+    /// connection to `peer`. Before the fetch makes its list, nothing is
+    /// refused here.
+    pub(crate) fn rtc_permits(
+        &self,
+        peer: Option<Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        self.0.borrow().upgrade().is_none_or(|peers| {
+            !addr.is_some_and(|a| peers.is_banned(a))
+                && !peer.is_some_and(|id| peers.has_peer_id(id))
+        })
+    }
+
+    /// The fetch's peer list, once the fetch has made it.
+    #[cfg(test)]
+    pub(crate) async fn shown(&self) -> Arc<crate::torrent_state::live::peers::PeerStates> {
+        let mut shown = self.0.subscribe();
+        loop {
+            if let Some(peers) = shown.borrow_and_update().upgrade() {
+                return peers;
+            }
+            // Self holds the sender, so the channel stays open.
+            let _ = shown.changed().await;
+        }
+    }
 }
 
 /// A connection a peer opened to a magnet whose metadata is being fetched,
@@ -582,6 +663,9 @@ impl FetchHandover {
         // Its connections still opening are kept as their handshakes end,
         // by the same task.
         let late = late.filter(|_| registration.is_some());
+        if let Some(late) = &late {
+            late.incoming.peers.show(&peers);
+        }
         let late = (late.is_some() || !opening.0.is_empty()).then(|| {
             let (stop, stopped) = tokio::sync::oneshot::channel();
             LateTask {

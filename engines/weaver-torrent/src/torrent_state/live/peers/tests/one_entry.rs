@@ -184,7 +184,7 @@ fn with_multiple_connections_per_ip_two_entries_stay_two() {
 }
 
 // A private torrent keeps the peers a tracker or the operator named and
-// those that connected to us. A peer that connected
+// those that connected to us once a tracker answers. A peer that connected
 // to us and that a tracker then named where it listens is tracker-named;
 // one the DHT then named there stays as it connected to us; one the DHT
 // named before it connected stays as one entry; one the DHT alone named
@@ -192,7 +192,7 @@ fn with_multiple_connections_per_ip_two_entries_stay_two() {
 #[test]
 fn a_private_torrents_merged_peers_are_named_as_their_sources_say() {
     let peers = PeerStates::founded_on(
-        PeerList::default(),
+        PeerList::default().taking_trackers_alone(false),
         Default::default(),
         u32::try_from(TOTAL_PIECES).unwrap(),
     );
@@ -219,14 +219,14 @@ fn a_private_torrents_merged_peers_are_named_as_their_sources_say() {
     assert_eq!(elsewhere(from(found_before)), Some(false));
     assert_eq!(elsewhere(found_only), Some(true));
 
-    let private = || peers.idle_list().taking_trackers_alone();
-    let mut listed = private().addrs();
+    peers.drop_untracked();
+    let mut listed: Vec<SocketAddr> = peers.states.iter().filter_map(|e| e.key().addr()).collect();
     listed.sort_unstable();
     assert_eq!(
         listed,
         [from(tracked), from(found_after), from(found_before)]
     );
-    let mut saved = private().resume_peers().peers;
+    let mut saved = peers.resume_peers().peers;
     saved.sort_unstable();
     assert_eq!(saved, [tracked, found_after, found_before]);
 
@@ -238,10 +238,10 @@ fn a_private_torrents_merged_peers_are_named_as_their_sources_say() {
     assert_eq!(named(tracked), Some(true));
     assert_eq!(elsewhere(found_after), Some(false));
     assert_eq!(elsewhere(found_before), Some(false));
-    let mut saved = private().resume_peers().peers;
+    let mut saved = peers.resume_peers().peers;
     saved.sort_unstable();
     assert_eq!(saved, [tracked, found_after, found_before]);
-    assert!(private().resume_peers().found.is_empty());
+    assert!(peers.resume_peers().found.is_empty());
 }
 
 // The merged entry keeps what its connection showed: a seed we finished
@@ -485,12 +485,15 @@ fn the_connection_that_loses_joins_the_one_kept_whichever_it_is() {
 
 // libtorrent `torrent::attach_peer` takes a private torrent's incoming
 // peers, and its `torrent::add_peer` refuses one the DHT, local discovery or
-// peer exchange names. Legacy saves mark these peers separately. On
-// restart only the incoming peer can be dialled.
+// peer exchange names. A private torrent saved while it owes its untracked
+// peers saves an incoming peer that said where it listens there, unmarked,
+// and the DHT-, LSD- and PEX-only peers beside it marked. After a restart
+// the list owes the marked ones again; once a tracker answers, the incoming
+// peer is dialled where it listens and none of the others is.
 #[test]
 fn a_private_torrents_incoming_peer_is_dialled_after_a_restart_and_its_found_peers_are_not() {
     let peers = PeerStates::founded_on(
-        PeerList::default(),
+        PeerList::default().taking_trackers_alone(false),
         Default::default(),
         u32::try_from(TOTAL_PIECES).unwrap(),
     );
@@ -502,6 +505,8 @@ fn a_private_torrents_incoming_peer_is_dialled_after_a_restart_and_its_found_pee
     peers.add_peer(dht, PeerSourceFlag::Dht);
     peers.add_peer(lsd, PeerSourceFlag::Lsd);
     peers.add_pex_peer(pex, 0, false);
+    assert!(peers.owes_untracked());
+
     let saved = peers.resume_peers();
     let sorted = |mut v: Vec<SocketAddr>| {
         v.sort_unstable();
@@ -510,12 +515,15 @@ fn a_private_torrents_incoming_peer_is_dialled_after_a_restart_and_its_found_pee
     assert_eq!(sorted(saved.peers.clone()), [listen, dht, lsd, pex]);
     assert_eq!(sorted(saved.found.clone()), [dht, lsd, pex]);
 
-    let list = PeerList::resumed(saved.peers, &saved.found, saved.banned).taking_trackers_alone();
+    let list = PeerList::resumed(saved.peers, &saved.found, saved.banned).owing_found();
+    assert!(list.owes_untracked());
     let peers = PeerStates::founded_on(
         list,
         Default::default(),
         u32::try_from(TOTAL_PIECES).unwrap(),
     );
+    // A tracker answers.
+    peers.drop_untracked();
     let mut dialled = Vec::new();
     while let Some((addr, ..)) = peers.connect_next(t0) {
         dialled.push(addr.addr().unwrap());
@@ -532,28 +540,38 @@ fn a_private_torrents_incoming_peer_is_dialled_after_a_restart_and_its_found_pee
 // are one entry with both sources; the DHT alone names another. At the
 // metadata the torrent's list keeps the merged entry, as libtorrent's
 // `torrent::attach_peer` takes a private torrent's incoming peer, and drops
-// the DHT-only one immediately.
+// the DHT-only one once a tracker has answered, at once or at the first
+// answer.
 #[test]
 fn a_private_magnets_found_peer_that_connected_in_is_kept_at_the_metadata() {
-    let fetch = make_peer_states();
-    let listen = peer_addr(1);
-    let found_only = peer_addr(2);
-    fetch.add_peer(listen, PeerSourceFlag::Dht);
-    fetch.add_peer(found_only, PeerSourceFlag::Dht);
-    let _rx = incoming(&fetch, from(listen));
-    fetch.listens_at(from(listen).into(), listen);
-    assert_eq!(entries_at(&fetch, listen), [from(listen)]);
-    let merged = sources(&fetch, from(listen));
-    assert!(merged.contains(PeerSourceFlag::Dht));
-    assert!(merged.contains(PeerSourceFlag::Incoming));
+    for answered in [true, false] {
+        let fetch = make_peer_states();
+        let listen = peer_addr(1);
+        let found_only = peer_addr(2);
+        fetch.add_peer(listen, PeerSourceFlag::Dht);
+        fetch.add_peer(found_only, PeerSourceFlag::Dht);
+        let _rx = incoming(&fetch, from(listen));
+        fetch.listens_at(from(listen).into(), listen);
+        assert_eq!(entries_at(&fetch, listen), [from(listen)]);
+        let merged = sources(&fetch, from(listen));
+        assert!(merged.contains(PeerSourceFlag::Dht));
+        assert!(merged.contains(PeerSourceFlag::Incoming));
 
-    let list = fetch.idle_list().taking_trackers_alone();
-    let peers = PeerStates::founded_on(
-        list,
-        Default::default(),
-        u32::try_from(TOTAL_PIECES).unwrap(),
-    );
-    assert_eq!(state_of(&peers, found_only), None);
-    assert!(state_of(&peers, from(listen)).is_some());
-    assert_eq!(peers.resume_peers().peers, [listen]);
+        let list = fetch.idle_list().taking_trackers_alone(answered);
+        let peers = PeerStates::founded_on(
+            list,
+            Default::default(),
+            u32::try_from(TOTAL_PIECES).unwrap(),
+        );
+        if !answered {
+            assert!(peers.owes_untracked());
+            peers.drop_untracked();
+        }
+        assert_eq!(state_of(&peers, found_only), None, "answered {answered}");
+        assert!(
+            state_of(&peers, from(listen)).is_some(),
+            "answered {answered}"
+        );
+        assert_eq!(peers.resume_peers().peers, [listen], "answered {answered}");
+    }
 }

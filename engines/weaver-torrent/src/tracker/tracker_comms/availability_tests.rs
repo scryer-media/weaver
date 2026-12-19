@@ -70,7 +70,7 @@ fn untouched(status: &TrackerStatus, why: crate::rtc::Unavailable) {
     let rows = status.announces();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    assert_eq!(row.not_used, Some(why.to_string()));
+    assert_eq!(row.not_used, Some(why));
     assert!(!row.in_flight);
     assert_eq!(row.fails, 0);
     assert!(row.last.is_none());

@@ -882,6 +882,233 @@ async fn events(disconnect: bool, stop_early: bool) {
     token.cancel();
 }
 
+// An answer naming no offer the torrent still waits on is dropped before
+// its description is read; one naming a waiting offer is read. Each carries
+// 64 KiB of description that does not parse, so only a read one counts as
+// an invalid description.
+#[tokio::test]
+async fn an_answer_to_no_waiting_offer_is_dropped_before_its_description_is_read() {
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let token = CancellationToken::new();
+    let mut ctx = Signalling::default();
+    ctx.budget = Arc::new(Budget::default());
+    let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
+    let protocols = TrackerProtocols::new(TrackerNet {
+        http_clients: crate::test_support::loopback(),
+        reachable: reach_all(),
+        udp_client: UdpTrackerClient::new_with_socket(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            None,
+        ),
+        http_announces: Default::default(),
+        allow_idna: false,
+        contributions: AnnounceContributions::default().with_rtc(Ok(endpoint.clone())),
+    });
+    let stats = Arc::new(ManualStats {
+        stats: Mutex::new(live(0, 42, false)),
+        completed: tokio::sync::watch::channel(false).0,
+    });
+    let counts = Arc::new(TrackerStats::default());
+    let TrackerTask { mut peers, status } = TrackerComms::start_with_tiers(TrackerSetup {
+        info_hashes: v1_hash(),
+        identity: identity(),
+        tiers: op(vec![vec![url]]),
+        stats: Box::new(stats.clone()),
+        force_interval: None,
+        listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
+        vote: no_vote(),
+        protocols,
+        stopped: Default::default(),
+        counts: counts.clone(),
+    });
+    let mut stream = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        s = handshake(&listener) => s,
+    };
+    let start = message(&mut stream).await;
+    let offers = start["offers"].as_array().unwrap();
+    assert!(!offers.is_empty());
+    let ack = serde_json::json!({
+        "action": "announce", "info_hash": start["info_hash"], "interval": 1800
+    });
+    stream
+        .send(Message::Text(ack.to_string().into()))
+        .await
+        .unwrap();
+    table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    let socket = endpoint
+        .0
+        .hub
+        .pools
+        .lock()
+        .values()
+        .next()
+        .unwrap()
+        .by_hash
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let sdp = "x".repeat(64 << 10);
+    let answer = |offer_id: &serde_json::Value| {
+        serde_json::json!({
+            "action": "announce", "info_hash": start["info_hash"],
+            "peer_id": "abcdefghijklmnopqrst", "offer_id": offer_id,
+            "answer": {"type": "answer", "sdp": sdp}
+        })
+        .to_string()
+    };
+    let invalid = || {
+        counts.snapshot().websocket
+            [crate::session_stats::tracker::WebSocketEvent::InvalidSdp as usize]
+    };
+    let unmatched = answer(&"zzzzzzzzzzzzzzzzzzzz".into());
+    let matched = answer(&offers[0]["offer_id"]);
+    stream
+        .send(Message::Text(unmatched.clone().into()))
+        .await
+        .unwrap();
+    stream.send(Message::Text(unmatched.into())).await.unwrap();
+    stream
+        .send(Message::Text(matched.clone().into()))
+        .await
+        .unwrap();
+    // The same offer answered twice: the second answer finds none waiting.
+    stream.send(Message::Text(matched.into())).await.unwrap();
+    // The tracker reads its messages in order and the close after them.
+    stream.close(None).await.unwrap();
+    socket.closed.cancelled().await;
+    assert_eq!(invalid(), 1);
+    token.cancel();
+}
+
+// A tracker that accepts each announce and then closes its socket sees
+// the announces after each loss further apart: the 60 second floor, then
+// the reconnect backoff of the losses in a row. A socket that stays open
+// longer than the delay before it starts the count again.
+#[tokio::test(start_paused = true)]
+async fn repeated_socket_losses_back_off_until_a_socket_lasts() {
+    // Time moves only when the test advances it.
+    let _clock = crate::upnp::tests::hold_clock();
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let token = CancellationToken::new();
+    let mut ctx = Signalling::default();
+    ctx.budget = Arc::new(Budget::default());
+    let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
+    let protocols = TrackerProtocols::new(TrackerNet {
+        http_clients: crate::test_support::loopback(),
+        reachable: reach_all(),
+        udp_client: UdpTrackerClient::new_with_socket(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            None,
+        ),
+        http_announces: Default::default(),
+        allow_idna: false,
+        contributions: AnnounceContributions::default().with_rtc(Ok(endpoint.clone())),
+    });
+    let stats = Arc::new(ManualStats {
+        stats: Mutex::new(live(0, 42, false)),
+        completed: tokio::sync::watch::channel(false).0,
+    });
+    let TrackerTask { mut peers, status } = TrackerComms::start_with_tiers(TrackerSetup {
+        info_hashes: v1_hash(),
+        identity: identity(),
+        tiers: op(vec![vec![url]]),
+        stats: Box::new(stats.clone()),
+        force_interval: None,
+        listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
+        vote: no_vote(),
+        protocols,
+        stopped: Default::default(),
+        counts: Default::default(),
+    });
+    let socket = || {
+        endpoint
+            .0
+            .hub
+            .pools
+            .lock()
+            .values()
+            .next()
+            .unwrap()
+            .by_hash
+            .values()
+            .next()
+            .unwrap()
+            .clone()
+    };
+    let next_announce = || status.runs()[0].list.lock().entries[0].next_announce;
+    let mut gaps = Vec::new();
+    let mut reset = None;
+    let mut sent = Instant::now();
+    for loss in 1..=6 {
+        let mut stream = tokio::select! {
+            _ = peers.next() => panic!("unexpected peer"),
+            s = handshake(&listener) => s,
+        };
+        let announce = message(&mut stream).await;
+        // Each reply warns, echoing a URL with a passkey: the row keeps the
+        // warning with the URL shown as scheme, host and port.
+        let ack = serde_json::json!({
+            "action": "announce", "info_hash": announce["info_hash"], "interval": 1800,
+            "warning message": format!("loss {loss} at wss://t.example/a?passkey=s3cret")
+        });
+        stream
+            .send(Message::Text(ack.to_string().into()))
+            .await
+            .unwrap();
+        let rows = table_once(&status, &mut peers, |r| !r[0].in_flight).await;
+        let ok = rows[0].last.as_ref().unwrap().result.as_ref().unwrap();
+        assert_eq!(
+            ok.warning.as_deref(),
+            Some(format!("loss {loss} at wss://t.example:443/…").as_str())
+        );
+        let open = socket();
+        if loss == 6 {
+            // The sixth socket stays open longer than the delay before it.
+            tokio::time::advance(Duration::from_secs(250)).await;
+        }
+        stream.close(None).await.unwrap();
+        // The actor reads at most one message each 10 ms.
+        tokio::time::advance(Duration::from_millis(10)).await;
+        let lost = Instant::now();
+        open.closed.cancelled().await;
+        let next = next_announce();
+        if loss == 6 {
+            reset = Some(next - lost);
+        } else {
+            gaps.push(next - sent);
+        }
+        tokio::time::advance(next - Instant::now()).await;
+        sent = next;
+    }
+    // The announce after the socket that lasted still goes out.
+    let mut stream = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        s = handshake(&listener) => s,
+    };
+    message(&mut stream).await;
+    // Loss 1 to 3: the floor (backoff 10, 20 and 40 seconds, and a quarter
+    // more at most). Loss 4 and 5: 80 and 160 seconds, and a quarter more.
+    for gap in &gaps[..3] {
+        assert_eq!(*gap, FLOOR, "{gaps:?}");
+    }
+    assert!(gaps[3] >= Duration::from_secs(80), "{gaps:?}");
+    assert!(gaps[4] >= Duration::from_secs(160), "{gaps:?}");
+    assert!(gaps[2] < gaps[3] && gaps[3] < gaps[4], "{gaps:?}");
+    // The socket that lasted: the loss after it waits the first backoff.
+    let reset = reset.unwrap();
+    assert!(
+        reset >= Duration::from_secs(10) && reset <= Duration::from_millis(12_500),
+        "{reset:?}"
+    );
+    token.cancel();
+}
+
 #[tokio::test]
 async fn operator_trust_ends_on_a_relative_redirect() {
     if crate::core::net::local_trackers() {

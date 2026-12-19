@@ -2067,8 +2067,8 @@ async fn webrtc_requires_route_datagrams_even_with_utp_off() {
     let rows = torrent.tracker_announces();
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        rows[0].not_used.as_deref(),
-        Some("route does not carry UDP")
+        rows[0].not_used,
+        Some(weaver_torrent::tracker::TrackerUnused::NoDatagrams)
     );
     assert_eq!(rows[0].fails, 0);
     assert!(rows[0].last.is_none() && rows[0].next_announce.is_none());

@@ -124,7 +124,7 @@ fn tracker_privacy_debug_omits_url_secrets_and_status_text() {
     let supported = SupportedTracker::new(tracker.clone(), &protocols).unwrap();
     let status = super::TrackerStatus::new([&supported], protocols, Default::default());
     let mut row = status.announces().remove(0);
-    row.not_used = Some("s3cret".into());
+    row.not_used = Some(super::TrackerUnused::Plaintext);
     for shown in [
         format!("{tracker:?}"),
         format!("{row:#?}"),

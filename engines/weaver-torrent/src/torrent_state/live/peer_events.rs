@@ -369,6 +369,9 @@ impl PeerHandler {
         // A peer the IP filter came to refuse while it was connected leaves
         // the list now its connection is gone.
         peers.refuse_at(handle, |addr| self.state.refuses(addr));
+        // So does a private torrent's peer no tracker named, asked to close
+        // once a tracker answered.
+        peers.untracked_closed(handle);
         // So does a peer of a kind the torrent no longer holds, asked to
         // close as a tracker put the torrent on I2P.
         peers.off_network_closed(handle);

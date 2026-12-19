@@ -162,3 +162,26 @@ fn rtc_and_every_other_transport_keep_the_link_made_by_the_greater_id() {
         }
     }
 }
+
+// A WebRTC peer came through a tracker: a private torrent's first tracker
+// answer, which takes the peers no tracker named off its list, keeps it.
+#[test]
+fn rtc_peers_stay_when_a_tracker_answer_drops_the_untracked_ones() {
+    let peers = PeerStates::founded_on(
+        PeerList::default().taking_trackers_alone(false),
+        Default::default(),
+        u32::try_from(TOTAL_PIECES).unwrap(),
+    )
+    .on_networks(crate::session::Networks::PUBLIC.with_rtc(true));
+    let (rtc, dht) = (peer_addr(1), peer_addr(2));
+    let handle = PeerHandle::Rtc(rtc.into());
+    let _rx = channel(&peers, rtc, true).unwrap();
+    peers.add_peer(dht, PeerSourceFlag::Dht);
+    assert!(peers.owes_untracked());
+    peers.drop_untracked();
+    assert_eq!(
+        peers.with_peer(handle, Peer::connected_out),
+        Some(Some(true))
+    );
+    assert_eq!(state_of(&peers, dht), None);
+}

@@ -291,18 +291,21 @@ impl AddTorrentOptions {
     }
 }
 
-/// Where a magnet's metadata fetch asks for peers. WebSocket signalling
-/// stays on the magnet's own trackers until metadata arrives. Other magnets
-/// may proceed to DHT and local discovery once no tracker-named peer can
+/// Where a magnet's metadata fetch asks for peers. Until its metadata says
+/// whether it is private, it asks its own trackers alone, and goes on to
+/// the DHT and local discovery only once they named no peer that may still
 /// serve it. A named peer may not once its connection ended without the
 /// metadata, it showed no extension bit or named no ut_metadata, it named
 /// no metadata_size and rejected a request, or it showed the extension bit
 /// and sent no extended handshake within the BitTorrent handshake's bound;
 /// the last two stay connected and may show later that they can serve it
-/// (`MetadataFetch::unable` in `peer_info_reader`).
+/// (`MetadataFetch::unable` in `peer_info_reader`). A WebSocket tracker is
+/// one tracker among the others: an announce it accepted is an answer that
+/// named no peer, and one listed but not used is skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchPhase {
-    /// Its own trackers, including any outstanding WebSocket introductions.
+    /// Its own trackers, until one answers or every one fails, and then
+    /// until every peer they named was found unable to serve the metadata.
     Trackers,
     /// Its trackers, the DHT and local discovery: no tracker named a peer
     /// that may still serve the metadata.
@@ -317,23 +320,12 @@ impl FetchPhase {
     /// the peers the fetch found unable to serve the metadata, with
     /// discovery to go on to or not. The trackers are done once one
     /// answered or every one failed, and settled once every peer an answer
-    /// named is unable; a fetch with no tracker is done at once.
+    /// named is unable; a fetch with no tracker in use is done at once.
     pub(super) fn of(
         table: &[TrackerAnnounce],
         unable: &HashSet<SocketAddr>,
         discovery: bool,
     ) -> Self {
-        // An accepted WebSocket announce has no peer list. Introductions
-        // arrive asynchronously on the same socket, possibly much later.
-        let mut signalling = false;
-        for row in table {
-            if row.is_websocket() {
-                signalling = true;
-                if row.not_used.is_none() && row.last.as_ref().is_none_or(|a| a.result.is_ok()) {
-                    return Self::Trackers;
-                }
-            }
-        }
         let results = || {
             table
                 .iter()
@@ -348,7 +340,7 @@ impl FetchPhase {
             .any(|peer| peer.addr().is_none_or(|addr| !unable.contains(&addr)));
         let done = results().any(|r| matches!(r, Some(Ok(_))))
             || results().all(|r| matches!(r, Some(Err(_))));
-        match (done && !may_serve, discovery && !signalling) {
+        match (done && !may_serve, discovery) {
             (false, _) => Self::Trackers,
             (true, true) => Self::Discovery,
             (true, false) => Self::Waiting,
@@ -358,7 +350,6 @@ impl FetchPhase {
 
 /// Whether a tracker of `table` stands answered: its last announce was
 /// accepted, whatever peers it named.
-#[cfg(test)]
 pub(crate) fn a_tracker_answered(table: &[TrackerAnnounce]) -> bool {
     table
         .iter()

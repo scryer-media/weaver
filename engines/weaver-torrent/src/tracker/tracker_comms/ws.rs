@@ -54,6 +54,13 @@ struct Registrations {
     replaced: Option<HashMap<Url, NamedBy>>,
 }
 impl Registrations {
+    /// The socket that holds `hash`'s registration on `tracker`, while it
+    /// is open or opening.
+    fn live(&self, hash: Id20, tracker: &Url) -> Option<Arc<Socket>> {
+        let socket = self.sockets.get(&(hash, tracker.clone()))?.upgrade()?;
+        (!socket.closed.is_cancelled() && socket.members.lock().contains(&hash)).then_some(socket)
+    }
+
     fn permits(&self, key: &Key) -> bool {
         self.disabled.is_none()
             && self
@@ -65,6 +72,19 @@ impl Registrations {
 impl Credentials {
     pub(super) fn disabled(&self) -> Option<Unavailable> {
         self.active.lock().disabled
+    }
+
+    /// Whether `hash`'s registration on `tracker` is still held by a socket
+    /// that is open or opening: a `stopped` is owed only there.
+    pub(super) fn registered_on(&self, hash: Id20, tracker: &Url) -> bool {
+        self.active.lock().live(hash, tracker).is_some()
+    }
+
+    /// What fires when the socket holding `hash`'s registration on
+    /// `tracker` has ended and its rows have been rescheduled.
+    #[cfg(test)]
+    pub(super) fn socket_closed(&self, hash: Id20, tracker: &Url) -> Option<CancellationToken> {
+        Some(self.active.lock().live(hash, tracker)?.closed.clone())
     }
 
     pub(super) fn settle_start(
@@ -239,20 +259,28 @@ impl WsProtocol {
             }
             let registered = active.permits(&key);
             anyhow::ensure!(registered || stopping, "tracker removed");
-            let socket = ctx.pool().socket(
-                key,
-                route,
-                ask.info_hash,
-                ctx.budget(),
-                ask.owner.counts.clone(),
-            );
-            if registered {
-                active.sockets.insert(
-                    (ask.info_hash, ask.tracker.url.clone()),
-                    Arc::downgrade(&socket),
+            if stopping {
+                // A registration ends with its socket: a stop goes only on
+                // the socket that still holds it, and never dials one.
+                active
+                    .live(ask.info_hash, &ask.tracker.url)
+                    .context("WebSocket tracker registration ended with its socket")?
+            } else {
+                let socket = ctx.pool().socket(
+                    key,
+                    route,
+                    ask.info_hash,
+                    ctx.budget(),
+                    ask.owner.counts.clone(),
                 );
+                if registered {
+                    active.sockets.insert(
+                        (ask.info_hash, ask.tracker.url.clone()),
+                        Arc::downgrade(&socket),
+                    );
+                }
+                socket
             }
-            socket
         };
         let reply = socket.dispatch(request, rx).await?;
         let mut accepted = Accepted::default();
@@ -266,7 +294,7 @@ impl WsProtocol {
             seeders: reply.seeders,
             leechers: reply.leechers,
             downloaded: None,
-            warning: None,
+            warning: reply.warning.as_deref().map(redacted_tracker_text),
             seen_as: None,
             body_len: None,
             accepted,
@@ -342,6 +370,8 @@ struct Reply {
     minimum: u32,
     seeders: Option<u32>,
     leechers: Option<u32>,
+    // The tracker's `warning message`.
+    warning: Option<String>,
 }
 // Never carry a request, URL, response body or transport error into a
 // tracker row. Only the HTTP status and the failed operation are public.

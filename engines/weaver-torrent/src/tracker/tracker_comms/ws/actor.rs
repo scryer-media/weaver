@@ -28,6 +28,7 @@ pub(super) fn spawn(
             rows: HashMap::new(),
             answers: Default::default(),
             preparing: Default::default(),
+            opened: None,
         };
         let result = tokio::select! {
             biased;
@@ -49,7 +50,7 @@ pub(super) fn spawn(
             let _ = actor.socket.reason.set(reason);
             tracing::debug!(%reason, "WebSocket tracker connection ended");
         }
-        actor.retire();
+        actor.retire(!cancel.is_cancelled());
     });
 }
 
@@ -73,6 +74,8 @@ struct Actor {
     rows: HashMap<Id20, Row>,
     answers: std::collections::VecDeque<OutgoingAnswer>,
     preparing: futures::stream::FuturesUnordered<BoxFuture<'static, Option<OutgoingAnswer>>>,
+    // When the upgrade finished, once it has.
+    opened: Option<Instant>,
 }
 impl Actor {
     fn remove(&mut self, hash: Id20) -> bool {
@@ -80,8 +83,18 @@ impl Actor {
         self.socket.detach(Some(hash))
     }
 
-    fn retire(&mut self) {
+    /// The socket ended, `lost` when neither the session nor its route
+    /// ended it.
+    fn retire(&mut self, lost: bool) {
         self.socket.detach(None);
+        // The registrations ended with the socket: each row announces again
+        // on a new one, after the floor and a delay that grows with each
+        // loss of its tracker's socket in a row.
+        let now = Instant::now();
+        let delay = match self.opened {
+            Some(opened) if lost => self.socket.lost(now.duration_since(opened), now),
+            _ => backoff(1),
+        };
         // A lost socket does not acknowledge anything. Wake the original
         // announcer, preserving its accepted events, floor and backoff.
         for row in self.rows.values() {
@@ -93,9 +106,8 @@ impl Actor {
                     && list.entries[i].fails == 0
                 {
                     let entry = &mut list.entries[i];
-                    entry.next_announce = entry
-                        .next_announce
-                        .min((row.sent + FLOOR).max(Instant::now() + backoff(1)));
+                    entry.next_announce =
+                        entry.next_announce.min((row.sent + FLOOR).max(now + delay));
                     list.changed(i);
                     owner.poke.notify_one();
                 }
@@ -275,6 +287,15 @@ impl Actor {
                     return None;
                 }
                 let endpoint = owner.status.0.protocols.rtc()?;
+                // An answer to no offer of this torrent still waiting on this
+                // tracker is dropped before its description is read.
+                if answer
+                    && !endpoint
+                        .trackers()
+                        .answered(hash, &self.socket.key.url, offer_id)
+                {
+                    return None;
+                }
                 if !answer && self.answers.len() + self.preparing.len() >= MEMBERS {
                     self.counts.websocket(Ws::AnswerQueueFull);
                     return None;
@@ -404,6 +425,7 @@ impl Actor {
                     }
                 })?;
         self.counts.websocket(Ws::Open);
+        self.opened = Some(Instant::now());
         let mut send_at = Instant::now();
         let mut ping = send_at + FLOOR;
         let mut awaiting_pong = false;

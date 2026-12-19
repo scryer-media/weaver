@@ -202,12 +202,15 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             .and_then(|(last, accepted)| ms(last.at + accepted.min_interval)),
         // libtorrent `announce_entry::message`, the tracker's warning, else
         // the error (qBittorrent shows one, then the other).
-        message: announce.not_used.clone().or_else(|| {
-            last.and_then(|last| match &last.result {
-                Ok(accepted) => accepted.warning.clone(),
-                Err(error) => Some(error.message.clone()),
-            })
-        }),
+        message: announce
+            .not_used
+            .map(|unused| unused.to_string())
+            .or_else(|| {
+                last.and_then(|last| match &last.result {
+                    Ok(accepted) => accepted.warning.clone(),
+                    Err(error) => Some(error.message.clone()),
+                })
+            }),
         seeders: accepted.and_then(|accepted| accepted.seeders),
         leechers: accepted.and_then(|accepted| accepted.leechers),
         downloaded: accepted.and_then(|accepted| accepted.downloaded),
@@ -761,7 +764,7 @@ mod tests {
     fn an_unused_tracker_shows_its_reason_without_an_attempt() {
         let unused = TrackerAnnounce {
             url: "wss://tracker.invalid/announce".into(),
-            not_used: Some("WebRTC disabled".into()),
+            not_used: Some(weaver_torrent::tracker::TrackerUnused::Disabled),
             ..Default::default()
         };
         let views = trackers(Vec::new(), &[unused], Some(ResolvedBy::Proxy));

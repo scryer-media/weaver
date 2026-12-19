@@ -1556,12 +1556,15 @@ pub struct LastAnnounce {
     pub result: Result<AnnounceOk, AnnounceError>,
 }
 
+/// Why a tracker is listed but not used by a run.
+pub use crate::rtc::Unavailable as TrackerUnused;
+
 /// One tracker of a torrent and how announcing to it is going.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct TrackerAnnounce {
     /// Why this tracker is listed but not used by this run. No request or
     /// failed announce is recorded merely because a transport is disabled.
-    pub not_used: Option<String>,
+    pub not_used: Option<TrackerUnused>,
     /// The announce URL.
     pub url: String,
     /// An announce to this tracker is waiting for its answer.
@@ -1673,7 +1676,7 @@ fn replaced_rows(rows: &[TrackerAnnounce], trackers: &[SupportedTracker]) -> Vec
                     ..Default::default()
                 },
             };
-            row.not_used = t.not_used.map(|reason| reason.to_string());
+            row.not_used = t.not_used;
             row
         })
         .collect()
@@ -1702,6 +1705,17 @@ impl std::fmt::Debug for TrackerStatus {
 }
 
 impl TrackerStatus {
+    /// What fires once the WebSocket that holds `hash`'s registration on
+    /// `tracker` has ended and its rows have been rescheduled.
+    #[cfg(test)]
+    pub(crate) fn ws_socket_closed(
+        &self,
+        hash: crate::core::hash_id::Id20,
+        tracker: &Url,
+    ) -> Option<tokio_util::sync::CancellationToken> {
+        self.0.signalling.socket_closed(hash, tracker)
+    }
+
     pub(crate) fn end_rtc_for_ssl(&self) {
         self.end_rtc(&self.runs(), crate::rtc::Unavailable::Ssl);
     }
@@ -1732,9 +1746,9 @@ impl TrackerStatus {
             let mut changed = false;
             for row in rows {
                 if row.is_websocket() {
-                    let message = reason.to_string();
-                    if row.not_used.as_ref() != Some(&message) {
-                        row.not_used = Some(message);
+                    let unused = Some(reason);
+                    if row.not_used != unused {
+                        row.not_used = unused;
                         row.next_announce = None;
                         changed = true;
                     }
@@ -1764,7 +1778,7 @@ impl TrackerStatus {
         let announces: Vec<TrackerAnnounce> = unique(trackers)
             .iter()
             .map(|t| TrackerAnnounce {
-                not_used: t.not_used.map(|reason| reason.to_string()),
+                not_used: t.not_used,
                 url: t.url().to_string(),
                 ..Default::default()
             })
@@ -3110,6 +3124,24 @@ impl TrackerComms {
             debug!("the stopped announces are withheld: none is sent");
             return;
         }
+        // A WebSocket tracker drops a registration with its socket. With
+        // that socket gone nothing is owed there: the stop is settled
+        // without a send, and its hold goes now.
+        let trackers: Vec<_> = trackers
+            .into_iter()
+            .filter(|(tracker, _)| {
+                let ended = tracker.protocol.kind() == TrackerKind::WebSocket
+                    && !self
+                        .status
+                        .0
+                        .signalling
+                        .registered_on(self.info_hash, &tracker.url);
+                if ended {
+                    holds.remove(&tracker.url);
+                }
+                !ended
+            })
+            .collect();
         let announces = trackers.into_iter().map(|(tracker, started)| {
             let hold = holds.remove(&tracker.url);
             async move {

@@ -117,7 +117,8 @@ pub struct AddTorrentOptions {
     /// Of `initial_peers`, those a save found elsewhere than the torrent's
     /// trackers and the operator (see
     /// [`ResumePeers::found`](crate::ResumePeers::found)). They come back
-    /// marked so a private torrent can discard them before dialing.
+    /// marked so: a private torrent keeps them only until a tracker
+    /// answers, as before the restart.
     #[serde(default)]
     pub found_peers: Vec<SocketAddr>,
 

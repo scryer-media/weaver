@@ -127,6 +127,8 @@ struct Envelope {
     incomplete: Option<u32>,
     #[serde(rename = "failure reason", default, deserialize_with = "present")]
     failure: Option<String>,
+    #[serde(rename = "warning message", default, deserialize_with = "present")]
+    warning: Option<String>,
     #[serde(default, deserialize_with = "present")]
     peer_id: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -214,6 +216,7 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
                     minimum: e.minimum.unwrap_or(0),
                     seeders: e.complete,
                     leechers: e.incomplete,
+                    warning: e.warning,
                 }),
             ));
         }
@@ -235,9 +238,29 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
 mod tests {
     use super::*;
 
+    // A reply's `warning message` is kept, as an HTTP tracker's is; a reply
+    // without one has none.
+    #[test]
+    fn a_reply_keeps_the_trackers_warning_message() {
+        let hash = binary(&[7; 20]);
+        let warned = serde_json::json!({
+            "action": "announce", "info_hash": hash, "interval": 120,
+            "warning message": "slow down"
+        });
+        let Some(Incoming::Reply(_, Ok(reply))) = decode(&warned.to_string()) else {
+            panic!("expected an announce acknowledgement");
+        };
+        assert_eq!(reply.warning.as_deref(), Some("slow down"));
+        let plain = serde_json::json!({"action": "announce", "info_hash": hash, "interval": 120});
+        let Some(Incoming::Reply(_, Ok(reply))) = decode(&plain.to_string()) else {
+            panic!("expected an announce acknowledgement");
+        };
+        assert_eq!(reply.warning, None);
+    }
+
     #[test]
     fn generated_tracker_replies_preserve_optional_counts_and_intervals() {
-        let hash = std::array::from_fn(|i| (i * 13) as u8);
+        let hash = std::array::from_fn(|i| u8::try_from(i * 13).unwrap());
         let values = [None, Some(0), Some(1), Some(u32::MAX)];
         for interval in [0, 60, 300, u32::MAX] {
             for minimum in values {

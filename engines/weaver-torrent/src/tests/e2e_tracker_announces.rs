@@ -3557,6 +3557,15 @@ fn untracked_dropped(live: &crate::torrent_state::TorrentStateLive) -> u32 {
     live.stats_snapshot().peer_stats.untracked_dropped
 }
 
+/// Waits until the drop counter `count` reads more than `watermark`, read
+/// before the action that drops. The count is a plain counter with nothing
+/// to wake on, so this yields between reads.
+async fn untracked_dropped_past(count: impl Fn() -> u32, watermark: u32) {
+    while count() <= watermark {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// The torrent's run, once it has one.
 pub(super) async fn live_run(
     handle: &crate::torrent_state::ManagedTorrentHandle,
@@ -3664,102 +3673,6 @@ async fn add_running_magnet(
     Ok((add, fetch_rx.await?))
 }
 
-// A legacy save can carry discovery-only peers even before the metadata
-// was saved. They must not make a disabled WebSocket magnet dialable.
-#[tokio::test]
-async fn webtorrent_magnet_ignores_legacy_discovery_peers_during_fetch() -> anyhow::Result<()> {
-    let dir = TempDir::new()?;
-    let session = Session::new_with_opts(dir.path().into(), isolated_session_opts(false)).await?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let peer = listener.local_addr()?;
-    let add = session.add_torrent(
-        AddTorrent::from_url("magnet:?xt=urn:btih:0123456789012345678901234567890123456789"),
-        Some(AddTorrentOptions {
-            tracker_tiers: Some(named(vec![vec!["wss://tracker.invalid/announce"]])),
-            initial_peers: Some(vec![peer]),
-            found_peers: vec![peer],
-            ..Default::default()
-        }),
-    );
-    tokio::select! {
-        result = add => {
-            let error = result.err().context("unexpected add")?;
-            assert!(error.to_string().contains("no known way to resolve peers"), "{error:#}");
-        }
-        incoming = listener.accept() => {
-            incoming?;
-            anyhow::bail!("dialled a legacy discovery peer during a WebTorrent fetch");
-        }
-    }
-    session.cancellation_token().cancel();
-    Ok(())
-}
-
-// The tracker acknowledges an announce before it can introduce a peer.
-// A later refusal provides a synchronization point for the fetch decision.
-#[tokio::test(flavor = "multi_thread")]
-async fn webtorrent_magnet_never_sends_its_hash_to_the_dht() -> anyhow::Result<()> {
-    use crate::tracker::{ws_handshake, ws_message};
-    use futures::SinkExt;
-    use tokio_tungstenite::tungstenite::Message;
-    let dir = TempDir::new()?;
-    let node = crate::test_support::loopback_kernel_udp();
-    let session = Session::new_with_opts(
-        dir.path().into(),
-        SessionOptions {
-            webrtc: true,
-            stun_server: String::new(),
-            ..discovery_session_opts(&node)?
-        },
-    )
-    .await?;
-    let torrent = TestTorrent::new("private_ws", 4096, 1024).await?;
-    let private = made_private(&torrent.torrent)?;
-    let hash = info_hash_of(&private)?;
-    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let url = format!("ws://{}/announce", tracker.local_addr()?);
-    let (add, mut view) = add_running_magnet(&session, magnet_of(&private)?, &url).await?;
-    let status = view.trackers.as_ref().context("missing tracker")?;
-    let mut table = status.subscribe();
-    let mut socket = tokio::select! {
-        s = ws_handshake(&tracker) => s,
-        _ = table.wait_for(|r| r[0].last.is_some() || r[0].not_used.is_some()) =>
-            anyhow::bail!("WebSocket tracker unavailable"),
-    };
-    let start = ws_message(&mut socket).await;
-    assert_eq!(start["event"], "started");
-    assert!(!start["offers"].as_array().unwrap().is_empty());
-    let reply = serde_json::json!({
-        "action":"announce", "info_hash":start["info_hash"], "interval":1800
-    });
-    socket.send(Message::Text(reply.to_string().into())).await?;
-    table
-        .wait_for(|r| crate::session::a_tracker_answered(r))
-        .await?;
-    assert!(status.reannounce(Duration::ZERO, None, true));
-    let next = ws_message(&mut socket).await;
-    assert_eq!(start["info_hash"], next["info_hash"]);
-    let refused = serde_json::json!({
-        "action":"announce", "info_hash":next["info_hash"], "failure reason":"retry later"
-    });
-    socket
-        .send(Message::Text(refused.to_string().into()))
-        .await?;
-    let phase = *view
-        .phase
-        .wait_for(|phase| *phase != crate::FetchPhase::Trackers)
-        .await?;
-    assert_eq!(phase, crate::FetchPhase::Waiting);
-    assert_eq!(
-        looked(&session, hash),
-        [crate::type_aliases::PeerSourceFlag::Tracker]
-    );
-    assert!(!asked_for_peers_by_now(&session, &node, hash).await?);
-    add.abort();
-    session.cancellation_token().cancel();
-    Ok(())
-}
-
 /// Whether the torrent's announce table holds an accepted announce.
 fn tracker_answered(handle: &crate::torrent_state::ManagedTorrentHandle) -> bool {
     handle
@@ -3845,35 +3758,47 @@ impl MagnetScene {
     }
 }
 
-// A DHT metadata source is gone when the private torrent starts. Its own
-// tracker may still introduce another peer on a later announce.
+// A private magnet whose tracker failed found its metadata on a peer the
+// DHT named; the run connects to that peer again. Once the tracker answers,
+// the peer's connection is closed and it leaves the list, while the peer
+// the tracker named stays.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_private_magnets_dht_peer_leaves_before_its_tracker_answers() -> anyhow::Result<()> {
+async fn test_a_private_magnets_dht_peer_leaves_once_its_tracker_answers() -> anyhow::Result<()> {
     setup_test_logging();
     let scene = MagnetScene::new("test_private_dht_peer_leaves", true).await?;
-    let (server, dht_peer) = serve_metadata(&scene.t.torrent).await?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let tracker_peer = listener.local_addr()?;
+    let (from_dht, dht_peer) = serve_metadata_then_hand_over(&scene.t.torrent).await?;
+    let tracker_peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let tracker_peer = tracker_peer.local_addr()?;
 
     let handle = scene.add_found_on_the_dht(&[dht_peer]).await?;
     assert!(handle.is_private());
+    // No tracker has answered: the run connects to the DHT's peer again.
+    let mut conn = from_dht.await??;
     let live = live_run(&handle).await;
     assert!(!tracker_answered(&handle));
-    assert!(!listed(&live, dht_peer));
-    server.abort();
+    assert!(listed(&live, dht_peer));
 
     scene.tracker_names(&handle, tracker_peer).await?;
 
-    let _dialed = listener.accept().await?;
-    assert!(listed(&live, tracker_peer));
+    // The DHT's peer sees its connection closed, and leaves the list.
+    let mut rest = Vec::new();
+    let _ = conn.read_to_end(&mut rest).await;
+    while listed(&live, dht_peer) {
+        tokio::task::yield_now().await;
+    }
+    // The peer the tracker named joins the list, and stays on it.
+    while !listed(&live, tracker_peer) {
+        tokio::task::yield_now().await;
+    }
     assert!(!listed(&live, dht_peer));
     scene.session.cancellation_token().cancel();
     Ok(())
 }
 
-// The same address becomes eligible again if the tracker itself names it.
+// A private magnet whose tracker never answers keeps the peer the DHT
+// named, and downloads from it.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_private_magnet_downloads_after_its_tracker_names_the_metadata_peer()
+async fn test_a_private_magnet_whose_tracker_never_answers_downloads_from_its_dht_peer()
 -> anyhow::Result<()> {
     setup_test_logging();
     let scene = MagnetScene::new("test_private_dead_tracker", true).await?;
@@ -3881,14 +3806,12 @@ async fn test_a_private_magnet_downloads_after_its_tracker_names_the_metadata_pe
 
     let handle = scene.add_found_on_the_dht(&[dht_peer]).await?;
     assert!(handle.is_private());
-    let live = live_run(&handle).await;
-    assert!(!listed(&live, dht_peer));
-    scene.tracker_names(&handle, dht_peer).await?;
     let conn = from_dht.await??;
     let seeding = tokio::spawn(seed_over(conn, scene.t.content.clone(), 1024));
+    let live = live_run(&handle).await;
     live.wait_until_completed().await;
 
-    assert!(tracker_answered(&handle));
+    assert!(!tracker_answered(&handle));
     assert!(listed(&live, dht_peer));
     seeding.abort();
     scene.session.cancellation_token().cancel();
@@ -5326,14 +5249,19 @@ async fn next_running_announce(tracker: &TcpListener) -> anyhow::Result<TcpStrea
     }
 }
 
-// New saves omit discovery peers. A legacy save is filtered on restore
-// even if the first announce fails.
+// A private magnet whose tracker failed found its metadata on a peer the
+// DHT named, and keeps that peer while no tracker has answered: a save
+// marks it as found on the DHT. Restarted from that save, the torrent
+// keeps it while its tracker still does not answer, and saves it again
+// marked; once the tracker answers, it leaves, as it would have without
+// the restart, and the peer the tracker named stays.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_restarted_private_magnet_discards_legacy_dht_peers() -> anyhow::Result<()> {
+async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_answers()
+-> anyhow::Result<()> {
     use crate::type_aliases::PeerSourceFlag::{Dht, Tracker};
     setup_test_logging();
     let scene = MagnetScene::new("test_private_restart_dht_peer", true).await?;
-    let (serving, dht_peer) = serve_metadata(&scene.t.torrent).await?;
+    let (serving, dht_peer, mut delivered) = serve_metadata_then_hold(&scene.t.torrent, 4).await?;
     let tracker_peer_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let tracker_peer = tracker_peer_listener.local_addr()?;
 
@@ -5346,13 +5274,15 @@ async fn test_a_restarted_private_magnet_discards_legacy_dht_peers() -> anyhow::
         looked(&scene.session, scene.info_hash),
         [Tracker, Dht, Tracker]
     );
+    // The run's connection to the DHT's peer delivered a message.
+    delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&handle));
-    assert!(!listed(&live, dht_peer));
+    assert!(listed(&live, dht_peer));
     let saved = handle.resume_peers().context("no saved peers")?;
-    assert!(!saved.peers.contains(&dht_peer));
-    assert!(saved.found.is_empty());
+    assert!(saved.peers.contains(&dht_peer));
+    assert_eq!(saved.found, [dht_peer]);
 
-    // Restore the old format that still contained a marked discovery peer.
+    // Restarted from the save.
     scene
         .session
         .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
@@ -5364,8 +5294,8 @@ async fn test_a_restarted_private_magnet_discards_legacy_dht_peers() -> anyhow::
             Some(AddTorrentOptions {
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 tracker_tiers: Some(named(vec![vec![scene.url.clone()]])),
-                initial_peers: Some(vec![dht_peer]),
-                found_peers: vec![dht_peer],
+                initial_peers: Some(saved.peers.clone()),
+                found_peers: saved.found.clone(),
                 ..Default::default()
             }),
         )
@@ -5374,21 +5304,28 @@ async fn test_a_restarted_private_magnet_discards_legacy_dht_peers() -> anyhow::
         .context("expected a handle")?;
     let live = live_run(&restarted).await;
 
+    // Its tracker refuses, and its new connection to the DHT's peer
+    // delivers a message: the peer stays, and a save holds it marked.
     respond(next_running_announce(&scene.tracker).await?, REFUSED).await?;
     table_until(&restarted, |rows| rows.iter().any(|row| row.fails > 0)).await?;
+    delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&restarted));
-    assert!(!listed(&live, dht_peer));
+    assert!(listed(&live, dht_peer));
     let saved = restarted.resume_peers().context("no saved peers")?;
-    assert!(!saved.peers.contains(&dht_peer));
-    assert!(saved.found.is_empty());
+    assert!(saved.peers.contains(&dht_peer));
+    assert_eq!(saved.found, [dht_peer]);
 
-    assert_eq!(untracked_dropped(&live), 1);
+    // Its tracker answers, naming another peer: the DHT's leaves, counted
+    // as it goes, and the tracker's joins and stays.
+    let dropped = untracked_dropped(&live);
     restarted.force_reannounce(Duration::ZERO, None, true);
     respond_bytes(
         next_running_announce(&scene.tracker).await?,
         &answer_with_peer(tracker_peer)?,
     )
     .await?;
+    untracked_dropped_past(|| untracked_dropped(&live), dropped).await;
+    assert_eq!(untracked_dropped(&live), dropped + 1);
     let _dialed = tracker_peer_listener.accept().await?;
     assert!(!listed(&live, dht_peer));
     assert!(listed(&live, tracker_peer));
@@ -5404,13 +5341,567 @@ async fn test_a_restarted_private_magnet_discards_legacy_dht_peers() -> anyhow::
     Ok(())
 }
 
-// The metadata hook may persist peers before the live torrent is built.
-// Verify that its copy is already clean.
+/// A TLS server identity for `127.0.0.1`, and the CA a client trusts it
+/// under.
+fn loopback_tls() -> anyhow::Result<(tokio_rustls::TlsAcceptor, reqwest::Certificate)> {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+        KeyPair, KeyUsagePurpose,
+    };
+    use tokio_rustls::rustls;
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let now = rcgen::date_time_ymd(1970, 1, 1)
+        + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let mut ca = CertificateParams::new(Vec::<String>::new())?;
+    ca.distinguished_name
+        .push(DnType::CommonName, "wss test ca");
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    (ca.not_before, ca.not_after) = (now - DAY, now + 30 * DAY);
+    let ca_key = KeyPair::generate()?;
+    let ca_cert = ca.self_signed(&ca_key)?;
+    let issuer = Issuer::new(ca, ca_key);
+    let mut leaf = CertificateParams::new(vec!["127.0.0.1".to_owned()])?;
+    leaf.distinguished_name
+        .push(DnType::CommonName, "wss test tracker");
+    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    (leaf.not_before, leaf.not_after) = (now - DAY, now + 30 * DAY);
+    let leaf_key = KeyPair::generate()?;
+    let leaf_cert = leaf.signed_by(&leaf_key, &issuer)?;
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf_cert.der().clone()],
+        rustls_pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+    )?;
+    Ok((
+        tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config)),
+        reqwest::Certificate::from_der(ca_cert.der())?,
+    ))
+}
+
+/// The next WebSocket connection to `listener`, over TLS under `acceptor`,
+/// upgraded.
+async fn accept_wss(
+    listener: &TcpListener,
+    acceptor: &tokio_rustls::TlsAcceptor,
+) -> anyhow::Result<tokio_tungstenite::WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>>
+{
+    use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (conn, _) = listener.accept().await?;
+    let mut tls = acceptor.accept(conn).await?;
+    let mut request = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !request.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
+        let n = tls.read(&mut chunk).await?;
+        anyhow::ensure!(n > 0, "closed before the upgrade request was read");
+        request.extend_from_slice(&chunk[..n]);
+    }
+    let request = String::from_utf8(request)?;
+    let nonce = request
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("sec-websocket-key"))
+        .context("no WebSocket key")?
+        .1
+        .trim();
+    let accept = STANDARD.encode(digest(
+        &SHA1_FOR_LEGACY_USE_ONLY,
+        format!("{nonce}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+    ));
+    tls.write_all(
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await?;
+    Ok(tokio_tungstenite::WebSocketStream::from_raw_socket(
+        tls,
+        tokio_tungstenite::tungstenite::protocol::Role::Server,
+        None,
+    )
+    .await)
+}
+
+// A private torrent restarted from a save that held a peer only the DHT
+// named, whose one tracker is a WebSocket tracker over TLS: the peer is
+// owed, so it stays on the list and is dialled while the tracker has not
+// answered, and leaves once the tracker accepts an announce.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_private_fetchs_dht_peer_never_reaches_the_saved_checkpoint() -> anyhow::Result<()> {
+async fn test_a_restarted_private_torrent_keeps_its_dht_peer_until_its_wss_tracker_answers()
+-> anyhow::Result<()> {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    setup_test_logging();
+    let (acceptor, ca) = loopback_tls()?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("wss://{}/announce", tracker.local_addr()?);
+    let dht_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let dht_peer = dht_listener.local_addr()?;
+    let mut t = TestTorrent::new("test_private_restart_wss", 4096, 1024).await?;
+    t.torrent = made_private(&t.torrent)?;
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_private_restart_wss_out")?;
+    let session = Session::new_with_opts(
+        out.path().into(),
+        SessionOptions {
+            webrtc: true,
+            stun_server: String::new(),
+            http_client: Some(std::sync::Arc::new(crate::test_support::Loopback::with(
+                move || {
+                    reqwest::Client::builder()
+                        .no_proxy()
+                        .tls_certs_only([ca.clone()])
+                },
+            ))),
+            ..discovery_session_opts(&node)?
+        },
+    )
+    .await?;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                tracker_tiers: Some(named(vec![vec![url]])),
+                initial_peers: Some(vec![dht_peer]),
+                found_peers: vec![dht_peer],
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    assert!(handle.is_private());
+    let live = live_run(&handle).await;
+
+    // The tracker has the started announce and has not answered: the
+    // DHT's peer is dialled and stays.
+    let mut socket = accept_wss(&tracker, &acceptor).await?;
+    let start: serde_json::Value =
+        serde_json::from_str(socket.next().await.context("no announce")??.to_text()?)?;
+    assert_eq!(start["event"], "started");
+    // The DHT's peer answers the handshake, so its connection is live, not
+    // waiting out the handshake bound.
+    let (mut dialled, _) = dht_listener.accept().await?;
+    let mut theirs = [0u8; 68];
+    dialled.read_exact(&mut theirs).await?;
+    let info_hash = crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?
+        .info_hashes
+        .v1
+        .context("a v1 torrent")?;
+    answer_handshake(&mut dialled, info_hash).await?;
+    assert!(!tracker_answered(&handle));
+    assert!(listed(&live, dht_peer));
+    assert_eq!(
+        handle.resume_peers().context("no saved peers")?.found,
+        [dht_peer]
+    );
+
+    // The tracker accepts the announce: the DHT's peer leaves, counted as
+    // it goes.
+    let dropped = untracked_dropped(&live);
+    let reply = serde_json::json!({
+        "action": "announce", "info_hash": start["info_hash"], "interval": 1800
+    });
+    socket.send(Message::Text(reply.to_string().into())).await?;
+    table_until(&handle, crate::session::a_tracker_answered).await?;
+    untracked_dropped_past(|| untracked_dropped(&live), dropped).await;
+    while listed(&live, dht_peer) {
+        tokio::task::yield_now().await;
+    }
+    // Its connection closes: the peer reads to the end of the stream.
+    let mut rest = Vec::new();
+    let _ = dialled.read_to_end(&mut rest).await;
+    assert!(
+        !handle
+            .resume_peers()
+            .context("no saved peers")?
+            .peers
+            .contains(&dht_peer)
+    );
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+/// A WebSocket tracker on `listener`, on every connection it takes, that
+/// hands on each announce it hears, in the order each socket carries them,
+/// and accepts each one.
+fn noting_ws_tracker(
+    listener: TcpListener,
+) -> tokio::sync::mpsc::UnboundedReceiver<serde_json::Value> {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let mut socket = crate::tracker::ws_handshake(&listener).await;
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                while let Some(Ok(packet)) = socket.next().await {
+                    let Ok(text) = packet.to_text() else { continue };
+                    let Ok(announce) = serde_json::from_str::<serde_json::Value>(text) else {
+                        continue;
+                    };
+                    let reply = serde_json::json!({
+                        "action": "announce", "info_hash": announce["info_hash"],
+                        "interval": 1800
+                    });
+                    if tx.send(announce).is_err() {
+                        return;
+                    }
+                    let _ = socket.send(Message::Text(reply.to_string().into())).await;
+                }
+            });
+        }
+    });
+    rx
+}
+
+/// The next announce a [`noting_ws_tracker`] heard.
+async fn next_ws(
+    heard: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    heard.recv().await.context("the WebSocket tracker stopped")
+}
+
+/// A session that speaks to WebSocket trackers: WebRTC on, no STUN, and a
+/// UDP socket for it from the DHT, which asks only `node`.
+fn ws_session_opts<S: crate::network::DatagramSocket + ?Sized>(
+    node: &std::sync::Arc<S>,
+) -> anyhow::Result<SessionOptions> {
+    Ok(SessionOptions {
+        webrtc: true,
+        stun_server: String::new(),
+        ..discovery_session_opts(node)?
+    })
+}
+
+// On a WebSocket tracker, as on any other, a run's counters start at zero:
+// the `started` after a pause and resume reports nothing uploaded or
+// downloaded, after the `stopped` before it reported the run's bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_websocket_trackers_started_after_a_pause_reports_zero() -> anyhow::Result<()> {
+    setup_test_logging();
+    const SIZE: usize = 4096;
+    let t = TestTorrent::new("test_ws_started_after_pause", SIZE, 1024).await?;
+    let (_seeder, seeder_addr) = t.seed().await?;
+    let http = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let http_url = format!("http://{}/announce", http.local_addr()?);
+    let _http_heard = noting_tracker(http, answer_with_peer(seeder_addr)?);
+    let ws = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let ws_url = format!("ws://{}/announce", ws.local_addr()?);
+    let mut heard = noting_ws_tracker(ws);
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_ws_started_after_pause_out")?;
+    let session = Session::new_with_opts(out.path().into(), ws_session_opts(&node)?).await?;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                tracker_tiers: Some(named(vec![vec![http_url], vec![ws_url]])),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+
+    let started = next_ws(&mut heard).await?;
+    assert_eq!(started["event"], "started");
+    handle.wait_until_completed().await?;
+    // Both trackers took `started`, so both are owed `stopped`.
+    table_until(&handle, |rows| {
+        rows.iter()
+            .all(|r| !r.in_flight && r.last.as_ref().is_some_and(|l| l.result.is_ok()))
+    })
+    .await?;
+
+    // The `stopped` reports the run's bytes, after any `completed`.
+    session.pause(&handle).await?;
+    let stopped = loop {
+        let announce = next_ws(&mut heard).await?;
+        if announce["event"] == "stopped" {
+            break announce;
+        }
+        assert_eq!(announce["event"], "completed");
+    };
+    assert_eq!(stopped["downloaded"], SIZE);
+    session.unpause(&handle).await?;
+    let again = next_ws(&mut heard).await?;
+    assert_eq!(again["event"], "started");
+    assert_eq!(
+        (&again["uploaded"], &again["downloaded"]),
+        (&0.into(), &0.into())
+    );
+    assert_eq!(again["left"], 0);
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// A torrent added complete is a seed from its first run: its WebSocket
+// tracker hears `started` and then `stopped`, and never `completed`.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_torrent_added_as_a_seed_never_completes_on_a_websocket_tracker()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_ws_added_as_seed", 4096, 1024).await?;
+    let ws = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let ws_url = format!("ws://{}/announce", ws.local_addr()?);
+    let mut heard = noting_ws_tracker(ws);
+    let node = crate::test_support::loopback_kernel_udp();
+    let session = Session::new_with_opts(t.dir.path().into(), ws_session_opts(&node)?).await?;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                output_folder: Some(t.dir.path().to_str().context("utf-8 path")?.to_owned()),
+                overwrite: true,
+                tracker_tiers: Some(named(vec![vec![ws_url]])),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+
+    let started = next_ws(&mut heard).await?;
+    assert_eq!(started["event"], "started");
+    assert_eq!(started["left"], 0);
+    // The tracker took `started`, so it is owed `stopped`.
+    announce_ended(&handle, |l| l.result.is_ok()).await?;
+    session.pause(&handle).await?;
+    let stopped = next_ws(&mut heard).await?;
+    assert_eq!(stopped["event"], "stopped");
+    assert_eq!(stopped["left"], 0);
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// A session-level WebSocket tracker is not a private torrent's: the
+// private torrent announces only to its own tracker, while a public torrent
+// on the same session announces to the session's WebSocket tracker.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_private_torrent_never_announces_to_a_session_websocket_tracker()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let mut private = TestTorrent::new("test_ws_session_private", 4096, 1024).await?;
+    private.torrent = made_private(&private.torrent)?;
+    let public = TestTorrent::new("test_ws_session_public", 4096, 1024).await?;
+    let http = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let http_url = format!("http://{}/announce", http.local_addr()?);
+    let mut http_heard = noting_tracker(http, ANSWER.as_bytes().to_vec());
+    let ws = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let ws_url = url::Url::parse(&format!("ws://{}/announce", ws.local_addr()?))?;
+    let mut heard = noting_ws_tracker(ws);
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_ws_session_private_out")?;
+    let session = Session::new_with_opts(
+        out.path().into(),
+        SessionOptions {
+            trackers: [ws_url.clone()].into(),
+            ..ws_session_opts(&node)?
+        },
+    )
+    .await?;
+    let add = |torrent: &TestTorrent, tracker_tiers: Option<Vec<Vec<crate::tracker::Tracker>>>| {
+        session.add_torrent(
+            AddTorrent::from_bytes(torrent.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                tracker_tiers,
+                ..Default::default()
+            }),
+        )
+    };
+    let private_handle = add(&private, Some(named(vec![vec![http_url]])))
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    assert!(private_handle.is_private());
+    // The private torrent's run announces to its own tracker, and lists no
+    // other.
+    let query = http_heard.recv().await.context("the tracker stopped")?;
+    assert_eq!(param(&query, "event"), Some("started"));
+    announce_ended(&private_handle, |l| l.result.is_ok()).await?;
+    let rows = private_handle.tracker_announces();
+    assert!(rows.iter().all(|row| !row.is_websocket()), "{rows:?}");
+
+    // The public torrent announces to the session's WebSocket tracker.
+    let public_handle = add(&public, None)
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    let started = next_ws(&mut heard).await?;
+    assert_eq!(started["event"], "started");
+    let public_hash = started["info_hash"].clone();
+    announce_ended(&public_handle, |l| l.result.is_ok()).await?;
+
+    // Everything the WebSocket tracker heard, up to the public torrent's
+    // `stopped`, was the public torrent's.
+    session.pause(&public_handle).await?;
+    loop {
+        let announce = next_ws(&mut heard).await?;
+        assert_eq!(announce["info_hash"], public_hash);
+        if announce["event"] == "stopped" {
+            break;
+        }
+    }
+    session.pause(&private_handle).await?;
+    session.stop().await;
+    session.stopped_announces().wait_idle().await;
+    assert!(heard.try_recv().is_err());
+    Ok(())
+}
+
+/// `t`, complete in memory, added running to `session` under peer id
+/// `byte`s, announcing to the WebSocket tracker on `listener`. Returns the
+/// handle and the socket its accepted `started` came on.
+async fn ws_seed_started(
+    session: &std::sync::Arc<Session>,
+    t: &TestTorrent,
+    listener: &TcpListener,
+    byte: u8,
+) -> anyhow::Result<(
+    crate::torrent_state::ManagedTorrentHandle,
+    tokio_tungstenite::WebSocketStream<TcpStream>,
+)> {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let url = format!("ws://{}/announce", listener.local_addr()?);
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(
+                    MemoryStorageFactory::holding(vec![t.content.clone()]).clone_box(),
+                ),
+                tracker_tiers: Some(named(vec![vec![url]])),
+                identity: Some(fixed_identity(byte)),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    let mut socket = crate::tracker::ws_handshake(listener).await;
+    let started = crate::tracker::ws_message(&mut socket).await;
+    anyhow::ensure!(started["event"] == "started", "{started}");
+    let reply = serde_json::json!({
+        "action": "announce", "info_hash": started["info_hash"], "interval": 1800
+    });
+    socket.send(Message::Text(reply.to_string().into())).await?;
+    announce_ended(&handle, |l| l.result.is_ok()).await?;
+    Ok((handle, socket))
+}
+
+/// The tracker closes `socket`, and the socket that held `handle`'s
+/// registration on `url` has ended, its rows rescheduled.
+async fn ws_socket_lost(
+    handle: &crate::torrent_state::ManagedTorrentHandle,
+    url: &str,
+    mut socket: tokio_tungstenite::WebSocketStream<TcpStream>,
+) -> anyhow::Result<()> {
+    use futures::StreamExt;
+    let closed = handle
+        .tracker_status()
+        .context("no trackers")?
+        .ws_socket_closed(handle.info_hash(), &url.parse()?)
+        .context("no WebSocket holds the registration")?;
+    socket.close(None).await?;
+    while socket.next().await.is_some() {}
+    closed.cancelled().await;
+    Ok(())
+}
+
+/// Whether a connection is waiting on `listener`.
+fn dialled(listener: &TcpListener) -> bool {
+    futures::FutureExt::now_or_never(listener.accept()).is_some()
+}
+
+// A WebSocket tracker drops a registration with its socket. A torrent
+// paused after its tracker closed the socket that took its `started` owes
+// it no `stopped`: nothing is dialled and nothing sent, and the resumed run
+// sends `started` on a new socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_stop_after_the_websocket_closed_dials_nothing() -> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_ws_stop_after_close", 4096, 1024).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_ws_stop_after_close_out")?;
+    let session = Session::new_with_opts(out.path().into(), ws_session_opts(&node)?).await?;
+    let (handle, socket) = ws_seed_started(&session, &t, &listener, b'w').await?;
+    ws_socket_lost(
+        &handle,
+        &format!("ws://{}/announce", listener.local_addr()?),
+        socket,
+    )
+    .await?;
+
+    session.pause(&handle).await?;
+    session.stopped_announces().wait_idle().await;
+    assert!(!dialled(&listener), "the stop dialled the tracker");
+    assert_eq!(session.stopped_announces().outstanding(), 0);
+
+    session.unpause(&handle).await?;
+    let mut socket = crate::tracker::ws_handshake(&listener).await;
+    let started = crate::tracker::ws_message(&mut socket).await;
+    assert_eq!(started["event"], "started");
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// The same torrent removed and added again, after its tracker closed the
+// socket that took its `started`: the removal owes no `stopped`, so the new
+// torrent's `started` is not held, and is the first thing the tracker hears.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_readd_after_the_websocket_closed_is_not_held() -> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_ws_readd_after_close", 4096, 1024).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_ws_readd_after_close_out")?;
+    let session = Session::new_with_opts(out.path().into(), ws_session_opts(&node)?).await?;
+    let (handle, socket) = ws_seed_started(&session, &t, &listener, b'x').await?;
+    ws_socket_lost(
+        &handle,
+        &format!("ws://{}/announce", listener.local_addr()?),
+        socket,
+    )
+    .await?;
+
+    session
+        .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
+        .await?;
+    let (_again, _socket) = ws_seed_started(&session, &t, &listener, b'x').await?;
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// A private magnet's fetch, whose tracker refused, found its metadata on a
+// peer the DHT named: the peers its metadata hook is given to save hold
+// that peer marked as found elsewhere. A run added from what was saved, as
+// after a restart before the torrent was built, dials that peer,
+// and keeps it while no tracker answers; once one answers, it leaves, and
+// the peer the tracker named stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a_tracker_answers()
+-> anyhow::Result<()> {
     setup_test_logging();
     let scene = MagnetScene::new("test_private_fetch_saved_dht_peer", true).await?;
-    let (serving, dht_peer) = serve_metadata(&scene.t.torrent).await?;
+    let (serving, dht_peer, mut delivered) = serve_metadata_then_hold(&scene.t.torrent, 4).await?;
     let tracker_peer_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let tracker_peer = tracker_peer_listener.local_addr()?;
 
@@ -5430,8 +5921,8 @@ async fn test_a_private_fetchs_dht_peer_never_reaches_the_saved_checkpoint() -> 
         .await?;
     dht_names(&scene.node, scene.info_hash, &[dht_peer]).await?;
     let learned = learned.await?;
-    assert!(learned.peers.peers.is_empty());
-    assert!(learned.peers.found.is_empty());
+    assert_eq!(learned.peers.peers, [dht_peer]);
+    assert_eq!(learned.peers.found, [dht_peer]);
     let saved = learned.peers.clone();
     // Not built: the fetch's connection closes.
     drop(answer);
@@ -5455,17 +5946,25 @@ async fn test_a_private_fetchs_dht_peer_never_reaches_the_saved_checkpoint() -> 
     assert!(handle.is_private());
     let live = live_run(&handle).await;
 
+    // Its tracker refuses, and its connection to the DHT's peer delivers a
+    // message: the peer stays.
     respond(next_running_announce(&scene.tracker).await?, REFUSED).await?;
     table_until(&handle, |rows| rows.iter().any(|row| row.fails > 0)).await?;
+    delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&handle));
-    assert!(!listed(&live, dht_peer));
+    assert!(listed(&live, dht_peer));
 
+    // Its tracker answers, naming another peer: the DHT's leaves, and the
+    // tracker's joins and stays.
+    let dropped = untracked_dropped(&live);
     handle.force_reannounce(Duration::ZERO, None, true);
     respond_bytes(
         next_running_announce(&scene.tracker).await?,
         &answer_with_peer(tracker_peer)?,
     )
     .await?;
+    untracked_dropped_past(|| untracked_dropped(&live), dropped).await;
+    assert_eq!(untracked_dropped(&live), dropped + 1);
     let _dialed = tracker_peer_listener.accept().await?;
     assert!(!listed(&live, dht_peer));
     assert!(listed(&live, tracker_peer));

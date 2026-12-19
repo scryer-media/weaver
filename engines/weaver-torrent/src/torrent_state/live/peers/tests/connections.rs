@@ -711,8 +711,14 @@ fn a_refused_peer_leaves_the_list_once_it_has_no_connection() {
     assert_eq!(peers.stats().live, 0);
 }
 
-// Preserve provenance across a public restart and filter a legacy save
-// immediately when private. A subsequent tracker introduction is valid.
+// A save marks the peers only the DHT, local discovery or PEX named, not
+// one that connected in, and a peer it marked so comes back marked: it is
+// no operator's word, so a private torrent's list restarted with it owes
+// it. Owed, the list saves it marked again; a tracker's answer drops it,
+// while a peer the operator named stays, and so do a found one a tracker
+// names after the restart and one that connected in, as libtorrent's
+// `torrent::attach_peer` takes a private torrent's incoming peers. A list
+// restarted with no such peer owes nothing.
 #[test]
 fn a_save_marks_the_peers_found_elsewhere_and_a_restart_keeps_the_mark() {
     let (operator, resumed_found) = (peer_addr(1), peer_addr(2));
@@ -763,27 +769,64 @@ fn a_save_marks_the_peers_found_elsewhere_and_a_restart_keeps_the_mark() {
         vec![resumed_found, dht, lsd, pex]
     );
 
-    let restored = PeerList::resumed(saved.peers, &saved.found, saved.banned);
-    assert_eq!(
-        sorted(restored.resume_peers().found),
-        [resumed_found, dht, lsd, pex]
+    // Restored, the found peers are still no operator's: owed, they are
+    // saved again until a tracker answers, then leave, and the operator's
+    // stays. One a tracker names after the restart is the tracker's, and
+    // stays too.
+    let tracker_named = dht;
+    let list = PeerList::resumed(
+        [operator, resumed_found, tracker_named],
+        &[resumed_found, tracker_named],
+        [],
+    )
+    .owing_found();
+    assert!(list.owes_untracked());
+    let peers = PeerStates::founded_on(
+        list,
+        Default::default(),
+        u32::try_from(TOTAL_PIECES).unwrap(),
     );
-    let private = restored.taking_trackers_alone();
-    assert_eq!(sorted(private.addrs()), [operator, tracker, both, incoming]);
-    let peers = PeerStates::founded_on(private, Default::default(), 0);
-    peers.add_peer(dht, PeerSourceFlag::Tracker);
-    assert_eq!(state_of(&peers, dht), Some("queued"));
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(incoming),
+        ConnectionKind::Utp,
+    );
+    let saved = peers.resume_peers();
+    assert_eq!(sorted(saved.found), vec![resumed_found, tracker_named]);
+    peers.add_peer(tracker_named, PeerSourceFlag::Tracker);
+    let saved = peers.resume_peers();
+    assert_eq!(
+        sorted(saved.peers),
+        vec![operator, resumed_found, tracker_named, incoming]
+    );
+    assert_eq!(sorted(saved.found), vec![resumed_found]);
+    peers.drop_untracked();
     assert_eq!(state_of(&peers, resumed_found), None);
+    assert_eq!(state_of(&peers, incoming), Some("queued"));
+    assert_eq!(state_of(&peers, operator), Some("queued"));
+    assert_eq!(state_of(&peers, tracker_named), Some("queued"));
     assert!(peers.resume_peers().found.is_empty());
+
+    // A list restarted with no peer found elsewhere owes nothing.
+    assert!(
+        !PeerList::resumed([operator], &[], [])
+            .owing_found()
+            .owes_untracked()
+    );
 }
 
+// A private torrent's list, once a tracker answers, keeps the peers a
+// tracker or the operator named, whoever else named them too, and those
+// that connected to us (libtorrent `torrent::attach_peer` takes a private
+// torrent's incoming peers); the DHT's, local discovery's and PEX's leave,
+// an idle one at once, a connected one once its connection, asked to
+// close, has closed. It happens once.
 #[test]
-fn private_handover_filters_before_pause_and_keeps_incoming_and_named_peers() {
+fn a_trackers_answer_drops_the_peers_no_tracker_or_operator_named() {
     let operator = peer_addr(1);
-    let fetch = PeerStates::founded_on(
-        PeerList::resumed([operator], &[], []),
+    let peers = PeerStates::founded_on(
+        PeerList::resumed([operator], &[], []).taking_trackers_alone(false),
         Default::default(),
-        0,
+        u32::try_from(TOTAL_PIECES).unwrap(),
     );
     let (tracker, dht, lsd, pex, both) = (
         peer_addr(2),
@@ -792,22 +835,96 @@ fn private_handover_filters_before_pause_and_keeps_incoming_and_named_peers() {
         peer_addr(5),
         peer_addr(6),
     );
-    fetch.add_peer(tracker, PeerSourceFlag::Tracker);
-    fetch.add_peer(dht, PeerSourceFlag::Dht);
-    fetch.add_peer(lsd, PeerSourceFlag::Lsd);
-    fetch.add_peer(pex, PeerSourceFlag::Pex);
-    fetch.add_peer(both, PeerSourceFlag::Dht);
-    fetch.add_peer(both, PeerSourceFlag::Tracker);
-    let (incoming, _rx) = add_live_peer(&fetch, "10.0.1.1:50000");
-    let private = fetch.idle_list().taking_trackers_alone();
-    let paused = PeerStates::founded_on(private, Default::default(), 0).idle_list();
-    let next = PeerStates::founded_on(paused, Default::default(), 0);
+    peers.add_peer(tracker, PeerSourceFlag::Tracker);
+    peers.add_peer(dht, PeerSourceFlag::Dht);
+    peers.add_peer(lsd, PeerSourceFlag::Lsd);
+    peers.add_peer(pex, PeerSourceFlag::Pex);
+    peers.add_peer(both, PeerSourceFlag::Dht);
+    peers.add_peer(both, PeerSourceFlag::Tracker);
+    let (incoming, mut incoming_rx) = add_live_peer(&peers, "10.0.1.1:50000");
+    assert!(peers.owes_untracked());
+
+    peers.drop_untracked();
+    assert!(!peers.owes_untracked());
     for gone in [dht, lsd, pex] {
-        assert_eq!(state_of(&next, gone), None, "{gone}");
+        assert_eq!(state_of(&peers, gone), None, "{gone}");
     }
-    for kept in [operator, tracker, both, incoming] {
-        assert!(state_of(&next, kept).is_some(), "{kept}");
+    for kept in [operator, tracker, both] {
+        assert_eq!(state_of(&peers, kept), Some("queued"), "{kept}");
     }
+    // The incoming peer stays connected, and on the list once its
+    // connection closes.
+    assert_eq!(state_of(&peers, incoming), Some("live"));
+    assert!(incoming_rx.try_recv().is_err());
+    peers
+        .with_peer_mut(incoming.into(), "test", |peer| {
+            peer.take_state(&peers);
+            peers.connection_closed(peer, Instant::now(), false, false);
+        })
+        .unwrap();
+    peers.untracked_closed(incoming.into());
+    assert!(state_of(&peers, incoming).is_some());
+
+    // Once only: a peer the DHT names later is not dropped by a second
+    // answer.
+    peers.add_peer(dht, PeerSourceFlag::Dht);
+    peers.drop_untracked();
+    assert_eq!(state_of(&peers, dht), Some("queued"));
+    assert!(!peers.idle_list().owes_untracked());
+}
+
+// A connected peer asked to close because no tracker named it stays
+// when a tracker names it before the connection has closed.
+#[test]
+fn a_peer_a_tracker_names_while_it_closes_stays() {
+    let peers = PeerStates::founded_on(
+        PeerList::default().taking_trackers_alone(false),
+        Default::default(),
+        u32::try_from(TOTAL_PIECES).unwrap(),
+    );
+    let (incoming, _incoming_rx) = add_live_peer(&peers, "10.0.1.1:50000");
+    peers.drop_untracked();
+    peers.add_peer(incoming, PeerSourceFlag::Tracker);
+    peers
+        .with_peer_mut(incoming.into(), "test", |peer| {
+            peer.take_state(&peers);
+            peers.connection_closed(peer, Instant::now(), false, false);
+        })
+        .unwrap();
+    peers.untracked_closed(incoming.into());
+    assert!(state_of(&peers, incoming).is_some());
+}
+
+// The list a private magnet's fetch leaves: when a tracker has answered
+// already, the peers neither a tracker nor the operator named leave it
+// now; when none has, all stay, owed to leave at the first answer. The
+// owed drop crosses a pause.
+#[test]
+fn a_fetched_list_takes_trackers_alone_now_or_at_the_first_answer() {
+    let fetched = || {
+        let peers = PeerStates::founded_on(
+            PeerList::resumed([peer_addr(1)], &[], []),
+            Default::default(),
+            0,
+        );
+        peers.add_peer(peer_addr(2), PeerSourceFlag::Tracker);
+        peers.add_peer(peer_addr(3), PeerSourceFlag::Dht);
+        peers.add_peer(peer_addr(4), PeerSourceFlag::Lsd);
+        peers.idle_list()
+    };
+    let mut now = fetched().taking_trackers_alone(true).addrs();
+    now.sort();
+    assert_eq!(now, [peer_addr(1), peer_addr(2)]);
+    assert!(!fetched().taking_trackers_alone(true).owes_untracked());
+
+    let later = fetched().taking_trackers_alone(false);
+    assert_eq!(later.addrs().len(), 4);
+    let paused = PeerStates::founded_on(later, Default::default(), 0).idle_list();
+    assert!(paused.owes_untracked());
+    let next = PeerStates::founded_on(paused, Default::default(), 0);
+    next.drop_untracked();
+    assert_eq!(state_of(&next, peer_addr(3)), None);
+    assert_eq!(state_of(&next, peer_addr(2)), Some("queued"));
 }
 
 #[test]

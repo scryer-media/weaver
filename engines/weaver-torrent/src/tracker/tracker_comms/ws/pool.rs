@@ -5,6 +5,7 @@ use super::*;
 #[derive(Default)]
 pub(crate) struct Hub {
     pub(super) pools: Arc<Mutex<HashMap<Key, Pool>>>,
+    losses: Arc<Mutex<HashMap<Key, Losses>>>,
     pub(super) cancel: tokio_util::sync::CancellationToken,
     actors: tokio_util::task::TaskTracker,
 }
@@ -13,6 +14,19 @@ impl Drop for Hub {
         self.cancel.cancel()
     }
 }
+/// The sockets of one tracker lost in a row, and the delay the last loss
+/// put before the next announce.
+#[derive(Clone, Copy)]
+struct Losses {
+    count: u8,
+    delay: Duration,
+    at: Instant,
+}
+
+/// How long a tracker's losses are remembered after the last: twice the
+/// longest delay a loss sets. A loss after that starts the count again.
+const LOSS_MEMORY: Duration = Duration::from_secs(2 * 3600);
+
 #[derive(Default)]
 pub(super) struct Pool {
     pub(super) by_hash: HashMap<Id20, Arc<Socket>>,
@@ -24,6 +38,7 @@ pub(super) struct Socket {
     number: u64,
     pub(super) key: Key,
     pools: Pools,
+    losses: Weak<Mutex<HashMap<Key, Losses>>>,
     pub(super) cancel: CancellationToken,
     pub(super) closed: CancellationToken,
     pub(super) stops: mpsc::Sender<Request>,
@@ -107,6 +122,7 @@ impl Hub {
                     number: pool.next,
                     key,
                     pools: Arc::downgrade(&self.pools),
+                    losses: Arc::downgrade(&self.losses),
                     cancel: self.cancel.child_token(),
                     closed: CancellationToken::new(),
                     stops,
@@ -211,6 +227,33 @@ impl Socket {
         true
     }
 
+    /// The socket was lost at `now` after it stayed open for `open`: the
+    /// delay before its tracker's next announce, `backoff` of the losses of
+    /// that tracker in a row, this one counted. A socket that stayed open at
+    /// least as long as the delay the loss before it set starts the count
+    /// again.
+    pub(super) fn lost(&self, open: Duration, now: Instant) -> Duration {
+        let Some(losses) = self.losses.upgrade() else {
+            return backoff(1);
+        };
+        let mut losses = losses.lock();
+        losses.retain(|_, loss| now.saturating_duration_since(loss.at) <= LOSS_MEMORY);
+        let count = match losses.get(&self.key) {
+            Some(before) if open < before.delay => before.count.saturating_add(1),
+            _ => 1,
+        };
+        let delay = backoff(count);
+        losses.insert(
+            self.key.clone(),
+            Losses {
+                count,
+                delay,
+                at: now,
+            },
+        );
+        delay
+    }
+
     fn failure(&self) -> CloseReason {
         self.reason.get().copied().unwrap_or(CloseReason::Closed)
     }
@@ -258,7 +301,8 @@ impl Socket {
             request
                 .as_mut()
                 .now_or_never()
-                .map(|r| self.stops.try_send(r))
+                // The request, when the queue had no room for it.
+                .map(|r| self.stops.try_send(r).err().map(|e| e.into_inner()))
         };
         runtime.spawn(async move {
             // Pin the old endpoint until the stop is flushed or its actor exits.
@@ -269,8 +313,8 @@ impl Socket {
                 // the write allowance as soon as the counters are ready.
                 let (pending, ready) = match queued {
                     None => (Some(request.await), Instant::now()),
-                    Some(Err(err)) => (Some(err.into_inner()), start),
-                    Some(Ok(())) => (None, start),
+                    Some(Some(request)) => (Some(request), start),
+                    Some(None) => (None, start),
                 };
                 let deadline = (ready + bound).min(latest);
                 if Instant::now() >= deadline {

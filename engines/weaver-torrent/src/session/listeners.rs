@@ -135,14 +135,17 @@ impl Session {
         if peer.is_some() && self.connection_slots.free() == 0 {
             return false;
         }
-        let target = self.db.read().target_of(hash);
+        let (target, fetch_permits) = {
+            let db = self.db.read();
+            (db.target_of(hash), db.fetch_rtc_permits(hash, peer, addr))
+        };
         match target {
             Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
                 t.live().is_some_and(|live| {
                     (peer.is_none() || live.peers_wanted() > 0) && live.rtc_permits(peer, addr)
                 })
             }
-            Some(Target::Fetching(m)) => m.networks.holds(Network::Rtc),
+            Some(Target::Fetching(m)) => m.networks.holds(Network::Rtc) && fetch_permits,
             _ => false,
         }
     }
@@ -156,7 +159,10 @@ impl Session {
     ) -> Option<Reservation> {
         use crate::peer_handle::Network;
         let slot = self.connection_slots.try_open()?;
-        let target = self.db.read().target_of(hash);
+        let (target, fetch_permits) = {
+            let db = self.db.read();
+            (db.target_of(hash), db.fetch_rtc_permits(hash, peer, None))
+        };
         let target = match target {
             Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
                 let live = t.live()?;
@@ -165,7 +171,7 @@ impl Session {
                 }
                 ReservedFor::Live(Arc::downgrade(&live), live.reserve_rtc()?)
             }
-            Some(Target::Fetching(m)) if m.networks.holds(Network::Rtc) => {
+            Some(Target::Fetching(m)) if m.networks.holds(Network::Rtc) && fetch_permits => {
                 ReservedFor::Fetch(Arc::downgrade(&m))
             }
             _ => return None,
