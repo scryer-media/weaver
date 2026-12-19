@@ -348,9 +348,93 @@ impl Index {
     }
 }
 
+/// The routers we hold a link to, each with the port its traffic leaves
+/// on. Keyed by hash, and dense by position so a uniform draw of linked
+/// routers costs the draw, not a walk of every link.
+pub(super) struct Held<V> {
+    map: HashMap<RouterHash, (V, usize)>,
+    order: Vec<RouterHash>,
+}
+
+impl<V> Default for Held<V> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: Vec::new(),
+        }
+    }
+}
+
+impl<V> Held<V> {
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+    pub fn contains_key(&self, hash: &RouterHash) -> bool {
+        self.map.contains_key(hash)
+    }
+    pub fn get(&self, hash: &RouterHash) -> Option<&V> {
+        self.map.get(hash).map(|(port, _)| port)
+    }
+    pub fn insert(&mut self, hash: RouterHash, port: V) -> Option<V> {
+        match self.map.get_mut(&hash) {
+            Some((held, _)) => Some(std::mem::replace(held, port)),
+            None => {
+                self.map.insert(hash, (port, self.order.len()));
+                self.order.push(hash);
+                None
+            }
+        }
+    }
+    /// Keeps the port already held for `hash`, if any.
+    pub fn insert_absent(&mut self, hash: RouterHash, port: V) {
+        if !self.map.contains_key(&hash) {
+            self.insert(hash, port);
+        }
+    }
+    pub fn remove(&mut self, hash: &RouterHash) -> Option<V> {
+        let (port, at) = self.map.remove(hash)?;
+        self.order.swap_remove(at);
+        if let Some(moved) = self.order.get(at) {
+            self.map.get_mut(moved).expect("held link").1 = at;
+        }
+        Some(port)
+    }
+    /// Up to `SAMPLE` distinct linked routers drawn uniformly, by Floyd's
+    /// sampling: one fill of random bytes whatever the number of links.
+    pub fn sample(&self, env: &mut impl Env) -> Vec<RouterHash> {
+        const SAMPLE: usize = 128;
+        let len = self.order.len();
+        let n = SAMPLE.min(len);
+        let mut bytes = [0u8; SAMPLE * 8];
+        env.fill(&mut bytes[..n * 8]);
+        let mut draws = bytes.as_chunks::<8>().0.iter();
+        let mut picked = std::collections::HashSet::with_capacity(n);
+        let mut out = Vec::with_capacity(n);
+        for end in len - n..len {
+            let draw = u64::from_be_bytes(*draws.next().expect("one draw per pick"));
+            let at = ((u128::from(draw) * (end as u128 + 1)) >> 64) as usize;
+            let at = if picked.insert(at) {
+                at
+            } else {
+                picked.insert(end);
+                end
+            };
+            out.push(self.order[at]);
+        }
+        out
+    }
+}
+
+impl<V> std::ops::Index<&RouterHash> for Held<V> {
+    type Output = V;
+    fn index(&self, hash: &RouterHash) -> &V {
+        self.get(hash).expect("held link")
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Links {
-    pub ports: HashMap<RouterHash, Port>,
+    pub ports: Held<Port>,
     pub jobs: FuturesUnordered<crate::BoxFuture<'static, Event>>,
     pub connecting: HashMap<RouterHash, Dial>,
     pub pending: HashMap<(Family, u64), RouterHash>,
@@ -593,7 +677,7 @@ impl Links {
             .insert((family, id), (port.clone(), sessions.len()));
         sessions.push(id);
         self.by_peer.insert((family, hash), id);
-        self.ports.entry(hash).or_insert(port);
+        self.ports.insert_absent(hash, port);
         Ok(())
     }
     pub fn other(&self, family: Family, id: u64, sample: u32) -> Option<RouterHash> {
@@ -842,4 +926,43 @@ fn link_growth_charges_both_allocations_and_retains_storage_after_drain() {
     drop(queues);
     assert_eq!(budget.used(Class::Links), 0);
     assert_eq!(budget.used(Class::Relay), 0);
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::Held;
+    use crate::{RouterHash, sim::Simulation};
+
+    #[test]
+    fn a_draw_of_linked_routers_reaches_every_link_and_survives_removal() {
+        let mut env = Simulation::new(std::time::SystemTime::UNIX_EPOCH).env(7);
+        let mut held = Held::default();
+        for n in 0..300u16 {
+            let mut hash = [0; 32];
+            hash[..2].copy_from_slice(&n.to_be_bytes());
+            assert!(held.insert(RouterHash::new(hash), n).is_none());
+        }
+        // Removal keeps every position and value consistent.
+        for n in (0..300u16).step_by(3) {
+            let mut hash = [0; 32];
+            hash[..2].copy_from_slice(&n.to_be_bytes());
+            assert_eq!(held.remove(&RouterHash::new(hash)), Some(n));
+        }
+        assert_eq!(held.len(), 200);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let draw = held.sample(&mut env);
+            assert_eq!(draw.len(), 128);
+            let distinct: std::collections::HashSet<_> = draw.iter().collect();
+            assert_eq!(distinct.len(), 128);
+            for hash in draw {
+                let n = u16::from_be_bytes([hash.as_bytes()[0], hash.as_bytes()[1]]);
+                assert_eq!(held[&hash], n);
+                assert_ne!(n % 3, 0);
+                seen.insert(hash);
+            }
+        }
+        // Past 128 links, every link can be drawn, not only the first 128.
+        assert_eq!(seen.len(), 200);
+    }
 }

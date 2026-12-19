@@ -521,17 +521,13 @@ impl Paths {
                 client: self.owner != Owner::Router,
                 fixed: None,
             };
+            let sample = links.ports.sample(env);
             let candidates = if inbound && count == 1 && !opposite.is_empty() {
                 tunnels::select::one_hop_inbound(
                     &a.directory,
                     a.hash(),
                     env,
-                    links
-                        .ports
-                        .keys()
-                        .take(128)
-                        .copied()
-                        .filter(|h| !links.banned(*h, now)),
+                    sample.iter().copied().filter(|h| !links.banned(*h, now)),
                     &avoid,
                     |h| a.run.standing(&h, seconds, now).declined,
                 )
@@ -547,7 +543,7 @@ impl Paths {
                         avoid,
                         tunnels::select::Linked {
                             held: links.ports.len(),
-                            hashes: links.ports.keys().copied(),
+                            hashes: sample.iter().copied(),
                             usable: |h| {
                                 !links.banned(h, now) && !a.run.standing(&h, seconds, now).declined
                             },
