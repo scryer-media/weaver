@@ -29,7 +29,7 @@ use tokio::{
     task::JoinHandle,
 };
 use weaver_i2p_router::{
-    DestHash, Stream,
+    DestHash, Opened, Stream,
     address::{AddressHandle, Error, Listener, Options, RouterHandle, Shape},
     names::Names,
 };
@@ -263,7 +263,8 @@ impl TunnelProvider for BuiltInLeg {
         let stream = address
             .connect_hash(peer, 0)
             .await
-            .map_err(|error| refused(error, port))?;
+            .map_err(|error| refused(error, port))?
+            .stream;
         Ok(Box::new(Held {
             stream,
             _users: users,
@@ -297,17 +298,17 @@ impl I2pLeg for BuiltInLeg {
         let (address, users) = self.current().await.map_err(failed)?;
         let bytes = base64_decode(destination.as_base64())
             .map_err(|_| failed(Error::Name(weaver_i2p_router::names::Error::Invalid)))?;
-        let stream = address.connect(&bytes, 0).await.map_err(failed)?;
-        Ok(dialed(stream, users))
+        let opened = address.connect(&bytes, 0).await.map_err(failed)?;
+        Ok(dialed(opened, users))
     }
 
     async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
         let (address, users) = self.current().await.map_err(failed)?;
-        let stream = address
+        let opened = address
             .connect_hash(DestHash::new(hash.0), 0)
             .await
             .map_err(failed)?;
-        Ok(dialed(stream, users))
+        Ok(dialed(opened, users))
     }
 
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
@@ -355,13 +356,15 @@ impl InboundListener for Incoming {
     }
 
     async fn accept_identified(&self) -> Result<(Dialed, Option<PeerIdentity>), TunnelError> {
-        let (peer, stream) = self.listener.lock().await.accept().await.map_err(engine)?;
+        let (peer, opened) = self.listener.lock().await.accept().await.map_err(engine)?;
         let identity = PeerIdentity::I2p(DestinationHash(*peer.as_bytes()));
-        Ok((dialed(stream, self.users.clone()), Some(identity)))
+        Ok((dialed(opened, self.users.clone()), Some(identity)))
     }
 }
 
-fn dialed(stream: Stream, users: Arc<()>) -> Dialed {
+fn dialed(opened: Opened, users: Arc<()>) -> Dialed {
+    let Opened { stream, read_mark } = opened;
+    drop(read_mark);
     Dialed {
         stream: DialedStream::Tunnel(Box::new(Held {
             stream,

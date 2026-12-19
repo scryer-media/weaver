@@ -18,7 +18,7 @@ use weaver_i2p_proto::streaming::{self as wire, Local, MTU, Packet, Verifier};
 use zeroize::Zeroizing;
 
 use crate::{
-    DestHash, Env, Generation, Stream,
+    DestHash, Env, Generation,
     budget::{Budget, Charge, Class},
     worker::Workers,
 };
@@ -41,6 +41,7 @@ pub(crate) use dispatch::{measure_paths, measure_resends, observed_paths, observ
 use flow::{Kind, Prepared};
 pub(crate) use pacing::Path;
 use pipe::{Mail, Ready};
+pub use pipe::{Opened, ReadMark};
 use window::{Receive, SendWindow, WINDOW};
 
 const ACK_DELAY: Duration = Duration::from_millis(50);
@@ -264,12 +265,12 @@ impl Streams {
         }
     }
 
-    pub fn accept(&mut self) -> Option<(DestHash, Stream)> {
+    pub fn accept(&mut self) -> Option<(DestHash, Opened)> {
         let (_, id) = self.backlog.pop_first()?;
         let flow = self.flows.get_mut(&id)?;
         flow.backlog = None;
         self.ready.push(id);
-        Some((flow.peer, flow.mail.handle()))
+        Some((flow.peer, flow.mail.open()))
     }
 
     // The map retains its high-water capacity until the last stream
@@ -290,7 +291,7 @@ impl Streams {
         peer: Bytes,
         from_port: u16,
         to_port: u16,
-    ) -> Result<(u32, Stream)> {
+    ) -> Result<(u32, Opened)> {
         self.active()?;
         if self.unreported.len() >= self.limit {
             return Err(Error::Full);
@@ -299,7 +300,7 @@ impl Streams {
         let flow = self.allocate(env, verifier, from_port, to_port)?;
         self.reserve_meters()?;
         let id = flow.id;
-        let handle = flow.mail.handle();
+        let handle = flow.mail.open();
         #[cfg(test)]
         trace::opened(id);
         self.unreported.insert(id);

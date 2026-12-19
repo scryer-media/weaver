@@ -97,7 +97,13 @@ async fn revocation_closes_listener_and_discards_already_accepted_stream() {
     let (a, _b) = tokio::io::duplex(32);
     assert!(
         incoming
-            .try_send((DestHash::new([2; 32]), Box::new(a)))
+            .try_send((
+                DestHash::new([2; 32]),
+                Opened {
+                    stream: Box::new(a),
+                    read_mark: Default::default(),
+                }
+            ))
             .is_ok()
     );
     route.send_modify(|caps| caps.route = None);

@@ -58,4 +58,5 @@ pub use ports::{
         StoredRouter, TooLong, UnixSeconds,
     },
 };
+pub use streaming::{Opened, ReadMark};
 pub use weaver_i2p_proto::{DestHash, ROUTER_INFO_MAX, RouterHash};

@@ -276,8 +276,13 @@ async fn address_streams_carry_bytes_over_encrypted_packets() {
     let a = handle.open_address(Options::default()).await.unwrap();
     let b = handle.open_address(Options::default()).await.unwrap();
     let mut listener = b.listen().await.unwrap();
-    let mut outgoing = a.connect_hash(b.local().unwrap().1, 80).await.unwrap();
-    let (peer, mut incoming) = listener.accept().await.unwrap();
+    let mut outgoing = a
+        .connect_hash(b.local().unwrap().1, 80)
+        .await
+        .unwrap()
+        .stream;
+    let (peer, incoming) = listener.accept().await.unwrap();
+    let mut incoming = incoming.stream;
     assert_eq!(peer, a.local().unwrap().1);
     outgoing.write_all(b"test").await.unwrap();
     let mut got = [0; 4];
@@ -286,6 +291,74 @@ async fn address_streams_carry_bytes_over_encrypted_packets() {
     incoming.write_all(b"back").await.unwrap();
     outgoing.read_exact(&mut got).await.unwrap();
     assert_eq!(&got, b"back");
+    network.end_sessions();
+    a.closed().await;
+    b.closed().await;
+}
+
+#[tokio::test]
+async fn a_read_mark_holds_the_reader_and_does_not_keep_the_stream() {
+    use std::{
+        pin::pin,
+        sync::atomic::AtomicUsize,
+        task::{Context, Wake, Waker},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Counts the reader's wakes and passes each on to the test task.
+    #[derive(Default)]
+    struct Wakes(AtomicUsize, Mutex<Option<Waker>>);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            if let Some(task) = self.1.lock().unwrap().take() {
+                task.wake();
+            }
+        }
+    }
+
+    const BLOCK: usize = 16 * 1024;
+    let network = Network::new();
+    let handle = network.handle();
+    let a = handle.open_address(Options::default()).await.unwrap();
+    let b = handle.open_address(Options::default()).await.unwrap();
+    let mut listener = b.listen().await.unwrap();
+    let mut outgoing = a
+        .connect_hash(b.local().unwrap().1, 80)
+        .await
+        .unwrap()
+        .stream;
+    let (_, Opened { stream, read_mark }) = listener.accept().await.unwrap();
+    let mut incoming = stream;
+    read_mark.clone().set(BLOCK);
+
+    let wakes = Arc::new(Wakes::default());
+    let mut got = vec![0; BLOCK];
+    let read = {
+        let mut read = pin!(incoming.read(&mut got));
+        let waker = Waker::from(wakes.clone());
+        assert!(
+            read.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        outgoing.write_all(&[7; BLOCK]).await.unwrap();
+        outgoing.flush().await.unwrap();
+        std::future::poll_fn(|cx| {
+            *wakes.1.lock().unwrap() = Some(cx.waker().clone());
+            read.as_mut().poll(&mut Context::from_waker(&waker))
+        })
+        .await
+        .unwrap()
+    };
+    // Every packet below the mark arrived without waking the reader.
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(read, BLOCK);
+    assert!(got.iter().all(|&byte| byte == 7));
+
+    drop(incoming);
+    read_mark.set(1);
+    assert_eq!(outgoing.read(&mut got).await.unwrap(), 0);
     network.end_sessions();
     a.closed().await;
     b.closed().await;

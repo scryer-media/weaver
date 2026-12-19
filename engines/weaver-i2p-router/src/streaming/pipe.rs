@@ -8,7 +8,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io::{self, ErrorKind},
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     task::{Context, Poll, Waker},
 };
 
@@ -18,13 +18,17 @@ use tokio::{
     sync::Notify,
 };
 
-use super::window::send_bytes;
+use super::{MTU, window::send_bytes};
 use crate::{
     BoxFuture, Stream,
     budget::{Budget, Charge, Class, Error},
 };
 
 pub(super) const CHUNKS: usize = 32;
+// The most bytes the receive queue holds: every chunk a full packet. A
+// higher read mark could never be met by bytes; with smaller chunks the
+// full queue wakes the reader instead.
+pub(super) const MOST_QUEUED: usize = CHUNKS * MTU;
 
 pub(super) struct Chunk {
     pub bytes: Bytes,
@@ -123,9 +127,41 @@ pub(super) struct Buffers {
     wait: Option<Permit>,
     error: Option<ErrorKind>,
     retired: bool,
+    // Bytes in `incoming`, the bytes a read waits for, and the space the
+    // parked read has.
+    queued: usize,
+    pub mark: usize,
+    room: usize,
 }
 
 impl Buffers {
+    pub fn push(&mut self, chunk: Chunk) {
+        self.queued += chunk.bytes.len();
+        self.incoming.push_back(chunk);
+    }
+
+    fn clear_incoming(&mut self) {
+        self.incoming.clear();
+        self.queued = 0;
+    }
+
+    // A read with `room` bytes of space waits while the open stream has
+    // fewer than the mark queued and space for another chunk.
+    fn holds(&self, room: usize) -> bool {
+        self.error.is_none()
+            && !self.eof
+            && self.queued < self.mark.min(room)
+            && self.incoming.len() < CHUNKS
+    }
+
+    // The parked reader, once the queue no longer holds its read.
+    pub fn readable(&mut self) -> Option<Waker> {
+        if self.holds(self.room) {
+            return None;
+        }
+        self.reader.take()
+    }
+
     fn writable(&mut self, cx: &Context<'_>) -> Poll<io::Result<()>> {
         if let Some(error) = self.error {
             return Poll::Ready(Err(error.into()));
@@ -156,13 +192,32 @@ impl Mail {
             id,
             budget,
             ready,
-            buffers: Mutex::default(),
+            buffers: Mutex::new(Buffers {
+                mark: 1,
+                ..Buffers::default()
+            }),
             _charge: charge,
         }))
     }
 
-    pub fn handle(self: &Arc<Self>) -> Stream {
-        Box::new(Handle { mail: self.clone() })
+    /// Holds reads until `bytes` are queued, the queue is full, or the
+    /// stream ends or fails. The mark is at least 1 and at most
+    /// [`MOST_QUEUED`]. A lower mark wakes a reader it no longer holds.
+    pub fn set_read_mark(&self, bytes: usize) {
+        let mut io = self.lock();
+        io.mark = bytes.clamp(1, MOST_QUEUED);
+        let reader = io.readable();
+        drop(io);
+        if let Some(reader) = reader {
+            reader.wake();
+        }
+    }
+
+    pub fn open(self: &Arc<Self>) -> Opened {
+        Opened {
+            stream: Box::new(Handle { mail: self.clone() }),
+            read_mark: ReadMark(Arc::downgrade(self)),
+        }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Buffers> {
@@ -177,7 +232,7 @@ impl Mail {
         io.eof = true;
         io.outgoing.clear();
         if error.is_some() {
-            io.incoming.clear();
+            io.clear_incoming();
         }
         let waking = [io.reader.take(), io.writer.take()];
         self.ready.remove(self.id);
@@ -194,6 +249,28 @@ impl Mail {
     }
 }
 
+/// A new stream and the handle that sets its read mark.
+pub struct Opened {
+    pub stream: Stream,
+    pub read_mark: ReadMark,
+}
+
+/// Sets the read mark of one stream from outside its reader. It does not
+/// keep the stream open; once the stream is gone, [`ReadMark::set`] does
+/// nothing. The default handle belongs to no stream.
+#[derive(Clone, Default)]
+pub struct ReadMark(Weak<Mail>);
+
+impl ReadMark {
+    /// Wakes the stream's reader only once `bytes` are buffered, the
+    /// buffer is full, or the stream ends or fails.
+    pub fn set(&self, bytes: usize) {
+        if let Some(mail) = self.0.upgrade() {
+            mail.set_read_mark(bytes);
+        }
+    }
+}
+
 type Permit = BoxFuture<'static, Result<Charge, Error>>;
 
 struct Handle {
@@ -205,7 +282,7 @@ impl Drop for Handle {
         let mut io = self.mail.lock();
         io.dropped = true;
         io.wait = None;
-        io.incoming.clear();
+        io.clear_incoming();
         self.mail.schedule(&io);
     }
 }
@@ -221,13 +298,20 @@ impl AsyncRead for Handle {
             return Poll::Ready(Err(error.into()));
         }
         let before = into.remaining();
+        if io.holds(before) {
+            io.room = before;
+            io.reader = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
         while into.remaining() > 0 {
             let Some(front) = io.incoming.front_mut() else {
                 break;
             };
             let n = into.remaining().min(front.bytes.len());
             into.put_slice(&front.bytes.split_to(n));
-            if front.bytes.is_empty() {
+            let drained = front.bytes.is_empty();
+            io.queued -= n;
+            if drained {
                 io.incoming.pop_front();
                 self.mail.schedule(&io);
             }
@@ -241,6 +325,7 @@ impl AsyncRead for Handle {
             }
             return Poll::Ready(Ok(()));
         }
+        io.room = before;
         io.reader = Some(cx.waker().clone());
         Poll::Pending
     }

@@ -76,7 +76,7 @@ impl Fixture {
             _handle,
         }
     }
-    async fn dial(&mut self, peer: DestHash) -> oneshot::Receiver<Result<Stream>> {
+    async fn dial(&mut self, peer: DestHash) -> oneshot::Receiver<Result<Opened>> {
         let (reply, rx) = oneshot::channel();
         self.pump
             .command(

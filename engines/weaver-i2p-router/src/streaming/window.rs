@@ -189,7 +189,7 @@ impl Receive {
                     .fetch_sub(Self::cost(&segment.chunk.bytes), Ordering::Relaxed);
             }
             if !segment.chunk.bytes.is_empty() && !app.dropped {
-                app.incoming.push_back(segment.chunk);
+                app.push(segment.chunk);
             }
             if segment.close {
                 app.eof = true;
@@ -199,8 +199,10 @@ impl Receive {
         let full = app.incoming.len() == CHUNKS;
         let changed = full != self.blocked;
         self.blocked = full;
+        // The reader wakes once its read mark is met, the queue is full
+        // or the stream ended. A reset wakes it through retire.
         if self.next != before {
-            let reader = app.reader.take();
+            let reader = app.readable();
             drop(app);
             if let Some(reader) = reader {
                 reader.wake();
@@ -1125,5 +1127,191 @@ mod tests {
         assert_eq!(tx.window, window / 2);
         assert_eq!(tx.fast_count, 0);
         assert_eq!(tx.deadline(now), Some(now + tx.rto));
+    }
+
+    mod read_mark {
+        use std::{
+            io::ErrorKind,
+            pin::Pin,
+            task::{Context, Poll, Wake, Waker},
+        };
+
+        use tokio::io::{AsyncRead, ReadBuf};
+
+        use super::*;
+
+        #[derive(Default)]
+        struct Wakes(AtomicUsize);
+
+        impl Wake for Wakes {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        impl Wakes {
+            fn count(&self) -> usize {
+                self.0.load(Ordering::Relaxed)
+            }
+        }
+
+        /// Reads into `room` bytes once, with `wakes` as the waker.
+        fn read(
+            stream: &mut crate::Stream,
+            wakes: &Arc<Wakes>,
+            room: usize,
+        ) -> Poll<std::io::Result<Vec<u8>>> {
+            let waker = Waker::from(wakes.clone());
+            let mut bytes = vec![0; room];
+            let mut into = ReadBuf::new(&mut bytes);
+            Pin::new(stream)
+                .poll_read(&mut Context::from_waker(&waker), &mut into)
+                .map_ok(|()| into.filled().to_vec())
+        }
+
+        struct Reader {
+            budget: Budget,
+            rx: Receive,
+            mail: Arc<Mail>,
+            stream: crate::Stream,
+            wakes: Arc<Wakes>,
+            seq: u32,
+        }
+
+        impl Reader {
+            fn new(mark: usize) -> Self {
+                let budget = Budget::new(64).unwrap();
+                let rx = Receive::new(&budget, Arc::default()).unwrap();
+                let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
+                mail.set_read_mark(mark);
+                let stream = mail.open().stream;
+                Self {
+                    budget,
+                    rx,
+                    mail,
+                    stream,
+                    wakes: Arc::default(),
+                    seq: 0,
+                }
+            }
+
+            fn read(&mut self, room: usize) -> Poll<std::io::Result<Vec<u8>>> {
+                read(&mut self.stream, &self.wakes, room)
+            }
+
+            fn arrive(&mut self, packet: Packet) {
+                self.rx.insert(&packet, &self.budget).unwrap();
+                self.rx.deliver(&self.mail);
+                self.seq += 1;
+            }
+
+            fn data(&mut self, size: usize) {
+                self.arrive(data(self.seq, size));
+            }
+        }
+
+        const BLOCK: usize = 16 * 1024;
+        const MTU: usize = weaver_i2p_proto::streaming::MTU;
+
+        #[test]
+        fn full_packets_wake_the_reader_once_when_the_mark_is_crossed() {
+            let mut reader = Reader::new(BLOCK);
+            assert!(reader.read(BLOCK).is_pending());
+            let crossing = BLOCK.div_ceil(MTU);
+            for n in 1..=crossing {
+                reader.data(MTU);
+                assert_eq!(reader.wakes.count(), usize::from(n == crossing), "{n}");
+            }
+            assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.len() == BLOCK));
+        }
+
+        #[test]
+        fn a_mark_of_one_wakes_the_reader_for_every_packet() {
+            let mut reader = Reader::new(1);
+            for n in 1..=CHUNKS + 3 {
+                assert!(reader.read(BLOCK).is_pending());
+                reader.data(MTU);
+                assert_eq!(reader.wakes.count(), n);
+                assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.len() == MTU));
+            }
+        }
+
+        #[test]
+        fn a_full_queue_of_small_packets_wakes_the_reader_below_the_mark() {
+            let mut reader = Reader::new(BLOCK);
+            assert!(reader.read(BLOCK).is_pending());
+            for n in 1..=CHUNKS {
+                reader.data(1);
+                assert_eq!(reader.wakes.count(), usize::from(n == CHUNKS), "{n}");
+            }
+            assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.len() == CHUNKS));
+            assert!(reader.read(BLOCK).is_pending());
+        }
+
+        #[test]
+        fn a_close_below_the_mark_wakes_once_and_delivers_then_ends() {
+            let mut reader = Reader::new(BLOCK);
+            assert!(reader.read(BLOCK).is_pending());
+            reader.data(100);
+            assert_eq!(reader.wakes.count(), 0);
+            let seq = reader.seq;
+            reader.arrive(Packet {
+                seq,
+                close: true,
+                ..Packet::default()
+            });
+            assert_eq!(reader.wakes.count(), 1);
+            assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.len() == 100));
+            assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.is_empty()));
+            assert_eq!(reader.wakes.count(), 1);
+        }
+
+        #[test]
+        fn a_reset_below_the_mark_wakes_at_once_with_the_error() {
+            let mut reader = Reader::new(BLOCK);
+            assert!(reader.read(BLOCK).is_pending());
+            reader.data(100);
+            assert_eq!(reader.wakes.count(), 0);
+            reader.mail.retire(Some(ErrorKind::ConnectionReset));
+            assert_eq!(reader.wakes.count(), 1);
+            assert!(matches!(
+                reader.read(BLOCK),
+                Poll::Ready(Err(e)) if e.kind() == ErrorKind::ConnectionReset
+            ));
+        }
+
+        #[test]
+        fn lowering_the_mark_below_the_queue_wakes_and_delivers_it() {
+            let mut reader = Reader::new(BLOCK);
+            assert!(reader.read(BLOCK).is_pending());
+            for _ in 0..3 {
+                reader.data(MTU);
+            }
+            assert_eq!(reader.wakes.count(), 0);
+            reader.mail.set_read_mark(3 * MTU + 1);
+            assert_eq!(reader.wakes.count(), 0);
+            reader.mail.set_read_mark(2 * MTU);
+            assert_eq!(reader.wakes.count(), 1);
+            assert!(matches!(reader.read(BLOCK), Poll::Ready(Ok(b)) if b.len() == 3 * MTU));
+        }
+
+        #[test]
+        fn a_read_with_less_room_than_the_mark_waits_only_for_its_room() {
+            let mut reader = Reader::new(BLOCK);
+            assert!(reader.read(4).is_pending());
+            reader.data(3);
+            assert_eq!(reader.wakes.count(), 0);
+            reader.data(3);
+            assert_eq!(reader.wakes.count(), 1);
+            assert!(matches!(reader.read(4), Poll::Ready(Ok(b)) if b.len() == 4));
+        }
+
+        #[test]
+        fn the_mark_is_bounded_by_what_the_queue_holds() {
+            let reader = Reader::new(usize::MAX);
+            assert_eq!(reader.mail.lock().mark, crate::streaming::pipe::MOST_QUEUED);
+            reader.mail.set_read_mark(0);
+            assert_eq!(reader.mail.lock().mark, 1);
+        }
     }
 }

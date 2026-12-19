@@ -161,7 +161,7 @@ fn private_native_origin() {
                 };
                 client.set_nodelay(true).unwrap();
                 assert_eq!(client.read_u8().await.unwrap(), b'+');
-                let stream = address.connect_hash(hash, 0).await.unwrap();
+                let stream = address.connect_hash(hash, 0).await.unwrap().stream;
                 client
                     .write_all(if parallel { b"P" } else { b"+" })
                     .await

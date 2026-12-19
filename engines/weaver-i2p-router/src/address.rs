@@ -6,7 +6,7 @@
 //! Closing the router end invalidates even already queued accept results.
 
 use crate::{
-    Capabilities, DestHash, Generation, Stream,
+    Capabilities, DestHash, Generation, Opened,
     budget::{Budget, Charge, Class},
     names,
 };
@@ -132,10 +132,10 @@ pub(crate) enum Command {
     Connect {
         peer: DestHash,
         port: u16,
-        reply: oneshot::Sender<Result<Stream>>,
+        reply: oneshot::Sender<Result<Opened>>,
     },
     Listen {
-        incoming: mpsc::Sender<(DestHash, Stream)>,
+        incoming: mpsc::Sender<(DestHash, Opened)>,
         reply: oneshot::Sender<Result<()>>,
     },
 }
@@ -159,7 +159,7 @@ pub struct AddressHandle {
 
 pub struct Listener {
     owner: AddressHandle,
-    incoming: mpsc::Receiver<(DestHash, Stream)>,
+    incoming: mpsc::Receiver<(DestHash, Opened)>,
 }
 
 fn admission<T>(error: mpsc::error::TrySendError<T>) -> Error {
@@ -282,7 +282,7 @@ impl AddressHandle {
             value=rx=>{self.check()?;value.map_err(|_|Error::Down)?},
         }
     }
-    pub async fn connect_hash(&self, peer: DestHash, port: u16) -> Result<Stream> {
+    pub async fn connect_hash(&self, peer: DestHash, port: u16) -> Result<Opened> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
         self.tx
@@ -293,7 +293,7 @@ impl AddressHandle {
             _=tokio::time::sleep(DIAL_TIMEOUT)=>Err(Error::Unreachable),
         }
     }
-    pub async fn connect(&self, destination: &[u8], port: u16) -> Result<Stream> {
+    pub async fn connect(&self, destination: &[u8], port: u16) -> Result<Opened> {
         self.connect_hash(names::destination(destination)?, port)
             .await
     }
@@ -313,7 +313,7 @@ impl AddressHandle {
 }
 
 impl Listener {
-    pub async fn accept(&mut self) -> Result<(DestHash, Stream)> {
+    pub async fn accept(&mut self) -> Result<(DestHash, Opened)> {
         tokio::select! {
             biased;
             _=self.owner.closed()=>Err(Error::Down),

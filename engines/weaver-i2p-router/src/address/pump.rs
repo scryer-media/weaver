@@ -130,13 +130,13 @@ pub(super) struct Pump<E> {
     outbound: watch::Receiver<Arc<Offer>>,
     attached: Arc<[TunnelId]>,
     endpoint: Endpoint,
-    incoming: Option<mpsc::Sender<(DestHash, Stream)>>,
+    incoming: Option<mpsc::Sender<(DestHash, Opened)>>,
     listening: watch::Sender<bool>,
     waiting: HashMap<DestHash, Vec<Dial>>,
     refresh: HashMap<DestHash, Refresh>,
     deferred: usize,
     queued: usize,
-    connecting: HashMap<u32, (Stream, Dial)>,
+    connecting: HashMap<u32, (Opened, Dial)>,
     wake: Option<Instant>,
     leases: watch::Receiver<LeaseState>,
     renewal: Option<Instant>,
@@ -150,7 +150,7 @@ pub(super) struct Pump<E> {
 struct Dial {
     until: Instant,
     port: u16,
-    reply: oneshot::Sender<Result<Stream>>,
+    reply: oneshot::Sender<Result<Opened>>,
 }
 
 fn seconds(env: &impl Env) -> Result<u32> {

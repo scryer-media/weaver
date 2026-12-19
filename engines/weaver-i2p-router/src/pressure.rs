@@ -524,7 +524,7 @@ async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool(
             let tx = a.connect_hash(b.local().unwrap().1, port).await.unwrap();
             let (remote, rx) = listener.accept().await.unwrap();
             assert_eq!(remote, a.local().unwrap().1);
-            channels.push((tx, rx));
+            channels.push((tx.stream, rx.stream));
         }
         owners.extend([a, b]);
     }

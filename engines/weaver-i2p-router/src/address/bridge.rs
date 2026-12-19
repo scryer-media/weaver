@@ -21,10 +21,10 @@ pub enum Operation {
     Connect {
         peer: [u8; 32],
         port: u16,
-        reply: oneshot::Sender<Result<Stream>>,
+        reply: oneshot::Sender<Result<Opened>>,
     },
     Listen {
-        incoming: mpsc::Sender<(DestHash, Stream)>,
+        incoming: mpsc::Sender<(DestHash, Opened)>,
         reply: oneshot::Sender<Result<()>>,
     },
 }

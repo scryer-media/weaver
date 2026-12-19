@@ -271,7 +271,7 @@ async fn forward(mut session: Session, address: &AddressHandle, state: &Controls
                 None=>return,
                 Some(Operation::Connect{peer,port,reply})=>{
                     let stream=address.connect_hash(DestHash::new(peer),port).await;
-                    let _=reply.send(stream.map(|s|Box::new(s) as linked::Stream).map_err(error));
+                    let _=reply.send(stream.map(|s|linked::Opened{stream:Box::new(s.stream),read_mark:Default::default()}).map_err(error));
                 }
                 Some(Operation::Listen{incoming,reply})=>{
                     match address.listen().await {
@@ -292,7 +292,7 @@ async fn forward(mut session: Session, address: &AddressHandle, state: &Controls
 
 async fn accept(
     mut listener: address::Listener,
-    incoming: mpsc::Sender<(linked::DestHash, linked::Stream)>,
+    incoming: mpsc::Sender<(linked::DestHash, linked::Opened)>,
     listening: watch::Sender<HashSet<[u8; 32]>>,
     hash: [u8; 32],
 ) {
@@ -303,7 +303,13 @@ async fn accept(
         };
         let Ok((peer, stream)) = accepted else { break };
         if incoming
-            .send((linked::DestHash::new(*peer.as_bytes()), Box::new(stream)))
+            .send((
+                linked::DestHash::new(*peer.as_bytes()),
+                linked::Opened {
+                    stream: Box::new(stream.stream),
+                    read_mark: Default::default(),
+                },
+            ))
             .await
             .is_err()
         {

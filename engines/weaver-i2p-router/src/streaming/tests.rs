@@ -7,7 +7,10 @@ use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
-use crate::sim::{SimEnv, Simulation};
+use crate::{
+    Stream,
+    sim::{SimEnv, Simulation},
+};
 
 mod termination;
 
@@ -76,15 +79,17 @@ impl Pair {
 
     async fn connect(&mut self) -> (Stream, Stream) {
         self.b.listen(8080).unwrap();
-        let (id, mut left) = self
+        let (id, left) = self
             .a
             .open(&mut self.env, self.remote.clone(), 3211, 8080)
             .unwrap();
+        let mut left = left.stream;
         assert!(!self.a.is_established(id).unwrap());
         assert_eq!(self.a.completed(), None);
         assert!(once(left.write(b"blocked")).is_pending());
         assert!(forward(&mut self.env, &mut self.a, &mut self.b).await);
         let (peer, right) = self.b.accept().unwrap();
+        let right = right.stream;
         assert_eq!(peer, self.a.local.hash());
         assert!(forward(&mut self.env, &mut self.b, &mut self.a).await);
         assert!(self.a.is_established(id).unwrap());
@@ -1386,10 +1391,11 @@ async fn holes_are_nacked_and_duplicates_never_reach_the_reader() {
 #[tokio::test]
 async fn lost_syn_retries_on_deadline_and_missing_listener_returns_signed_reset() {
     let mut pair = Pair::new();
-    let (id, mut left) = pair
+    let (id, left) = pair
         .a
         .open(&mut pair.env, pair.remote.clone(), 0, 0)
         .unwrap();
+    let mut left = left.stream;
     let lost = pair.a.output(&pair.env).await.unwrap().unwrap();
     assert!(pair.a.output(&pair.env).await.unwrap().is_none());
     pair.sim
@@ -1584,4 +1590,70 @@ async fn session_peer_is_checked_and_revoke_unblocks_io_returning_all_charges() 
     assert!(matches!(once(right.read_u8()), Poll::Ready(Err(_))));
     drop((left, right));
     assert_eq!(pair.budget.used(Class::Streams), 0);
+}
+
+#[derive(Default)]
+struct Wakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn a_reader_below_its_mark_holds_back_neither_acks_nor_the_sender() {
+    const BLOCK: usize = 16 * 1024;
+    const SENT: u8 = 4;
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    pair.b
+        .flows
+        .values()
+        .next()
+        .unwrap()
+        .mail
+        .set_read_mark(BLOCK);
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut buf = vec![0; BLOCK];
+    let mut read = std::pin::pin!(right.read(&mut buf));
+    assert!(
+        read.as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    let through = |pair: &Pair| pair.b.flows.values().next().unwrap().rx.ack(false).0;
+    let start = through(&pair).unwrap();
+    for n in 0..SENT {
+        left.write_all(&[n; MTU]).await.unwrap();
+        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    }
+    let end = start + u32::from(SENT);
+    assert_eq!(through(&pair), Some(end));
+
+    pair.sim.advance(ACK_DELAY);
+    let mut acked = None;
+    while let Some(out) = pair.b.output(&pair.env).await.unwrap() {
+        let packet = Decoded::standalone(&out.data, pair.b.local.hash(), pair.a.local.hash(), 1)
+            .unwrap()
+            .received
+            .packet;
+        // Not choked: the queue is far from full.
+        assert_ne!(packet.delay, Some(60_001));
+        acked = acked.max(packet.ack);
+        let peer = pair.b.local.hash();
+        pair.a.input(&mut pair.env, peer, out.data).await.unwrap();
+    }
+    assert_eq!(acked, Some(end));
+    assert!(pair.a.flows.values().next().unwrap().tx.empty());
+    assert_eq!(wakes.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(
+        read.as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    left.write_all(&[SENT; MTU]).await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    assert_eq!(through(&pair), Some(end + 1));
 }
