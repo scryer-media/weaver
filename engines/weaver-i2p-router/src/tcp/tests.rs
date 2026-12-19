@@ -260,16 +260,11 @@ async fn handshake_records_and_revocation() {
     let proof = crate::directory::Verified::parse(remote.clone(), wall(&env).unwrap()).unwrap();
     let dial = proof.for_dial();
     assert_eq!(proof.wire().as_ptr(), dial.wire().as_ptr());
-    let (out, inbound) = tokio::join!(client.connect_verified(&env, &dial, start), async {
-        listener
-            .accept(&env)
-            .await
-            .unwrap()
-            .establish(&env, response)
-            .await
-    });
-    let mut out = out.unwrap();
-    let mut inbound = inbound.unwrap();
+    let (mut out, mut inbound) =
+        tokio::try_join!(client.connect_verified(&env, &dial, start), async {
+            listener.accept(&env).await?.establish(&env, response).await
+        })
+        .unwrap();
     assert_eq!(out.peer(), server.hash());
     assert_eq!(inbound.peer(), client.hash());
     let used = server.shared.budget.used(Class::Links);
@@ -378,15 +373,11 @@ async fn a_frame_copied_onto_the_stream_is_delivered_once_and_ends_the_link() {
     let (start, response) = (Entropy::draw(&mut env), Entropy::draw(&mut env));
     let proof = crate::directory::Verified::parse(remote, wall(&env).unwrap()).unwrap();
     let dial = proof.for_dial();
-    let (out, inbound) = tokio::join!(client.connect_verified(&env, &dial, start), async {
-        listener
-            .accept(&env)
-            .await
-            .unwrap()
-            .establish(&env, response)
-            .await
-    });
-    let (mut out, mut inbound) = (out.unwrap(), inbound.unwrap());
+    let (mut out, mut inbound) =
+        tokio::try_join!(client.connect_verified(&env, &dial, start), async {
+            listener.accept(&env).await?.establish(&env, response).await
+        })
+        .unwrap();
     out.receive(&env, |_| ()).await.unwrap();
     one.duplicate_writes(1);
     out.queue(&[Block::DateTime(1_800_000_000)]).unwrap();

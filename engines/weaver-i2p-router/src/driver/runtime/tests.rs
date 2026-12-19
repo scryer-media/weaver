@@ -681,16 +681,15 @@ async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() 
     let listener = other.listen().await.unwrap();
     let start = Entropy::draw(&mut clock);
     let response = Entropy::draw(&mut clock);
-    let (outbound, inbound) = tokio::join!(active.tcp.connect(&clock, signed, start), async {
-        listener
-            .accept(&clock)
-            .await
-            .unwrap()
-            .establish(&clock, response)
-            .await
-    });
-    let mut outbound = outbound.unwrap();
-    let mut inbound = inbound.unwrap();
+    let (mut outbound, mut inbound) =
+        tokio::try_join!(active.tcp.connect(&clock, signed, start), async {
+            listener
+                .accept(&clock)
+                .await?
+                .establish(&clock, response)
+                .await
+        })
+        .unwrap();
     let port = Port::new(&active, outbound.peer(), None).unwrap();
     let mut own = port.for_class(Priority::Own);
     let mut transit = port.for_class(Priority::Transit);

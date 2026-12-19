@@ -273,17 +273,18 @@ async fn client_only_stays_hidden_on_a_forwarded_route_and_sends_outbound() {
         )
         .await
         .unwrap();
-    client
-        .directory()
-        .restore(published(&sim, &right, 2))
-        .unwrap();
+    let peer = published(&sim, &right, 2);
+    assert_eq!(peer.hash(), server.hash());
+    client.directory().restore(peer).unwrap();
     let first = Entropy::draw(&mut a);
     let reply = Entropy::draw(&mut b);
-    let (out, incoming) = tokio::join!(client.connect(&a, server.hash(), first), async {
-        server.accept(&b).await.unwrap().establish(&b, reply).await
-    });
-    let mut out = out.unwrap();
-    let mut incoming = incoming.unwrap();
+    // A dial that fails before it reaches the listener ends the join
+    // instead of leaving the accept waiting for a connection.
+    let (mut out, mut incoming) =
+        tokio::try_join!(client.connect(&a, server.hash(), first), async {
+            Ok(server.accept(&b).await?.establish(&b, reply).await?)
+        })
+        .unwrap();
     // Inspect the signed record actually received by the other peer.
     let record = &incoming.confirmed_record.as_ref().unwrap().0;
     assert_eq!(record.hash(), client.hash());
@@ -345,11 +346,11 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     client.directory().restore(peer).unwrap();
     let first = Entropy::draw(&mut a);
     let reply = Entropy::draw(&mut b);
-    let (out, incoming) = tokio::join!(client.connect(&a, server.hash(), first), async {
-        server.accept(&b).await.unwrap().establish(&b, reply).await
-    });
-    let mut out = out.unwrap();
-    let mut incoming = incoming.unwrap();
+    let (mut out, mut incoming) =
+        tokio::try_join!(client.connect(&a, server.hash(), first), async {
+            Ok(server.accept(&b).await?.establish(&b, reply).await?)
+        })
+        .unwrap();
     assert_eq!(incoming.peer(), client.hash());
     assert_eq!(out.peer(), server.hash());
     let server_hub = server.relay().unwrap().2.unwrap();
