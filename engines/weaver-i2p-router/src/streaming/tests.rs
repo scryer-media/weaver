@@ -1044,7 +1044,10 @@ fn a_timeout_answered_by_data_sent_before_it_restores_the_window() {
     let head = tx.next;
     let window = fill(&pair, &mut tx, sent);
     let at = tx.deadline(sent).unwrap();
-    assert_eq!(tx.retransmit(at).unwrap().unwrap().data, numbered(&pair, head).data);
+    assert_eq!(
+        tx.retransmit(at).unwrap().unwrap().data,
+        numbered(&pair, head).data
+    );
     assert!(!tx.room(at));
     // The peer held one ACK for the whole flight; it lands after the resend.
     let answer = at + Duration::from_millis(100);
@@ -1069,23 +1072,32 @@ fn a_real_loss_still_collapses_the_window_and_keeps_the_backoff() {
         let last = tx.next - 1;
         let at = tx.deadline(now).unwrap();
         let prior = tx.rto;
-        assert_eq!(tx.retransmit(at).unwrap().unwrap().data, numbered(&pair, head).data);
+        assert_eq!(
+            tx.retransmit(at).unwrap().unwrap().data,
+            numbered(&pair, head).data
+        );
         let backed = tx.rto;
         assert_eq!(backed, prior * 2);
         let answer = at + Duration::from_millis(100);
         if reported {
             // A report sent before the resend arrived names the head
             // missing, so a later ACK covering it is the resend's.
-            tx.acknowledge(&ack_through(head + 4, vec![head]), at + Duration::from_millis(10))
-                .unwrap();
+            tx.acknowledge(
+                &ack_through(head + 4, vec![head]),
+                at + Duration::from_millis(10),
+            )
+            .unwrap();
             tx.acknowledge(&ack_through(last, vec![]), answer).unwrap();
             assert!(tx.empty());
         } else {
             // The whole flight was lost: the answer covers the resend only.
             tx.acknowledge(&ack_through(head, vec![]), answer).unwrap();
             while tx.retransmit(answer).unwrap().is_some() {}
-            tx.acknowledge(&ack_through(last, vec![]), answer + Duration::from_millis(100))
-                .unwrap();
+            tx.acknowledge(
+                &ack_through(last, vec![]),
+                answer + Duration::from_millis(100),
+            )
+            .unwrap();
             assert!(tx.empty());
         }
         assert!(fill(&pair, &mut tx, answer + Duration::from_millis(100)) < window);
