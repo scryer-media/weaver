@@ -437,6 +437,7 @@ impl Paths {
                     opposite,
                     &occupied,
                     |h| a.run.standing(&h, seconds, now).declined,
+                    self.owner != Owner::Router,
                 )
             } else {
                 tunnels::select::choose_avoiding(
@@ -455,6 +456,7 @@ impl Paths {
                         } else {
                             tunnels::select::Direction::Outbound
                         },
+                        client: self.owner != Owner::Router,
                     },
                 )
             };

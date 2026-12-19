@@ -76,6 +76,7 @@ pub fn choose<'a, S: Into<Standing>>(
             occupied: &HashSet::new(),
             cooling: |_| false,
             direction: Direction::Any,
+            client: false,
         },
     )
 }
@@ -91,8 +92,10 @@ pub(crate) fn one_hop_inbound<'a>(
     opposite: &[RouterHash],
     occupied: &HashSet<RouterHash>,
     declined: impl Fn(RouterHash) -> bool,
+    client: bool,
 ) -> Result<Vec<&'a Verified>> {
     let now = wall(env)?;
+    let cutoff = dir.hop_cutoff();
     let mut choice = None;
     let mut best = (true, true, true, true);
     let mut seen = 0;
@@ -104,11 +107,14 @@ pub(crate) fn one_hop_inbound<'a>(
         let rank = (
             declined(hash),
             opposite.contains(&hash),
-            peer.constrained(now),
+            peer.constrained(now, client),
             occupied.contains(&hash),
         );
         // The gateway is where senders arrive: it publishes IPv4.
-        if rank > best || !eligible(peer, now) || peer.transports().published & Transports::V4 == 0
+        if rank > best
+            || !eligible(peer, now)
+            || peer.published_ms() < cutoff
+            || peer.transports().published & Transports::V4 == 0
         {
             continue;
         }
@@ -129,6 +135,9 @@ pub(crate) struct Avoid<'a, F> {
     pub occupied: &'a HashSet<RouterHash>,
     pub cooling: F,
     pub direction: Direction,
+    /// A client tunnel: D routers count as constrained, as i2pd's
+    /// `IsHighCongestion(true)`.
+    pub client: bool,
 }
 
 /// Which end of a path is ours. A path is in delivery order either way.
@@ -195,12 +204,14 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         occupied,
         cooling,
         direction,
+        client,
     }: Avoid<'_, impl Fn(RouterHash) -> bool>,
 ) -> Result<Vec<&'a Verified>> {
     if !(1..=HOPS).contains(&count) || count > dir.len() || dir.len() > MAX_PEERS {
         return Err(Error::Path);
     }
     let now = wall(env)?;
+    let cutoff = dir.hop_cutoff();
     let sample = dir.len().min(128);
     let _scratch = budget.charge(
         Class::Control,
@@ -218,13 +229,13 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         };
         let peer = dir.at(i);
         let hash = peer.hash();
-        if hash != local && !cooling(hash) {
+        if hash != local && !cooling(hash) && peer.published_ms() >= cutoff {
             let standing: Standing = profile(hash).into();
             let rank = if standing.declined {
                 DECLINED
             } else if opposite.contains(&hash) {
                 SHARED
-            } else if peer.constrained(now) {
+            } else if peer.constrained(now, client) {
                 CONSTRAINED
             } else if count == 1 && occupied.contains(&hash) {
                 tier(standing.profile).max(OCCUPIED)
@@ -503,6 +514,7 @@ pub(crate) mod tests {
                 &opposite,
                 &HashSet::new(),
                 |_| false,
+                false,
             )
             .map(|path| path[0].hash())
         };
@@ -520,9 +532,13 @@ pub(crate) mod tests {
         let free = peer(2, &["198.51.100.1"], b"", b"XR");
         let severe = peer(3, &["203.0.113.1"], b"", b"XER");
         let limited = peer(4, &["198.18.0.1"], b"", b"KR");
-        assert!(severe.constrained(NOW));
-        assert!(!severe.constrained(NOW + 15 * 60 * 1000));
-        assert!(limited.constrained(NOW + 15 * 60 * 1000));
+        assert!(severe.constrained(NOW, false));
+        assert!(!severe.constrained(NOW + 15 * 60 * 1000, false));
+        assert!(limited.constrained(NOW + 15 * 60 * 1000, false));
+        // A D router is congested for client tunnels only, as i2pd.
+        let moderate = peer(5, &["198.19.0.1"], b"", b"XDR");
+        assert!(moderate.constrained(NOW, true));
+        assert!(!moderate.constrained(NOW, false));
         let (a, b, c, d) = (busy.hash(), free.hash(), severe.hash(), limited.hash());
         for record in [busy, free, severe, limited] {
             dir.direct(record).unwrap();
@@ -548,6 +564,7 @@ pub(crate) mod tests {
                     occupied: &occupied,
                     cooling: |h| blocked.contains(&h),
                     direction: Direction::Any,
+                    client: false,
                 },
             )
             .unwrap()[0]
@@ -566,6 +583,7 @@ pub(crate) mod tests {
                 &[],
                 &occupied,
                 |_| false,
+                false,
             )
             .unwrap();
             assert_eq!(path[0].hash(), expected);
@@ -593,6 +611,7 @@ pub(crate) mod tests {
                     occupied: &HashSet::new(),
                     cooling: |_| false,
                     direction: Direction::Any,
+                    client: false,
                 },
             )
             .map(|peers| peers.into_iter().map(Verified::hash).collect::<Vec<_>>())
@@ -633,6 +652,7 @@ pub(crate) mod tests {
                     occupied: &HashSet::new(),
                     cooling: |hash| blocked.contains(&hash),
                     direction: Direction::Any,
+                    client: false,
                 },
             )
             .map(|path| [path[0].hash(), path[1].hash()])
@@ -835,6 +855,7 @@ pub(crate) mod tests {
                         occupied: &HashSet::new(),
                         cooling: |_| false,
                         direction,
+                        client: false,
                     },
                 )
                 .ok()
@@ -911,6 +932,7 @@ pub(crate) mod tests {
                 &[RouterHash::new([9; 32])],
                 &HashSet::new(),
                 |_| false,
+                false,
             )
             .unwrap();
             assert!(!hidden(path[0]));

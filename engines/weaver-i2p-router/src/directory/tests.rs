@@ -426,3 +426,53 @@ fn a_floodfill_publishes_ipv4_or_is_introduced_on_ipv4_and_publishes_ipv6() {
     };
     assert!(!at(&[keyless], b"Xf"));
 }
+
+#[test]
+fn the_selection_window_narrows_with_size_after_an_hour_and_keeps_90_routers_and_5_floodfills() {
+    let mut dir = Directory::new(Budget::configured(64).unwrap()).unwrap();
+    let hour = 3_600_000;
+    let minute = 60_000;
+    let start = 40 * 24 * hour;
+    // 130 routers: 85 published two hours before the start, 45 from twenty
+    // hours before, a minute apart. The last six are floodfills.
+    let mut floodfills = Vec::new();
+    for seed in 0..130u8 {
+        let ms = if seed < 85 {
+            start - 2 * hour
+        } else {
+            start - 20 * hour - u64::from(seed - 85) * minute
+        };
+        let record = if seed >= 124 {
+            floodfill_at(seed, ms, start)
+        } else {
+            signed(seed, ms, b"XR", &[])
+        };
+        if seed >= 124 {
+            floodfills.push(record.hash());
+        }
+        assert!(dir.direct(record).unwrap());
+    }
+    // Within the first hour the window is NETWORK_AGE_SECS.
+    dir.age(start);
+    assert_eq!(dir.hop_cutoff(), start - NETWORK_AGE_SECS * 1000);
+    assert_eq!(dir.0.window.floodfills_ms, start - NETWORK_AGE_SECS * 1000);
+    // Past an hour it narrows to 1.5 h + 25.5 h x 90 / 130, about 19 h,
+    // but stops at the 90th newest router and the 5th newest floodfill.
+    let now = start + hour + 1000;
+    dir.age(now);
+    let span = (WINDOW_MIN_SECS + (NETWORK_AGE_SECS - WINDOW_MIN_SECS) * 90 / 130) * 1000;
+    assert!(now - span > start - 20 * hour);
+    assert_eq!(dir.hop_cutoff(), start - 20 * hour - 4 * minute);
+    assert_eq!(dir.0.window.floodfills_ms, start - 20 * hour - 43 * minute);
+    // Lookups lead with the five floodfills in the window; the sixth, still
+    // current, fills only what they cannot.
+    let five = dir.closest(&[7; 32], UnixSeconds(now / 1000), 5).unwrap();
+    assert_eq!(five.len(), 5);
+    assert!(!five.contains(&floodfills[5]));
+    let six = dir.closest(&[7; 32], UnixSeconds(now / 1000), 6).unwrap();
+    assert_eq!(six[..5], five[..]);
+    assert_eq!(six[5], floodfills[5]);
+    // Not again within the minute.
+    dir.age(now + 59_000);
+    assert_eq!(dir.hop_cutoff(), start - 20 * hour - 4 * minute);
+}
