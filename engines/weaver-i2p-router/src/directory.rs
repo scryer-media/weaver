@@ -479,15 +479,28 @@ pub(crate) const CACHE_ROUTERS: usize = 5_000;
 const WANTED: usize = 64;
 const SWEEP: usize = 64;
 
+/// A full record held in memory, for the router in `slot`.
+struct Held {
+    slot: u32,
+    record: Verified,
+    // None occupies one of the maximum-size slots charged with the indices.
+    bytes: Option<Arc<Charge>>,
+    // Used since the clock hand last passed.
+    referenced: AtomicBool,
+}
+
+// No record held.
+const NOT_HELD: u32 = u32::MAX;
+
 /// One router a slot, one column a field. A removed router's slot is
 /// reused; a free slot holds no record and no charge. An occupied slot
-/// holds its record only while it is cached.
+/// holds its record only while it is cached, in `cache`.
 #[derive(Default)]
 struct Columns {
     hash: Vec<RouterHash>,
-    record: Vec<Option<Verified>>,
-    // Used since the clock hand last passed.
-    referenced: Vec<AtomicBool>,
+    // The slot's place in `cache`, or NOT_HELD.
+    held: Vec<u32>,
+    cache: Vec<Held>,
     generation: Vec<u32>,
     published_ms: Vec<u64>,
     // Admission order, in memory only. A newer record of the same router
@@ -500,8 +513,6 @@ struct Columns {
     // The transport the last outbound link to this router came up on, in
     // memory only. A newer record of the same router keeps it.
     worked: Vec<Option<Transport>>,
-    // None occupies one of the maximum-size slots charged with the indices.
-    bytes: Vec<Option<Arc<Charge>>>,
     // None for a router that cannot be a hop.
     tier: Vec<Option<Tier>>,
     free: Vec<u32>,
@@ -512,11 +523,9 @@ struct Columns {
 /// its place in `live`, and an entry in each age index and floodfill set
 /// it can be in.
 pub(crate) const ROW_BYTES: usize = size_of::<RouterHash>()
-    + size_of::<Option<Verified>>()
     + 3 * size_of::<u64>()
-    + 3 * size_of::<u32>()
+    + 4 * size_of::<u32>()
     + 4
-    + size_of::<Option<Arc<Charge>>>()
     + crate::recovery::ENTRY_BYTES
     + size_of::<Option<Tier>>()
     + (size_of::<(RouterHash, u32)>() + 1) * 8 / 7
@@ -533,8 +542,7 @@ impl Columns {
         }
         let index = self.hash.len() as u32;
         self.hash.push(hash);
-        self.record.push(None);
-        self.referenced.push(AtomicBool::new(false));
+        self.held.push(NOT_HELD);
         self.generation.push(0);
         self.published_ms.push(0);
         self.admitted.push(0);
@@ -542,26 +550,54 @@ impl Columns {
         self.flags.push(0);
         self.kind.push(Kind::Restored);
         self.worked.push(None);
-        self.bytes.push(None);
         self.tier.push(None);
         index
     }
 
-    fn close(&mut self, index: u32) -> (Option<Verified>, Option<Arc<Charge>>) {
+    fn close(&mut self, index: u32) {
         let i = index as usize;
-        let record = self.record[i].take();
-        let bytes = self.bytes[i].take();
+        self.release(index);
         self.generation[i] = self.generation[i].wrapping_add(1);
         self.flags[i] = 0;
         self.worked[i] = None;
         self.free.push(index);
-        (record, bytes)
+    }
+
+    fn held(&self, index: u32) -> Option<&Held> {
+        self.cache.get(self.held[index as usize] as usize)
+    }
+
+    fn hold(&mut self, index: u32, record: Verified, bytes: Option<Arc<Charge>>) {
+        self.release(index);
+        self.held[index as usize] = self.cache.len() as u32;
+        self.cache.push(Held {
+            slot: index,
+            record,
+            bytes,
+            referenced: AtomicBool::new(true),
+        });
+    }
+
+    // Drops the slot's record from memory, if held.
+    fn release(&mut self, index: u32) {
+        let at = std::mem::replace(&mut self.held[index as usize], NOT_HELD);
+        if at == NOT_HELD {
+            return;
+        }
+        self.cache.swap_remove(at as usize);
+        if let Some(moved) = self.cache.get(at as usize) {
+            self.held[moved.slot as usize] = at;
+        }
     }
 
     // A record that cannot have been evicted: changed since the last
     // checkpoint, slot-backed, or held by an address directory.
     fn record(&self, index: u32) -> &Verified {
-        self.record[index as usize].as_ref().expect("pinned record")
+        &self.held(index).expect("pinned record").record
+    }
+
+    fn bytes(&self, index: u32) -> Option<&Arc<Charge>> {
+        self.held(index)?.bytes.as_ref()
     }
 
     fn has(&self, index: u32, flag: u8) -> bool {
@@ -604,9 +640,8 @@ struct Records {
     live: Vec<u32>,
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
-    // The full records held, the most held before evicting, and where the
-    // clock hand stands.
-    cached: usize,
+    // The most full records held before evicting, and where the clock hand
+    // stands in the cache.
     cache_limit: usize,
     hand: usize,
     // Present routers whose records are wanted back from the store.
@@ -680,7 +715,6 @@ impl Records {
             taken: Vec::new(),
             taken_removed: Vec::new(),
             checkpoint: CHECKPOINT_ROUTERS,
-            cached: 0,
             cache_limit: if owner.is_some() {
                 limit
             } else {
@@ -702,11 +736,10 @@ impl Records {
     // The record of an occupied slot. An evicted one is asked back from
     // the store, and is there from a later turn.
     fn cached(&self, index: u32) -> Option<&Verified> {
-        let i = index as usize;
-        match &self.columns.record[i] {
-            Some(record) => {
-                self.columns.referenced[i].store(true, Ordering::Relaxed);
-                Some(record)
+        match self.columns.held(index) {
+            Some(held) => {
+                held.referenced.store(true, Ordering::Relaxed);
+                Some(&held.record)
             }
             None => {
                 self.want(index);
@@ -728,13 +761,13 @@ impl Records {
 
     // A record can leave memory once the store holds this version of it,
     // no checkpoint is writing it, and its bytes were charged on their own.
-    fn evictable(&self, index: u32) -> bool {
-        let i = index as usize;
-        self.columns.record[i].is_some()
-            && self.columns.has(index, PERSISTED)
+    fn evictable(&self, held: &Held) -> bool {
+        let i = held.slot as usize;
+        self.columns.has(held.slot, PERSISTED)
             && self.columns.kind[i] != Kind::Address
             && !self.dirty.contains(&self.columns.hash[i])
-            && self.columns.bytes[i]
+            && held
+                .bytes
                 .as_ref()
                 .is_some_and(|c| Arc::strong_count(c) == 1)
     }
@@ -744,21 +777,20 @@ impl Records {
     // constant; a cache of only pinned records stays over the limit, and
     // the budget still bounds it.
     fn evict(&mut self) {
-        let len = self.columns.hash.len();
-        while self.cached > self.cache_limit && len > 0 {
+        while self.columns.cache.len() > self.cache_limit {
             let mut evicted = false;
             for _ in 0..SWEEP {
-                let index = self.hand as u32;
-                self.hand = (self.hand + 1) % len;
-                if !self.evictable(index) {
+                let len = self.columns.cache.len();
+                self.hand %= len;
+                let held = &self.columns.cache[self.hand];
+                let slot = held.slot;
+                if !self.evictable(held) || held.referenced.swap(false, Ordering::Relaxed) {
+                    self.hand += 1;
                     continue;
                 }
-                if self.columns.referenced[index as usize].swap(false, Ordering::Relaxed) {
-                    continue;
-                }
-                self.columns.record[index as usize] = None;
-                self.columns.bytes[index as usize] = None;
-                self.cached -= 1;
+                // The last record takes this place, and the hand looks at
+                // it next.
+                self.columns.release(slot);
                 evicted = true;
                 break;
             }
@@ -773,7 +805,7 @@ impl Records {
         let i = slot.index as usize;
         let c = &self.columns;
         if c.generation.get(i) != Some(&slot.generation)
-            || c.record[i].is_some()
+            || c.held(slot.index).is_some()
             || c.hash[i] != record.hash
             || c.published_ms[i] != record.published_ms
             || !self.slots.contains_key(&record.hash)
@@ -786,10 +818,8 @@ impl Records {
         else {
             return;
         };
-        self.columns.bytes[i] = Some(Arc::new(charge));
-        self.columns.record[i] = Some(record);
-        self.columns.referenced[i].store(true, Ordering::Relaxed);
-        self.cached += 1;
+        self.columns
+            .hold(slot.index, record, Some(Arc::new(charge)));
         self.evict();
     }
 
@@ -800,7 +830,8 @@ impl Records {
             .drain(..take)
             .filter(|slot| {
                 let i = slot.index as usize;
-                self.columns.generation[i] == slot.generation && self.columns.record[i].is_none()
+                self.columns.generation[i] == slot.generation
+                    && self.columns.held(slot.index).is_none()
             })
             .map(|slot| (slot, self.columns.hash[slot.index as usize]))
             .collect()
@@ -1005,10 +1036,7 @@ impl Records {
                 self.remove_floodfill(List::Current, slot);
             }
         }
-        let (record, _bytes) = self.columns.close(slot);
-        if record.is_some() {
-            self.cached -= 1;
-        }
+        self.columns.close(slot);
         self.oldest.remove(&(published_ms, hash));
         self.occupied.remove(&(published_ms, hash));
         self.live.swap_remove(position);
@@ -1092,8 +1120,9 @@ impl Records {
             // Test the eligible victim, which may follow a protected peer.
             // A pinned row cannot release bytes, so rotate a working slot.
             if pressured
-                && self.columns.bytes[self.slots[&id] as usize]
-                    .as_ref()
+                && self
+                    .columns
+                    .bytes(self.slots[&id])
                     .is_some_and(|c| Arc::strong_count(c) > 1)
             {
                 let Some(next) = victim(&self.occupied) else {
@@ -1145,9 +1174,7 @@ impl Records {
         c.admitted[i] = admitted;
         c.worked[i] = worked;
         c.kind[i] = Kind::of(source);
-        c.bytes[i] = charge;
-        c.record[i] = Some(record);
-        c.referenced[i].store(true, Ordering::Relaxed);
+        c.hold(slot, record, charge);
         c.flags[i] = 0;
         c.set(slot, FLOODFILL, c.record(slot).floodfill);
         c.set(slot, DIRECT_FLOODFILL, direct_floodfill);
@@ -1164,7 +1191,6 @@ impl Records {
             self.history.attach(slot, carried);
         }
         self.set_tier(slot, hop.then(|| tier.unwrap_or(Tier::Unknown)));
-        self.cached += 1;
         self.evict();
         Ok(true)
     }
@@ -1347,7 +1373,7 @@ impl Directory {
         self.0
             .live
             .iter()
-            .filter_map(|&s| self.0.columns.record[s as usize].as_ref())
+            .filter_map(|&s| self.0.columns.held(s).map(|h| &h.record))
     }
     /// The hop-capable routers of a tier, by slot.
     pub(crate) fn tier(&self, tier: Tier) -> &Bits {
@@ -1367,7 +1393,7 @@ impl Directory {
     /// The full records held in memory.
     #[cfg(test)]
     pub(crate) fn cached(&self) -> usize {
-        self.0.cached
+        self.0.columns.cache.len()
     }
     #[cfg(test)]
     pub(crate) fn set_cache_limit(&mut self, limit: usize) {
@@ -1552,7 +1578,7 @@ impl Directory {
         let mut held = Vec::with_capacity(self.0.taken.len());
         for hash in &self.0.taken {
             if let Some(&slot) = self.0.slots.get(hash)
-                && let Some(charge) = &self.0.columns.bytes[slot as usize]
+                && let Some(charge) = self.0.columns.bytes(slot)
             {
                 held.push(charge.clone());
             }
@@ -1610,11 +1636,11 @@ impl Directory {
         // A record is pinned while its write is in flight, so one still
         // present is still in memory to be written again.
         let (slots, columns) = (&self.0.slots, &self.0.columns);
-        self.0.dirty.extend(written.into_iter().filter(|h| {
-            slots
-                .get(h)
-                .is_some_and(|&s| columns.record[s as usize].is_some())
-        }));
+        self.0.dirty.extend(
+            written
+                .into_iter()
+                .filter(|h| slots.get(h).is_some_and(|&s| columns.held(s).is_some())),
+        );
         for hash in removed {
             if let Some(&slot) = self.0.slots.get(&hash) {
                 // A failed deletion may have left the original durable.
@@ -1628,7 +1654,6 @@ impl Directory {
     pub(crate) fn clear(&mut self) {
         self.0.slots.clear();
         self.0.columns = Columns::default();
-        self.0.cached = 0;
         self.0.hand = 0;
         self.0
             .wanted
