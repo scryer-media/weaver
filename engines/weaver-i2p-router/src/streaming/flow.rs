@@ -7,6 +7,14 @@ use super::*;
 /// How long a selective ACK waits before it is repeated, doubling once.
 pub(super) const GAP_REPEAT: Duration = Duration::from_millis(500);
 
+/// How long an open stream with nothing to send may hear nothing before
+/// it asks the peer for an ACK: Java's inactivity timeout
+/// (ConnectionOptions.java:143-144). A sender that gave up sends no
+/// RESET from i2pd (Streaming.cpp:1429-1443), and from Java only after
+/// it was sent data (Connection.java:786), so a reader would otherwise
+/// wait for `IDLE`.
+pub(super) const QUIET: Duration = Duration::from_secs(90);
+
 pub(super) enum Expiry {
     Reject(crate::events::ResetCause),
     Remove(StreamEnd),
@@ -189,6 +197,7 @@ impl Flow {
             self.tx.acknowledge(&packet, now)?;
             self.admit(&packet, budget)?
         };
+        self.probe_owed |= !packet.payload.is_empty();
         let advanced = self.rx.deliver(&self.mail);
         if !had_gap || advanced {
             self.gap_repeats = 0;
@@ -268,6 +277,11 @@ impl Flow {
         {
             packet.close = true;
             (Kind::Control, None)
+        } else if self.probe_at(&app).is_some_and(|at| at <= now) {
+            // Java's inactivity action (Connection.java:1333-1337): an
+            // empty packet the peer must acknowledge. A peer that stays
+            // silent is given up on through the resend limit, as data is.
+            (Kind::Control, None)
         } else if self.ack.is_some_and(|at| at <= now) {
             packet.seq = 0;
             (Kind::Ack, None)
@@ -281,6 +295,11 @@ impl Flow {
             return Ok(None);
         }
         self.table_retry = None;
+        if matches!(kind, Kind::Control) && !packet.syn && !packet.close {
+            // Probe once per silence: its answer refreshes `idle`, which
+            // must still end a stream neither side uses.
+            self.probe_owed = false;
+        }
         if packet.seq == u32::MAX {
             return Err(Error::Sequence);
         }
@@ -362,9 +381,33 @@ impl Flow {
         }
     }
 
+    /// When an open stream with nothing to send or in flight asks the
+    /// peer for an ACK, once the peer has sent data: `QUIET` after it last
+    /// sent or heard a sequenced packet, and not before a choke from the
+    /// peer ends.
+    fn probe_at(&self, app: &pipe::Buffers) -> Option<Instant> {
+        (self.probe_owed
+            && self.remote != 0
+            && !self.rx.closed
+            && !self.rx.blocked
+            && !self.tx.finished
+            && self.tx.empty()
+            && app.outgoing.is_empty()
+            && !app.shutdown
+            && !app.dropped)
+            .then(|| {
+                let quiet = self.idle - (IDLE - QUIET);
+                self.tx
+                    .paused_until()
+                    .map_or(quiet, |until| until.max(quiet))
+            })
+    }
+
     pub(super) fn due(&self, tx: Option<Instant>) -> Option<Instant> {
+        let probe = self.probe_at(&self.mail.lock());
         [
             tx,
+            probe,
             self.ack,
             self.resume_at,
             self.backlog.map(|(at, _)| at + BACKLOG_AGE),

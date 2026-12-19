@@ -847,6 +847,11 @@ impl SendWindow {
         self.count == 0
     }
 
+    /// The end of the peer's choke, while one holds new packets.
+    pub fn paused_until(&self) -> Option<Instant> {
+        self.pause
+    }
+
     /// Charge the slot table before a packet is remembered. False when
     /// the budget refuses it.
     pub fn reserve(&mut self, budget: &Budget) -> bool {

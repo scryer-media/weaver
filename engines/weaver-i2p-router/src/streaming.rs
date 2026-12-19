@@ -211,6 +211,8 @@ struct Flow {
     backlog: Option<(Instant, u32)>,
     linger: Option<Instant>,
     idle: Instant,
+    // The peer sent data since this stream last asked it for an ACK.
+    probe_owed: bool,
     // When our first SYN went out, until the peer answers.
     syn_at: Option<Instant>,
     // When to ask again for the slot table the budget refused.
@@ -626,6 +628,7 @@ impl Streams {
             backlog: None,
             linger: None,
             idle: env.now() + IDLE,
+            probe_owed: false,
             syn_at: None,
             table_retry: None,
             held: None,

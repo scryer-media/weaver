@@ -1718,6 +1718,91 @@ async fn a_peer_that_stops_acknowledging_is_given_up_on_without_spinning() {
 }
 
 #[tokio::test]
+async fn a_reader_whose_sender_goes_silent_asks_for_an_ack_and_times_out_before_idle() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    right.write_all(b"partial").await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    let heard = pair.env.now();
+    let mut got = [0; 7];
+    left.read_exact(&mut got).await.unwrap();
+    // The sender gives up without a RESET, as i2pd does, and hears nothing.
+    let mut sent = 0;
+    for turn in 0.. {
+        assert!(turn < 64, "the stream spins");
+        while pair.a.output(&pair.env).await.unwrap().is_some() {
+            if pair.env.now() >= heard + flow::QUIET {
+                sent += 1;
+            }
+        }
+        if let Poll::Ready(read) = once(left.read_u8()) {
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::TimedOut);
+            break;
+        }
+        let now = pair.env.now();
+        let at = pair
+            .a
+            .next_deadline()
+            .expect("a timer while data was heard");
+        assert!(at > now);
+        if now < heard + flow::QUIET {
+            // Only the delayed ACK comes before the probe.
+            assert!(at <= heard + flow::QUIET);
+        }
+        pair.sim.advance(at - now);
+    }
+    // The probe, then ten resends: ended well before `IDLE`.
+    assert_eq!(sent, 11);
+    assert!(pair.env.now() - heard <= flow::QUIET + window::MAX_BACKOFF * 10);
+    assert!(pair.env.now() - heard < IDLE);
+}
+
+#[tokio::test]
+async fn an_answered_probe_is_sent_once_and_idle_still_ends_an_unused_stream() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    right.write_all(b"partial").await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    let heard = pair.env.now();
+    let mut got = [0; 7];
+    left.read_exact(&mut got).await.unwrap();
+    let mut probes = 0;
+    for turn in 0.. {
+        assert!(turn < 64, "the streams spin");
+        loop {
+            let mut moved = false;
+            while forward(&mut pair.env, &mut pair.a, &mut pair.b).await {
+                moved = true;
+                if pair.env.now() >= heard + flow::QUIET {
+                    probes += 1;
+                }
+            }
+            while forward(&mut pair.env, &mut pair.b, &mut pair.a).await {
+                moved = true;
+            }
+            if !moved {
+                break;
+            }
+        }
+        if let Poll::Ready(read) = once(left.read_u8()) {
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::TimedOut);
+            break;
+        }
+        let now = pair.env.now();
+        let at = [pair.a.next_deadline(), pair.b.next_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+            .expect("an open stream keeps its idle timer");
+        assert!(at > now);
+        pair.sim.advance(at - now);
+    }
+    // The answer keeps the stream open; nothing used it, so it idles out.
+    assert_eq!(probes, 1);
+    assert!(pair.env.now() >= heard + flow::QUIET + IDLE);
+}
+
+#[tokio::test]
 async fn lost_syn_retries_on_deadline_and_missing_listener_returns_signed_reset() {
     let mut pair = Pair::new();
     let (id, left) = pair
