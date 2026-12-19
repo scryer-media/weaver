@@ -406,12 +406,7 @@ impl Responder {
         wire: &[u8],
         now_secs: u64,
     ) -> Result<(Self, Plain)> {
-        let mut state = initial(
-            suite,
-            &shared.public,
-            &remote_ephemeral,
-            shared.dh.clone(),
-        )?;
+        let mut state = initial(suite, &shared.public, &remote_ephemeral, shared.dh.clone())?;
         let mut rest = &wire[32..];
         let kem = if let Some((algorithm, size, _)) = suite.kem() {
             Some((algorithm, read(&mut state, &mut rest, size + 16)?))

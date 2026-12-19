@@ -58,6 +58,8 @@ impl MlKemKey {
 mod tests {
     use super::*;
 
+    mod nist;
+
     #[test]
     fn all_parameter_sets_round_trip_and_reject_malformed_lengths() {
         for (suite, public_len, ciphertext_len) in [
