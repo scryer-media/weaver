@@ -281,6 +281,9 @@ async fn collect_components(
 
         let dirs = ConfiguredDirs::current(config).await;
         components.push(collect_host(Some(disk_space.as_ref()), &dirs).await);
+        components.push(router_events(
+            &weaver_server_core::proxies::network_metrics::i2p::events::EVENTS,
+        ));
 
         components.extend(collect_log_files().await);
         components.extend(collect_config_files(&dirs.data).await);
@@ -688,6 +691,20 @@ where
 }
 
 const SERVICE_LOG_FILE: &str = "service-log.txt";
+
+// The built-in router's last events, oldest first, one per line with its
+// Unix time in milliseconds. An event names no router, destination or
+// tunnel; the file is sanitized with the rest.
+fn router_events(
+    events: &weaver_server_core::proxies::network_metrics::i2p::events::Events,
+) -> Component {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for (wall_ms, event) in events.recent() {
+        let _ = writeln!(text, "{wall_ms} {event:?}");
+    }
+    Component::text("i2p-router-events.txt", text)
+}
 
 // One output file and the root fields that fill it.
 struct GraphqlComponent {
