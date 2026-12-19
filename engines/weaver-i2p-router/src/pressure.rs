@@ -542,8 +542,10 @@ async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool(
         }
         // Cross the first LeaseSet's expiry with live streams. Keep the
         // packet clock independent of the simulated wall-clock steps.
+        // The router's clock moves past the longest reseed back-off, so a
+        // pass is due in every cycle.
         network.advance_wall(300);
-        sim.advance(Duration::from_secs(300));
+        sim.advance(Duration::from_secs(1800));
         let renew = futures::future::join_all(
             owners
                 .iter()

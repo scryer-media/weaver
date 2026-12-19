@@ -159,15 +159,17 @@ async fn reseed_waits(age_ms: u64, passes: usize) -> Vec<Duration> {
 
 #[tokio::test]
 async fn a_reseed_that_adds_no_current_record_backs_off_until_one_does() {
-    // Two-day-old records are kept but are not current: each pass waits
-    // twice as long as the one before, up to thirty minutes.
-    let waits = reseed_waits(2 * 86_400_000, 8).await;
-    let expected = [30, 60, 120, 240, 480, 960, 1800, 1800];
+    // Two-day-old records are kept but are not current: no pass waits less
+    // than five minutes, and each waits twice as long as the one before,
+    // up to thirty minutes.
+    let waits = reseed_waits(2 * 86_400_000, 5).await;
+    let expected = [300, 600, 1200, 1800, 1800];
     assert_eq!(waits, expected.map(Duration::from_secs));
     // A pass that adds current records waits the usual five minutes and
-    // starts the back-off over; the same records again add nothing.
-    let expected = [300, 30, 60, 120];
-    assert_eq!(reseed_waits(0, 4).await, expected.map(Duration::from_secs));
+    // starts the back-off over; the same records again add nothing and
+    // never ask sooner than that.
+    let expected = [300, 300, 600, 1200, 1800, 1800];
+    assert_eq!(reseed_waits(0, 6).await, expected.map(Duration::from_secs));
 }
 
 /// What a seed attempt does once the directory holds sixty dialable

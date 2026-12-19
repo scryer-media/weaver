@@ -103,6 +103,8 @@ pub(crate) struct Active<'a> {
 struct Retry {
     at: Option<Instant>,
     failures: u8,
+    /// Passes in a row that imported but added no current record.
+    idle_passes: u8,
     complete: bool,
 }
 
@@ -111,6 +113,13 @@ impl Retry {
         let backoff = Duration::from_secs((30u64 << self.failures.min(6)).min(1800));
         self.at = now.checked_add(backoff);
         self.failures = self.failures.saturating_add(1);
+    }
+    /// A pass that added no current record waits the ordinary 300 s, then
+    /// twice as long after each such pass in a row, at most 1800 s.
+    fn idle(&mut self, now: Instant) {
+        let backoff = Duration::from_secs((300u64 << self.idle_passes.min(3)).min(1800));
+        self.at = now.checked_add(backoff);
+        self.idle_passes = self.idle_passes.saturating_add(1);
     }
 }
 
@@ -549,10 +558,11 @@ impl<'a> Active<'a> {
                 ..Default::default()
             };
         } else {
-            // A pass that adds no current record is not progress: the
-            // sources are asked again on the failure back-off.
+            // A pass that adds no current record is not progress: it never
+            // asks the sources sooner than a productive pass would, and
+            // each such pass in a row waits longer.
             self.retry.complete = true;
-            self.retry.failed(env.now());
+            self.retry.idle(env.now());
         }
         self.progress.imported(
             added,
