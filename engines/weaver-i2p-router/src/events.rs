@@ -6,7 +6,12 @@
 //! destination or tunnel: at most a direction, a transport, a position, a
 //! count or a duration. Paths that run per packet emit nothing; they count.
 
-pub use crate::{driver::IssueReason, recovery::Decline};
+pub use crate::{
+    budget::Class,
+    driver::IssueReason,
+    driver::metrics::{Discard, FirstFragment, Ssu2Discard},
+    recovery::Decline,
+};
 pub use weaver_i2p_proto::termination::Termination;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +20,39 @@ pub enum Event {
     Link(Link),
     NetDb(NetDb),
     Build(Build),
+    Garlic(Garlic),
+    Inbound(Inbound),
+    Lease(LeaseSet),
+    Tunnel(Tunnel),
+    Budget(Budget),
+}
+
+/// Events held by a part of the router that has no env at hand, until its
+/// owner hands them to [`Env::emit`](crate::Env::emit). It keeps at most
+/// [`Outbox::LIMIT`]; past that it drops the newest, so an owner that
+/// never flushes costs a fixed few hundred bytes.
+#[derive(Default)]
+pub(crate) struct Outbox(Vec<Event>);
+
+impl Outbox {
+    pub(crate) const LIMIT: usize = 64;
+
+    pub(crate) fn emit(&mut self, event: Event) {
+        if self.0.len() < Self::LIMIT {
+            self.0.push(event)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.0)
+    }
+
+    pub(crate) fn flush(&mut self, env: &impl crate::Env) {
+        for event in self.0.drain(..) {
+            env.emit(&event)
+        }
+    }
 }
 
 // ---- reseed --------------------------------------------------------------
@@ -348,6 +386,159 @@ pub enum Built {
     Unanswered,
 }
 
+// ---- garlic sessions ----------------------------------------------------
+
+/// Which end began a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Local,
+    Remote,
+}
+
+/// How far a session had come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionPhase {
+    /// Our new-session message is out, unanswered.
+    Opening,
+    /// A peer's new-session message is held, not yet answered.
+    Answering,
+    Active,
+}
+
+/// The life of one end-to-end session. A message the router could not
+/// open is counted, not emitted: its causes arrive in
+/// [`Inbound::Discarded`] as `NoSession`, `SessionFailed` and `Replayed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Garlic {
+    /// A handshake began: our new-session message went out, or a peer's
+    /// opened.
+    Opened { by: Side },
+    /// The handshake finished. `ms` runs from its first message to the
+    /// session's first key, at the router's one-second clock.
+    Established { by: Side, ms: u32 },
+    /// A send on a session silent past its inactivity limit opened a new
+    /// session instead.
+    Restarted,
+    /// A session's timer ran out.
+    Expired { phase: SessionPhase },
+    /// A session could not go on: it ran out of tags or key ids, or a
+    /// new tag collided with another session's, which ends it.
+    Exhausted,
+    /// The peer ended the session.
+    Terminated,
+    /// A session was ended to make room for another.
+    Displaced,
+}
+
+// ---- inbound data: bounded-rate deltas --------------------------------------
+
+/// What arrived since the last report, sent at most once per report
+/// interval and only for counts that moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inbound {
+    /// Stream messages delivered to addresses.
+    Delivered { bytes: u64 },
+    Discarded {
+        reason: Discard,
+        messages: u32,
+        bytes: u64,
+    },
+    /// Partial tunnel messages that expired, by first fragment.
+    FragmentExpired { first: FirstFragment, count: u32 },
+    /// Partial SSU2 messages dropped.
+    Ssu2Dropped { reason: Ssu2Discard, count: u32 },
+    /// Bytes that arrived on inbound tunnels kept only to drain after
+    /// their replacement.
+    Drained { bytes: u64 },
+}
+
+// ---- lease sets -------------------------------------------------------------
+
+/// Why our lease set went out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// A new set of inbound tunnels, or the destination's first.
+    Paths,
+    /// The previous store was not acknowledged.
+    Unconfirmed,
+    /// A verification lookup did not find it.
+    VerifyFailed,
+}
+
+/// Where a peer's lease set came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseSource {
+    /// Carried in the peer's own garlic.
+    Garlic,
+    /// A floodfill answered our lookup.
+    Lookup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseSet {
+    Published {
+        trigger: Trigger,
+    },
+    /// A floodfill acknowledged the store, `ms` after it went out.
+    Confirmed {
+        ms: u32,
+    },
+    Unconfirmed,
+    /// A floodfill not sent the store returned it, `ms` after the store
+    /// went out.
+    Verified {
+        ms: u32,
+    },
+    VerifyFailed,
+    /// A peer's lease set was learned or replaced.
+    PeerUpdated {
+        source: LeaseSource,
+    },
+}
+
+// ---- tunnel life ------------------------------------------------------------
+
+/// Why a built tunnel left service before its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// It failed its tests.
+    TestFailed,
+    /// A newer tunnel replaced it.
+    Surplus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tunnel {
+    /// A test came back over a pair of tunnels.
+    TestPassed,
+    /// A tunnel's test went unanswered once; a second miss fails it.
+    TestMissed { direction: Direction },
+    /// A tunnel was taken out of service. An inbound one may go on
+    /// receiving until its stated end; `draining` says so.
+    Removed {
+        direction: Direction,
+        reason: Removal,
+        draining: bool,
+    },
+    /// A built tunnel reached its end.
+    Expired { direction: Direction },
+}
+
+// ---- memory budget ----------------------------------------------------------
+
+/// Refusals since the last report, sent like [`Inbound`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Budget {
+    /// A class refused a charge after a report interval with none.
+    Exhausted {
+        class: Class,
+    },
+    Refused {
+        class: Class,
+        count: u32,
+    },
+}
+
 // ---- label sets ----------------------------------------------------------
 
 /// A closed set of label values. `VALUES` lists every value once, in id
@@ -379,6 +570,21 @@ fieldless! {
     Direction => [Inbound, Outbound];
     Pool => [Exploratory, Client];
     Pass => [Imported, Failed];
+    Side => [Local, Remote];
+    SessionPhase => [Opening, Answering, Active];
+    Trigger => [Paths, Unconfirmed, VerifyFailed];
+    LeaseSource => [Garlic, Lookup];
+    Removal => [TestFailed, Surplus];
+    Class => [Control, Links, Streams, Sessions, Reassembly, Directory, Relay];
+    Discard => [
+        Malformed, Expired, UnknownTunnel, EndedTunnel, NotForUs, NoSession, SessionFailed,
+        Replayed, UnknownSender, LeaseSet, Unexpected, Reply, Build, Busy, Stopped,
+    ];
+    FirstFragment => [
+        Missing, Garlic, Data, DeliveryStatus, DatabaseStore, DatabaseLookup,
+        DatabaseSearchReply, TunnelBuild, TunnelData, TunnelGateway, Other,
+    ];
+    Ssu2Discard => [Expired, Displaced, Memory, Invalid];
     Decline => [Probabilistic, Transient, Bandwidth, Critical];
     IssueReason => [
         UnknownSource, RouteDown, Name, NoSuchName, NoAddress, LookupTimedOut, NotValidated,
@@ -565,6 +771,19 @@ mod tests {
         dense::<Termination>();
         dense::<LinkError>();
         dense::<Near>();
+        dense::<Side>();
+        dense::<SessionPhase>();
+        dense::<Trigger>();
+        dense::<LeaseSource>();
+        dense::<Removal>();
+        dense::<Class>();
+        dense::<Discard>();
+        dense::<FirstFragment>();
+        dense::<Ssu2Discard>();
+        assert_eq!(Discard::VALUES, &Discard::ALL);
+        assert_eq!(FirstFragment::VALUES, &FirstFragment::ALL);
+        assert_eq!(Ssu2Discard::VALUES, &Ssu2Discard::ALL);
+        assert_eq!(Class::VALUES, &Class::ALL);
         assert_eq!(Termination::Unknown(200).id(), Termination::Unknown(0).id());
     }
 }

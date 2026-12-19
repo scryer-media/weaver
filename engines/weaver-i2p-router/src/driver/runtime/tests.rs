@@ -59,7 +59,12 @@ impl Clock {
                 Event::Link(Link::Dialing { .. } | Link::Ended { .. })
                 | Event::Reseed(_)
                 | Event::NetDb(_)
-                | Event::Build(_) => None,
+                | Event::Build(_)
+                | Event::Garlic(_)
+                | Event::Inbound(_)
+                | Event::Lease(_)
+                | Event::Tunnel(_)
+                | Event::Budget(_) => None,
             })
             .collect()
     }

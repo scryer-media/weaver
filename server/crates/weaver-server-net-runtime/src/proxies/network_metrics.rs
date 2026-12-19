@@ -40,12 +40,13 @@ pub mod i2p {
     pub mod events {
         pub use crate::proxies::network_runtime::router::events::{
             DURATION_BOUNDS_MS, Events, Histogram, RING, Role, admissions, build_results,
-            dial_results, lookup_results,
+            dial_results, garlic_events, lookup_results, tunnel_tests,
         };
         pub use weaver_i2p_router::events::{
-            Admission, Attempt, Build, Built, Decline, Dial, Direction, Event, IssueReason, Label,
-            Link, LinkError, Lookup, LookupKind, Near, NetDb, Pass, Pool, RecordSource, Refusal,
-            Reseed, Termination, Transport,
+            Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, Direction, Event,
+            Garlic, Inbound, IssueReason, Label, LeaseSet, LeaseSource, Link, LinkError, Lookup,
+            LookupKind, Near, NetDb, Pass, Pool, RecordSource, Refusal, Removal, Reseed,
+            SessionPhase, Side, Termination, Transport, Trigger, Tunnel,
         };
     }
 

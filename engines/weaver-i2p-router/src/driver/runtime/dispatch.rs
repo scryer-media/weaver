@@ -170,6 +170,9 @@ impl StateLoop {
                         if let Some(paths) = self.owners.get_mut(&owner)
                             && paths.received(id, &item, env.now())
                         {
+                            env.emit(&crate::events::Event::Tunnel(
+                                crate::events::Tunnel::TestPassed,
+                            ));
                             pool.maintenance
                                 .received(Header::Standard.size() + item.payload.len());
                             return;

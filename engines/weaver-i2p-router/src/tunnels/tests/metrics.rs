@@ -166,7 +166,7 @@ fn starting_a_build_leaves_due_timers_for_owner_notifications() {
     let other = Owner::Address(DestHash::new([4; 32]));
     pool.build(&mut env, other, &[&record], None, &mut link)
         .unwrap();
-    pool.expire_observed(env.now(), |_| panic!("expired too early"));
+    pool.expire_observed(env.now(), |_| panic!("expired too early"), |_| {});
 
     // Both deadlines pass between maintenance and the next build.
     sim.advance(BUILD_LIMIT);
@@ -186,10 +186,17 @@ fn starting_a_build_leaves_due_timers_for_owner_notifications() {
         Err(Error::Expired)
     ));
     let mut changed = Vec::new();
-    pool.expire_observed(env.now(), |owner| changed.push(owner));
-    pool.expire_observed(env.now(), |_| panic!("duplicate expiry"));
+    let mut ended = Vec::new();
+    pool.expire_observed(
+        env.now(),
+        |owner| changed.push(owner),
+        |inbound| ended.push(inbound),
+    );
+    pool.expire_observed(env.now(), |_| panic!("duplicate expiry"), |_| {});
     changed.sort_unstable();
     assert_eq!(changed, [ADDRESS, other]);
+    // Only the built tunnel reached its end; the pending build timed out.
+    assert_eq!(ended.len(), 1);
     assert_eq!(pool.snapshot().timeout, 1);
     assert_eq!(pool.active_count(), 0);
     assert!(pool.pending(fresh));

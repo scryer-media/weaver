@@ -378,8 +378,13 @@ impl Transport {
         } else {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::PublishSent, 1);
+            self.events
+                .emit(super::lease_event(super::LeaseSet::Published {
+                    trigger: attempt.trigger,
+                }));
             self.published = Some(Publication {
                 tokens,
+                sent: now,
                 until,
                 attempt,
                 jitter: Duration::from_millis(u64::from(draw(env) % (VERIFY_JITTER_MS + 1))),
@@ -552,6 +557,9 @@ impl Transport {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::Verified, 1);
             let verify = self.verify.as_mut().unwrap();
+            let ms = super::millis(env.now().saturating_duration_since(verify.sent));
+            self.events
+                .emit(super::lease_event(super::LeaseSet::Verified { ms }));
             verify.query = None;
             verify.at = env.now() + VERIFY_EVERY;
         } else {
@@ -567,6 +575,8 @@ impl Transport {
         };
         self.counts
             .lease(crate::driver::metrics::LeaseEvent::VerifyFailed, 1);
+        self.events
+            .emit(super::lease_event(super::LeaseSet::VerifyFailed));
         if verify.revision != self.port.revision() {
             return;
         }
@@ -574,6 +584,7 @@ impl Transport {
         self.last_publish = Some(now);
         self.ready.push_back(Attempt {
             tried: verify.stored,
+            trigger: crate::events::Trigger::VerifyFailed,
             ..Attempt::new(Out::Store(verify.revision, Some(verify.record)), now)
         });
     }

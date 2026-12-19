@@ -654,6 +654,7 @@ pub(super) struct Progress {
     pub refusals: BuildRefusals,
     /// Hops a refusal sent on leave, or whose leave it lengthened.
     pub leaves: u64,
+    pub deltas: super::deltas::Deltas,
 }
 
 impl Progress {
@@ -933,6 +934,7 @@ pub(crate) struct AddressBytes {
     pub(crate) directory: Totals,
     pub(crate) unclassified: Unclassified,
     stream_resend_bytes: AtomicU64,
+    drained_bytes: AtomicU64,
     // Indexed by `LeaseEvent`.
     lease_sets: [AtomicU64; 12],
     // Indexed by `StreamEvent`.
@@ -997,6 +999,13 @@ impl AddressBytes {
     }
     pub(crate) fn stream_resend(&self, bytes: usize) {
         self.stream_resend_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+    /// A message that arrived on an inbound tunnel kept only to drain.
+    pub(crate) fn drained(&self, bytes: usize) {
+        self.drained_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+    pub(crate) fn drained_bytes(&self) -> u64 {
+        self.drained_bytes.load(Relaxed)
     }
     pub(crate) fn stream_resend_bytes(&self) -> u64 {
         self.stream_resend_bytes.load(Relaxed)

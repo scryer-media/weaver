@@ -140,6 +140,7 @@ impl Requests {
             retries: VecDeque::new(),
             ready: VecDeque::new(),
             prefer_fresh: false,
+            events: crate::events::Outbox::default(),
         })
     }
 }
@@ -164,6 +165,8 @@ struct Attempt {
     tries: u8,
     until: Instant,
     answers: Answers,
+    /// Why a store goes out; lookups ignore it.
+    trigger: crate::events::Trigger,
 }
 
 /// What the floodfills asked for one lookup said, for its failure cause.
@@ -197,6 +200,7 @@ impl Attempt {
             tries: 0,
             until: now + LOOKUP_TIMEOUT,
             answers: Answers::default(),
+            trigger: crate::events::Trigger::Paths,
         }
     }
 }
@@ -218,6 +222,7 @@ struct Batch {
 
 struct Publication {
     tokens: Vec<(u32, TunnelId)>,
+    sent: Instant,
     until: Instant,
     attempt: Attempt,
     // Drawn with the stores: the acknowledgement path has no randomness.
@@ -228,6 +233,8 @@ struct Publication {
 /// sent it. Only the exact signed record counts as held.
 struct Verify {
     revision: u64,
+    /// When the store it verifies went out.
+    sent: Instant,
     record: Bytes,
     stored: Vec<RouterHash>,
     at: Instant,
@@ -297,6 +304,16 @@ impl Backlog {
     }
 }
 
+use crate::events::LeaseSet;
+
+fn lease_event(event: LeaseSet) -> crate::events::Event {
+    crate::events::Event::Lease(event)
+}
+
+fn millis(elapsed: Duration) -> u32 {
+    u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX)
+}
+
 pub struct Transport {
     counts: Arc<crate::driver::metrics::AddressBytes>,
     port: Port,
@@ -326,6 +343,7 @@ pub struct Transport {
     retries: VecDeque<(Instant, Attempt)>,
     ready: VecDeque<Attempt>,
     prefer_fresh: bool,
+    events: crate::events::Outbox,
 }
 
 pub struct Outgoing {
@@ -670,7 +688,10 @@ impl Transport {
         if self.published.as_ref().is_some_and(|p| p.until <= now) {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::PublishUnconfirmed, 1);
-            self.ready.push_back(self.published.take().unwrap().attempt);
+            self.events.emit(lease_event(LeaseSet::Unconfirmed));
+            let mut attempt = self.published.take().unwrap().attempt;
+            attempt.trigger = crate::events::Trigger::Unconfirmed;
+            self.ready.push_back(attempt);
         }
         if self
             .verify
@@ -792,6 +813,19 @@ impl Transport {
     }
 
     pub fn try_next(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+    ) -> Result<Option<Outgoing>> {
+        // Events from timers that ran since the last call.
+        self.events.flush(env);
+        let next = self.try_next_one(pool, dir, env);
+        self.events.flush(env);
+        next
+    }
+
+    fn try_next_one(
         &mut self,
         pool: &Pool,
         dir: &mut Directory,
@@ -933,6 +967,20 @@ impl Transport {
         incoming: Option<Incoming<'_>>,
         backlog: Option<&mut Backlog>,
     ) -> std::result::Result<(), Dropped> {
+        let result = self.receive_one(env, owner, id, msg, incoming, backlog);
+        self.events.flush(env);
+        result
+    }
+
+    fn receive_one(
+        &mut self,
+        env: &impl Env,
+        owner: Owner,
+        id: TunnelId,
+        msg: Message<'_>,
+        incoming: Option<Incoming<'_>>,
+        backlog: Option<&mut Backlog>,
+    ) -> std::result::Result<(), Dropped> {
         self.route.check().because(Discard::Stopped)?;
         if self.owner() != owner {
             return Err(Dropped::new(Discard::NotForUs));
@@ -945,6 +993,10 @@ impl Transport {
                     .any(|&(old, end)| old == id && env.now() < end)))
         {
             return Err(Dropped::new(Discard::EndedTunnel));
+        }
+        if !self.inbound.contains(&id) {
+            self.counts
+                .drained(msg.payload.len() + Header::Standard.size());
         }
         let now = seconds(env).because(Discard::Stopped)?;
         if expired(msg.expiration_ms, u64::from(now) * 1000) {
@@ -964,8 +1016,12 @@ impl Transport {
             let publication = self.published.take().unwrap();
             self.acknowledged = true;
             if let Out::Store(revision, Some(record)) = publication.attempt.item {
+                self.events.emit(lease_event(LeaseSet::Confirmed {
+                    ms: millis(env.now().saturating_duration_since(publication.sent)),
+                }));
                 self.verify = Some(Verify {
                     revision,
+                    sent: publication.sent,
                     record,
                     stored: publication.attempt.tried,
                     at: env.now() + VERIFY_AFTER + publication.jitter,

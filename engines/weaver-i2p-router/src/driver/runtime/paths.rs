@@ -144,6 +144,7 @@ fn retire<C>(
     context: &mut C,
     mut drain: impl FnMut(&mut C, TunnelId) -> bool,
     mut remove: impl FnMut(&mut C, TunnelId),
+    mut ended: impl FnMut(crate::events::Direction, bool),
 ) -> bool {
     let mut changed = false;
     for &id in failed {
@@ -153,11 +154,33 @@ fn retire<C>(
             ids.retain(|&x| x != id);
             changed |= ids.len() != before;
         }
-        if !(inbound && drain(context, id)) {
+        let draining = inbound && drain(context, id);
+        if !draining {
             remove(context, id);
         }
+        ended(direction(inbound), draining);
     }
     changed
+}
+
+fn direction(inbound: bool) -> crate::events::Direction {
+    if inbound {
+        crate::events::Direction::Inbound
+    } else {
+        crate::events::Direction::Outbound
+    }
+}
+
+fn removed(
+    direction: crate::events::Direction,
+    reason: crate::events::Removal,
+    draining: bool,
+) -> crate::events::Event {
+    crate::events::Event::Tunnel(crate::events::Tunnel::Removed {
+        direction,
+        reason,
+        draining,
+    })
 }
 
 struct Selection {
@@ -379,6 +402,13 @@ impl Paths {
                     .is_some_and(|addr| addr.drain_inbound(tunnels, id, now))
             },
             |(_, tunnels), id| tunnels.remove(id),
+            |direction, draining| {
+                env.emit(&removed(
+                    direction,
+                    crate::events::Removal::TestFailed,
+                    draining,
+                ))
+            },
         );
         let mut renew = now + Duration::from_secs(510);
         let mut needs = [false; 2];
@@ -408,15 +438,19 @@ impl Paths {
                 });
                 for old in ids.drain(..ids.len() - n) {
                     self.probes.detach(old);
-                    if inbound
+                    let draining = inbound
                         && self
                             .address
                             .as_mut()
-                            .is_some_and(|addr| addr.drain_inbound(&a.tunnels, old, now))
-                    {
-                        continue;
+                            .is_some_and(|addr| addr.drain_inbound(&a.tunnels, old, now));
+                    env.emit(&removed(
+                        direction(inbound),
+                        crate::events::Removal::Surplus,
+                        draining,
+                    ));
+                    if !draining {
+                        a.tunnels.remove(old)
                     }
-                    a.tunnels.remove(old)
                 }
                 self.dirty = true;
             }
@@ -846,6 +880,7 @@ fn a_failed_inbound_tunnel_leaves_the_live_set_and_drains_while_an_outbound_one_
             true
         },
         |(_, removed), id| removed.push(id),
+        |_, _| {},
     ));
     // The next lease set is built from the live set alone.
     assert!(live == [vec![i2], vec![o2]]);
@@ -857,7 +892,8 @@ fn a_failed_inbound_tunnel_leaves_the_live_set_and_drains_while_an_outbound_one_
         &[i2],
         &mut removed,
         |_, _| false,
-        |removed, id| removed.push(id)
+        |removed, id| removed.push(id),
+        |_, _| {},
     ));
     assert!(removed == [i2]);
 }

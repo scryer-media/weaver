@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! One owner for a route, identity, storage and verified router records.
+mod deltas;
 pub(crate) mod metrics;
 mod runtime;
 pub use runtime::Control;

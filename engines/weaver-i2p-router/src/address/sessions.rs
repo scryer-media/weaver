@@ -9,6 +9,7 @@ use super::{
     records::{Cache, Keys},
 };
 use crate::driver::metrics::Discard;
+use crate::events::{Event, Garlic, Outbox, SessionPhase, Side};
 use crate::{
     DestHash, Env,
     budget::{Budget, Charge, Class},
@@ -78,6 +79,7 @@ pub(super) struct Crypto {
     recent: Replay,
     openings: Openings,
     updates: BTreeSet<(u32, Slot)>,
+    pub(super) events: Outbox,
     _address: crate::budget::Address,
     _charge: Charge,
 }
@@ -186,6 +188,10 @@ impl From<lease::Error> for Error {
 }
 
 impl Crypto {
+    fn garlic(&mut self, event: Garlic) {
+        self.events.emit(Event::Garlic(event));
+    }
+
     pub fn new(keys: Keys, budget: Budget) -> Result<Self> {
         let charge = budget
             .destination(DESTINATION_RESERVE)
@@ -212,6 +218,7 @@ impl Crypto {
             lru: crate::timers::Timers::new(MAX_SESSIONS),
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
+            events: Outbox::default(),
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
             _address: address,
@@ -352,6 +359,14 @@ impl Crypto {
     pub fn expire(&mut self, now: u32) {
         self.cache.expire(now);
         while let Some(peer) = self.timers.fire(now) {
+            if let Some(state) = self.peers.get(&peer) {
+                let phase = match state.phase {
+                    Phase::Opening(_) => SessionPhase::Opening,
+                    Phase::Answering(_) => SessionPhase::Answering,
+                    Phase::Active(_) => SessionPhase::Active,
+                };
+                self.garlic(Garlic::Expired { phase });
+            }
             self.remove(peer);
         }
         while let Some(&(until, peer)) = self.retirement.first() {
@@ -432,6 +447,9 @@ impl Crypto {
             Some(victim)
         };
         if let Some(victim) = victim {
+            if displace != Displace::Restart(victim) {
+                self.garlic(Garlic::Displaced);
+            }
             self.unlink(victim);
         }
         self.tick = self.tick.wrapping_add(1);
@@ -483,10 +501,16 @@ impl Crypto {
 
     fn activate(&mut self, slot: Slot, session: Session, now: u32) -> Result<()> {
         if session.tags().any(|tag| self.tags.contains_key(&tag)) {
+            self.garlic(Garlic::Exhausted);
             self.remove(slot);
             return Err(Error::Unreachable);
         }
         let state = self.peers.get_mut(&slot).unwrap();
+        let by = match state.phase {
+            Phase::Opening(_) => Side::Local,
+            Phase::Answering(_) | Phase::Active(_) => Side::Remote,
+        };
+        let ms = now.saturating_sub(state.created).saturating_mul(1000);
         if let Phase::Opening(init) = &state.phase {
             for tag in init.tags() {
                 self.tags.remove(&tag);
@@ -498,6 +522,7 @@ impl Crypto {
         }
         state.phase = Phase::Active(Box::new(session));
         state.created = now;
+        self.garlic(Garlic::Established { by, ms });
         self.update(slot, Some(now))?;
         self.prefer(slot);
         Ok(())
@@ -526,6 +551,7 @@ impl Crypto {
         }
         if conflict {
             self.tags.retain(|_, p| *p != owner);
+            self.garlic(Garlic::Exhausted);
             self.remove(peer);
             return Err(Error::Unreachable);
         }
@@ -706,6 +732,9 @@ impl Crypto {
             if wire.is_ok() && data.is_some() {
                 state.carried = true;
             }
+            if matches!(wire, Err(ratchet::Error::Exhausted)) {
+                self.events.emit(Event::Garlic(Garlic::Exhausted));
+            }
             self.update(slot, (wire.is_ok() && data.is_some()).then_some(now))?;
             wire?
         } else {
@@ -740,6 +769,10 @@ impl Crypto {
                     local,
                     stale.map_or(Displace::Any, Displace::Restart),
                 )?;
+                self.garlic(Garlic::Opened { by: Side::Local });
+                if stale.is_some() {
+                    self.garlic(Garlic::Restarted);
+                }
                 if let Some(old) = stale
                     && let Some(state) = self.peers.get_mut(&old)
                 {
@@ -962,6 +995,10 @@ impl Crypto {
                     known.is_some_and(|id| self.peers[&id].local),
                 )
                 .because(Discard::LeaseSet)?;
+            self.events
+                .emit(Event::Lease(crate::events::LeaseSet::PeerUpdated {
+                    source: crate::events::LeaseSource::Garlic,
+                }));
         }
         let slot = if let Some((responder, remote, key)) = opening {
             let destination = self.cache.get(peer, now).because(Discard::UnknownSender)?;
@@ -987,6 +1024,7 @@ impl Crypto {
                     displace,
                 )
                 .because(Discard::Busy)?;
+            self.garlic(Garlic::Opened { by: Side::Remote });
             // Past the period's cap the opening is answered but not
             // recorded; a replay of it then meets the per-remote opening
             // rate, and takes only a slot that never carried data.
@@ -1002,6 +1040,7 @@ impl Crypto {
             reply |= s.needs_reply();
         }
         if terminated {
+            self.garlic(Garlic::Terminated);
             self.remove(slot);
             reply = false;
         }
@@ -1652,6 +1691,66 @@ mod tests {
         a.receive(parse(&back), NOW).unwrap();
         a.expire(NOW + 601);
         assert!(a.tags.is_empty() && a.lru.first().is_none() && a.by_peer.is_empty());
+    }
+
+    #[test]
+    fn a_session_reports_its_opening_establishment_restart_and_expiry() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(43);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        let right = b.keys.hash;
+        know(&mut a, &b);
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        b.receive(parse(&open), NOW + 1).unwrap();
+        let reply = b.send(&mut env, a.keys.hash, None, NOW + 2).unwrap();
+        a.receive(parse(&reply), NOW + 3).unwrap();
+        let garlic = |c: &mut Crypto| -> Vec<Garlic> {
+            c.events
+                .take()
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::Garlic(g) => Some(g),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            garlic(&mut a),
+            [
+                Garlic::Opened { by: Side::Local },
+                Garlic::Established {
+                    by: Side::Local,
+                    ms: 3000
+                },
+            ]
+        );
+        assert_eq!(
+            garlic(&mut b),
+            [
+                Garlic::Opened { by: Side::Remote },
+                Garlic::Established {
+                    by: Side::Remote,
+                    ms: 1000
+                },
+            ]
+        );
+        // Silent past both bounds: the next send restarts.
+        let now = NOW + 3 + RESTART + 1;
+        a.send(&mut env, right, Some(b"\0\0\0\x04open"), now)
+            .unwrap();
+        assert_eq!(
+            garlic(&mut a),
+            [Garlic::Opened { by: Side::Local }, Garlic::Restarted]
+        );
+        // The new session goes unanswered and the old one runs out.
+        a.expire(now + 600 + 3);
+        let ended = garlic(&mut a);
+        assert!(ended.contains(&Garlic::Expired {
+            phase: SessionPhase::Opening
+        }));
+        assert!(ended.contains(&Garlic::Expired {
+            phase: SessionPhase::Active
+        }));
     }
 
     #[test]

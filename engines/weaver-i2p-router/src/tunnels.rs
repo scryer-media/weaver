@@ -390,10 +390,17 @@ impl Pool {
             .min()
     }
     pub fn expire(&mut self, now: Instant) {
-        self.expire_observed(now, |_| {});
+        self.expire_observed(now, |_| {}, |_| {});
     }
 
-    pub(crate) fn expire_observed(&mut self, now: Instant, mut changed: impl FnMut(Owner)) {
+    /// `ended` hears of each built tunnel that reached its end, by
+    /// whether it was inbound.
+    pub(crate) fn expire_observed(
+        &mut self,
+        now: Instant,
+        mut changed: impl FnMut(Owner),
+        mut ended: impl FnMut(bool),
+    ) {
         self.fragments.expire(now);
         while let Some(&(when, id)) = self.timers.first() {
             if when > now {
@@ -405,6 +412,9 @@ impl Pool {
                 .or_else(|| self.pending.get(&id).map(|p| &p.path))
             {
                 changed(path.owner);
+            }
+            if let Some(path) = self.active.get(&id) {
+                ended(path.inbound);
             }
             self.retire(id, true);
         }
