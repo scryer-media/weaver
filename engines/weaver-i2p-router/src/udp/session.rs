@@ -683,14 +683,29 @@ fn admit(
         }
         Stage::Working(_) | Stage::Ack(_) | Stage::Confirmed(..) => id == f.ids.local,
     });
-    let proved = pending
-        || (!core.flights.contains_key(&addr)
-            && hs::offered_token(wire, target).is_some_and(|(ids, token)| {
-                core.admission.issued(addr, ids, token, core.accept, now)
-            }));
-    let lane = if proved { Gate::Token } else { Gate::Handshake };
+    // A datagram that carries a token is metered on the token lane before
+    // the token is checked, so checking costs no more than the lane admits.
+    // One whose token does not check is charged there and then treated as
+    // tokenless; datagrams with no token never reach the lane.
+    let offered = (!pending && !core.flights.contains_key(&addr))
+        .then(|| hs::offered_token(wire, target))
+        .flatten();
+    let mut lane = if pending || offered.is_some() {
+        Gate::Token
+    } else {
+        Gate::Handshake
+    };
     if !gates.open(lane) {
         return None;
+    }
+    if let Some((ids, token)) = offered
+        && !core.admission.issued(addr, ids, token, core.accept, now)
+    {
+        gates.charge(Gate::Token, wire.len());
+        lane = Gate::Handshake;
+        if !gates.open(lane) {
+            return None;
+        }
     }
     let fresh = !core.flights.contains_key(&addr)
         && (core.accept || core.probes || core.admission.granted(addr, now))

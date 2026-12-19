@@ -1444,6 +1444,58 @@ async fn a_newcomer_holding_an_issued_token_is_answered_while_spoofed_token_requ
 }
 
 #[tokio::test]
+async fn session_requests_with_tokens_never_issued_are_metered_before_the_token_is_checked() {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    let sim = world();
+    let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+    b.hub.allow_incoming(true);
+    let target = record::endpoint(&b.info, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
+    let body =
+        packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 8])]).unwrap();
+    // Spoofed Session Requests, each with a token this router never
+    // issued, more than the token lane admits in one burst.
+    let mut flood = 0;
+    for p in 0..8u8 {
+        let from = SocketAddr::from(([10, 120 + p, 0, 1], 19555));
+        let net = sim.router(from, KEY, caps(from, 1360, false));
+        let socket = net.udp(Family::V4).await.unwrap().unwrap().value;
+        for n in 0..60 {
+            let ids = hs::Ids {
+                local: 2,
+                remote: 3,
+            };
+            let (_, wire) = hs::Initiator::request(
+                &target.target,
+                ids,
+                n,
+                0xdead_0000 + u64::from(n),
+                &[7; 32],
+                &body,
+            )
+            .unwrap();
+            let batch = [Outgoing {
+                to: target.addr,
+                payload: &wire,
+            }];
+            std::future::poll_fn(|cx| socket.poll_send(cx, &batch))
+                .await
+                .unwrap();
+            flood += wire.len() as u64;
+        }
+    }
+    while b.net.net.queued().udp > 0 {
+        b.hub.receive_gated(&mut b.env).await;
+    }
+    let now = b.env.now();
+    let (_, token) = b.hub.lanes();
+    // Each forged token was checked only under the token lane's credit:
+    // the lane is spent and closed, and the rest were dropped unchecked.
+    assert!(!token.delay(now).is_zero());
+    let spent = token.bytes.load(Ordering::Relaxed);
+    assert!(spent > 0 && spent < flood, "{spent} of {flood}");
+}
+
+#[tokio::test]
 async fn malformed_packets_and_an_abandoned_challenge_do_not_exclude_a_fresh_dial() {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};
     let sim = world();
