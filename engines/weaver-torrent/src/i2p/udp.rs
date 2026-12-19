@@ -6,14 +6,16 @@
 //! datagram port of the session's leg that every torrent shares.
 //!
 //! - A connect goes as a Datagram2 (signed), an announce as a Datagram3
-//!   (hashed), each to the URL's port; replies are raw, to our port
-//!   (udp-announces.rst:143-160; UDPTrackerClient.java:285-290,341,416-431).
+//!   (hashed), each and every resend to the URL's port, whatever port a
+//!   reply came from; replies are raw, to our port (udp-announces.rst:143-160;
+//!   UDPTrackerClient.java:285-292,341,385-391,416-431,695-697: the
+//!   connect reply's port is kept at 785-787 and never read).
 //! - A reply is matched by its transaction id, and taken only from the
 //!   destination the request went to.
 //! - A tracker's connection id lasts the lifetime its connect reply gives,
 //!   60 s when it gives none and never less (udp-announces.rst:219-227;
-//!   UDPTrackerClient.java:80,514-533). Its announces go to the port the
-//!   connect reply came from.
+//!   UDPTrackerClient.java:80,514-533).
+//! - A tracker's interval is raised to 15 minutes ([`MIN_INTERVAL`]).
 //! - One connect to a tracker is in progress at a time; an announce that
 //!   waited on one that failed sends none of its own
 //!   (UDPTrackerClient.java:203-247). A connect has three quarters of the
@@ -55,6 +57,12 @@ pub(crate) const PORT: u16 = 6880;
 
 /// A tracker's port when its URL names none (udp-announces.rst:166-170).
 pub(crate) const DEFAULT_TRACKER_PORT: u16 = 6969;
+
+/// The least interval a UDP tracker on I2P is announced to at: i2psnark's
+/// (UDPTrackerClient.java:87,538-539; TrackerClient.java:88,1006). Its
+/// longest, 8 hours (UDPTrackerClient.java:88), is not taken: a longer
+/// interval the tracker gives is waited out.
+pub(crate) const MIN_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// A connection id's lifetime when the tracker gives none, and the least it
 /// may give.
@@ -163,7 +171,6 @@ struct Waiter {
 }
 
 struct Reply {
-    from_port: u16,
     payload: Bytes,
 }
 
@@ -176,8 +183,6 @@ struct Tracker {
 #[derive(Default)]
 struct Conn {
     id: Option<(ConnectionId, Instant)>,
-    // The port its connect reply came from.
-    reply_port: u16,
 }
 
 impl Conn {
@@ -219,11 +224,11 @@ impl UdpTrackers {
         deadline: Instant,
     ) -> Result<Answer, UdpFault> {
         let tracker = self.shared.tracker(host, port)?;
-        let (id, to_port) = self.connection(&tracker, host, port, deadline).await?;
+        let id = self.connection(&tracker, host, port, deadline).await?;
         let reply = self
             .exchange(
                 host,
-                to_port,
+                port,
                 Sender::Hashed,
                 &Request::Announce(id, fields),
                 deadline,
@@ -242,26 +247,22 @@ impl UdpTrackers {
         self.shared.pending.lock().len()
     }
 
-    // The tracker's connection id, and the port its announces go to:
-    // the one it holds, or one a connect gets.
+    // The tracker's connection id: the one it holds, or one a connect
+    // gets.
     async fn connection(
         &self,
         tracker: &Tracker,
         host: &str,
         port: u16,
         deadline: Instant,
-    ) -> Result<(ConnectionId, u16), UdpFault> {
+    ) -> Result<ConnectionId, UdpFault> {
         let seen = tracker.ended.load(Ordering::Acquire);
         let mut conn = tokio::time::timeout_at(deadline, tracker.conn.lock())
             .await
             .map_err(|_| UdpFault::Unanswered)?;
-        let to_port = |conn: &Conn| match conn.reply_port {
-            0 => port,
-            reply_port => reply_port,
-        };
         let now = Instant::now();
         if let Some(id) = conn.valid(now) {
-            return Ok((id, to_port(&conn)));
+            return Ok(id);
         }
         if tracker.ended.load(Ordering::Acquire) != seen {
             return Err(UdpFault::Unanswered);
@@ -275,8 +276,7 @@ impl UdpTrackers {
         let reply = reply?;
         let (id, lifetime) = read_connect(&reply.payload)?;
         conn.id = Some((id, Instant::now() + lifetime));
-        conn.reply_port = reply.from_port;
-        Ok((id, to_port(&conn)))
+        Ok(id)
     }
 
     // Sends `request` to `to_port` on `host` until its reply comes or
@@ -450,7 +450,6 @@ impl Shared {
             return;
         }
         let _ = waiter.remove().reply.send(Ok(Reply {
-            from_port: got.from_port,
             payload: got.payload,
         }));
     }

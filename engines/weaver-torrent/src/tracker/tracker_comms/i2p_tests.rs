@@ -1145,6 +1145,55 @@ async fn a_udp_tracker_on_i2p_hears_a_connect_and_every_event() {
     token.cancel();
 }
 
+// A UDP tracker on I2P that gives an interval under 15 minutes hears its
+// next announce 15 minutes after its answer (i2psnark's floor); one that
+// gives a longer one, past i2psnark's 8 hours, is waited out.
+#[tokio::test(start_paused = true)]
+async fn a_udp_tracker_on_i2p_is_announced_to_no_sooner_than_15_minutes() {
+    for (given, waited) in [(60u32, 15 * 60u64), (10 * 60 * 60, 10 * 60 * 60)] {
+        let route = Arc::new(I2pRoute::at(SocketAddr::from((Ipv4Addr::LOCALHOST, 9))));
+        let net = FakeI2p::default();
+        let endpoint = net.endpoint(7);
+        let mut datagrams = endpoint.datagrams();
+        let i2p = transport(&endpoint);
+        let stats = manual();
+        let stopped = StoppedAnnounces::default();
+        let token = CancellationToken::new();
+        let tracker = hash(9);
+        let url = udp_tracker(tracker, "");
+        let (peers, _status) = start(
+            &url,
+            route,
+            Some(&i2p),
+            Arc::new(Counting::default()),
+            &stats,
+            &stopped,
+            &token,
+        )
+        .await;
+
+        let connect = datagrams.next().await;
+        let mut reply = 0u32.to_be_bytes().to_vec();
+        reply.extend_from_slice(&connect.payload[12..16]);
+        reply.extend_from_slice(&0xc1du64.to_be_bytes());
+        reply.extend_from_slice(&u16::MAX.to_be_bytes());
+        datagrams.reply(tracker, 6969, &reply);
+
+        let (fields, tid) = udp_announce(&mut datagrams, tracker, 0xc1d).await;
+        assert_eq!(fields, udp_fields(0, 90, 0, 2, 200));
+        let mut answer = udp_answer(tid, &[]);
+        answer[8..12].copy_from_slice(&given.to_be_bytes());
+        datagrams.reply(tracker, 6969, &answer);
+        let answered = tokio::time::Instant::now();
+
+        let sent = datagrams.next().await;
+        assert_eq!(answered.elapsed(), Duration::from_secs(waited), "{given} s");
+        assert_eq!(sent.to_port, 6969);
+        drop(peers);
+        token.cancel();
+    }
+}
+
 // A UDP tracker on I2P over a leg whose router sends no datagrams, as a
 // SAM bridge's, fails with the router's typed cause and is shown so; no
 // other route or tracker is tried in its place.

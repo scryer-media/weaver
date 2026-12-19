@@ -3690,7 +3690,7 @@ impl UdpTracker {
         trace!(len = answer.peers.len(), "received announce response");
         Ok(Announced {
             peers: answer.peers.into_iter().map(TrackerPeer::I2p).collect(),
-            interval: Duration::from_secs(answer.interval.into()),
+            interval: Duration::from_secs(answer.interval.into()).max(udp::MIN_INTERVAL),
             min_interval: UDP_MIN_INTERVAL,
             seeders: Some(answer.seeders),
             leechers: Some(answer.leechers),

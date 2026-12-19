@@ -179,8 +179,9 @@ async fn a_connect_is_signed_and_the_announce_after_it_hashed() {
 }
 
 // A connection id is kept for the lifetime the tracker gave, and the
-// announces under it go to the port its connect reply came from; past
-// it, the next announce connects again.
+// announces under it go to the URL's port, not the one its replies came
+// from (UDPTrackerClient.java:341,385-391); past it, the next announce
+// connects again.
 #[tokio::test(start_paused = true)]
 async fn a_connection_id_is_kept_for_its_lifetime() {
     let (endpoint, mut datagrams, trackers) = setup();
@@ -188,7 +189,7 @@ async fn a_connection_id_is_kept_for_its_lifetime() {
     let connect = datagrams.next().await;
     datagrams.reply(TRACKER, 7000, &connect_reply(tid(&connect), 77, Some(120)));
     let sent = datagrams.next().await;
-    assert_eq!((sent.to_port, sent.sender), (7000, Sender::Hashed));
+    assert_eq!((sent.to_port, sent.sender), (6969, Sender::Hashed));
     datagrams.reply(TRACKER, 7000, &announce_reply(tid(&sent), &[], &[]));
     running.await.unwrap().unwrap();
 
@@ -196,7 +197,7 @@ async fn a_connection_id_is_kept_for_its_lifetime() {
     let running = announce(&trackers, 0);
     let sent = datagrams.next().await;
     assert_eq!(sent.payload[..8], 77u64.to_be_bytes());
-    assert_eq!((sent.to_port, sent.sender), (7000, Sender::Hashed));
+    assert_eq!((sent.to_port, sent.sender), (6969, Sender::Hashed));
     datagrams.reply(TRACKER, 7000, &announce_reply(tid(&sent), &[], &[]));
     running.await.unwrap().unwrap();
 
@@ -219,6 +220,21 @@ fn a_connect_lifetime_is_never_under_60_s() {
     assert_eq!(read_connect(&reply).unwrap(), (1, Duration::from_secs(60)));
     let reply = connect_reply([0; 4], 1, None);
     assert_eq!(read_connect(&reply).unwrap(), (1, Duration::from_secs(60)));
+}
+
+// An announce a tracker does not answer is sent again to the URL's port,
+// though its connect was answered from another.
+#[tokio::test(start_paused = true)]
+async fn a_resent_announce_goes_to_the_url_port() {
+    let (_endpoint, mut datagrams, trackers) = setup();
+    let running = announce(&trackers, 0);
+    let connect = datagrams.next().await;
+    datagrams.reply(TRACKER, 7000, &connect_reply(tid(&connect), 4, Some(600)));
+    let first = datagrams.next().await;
+    let again = datagrams.next().await;
+    assert_eq!(again, first);
+    assert_eq!((again.to_port, again.sender), (6969, Sender::Hashed));
+    running.abort();
 }
 
 // A tracker that does not answer hears the same connect, under the same
