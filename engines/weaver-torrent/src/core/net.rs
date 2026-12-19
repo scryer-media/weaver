@@ -24,6 +24,7 @@ use std::{
     pin::Pin,
     sync::{Arc, OnceLock},
     task::{Context, Poll},
+    time::Duration,
 };
 
 /// A boxed future that is both `Send` and `Sync`, as required by the uTP
@@ -49,6 +50,13 @@ pub(crate) fn is_datagram_error(e: &std::io::Error) -> bool {
                 e.raw_os_error(),
                 Some(WSAEMSGSIZE | WSAENETRESET | WSAECONNRESET)
             )
+}
+
+/// Back off a failing datagram reader without stalling its writer.
+pub(crate) fn datagram_retry_wait(failures: u32, maximum: Duration) -> Duration {
+    Duration::from_millis(100)
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(maximum)
 }
 
 // The read errors of a socket that will never read again: a tunnel that has
@@ -493,6 +501,9 @@ pub enum ClientUse {
     /// built for it alone does; `title_case` writes each word of a header
     /// name capitalised, as libtorrent writes them.
     Tracker { title_case: bool },
+    /// A WebSocket upgrade has no HTTP entity to decompress. Give it a
+    /// separate client cache entry so ordinary announces keep compression.
+    TrackerUpgrade { title_case: bool },
     /// A port mapper's requests to the gateway on the local network: never
     /// through a proxy.
     Gateway,
@@ -553,8 +564,16 @@ impl ClientShape {
     pub fn apply(&self, builder: reqwest::ClientBuilder) -> anyhow::Result<reqwest::ClientBuilder> {
         let builder = match self.used_for {
             ClientUse::Fetch | ClientUse::Gateway => builder,
-            ClientUse::Tracker { title_case } => {
-                let builder = builder.pool_max_idle_per_host(0);
+            ClientUse::Tracker { title_case } | ClientUse::TrackerUpgrade { title_case } => {
+                let mut builder = builder.pool_max_idle_per_host(0);
+                if matches!(self.used_for, ClientUse::TrackerUpgrade { .. }) {
+                    builder = builder
+                        .http1_only()
+                        .no_gzip()
+                        .no_brotli()
+                        .no_deflate()
+                        .no_zstd();
+                }
                 if title_case {
                     builder.http1_title_case_headers()
                 } else {

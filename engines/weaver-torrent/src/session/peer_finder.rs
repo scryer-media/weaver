@@ -65,6 +65,7 @@ impl<'a> PeerAsk<'a> {
                 naming: session.naming(),
                 tiers: Vec::new(),
                 force_interval: None,
+                peer_limit: None,
                 networks: super::Networks::PRIVATE,
                 running: None,
             },
@@ -79,6 +80,8 @@ pub(super) struct TrackerAsk<'a> {
     pub naming: TorrentNaming,
     pub tiers: Vec<Vec<Tracker>>,
     pub force_interval: Option<Duration>,
+    /// The add's cap before the torrent is registered in the session.
+    pub peer_limit: Option<usize>,
     /// The networks it is on: which of its trackers, and whether the
     /// session's, it announces to. A magnet is taken to be private until
     /// its metadata says.

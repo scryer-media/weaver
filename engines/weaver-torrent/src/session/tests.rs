@@ -1334,7 +1334,7 @@ fn a_read_torrent_logs_no_passkey() {
         "{text}"
     );
     assert!(
-        text.contains(&format!("{:?}", parsed.meta.info_hash)),
+        !text.contains(&format!("{:?}", parsed.meta.info_hash)),
         "{text}"
     );
     assert!(!text.contains("s3cret"), "{text}");
@@ -2051,6 +2051,7 @@ fn tracker_stats(
         info_hashes: handle.info_hashes(),
         session: std::sync::Arc::downgrade(session),
         torrent: Default::default(),
+        peer_limit: None,
     };
     let stats = info.get();
     (info, stats)
@@ -2173,6 +2174,7 @@ async fn an_announce_finds_a_hybrid_by_either_of_its_ids() {
             info_hashes: hashes,
             session: std::sync::Arc::downgrade(&session),
             torrent: Default::default(),
+            peer_limit: None,
         };
         assert_eq!(info.torrent().map(|t| t.id()), found, "{hashes:?}");
     }
@@ -2194,6 +2196,7 @@ async fn a_magnets_completion_wait_finds_its_torrent_as_it_is_added() {
         info_hashes,
         session: std::sync::Arc::downgrade(&session),
         torrent: Default::default(),
+        peer_limit: None,
     };
     let mut wait = info.wait_until_completed();
     assert!((&mut wait).now_or_never().is_none());

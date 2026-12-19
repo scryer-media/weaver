@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use weaver_server_core::categories::persistence::CategoriesPersistenceQueries;
 use weaver_server_core::rss::RssPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
-use weaver_server_core::settings::service::SettingsServiceQueries;
+use weaver_server_core::settings::service::{
+    SETTINGS_MUTATION_GUARD, SettingsEdit, SettingsServiceQueries,
+};
 use weaver_server_core::tags::TagsQueries;
 
 use axum::Router;
@@ -4071,6 +4073,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
             _ => 0,
         },
         "dht_bootstrap_nodes": torrent.dht_bootstrap_nodes,
+        "webtorrent_stun_server": torrent.stun_server,
         "ip_filter_enabled": torrent.blocklist_enabled,
         "ip_filter_path": torrent.blocklist.as_deref().unwrap_or_default(),
         "ip_filter_trackers": torrent.filter_trackers,
@@ -4200,6 +4203,12 @@ fn torrent_preferences(
     }
     if let Some(lsd) = flag("lsd") {
         torrent.lsd = lsd;
+    }
+    if let Some(server) = changes.get("webtorrent_stun_server") {
+        server
+            .as_str()
+            .ok_or_else(|| out_of_range("webtorrent_stun_server"))?
+            .clone_into(&mut torrent.stun_server);
     }
     if let Some(nodes) = changes.get("dht_bootstrap_nodes").and_then(Value::as_str) {
         nodes.clone_into(&mut torrent.dht_bootstrap_nodes);
@@ -4336,23 +4345,13 @@ async fn set_preferences(
             .map(|value| u64::try_from(value).ok().filter(|value| *value > 0))
     };
     let inner = &ctx.inner;
-    // Refused before the rates are saved.
+    let _guard = SETTINGS_MUTATION_GUARD.lock().await;
+    let config = inner.config.read().await;
+    let bandwidth = match requested_bandwidth(config.bandwidth, rate("dl_limit"), rate("up_limit"))
     {
-        let config = inner.config.read().await;
-        if let Err(error) = torrent_preferences(&config.torrent, &changes)
-            .and_then(|_| share_preferences(config.seeding, &changes))
-        {
-            return text(StatusCode::BAD_REQUEST, error);
-        }
-    }
-    let saved = save_rates(ctx, rate("dl_limit"), rate("up_limit")).await;
-    if saved.status() != StatusCode::OK {
-        return saved;
-    }
-    // The changes apply to the settings as they stand, locked from read to
-    // save, as `ban_session_wide` locks them: two changes made at once each
-    // keep the other's.
-    let mut config = inner.config.write().await;
+        Ok(limits) => limits,
+        Err(error) => return text(StatusCode::BAD_REQUEST, error),
+    };
     let (torrent, seeding) = match torrent_preferences(&config.torrent, &changes)
         .and_then(|torrent| Ok((torrent, share_preferences(config.seeding, &changes)?)))
     {
@@ -4362,19 +4361,25 @@ async fn set_preferences(
     // The global seeding terms are saved as the web's settings save them.
     let torrent = (torrent != config.torrent).then_some(torrent);
     let seeding = seeding.filter(|policy| config.seeding != Some(*policy));
-    if torrent.is_none() && seeding.is_none() {
+    drop(config);
+    let refresh = torrent.is_some() || seeding.is_some();
+    if !refresh && bandwidth.is_none() {
         return ok();
     }
     let db = inner.db.clone();
     let (saved_torrent, saved_seeding) = (torrent.clone(), seeding);
     let saved = tokio::task::spawn_blocking(move || {
+        let mut edit = SettingsEdit::default();
         if let Some(torrent) = &saved_torrent {
-            db.save_torrent_config(torrent)?;
+            edit.torrent(torrent);
         }
         if let Some(policy) = &saved_seeding {
-            db.save_seeding_policy(Some(policy))?;
+            edit.seeding(Some(policy));
         }
-        Ok::<_, weaver_server_core::StateError>(())
+        if let Some(limits) = bandwidth {
+            edit.bandwidth(limits);
+        }
+        edit.commit(&db)
     })
     .await;
     match saved {
@@ -4382,23 +4387,33 @@ async fn set_preferences(
         Ok(Err(error)) => return internal(error),
         Err(error) => return internal(error),
     }
+    let mut config = inner.config.write().await;
     if let Some(torrent) = torrent {
         config.torrent = torrent;
     }
     if let Some(policy) = seeding {
         config.seeding = Some(policy);
     }
+    if let Some(limits) = bandwidth {
+        config.bandwidth = limits;
+    }
     drop(config);
-    ctx.refresh_settings().await;
+    if refresh {
+        ctx.refresh_settings().await;
+    }
+    if let Some(limits) = bandwidth
+        && let Err(error) = inner.handle.set_bandwidth(limits).await
+    {
+        return internal(error);
+    }
     ok()
 }
 
-// Add `ips` to the banned addresses, saved and laid over the sessions. The
-// settings stay locked from read to save, so a ban made beside another
-// change loses neither.
+// A ban shares the settings writer with both preferences and GraphQL.
 async fn ban_session_wide(ctx: &TorrentFacadeContext, ips: &[IpAddr]) -> Result<(), String> {
     let inner = &ctx.inner;
-    let mut config = inner.config.write().await;
+    let _guard = SETTINGS_MUTATION_GUARD.lock().await;
+    let config = inner.config.read().await;
     let mut torrent = config.torrent.clone();
     torrent
         .banned_ips
@@ -4407,14 +4422,14 @@ async fn ban_session_wide(ctx: &TorrentFacadeContext, ips: &[IpAddr]) -> Result<
     if torrent == config.torrent {
         return Ok(());
     }
+    drop(config);
     let db = inner.db.clone();
     let saved = torrent.clone();
     tokio::task::spawn_blocking(move || db.save_torrent_config(&saved))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-    config.torrent = torrent;
-    drop(config);
+    inner.config.write().await.torrent = torrent;
     ctx.refresh_settings().await;
     Ok(())
 }
@@ -4892,7 +4907,11 @@ fn peer_flags(peer: &PeerInfo) -> (String, String) {
         (peer.sources.contains(PeerSourceFlag::Dht), 'H', "from DHT"),
         (peer.sources.contains(PeerSourceFlag::Pex), 'X', "from PEX"),
         (peer.sources.contains(PeerSourceFlag::Lsd), 'L', "from LSD"),
-        (peer.encryption == Encryption::Rc4, 'E', "encrypted"),
+        (
+            peer.connection.capabilities().encrypted || peer.encryption == Encryption::Rc4,
+            'E',
+            "encrypted",
+        ),
         (
             peer.encryption == Encryption::HeaderOnly,
             'e',
@@ -5295,24 +5314,36 @@ async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope)
 
 // Save the global limits: `None` leaves one as it is, `Some(None)` lifts
 // it.
+fn requested_bandwidth(
+    current: Bandwidth,
+    download: Option<Option<u64>>,
+    upload: Option<Option<u64>>,
+) -> Result<Option<Bandwidth>, &'static str> {
+    if download.is_none() && upload.is_none() {
+        return Ok(None);
+    }
+    let limits = Bandwidth {
+        download_bps: download.unwrap_or(current.download_bps),
+        upload_bps: upload.unwrap_or(current.upload_bps),
+        ..current
+    };
+    limits.validate().map_err(|_| "limit too large")?;
+    Ok(Some(limits))
+}
+
 async fn save_rates(
     ctx: &TorrentFacadeContext,
     download: Option<Option<u64>>,
     upload: Option<Option<u64>>,
 ) -> Response {
-    if download.is_none() && upload.is_none() {
-        return ok();
-    }
     let inner = &ctx.inner;
-    let current = inner.config.read().await.bandwidth;
-    let bandwidth = Bandwidth {
-        download_bps: download.unwrap_or(current.download_bps),
-        upload_bps: upload.unwrap_or(current.upload_bps),
-        ..current
+    let _guard = SETTINGS_MUTATION_GUARD.lock().await;
+    let bandwidth = match requested_bandwidth(inner.config.read().await.bandwidth, download, upload)
+    {
+        Ok(Some(limits)) => limits,
+        Ok(None) => return ok(),
+        Err(error) => return text(StatusCode::BAD_REQUEST, error),
     };
-    if bandwidth.validate().is_err() {
-        return text(StatusCode::BAD_REQUEST, "limit too large");
-    }
     match inner
         .handle
         .save_bandwidth(&inner.db, &inner.config, bandwidth)

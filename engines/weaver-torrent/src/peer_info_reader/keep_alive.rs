@@ -590,7 +590,7 @@ async fn read_and_keep_alive(
         ..
     } = kept;
     let addr = checked.peer;
-    let opened_by_peer = resumed.opened_by_peer;
+    let opened_by_peer = checked.opened_by_peer;
     let transport = closing.transport();
     let swarm = &closing.swarm;
     let reader = &mut checked.reader;
@@ -649,7 +649,7 @@ async fn read_and_keep_alive(
                 // A peer with no host of its own has no address to listen
                 // at; it is dialled where it is listed once it says so on
                 // the torrent's own connection.
-                if let (Some(port), Some(from)) = (listen, addr.addr()) {
+                if let (Some(port), Some(from)) = (listen, addr.dial_addr()) {
                     Listening::said(listening, from, SocketAddr::new(from.ip(), port));
                 }
             }

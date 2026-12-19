@@ -2688,6 +2688,12 @@ export const nextPl: LocaleDictionary = {
   "next.torrents.advanced": "Zaawansowane",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Łącz się z peerami WebTorrent przez trackery WebSocket.",
+  "next.torrents.stunServer": "Serwer STUN",
+  "next.torrents.stunServerHelp":
+    "Wpisz host:port lub pozostaw puste pole, aby wyłączyć STUN. Serwer widzi publiczny adres IP trasy.",
   "next.torrents.preferDownloading": "Preferuj podczas pobierania",
   "next.torrents.preferSeeding": "Preferuj podczas seedowania",
   "next.torrents.connectionsLimit": "Globalna liczba połączeń",
@@ -2994,6 +3000,7 @@ export const nextPl: LocaleDictionary = {
   "next.torrent.trackerUrl": "URL trackera",
   "next.torrent.trackerSource": "Źródło",
   "next.torrent.trackerStatus": "Status",
+  "next.torrent.trackerInterval": "Interwał",
   "next.torrent.trackerLeeches": "Leecherzy",
   "next.torrent.trackerMessage": "Komunikat",
   "next.torrent.reannounce": "Rozgłoś ponownie",

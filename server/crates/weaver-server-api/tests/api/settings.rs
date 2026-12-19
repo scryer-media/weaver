@@ -1210,6 +1210,34 @@ async fn an_unpinned_torrent_port_reads_as_not_pinned() {
     assert_eq!(torrent["basePortPinned"], false);
 }
 
+#[tokio::test]
+async fn failed_combined_settings_save_leaves_disk_and_runtime_unchanged() {
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let h = TestHarness::new().await;
+    let before_disk = h.db.load_config().unwrap().torrent;
+    let before_live = h.config.read().await.torrent.clone();
+    let datastore = h.db.datastore();
+    SqlRuntime::run_in_transaction(&datastore, "test.reject_retention", |tx| {
+        Box::pin(async move {
+            tx.execute(
+                "CREATE TRIGGER reject_retention BEFORE INSERT ON settings
+             WHEN NEW.key = 'history_retention_days'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                &[],
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+    let response = h.execute(
+        "mutation { updateSettings(input: { torrent: { maxActiveDownloads: 39 }, historyRetentionDays: 14 }) { historyRetentionDays } }",
+    ).await;
+    assert_has_errors(&response);
+    assert_eq!(h.db.load_config().unwrap().torrent, before_disk);
+    assert_eq!(h.config.read().await.torrent, before_live);
+}
+
 // While the environment pins the listen port, it is the port read, and a
 // save that names that same port is taken without writing the saved port.
 #[tokio::test]
@@ -1432,7 +1460,7 @@ async fn the_peer_source_switches_read_on_then_save_and_read_back() {
 #[tokio::test]
 async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse_out_of_range() {
     let h = TestHarness::new().await;
-    const FIELDS: &str = "connectionsLimit unchokeSlotsLimit connectionSpeed allowMultipleConnectionsPerIp peerTcp peerUtp preferDownloading preferSeeding dhtBootstrapNodes blocklistEnabled blocklist stopTrackerTimeoutSecs";
+    const FIELDS: &str = "connectionsLimit unchokeSlotsLimit connectionSpeed allowMultipleConnectionsPerIp peerTcp peerUtp preferDownloading preferSeeding webrtc stunServer dhtBootstrapNodes blocklistEnabled blocklist stopTrackerTimeoutSecs";
     let defaults = h
         .execute(&format!("{{ settings {{ torrent {{ {FIELDS} }} }} }}"))
         .await;
@@ -1444,6 +1472,8 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], false);
     assert_eq!(torrent["peerTcp"], true);
     assert_eq!(torrent["peerUtp"], true);
+    assert_eq!(torrent["webrtc"], false);
+    assert_eq!(torrent["stunServer"], "stun.l.google.com:19302");
     assert_eq!(torrent["preferDownloading"], "TCP");
     assert_eq!(torrent["preferSeeding"], "UTP");
     assert_eq!(
@@ -1459,6 +1489,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
             r#"mutation {{ updateSettings(input: {{ torrent: {{
                 connectionsLimit: null, unchokeSlotsLimit: 16, connectionSpeed: 60,
                 allowMultipleConnectionsPerIp: true, preferDownloading: UTP,
+                webrtc: true, stunServer: "",
                 dhtBootstrapNodes: " router.example:6881 ,, 192.0.2.9:25401", blocklistEnabled: true,
                 blocklist: " C:\\lists\\level1.p2p ", stopTrackerTimeoutSecs: 0
             }} }}) {{ torrent {{ {FIELDS} }} }} }}"#
@@ -1469,6 +1500,8 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert!(torrent["connectionsLimit"].is_null(), "no limit");
     assert_eq!(torrent["unchokeSlotsLimit"], 16);
     assert_eq!(torrent["connectionSpeed"], 60);
+    assert_eq!(torrent["webrtc"], true);
+    assert_eq!(torrent["stunServer"], "");
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], true);
     assert_eq!(torrent["preferDownloading"], "UTP");
     assert_eq!(torrent["preferSeeding"], "UTP");
@@ -1499,6 +1532,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
         "unchokeSlotsLimit: 0",
         "connectionSpeed: 0",
         r#"dhtBootstrapNodes: "router.example""#,
+        r#"stunServer: "user@host:3478""#,
         // TCP and uTP cannot both be off.
         "peerTcp: false, peerUtp: false",
     ] {

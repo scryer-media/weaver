@@ -21,6 +21,149 @@ use super::{
 };
 use super::{Entry, RowIndex, replaced_rows, unique, write_answered, write_rows};
 
+thread_local! {
+    pub(super) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn scheduler_checks_only_changed_tiers_after_replies() {
+    let now = Instant::now();
+    let tiers = many_tiers(10_000);
+    let mut list = TrackerList::new(
+        &tiers,
+        now,
+        &crate::tracker::AnnounceShape::WEAVER,
+        short_of_a_seed(),
+    );
+    let stats = live(0, 90, false);
+    assert_eq!(
+        due(&mut list, now, ToldPorts::default(), &stats).len(),
+        tiers.len()
+    );
+    CHECKS.set(0);
+    for tier in &tiers {
+        list.on_success(&tier[0], answered(STARTED), now, &ANSWERED);
+        assert!(due(&mut list, now, ToldPorts::default(), &stats).is_empty());
+        assert_eq!(list.next_due(), Some(now + ANSWERED.regular));
+    }
+    let visits = CHECKS.get();
+    assert!(visits <= tiers.len() * 8, "{visits} tracker checks");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_drain_does_not_rescan_waiting_registrations_per_reply() {
+    let tiers = many_tiers(128);
+    let waiting = tiers
+        .iter()
+        .map(|t| (t[0].clone(), super::Legs::default()))
+        .collect();
+    let replies = futures::stream::FuturesUnordered::<super::InFlightAnnounce>::new();
+    for tier in tiers {
+        replies.push(Box::pin(async move { Ok((tier[0].clone(), vec![])) }));
+    }
+    COMPARISONS.set(0);
+    let left = super::finish_announces(
+        replies,
+        waiting,
+        Default::default(),
+        Default::default(),
+        Duration::from_secs(1),
+    )
+    .await;
+    assert!(left.is_empty());
+    let visits = COMPARISONS.get();
+    assert!(visits <= 256, "{visits} tracker comparisons");
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_stop_keeps_only_unfinished_registrations_in_order() {
+    let stopped = StoppedAnnounces::new(Duration::from_secs(1));
+    let peer = (super::Id20::new([1; 20]), super::Id20::new([2; 20]), 1);
+    let waiting: super::StartedTrackers = ["a", "b", "c"]
+        .map(|t| (http(t), super::Legs::default()))
+        .into();
+    let holds = waiting
+        .iter()
+        .map(|(tracker, _)| (tracker.url.clone(), stopped.hold(peer, &tracker.url)))
+        .collect();
+    let replies = futures::stream::FuturesUnordered::<super::InFlightAnnounce>::new();
+    replies.push(Box::pin(async { Ok((http("b"), vec![])) }));
+    replies.push(Box::pin(std::future::pending()));
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let mut drain = std::pin::pin!(super::finish_announces(
+        replies,
+        waiting,
+        holds,
+        shutdown.clone(),
+        Duration::from_secs(1)
+    ));
+    assert!(futures::poll!(&mut drain).is_pending());
+    shutdown.cancel();
+    assert_eq!(
+        drain.await.into_iter().map(|(t, _)| t).collect::<Vec<_>>(),
+        [http("a"), http("c")]
+    );
+}
+
+#[test]
+fn failures_rotate_one_large_tier_without_rescanning_or_losing_order() {
+    let now = Instant::now();
+    let tier: Vec<_> = many_tiers(128).into_iter().flatten().collect();
+    let mut list = TrackerList::new(
+        std::slice::from_ref(&tier),
+        now,
+        &crate::tracker::AnnounceShape::WEAVER,
+        short_of_a_seed(),
+    );
+    let stats = live(0, 90, false);
+    CHECKS.set(0);
+    for t in &tier {
+        assert_eq!(list.start_due(now, ToldPorts::default(), &stats)[0].0, *t);
+        list.on_failure(t, now, Duration::ZERO);
+    }
+    // More than one full rotation exercises compaction of old slots.
+    for t in tier.iter().cycle().take(3 * tier.len()) {
+        list.on_failure(t, now, Duration::ZERO);
+    }
+    assert_eq!(order(&list), tier);
+    assert!(CHECKS.get() <= 16 * tier.len());
+}
+
+impl std::fmt::Debug for TrackerList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let entries: Vec<_> = self.schedule.order().map(|i| &self.entries[i]).collect();
+        f.debug_struct("TrackerList")
+            .field("entries", &entries)
+            .field("forced", &self.forced)
+            .field("completion", &self.completion)
+            .field("announcing", &self.announcing)
+            .field("handed_over", &self.handed_over)
+            .field("unpublished", &self.unpublished)
+            .finish()
+    }
+}
+
+fn many_tiers(n: usize) -> Vec<Vec<SupportedTracker>> {
+    (0..n).map(|i| vec![http(&format!("t{i}"))]).collect()
+}
+
+#[test]
+fn each_reply_locates_its_tracker_without_scanning_the_list() {
+    let tiers = many_tiers(128);
+    let now = Instant::now();
+    let mut trackers = listed_new(&tiers, now);
+    COMPARISONS.set(0);
+    for (i, tier) in tiers.iter().enumerate().rev() {
+        assert_eq!(
+            trackers.on_success(&tier[0], answered(STARTED), now, &ANSWERED),
+            Some(i)
+        );
+    }
+    let visits = COMPARISONS.get();
+    assert!(visits <= tiers.len() * 2, "{visits} tracker comparisons");
+}
+
 // The list's upkeep as it walked the list for each tracker, before it
 // built a set per pass: the reference the test below compares with.
 fn listed_new(tiers: &[Vec<SupportedTracker>], now: Instant) -> TrackerList {
@@ -33,16 +176,15 @@ fn listed_new(tiers: &[Vec<SupportedTracker>], now: Instant) -> TrackerList {
             entries.push(Entry::new(tracker.clone(), tier, now));
         }
     }
-    TrackerList {
-        entries,
-        completion: short_of_a_seed(),
-        forced: Vec::new(),
-        announcing: true,
-        handed_over: false,
-        shape: &crate::tracker::AnnounceShape::WEAVER,
-        unpublished: false,
-        holding: false,
-    }
+    let mut list = TrackerList::new(
+        &[],
+        now,
+        &crate::tracker::AnnounceShape::WEAVER,
+        short_of_a_seed(),
+    );
+    list.entries = entries;
+    list.reindex();
+    list
 }
 
 fn listed_replace(
@@ -53,7 +195,7 @@ fn listed_replace(
     let mut old = std::mem::take(&mut list.entries);
     for (tier, trackers) in tiers.iter().enumerate() {
         for tracker in trackers {
-            if list.position(tracker).is_some() {
+            if list.entries.iter().any(|e| &e.tracker == tracker) {
                 continue;
             }
             let entry = match old.iter().position(|e| &e.tracker == tracker) {
@@ -67,6 +209,7 @@ fn listed_replace(
             list.entries.push(entry);
         }
     }
+    list.reindex();
     let entries = &list.entries;
     list.forced
         .retain(|t| entries.iter().any(|e| &e.tracker == t));
@@ -184,7 +327,20 @@ fn tracker_upkeep_by_sets_matches_the_list_walked_per_tracker() {
                 }
                 3 => {
                     sets.on_failure(&tracker, now, Duration::from_secs(5));
-                    walked.on_failure(&tracker, now, Duration::from_secs(5));
+                    if let Some(i) = walked.position(&tracker) {
+                        let mut entry = walked.entries.remove(i);
+                        entry.updating = false;
+                        entry.fails = entry.fails.saturating_add(1).min(127);
+                        entry.next_announce =
+                            now + tracker.protocol.retry(entry.fails, Duration::from_secs(5));
+                        let end = walked
+                            .entries
+                            .iter()
+                            .rposition(|e| e.tier == entry.tier)
+                            .map_or(i, |last| last + 1);
+                        walked.entries.insert(end, entry);
+                        walked.reindex();
+                    }
                 }
                 4 => {
                     assert_eq!(
@@ -195,6 +351,21 @@ fn tracker_upkeep_by_sets_matches_the_list_walked_per_tracker() {
                 }
                 _ => now += Duration::from_secs(next() % 120),
             }
+            let mut blocked = None;
+            let mut timer = None;
+            for e in &walked.entries {
+                if blocked == Some(e.tier) || e.tracker.not_used.is_some() {
+                    continue;
+                }
+                if !e.waits() {
+                    let at = e.next_announce.max(e.min_announce);
+                    timer = Some(timer.map_or(at, |t: Instant| t.min(at)));
+                }
+                if e.waits() || e.is_working() {
+                    blocked = Some(e.tier);
+                }
+            }
+            assert_eq!(sets.next_due(), timer, "run {run} step {step}");
             assert_eq!(
                 format!("{sets:?}"),
                 format!("{walked:?}"),
@@ -339,9 +510,8 @@ pub(super) async fn table_once(
     let mut rx = status.subscribe();
     tokio::select! {
         _ = peers.next() => panic!("the tracker sent peers"),
-        r = rx.wait_for(|a| done(a)) => { r.unwrap(); }
-    };
-    status.announces()
+        r = rx.wait_for(|a| done(a)) => r.unwrap().clone(),
+    }
 }
 
 #[tokio::test]
@@ -742,6 +912,7 @@ fn rows_replaced_keep_the_first_row_of_each_kept_tracker() {
     let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let row = |name: &str, fails: u8, in_flight: bool| TrackerAnnounce {
         url: http(name).url().to_string(),
+        not_used: None,
         in_flight,
         last: Some(super::LastAnnounce {
             at,

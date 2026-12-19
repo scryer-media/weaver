@@ -30,7 +30,7 @@ use crate::torrents::{
 use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
 
@@ -414,6 +414,7 @@ pub struct RowParts {
 #[derive(Debug, Clone)]
 pub struct TorrentSupport {
     pub view: TorrentView,
+    pub webrtc: bool,
     /// The one copy of its metainfo, once it is in hand.
     pub metainfo: Option<Bytes>,
     /// The ledger as of this reading, with the bytes it wasted.
@@ -472,7 +473,9 @@ impl PeerKinds {
             } else {
                 kinds.incoming += 1;
             }
-            if peer.encryption != weaver_torrent::Encryption::None {
+            if peer.connection.capabilities().encrypted
+                || peer.encryption != weaver_torrent::Encryption::None
+            {
                 kinds.encrypted += 1;
             }
         }
@@ -707,12 +710,7 @@ impl TorrentService {
             })
             .await;
         self.note_downloading(downloading);
-        let sessions = self
-            .inner
-            .sessions_read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let sessions = self.inner.sessions.series();
         let mut torrents = Vec::with_capacity(listed.len());
         let mut rows = Vec::with_capacity(listed.len());
         for (view, series, totals) in listed {
@@ -1410,6 +1408,9 @@ impl TorrentService {
             let attached = torrent.attached.as_ref();
             let support = TorrentSupport {
                 view: self.view(&settings, torrent, now),
+                webrtc: !torrent.record.i2p
+                    && attached.is_some_and(|a| a.session.webrtc_available())
+                    && !super::PeerTerms::of(&settings, torrent.rule(&self.rules())).disable_webrtc,
                 metainfo: torrent.record.metainfo.clone(),
                 counters: reading.counters,
                 peers: reading.peers,

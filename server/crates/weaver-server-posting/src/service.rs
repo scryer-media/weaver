@@ -64,12 +64,13 @@ pub struct RunMemory {
 impl RunMemory {
     // What `profile` gives a run on `machine`, or the Balanced profile's
     // share before a profile is in force: its posting buffer, and the
-    // repair workspace for PAR2 creation.
-    pub fn of(profile: Option<HardwareProfile>, machine: &SystemProfile) -> Self {
+    // repair workspace for PAR2 creation. `webrtc` is the WebRTC setting in
+    // force with the profile.
+    pub fn of(profile: Option<HardwareProfile>, machine: &SystemProfile, webrtc: bool) -> Self {
         let profile = profile.unwrap_or(HardwareProfile::Balanced);
         Self {
             buffer_bytes: buffer_bytes_for(profile),
-            par2_bytes: usize::try_from(profile.tuning(machine).repair_memory_bytes)
+            par2_bytes: usize::try_from(profile.tuning(machine, webrtc).repair_memory_bytes)
                 .unwrap_or(usize::MAX),
         }
     }

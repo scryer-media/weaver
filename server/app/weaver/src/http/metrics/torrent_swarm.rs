@@ -150,6 +150,7 @@ pub(super) fn render(out: &mut Encoder, routes: &[SessionSeries]) {
                 ("tcp", session.connected.tcp.into()),
                 ("utp", session.connected.utp.into()),
                 ("i2p", session.connected.i2p.into()),
+                ("rtc", session.connected.rtc.into()),
             ]
         },
     );

@@ -300,6 +300,7 @@ async fn a_private_torrent_added_with_every_discovery_on_does_none() {
     let add = AddTorrentOptions {
         storage_factory: Some(MemoryStorageFactory::default().clone_box()),
         disable_dht: false,
+        disable_webrtc: false,
         disable_lsd: false,
         disable_pex: false,
         ..Default::default()

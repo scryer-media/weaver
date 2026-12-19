@@ -321,16 +321,9 @@ impl ProxyRuntime {
                     }),
             )
             .chain(
-                db.list_tracker_rules()?
+                db.routed_tracker_rules()?
                     .into_iter()
-                    .filter(|rule| rule.torrent_route)
-                    .map(|rule| {
-                        (
-                            Consumer::Torrent(TorrentScope::TrackerRule(rule.id)),
-                            rule.name,
-                            1,
-                        )
-                    }),
+                    .map(|(id, name)| (Consumer::Torrent(TorrentScope::TrackerRule(id)), name, 1)),
             )
             .collect())
     }

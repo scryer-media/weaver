@@ -18,8 +18,7 @@ pub enum ConnectionKind {
     Utp,
     /// A stream of the I2P router's session, to an I2P destination.
     I2p,
-    /// A WebRTC data channel; no transport makes one yet, so it is in no
-    /// count, metric or listing ([`ConnectionKind::ALL`]).
+    /// A WebRTC data channel.
     Rtc,
 }
 
@@ -241,7 +240,7 @@ const RTC: Row = Row {
         timeout_factor: 1,
         handshake_factor: 1,
         connect_extra: Duration::ZERO,
-        sends_yourip: false,
+        sends_yourip: true,
         plain_first: false,
     },
     listen_task: "rtc_listen",
@@ -250,10 +249,8 @@ const RTC: Row = Row {
 
 impl ConnectionKind {
     /// Every one a link can be of, in the order their counts are indexed:
-    /// what counts, metrics and listings name. [`Self::Rtc`] is not among
-    /// them while no transport makes one, so it adds no series that can
-    /// only read zero.
-    pub const ALL: &'static [Self] = &[Self::Tcp, Self::Utp, Self::I2p];
+    /// what counts, metrics and listings name.
+    pub const ALL: &'static [Self] = &Self::EVERY;
     /// How many there are, [`Self::Rtc`] too: the length of a table indexed
     /// by kind, so that indexing by any kind is in bounds.
     pub const COUNT: usize = Self::Rtc as usize + 1;
@@ -346,15 +343,21 @@ mod tests {
                     Some('P')
                 ),
                 (2, "I2P".to_owned(), "\"i2p\"".to_owned(), "i2p", "BT", None),
+                (
+                    3,
+                    "WebRTC".to_owned(),
+                    "\"rtc\"".to_owned(),
+                    "rtc",
+                    "BT",
+                    None
+                ),
             ]
         );
         assert_eq!(ConnectionKind::COUNT, 4);
-        assert_eq!(ConnectionKind::ALL.len(), 3);
-        assert!(!ConnectionKind::ALL.contains(&ConnectionKind::Rtc));
-        // A kind outside the listings still has its entry.
+        assert_eq!(ConnectionKind::ALL.len(), 4);
         let mut by_kind = ByKind::<u8>::default();
         by_kind[ConnectionKind::Rtc] = 1;
-        assert_eq!(by_kind.iter().map(|(_, n)| *n).sum::<u8>(), 0);
+        assert_eq!(by_kind.iter().map(|(_, n)| *n).sum::<u8>(), 1);
         assert_eq!(
             serde_json::to_string(&Some(ConnectionKind::Utp)).unwrap(),
             "\"utp\""
@@ -382,13 +385,14 @@ mod tests {
                 ("tcp_listen", "weaver_torrent::session"),
                 ("utp_listen", "weaver_torrent::session"),
                 ("i2p_listen", "weaver_torrent::session"),
+                ("rtc_listen", "weaver_torrent::session"),
             ]
         );
         let labels: Vec<_> = ConnectionKind::ALL
             .iter()
             .map(|kind| kind.names().dial_error)
             .collect();
-        assert_eq!(labels, ["TCP", "uTP", "I2P"]);
+        assert_eq!(labels, ["TCP", "uTP", "I2P", "WebRTC"]);
     }
 
     // TCP and uTP may be dialed from an address alone, run over IP, and are
@@ -446,6 +450,7 @@ mod tests {
                 },
                 Capabilities {
                     encrypted: true,
+                    sends_yourip: true,
                     ..hostless
                 },
             ]

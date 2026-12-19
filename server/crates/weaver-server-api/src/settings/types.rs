@@ -69,8 +69,8 @@ pub struct HardwareProfileOption {
 }
 
 impl HardwareProfileOption {
-    fn resolve(profile: HardwareProfile, probe: &SystemProfile) -> Self {
-        let tuning = profile.tuning(probe);
+    fn resolve(profile: HardwareProfile, probe: &SystemProfile, webrtc: bool) -> Self {
+        let tuning = profile.tuning(probe, webrtc);
         Self {
             profile: profile.into(),
             sevenz_decode_memory_bytes: tuning.sevenz_decode_memory_bytes,
@@ -106,8 +106,14 @@ pub struct HardwareProfileSettings {
 }
 
 impl HardwareProfileSettings {
-    // The whole answer, resolved against one probe of the machine.
-    pub(crate) fn resolve(selected: Option<HardwareProfile>, probe: &SystemProfile) -> Self {
+    // The whole answer, resolved against one probe of the machine, with the
+    // WebRTC setting the pipeline has in force (off before it reports one).
+    pub(crate) fn resolve(
+        selected: Option<HardwareProfile>,
+        probe: &SystemProfile,
+        in_force: Option<weaver_server_core::HardwareProfileInForce>,
+    ) -> Self {
+        let webrtc = in_force.is_some_and(|in_force| in_force.webrtc);
         let available = HardwareProfile::available(probe);
         Self {
             // A saved choice the machine can no longer honour is not what
@@ -118,7 +124,7 @@ impl HardwareProfileSettings {
             recommended: HardwareProfile::recommended(probe).into(),
             options: available
                 .iter()
-                .map(|profile| HardwareProfileOption::resolve(*profile, probe))
+                .map(|profile| HardwareProfileOption::resolve(*profile, probe, webrtc))
                 .collect(),
             available: available.into_iter().map(Into::into).collect(),
             detected: DetectedHardware {
@@ -131,11 +137,12 @@ impl HardwareProfileSettings {
                 .into(),
             scheduled: None,
         }
+        .with_in_force(in_force)
     }
 
     // The same answer with the profile the pipeline reports in force. Without
     // a report, the choice or the recommendation is what is in force.
-    pub(crate) fn with_in_force(
+    fn with_in_force(
         mut self,
         in_force: Option<weaver_server_core::HardwareProfileInForce>,
     ) -> Self {
@@ -1465,6 +1472,7 @@ pub struct TrackerRule {
     /// Whether its torrents look for peers on the DHT; absent inherits. A
     /// private torrent does not, whatever this says.
     pub dht: Option<bool>,
+    pub webrtc: Option<bool>,
     /// Whether its torrents exchange peers with their peers (PEX); absent
     /// inherits. A private torrent does not, whatever this says.
     pub pex: Option<bool>,
@@ -1510,7 +1518,7 @@ pub struct TrackerBinding {
     pub revision: String,
     /// When it was imported, in milliseconds since the epoch.
     pub imported_at: i64,
-    /// The fields the file locked: dht, pex, lsd, encryption, ssl.
+    /// The fields the file locked: dht, webrtc, pex, lsd, encryption, transports, ssl.
     pub locked: Vec<String>,
     /// The hosts the file covers, which the rule keeps while bound.
     pub host_patterns: Vec<String>,
@@ -1616,6 +1624,7 @@ impl From<weaver_server_core::settings::model::TrackerRule> for TrackerRule {
             client: rule.client.map(Into::into),
             torrent_route: rule.torrent_route,
             dht: rule.dht,
+            webrtc: rule.webrtc,
             pex: rule.pex,
             lsd: rule.lsd,
             encryption: rule.encryption.map(Into::into),
@@ -1646,6 +1655,7 @@ pub struct TrackerRuleInput {
     #[graphql(default)]
     pub torrent_route: bool,
     pub dht: Option<bool>,
+    pub webrtc: Option<bool>,
     pub pex: Option<bool>,
     pub lsd: Option<bool>,
     pub encryption: Option<TorrentEncryptionGql>,
@@ -1691,6 +1701,7 @@ impl TrackerRuleInput {
             client: self.client.map(Into::into),
             torrent_route: self.torrent_route,
             dht: self.dht,
+            webrtc: self.webrtc,
             pex: self.pex,
             lsd: self.lsd,
             encryption: self.encryption.map(Into::into),
@@ -1841,6 +1852,10 @@ pub struct TorrentSettings {
     /// used.
     pub prefer_seeding: PeerTransportGql,
     pub dht_bootstrap_nodes: String,
+    /// Enable WebSocket trackers and WebRTC peers unless a rule opts out.
+    pub webrtc: bool,
+    /// One host:port, or empty to skip STUN.
+    pub stun_server: String,
     /// Whether the sessions run a DHT node. Off, no torrent uses the DHT,
     /// whatever its tracker rule says.
     pub dht: bool,
@@ -1891,6 +1906,8 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             prefer_seeding: value.transports.prefer_seeding.into(),
             dht_bootstrap_nodes: value.dht_bootstrap_nodes.clone(),
             dht: value.dht,
+            webrtc: value.webrtc,
+            stun_server: value.stun_server.clone(),
             lsd: value.lsd,
             pex: value.pex,
             blocklist_enabled: value.blocklist_enabled,
@@ -1929,7 +1946,9 @@ pub struct TorrentSettingsInput {
     pub prefer_downloading: Option<PeerTransportGql>,
     pub prefer_seeding: Option<PeerTransportGql>,
     pub dht_bootstrap_nodes: Option<String>,
+    pub stun_server: Option<String>,
     pub dht: Option<bool>,
+    pub webrtc: Option<bool>,
     pub lsd: Option<bool>,
     pub pex: Option<bool>,
     pub blocklist_enabled: Option<bool>,
@@ -2052,6 +2071,12 @@ impl TorrentSettingsInput {
         }
         if let Some(nodes) = &self.dht_bootstrap_nodes {
             torrent.dht_bootstrap_nodes.clone_from(nodes);
+        }
+        if let Some(webrtc) = self.webrtc {
+            torrent.webrtc = webrtc;
+        }
+        if let Some(server) = &self.stun_server {
+            torrent.stun_server.clone_from(server);
         }
         if let Some(dht) = self.dht {
             torrent.dht = dht;

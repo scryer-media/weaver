@@ -317,6 +317,26 @@ pub(super) async fn checked_routes(
     Ok(routes)
 }
 
+pub(crate) async fn write_bandwidth(
+    tx: &mut SqlTx<'_>,
+    bandwidth: Bandwidth,
+) -> Result<(), StateError> {
+    tx.execute(
+        "INSERT INTO network_bandwidth (id, download_bps, upload_bps, usenet_split_pct)
+                 VALUES (1, {}, {}, {})
+                 ON CONFLICT(id) DO UPDATE SET download_bps = excluded.download_bps,
+                     upload_bps = excluded.upload_bps,
+                     usenet_split_pct = excluded.usenet_split_pct",
+        &[
+            opt_arg(bandwidth.download_bps),
+            opt_arg(bandwidth.upload_bps),
+            opt_arg(bandwidth.split.map(|split| u64::from(split.usenet_pct))),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 pub trait ProxiesNetworkPersistenceQueries {
     fn network_bandwidth(&self) -> Result<Bandwidth, StateError>;
     fn set_network_bandwidth(&self, bandwidth: &Bandwidth) -> Result<(), StateError>;
@@ -366,21 +386,10 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
         let bandwidth = *bandwidth;
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::execute(
-                store.write_exec(),
-                "INSERT INTO network_bandwidth (id, download_bps, upload_bps, usenet_split_pct)
-                 VALUES (1, {}, {}, {})
-                 ON CONFLICT(id) DO UPDATE SET download_bps = excluded.download_bps,
-                     upload_bps = excluded.upload_bps,
-                     usenet_split_pct = excluded.usenet_split_pct",
-                &[
-                    opt_arg(bandwidth.download_bps),
-                    opt_arg(bandwidth.upload_bps),
-                    opt_arg(bandwidth.split.map(|split| u64::from(split.usenet_pct))),
-                ],
-            )
-            .await?;
-            Ok(())
+            SqlRuntime::run_in_transaction(&store, "set_network_bandwidth", |tx| {
+                Box::pin(write_bandwidth(tx, bandwidth))
+            })
+            .await
         })
     }
 

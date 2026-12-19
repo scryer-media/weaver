@@ -1328,6 +1328,51 @@ async fn test_a_source_over_the_query_limit_is_ignored_until_its_block_lapses() 
     assert!(ping(flooder));
 }
 
+#[tokio::test(start_paused = true)]
+async fn only_matching_bep42_replies_from_three_networks_confirm_a_socket() {
+    let (dht, _sent) = fixture_dht();
+    let addresses = crate::webtorrent::addresses::RouteAddresses::new(
+        "0.0.0.0:9000".parse().unwrap(),
+        None,
+        None,
+        None,
+        Some(&dht),
+        None,
+    );
+    let reply = |node: &str, id: u8, port: u16, expected: bool| {
+        let from = node.parse().unwrap();
+        let mut buf = Vec::new();
+        bprotocol::serialize_message(
+            &mut buf,
+            ByteBufOwned::from(vec![0, 3]),
+            None,
+            Some(([8, 8, 4, 4], port).into()),
+            MessageKind::Response(bprotocol::Response {
+                id: super::Id20::new([id; 20]),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let _request = expected.then(|| super::Outstanding::register(&dht, (3, from)));
+        let packet = dht.read_datagram(&buf, from).unwrap();
+        assert_eq!(dht.on_received_message(packet, from).is_ok(), expected);
+    };
+    reply("9.9.1.1:1", 1, 5555, true);
+    reply("9.9.2.1:1", 2, 5555, true);
+    reply("9.9.2.2:1", 3, 5555, true);
+    reply("9.9.3.1:1", 4, 5555, false);
+    reply("9.9.4.1:1", 5, 5556, true);
+    assert!(addresses.candidates().is_empty());
+    reply("9.9.3.1:1", 4, 5555, true);
+    assert_eq!(
+        addresses.candidates()[0].addr(),
+        ([8, 8, 4, 4], 5555).into()
+    );
+    assert_eq!(addresses.source_counts(), [0, 0, 1, 0]);
+    tokio::time::advance(Duration::from_secs(15 * 60)).await;
+    assert!(addresses.candidates().is_empty());
+}
+
 const PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
 
 // An answer to `request`, as the bytes a node sends.

@@ -96,6 +96,15 @@ test("tracker tiers are lines, a blank line between tiers", () => {
   );
 });
 
+test("a private torrent keeps WebSocket trackers in their tiers", () => {
+  const trackers = "wss://first.example/announce\n\nws://second.example:80";
+  assert.deepEqual(badUrlLines(trackers), []);
+  assert.deepEqual(
+    torrentInput({ ...EMPTY_TORRENT_DRAFT, private: true, trackers }).trackers,
+    [["wss://first.example/announce"], ["ws://second.example:80"]],
+  );
+});
+
 test("a torrent job input sends only what the draft sets", () => {
   assert.deepEqual(
     torrentInput({ ...EMPTY_TORRENT_DRAFT, sourcePath: " /data/show " }),

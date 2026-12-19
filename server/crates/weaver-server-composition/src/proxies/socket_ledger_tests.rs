@@ -1179,6 +1179,58 @@ async fn a_70_30_split_converges_and_then_closes_nothing() {
     assert_eq!((connections.len(), peers.len()), (133, 57));
 }
 
+#[test]
+fn extra_webrtc_ports_never_spend_the_tunnel_overhead_or_reserve() {
+    use weaver_tunnel::pipe::datagram_bytes;
+    let mut tunnel = TunnelSockets {
+        torrent_sessions: 5,
+        ..TunnelSockets::new(0, 1, 1420)
+    };
+    let base = tunnel.torrent_kept();
+    assert_eq!(base, 5 * torrent_session_bytes(1420));
+    tunnel.webrtc = true;
+    assert!(tunnel.torrent_kept() > base);
+    assert!(tunnel.kept() <= WIREGUARD_INSTANCE_BYTES);
+    assert!(WIREGUARD_INSTANCE_BYTES - tunnel.kept() < datagram_bytes(1420));
+}
+
+#[test]
+fn webrtc_ports_fit_beside_a_full_tunnel() {
+    use weaver_tunnel::pipe::{SessionSockets, SocketClass, datagram_bytes, listener_bytes};
+    for sessions in [1, 3] {
+        let tunnel = TunnelSockets {
+            torrent_sessions: sessions,
+            webrtc: true,
+            ..TunnelSockets::new(0, 1, 1420)
+        };
+        let sockets =
+            SessionSockets::new(tunnel.budget(), std::sync::Arc::new(fixed_split(Some(50))));
+        let _connections: Vec<_> = std::iter::from_fn(|| {
+            sockets
+                .take(SocketClass::Nntp, usenet_socket_bytes())
+                .ok()
+                .flatten()
+        })
+        .collect();
+        let mut held = Vec::new();
+        for _ in 0..sessions {
+            for bytes in [listener_bytes(); 2]
+                .into_iter()
+                .chain([datagram_bytes(1420); 9])
+            {
+                let Ok(Some(socket)) = sockets.take(SocketClass::TorrentSession, bytes) else {
+                    panic!("no room for the session's WebRTC sockets");
+                };
+                held.push(socket);
+            }
+        }
+        assert_eq!(
+            sockets.held(SocketClass::TorrentSession),
+            tunnel.torrent_kept()
+        );
+    }
+}
+
 // A torrent session's listeners and datagram sockets are kept off the split,
 // so they all bind beside usenet holding every byte it can, and a give-back
 // asks torrents only for peers they can close. At 90/10 with one session and

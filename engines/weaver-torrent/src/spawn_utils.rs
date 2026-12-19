@@ -295,7 +295,7 @@ impl<T: Send + 'static> Drop for DropOffShard<T> {
     fn drop(&mut self) {
         // SAFETY: `value` is taken once, here, and never used after.
         let value = unsafe { std::mem::ManuallyDrop::take(&mut self.value) };
-        if weaver_utp::on_shard_thread() {
+        if on_transport_thread() {
             // A runtime shut down drops the closure where it is.
             drop(self.handle.spawn_blocking(move || drop(value)));
         } else {
@@ -339,14 +339,17 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-/// Checks, in debug builds and tests, that the calling thread may block: a
-/// uTP thread may not, as every stream on it would wait.
+pub(crate) fn on_transport_thread() -> bool {
+    weaver_utp::on_shard_thread() || crate::webtorrent::on_driver_thread()
+}
+
+/// Blocking either transport's driver would stall every stream on it.
 #[track_caller]
 pub(crate) fn no_block_on_utp_thread() {
     if cfg!(any(test, debug_assertions)) {
         assert!(
-            !weaver_utp::on_shard_thread(),
-            "a blocking call on a uTP thread"
+            !on_transport_thread(),
+            "a blocking call on a transport thread"
         );
     }
 }

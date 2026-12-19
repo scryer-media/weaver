@@ -2,12 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use weaver_server_core::settings::SettingsArchivePasswordsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::repository::SettingsRepositoryQueries;
-use weaver_server_core::settings::service::SettingsServiceQueries;
+use weaver_server_core::settings::service::{
+    SETTINGS_MUTATION_GUARD, SettingsEdit, SettingsServiceQueries,
+};
 
 use async_graphql::{Context, MaybeUndefined, Object, Result};
 
@@ -51,9 +52,6 @@ async fn schedule_response(
 ) -> Result<Vec<crate::settings::types::Schedule>> {
     Ok(entries.into_iter().map(Into::into).collect())
 }
-
-static SETTINGS_MUTATION_GUARD: LazyLock<tokio::sync::Mutex<()>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 #[derive(Default)]
 pub(crate) struct SettingsMutation;
@@ -181,10 +179,11 @@ impl SettingsMutation {
             .await
             .map_err(crate::observability::scheduler_error)?;
 
-        Ok(
-            crate::settings::types::HardwareProfileSettings::resolve(Some(chosen), &detected)
-                .with_in_force(handle.hardware_profile_in_force()),
-        )
+        Ok(crate::settings::types::HardwareProfileSettings::resolve(
+            Some(chosen),
+            &detected,
+            handle.hardware_profile_in_force(),
+        ))
     }
 
     /// Update general settings.
@@ -310,147 +309,123 @@ impl SettingsMutation {
         let should_update_paths =
             !normalized_intermediate_dir.is_undefined() || !normalized_complete_dir.is_undefined();
 
-        let persist_input = (
-            normalized_intermediate_dir.clone(),
-            normalized_complete_dir.clone(),
-            cleanup_after_extract,
-            max_retries,
-            watch_folder_update.clone(),
-            duplicate_policy_update.clone(),
-            enable_srrdb_lookup,
-            propagation_delay_secs,
-            seeding_update,
-            torrent_update.clone(),
-            max_concurrent_nzbs,
-            upload_cap_update,
-            delete_failed_job_files,
-            history_retention_days,
-            posting_update,
-        );
         let settings_persist = {
+            let normalized_intermediate_dir = normalized_intermediate_dir.clone();
+            let normalized_complete_dir = normalized_complete_dir.clone();
+            let watch_folder_update = watch_folder_update.clone();
+            let duplicate_policy_update = duplicate_policy_update.clone();
+            let torrent_update = torrent_update.clone();
             let db = db.clone();
             async move {
                 spawn_blocking_db(
                     "settings.mutation.update_settings.persist",
                     move || -> std::result::Result<(), weaver_server_core::StateError> {
-                        match &persist_input.0 {
+                        let mut edit = SettingsEdit::default();
+                        match &normalized_intermediate_dir {
                             MaybeUndefined::Undefined => {}
-                            MaybeUndefined::Null => db.delete_setting("intermediate_dir")?,
-                            MaybeUndefined::Value(v) => db.set_setting("intermediate_dir", v)?,
+                            MaybeUndefined::Null => edit.remove("intermediate_dir"),
+                            MaybeUndefined::Value(v) => edit.set("intermediate_dir", v),
                         }
-                        match &persist_input.1 {
+                        match &normalized_complete_dir {
                             MaybeUndefined::Undefined => {}
-                            MaybeUndefined::Null => db.delete_setting("complete_dir")?,
-                            MaybeUndefined::Value(v) => db.set_setting("complete_dir", v)?,
+                            MaybeUndefined::Null => edit.remove("complete_dir"),
+                            MaybeUndefined::Value(v) => edit.set("complete_dir", v),
                         }
-                        if let Some(v) = persist_input.2 {
-                            db.set_setting("cleanup_after_extract", &v.to_string())?;
+                        if let Some(v) = cleanup_after_extract {
+                            edit.set("cleanup_after_extract", v);
                         }
-                        if let Some(v) = persist_input.3 {
-                            db.set_setting("retry.max_retries", &v.to_string())?;
+                        if let Some(v) = max_retries {
+                            edit.set("retry.max_retries", v);
                         }
-                        if let Some(ref watch) = persist_input.4 {
+                        if let Some(ref watch) = watch_folder_update {
                             if let Some(mode) = watch.mode {
-                                db.set_setting("watch_folder.mode", mode.as_str())?;
+                                edit.set("watch_folder.mode", mode.as_str());
                             }
                             match &watch.path {
                                 MaybeUndefined::Undefined => {}
-                                MaybeUndefined::Null => db.delete_setting("watch_folder.path")?,
-                                MaybeUndefined::Value(path) => {
-                                    db.set_setting("watch_folder.path", path)?
-                                }
+                                MaybeUndefined::Null => edit.remove("watch_folder.path"),
+                                MaybeUndefined::Value(path) => edit.set("watch_folder.path", path),
                             }
                             if let Some(value) = watch.poll_interval_secs {
-                                db.set_setting(
-                                    "watch_folder.poll_interval_secs",
-                                    &value.to_string(),
-                                )?;
+                                edit.set("watch_folder.poll_interval_secs", value);
                             }
                             if let Some(value) = watch.stability_secs {
-                                db.set_setting("watch_folder.stability_secs", &value.to_string())?;
+                                edit.set("watch_folder.stability_secs", value);
                             }
                             if let Some(value) = watch.category_from_subfolders {
-                                db.set_setting(
-                                    "watch_folder.category_from_subfolders",
-                                    &value.to_string(),
-                                )?;
+                                edit.set("watch_folder.category_from_subfolders", value);
                             }
                             if let Some(value) = watch.scanning_paused {
-                                db.set_setting("watch_folder.scanning_paused", &value.to_string())?;
+                                edit.set("watch_folder.scanning_paused", value);
                             }
                         }
-                        if let Some(ref duplicate_policy) = persist_input.5 {
+                        if let Some(ref duplicate_policy) = duplicate_policy_update {
                             if let Some(value) = duplicate_policy.strict_active_or_success {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.strict_active_or_success",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.strict_failed_or_cancelled {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.strict_failed_or_cancelled",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.article_layout_active_or_success {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.article_layout_active_or_success",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.article_layout_failed_or_cancelled
                             {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.article_layout_failed_or_cancelled",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.article_set {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.article_set",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.normalized_name {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.normalized_name",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                         }
-                        if let Some(limit) = persist_input.10 {
-                            db.set_setting("max_concurrent_nzbs", &limit.to_string())?;
+                        if let Some(limit) = max_concurrent_nzbs {
+                            edit.set("max_concurrent_nzbs", limit);
                         }
-                        if let Some(seconds) = persist_input.7 {
-                            db.set_setting("propagation_delay_secs", &seconds.to_string())?;
+                        if let Some(seconds) = propagation_delay_secs {
+                            edit.set("propagation_delay_secs", seconds);
                         }
-                        if let Some(enabled) = persist_input.6 {
-                            db.set_setting(
-                                "delivery_naming.enable_srrdb_lookup",
-                                &enabled.to_string(),
-                            )?;
+                        if let Some(enabled) = enable_srrdb_lookup {
+                            edit.set("delivery_naming.enable_srrdb_lookup", enabled);
                         }
-                        if let Some(policy) = persist_input.8 {
-                            db.save_seeding_policy(policy.as_ref())?;
+                        if let Some(policy) = seeding_update {
+                            edit.seeding(policy.as_ref());
                         }
-                        if let Some(cap) = persist_input.11 {
-                            db.save_upload_cap(cap)?;
+                        if let Some(cap) = upload_cap_update {
+                            edit.upload_cap(cap);
                         }
-                        if let Some(ref torrent) = persist_input.9 {
-                            db.save_torrent_config(torrent)?;
+                        if let Some(ref torrent) = torrent_update {
+                            edit.torrent(torrent);
                         }
-                        if let Some(delete) = persist_input.12 {
-                            db.set_setting("delete_failed_job_files", &delete.to_string())?;
+                        if let Some(delete) = delete_failed_job_files {
+                            edit.set("delete_failed_job_files", delete);
                         }
-                        if let Some(days) = persist_input.13 {
-                            db.set_setting("history_retention_days", &days.to_string())?;
+                        if let Some(days) = history_retention_days {
+                            edit.set("history_retention_days", days);
                         }
-                        if let Some(enabled) = persist_input.14 {
-                            db.save_posting_config(weaver_server_core::settings::PostingConfig {
-                                enabled,
-                            })?;
+                        if let Some(enabled) = posting_update {
+                            edit.posting(enabled);
                         }
-                        Ok(())
+                        edit.commit(&db)
                     },
                 )
                 .await
@@ -526,6 +501,11 @@ impl SettingsMutation {
                 if let Some(cap) = upload_cap_update {
                     cfg.upload_cap = cap;
                 }
+                // The WebRTC setting, when this save changes it.
+                let webrtc_changed = torrent_update
+                    .as_ref()
+                    .filter(|torrent| torrent.webrtc != cfg.torrent.webrtc)
+                    .map(|torrent| torrent.webrtc);
                 if let Some(ref torrent) = torrent_update {
                     cfg.torrent = torrent.clone();
                 }
@@ -541,11 +521,11 @@ impl SettingsMutation {
                     )
                 });
                 let settings = GeneralSettings::from(&*cfg);
-                (settings, runtime_paths)
+                (settings, runtime_paths, webrtc_changed)
             },
         )
         .await;
-        let (settings, runtime_paths) = match saved {
+        let (settings, runtime_paths, webrtc_changed) = match saved {
             Ok(saved) => saved,
             Err(error) => {
                 if let (Some(was), Some(torrents)) = (wind_down_was, torrents) {
@@ -569,6 +549,11 @@ impl SettingsMutation {
                     .set_max_concurrent_nzbs(limit)
                     .await
                     .map_err(crate::observability::scheduler_error)?;
+            }
+            // The pipeline re-applies the tuning on its own turn, so WebRTC's
+            // memory is counted only while the setting is on.
+            if let Some(webrtc) = webrtc_changed {
+                handle.set_webrtc(webrtc);
             }
 
             // Apply directory changes immediately so new jobs use them without restart.
@@ -809,7 +794,7 @@ impl SettingsMutation {
         rule.transports.checked(global).map_err(invalid_input)?;
         let (routed, rules) = spawn_blocking_with(
             move || {
-                let routed = routed_rules(&db.list_tracker_rules()?);
+                let routed = previous_routes(&db)?;
                 let now = chrono::Utc::now().timestamp_millis();
                 let rules = db.save_tracker_rule(id, rule, keeps_ssl, keeps_passwords, now)?;
                 Ok::<_, weaver_server_core::StateError>(rules.map(|rules| (routed, rules)))
@@ -818,8 +803,7 @@ impl SettingsMutation {
         )
         .await?
         .map_err(tracker_rule_refusal)?;
-        tracker_rules_saved(ctx, &routed, &rules).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        tracker_rules_saved(ctx, &routed, rules).await
     }
 
     /// Delete a tracker rule. The torrents it matched follow the rule their
@@ -834,15 +818,14 @@ impl SettingsMutation {
         let _guard = SETTINGS_MUTATION_GUARD.lock().await;
         let (routed, rules) = spawn_blocking_with(
             move || {
-                let routed = routed_rules(&db.list_tracker_rules()?);
+                let routed = previous_routes(&db)?;
                 db.delete_tracker_rule(id)?;
                 Ok::<_, weaver_server_core::StateError>((routed, db.list_tracker_rules()?))
             },
             state_error,
         )
         .await?;
-        tracker_rules_saved(ctx, &routed, &rules).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        tracker_rules_saved(ctx, &routed, rules).await
     }
 
     /// What importing a tracker file, base64, would do. Nothing is kept.
@@ -896,7 +879,7 @@ impl SettingsMutation {
                     Ok(file) => file,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
-                let rules = db.list_tracker_rules()?;
+                let mut rules = db.list_tracker_rules()?;
                 let rule = match file.rule_in(&rules) {
                     Ok(rule) => rule,
                     Err(refusal) => return Ok(Err(refusal)),
@@ -906,21 +889,20 @@ impl SettingsMutation {
                 }
                 let routed = routed_rules(&rules);
                 let now = chrono::Utc::now().timestamp_millis();
-                match db.apply_tracker_file(&file, now) {
+                match db.apply_tracker_file_to_snapshot(&file, now, &mut rules) {
                     Err(weaver_server_core::StateError::Conflict(refusal)) => {
                         return Ok(Err(refusal));
                     }
                     applied => applied?,
                 };
-                Ok::<_, weaver_server_core::StateError>(Ok((routed, db.list_tracker_rules()?)))
+                Ok::<_, weaver_server_core::StateError>(Ok((routed, rules)))
             },
             state_error,
         )
         .await?
         .map_err(|refusal| graphql_error("CONFLICT", refusal))?;
         let (routed, rules) = rules;
-        tracker_rules_saved(ctx, &routed, &rules).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        tracker_rules_saved(ctx, &routed, rules).await
     }
 
     /// Release a rule from the tracker file that filled it, keeping every
@@ -935,7 +917,7 @@ impl SettingsMutation {
         let _guard = SETTINGS_MUTATION_GUARD.lock().await;
         let (routed, rules) = spawn_blocking_with(
             move || {
-                let routed = routed_rules(&db.list_tracker_rules()?);
+                let routed = previous_routes(&db)?;
                 let now = chrono::Utc::now().timestamp_millis();
                 if !db.unbind_tracker_rule(id, now)? {
                     return Ok(Err(format!("no tracker rule {id}")));
@@ -946,8 +928,7 @@ impl SettingsMutation {
         )
         .await?
         .map_err(not_found)?;
-        tracker_rules_saved(ctx, &routed, &rules).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        tracker_rules_saved(ctx, &routed, rules).await
     }
 }
 
@@ -964,6 +945,14 @@ fn tracker_rule_refusal(
         TrackerRuleRefusal::NotFound(_) => "NOT_FOUND",
     };
     graphql_error(code, refusal.to_string())
+}
+
+fn previous_routes(db: &Database) -> std::result::Result<Vec<u32>, weaver_server_core::StateError> {
+    Ok(db
+        .routed_tracker_rules()?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect())
 }
 
 // The tracker rules that route their torrents themselves: each is a route
@@ -983,15 +972,26 @@ fn routed_rules(rules: &[weaver_server_core::settings::model::TrackerRule]) -> V
 async fn tracker_rules_saved(
     ctx: &Context<'_>,
     routed: &[u32],
-    rules: &[weaver_server_core::settings::model::TrackerRule],
-) -> Result<()> {
-    let routes = if routed_rules(rules) == routed {
+    rules: Vec<weaver_server_core::settings::model::TrackerRule>,
+) -> Result<Vec<crate::settings::types::TrackerRule>> {
+    let routes = if routed_rules(&rules) == routed {
         Ok(())
     } else {
         crate::proxies::refresh(ctx).await
     };
-    let reloaded = crate::torrents::reload_tracker_rules(ctx).await;
-    routes.and(reloaded)
+    let (saved, response) = spawn_blocking_with(
+        move || {
+            let response = rules.iter().cloned().map(Into::into).collect();
+            Ok((rules, response))
+        },
+        state_error,
+    )
+    .await?;
+    if let Some(torrents) = ctx.data_opt::<weaver_server_core::torrents::service::TorrentService>()
+    {
+        torrents.apply_tracker_rules(saved).await;
+    }
+    routes.map(|_| response)
 }
 
 // The bytes of an uploaded tracker file, refused past the largest a tracker

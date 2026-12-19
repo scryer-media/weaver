@@ -3182,7 +3182,7 @@ async fn a_7z_run_reserves_its_overhead_and_shares_the_pool_on_every_profile() {
         .map(|profile| (profile, false))
         .chain([(HardwareProfile::Efficient, true)])
     {
-        let tuning = profile.tuning(&machine);
+        let tuning = profile.tuning(&machine, false);
         let (memory, window) = (
             tuning.sevenz_decode_memory_bytes,
             tuning.decode_window_bytes,

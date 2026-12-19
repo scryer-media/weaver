@@ -47,7 +47,7 @@ pub enum ReadMetainfoResult<Rx> {
         opening_at: Vec<PeerHandle>,
         /// Where the connections peers open to the magnet still come,
         /// while the fetch is registered.
-        incoming: Option<tokio::sync::mpsc::Receiver<IncomingForFetch>>,
+        incoming: Option<FetchIncoming>,
     },
     ChannelClosed {
         #[allow(dead_code)]
@@ -91,9 +91,18 @@ pub struct MetadataPeers<A> {
     pub(crate) book: Arc<crate::peer_book::PeerBook>,
     /// The connections peers open to the magnet while its metadata is
     /// fetched, handed over by the session's listeners.
-    pub(crate) incoming: Option<tokio::sync::mpsc::Receiver<IncomingForFetch>>,
+    pub(crate) incoming: Option<FetchIncoming>,
     /// The session's places, one held by each connection we open.
     pub(crate) slots: Arc<ConnectionSlots>,
+}
+
+/// Where a registered magnet's fetch is reached by the session's
+/// listeners: the connections peers open to it, and the place its peer list
+/// is shown to the WebRTC checks made before a setup starts.
+#[derive(Debug)]
+pub(crate) struct FetchIncoming {
+    pub rx: tokio::sync::mpsc::Receiver<IncomingForFetch>,
+    pub peers: Arc<crate::session::FetchPeers>,
 }
 
 /// Ask `peers` for the metadata `fetch` gathers; the peers asked fill its
@@ -186,9 +195,11 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
         // The fetch writes to its peers through its own channels; the
         // list only needs to know the peer is connected.
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        match peers.add_incoming(addr, checked.handshake.peer_id, tx, kind, our_port) {
+        match peers.add_for_fetch(&checked, tx, our_port) {
             Ok(counters) => {
-                crate::torrent_state::utils::atomic_inc(&counters.incoming_connections);
+                if checked.opened_by_peer {
+                    crate::torrent_state::utils::atomic_inc(&counters.incoming_connections);
+                }
             }
             Err(refused) => {
                 let end = match refused {
@@ -235,17 +246,24 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
     };
 
     let (order, networks, book) = (peers.order, peers.networks, peers.book);
+    let (incoming, shown) = peers.incoming.map(|i| (i.rx, i.peers)).unzip();
     match first_answer_with(
         peers.list,
         |list: PeerStates| {
-            list.ordering_connects_by(order)
-                .on_networks(networks)
-                .in_book(book)
+            let list = Arc::new(
+                list.ordering_connects_by(order)
+                    .on_networks(networks)
+                    .in_book(book),
+            );
+            if let Some(shown) = &shown {
+                shown.show(&list);
+            }
+            list
         },
         peers.stream,
         &*unable,
         read_info_guarded,
-        peers.incoming,
+        incoming,
         take_incoming,
     )
     .await
@@ -268,7 +286,9 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
                         })
                         .collect(),
                 ),
-                incoming,
+                incoming: incoming
+                    .zip(shown)
+                    .map(|(rx, peers)| FetchIncoming { rx, peers }),
             }
         }
         (None, _, seen, _, _) => ReadMetainfoResult::ChannelClosed { seen },
@@ -299,7 +319,7 @@ async fn on_home(
 /// What a fetch that has its metadata answers a peer that connects to it
 /// with, while it stays registered.
 pub(crate) struct LateIncoming {
-    pub incoming: tokio::sync::mpsc::Receiver<IncomingForFetch>,
+    pub incoming: FetchIncoming,
     pub peer_id: Id20,
     pub fetch: Arc<MetadataFetch>,
     /// The metadata's hashes, which a late connection answers to: the
@@ -340,7 +360,7 @@ pub(crate) async fn keep_late_incoming(
             _ = &mut stop, if !stopping => {
                 stopping = true;
                 if let Some(late) = late.as_mut() {
-                    late.incoming.close();
+                    late.incoming.rx.close();
                 }
                 continue;
             }
@@ -348,7 +368,7 @@ pub(crate) async fn keep_late_incoming(
             Some(answer) = opening.next(), if !opening.is_empty() && !stopping => answer,
             handed = async {
                 match late.as_mut() {
-                    Some(late) => late.incoming.recv().await,
+                    Some(late) => late.incoming.rx.recv().await,
                     None => None,
                 }
             }, if !drained => {
@@ -364,9 +384,9 @@ pub(crate) async fn keep_late_incoming(
                     continue;
                 }
                 let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-                match peers.add_incoming(addr, checked.handshake.peer_id, tx, kind, our_port) {
+                match peers.add_for_fetch(&checked, tx, our_port) {
                     Ok(counters) => {
-                        crate::torrent_state::utils::atomic_inc(&counters.incoming_connections);
+                        if checked.opened_by_peer { crate::torrent_state::utils::atomic_inc(&counters.incoming_connections); }
                     }
                     Err(refused) => {
                         let end = match refused {
@@ -443,7 +463,7 @@ where
 {
     let (found, addrs, seen, list, _) = first_answer_with(
         list,
-        |list: PeerStates| list.ordering_connects_by(order),
+        |list: PeerStates| Arc::new(list.ordering_connects_by(order)),
         addrs,
         unable,
         ask,
@@ -469,7 +489,7 @@ where
 /// The peers of `list` are kept as `kept` sets them up.
 async fn first_answer_with<A, T, P, F, Fut, In, G, InFut>(
     list: PeerList,
-    kept: impl FnOnce(PeerStates) -> PeerStates,
+    kept: impl FnOnce(PeerStates) -> Arc<PeerStates>,
     mut addrs: A,
     unable: &impl Unable,
     ask: F,
@@ -491,11 +511,11 @@ where
 {
     // No metadata yet, so no pieces to count availability over. Each answer
     // comes over a connection of its own, wherever its peer is.
-    let peers = Arc::new(kept(
+    let peers = kept(
         PeerStates::founded_on(list, Default::default(), 0).allowing_multiple_connections_per_ip(
             Arc::new(std::sync::atomic::AtomicBool::new(true)),
         ),
-    ));
+    );
     let mut seen = HashSet::<SocketAddr>::new();
     let mut name = |peer: PeerHandle, source| {
         peers.add_peer(peer, source);

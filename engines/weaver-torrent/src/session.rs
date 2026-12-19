@@ -77,6 +77,7 @@ mod peer_finder;
 mod peer_sources;
 mod ports;
 mod turnover;
+pub(crate) use add::selected_files;
 pub use options::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
     FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
@@ -107,7 +108,6 @@ fn torrent_from_bytes(bytes: Bytes) -> anyhow::Result<ParsedTorrentFile> {
         bytes = bytes.len(),
         info_bytes = parsed.info.raw_bytes.0.len(),
         keys = ?metainfo_keys(&bytes),
-        info_hash = ?parsed.info_hash,
         "torrent read"
     );
     Ok(ParsedTorrentFile {
@@ -219,10 +219,43 @@ impl SessionDatabase {
                 named: info_hashes,
                 encryption,
                 magnet,
+                peers: Default::default(),
                 ended: None,
             },
         );
         Registered::Fetch(key)
+    }
+
+    /// Where the fetch claimed under `key` shows its peer list.
+    fn fetch_peers(&self, key: FetchKey) -> Option<Arc<FetchPeers>> {
+        Some(self.fetching.get(&key)?.peers.clone())
+    }
+
+    /// Where the fetch that `hash` names shows its peer list.
+    #[cfg(test)]
+    pub(crate) fn fetch_peers_of(&self, hash: Id20) -> Option<Arc<FetchPeers>> {
+        match self.index.by_hash(hash)? {
+            Indexed::Fetching(key) => self.fetch_peers(key),
+            Indexed::Torrent(_) => None,
+        }
+    }
+
+    /// Whether the fetch that `hash` names, if one does, lets a WebRTC
+    /// setup with `peer`, or a check of `addr`, go on
+    /// ([`FetchPeers::rtc_permits`]).
+    fn fetch_rtc_permits(
+        &self,
+        hash: Id20,
+        peer: Option<Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        match self.index.by_hash(hash) {
+            Some(Indexed::Fetching(key)) => self
+                .fetching
+                .get(&key)
+                .is_none_or(|claim| claim.peers.rtc_permits(peer, addr)),
+            _ => true,
+        }
     }
 
     fn release_fetch(&mut self, key: FetchKey) -> Option<Claim> {
@@ -378,6 +411,9 @@ struct Claim {
     named: InfoHashes,
     encryption: Option<crate::mse::EncryptionPolicy>,
     magnet: Option<Arc<FetchingMagnet>>,
+    /// The fetch's peer list, which a WebRTC setup for the magnet is
+    /// checked against before it starts.
+    peers: Arc<FetchPeers>,
     /// The hashes another add named that ended so this one goes on.
     ended: Option<InfoHashes>,
 }
@@ -448,6 +484,7 @@ const FETCH_INCOMING_QUEUE: usize = 8;
 /// A magnet whose metadata is being fetched, as the listener sees it: what
 /// a connection greeting it is checked against, and where it is handed.
 pub(crate) struct FetchingMagnet {
+    pub networks: Networks,
     pub peer_id: Id20,
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,
@@ -455,6 +492,53 @@ pub(crate) struct FetchingMagnet {
     /// Fires when the session ends the add, from its claim to its torrent
     /// going in: every wait of the add between races it.
     pub end: EndSignal,
+}
+
+/// Where a magnet's fetch shows its peer list, from the moment the fetch
+/// makes it: its bans, and the peer ids it is connected to.
+#[derive(Debug)]
+pub(crate) struct FetchPeers(
+    tokio::sync::watch::Sender<std::sync::Weak<crate::torrent_state::live::peers::PeerStates>>,
+);
+
+impl Default for FetchPeers {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(std::sync::Weak::new()))
+    }
+}
+
+impl FetchPeers {
+    pub(crate) fn show(&self, peers: &Arc<crate::torrent_state::live::peers::PeerStates>) {
+        self.0.send_replace(Arc::downgrade(peers));
+    }
+
+    /// Whether a WebRTC setup with `peer`, or a check of `addr`, may go
+    /// on: no ban of the fetch covers `addr`, and the fetch holds no
+    /// connection to `peer`. Before the fetch makes its list, nothing is
+    /// refused here.
+    pub(crate) fn rtc_permits(
+        &self,
+        peer: Option<Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        self.0.borrow().upgrade().is_none_or(|peers| {
+            !addr.is_some_and(|a| peers.is_banned(a))
+                && !peer.is_some_and(|id| peers.has_peer_id(id))
+        })
+    }
+
+    /// The fetch's peer list, once the fetch has made it.
+    #[cfg(test)]
+    pub(crate) async fn shown(&self) -> Arc<crate::torrent_state::live::peers::PeerStates> {
+        let mut shown = self.0.subscribe();
+        loop {
+            if let Some(peers) = shown.borrow_and_update().upgrade() {
+                return peers;
+            }
+            // Self holds the sender, so the channel stays open.
+            let _ = shown.changed().await;
+        }
+    }
 }
 
 /// A connection a peer opened to a magnet whose metadata is being fetched,
@@ -551,6 +635,7 @@ impl FetchHandover {
         registration: Option<FetchRegistration>,
         kept: Vec<crate::peer_info_reader::KeptConnection>,
         list: PeerList,
+        networks: Networks,
         peer_opts: &PeerConnectionOptions,
         late: Option<crate::dht_utils::LateIncoming>,
         opening: crate::dht_utils::Openings,
@@ -562,6 +647,7 @@ impl FetchHandover {
         // address.
         let peers = Arc::new(
             crate::torrent_state::live::peers::PeerStates::founded_on(list, Default::default(), 0)
+                .on_networks(networks)
                 .allowing_multiple_connections_per_ip(Arc::new(
                     std::sync::atomic::AtomicBool::new(true),
                 )),
@@ -577,6 +663,9 @@ impl FetchHandover {
         // Its connections still opening are kept as their handshakes end,
         // by the same task.
         let late = late.filter(|_| registration.is_some());
+        if let Some(late) = &late {
+            late.incoming.peers.show(&peers);
+        }
         let late = (late.is_some() || !opening.0.is_empty()).then(|| {
             let (stop, stopped) = tokio::sync::oneshot::channel();
             LateTask {
@@ -776,6 +865,8 @@ fn dht_peers(
 }
 
 pub struct Session {
+    pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
+    rtc_unavailable: crate::rtc::Unavailable,
     // Core state and services
     pub(crate) db: RwLock<SessionDatabase>,
     next_id: AtomicUsize,
@@ -958,6 +1049,8 @@ pub fn read_local_file_including_stdin(filename: &str) -> anyhow::Result<Vec<u8>
 }
 
 pub(crate) struct CheckedIncomingConnection {
+    /// The remote peer connected to us or made the channel offer.
+    pub opened_by_peer: bool,
     pub kind: ConnectionKind,
     pub peer: crate::peer_handle::PeerHandle,
     pub reader: BoxAsyncReadVectored,
@@ -1231,7 +1324,7 @@ impl Session {
     /// listeners, DHT and local discovery are gone, and its torrents' peers
     /// dropped, before the trackers hear stopped, when they may.
     pub async fn stop(&self) {
-        let listen = self.listen_addr();
+        let listen = self.listen_addr().is_some();
         info!(
             ?listen,
             "stopping the session: closing its listeners, DHT and local discovery"
@@ -1285,6 +1378,9 @@ impl Session {
             "stopping the session: closing its trackers and removing its port mappings"
         );
         self.cancellation_token.cancel();
+        if let Some(endpoint) = &self.rtc {
+            endpoint.trackers().pool().shutdown().await;
+        }
         self.tasks.close();
         self.tasks.wait().await;
         info!(?listen, "the session stopped");
@@ -1401,6 +1497,8 @@ pub(crate) struct ResolveMagnetResult {
 // Ad adapter for converting stats into the format that tracker_comms accepts.
 struct PeerRxTorrentInfo {
     info_hashes: InfoHashes,
+    // A tracker can ask for peers before the add becomes a managed torrent.
+    peer_limit: Option<usize>,
     // Weak for the reason `Session::reachable` gives.
     session: std::sync::Weak<Session>,
     // Kept once found, so the counters stay readable after the torrent is

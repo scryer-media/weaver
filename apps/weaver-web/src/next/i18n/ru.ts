@@ -2637,6 +2637,12 @@ export const nextRu: LocaleDictionary = {
   "next.torrents.advanced": "Дополнительно",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Подключаться к пирам WebTorrent через WebSocket-трекеры.",
+  "next.torrents.stunServer": "Сервер STUN",
+  "next.torrents.stunServerHelp":
+    "Укажите хост:порт или оставьте поле пустым, чтобы отключить STUN. Сервер видит публичный IP-адрес маршрута.",
   "next.torrents.preferDownloading": "Предпочитать при загрузке",
   "next.torrents.preferSeeding": "Предпочитать при раздаче",
   "next.torrents.connectionsLimit": "Общее ограничение соединений",
@@ -2937,6 +2943,7 @@ export const nextRu: LocaleDictionary = {
   "next.torrent.trackerUrl": "Адрес трекера",
   "next.torrent.trackerSource": "Источник",
   "next.torrent.trackerStatus": "Состояние",
+  "next.torrent.trackerInterval": "Интервал",
   "next.torrent.trackerLeeches": "Личи",
   "next.torrent.trackerMessage": "Сообщение",
   "next.torrent.reannounce": "Повторить анонс",

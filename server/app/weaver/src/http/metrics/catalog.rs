@@ -860,6 +860,32 @@ metric_families! {
         "Time the announces that ended took in all, since the session opened; divided by the announces it gives their mean. The wait for a turn among HTTP announces is not in it.");
     TORRENT_TRACKER_PEERS = ("weaver_torrent_session_tracker_peers_total", Counter,
         ["route", "kind"], "Peers the accepted announces named, since the session opened, known already or not.");
+    TORRENT_WEBRTC_EVENTS = ("weaver_torrent_webrtc_events_total", Counter,
+        ["route", "event"], "WebRTC signalling, connection endings, packet drops and resends since the session opened.");
+    TORRENT_WEBRTC_CONNECTIONS = ("weaver_torrent_webrtc_connections", Gauge,
+        ["route", "state"], "Current WebRTC connections by state.");
+    TORRENT_WEBRTC_CANDIDATES = ("weaver_torrent_webrtc_candidates", Gauge,
+        ["route", "source"], "Current WebRTC address candidates by discovery source.");
+    TORRENT_WEBRTC_RESOURCES = ("weaver_torrent_webrtc_resources", Gauge,
+        ["route", "resource"], "WebRTC hashes, offers, queued links, tracker tasks and UDP sockets currently held by the route.");
+    TORRENT_WEBRTC_DATAGRAMS = ("weaver_torrent_webrtc_datagrams_total", Counter,
+        ["route", "direction"], "Valid-sized datagrams reaching WebRTC ingress or accepted for send by the routed socket.");
+    TORRENT_WEBRTC_UDP_BYTES = ("weaver_torrent_webrtc_udp_bytes_total", Counter,
+        ["route", "direction"], "WebRTC UDP payload bytes at ingress or accepted for send, including handshakes and retransmissions.");
+    TORRENT_WEBRTC_STREAM_BYTES = ("weaver_torrent_webrtc_stream_bytes_total", Counter,
+        ["route", "direction"], "Bytes read from or written to WebRTC data channels, including BitTorrent framing.");
+    TORRENT_WEBRTC_SETUP_SECONDS = ("weaver_torrent_webrtc_setup_seconds_total", Counter,
+        ["route", "role"], "Time spent establishing channels that opened, summed by local role. Divide by the matching channels_opened_offerer or channels_opened_answerer event count for the mean.");
+    TORRENT_WEBRTC_BUDGET_BYTES = ("weaver_torrent_webrtc_budget_bytes", Gauge,
+        ["pool"], "Bytes currently reserved from each process-wide WebRTC pool.");
+    TORRENT_WEBRTC_BUDGET_LIMIT_BYTES = ("weaver_torrent_webrtc_budget_limit_bytes", Gauge,
+        ["pool"], "Byte limit of each process-wide WebRTC pool after hardware profile limits.");
+    TORRENT_WEBRTC_BUDGET_SLOTS = ("weaver_torrent_webrtc_budget_slots", Gauge,
+        ["pool"], "Slots currently reserved from each process-wide WebRTC pool.");
+    TORRENT_WEBRTC_BUDGET_LIMIT_SLOTS = ("weaver_torrent_webrtc_budget_limit_slots", Gauge,
+        ["pool"], "Maximum slots available in each process-wide WebRTC pool.");
+    TORRENT_WEBRTC_BUDGET_DENIALS = ("weaver_torrent_webrtc_budget_denials_total", Counter,
+        ["pool"], "Unsuccessful WebRTC reservations or growth attempts, including required headroom, across all routes.");
     TORRENT_DHT_QUERIES_SENT = ("weaver_torrent_dht_queries_sent_total", Counter,
         ["route", "type"], "DHT queries the session's node sent since it started, by what they ask. Absent while the session runs no DHT.");
     TORRENT_DHT_QUERY_RESULTS = ("weaver_torrent_dht_query_results_total", Counter,

@@ -58,6 +58,11 @@ unsafe extern "C" {
     fn sha256_transform_blocks(state: *mut u32, data: *const u8, num_blocks: usize);
 }
 
+#[cfg(test)]
+thread_local! {
+    static PAIR_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The parent of two nodes.
 ///
 /// A pair is always 64 bytes, so its padding block is always the same.
@@ -67,6 +72,8 @@ unsafe extern "C" {
 /// the leaves (see [`hash_block`]), gained nothing over this, and was
 /// abandoned.
 pub fn hash_pair(left: &Id32, right: &Id32) -> Id32 {
+    #[cfg(test)]
+    PAIR_CALLS.set(PAIR_CALLS.get() + 1);
     let mut blocks = [0u8; 128];
     blocks[..32].copy_from_slice(&left.0);
     blocks[32..64].copy_from_slice(&right.0);
@@ -113,15 +120,36 @@ pub fn pad_hash(leafs: u64, nodes: u64) -> Id32 {
 /// (libtorrent `merkle_root_scratch`).
 pub fn root(leaves: &[Id32], width: u64, pad: Id32) -> Id32 {
     debug_assert!(width.is_power_of_two() && leaves.len() as u64 <= width);
-    let mut level = leaves.to_vec();
+    if width == 1 {
+        return leaves.first().copied().unwrap_or(pad);
+    }
     let mut pad = pad;
     let mut width = width;
-    while width > 1 {
-        level = parents(&level, &pad);
-        pad = hash_pair(&pad, &pad);
-        width /= 2;
+    if leaves.is_empty() {
+        while width > 1 {
+            pad = hash_pair(&pad, &pad);
+            width /= 2;
+        }
+        return pad;
     }
-    level.first().copied().unwrap_or(pad)
+    if width == 2 {
+        return hash_pair(&leaves[0], leaves.get(1).unwrap_or(&pad));
+    }
+    // Keep the input borrowed and collapse the first parent layer in place.
+    // Once the layer is full, no ancestor can need a padding node.
+    let mut level = parents(leaves, &pad);
+    while width > 2 {
+        width /= 2;
+        if (level.len() as u64) < width {
+            pad = hash_pair(&pad, &pad);
+        }
+        let next = level.len().div_ceil(2);
+        for i in 0..next {
+            level[i] = hash_pair(&level[2 * i], level.get(2 * i + 1).unwrap_or(&pad));
+        }
+        level.truncate(next);
+    }
+    level[0]
 }
 
 /// The layer above `level`, the node past its end, if any, paired with
@@ -149,11 +177,13 @@ pub fn piece_root(block_hashes: &[Id32], file_length: u64, piece_length: u64) ->
 /// The root a file's piece layer proves, the layer padded with the hash of
 /// an all-padding piece (libtorrent `merkle_tree::load_piece_layer`).
 pub fn layer_root(layer: &[Id32], blocks_per_piece: u64) -> Id32 {
-    root(
-        layer,
-        num_leafs(layer.len() as u64),
-        pad_hash(blocks_per_piece, 1),
-    )
+    let width = num_leafs(layer.len() as u64);
+    let pad = if layer.len() as u64 == width {
+        Id32::default()
+    } else {
+        pad_hash(blocks_per_piece, 1)
+    };
+    root(layer, width, pad)
 }
 
 /// Every layer of a file's tree from its piece layer to its root, each
@@ -268,6 +298,39 @@ mod tests {
 
     fn h(byte: u8) -> Id32 {
         hash_block(&[byte])
+    }
+
+    #[test]
+    fn full_piece_and_layer_hash_each_pair_once() {
+        let leaves: Vec<_> = (0..128).map(h).collect();
+        let size = BLOCK_SIZE * 128;
+        PAIR_CALLS.set(0);
+        let piece = piece_root(&leaves, size, size);
+        assert_eq!(PAIR_CALLS.get(), leaves.len() - 1);
+        PAIR_CALLS.set(0);
+        assert_eq!(layer_root(&leaves, 128), piece);
+        assert_eq!(PAIR_CALLS.get(), leaves.len() - 1);
+    }
+
+    #[test]
+    fn root_agrees_with_a_fully_padded_tree_at_every_truncation() {
+        let leaves: Vec<_> = (0..128).map(h).collect();
+        for pad in [Id32::default(), h(250)] {
+            for width in [1, 2, 4, 8, 16, 32, 64, 128] {
+                for n in 0..=width {
+                    let mut level = leaves[..n].to_vec();
+                    level.resize(width, pad);
+                    while level.len() > 1 {
+                        level = parents(&level, &pad);
+                    }
+                    assert_eq!(
+                        root(&leaves[..n], width as u64, pad),
+                        level[0],
+                        "{n}/{width}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

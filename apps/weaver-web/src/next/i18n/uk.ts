@@ -2680,6 +2680,12 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.advanced": "Додатково",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "З’єднуватися з пірами WebTorrent через WebSocket-трекери.",
+  "next.torrents.stunServer": "Сервер STUN",
+  "next.torrents.stunServerHelp":
+    "Вкажіть хост:порт або залиште поле порожнім, щоб вимкнути STUN. Сервер бачить публічну IP-адресу маршруту.",
   "next.torrents.preferDownloading": "Перевага під час завантаження",
   "next.torrents.preferSeeding": "Перевага під час роздачі",
   "next.torrents.connectionsLimit": "Глобальні з'єднання",
@@ -2981,6 +2987,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrent.trackerUrl": "URL трекера",
   "next.torrent.trackerSource": "Джерело",
   "next.torrent.trackerStatus": "Стан",
+  "next.torrent.trackerInterval": "Інтервал",
   "next.torrent.trackerLeeches": "Лічери",
   "next.torrent.trackerMessage": "Повідомлення",
   "next.torrent.reannounce": "Переанонсувати",

@@ -2578,6 +2578,12 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.advanced": "Pokročilé",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Připojovat se k protějškům WebTorrent přes trackery WebSocket.",
+  "next.torrents.stunServer": "Server STUN",
+  "next.torrents.stunServerHelp":
+    "Zadejte hostitel:port nebo ponechte pole prázdné pro vypnutí STUN. Server vidí veřejnou IP adresu trasy.",
   "next.torrents.preferDownloading": "Upřednostnit při stahování",
   "next.torrents.preferSeeding": "Upřednostnit při seedování",
   "next.torrents.connectionsLimit": "Globální počet připojení",
@@ -2876,6 +2882,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.trackerUrl": "URL trackeru",
   "next.torrent.trackerSource": "Zdroj",
   "next.torrent.trackerStatus": "Stav",
+  "next.torrent.trackerInterval": "Interval",
   "next.torrent.trackerLeeches": "Leecheři",
   "next.torrent.trackerMessage": "Zpráva",
   "next.torrent.reannounce": "Znovu oznámit",

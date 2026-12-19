@@ -38,6 +38,31 @@ fn counted(redundant: u64) -> TrackerCommsStats {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn releasing_one_hold_does_not_recheck_every_other_tracker() {
+    let token = CancellationToken::new();
+    let stopped = StoppedAnnounces::new(DAY);
+    let tiers: Vec<_> = (0..128).map(|i| vec![http(&format!("t{i}")).url]).collect();
+    let task = run(tiers.clone(), &stopped, 2, &stats(), &token).await;
+    let owner = task.status.runs().pop().unwrap();
+    let holds: Vec<_> = tiers
+        .iter()
+        .map(|tier| stopped.hold(owner.peer(), &tier[0]))
+        .collect();
+    owner.refresh_holds(&mut owner.list.lock());
+    assert_eq!(stopped.waiting_runs(), tiers.len());
+    super::upkeep_tests::CHECKS.set(0);
+    for (tier, hold) in tiers.iter().zip(holds) {
+        drop(hold);
+        let mut list = owner.list.lock();
+        owner.refresh_holds(&mut list);
+        assert!(!list.entries[list.positions[&tier[0]]].held);
+    }
+    let visits = super::upkeep_tests::CHECKS.get();
+    assert!(visits <= tiers.len() * 4, "{visits} tracker checks");
+    token.cancel();
+}
+
 /// A run announcing to `tiers` under the peer id of `byte`s, reading
 /// `stats`. Its announces have no real-time bound: one a test holds
 /// unanswered stays out until the test answers it or `stopped`'s bound
@@ -416,12 +441,14 @@ fn a_held_tracker_keeps_its_tier_and_other_tiers_announce() {
     let first = list.entries.iter().position(|e| e.tier == 0).unwrap();
     let held = list.entries[first].tracker.clone();
     list.entries[first].held = true;
+    list.changed(first);
     assert_eq!(
         due(&mut list, now, port, &stats),
         vec![(http("c"), STARTED)]
     );
 
     list.entries[first].held = false;
+    list.changed(first);
     assert_eq!(due(&mut list, now, port, &stats), vec![(held, STARTED)]);
     assert!(list.entries.iter().all(|e| e.fails == 0));
 }

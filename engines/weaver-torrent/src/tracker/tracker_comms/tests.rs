@@ -138,6 +138,26 @@ fn leaks(text: &str, url: &Url) -> bool {
 }
 
 #[test]
+fn tracker_privacy_debug_omits_url_secrets_and_status_text() {
+    let url = Url::parse(&PRIVATE.replace("https:", "wss:")).unwrap();
+    let tracker = Tracker::operator(url.clone());
+    let protocols =
+        TrackerProtocols::from_rows(vec![("wss", Arc::new(Inert(TrackerKind::WebSocket)))]);
+    let supported = SupportedTracker::new(tracker.clone(), &protocols).unwrap();
+    let status = super::TrackerStatus::new([&supported], protocols, Default::default());
+    let mut row = status.announces().remove(0);
+    row.not_used = Some(super::TrackerUnused::Disabled);
+    for shown in [
+        format!("{tracker:?}"),
+        format!("{row:#?}"),
+        format!("{status:?}"),
+    ] {
+        assert!(!leaks(&shown, &url));
+        assert!(shown.contains("wss://tracker.example:8443/…"));
+    }
+}
+
+#[test]
 fn a_tracker_shows_only_its_scheme_host_and_port() {
     let url = Url::parse(PRIVATE).unwrap();
     let shown = format!(
@@ -192,13 +212,20 @@ async fn a_trackers_scheme_names_its_kind() {
     assert_eq!(kind("http://t.invalid/announce"), Some(TrackerKind::Http));
     assert_eq!(kind("https://t.invalid/announce"), Some(TrackerKind::Http));
     assert_eq!(kind("udp://t.invalid:6969"), Some(TrackerKind::Udp));
-    assert_eq!(kind("wss://t.invalid/announce"), None);
+    assert_eq!(
+        kind("wss://t.invalid/announce"),
+        Some(TrackerKind::WebSocket)
+    );
+    assert_eq!(
+        kind("ws://t.invalid/announce"),
+        Some(TrackerKind::WebSocket)
+    );
     assert_eq!(
         TrackerKind::ALL
             .iter()
             .map(|kind| kind.as_str())
             .collect::<Vec<_>>(),
-        ["http", "udp"]
+        ["http", "udp", "websocket"]
     );
 }
 
@@ -335,7 +362,10 @@ fn checked_a_seed() -> crate::Completion {
 }
 
 pub(super) fn order(list: &TrackerList) -> Vec<SupportedTracker> {
-    list.entries.iter().map(|e| e.tracker.clone()).collect()
+    list.schedule
+        .order()
+        .map(|i| list.entries[i].tracker.clone())
+        .collect()
 }
 
 /// A tracker's answer: re-announce in 30 minutes, no `min interval`.
@@ -1302,10 +1332,10 @@ const DAY: Duration = Duration::from_secs(86_400);
 
 /// [`ManualStats`] whose run ends once the test opens `ended`; `waiting`
 /// turns true once a stopped announce waits for it.
-struct EndingStats {
-    stats: Arc<ManualStats>,
-    ended: tokio::sync::watch::Sender<bool>,
-    waiting: tokio::sync::watch::Sender<bool>,
+pub(super) struct EndingStats {
+    pub(super) stats: Arc<ManualStats>,
+    pub(super) ended: tokio::sync::watch::Sender<bool>,
+    pub(super) waiting: tokio::sync::watch::Sender<bool>,
 }
 
 impl super::TorrentStatsProvider for EndingStats {
@@ -2915,7 +2945,7 @@ async fn each_announce_is_counted_under_its_event_and_how_it_ended() {
             .sum::<u64>(),
         2
     );
-    assert_eq!(counted.peers, [1, 0]);
+    assert_eq!(counted.peers, [1, 0, 0]);
     token.cancel();
 }
 

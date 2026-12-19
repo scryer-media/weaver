@@ -7599,6 +7599,7 @@ dependencies = [
  "weaver-server-torrents",
  "weaver-torrent",
  "weaver-tunnel",
+ "weaver-webrtc",
  "zip",
 ]
 
@@ -7652,6 +7653,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tokio-tungstenite 0.29.0",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -7662,6 +7664,7 @@ dependencies = [
  "weaver-model",
  "weaver-tunnel",
  "weaver-utp",
+ "weaver-webrtc",
  "windows",
  "x509-parser",
 ]
@@ -7713,6 +7716,17 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "weaver-log-throttle",
+]
+
+[[package]]
+name = "weaver-webrtc"
+version = "0.18.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "crc-turbo",
+ "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

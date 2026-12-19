@@ -34,6 +34,19 @@ pub(super) type Turn = Box<dyn Send>;
 pub(super) trait TrackerProtocol: Send + Sync {
     /// What its requests are counted under.
     fn kind(&self) -> TrackerKind;
+    fn minimum(&self) -> std::time::Duration {
+        super::MIN_ANNOUNCE_INTERVAL
+    }
+    fn retry(&self, fails: u8, interval: std::time::Duration) -> std::time::Duration {
+        super::retry_delay(fails, interval)
+    }
+    fn supports_paused(&self) -> bool {
+        true
+    }
+    /// Each accepted registration on a shared stream needs its own stop.
+    fn stop_each_registration(&self) -> bool {
+        false
+    }
 
     /// The turn an announce waits for before it goes out, outside its time
     /// limit; None when it waits for none. `event` is whether the announce
@@ -59,6 +72,7 @@ pub(super) type StartedAt = std::collections::HashMap<(Url, Leg), (u64, u64)>;
 
 /// What an announce is sent with.
 pub(super) struct AnnounceAsk<'a> {
+    pub owner: &'a Arc<super::TrackerComms>,
     pub tracker: &'a SupportedTracker,
     pub info_hash: Id20,
     pub identity: &'a Identity,
@@ -161,17 +175,24 @@ impl AnnounceArgs<'_> {
 /// The contributions of the session's peer transports, in order. None by
 /// default: TCP and uTP add nothing to an announce.
 #[derive(Clone)]
-pub(crate) struct AnnounceContributions(Arc<[Arc<dyn AnnounceContribution>]>);
+pub(crate) struct AnnounceContributions(Arc<[Arc<dyn AnnounceContribution>]>, crate::rtc::Access);
 
 impl Default for AnnounceContributions {
     fn default() -> Self {
-        Self(Arc::from(Vec::new()))
+        Self::new(Vec::new())
     }
 }
 
 impl AnnounceContributions {
+    const DEFAULT_RTC: crate::rtc::Access = Err(crate::rtc::Unavailable::Disabled);
+
     pub fn new(contributions: Vec<Arc<dyn AnnounceContribution>>) -> Self {
-        Self(contributions.into())
+        Self(contributions.into(), Self::DEFAULT_RTC)
+    }
+
+    pub(crate) fn with_rtc(mut self, endpoint: crate::rtc::Access) -> Self {
+        self.1 = endpoint;
+        self
     }
 
     /// Whether an announce to `tracker` may go out now. A tracker whose host
@@ -212,20 +233,38 @@ pub(super) type HttpClientsSlot = Arc<RwLock<Arc<dyn HttpClients>>>;
 enum Spoken {
     Http,
     Udp,
+    WebSocket,
 }
 
 /// The schemes the session announces over, each with the protocol that
 /// speaks it: the one list [`TrackerProtocols::new`] and a torrent's
 /// analysis ([`crate::analysis::Scheme::announces`]) read.
-const SCHEMES: [(&str, Spoken); 3] = [
+const SCHEMES: [(&str, Spoken); 5] = [
     ("http", Spoken::Http),
     ("https", Spoken::Http),
     ("udp", Spoken::Udp),
+    ("ws", Spoken::WebSocket),
+    ("wss", Spoken::WebSocket),
 ];
 
-/// Whether the session announces to a tracker of `scheme`.
+pub(super) fn websocket(scheme: &str) -> bool {
+    SCHEMES
+        .iter()
+        .any(|(name, spoken)| *name == scheme && matches!(spoken, Spoken::WebSocket))
+}
+
+impl crate::tracker::Tracker {
+    pub(crate) fn is_websocket(&self) -> bool {
+        websocket(self.url.scheme())
+    }
+}
+
+/// Analysis without a live route uses the default transport setting.
 pub(crate) fn announces_over(scheme: &str) -> bool {
-    SCHEMES.iter().any(|(named, _)| *named == scheme)
+    SCHEMES.iter().any(|(named, spoken)| {
+        *named == scheme
+            && (!matches!(spoken, Spoken::WebSocket) || AnnounceContributions::DEFAULT_RTC.is_ok())
+    })
 }
 
 /// The protocols a torrent's trackers are spoken to over, by URL scheme.
@@ -250,21 +289,23 @@ pub(crate) fn on_i2p(tracker: &Url) -> bool {
 }
 
 impl TrackerProtocols {
-    /// The table: one row per scheme the session announces over. A
-    /// WebSocket tracker (`ws`, `wss`, WebTorrent's signalling) is a
-    /// row here once one is spoken to; until then a tracker of either
-    /// scheme has none, and is left out of the torrent's tiers and never
-    /// announced to (see the crate's `webtorrent` module).
+    /// Keep WebSocket rows visible even when the torrent has no eligible endpoint.
     pub fn new(net: TrackerNet) -> Self {
         let clients: HttpClientsSlot = Arc::new(RwLock::new(net.http_clients.clone()));
         let http: Arc<dyn TrackerProtocol> = Arc::new(HttpTracker::new(&net, clients.clone()));
         let udp: Arc<dyn TrackerProtocol> = Arc::new(UdpTracker::new(&net));
+        let ws: Arc<dyn TrackerProtocol> = Arc::new(super::ws::WsProtocol::new(
+            &net,
+            clients.clone(),
+            net.contributions.1.clone(),
+        ));
         let rows = SCHEMES
             .iter()
             .map(|&(scheme, spoken)| {
                 let protocol = match spoken {
                     Spoken::Http => http.clone(),
                     Spoken::Udp => udp.clone(),
+                    Spoken::WebSocket => ws.clone(),
                 };
                 (scheme, protocol)
             })
@@ -305,6 +346,23 @@ impl TrackerProtocols {
         &self.contributions
     }
 
+    /// The route endpoint that wakes WebSocket trackers when UDP returns.
+    pub(super) fn rtc(&self) -> Option<&dyn crate::rtc::RtcEndpoint> {
+        self.contributions.1.as_deref().ok()
+    }
+
+    /// Keep the row, with its reason, without making it a candidate.
+    /// A route temporarily without UDP still has an endpoint and can wake.
+    pub(super) fn not_used(&self, url: &Url) -> Option<crate::rtc::Unavailable> {
+        if !websocket(url.scheme()) {
+            return None;
+        }
+        if on_i2p(url) {
+            return Some(crate::rtc::Unavailable::I2p);
+        }
+        self.contributions.1.as_ref().err().copied()
+    }
+
     /// Its HTTP trackers are asked over `clients` from the next request on.
     pub(super) fn switch_http_clients(&self, clients: Arc<dyn HttpClients>) {
         if let Some(slot) = &self.http_clients {
@@ -319,7 +377,7 @@ impl TrackerProtocols {
     /// src/udp_tracker_connection.cpp:98-108).
     pub(super) fn of(&self, tracker: &Url) -> Option<&Arc<dyn TrackerProtocol>> {
         let scheme = tracker.scheme();
-        if on_i2p(tracker) && scheme != "http" {
+        if on_i2p(tracker) && scheme != "http" && !websocket(scheme) {
             return None;
         }
         self.rows
@@ -362,7 +420,10 @@ mod tests {
                 "{scheme:?}"
             );
         }
-        assert_eq!(SCHEMES.map(|(scheme, _)| scheme), ["http", "https", "udp"]);
+        assert_eq!(
+            SCHEMES.map(|(scheme, _)| scheme),
+            ["http", "https", "udp", "ws", "wss"]
+        );
     }
 
     // With no transport that adds to it, an announce's query is the shape's

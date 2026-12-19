@@ -218,7 +218,7 @@ impl ExternalIps {
         let family = if ip.is_ipv4() { &self.v4 } else { &self.v6 };
         let changed = family.lock().cast_vote(ip, voter, now);
         if changed {
-            debug!(%ip, ?voter, "external address changed");
+            debug!(ipv6 = ip.is_ipv6(), "external address changed");
         }
         changed
     }
@@ -271,6 +271,17 @@ mod tests {
 
     fn peer(s: &str) -> Voter {
         Voter::Peer(ip(s))
+    }
+
+    #[test]
+    fn address_change_logs_keep_both_addresses_private() {
+        let lines = crate::tests::test_util::LogLines::default();
+        let _capture = lines.capture();
+        let now = Instant::now();
+        assert!(ExternalIps::new(now).cast_vote(ip("203.0.113.5"), peer("198.51.100.1"), now));
+        let text = lines.text();
+        assert!(text.contains("external address changed"));
+        assert!(!text.contains("203.0.113.5") && !text.contains("198.51.100.1"));
     }
 
     #[tokio::test(start_paused = true)]

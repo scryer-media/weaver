@@ -64,6 +64,7 @@ import { LimitControl } from "@/next/features/networking/limits";
 import { NoticeBand } from "@/next/features/networking/presentation";
 import {
   informationFields,
+  trackerInterval,
   transferFields,
   transferNote,
   type TorrentField,
@@ -719,6 +720,21 @@ function TrackersBlock({
     );
   };
 
+  const interval = (tracker: TorrentData["trackers"][number]) => {
+    const duration = trackerInterval(tracker);
+    if (!duration) return null;
+    const label = t("next.torrent.trackerInterval");
+    return (
+      <span
+        title={`${label} · ${duration}`}
+        className="block truncate text-[11px] text-wv-muted"
+      >
+        <span className="sm:sr-only">{label} </span>
+        {duration}
+      </span>
+    );
+  };
+
   // One set for each row; the heading row holds an invisible copy so the
   // max-content column is as wide there as in the rows.
   const rowActions = (tracker: TorrentData["trackers"][number]) => (
@@ -807,6 +823,7 @@ function TrackersBlock({
                         ? "next.torrent.tracker.UPDATING"
                         : `next.torrent.tracker.${tracker.status}`,
                     )}
+                    {interval(tracker)}
                   </span>
                 ),
                 lines: [
@@ -888,6 +905,7 @@ function TrackersBlock({
                     ? "next.torrent.tracker.UPDATING"
                     : `next.torrent.tracker.${tracker.status}`,
                 )}
+                {interval(tracker)}
               </span>
               <span className="hidden text-center font-wv-mono text-[12px] text-wv-muted sm:block">
                 {count(tracker.seeders)}

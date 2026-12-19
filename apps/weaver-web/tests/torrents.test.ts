@@ -3,6 +3,13 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { print } from "graphql";
+import {
+  SAVE_TRACKER_RULE_MUTATION,
+  TORRENT_SETTINGS_QUERY,
+  TRACKER_RULES_QUERY,
+  UPDATE_TORRENT_SETTINGS_MUTATION,
+} from "../src/graphql/queries.ts";
 import {
   applyTorrentChanges,
   removeOutcome,
@@ -25,6 +32,7 @@ import {
 } from "../src/next/data/format.ts";
 import {
   informationFields,
+  trackerInterval,
   transferFields,
   transferNote,
 } from "../src/next/features/torrents/general.ts";
@@ -38,6 +46,37 @@ import { nextKo } from "../src/next/i18n/ko.ts";
 import { nextPt } from "../src/next/i18n/pt.ts";
 import { nextZh } from "../src/next/i18n/zh.ts";
 import { englishTranslate as t } from "./english-translate.ts";
+
+test("WebRTC survives settings and rule reads and saves, STUN stays global", () => {
+  for (const operation of [
+    TORRENT_SETTINGS_QUERY,
+    UPDATE_TORRENT_SETTINGS_MUTATION,
+  ]) {
+    const fields = print(operation);
+    assert.match(fields, /\bwebrtc\b/);
+    assert.match(fields, /\bstunServer\b/);
+  }
+  for (const operation of [TRACKER_RULES_QUERY, SAVE_TRACKER_RULE_MUTATION]) {
+    const fields = print(operation);
+    assert.match(fields, /\bwebrtc\b/);
+    assert.doesNotMatch(fields, /\bstunServer\b/);
+  }
+});
+
+test("tracker intervals follow the announced schedule and omit missing or stale times", () => {
+  const lastAnnounceAt = "2026-01-01T00:00:00Z";
+  const nextAnnounceAt = "2026-01-01T00:01:00Z";
+  assert.equal(trackerInterval({ lastAnnounceAt, nextAnnounceAt }), "1m");
+  assert.equal(trackerInterval({ lastAnnounceAt: null, nextAnnounceAt }), null);
+  assert.equal(trackerInterval({ lastAnnounceAt, nextAnnounceAt: null }), null);
+  assert.equal(
+    trackerInterval({
+      lastAnnounceAt: nextAnnounceAt,
+      nextAnnounceAt: lastAnnounceAt,
+    }),
+    null,
+  );
+});
 
 test("a remove either removed or failed with the daemon's words", () => {
   assert.deepEqual(removeOutcome(undefined), { kind: "removed" });

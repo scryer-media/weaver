@@ -1076,6 +1076,7 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         client: None,
         torrent_route: false,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,

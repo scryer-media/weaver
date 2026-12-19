@@ -110,12 +110,13 @@ var fullPhaseDefinitions = []fullPhaseDefinition{
 	{name: "UNIT3D Tracker", command: "release-gate", slug: "tracker-unit3d", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{"tracker-unit3d"}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "243"}},
 	{name: "Public Swarm", command: "release-gate", slug: "swarm-public", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{swarmFlowName}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "242"}},
 	{name: "I2P Swarm", command: "release-gate", slug: "swarm-i2p", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{swarmI2PFlowName}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "240"}},
+	{name: "WebTorrent", command: "release-gate", slug: webTorrentFlow, skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{webTorrentFlow}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "245"}},
 	{name: "Torrent Upload", command: "release-gate", slug: "torrent-upload", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{torrentUploadFlow}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "241"}},
 }
 
 // fullOwnRowReleaseFlows are the release gate's flows a full run gives
 // phases of their own, out of the Product Behavior Gate.
-var fullOwnRowReleaseFlows = []string{"torrents", "tracker-unit3d", swarmFlowName, swarmI2PFlowName, torrentUploadFlow}
+var fullOwnRowReleaseFlows = []string{"torrents", "tracker-unit3d", swarmFlowName, swarmI2PFlowName, webTorrentFlow, torrentUploadFlow}
 
 // functionalFullPhase selects the fast iteration loop: the SQLite functional
 // phase alone. Postgres is deliberately excluded — it runs the same corpus

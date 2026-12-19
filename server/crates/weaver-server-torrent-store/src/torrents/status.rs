@@ -184,6 +184,7 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
         // The state is read off the last outcome; an announce in flight is
         // told apart by `updating`.
         status: match last.map(|last| last.result.as_ref()) {
+            _ if announce.not_used.is_some() => TrackerStatus::Disabled,
             None => TrackerStatus::NotContacted,
             Some(Ok(_)) => TrackerStatus::Working,
             Some(Err(error)) => match error.kind {
@@ -201,10 +202,15 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             .and_then(|(last, accepted)| ms(last.at + accepted.min_interval)),
         // libtorrent `announce_entry::message`, the tracker's warning, else
         // the error (qBittorrent shows one, then the other).
-        message: last.and_then(|last| match &last.result {
-            Ok(accepted) => accepted.warning.clone(),
-            Err(error) => Some(error.message.clone()),
-        }),
+        message: announce
+            .not_used
+            .map(|unused| unused.to_string())
+            .or_else(|| {
+                last.and_then(|last| match &last.result {
+                    Ok(accepted) => accepted.warning.clone(),
+                    Err(error) => Some(error.message.clone()),
+                })
+            }),
         seeders: accepted.and_then(|accepted| accepted.seeders),
         leechers: accepted.and_then(|accepted| accepted.leechers),
         downloaded: accepted.and_then(|accepted| accepted.downloaded),
@@ -310,7 +316,9 @@ pub fn trackers(
     };
     trackers.sort_by(|a, b| (a.tier, &a.url).cmp(&(b.tier, &b.url)));
     for tracker in &mut trackers {
-        tracker.resolved_by = resolved_by(&tracker.url, names);
+        if tracker.status != TrackerStatus::Disabled {
+            tracker.resolved_by = resolved_by(&tracker.url, names);
+        }
     }
     trackers
 }
@@ -335,6 +343,23 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
     use weaver_server_settings::settings::model::{SeedTimeCounting, SeedingAction};
     use weaver_torrent::{AnnounceError, AnnounceOk, LastAnnounce};
+
+    #[test]
+    fn tracker_privacy_debug_omits_url_secrets_and_message() {
+        let mut row = announce(false, None);
+        row.url = "wss://tracker.example/private?key=token".into();
+        let mut tracker = tracker_view(1, &row);
+        tracker.message = Some("private refusal".into());
+        let entry = TrackerEntry {
+            url: row.url,
+            tier: 1,
+            named_by: NamedBy::Torrent,
+        };
+        for shown in [format!("{entry:?}"), format!("{tracker:#?}")] {
+            assert!(shown.contains("wss://tracker.example:443/…"));
+            assert!(!shown.contains("private") && !shown.contains("token"));
+        }
+    }
 
     // The seconds active and the average over them come from one
     // quantity: the bytes over the seconds is the average, a second begun
@@ -705,6 +730,7 @@ mod tests {
         };
         TrackerAnnounce {
             url: "http://tracker.invalid/announce".into(),
+            not_used: None,
             in_flight,
             last: last.map(|result| LastAnnounce { at, result }),
             fails,
@@ -732,6 +758,24 @@ mod tests {
             kind,
             message: "refused".into(),
         }
+    }
+
+    #[test]
+    fn an_unused_tracker_shows_its_reason_without_an_attempt() {
+        let unused = TrackerAnnounce {
+            url: "wss://tracker.invalid/announce".into(),
+            not_used: Some(weaver_torrent::tracker::TrackerUnused::Disabled),
+            ..Default::default()
+        };
+        let views = trackers(Vec::new(), &[unused], Some(ResolvedBy::Proxy));
+        let view = &views[0];
+        assert_eq!(view.status, TrackerStatus::Disabled);
+        assert_eq!(view.message.as_deref(), Some("WebRTC disabled"));
+        assert_eq!(view.fails, 0);
+        assert!(!view.updating);
+        assert_eq!(view.last_announce_ms, None);
+        assert_eq!(view.next_announce_ms, None);
+        assert_eq!(view.resolved_by, None);
     }
 
     #[test]

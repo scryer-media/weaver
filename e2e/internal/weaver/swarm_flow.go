@@ -185,24 +185,9 @@ func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, 
 	if err := startWeaverReleaseStack(spec, datastore); err != nil {
 		return err
 	}
-	base := defaultWeaverURL()
-	client := weaverHTTPClient(base, 60*time.Second)
-	if err := refreshWeaverBrowserSession(client, base); err != nil {
-		return fmt.Errorf("open a Weaver session: %w", err)
-	}
-	cfg := swarmrig.Config{
-		Host: swarmHost{},
-		Weaver: swarmrig.WeaverAPI{
-			Base: base,
-			PostGraphQL: func(payload []byte) (*http.Response, error) {
-				return postGraphQLWithClient(client, base, payload)
-			},
-			Get: func(path string) (*http.Response, error) {
-				return client.Get(weaverBaseURL(base) + path)
-			},
-		},
-		RunDir: swarmDir,
-		Out:    artifactsDir,
+	cfg, err := swarmRunConfig(swarmDir, artifactsDir)
+	if err != nil {
+		return err
 	}
 	if only := strings.TrimSpace(os.Getenv(swarmOnlyEnv)); only != "" {
 		for _, name := range strings.Split(only, ",") {
@@ -215,4 +200,26 @@ func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, 
 	return timeWeaverReleaseStage("swarm-checks", weaverReleaseStageLifecycle, func() error {
 		return run(ctx, cfg)
 	})
+}
+
+func swarmRunConfig(swarmDir, artifactsDir string) (swarmrig.Config, error) {
+	base := defaultWeaverURL()
+	client := weaverHTTPClient(base, 60*time.Second)
+	if err := refreshWeaverBrowserSession(client, base); err != nil {
+		return swarmrig.Config{}, fmt.Errorf("open a Weaver session: %w", err)
+	}
+	return swarmrig.Config{
+		Host: swarmHost{},
+		Weaver: swarmrig.WeaverAPI{
+			Base: base,
+			PostGraphQL: func(payload []byte) (*http.Response, error) {
+				return postGraphQLWithClient(client, base, payload)
+			},
+			Get: func(path string) (*http.Response, error) {
+				return client.Get(weaverBaseURL(base) + path)
+			},
+		},
+		RunDir: swarmDir,
+		Out:    artifactsDir,
+	}, nil
 }

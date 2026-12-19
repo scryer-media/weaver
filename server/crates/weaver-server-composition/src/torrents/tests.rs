@@ -1647,6 +1647,46 @@ fn a_torrent_keeps_whether_it_super_seeds() {
     assert!(super_seeding(2));
 }
 
+#[test]
+fn route_pins_and_i2p_marks_commit_together() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    db.insert_torrent(&torrent(2, Some([2; 20]), None), &[])
+        .unwrap();
+    let before = db.datastore_takes();
+    db.set_torrent_route_pins(&[], &[]).unwrap();
+    assert_eq!(db.datastore_takes(), before);
+    db.set_torrent_route_pins(&[(JobId(1), Some(4)), (JobId(2), Some(8))], &[JobId(1)])
+        .unwrap();
+    let read = |id| {
+        let row = db.get_torrent(JobId(id)).unwrap().unwrap();
+        (row.pool_member, row.i2p)
+    };
+    assert_eq!(read(1), (Some(4), true));
+    assert_eq!(read(2), (Some(8), false));
+    let store = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            store.write_exec(),
+            "CREATE TRIGGER reject_mark BEFORE UPDATE OF i2p ON torrents
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        db.set_torrent_route_pins(&[(JobId(2), None)], &[JobId(2)])
+            .is_err()
+    );
+    assert_eq!(read(2), (Some(8), false));
+    db.set_torrent_route_pins(&[(JobId(1), None)], &[]).unwrap();
+    assert_eq!(read(1), (None, true));
+}
+
 // The I2P mark is kept as inserted and only ever set: marking a torrent
 // already marked, or none, leaves every row as it was.
 #[test]

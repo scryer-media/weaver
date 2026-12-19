@@ -106,7 +106,7 @@ impl Pipeline {
             backlog_base_bytes,
             write_backlog_budget_bytes,
         );
-        let (hardware_profile, hold_settings, propagation_delay) = {
+        let (hardware_profile, webrtc, hold_settings, propagation_delay) = {
             let cfg = config.read().await;
             // An install that never chose one — every upgraded install — runs
             // the profile this machine is recommended. A saved choice the
@@ -115,14 +115,17 @@ impl Pipeline {
                 .hardware_profile
                 .filter(|chosen| chosen.unmet_requirement(&profile).is_none())
                 .unwrap_or_else(|| crate::runtime::HardwareProfile::recommended(&profile));
+            // WebRTC's memory is counted while the saved setting is on.
+            let webrtc = cfg.torrent.webrtc;
             // The resident holds default is sized once, under the profile in
             // force at startup, and every hold setting is resolved once and
             // held for the life of the pipeline.
             let resident_default_cap = hardware_profile
-                .tuning(&profile)
+                .tuning(&profile, webrtc)
                 .direct_store_resident_default_cap_bytes;
             (
                 hardware_profile,
+                webrtc,
                 crate::pipeline::graph::limits::HoldSettings::resolve(
                     &cfg,
                     crate::pipeline::graph::limits::HostFacts::probe(
@@ -162,7 +165,7 @@ impl Pipeline {
             },
             download::DOWNLOAD_STALL_RECOVERY_ENV,
         );
-        let profile_tuning = hardware_profile.tuning(&profile);
+        let profile_tuning = hardware_profile.tuning(&profile, webrtc);
         let (volume_figure_bytes, volume_memory_ceiling_bytes) =
             volume_buffer_figure(hardware_profile, &profile, total_connections);
         // The figure every volume's limits are sized on from here; no
@@ -174,9 +177,11 @@ impl Pipeline {
         shared_state.set_hardware_profile_in_force(crate::HardwareProfileInForce {
             active: hardware_profile,
             scheduled: None,
+            webrtc,
         });
         info!(
             hardware_profile = hardware_profile.as_str(),
+            webrtc,
             max_downloads = tuner.params().max_concurrent_downloads,
             decode_threads = tuner.params().decode_thread_count,
             extract_threads = tuner.params().extract_thread_count,
@@ -332,6 +337,7 @@ impl Pipeline {
             tuner,
             configured_hardware_profile: hardware_profile,
             scheduled_hardware_profile: None,
+            webrtc,
             metrics,
             jobs: HashMap::new(),
             graph_jobs: Default::default(),
@@ -624,6 +630,7 @@ impl Pipeline {
             inner.globals.propagation_delay = pipeline.propagation_delay;
             inner.globals.hardware_profile = Some(pipeline.configured_hardware_profile);
             inner.globals.scheduled_hardware_profile = pipeline.scheduled_hardware_profile;
+            inner.globals.webrtc = pipeline.webrtc;
             crate::pipeline::queue::Change::changed(())
         });
         pipeline.publish_download_block();

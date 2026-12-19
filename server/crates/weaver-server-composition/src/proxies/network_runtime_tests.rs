@@ -2396,6 +2396,19 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
     };
     assert_eq!(warning(&runtime, torrent), None);
 
+    let kept = || {
+        let map = runtime.session_sockets.lock().unwrap();
+        let (_, sockets, _) = map.values().next().unwrap();
+        sockets.budget().unwrap().torrent_kept
+    };
+    let base = kept();
+    runtime.reserve_webrtc_ports(true);
+    assert_eq!(kept(), base + 4 * datagram_bytes(1420));
+    runtime.apply_configuration(config.clone()).unwrap();
+    assert_eq!(kept(), base + 4 * datagram_bytes(1420));
+    runtime.reserve_webrtc_ports(false);
+    assert_eq!(kept(), base);
+
     budget(&mut config, 2000);
     runtime.apply_configuration(config).unwrap();
     let over = "Usenet servers ask 2001 connections of WireGuard proxy 1 on egress 0, 258 MiB, and the tunnel keeps 328 MiB for itself, over the 516 MiB it holds; usenet is held to 1461.";
@@ -2404,6 +2417,12 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
         warning(&runtime, Consumer::Server(1)).as_deref(),
         Some(over)
     );
+    runtime.reserve_webrtc_ports(true);
+    let adjusted = warning(&runtime, torrent).unwrap();
+    assert_ne!(adjusted, over);
+    assert_eq!(adjusted.matches("Usenet servers ask").count(), 1);
+    runtime.reserve_webrtc_ports(false);
+    assert_eq!(warning(&runtime, torrent).as_deref(), Some(over));
     runtime.shutdown().await;
 }
 

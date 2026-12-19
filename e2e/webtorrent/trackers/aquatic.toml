@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+log_level = "info"
+
+[network]
+address = "127.0.0.1:19391"

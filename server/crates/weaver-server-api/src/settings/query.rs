@@ -81,10 +81,11 @@ impl SettingsQuery {
         })
         .await;
 
-        Ok(
-            crate::settings::types::HardwareProfileSettings::resolve(selected, &probe)
-                .with_in_force(handle.hardware_profile_in_force()),
-        )
+        Ok(crate::settings::types::HardwareProfileSettings::resolve(
+            selected,
+            &probe,
+            handle.hardware_profile_in_force(),
+        ))
     }
 
     /// Whether first-run setup is still owed to this install.
@@ -117,8 +118,20 @@ impl SettingsQuery {
         ctx: &Context<'_>,
     ) -> Result<Vec<crate::settings::types::TrackerRule>> {
         let db = ctx.data::<Database>()?.clone();
-        let rules = spawn_blocking_with(move || db.list_tracker_rules(), state_error).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        let selected = ctx.look_ahead();
+        let hosts = selected.field("hostPatterns").exists();
+        let certificate = ["hasSsl", "sslSubject", "sslNotAfter"]
+            .iter()
+            .any(|name| selected.field(name).exists());
+        let passwords = selected.field("archivePasswordCount").exists();
+        spawn_blocking_with(
+            move || {
+                let rules = db.tracker_rules_for_display(hosts, certificate, passwords)?;
+                Ok(rules.into_iter().map(Into::into).collect())
+            },
+            state_error,
+        )
+        .await
     }
 
     /// Every host a torrent has announced to, which a tracker rule's host is

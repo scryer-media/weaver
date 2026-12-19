@@ -240,6 +240,8 @@ pub struct Globals {
     pub hardware_profile: Option<crate::runtime::HardwareProfile>,
     pub hardware_profile_in_force: Option<crate::jobs::handle::HardwareProfileInForce>,
     pub scheduled_hardware_profile: Option<crate::runtime::HardwareProfile>,
+    // Whether the saved WebRTC setting is on, as the settings last saved it.
+    pub webrtc: bool,
     pub random_read_iops: Option<f64>,
     pub storage_classification: Option<(
         weaver_server_base::runtime::system_profile::StorageClass,

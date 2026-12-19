@@ -835,6 +835,7 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
         let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
         let addr: std::net::SocketAddr = addr.parse().unwrap();
         let checked = super::CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: crate::stream_connect::ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(addr),
             reader,
@@ -1149,6 +1150,61 @@ async fn trackers_are_held_to_the_ip_filter_only_while_it_applies_to_them() {
     // Peers stay held to it.
     assert_eq!(session.may_reach(blocked), Err(Unreachable::Filtered));
     session.stop().await;
+}
+
+// A magnet's WebSocket tracker is one tracker among the others: an
+// announce it accepted is an answer that named no peer, so the fetch goes
+// on to the DHT and local discovery; one listed but not used is skipped;
+// one not yet answered keeps the fetch on its trackers.
+#[test]
+fn a_websocket_tracker_settles_a_fetch_as_any_tracker_does() {
+    use super::FetchPhase;
+    use crate::{AnnounceError, AnnounceErrorKind, LastAnnounce, TrackerAnnounce};
+    let none = Default::default();
+    let failed = TrackerAnnounce {
+        url: "http://tracker.example/announce".into(),
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Err(AnnounceError {
+                kind: AnnounceErrorKind::Failed,
+                message: "refused".to_owned(),
+            }),
+        }),
+        ..Default::default()
+    };
+    for scheme in ["ws", "wss"] {
+        let url = format!("{scheme}://tracker.example/announce");
+        let mut accepted = answered_naming(Vec::new());
+        accepted[0].url = url.clone();
+        assert!(accepted[0].is_websocket());
+        assert_eq!(
+            FetchPhase::of(&accepted, &none, true),
+            FetchPhase::Discovery,
+            "{scheme} accepted"
+        );
+
+        let unused = TrackerAnnounce {
+            url: url.clone(),
+            not_used: Some(crate::tracker::TrackerUnused::Disabled),
+            ..Default::default()
+        };
+        assert_eq!(
+            FetchPhase::of(&[unused, failed.clone()], &none, true),
+            FetchPhase::Discovery,
+            "{scheme} unused"
+        );
+
+        let pending = TrackerAnnounce {
+            url,
+            in_flight: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            FetchPhase::of(&[pending, failed.clone()], &none, true),
+            FetchPhase::Trackers,
+            "{scheme} pending"
+        );
+    }
 }
 
 #[test]
