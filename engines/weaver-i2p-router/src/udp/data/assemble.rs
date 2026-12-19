@@ -32,31 +32,40 @@ pub(crate) struct Fragments(Arc<Mutex<Store>>, Arc<Counts>);
 impl Default for Fragments {
     fn default() -> Self {
         // A standalone link already reserves its local indices.
-        Self::new(INCOMPLETE, None)
+        Self::new(INCOMPLETE, false)
     }
 }
 
 impl Fragments {
     pub(crate) fn shared(budget: &Budget) -> std::result::Result<Self, crate::budget::Error> {
         // The reassembly permit bounds the number of simultaneous slots.
-        // Reserve both the timer and the retained hash table high water.
-        let limit = budget.limit(Class::Reassembly) / (size_of::<Assembly>() + 256);
-        let charge = budget.charge(Class::Links, limit * 160)?;
-        Ok(Self::new(limit, Some(charge)))
+        // The timer and hash table grow with the assemblies held, and are
+        // charged with them, so they compete with the buffers they index.
+        let limit = limit(budget);
+        Ok(Self::new(limit, true))
     }
 
-    fn new(limit: usize, charge: Option<Charge>) -> Self {
+    fn new(limit: usize, charged: bool) -> Self {
         let counts = Arc::new(Counts::default());
         Self(
             Arc::new(Mutex::new(Store {
                 rows: HashMap::new(),
-                timers: crate::timers::Timers::new(limit),
+                timers: crate::timers::Timers::bounded(limit),
                 serial: 0,
                 counts: counts.clone(),
-                _indices: charge,
+                limit,
+                charged,
+                index: None,
             })),
             counts,
         )
+    }
+
+    /// The bytes charged for the shared indices.
+    #[cfg(test)]
+    pub(crate) fn index_bytes(&self) -> usize {
+        let store = self.0.lock().unwrap();
+        store.index.as_ref().map_or(0, Charge::bytes)
     }
 
     pub(crate) fn discards(&self) -> Ssu2Discards {
@@ -73,8 +82,22 @@ struct Store {
     rows: HashMap<Key, Box<Assembly>>,
     timers: crate::timers::Timers<Instant, (u64, u32)>,
     counts: Arc<Counts>,
-    _indices: Option<Charge>,
+    limit: usize,
+    // Whether the indices are charged here; a standalone link's are not.
+    charged: bool,
+    // The timer and hash table, INDEX_BYTES an assembly in steps of
+    // INDEX_STEP up to the limit. Given back down to twice the use, with
+    // the table shrunk, at a quarter or less, and wholly when empty.
+    index: Option<Charge>,
 }
+
+const INDEX_BYTES: usize = 160;
+
+// The assemblies the class holds at once, each with its index entry.
+fn limit(budget: &Budget) -> usize {
+    budget.limit(Class::Reassembly) / (size_of::<Assembly>() + 256 + INDEX_BYTES)
+}
+const INDEX_STEP: usize = 64;
 
 struct Assembly {
     timer: Option<u32>,
@@ -180,7 +203,58 @@ impl Store {
     fn remove(&mut self, key: &Key) -> Option<Box<Assembly>> {
         let row = self.rows.remove(key)?;
         self.timers.release(row.timer);
+        self.shrink_index();
         Some(row)
+    }
+
+    // Whether one more assembly needs index bytes the class does not have.
+    fn index_short(&self, budget: &Budget) -> bool {
+        let need = self.rows.len() + 1;
+        let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
+        self.charged && need > have && budget.free(Class::Reassembly) < (need - have) * INDEX_BYTES
+    }
+
+    fn grow_index(&mut self, budget: &Budget) -> std::result::Result<(), crate::budget::Error> {
+        let need = self.rows.len() + 1;
+        let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
+        if !self.charged || need <= have {
+            return Ok(());
+        }
+        // A whole step when the class has it, else the one entry.
+        let step = need.next_multiple_of(INDEX_STEP).min(self.limit.max(need)) - have;
+        let entries = if budget.free(Class::Reassembly) >= step * INDEX_BYTES {
+            step
+        } else {
+            need - have
+        };
+        let more = budget.charge(Class::Reassembly, entries * INDEX_BYTES)?;
+        match &mut self.index {
+            Some(index) => index.merge(more),
+            None => {
+                self.index = Some(more);
+                Ok(())
+            }
+        }
+    }
+
+    fn shrink_index(&mut self) {
+        let used = self.rows.len();
+        let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
+        if used == 0 {
+            if have > 0 {
+                self.index = None;
+                self.rows.shrink_to(0);
+            }
+            return;
+        }
+        if have < 4 * INDEX_STEP || used * 4 > have {
+            return;
+        }
+        let keep = (2 * used).next_multiple_of(INDEX_STEP);
+        if let Some(index) = &mut self.index {
+            drop(index.take((have - keep) * INDEX_BYTES));
+        }
+        self.rows.shrink_to(keep);
     }
 
     fn charge(&mut self, budget: &Budget, size: usize, active: Option<Key>) -> Result<Charge> {
@@ -212,6 +286,18 @@ impl Store {
         now: Instant,
         evictions: Arc<AtomicU64>,
     ) -> Result<Key> {
+        // With the class short, the oldest assembly makes room, as for its
+        // buffers, before a charge that would be refused.
+        while self.index_short(budget)
+            && let Some((end, (serial, id))) = self.timers.first()
+        {
+            self.remove(&(end, serial, id))
+                .unwrap()
+                .evictions
+                .fetch_add(1, Ordering::Relaxed);
+            count(&self.counts, Ssu2Discard::Memory);
+        }
+        self.grow_index(budget)?;
         let charge = self.charge(budget, size_of::<Assembly>() + 256, None)?;
         let key = (now + TTL, self.serial, id);
         self.serial += 1;
@@ -403,7 +489,7 @@ fn shared_eviction_matches_ordered_deadlines_with_ties_and_reused_slots() {
     let counter = Arc::<AtomicU64>::default();
     let mut reference = BTreeSet::new();
     let now = Instant::now();
-    let limit = budget.limit(Class::Reassembly) / (size_of::<Assembly>() + 256);
+    let limit = limit(&budget);
     for round in 0..3 {
         for n in 0..limit {
             let at = now + Duration::from_millis(((n * 23 + round) % 19) as u64);
@@ -418,13 +504,16 @@ fn shared_eviction_matches_ordered_deadlines_with_ties_and_reused_slots() {
         }
         let retained = store.timers.heap_bytes()
             + store.rows.capacity().next_power_of_two() * (size_of::<(Key, Box<Assembly>)>() + 1);
-        assert!(retained <= budget.used(Class::Links));
+        assert!(retained <= store.index.as_ref().map_or(0, Charge::bytes));
         while let Some((at, serial, id)) = reference.pop_first() {
             assert_eq!(store.timers.first(), Some((at, (serial, id))));
             assert!(store.remove(&(at, serial, id)).is_some());
         }
         assert!(store.timers.first().is_none());
         assert_eq!(budget.used(Class::Reassembly), 0);
+        // With nothing held, the indices hold nothing.
+        assert_eq!(store.timers.heap_bytes(), 0);
+        assert_eq!(store.rows.capacity(), 0);
     }
 }
 

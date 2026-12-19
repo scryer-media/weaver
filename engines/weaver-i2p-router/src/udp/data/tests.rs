@@ -510,7 +510,10 @@ fn partial_message_pressure_conflicts_and_expiry_release_memory() {
     b.input(0, true, &[follow(1, b"1")], now, 0).unwrap();
     let held = budget.used(Class::Reassembly);
     let pressure = budget
-        .charge(Class::Reassembly, budget.limit(Class::Reassembly) - held)
+        .charge(
+            Class::Reassembly,
+            budget.limit(Class::Reassembly) - budget.used(Class::Reassembly),
+        )
         .unwrap();
     b.input(1, true, &[follow(2, b"2")], now, 0).unwrap();
     assert_eq!(b.discarded(), 1);
@@ -592,21 +595,26 @@ fn partial_messages_evict_oldest_across_links_with_separate_id_spaces() {
         data: b"a",
     };
     older.input(0, false, &[piece(5)], now, 0).unwrap();
-    let held = budget.used(Class::Reassembly);
+    // One assembly's bytes, past the shared indices.
+    let indices = || fragments.index_bytes();
+    let held = budget.used(Class::Reassembly) - indices();
     let pressure = budget
-        .charge(Class::Reassembly, budget.limit(Class::Reassembly) - held)
+        .charge(
+            Class::Reassembly,
+            budget.limit(Class::Reassembly) - budget.used(Class::Reassembly),
+        )
         .unwrap();
     newer.input(0, false, &[piece(5)], now, 0).unwrap();
     assert_eq!(older.discarded(), 1);
     assert_eq!(newer.discarded(), 0);
     drop(older);
     drop(pressure);
-    assert_eq!(budget.used(Class::Reassembly), held);
+    assert_eq!(budget.used(Class::Reassembly) - indices(), held);
     for n in 1..=8 {
         newer.input(n, false, &[piece(n + 5)], now, 0).unwrap();
     }
     assert_eq!(newer.discarded(), 1);
-    assert_eq!(budget.used(Class::Reassembly), 8 * held);
+    assert_eq!(budget.used(Class::Reassembly) - indices(), 8 * held);
     drop(newer);
     assert_eq!(budget.used(Class::Reassembly), 0);
 }

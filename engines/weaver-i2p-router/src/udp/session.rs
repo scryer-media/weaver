@@ -230,8 +230,13 @@ impl Link {
     }
 }
 
+/// What one link or flight holds in the hub's maps, timers and ready
+/// rounds, charged with its slot.
+const LINK_INDEX_BYTES: usize = 256;
+
 struct Slot {
     _total: tokio::sync::OwnedSemaphorePermit,
+    _index: Charge,
     inbound: Option<(
         tokio::sync::OwnedSemaphorePermit,
         tokio::sync::OwnedSemaphorePermit,
@@ -358,9 +363,9 @@ impl Hub {
         };
         let shared = tcp.shared.clone();
         let max = usize::from(max);
-        let charge = shared
-            .budget
-            .charge(Class::Control, 512 * 1024 + max * 256)?;
+        // The hub's own state; each link's indices are charged with its
+        // slot, LINK_INDEX_BYTES a link.
+        let charge = shared.budget.charge(Class::Control, 512 * 1024)?;
         let limit = socket.limit();
         let target = Target {
             static_key: keys.0.public_key().map_err(|_| Error::Handshake)?,
@@ -384,7 +389,7 @@ impl Hub {
             links: HashMap::new(),
             peers: HashMap::new(),
             ready: ReadyLinks::new(max),
-            timers: timers::Timers::new(max),
+            timers: timers::Timers::bounded(max),
             flights: HashMap::new(),
             pending: HashMap::new(),
             retry: BTreeSet::new(),
@@ -785,7 +790,7 @@ struct ReadyLinks {
 impl ReadyLinks {
     fn new(limit: usize) -> Self {
         Self {
-            rounds: timers::Timers::new(limit),
+            rounds: timers::Timers::bounded(limit),
             cursor: (0, 0),
         }
     }

@@ -286,6 +286,10 @@ impl Core {
             .map_err(|_| Error::Full)?;
         let slot = Slot {
             _total: total,
+            _index: self
+                .shared
+                .budget
+                .charge(Class::Control, super::LINK_INDEX_BYTES)?,
             inbound,
         };
         Ok((

@@ -24,6 +24,9 @@ pub(crate) struct Timers<T = Instant, I = u64> {
 }
 
 impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
+    /// Every slot allocated up front, for measurement against the lazy
+    /// tables.
+    #[cfg(test)]
     pub(crate) fn new(limit: usize) -> Self {
         let mut levels = Vec::with_capacity(3);
         let mut n = limit;
@@ -57,6 +60,14 @@ impl<T: Copy + Ord, I: Copy + Ord> Timers<T, I> {
             high: 0,
             limit: u32::MAX as usize,
             lazy: true,
+        }
+    }
+
+    /// As [`Self::lazy`], never past `limit` slots.
+    pub(crate) fn bounded(limit: usize) -> Self {
+        Self {
+            limit: limit.min(u32::MAX as usize),
+            ..Self::lazy()
         }
     }
 
