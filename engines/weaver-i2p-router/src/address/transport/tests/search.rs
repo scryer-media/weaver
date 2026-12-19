@@ -972,6 +972,58 @@ async fn a_referral_is_asked_when_its_record_arrives() {
 }
 
 #[tokio::test]
+async fn a_silent_floodfill_is_asked_last_until_it_answers_or_its_silence_ages() {
+    let mut f = Fixture::new().await;
+    for n in 40..44 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let (_results, _pump) = f.results();
+    let first = DestHash::new([67; 32]);
+    let tags = f.launch(first);
+    let silent: Vec<_> = tags.iter().map(|t| f.addr.lookups[t].router).collect();
+    f.sim.advance(QUERY_FLOOR);
+    f.addr.expire(f.env.now()).unwrap();
+    while f.next().is_some() {}
+    // One of them answers late, and is ranked as before again.
+    let reply = negative(first, silent[0], &[]);
+    f.answer(tags[0], message(MessageType::DatabaseSearchReply, &reply))
+        .unwrap();
+    let now = f.env.now();
+    assert!(f.next().is_none());
+    assert!(!f.dir.demoted(&silent[0], now));
+    assert!(f.dir.demoted(&silent[1], now) && f.dir.demoted(&silent[2], now));
+    // Another lookup asks every floodfill, the two silent ones last.
+    let second = DestHash::new([68; 32]);
+    f.launch(second);
+    let mut asked = Vec::new();
+    while let Some(batch) = f.addr.batches.get(&second) {
+        let tag = batch.tags[0];
+        let from = f.addr.lookups[&tag].router;
+        asked.push(from);
+        let reply = negative(second, from, &[]);
+        f.answer(tag, message(MessageType::DatabaseSearchReply, &reply))
+            .unwrap();
+        while f.next().is_some() {}
+    }
+    assert_eq!(asked.len(), 7);
+    let last: HashSet<_> = asked[5..].iter().copied().collect();
+    assert_eq!(last, HashSet::from([silent[1], silent[2]]));
+    // Their silence ages out, and its bytes go back.
+    assert!(f.dir.silence_held().1 > 0);
+    f.sim.advance(crate::directory::SILENT_FOR);
+    f.addr.expire(f.env.now()).unwrap();
+    while f.next().is_some() {}
+    assert!(!f.dir.demoted(&silent[1], f.env.now()));
+    // The first lookup's later queries lapsed in that time; it has ended,
+    // and once theirs ages too nothing is held.
+    assert!(f.addr.batches.is_empty());
+    f.sim.advance(crate::directory::SILENT_FOR);
+    f.addr.expire(f.env.now()).unwrap();
+    assert!(f.next().is_none());
+    assert_eq!(f.dir.silence_held(), (0, 0));
+}
+
+#[tokio::test]
 async fn an_unsupported_lease_set_type_ends_the_lookup_at_once() {
     let mut f = Fixture::new().await;
     for n in 40..44 {

@@ -20,6 +20,9 @@ use crate::recovery::{Decline, History, Outcome, Profile, Standing};
 
 pub(crate) mod bits;
 pub mod lookup;
+mod silence;
+#[cfg(test)]
+pub(crate) use silence::SILENT_FOR;
 mod wheel;
 
 use bits::Bits;
@@ -695,6 +698,7 @@ struct Records {
     budget: Budget,
     limit: usize,
     reserved: usize,
+    silence: silence::Silence,
     occupied: BTreeSet<(u64, RouterHash)>,
     slots: HashMap<RouterHash, u32>,
     columns: Columns,
@@ -798,6 +802,7 @@ impl Records {
             budget,
             limit,
             reserved,
+            silence: silence::Silence::default(),
             occupied: BTreeSet::new(),
             slots: HashMap::new(),
             columns: Columns::default(),
@@ -1727,6 +1732,27 @@ impl Directory {
     ) -> Result<Vec<RouterHash>> {
         self.0.expire(now.0.saturating_mul(1000));
         self.0.closest(target, now.0, count, false)
+    }
+    /// A lookup query to `hash` lapsed unanswered at `now`.
+    pub(crate) fn silent(&mut self, hash: RouterHash, now: Instant) {
+        let records = &mut self.0;
+        (records.silence).silent(&records.budget, records.limit, hash, now);
+    }
+    /// `hash` answered a lookup query.
+    pub(crate) fn heard(&mut self, hash: &RouterHash) {
+        self.0.silence.heard(hash);
+    }
+    /// Whether a lookup asks `hash` after the floodfills with no recent
+    /// silence.
+    pub(crate) fn demoted(&self, hash: &RouterHash, now: Instant) -> bool {
+        self.0.silence.demoted(hash, now)
+    }
+    pub(crate) fn prune_silence(&mut self, now: Instant) {
+        self.0.silence.prune(now);
+    }
+    #[cfg(test)]
+    pub(crate) fn silence_held(&self) -> (usize, usize) {
+        self.0.silence.held()
     }
     /// Our own transports on the route, or no constraint without one.
     pub(crate) fn local_transports(&self) -> Transports {

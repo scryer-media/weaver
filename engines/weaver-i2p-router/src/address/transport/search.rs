@@ -40,6 +40,7 @@ impl Transport {
         self.query_deadlines.remove(&(query.until, tag));
         if let Some(sent) = query.sent.take() {
             self.rtt.sample(now.saturating_duration_since(sent));
+            self.heard.push((query.router, false));
         }
     }
 
@@ -54,6 +55,7 @@ impl Transport {
         if let Some(at) = batch.tags.iter().position(|t| *t == tag) {
             batch.tags.remove(at);
             batch.lapsed.push(tag);
+            self.heard.push((query.router, true));
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::TimedOut, 1);
             self.refill(target);
@@ -309,6 +311,7 @@ impl Transport {
         attempt: &mut Attempt,
         target: DestHash,
         wall: u32,
+        now: Instant,
         excluded: Option<RouterHash>,
     ) -> Result<Vec<RouterHash>> {
         let seconds = u64::from(wall);
@@ -344,6 +347,10 @@ impl Transport {
             attempt.tried.clear();
         }
         ranked.retain(|hash| !attempt.tried.contains(hash));
+        // Recently silent floodfills go after the others, by distance.
+        if lookup {
+            ranked.sort_by_key(|hash| dir.demoted(hash, now));
+        }
         if lookup && ranked.is_empty() {
             // Before anything was sent, wait for floodfills to be known.
             // After, wait for a referral still being fetched, else end
@@ -423,7 +430,7 @@ impl Transport {
             .filter_map(|&id| pool.gateway(id, owner, now).ok().map(|back| back.router));
         let gateway = gateways.next().ok_or(Error::Unreachable)?;
         let excluded = gateways.all(|h| h == gateway).then_some(gateway);
-        for router in self.candidates(dir, attempt, target, wall, excluded)? {
+        for router in self.candidates(dir, attempt, target, wall, now, excluded)? {
             let Some(key) = self.resolver.key(dir, router, u64::from(wall) * 1000) else {
                 continue;
             };

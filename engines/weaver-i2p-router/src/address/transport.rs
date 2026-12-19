@@ -133,6 +133,7 @@ impl Requests {
             query_deadlines: BTreeSet::new(),
             fill: VecDeque::new(),
             rtt: Rtt::default(),
+            heard: Vec::new(),
             paths_until: None,
             published: None,
             acknowledged: false,
@@ -388,6 +389,9 @@ pub struct Transport {
     /// Lookups that may send queries now.
     fill: VecDeque<DestHash>,
     rtt: Rtt,
+    /// Floodfills that let a query lapse (true) or answered one (false),
+    /// for the directory at the next turn.
+    heard: Vec<(RouterHash, bool)>,
     workers: Arc<Workers>,
     resolver: Resolver,
     serial: u64,
@@ -908,6 +912,14 @@ impl Transport {
         }
         let now = env.now();
         let owner = self.owner();
+        dir.prune_silence(now);
+        for (hash, silent) in self.heard.drain(..) {
+            if silent {
+                dir.silent(hash, now);
+            } else {
+                dir.heard(&hash);
+            }
+        }
         self.complete(env)?;
         while let Some(packet) = self.parallel.pop_front() {
             if packet.current(self, now) {
