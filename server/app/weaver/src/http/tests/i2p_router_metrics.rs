@@ -3,12 +3,13 @@
 
 use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
-    BootstrapTotals, Builds, Class, Diagnostics, Memory, MessageBytes, Reason, RelayCounters,
-    Skipped, Snapshot, State, Usage,
+    BootstrapTotals, Builds, Class, Diagnostics, Generation, Memory, MessageBytes, Reason,
+    RelayCounters, Skipped, Snapshot, State, Usage,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
     let mut details = Diagnostics {
+        generation: Generation(1),
         state: State::Ready,
         settings: Default::default(),
         inbound: false,

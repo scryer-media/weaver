@@ -70,6 +70,9 @@ impl State {
 
 #[derive(Clone, Debug)]
 pub struct Diagnostics {
+    /// The route generation these counts belong to. Every count below
+    /// starts from zero in a new generation.
+    pub generation: crate::Generation,
     pub state: State,
     /// Effective startup resources and the most recently applied rates.
     pub settings: Settings,
@@ -157,6 +160,7 @@ impl Active<'_> {
             [None, None]
         };
         Diagnostics {
+            generation: self.generation,
             state,
             settings: self.owner.settings.unwrap_or_default(),
             inbound: valid && self.reachable && self.listener.is_some() && !self.relay.draining(),

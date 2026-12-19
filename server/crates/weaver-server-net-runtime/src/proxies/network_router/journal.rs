@@ -6,7 +6,10 @@
 //! destination, router hash, source URL or key can reach a line.
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
-use weaver_i2p_router::driver::{AddressEvents, Diagnostics, SeedPass, State, Transports};
+use weaver_i2p_router::{
+    Generation,
+    driver::{AddressEvents, Diagnostics, SeedPass, State, Transports},
+};
 
 /// Aggregate tunnel and link lines are written at most this often.
 const DETAIL_EVERY: Duration = Duration::from_secs(60);
@@ -41,6 +44,7 @@ struct Detail {
 /// The part of a report the log reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct View {
+    generation: Generation,
     state: State,
     inbound: bool,
     outbound_only: bool,
@@ -56,6 +60,7 @@ struct View {
 impl View {
     fn of(report: &Diagnostics) -> Self {
         Self {
+            generation: report.generation,
             state: report.state,
             inbound: report.inbound,
             outbound_only: report.outbound_only,
@@ -92,6 +97,7 @@ impl Detail {
 
 #[derive(Default)]
 struct Journal {
+    generation: Option<Generation>,
     state: Option<State>,
     reach: Option<(bool, bool)>,
     transports: Option<Transports>,
@@ -103,6 +109,13 @@ struct Journal {
 
 impl Journal {
     fn observe(&mut self, report: &View, now: Instant, lines: &mut Vec<Line>) {
+        // Each generation counts from zero and is logged as a new router.
+        if self.generation != Some(report.generation) {
+            *self = Self {
+                generation: Some(report.generation),
+                ..Self::default()
+            };
+        }
         if self.state.replace(report.state) != Some(report.state) {
             lines.push(Line::State(report.state));
         }
@@ -120,16 +133,11 @@ impl Journal {
         if self.relay.replace(relay) != Some(relay) {
             lines.push(Line::Relay(relay));
         }
-        // Each generation counts from zero.
         let seen = report.addresses;
-        let base = if seen.created < self.addresses.created {
-            AddressEvents::default()
-        } else {
-            self.addresses
-        };
+        let base = self.addresses;
         if seen.created != base.created || seen.retired != base.retired {
             lines.push(Line::Addresses {
-                created: seen.created - base.created,
+                created: seen.created.saturating_sub(base.created),
                 retired: seen.retired.saturating_sub(base.retired),
             });
         }
@@ -235,6 +243,7 @@ mod tests {
 
     fn view() -> View {
         View {
+            generation: Generation(1),
             state: State::Bootstrapping,
             inbound: false,
             outbound_only: true,
@@ -336,6 +345,38 @@ mod tests {
                 retired: 1
             }]
         );
+        assert_eq!(lines(&mut journal, &report, now), []);
+    }
+
+    #[test]
+    fn a_new_generation_that_reaches_the_same_counts_still_writes_them() {
+        let now = Instant::now();
+        let mut report = view();
+        let mut journal = Journal::default();
+        let pass = SeedPass {
+            succeeded: true,
+            imported: 70,
+            report: Default::default(),
+        };
+        report.addresses.created = 1;
+        report.addresses.published = 1;
+        report.passes = 1;
+        report.last_seed = Some(pass);
+        lines(&mut journal, &report, now);
+        assert_eq!(lines(&mut journal, &report, now), []);
+        // The next generation counts from zero to the same numbers.
+        report.generation = Generation(2);
+        let written = lines(&mut journal, &report, now);
+        for line in [
+            Line::Addresses {
+                created: 1,
+                retired: 0,
+            },
+            Line::Published(1),
+            Line::Seed(pass),
+        ] {
+            assert!(written.contains(&line), "{line:?} in {written:?}");
+        }
         assert_eq!(lines(&mut journal, &report, now), []);
     }
 
