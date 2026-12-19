@@ -1137,6 +1137,8 @@ pub(crate) struct WebSeedConnection<'a> {
     hosts: &'a (dyn Fn() -> Hosts + Send + Sync),
     // The session's web seed counts.
     counts: Arc<WebSeedStats>,
+    // Whom its requests on I2P open their streams for.
+    caller: weaver_tunnel::i2p::session::Caller,
     // The clients built for this connection, by host, port and address, so
     // its requests to one address share their connections.
     pinned: Mutex<PinnedClients>,
@@ -1168,8 +1170,15 @@ impl<'a> WebSeedConnection<'a> {
             allow_idna: false,
             hosts: &off_i2p,
             counts: Arc::default(),
+            caller: weaver_tunnel::i2p::session::Caller::SHARED,
             pinned: Mutex::default(),
         }
+    }
+
+    /// Opens its requests on I2P for `caller`: the torrent's own.
+    pub fn for_caller(mut self, caller: weaver_tunnel::i2p::session::Caller) -> Self {
+        self.caller = caller;
+        self
     }
 
     /// Counts the connection's requests in `counts`.
@@ -1784,9 +1793,9 @@ impl<'a> WebSeedConnection<'a> {
                         .await
                         .map_err(reqwest::Error::without_url)?,
                 ),
-                Via::I2p(leg) => {
-                    Reply::I2p(crate::i2p::http::get(&**leg, url, headers, false, None).await?)
-                }
+                Via::I2p(leg) => Reply::I2p(
+                    crate::i2p::http::get(&**leg, url, headers, false, None, self.caller).await?,
+                ),
             })
         };
         tokio::time::timeout(URLSEED_TIMEOUT, sent)

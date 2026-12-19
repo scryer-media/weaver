@@ -221,7 +221,8 @@ impl TorrentStateLive {
         )
         .allowing_idna(allow_idna)
         .reaching(&hosts)
-        .counting(counts.clone());
+        .counting(counts.clone())
+        .for_caller(self.shared.caller());
         let res = tokio::select! {
             r = handler.task_peer_chunk_requester() => r,
             r = connection.run(&*handler, rx) => r,

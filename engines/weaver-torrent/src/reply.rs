@@ -99,7 +99,15 @@ pub(crate) async fn fetch(clients: &dyn HttpClients, url: &Url) -> anyhow::Resul
     };
     let mut url = url.clone();
     for _ in 0..=MAX_REDIRECTS {
-        let reply = crate::i2p::http::get(&*leg, &url, HeaderMap::new(), false, None).await?;
+        let reply = crate::i2p::http::get(
+            &*leg,
+            &url,
+            HeaderMap::new(),
+            false,
+            None,
+            weaver_tunnel::i2p::session::Caller::SHARED,
+        )
+        .await?;
         if !followed(reply.status) {
             return Ok(Reply::I2p(reply));
         }

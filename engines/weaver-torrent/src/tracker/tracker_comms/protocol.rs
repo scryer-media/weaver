@@ -12,6 +12,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use parking_lot::{Mutex, RwLock};
 use url::Url;
+use weaver_tunnel::i2p::session::Caller;
 
 use crate::Identity;
 use crate::core::hash_id::Id20;
@@ -116,6 +117,9 @@ pub struct TrackerNet {
     pub(crate) contributions: AnnounceContributions,
     /// How long its announces may take.
     pub(crate) timeouts: TrackerTimeouts,
+    /// Whom its HTTP announces on I2P open their streams for: the torrent
+    /// once it runs under its id, [`Caller::SHARED`] before.
+    pub(crate) i2p_caller: Caller,
 }
 
 /// What a peer transport adds to an announce: an I2P transport its
@@ -244,6 +248,10 @@ impl AnnounceContributions {
 /// switch (see [`super::TrackerTask::switch_to`]).
 pub(super) type HttpClientsSlot = Arc<RwLock<Arc<dyn HttpClients>>>;
 
+/// Whom HTTP announces on I2P open their streams for, which the task may
+/// switch (see [`super::TrackerTask::switch_caller`]).
+pub(super) type CallerSlot = Arc<RwLock<Caller>>;
+
 /// A protocol of the table, by what speaks it.
 #[derive(Clone, Copy)]
 enum Spoken {
@@ -272,6 +280,8 @@ pub struct TrackerProtocols {
     rows: Arc<[(&'static str, Arc<dyn TrackerProtocol>)]>,
     /// What its HTTP trackers are asked over, when it speaks HTTP.
     http_clients: Option<HttpClientsSlot>,
+    /// Whom its HTTP announces on I2P are for, when it speaks HTTP.
+    i2p_caller: Option<CallerSlot>,
     /// What the session's peer transports add to its announces, and how
     /// they take the peers of their kinds that trackers name.
     contributions: AnnounceContributions,
@@ -294,7 +304,9 @@ impl TrackerProtocols {
     /// announced to (see the crate's `webtorrent` module).
     pub fn new(net: TrackerNet) -> Self {
         let clients: HttpClientsSlot = Arc::new(RwLock::new(net.http_clients.clone()));
-        let http: Arc<dyn TrackerProtocol> = Arc::new(HttpTracker::new(&net, clients.clone()));
+        let caller: CallerSlot = Arc::new(RwLock::new(net.i2p_caller));
+        let http: Arc<dyn TrackerProtocol> =
+            Arc::new(HttpTracker::new(&net, clients.clone(), caller.clone()));
         let udp: Arc<dyn TrackerProtocol> = Arc::new(UdpTracker::new(&net));
         let rows = SCHEMES
             .iter()
@@ -308,6 +320,7 @@ impl TrackerProtocols {
             .collect();
         Self {
             http_clients: Some(clients),
+            i2p_caller: Some(caller),
             contributions: net.contributions,
             timeouts: net.timeouts,
             ..Self::from_rows(rows)
@@ -318,6 +331,7 @@ impl TrackerProtocols {
         Self {
             rows: rows.into(),
             http_clients: None,
+            i2p_caller: None,
             contributions: Default::default(),
             timeouts: TrackerTimeouts::default(),
         }
@@ -346,6 +360,13 @@ impl TrackerProtocols {
     pub(super) fn switch_http_clients(&self, clients: Arc<dyn HttpClients>) {
         if let Some(slot) = &self.http_clients {
             *slot.write() = clients;
+        }
+    }
+
+    /// Its HTTP announces on I2P are for `caller` from the next one on.
+    pub(super) fn switch_i2p_caller(&self, caller: Caller) {
+        if let Some(slot) = &self.i2p_caller {
+            *slot.write() = caller;
         }
     }
 

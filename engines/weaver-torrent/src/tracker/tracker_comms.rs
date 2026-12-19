@@ -50,7 +50,7 @@ pub(crate) use peer::TrackerPeer;
 pub(crate) use protocol::{
     AnnounceArgs, AnnounceContribution, AnnounceContributions, announces_over, on_i2p,
 };
-use protocol::{AnnounceAsk, HttpClientsSlot, TrackerProtocol, Turn};
+use protocol::{AnnounceAsk, CallerSlot, HttpClientsSlot, TrackerProtocol, Turn};
 pub use protocol::{TrackerNet, TrackerProtocols};
 
 pub struct TrackerComms {
@@ -2041,6 +2041,12 @@ impl TrackerTask {
         Some(self)
     }
 
+    /// Its HTTP announces on I2P open their streams for `caller` from the
+    /// next one on: the torrent's own once it runs under its id.
+    pub(crate) fn switch_caller(&self, caller: weaver_tunnel::i2p::session::Caller) {
+        self.status.0.protocols.switch_i2p_caller(caller);
+    }
+
     /// From now on the task's HTTP trackers are asked over `http_clients`,
     /// and its announces carry the ports `port` holds, as an SSL torrent's
     /// own task would: a magnet's fetch, taken over by the SSL torrent it
@@ -3270,6 +3276,8 @@ impl TrackerComms {
 /// HTTP(S) trackers (BEP 3).
 struct HttpTracker {
     clients: HttpClientsSlot,
+    /// Whom its announces on I2P open their streams for.
+    caller: CallerSlot,
     /// The session's UDP tracker client, whose resolver looks up an HTTP
     /// tracker's name too: one path for every tracker name.
     names: UdpTrackerClient,
@@ -3303,9 +3311,10 @@ impl TrackerProtocol for HttpTracker {
 }
 
 impl HttpTracker {
-    fn new(net: &TrackerNet, clients: HttpClientsSlot) -> Self {
+    fn new(net: &TrackerNet, clients: HttpClientsSlot, caller: CallerSlot) -> Self {
         Self {
             clients,
+            caller,
             names: net.udp_client.clone(),
             reachable: net.reachable.clone(),
             announces: net.http_announces.clone(),
@@ -3334,8 +3343,10 @@ impl HttpTracker {
             return Err(Uncarried.into());
         }
         let trackerid = identity.tracker_ids.get(tracker_url);
-        // One set of clients for the whole announce, as it began.
+        // One set of clients for the whole announce, as it began, and one
+        // caller.
         let clients = self.clients.read().clone();
+        let caller = *self.caller.read();
         let routes = match i2p {
             true => vec![(None, None)],
             // The lookup that finds the routes is held to the bound of the
@@ -3427,6 +3438,7 @@ impl HttpTracker {
                     identity.shape,
                     self.allow_idna,
                     completion,
+                    caller,
                 )
             }))
             .await;

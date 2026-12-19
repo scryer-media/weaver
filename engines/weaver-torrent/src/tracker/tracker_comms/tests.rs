@@ -82,6 +82,7 @@ pub(super) fn timed_protocols(
         allow_idna,
         contributions: Default::default(),
         timeouts,
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
     })
 }
 

@@ -658,7 +658,8 @@ fn moved_by_a_public_tracker(endpoint: Option<IpAddr>, addrs: &[IpAddr]) -> bool
 /// the headers set. `host` is the host the URL names, as written, when
 /// `tracker` reads it by a whole I2P destination's hash: the GET is dialled
 /// at the hash and names `host` in its `Host` header, as a redirect to a
-/// URL so named, or on the same host, does.
+/// URL so named, or on the same host, does. A GET on I2P opens its stream
+/// for `caller`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn get(
     clients: &dyn HttpClients,
@@ -673,6 +674,7 @@ pub(crate) async fn get(
     shape: &AnnounceShape,
     allow_idna: bool,
     completion: Duration,
+    caller: weaver_tunnel::i2p::session::Caller,
 ) -> anyhow::Result<Answer> {
     let phases = Phases::of(tracker, completion);
     let mut url = tracker.clone();
@@ -703,18 +705,18 @@ pub(crate) async fn get(
             let leg = clients.i2p().ok_or(NoI2p)?;
             let connecting = phases.connecting(began, Instant::now());
             let opened = Opened::default();
-            let reply =
-                headers(phases, connecting, &opened, async {
-                    Ok(crate::i2p::http::get(
-                        &*leg,
-                        &url,
-                        headers_set,
-                        shape.title_case,
-                        Some(&opened),
-                    )
-                    .await?)
-                })
-                .await?;
+            let reply = headers(phases, connecting, &opened, async {
+                Ok(crate::i2p::http::get(
+                    &*leg,
+                    &url,
+                    headers_set,
+                    shape.title_case,
+                    Some(&opened),
+                    caller,
+                )
+                .await?)
+            })
+            .await?;
             (None, Vec::new(), Reply::I2p(reply), connecting, opened)
         } else {
             let (client, addrs) = by(
@@ -1490,6 +1492,7 @@ mod tests {
             shape,
             false,
             crate::tracker::tracker_comms::COMPLETION_TIMEOUT,
+            weaver_tunnel::i2p::session::Caller::SHARED,
         )
         .await
         .unwrap();
@@ -2163,6 +2166,7 @@ mod tests {
             &AnnounceShape::WEAVER,
             allow_idna,
             crate::tracker::tracker_comms::COMPLETION_TIMEOUT,
+            weaver_tunnel::i2p::session::Caller::SHARED,
         )
         .await
     }

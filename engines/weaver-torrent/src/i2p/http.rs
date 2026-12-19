@@ -28,7 +28,7 @@ use hyper::{Request, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use url::Url;
-use weaver_tunnel::i2p::session::Fault;
+use weaver_tunnel::i2p::session::{Caller, Fault};
 use weaver_tunnel::i2p::{I2pLeg, Peer};
 use weaver_tunnel::pipe::DialError;
 
@@ -156,8 +156,9 @@ pub(crate) fn peer_of(url: &Url) -> Result<Peer<'_>, HttpFault> {
     })
 }
 
-/// A GET of `url` on `leg`, with `headers` in their order; `title_case`
-/// writes each header name with its words capitalised. `opened` is stamped
+/// A GET of `url` on `leg` for `caller`, with `headers` in their order;
+/// `title_case` writes each header name with its words capitalised.
+/// `opened` is stamped
 /// when the stream is open. The answer once its head is read.
 pub(crate) async fn get(
     leg: &dyn I2pLeg,
@@ -165,6 +166,7 @@ pub(crate) async fn get(
     mut headers: HeaderMap,
     title_case: bool,
     opened: Option<&Opened>,
+    caller: Caller,
 ) -> Result<I2pReply, HttpFault> {
     let peer = peer_of(url)?;
     let target = match url.query() {
@@ -175,10 +177,7 @@ pub(crate) async fn get(
     complete(&mut headers, url)?;
     let decode = headers.get(header::ACCEPT_ENCODING) == Some(&HeaderValue::from_static(ENCODINGS));
     // A stream to a host on I2P names no port: 0 is the router's default.
-    let dialed = leg
-        .open(peer, 0, weaver_tunnel::i2p::session::Caller::SHARED)
-        .await
-        .map_err(HttpFault::Open)?;
+    let dialed = leg.open(peer, 0, caller).await.map_err(HttpFault::Open)?;
     if let Some(opened) = opened {
         opened.stamp();
     }

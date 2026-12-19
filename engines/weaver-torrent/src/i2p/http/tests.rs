@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use url::Url;
 use weaver_tunnel::TunnelError;
-use weaver_tunnel::i2p::session::{Capabilities, Fault, NameFault, Refusal, Unreached};
+use weaver_tunnel::i2p::session::{Caller, Capabilities, Fault, NameFault, Refusal, Unreached};
 use weaver_tunnel::i2p::{B32Host, I2pLeg, Peer, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener};
 
@@ -32,6 +32,8 @@ pub(crate) struct Hosted {
     pub(crate) hold: watch::Sender<bool>,
     /// The opens asked of it.
     pub(crate) opens: watch::Sender<usize>,
+    /// Whom each open was for, in order.
+    pub(crate) callers: Arc<Mutex<Vec<Caller>>>,
 }
 
 impl Hosted {
@@ -43,6 +45,7 @@ impl Hosted {
             refuse: Mutex::new(None),
             hold: watch::Sender::new(false),
             opens: watch::Sender::new(0),
+            callers: Arc::default(),
         }
     }
 
@@ -65,18 +68,14 @@ impl I2pLeg for Hosted {
         Capabilities::default()
     }
 
-    async fn open(
-        &self,
-        peer: Peer<'_>,
-        port: u16,
-        _: weaver_tunnel::i2p::session::Caller,
-    ) -> Result<Dialed, DialError> {
+    async fn open(&self, peer: Peer<'_>, port: u16, caller: Caller) -> Result<Dialed, DialError> {
         let host = match peer {
             Peer::Hash(hash) => hash.b32_host(),
             Peer::Destination(destination) => destination.hash().b32_host(),
             Peer::Name(name) => name.to_owned(),
         };
         self.asked.lock().push((host, port, Vec::new()));
+        self.callers.lock().push(caller);
         self.opens.send_modify(|opens| *opens += 1);
         let mut hold = self.hold.subscribe();
         hold.wait_for(|held| !*held).await.unwrap();
@@ -190,13 +189,17 @@ async fn a_get_on_i2p_is_written_as_the_routes_client_writes_it() {
     let leg = Hosted::at(listener.local_addr().unwrap());
     let read = heads(listener, vec![ok("named"), ok("hashed")]);
     let url = Url::parse("http://tracker.i2p/announce?a=1&b=%20").unwrap();
-    let reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    let reply = get(&leg, &url, user_agent(), false, None, Caller::SHARED)
+        .await
+        .unwrap();
     assert_eq!(reply.status, 200);
     assert_eq!(body(reply).await.unwrap(), b"named");
     let hash = weaver_tunnel::i2p::DestHash::new([9; 32]);
     let b32 = hash.b32_host();
     let url = Url::parse(&format!("http://{b32}:8080/x")).unwrap();
-    let reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    let reply = get(&leg, &url, user_agent(), false, None, Caller::SHARED)
+        .await
+        .unwrap();
     assert_eq!(body(reply).await.unwrap(), b"hashed");
     let heads = read.await.unwrap();
     assert_eq!(
@@ -233,10 +236,14 @@ async fn the_callers_headers_keep_their_order_and_case() {
     );
     headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
     headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
-    get(&leg, &url, headers, true, None).await.unwrap();
+    get(&leg, &url, headers, true, None, Caller::SHARED)
+        .await
+        .unwrap();
     let mut ranged = user_agent();
     ranged.insert(header::RANGE, HeaderValue::from_static("bytes=0-9"));
-    get(&leg, &url, ranged, false, None).await.unwrap();
+    get(&leg, &url, ranged, false, None, Caller::SHARED)
+        .await
+        .unwrap();
     let heads = read.await.unwrap();
     assert_eq!(
         heads[0],
@@ -273,12 +280,16 @@ async fn an_answer_in_an_asked_encoding_is_read_decoded() {
     let leg = Hosted::at(listener.local_addr().unwrap());
     let read = heads(listener, vec![answer.clone(), answer]);
     let url = Url::parse("http://tracker.i2p/a").unwrap();
-    let reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    let reply = get(&leg, &url, user_agent(), false, None, Caller::SHARED)
+        .await
+        .unwrap();
     assert!(reply.headers.get(header::CONTENT_ENCODING).is_none());
     assert_eq!(body(reply).await.unwrap(), plain);
     let mut own = user_agent();
     own.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-    let reply = get(&leg, &url, own, false, None).await.unwrap();
+    let reply = get(&leg, &url, own, false, None, Caller::SHARED)
+        .await
+        .unwrap();
     assert_eq!(body(reply).await.unwrap(), gzipped);
     read.await.unwrap();
 }
@@ -308,7 +319,9 @@ async fn a_decoded_body_reads_through_one_buffer() {
     let leg = Hosted::at(listener.local_addr().unwrap());
     let read = heads(listener, vec![answer]);
     let url = Url::parse("http://tracker.i2p/a").unwrap();
-    let mut reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    let mut reply = get(&leg, &url, user_agent(), false, None, Caller::SHARED)
+        .await
+        .unwrap();
     let held = |reply: &super::I2pReply| match &reply.body {
         super::Bodied::Decoded { buf, .. } => (buf.as_ptr(), buf.capacity()),
         super::Bodied::Plain(_) => panic!("the body is decoded"),
@@ -356,17 +369,23 @@ async fn a_decoded_bodys_fault_keeps_its_kind() {
     // Asked for by the caller, the encoding is passed on as it came.
     let mut own = user_agent();
     own.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-    let reply = get(&leg, &url, own, false, None).await.unwrap();
+    let reply = get(&leg, &url, own, false, None, Caller::SHARED)
+        .await
+        .unwrap();
     let Err(HttpFault::Answer(as_came)) = body(reply).await else {
         panic!("a short body fails");
     };
     assert_ne!(as_came, Answer::Encoding);
-    let reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    let reply = get(&leg, &url, user_agent(), false, None, Caller::SHARED)
+        .await
+        .unwrap();
     let Err(HttpFault::Answer(decoded)) = body(reply).await else {
         panic!("a short body fails");
     };
     assert_eq!(decoded, as_came);
-    let reply = get(&leg, &url, user_agent(), false, None).await.unwrap();
+    let reply = get(&leg, &url, user_agent(), false, None, Caller::SHARED)
+        .await
+        .unwrap();
     assert!(matches!(
         body(reply).await,
         Err(HttpFault::Answer(Answer::Encoding))
@@ -397,7 +416,7 @@ async fn an_answer_past_the_head_cap_or_not_http_is_refused() {
         let leg = Hosted::at(listener.local_addr().unwrap());
         let _read = heads(listener, vec![answer.into_bytes()]);
         let url = Url::parse("http://tracker.i2p/a").unwrap();
-        let error = get(&leg, &url, user_agent(), false, None)
+        let error = get(&leg, &url, user_agent(), false, None, Caller::SHARED)
             .await
             .err()
             .unwrap();
@@ -419,10 +438,17 @@ async fn only_plain_http_to_an_i2p_host_is_carried() {
         ("http://tracker.example/a", "OffI2p"),
         ("http://192.0.2.1/a", "OffI2p"),
     ] {
-        let error = get(&leg, &Url::parse(url).unwrap(), user_agent(), false, None)
-            .await
-            .err()
-            .unwrap();
+        let error = get(
+            &leg,
+            &Url::parse(url).unwrap(),
+            user_agent(),
+            false,
+            None,
+            Caller::SHARED,
+        )
+        .await
+        .err()
+        .unwrap();
         let named = match error {
             HttpFault::Https => "Https",
             HttpFault::Scheme => "Scheme",
@@ -446,7 +472,7 @@ async fn the_routers_refusal_is_carried_typed() {
     ] {
         *leg.refuse.lock() = Some(fault);
         let url = Url::parse("http://tracker.i2p/a").unwrap();
-        let error = get(&leg, &url, user_agent(), false, None)
+        let error = get(&leg, &url, user_agent(), false, None, Caller::SHARED)
             .await
             .err()
             .unwrap();

@@ -67,6 +67,7 @@ impl<'a> PeerAsk<'a> {
                 force_interval: None,
                 networks: super::Networks::PRIVATE,
                 running: None,
+                caller: weaver_tunnel::i2p::session::Caller::SHARED,
             },
         }
     }
@@ -86,6 +87,11 @@ pub(super) struct TrackerAsk<'a> {
     /// A tracker task already running for the torrent, taken over in place
     /// of starting its own.
     pub running: Option<TrackerTask>,
+    /// Whom its HTTP announces on I2P open streams for: the torrent once it
+    /// runs under its id, [`Caller::SHARED`] before.
+    ///
+    /// [`Caller::SHARED`]: weaver_tunnel::i2p::session::Caller::SHARED
+    pub caller: weaver_tunnel::i2p::session::Caller,
 }
 
 /// What a finder found: the peers it names, and the announce table of the
@@ -219,10 +225,13 @@ impl PeerFinder for Trackers {
 
     fn peers(&self, session: &Arc<Session>, ask: &mut PeerAsk<'_>) -> Option<Found> {
         let trackers = &mut ask.trackers;
-        let task = trackers
-            .running
-            .take()
-            .or_else(|| session.start_trackers(ask.info_hashes, trackers, ask.ssl, &ask.port))?;
+        let task = match trackers.running.take() {
+            Some(task) => {
+                task.switch_caller(trackers.caller);
+                task
+            }
+            None => session.start_trackers(ask.info_hashes, trackers, ask.ssl, &ask.port)?,
+        };
         Some(Found {
             peers: task.peers,
             trackers: Some(task.status),

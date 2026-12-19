@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use weaver_tunnel::i2p::session::Caller;
 
 use super::protocol::{AnnounceAsk, TrackerProtocol};
 use super::tests::{
@@ -32,6 +33,10 @@ use crate::peer_book::{Endpoint, PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_handle::PeerHandle;
 use crate::tracker::tracker_comms_http::I2pPeers;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
+
+/// The id of the torrent whose tracker task the tests start: whom its
+/// announces on I2P open their streams for.
+const TORRENT: usize = 41;
 
 // A tracker off I2P on a route that reaches I2P alone is not asked: the
 // route cannot carry it.
@@ -151,6 +156,7 @@ async fn start_tiers(
             allow_idna: false,
             contributions,
             timeouts: Default::default(),
+            i2p_caller: Caller::of_index(TORRENT),
         }),
         stopped: stopped.clone(),
         counts: Default::default(),
@@ -219,6 +225,50 @@ fn compact(hashes: &[DestHash], extra: usize) -> Vec<u8> {
     body.extend_from_slice(&peers);
     body.push(b'e');
     body
+}
+
+// An announce to an I2P tracker opens its stream for the torrent: the
+// caller its task started with, then the one it was switched to, as a
+// magnet's fetch hands its task to the torrent it became. Never the shared
+// caller.
+#[tokio::test]
+async fn an_i2p_trackers_announce_opens_for_the_torrent() {
+    let listener = listener().await;
+    let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
+    let endpoint = FakeI2p::default().endpoint(7);
+    let i2p = transport(&endpoint);
+    let stats = manual();
+    let stopped = StoppedAnnounces::default();
+    let token = CancellationToken::new();
+    let tracker: Url = "http://tracker.i2p/announce".parse().unwrap();
+    let (mut peers, status) = start(
+        &tracker,
+        route.clone(),
+        Some(&i2p),
+        Arc::new(Counting::default()),
+        &stats,
+        &stopped,
+        &token,
+    )
+    .await;
+    let (conn, _) = read_announce(&listener).await;
+    respond(conn, compact(&[hash(3)], 0)).await;
+    peers.next().await;
+    assert_eq!(*route.leg.callers.lock(), [Caller::of_index(TORRENT)]);
+
+    status
+        .0
+        .protocols
+        .switch_i2p_caller(Caller::of_index(TORRENT + 1));
+    assert!(status.reannounce(Duration::ZERO, None, true));
+    let (conn, _) = read_announce(&listener).await;
+    respond(conn, compact(&[hash(4)], 0)).await;
+    peers.next().await;
+    assert_eq!(
+        *route.leg.callers.lock(),
+        [Caller::of_index(TORRENT), Caller::of_index(TORRENT + 1)]
+    );
+    assert!(!route.leg.callers.lock().contains(&Caller::SHARED));
 }
 
 // What an I2P tracker hears for each event: the shape's own arguments with
@@ -908,6 +958,7 @@ async fn a_tracker_named_by_its_destination_reads_that_name_as_its_host() {
                 shape,
                 false,
                 super::COMPLETION_TIMEOUT,
+                weaver_tunnel::i2p::session::Caller::SHARED,
             )
             .await
             .unwrap();
@@ -960,6 +1011,7 @@ async fn a_tracker_named_by_its_destination_reads_that_name_as_its_host() {
         &qbittorrent::SHAPE,
         false,
         super::COMPLETION_TIMEOUT,
+        weaver_tunnel::i2p::session::Caller::SHARED,
     )
     .await
     .unwrap();
@@ -1357,6 +1409,7 @@ async fn a_redirect_on_or_off_i2p_is_refused() {
         &crate::tracker::AnnounceShape::WEAVER,
         false,
         super::COMPLETION_TIMEOUT,
+        weaver_tunnel::i2p::session::Caller::SHARED,
     );
     let serve = async {
         let (conn, _) = read_announce(&listener).await;
@@ -1553,6 +1606,7 @@ async fn an_announce_on_i2p_is_byte_for_byte_the_routed_one() {
                 shape,
                 false,
                 super::COMPLETION_TIMEOUT,
+                weaver_tunnel::i2p::session::Caller::SHARED,
             )
             .await
             .unwrap();

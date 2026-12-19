@@ -448,6 +448,7 @@ impl Session {
                         force_interval: opts.force_tracker_interval,
                         networks: AddTorrentOptions::networks(private, on_i2p),
                         running,
+                        caller: weaver_tunnel::i2p::session::Caller::SHARED,
                     },
                 },
                 Discovery::added(AddTorrentOptions::networks(private, on_i2p), opts),
@@ -564,6 +565,7 @@ impl Session {
                         force_interval: opts.force_tracker_interval,
                         networks: AddTorrentOptions::networks(true, on_i2p),
                         running: None,
+                        caller: weaver_tunnel::i2p::session::Caller::SHARED,
                     };
                     self.start_trackers(info_hashes, &mut trackers, None, &self.announce_port)
                         .map(TrackerHandover::new)
@@ -821,6 +823,7 @@ impl Session {
                                 force_interval: opts.force_tracker_interval,
                                 networks: AddTorrentOptions::networks(private, on_i2p),
                                 running: None,
+                                caller: weaver_tunnel::i2p::session::Caller::SHARED,
                             },
                             None,
                             &self.told_port(None),

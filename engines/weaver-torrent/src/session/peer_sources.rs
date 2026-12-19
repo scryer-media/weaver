@@ -487,6 +487,7 @@ impl Session {
                     force_interval: t.shared().options.force_tracker_interval,
                     networks: t.networks(),
                     running,
+                    caller: t.shared().caller(),
                 },
             },
             t.discovery(),
@@ -613,6 +614,7 @@ impl Session {
                     .into_iter()
                     .collect(),
             ),
+            i2p_caller: trackers.caller,
         });
         let task = TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes,
