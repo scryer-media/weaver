@@ -2369,6 +2369,7 @@ dependencies = [
 [[package]]
 name = "h3"
 version = "0.0.8"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.9.0#28d741626556ab1bda69d10a47bc369ebdb3174f"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2381,6 +2382,7 @@ dependencies = [
 [[package]]
 name = "h3-quinn"
 version = "0.0.10"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.9.0#28d741626556ab1bda69d10a47bc369ebdb3174f"
 dependencies = [
  "bytes",
  "futures",
@@ -4171,7 +4173,8 @@ dependencies = [
 
 [[package]]
 name = "proxy-tunnels"
-version = "0.8.12"
+version = "0.9.0"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.9.0#28d741626556ab1bda69d10a47bc369ebdb3174f"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
