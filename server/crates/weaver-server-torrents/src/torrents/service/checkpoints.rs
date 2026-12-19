@@ -1264,7 +1264,17 @@ mod tests {
         tokio::task::spawn_blocking(move || refused.recv().unwrap())
             .await
             .unwrap();
-        (control, ended)
+        // The checkpoint reports its end before its write returns and gives
+        // up the job's lane and its pause: the end is answered once a marker
+        // queued on that lane after it has run.
+        let (lane_free, after) = tokio::sync::oneshot::channel();
+        let db = db.clone();
+        tokio::spawn(async move {
+            let result = ended.await.unwrap();
+            db.queue_job_writes_marker(job_id).unwrap().await.unwrap();
+            let _ = lane_free.send(result);
+        });
+        (control, after)
     }
 
     // A checkpoint of `job_id`'s ledger, `uploaded_bytes` uploaded, and
