@@ -84,6 +84,11 @@ pub(crate) trait RtcEndpoint: PeerAcceptor {
     fn metrics(&self) -> Vec<(crate::session_stats::webrtc::WebRtcMetric, u64)>;
     #[cfg(test)]
     fn signalling(&self) -> &Signalling;
+    /// Why no setup would start now with `peer` for `hash`, if none would.
+    #[cfg(test)]
+    fn refusal(&self, _hash: Id20, _peer: Id20) -> Option<crate::webtorrent::Refusal> {
+        unimplemented!("only a route driver counts peer ids")
+    }
     /// Take places in the accept queue, as many as are free up to `places`.
     #[cfg(test)]
     fn hold_accept(

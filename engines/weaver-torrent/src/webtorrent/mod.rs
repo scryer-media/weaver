@@ -6,6 +6,8 @@ mod driver;
 mod offers;
 mod port;
 use crate::{core::hash_id::Id20, tracker::Hub};
+#[cfg(test)]
+pub(crate) use driver::Refusal;
 pub(crate) use driver::{Endpoint, on_driver_thread};
 pub(crate) use offers::{LocalOffer, Remote};
 use parking_lot::Mutex;

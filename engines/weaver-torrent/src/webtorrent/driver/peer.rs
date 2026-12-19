@@ -131,8 +131,8 @@ impl Run {
             checked: None,
             started,
             slots: Some(slots),
-            open: torrent.open.clone(),
             held: None,
+            closed_here: false,
             marked: None,
             reason: Err(Exit::Revoked),
             last: Default::default(),
@@ -189,8 +189,9 @@ struct Peer {
     checked: Option<Arc<AtomicBool>>,
     started: Instant,
     slots: Option<Slots>,
-    open: Arc<super::OpenChannels>,
-    held: Option<super::OpenChannel>,
+    held: Option<super::Engaged>,
+    /// This side began the close while the channel was still open.
+    closed_here: bool,
     marked: Option<SocketAddr>,
     reason: Result<Reason, Exit>,
     last: weaver_webrtc::connection::Counters,
@@ -296,7 +297,7 @@ impl Peer {
                 if let Some(slots) = self.slots.take() {
                     self.metrics.opened(self.dest.ours, self.started.elapsed());
                     self.channel.core.lock().admitted();
-                    self.held = Some(self.open.opened(self.dest.peer));
+                    self.held = Some(slots.engaged);
                     let link = self.channel.link(
                         addr,
                         Offer {
@@ -333,7 +334,9 @@ impl Peer {
                 }
                 closing = true;
                 self.channel.shutdown.cancel();
-                self.channel.core.lock().close(Instant::now());
+                let mut core = self.channel.core.lock();
+                self.closed_here = !matches!(core.state(), State::Closing | State::Closed(_));
+                core.close(Instant::now());
             }
             // Once the torrent is finished, only the last admitted path is
             // used. A refusal seen as it finishes falls back to that path.
@@ -466,6 +469,30 @@ impl Peer {
     }
 }
 
+impl Peer {
+    /// How an open channel ended, for the torrent's memory of peer ids.
+    fn ending(&self) -> super::Ending {
+        if self
+            .checked
+            .as_ref()
+            .is_some_and(|passed| passed.load(Relaxed))
+        {
+            super::Ending::Handshake
+        } else if !self.closed_here
+            && matches!(
+                self.reason,
+                Ok(Reason::Shutdown
+                    | Reason::PeerClosed
+                    | Reason::Sctp(Sctp::PeerAbort | Sctp::PeerUserAbort | Sctp::Shutdown))
+            )
+        {
+            super::Ending::ClosedEarly
+        } else {
+            super::Ending::Other
+        }
+    }
+}
+
 impl Drop for Peer {
     fn drop(&mut self) {
         self.account();
@@ -484,6 +511,10 @@ impl Drop for Peer {
             }
             Ok(reason) => self.metrics.ended(reason, self.stage),
             Err(exit) => self.metrics.exit(exit),
+        }
+        let ending = self.ending();
+        if let Some(held) = &mut self.held {
+            held.ended(ending);
         }
         if let Some(addr) = self.marked {
             self.port.mark(addr, false)
