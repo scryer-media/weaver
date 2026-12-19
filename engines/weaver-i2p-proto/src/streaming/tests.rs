@@ -136,6 +136,7 @@ fn signed_syn_binds_peer_recipient_and_payload_and_close_uses_prior_key() {
     assert!(matches!(verify(tampered), Err(Error::Signature)));
     let first = verify(decode(&data).unwrap()).unwrap();
     assert_eq!(first.packet.mtu, Some(1812));
+    assert_eq!(first.resend_delay, 3);
     let fin = Packet {
         send_id: 3,
         receive_id: 5,
@@ -151,6 +152,29 @@ fn signed_syn_binds_peer_recipient_and_payload_and_close_uses_prior_key() {
         .verify(sender.hash(), recipient, first.signer.as_ref(), 0)
         .unwrap();
     assert!(received.packet.close);
+    assert_eq!(received.resend_delay, 2);
+}
+
+#[test]
+fn the_resend_delay_byte_is_read_after_any_number_of_nacks() {
+    let local = local();
+    for count in [0u32, 1, 7] {
+        let packet = Packet {
+            send_id: 1,
+            receive_id: 2,
+            seq: 0,
+            ack: Some(100),
+            nacks: (0..count).map(|n| n * 3 + 1).collect(),
+            ..Packet::default()
+        };
+        let data = local.encode(&packet, local.hash(), 1, 2, 9).unwrap();
+        let received = decode(&data)
+            .unwrap()
+            .verify(local.hash(), local.hash(), None, 0)
+            .unwrap();
+        assert_eq!(received.resend_delay, 9);
+        assert_eq!(received.packet.nacks.len(), count as usize);
+    }
 }
 
 #[test]

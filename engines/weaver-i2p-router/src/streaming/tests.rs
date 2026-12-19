@@ -126,6 +126,31 @@ async fn streams_to_one_destination_share_its_hold_until_the_last_closes() {
 }
 
 #[tokio::test]
+async fn each_stream_knows_its_place_among_its_destination_streams() {
+    let mut pair = Pair::new();
+    let _held: Vec<_> = (0..pair.a.limit)
+        .map(|_| {
+            pair.a
+                .open(&mut pair.env, pair.remote.clone(), 0, 0)
+                .unwrap()
+        })
+        .collect();
+    let peer = *pair.a.per_peer.keys().next().unwrap();
+    let order: Vec<u32> = pair.a.per_peer[&peer].clone();
+    assert_eq!(order.len(), 4);
+    // The last, the first, then one in the middle.
+    for id in [order[3], order[0], order[2], order[1]] {
+        pair.a.remove(id, None);
+        let ids = pair.a.per_peer.get(&peer).cloned().unwrap_or_default();
+        for (&stream, flow) in &pair.a.flows {
+            let walked = ids.iter().position(|&other| other == stream);
+            assert_eq!(walked, Some(flow.peer_slot));
+        }
+    }
+    assert!(pair.a.per_peer.is_empty());
+}
+
+#[tokio::test]
 async fn invalid_outbound_packet_retires_only_its_stream() {
     let mut pair = Pair::new();
     let (mut broken, _peer) = pair.connect().await;
@@ -1003,8 +1028,11 @@ fn a_peer_holding_every_ack_half_a_second_never_trips_the_timer() {
     let way = Duration::from_millis(50);
     let hold = Duration::from_millis(500);
     let (mut tx, mut now) = opened(&pair);
+    tx.span = window::WIDE_SPAN;
     let mut flight = 0;
-    for _ in 0..6 {
+    for round in 0..6 {
+        // The path controller doubles the cap each flight.
+        tx.set_cap(pacing::INITIAL_WINDOW << round, None);
         let sent = fill(&pair, &mut tx, now);
         assert!(sent > flight, "the window grew from {flight} to {sent}");
         flight = sent;
@@ -1060,7 +1088,7 @@ fn a_timeout_answered_by_data_sent_before_it_restores_the_window() {
 }
 
 #[test]
-fn a_real_loss_still_collapses_the_window_and_keeps_the_backoff() {
+fn a_real_loss_keeps_the_backoff_and_leaves_the_cap_to_the_path_controller() {
     for reported in [false, true] {
         let pair = Pair::new();
         let (mut tx, mut now) = opened(&pair);
@@ -1103,13 +1131,17 @@ fn a_real_loss_still_collapses_the_window_and_keeps_the_backoff() {
             .unwrap();
             assert!(tx.empty());
         }
-        assert!(fill(&pair, &mut tx, answer + Duration::from_millis(100)) < window);
+        // The window keeps no congestion state of its own.
+        assert_eq!(
+            fill(&pair, &mut tx, answer + Duration::from_millis(100)),
+            window
+        );
         assert_eq!(tx.rto, backed);
     }
 }
 
 #[test]
-fn burst_loss_recovers_all_holes_and_backs_off_once() {
+fn burst_loss_recovers_all_holes_from_one_report() {
     let pair = Pair::new();
     let now = pair.env.now();
     let mut tx = SendWindow::new();
@@ -1134,14 +1166,14 @@ fn burst_loss_recovers_all_holes_and_backs_off_once() {
     for _ in 0..2 {
         tx.acknowledge(&ack, now).unwrap();
     }
-    let (initial, window) = (tx.rto, tx.limits_view(now).window);
+    let initial = tx.rto;
     for n in [0, 2, 3] {
         let item = tx.retransmit(now).unwrap().unwrap();
         assert_eq!(item.data[0], n);
     }
     assert!(tx.retransmit(now).unwrap().is_none());
+    // Fast repairs leave the timer alone.
     assert_eq!(tx.rto, initial);
-    assert_eq!(tx.limits_view(now).window, (window / 2).max(3));
 }
 
 #[test]
@@ -1516,9 +1548,9 @@ async fn lost_gap_reports_repeat_twice_and_stop_on_delivery_or_silence() {
         for report in 0..=2 {
             if report > 0 {
                 let delay = if report == 1 {
-                    pacing::INTERVAL - ACK_DELAY
+                    flow::GAP_REPEAT - ACK_DELAY
                 } else {
-                    pacing::INTERVAL * 2
+                    flow::GAP_REPEAT * 2
                 };
                 assert_eq!(pair.b.next_deadline(), Some(pair.env.now() + delay));
                 pair.sim.advance(delay);
@@ -1553,7 +1585,7 @@ async fn lost_gap_reports_repeat_twice_and_stop_on_delivery_or_silence() {
                 assert!(pair.b.output(&pair.env).await.unwrap().is_none());
             }
         }
-        pair.sim.advance(pacing::INTERVAL * 8);
+        pair.sim.advance(flow::GAP_REPEAT * 8);
         assert!(pair.b.output(&pair.env).await.unwrap().is_none());
     }
 }

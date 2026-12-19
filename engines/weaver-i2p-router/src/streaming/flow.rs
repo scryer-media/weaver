@@ -4,6 +4,9 @@
 //! One stream's receive state, packet preparation and send commit.
 use super::*;
 
+/// How long a selective ACK waits before it is repeated, doubling once.
+pub(super) const GAP_REPEAT: Duration = Duration::from_millis(500);
+
 pub(super) enum Expiry {
     Reject,
     Remove(Option<ErrorKind>),
@@ -280,7 +283,7 @@ impl Flow {
                 self.gap_repeats = self.gap_repeats.saturating_add(1);
             }
             self.ack =
-                (self.gap_repeats < 2).then(|| now + pacing::INTERVAL * (1 << self.gap_repeats));
+                (self.gap_repeats < 2).then(|| now + GAP_REPEAT * (1 << self.gap_repeats));
         }
         self.unacked = 0;
         // A lost window update can silence the peer for the entire

@@ -50,16 +50,13 @@ impl Streams {
 
     // Only a new attachment generation can retire a tunnel. Pressure
     // updates change the offer without walking sleepers or losing debt.
-    pub(crate) fn attached(&mut self, local: &[TunnelId], grants: &[(TunnelId, u64)]) {
-        self.pacing.retain_grants(grants);
-        for flow in self.flows.values() {
-            if flow.lane.reserved.is_some()
-                && flow
-                    .lane
-                    .path
-                    .is_some_and(|path| !local.contains(&path.via))
-            {
-                self.ready.push(flow.id);
+    // Wakes only the streams on tunnels that left the set.
+    pub(crate) fn attached(&mut self, local: &[TunnelId], _grants: &[(TunnelId, u64)]) {
+        self.pacing.retain(local);
+        let live: HashSet<TunnelId> = local.iter().copied().collect();
+        for id in self.pacing.off(&live) {
+            if self.flows[&id].lane.reserved.is_some() {
+                self.ready.push(id);
             }
         }
     }
@@ -219,8 +216,7 @@ impl Scheduler {
         };
         // A tail probe is sent to draw an ACK; it is no evidence of loss.
         let loss = repair.and_then(|r| match r.cause {
-            window::Cause::Timeout => Some((r.sent, false, r.losses(&flow.tx))),
-            window::Cause::Lost => Some((r.sent, true, r.losses(&flow.tx))),
+            window::Cause::Timeout | window::Cause::Lost => Some(r.losses(&flow.tx)),
             window::Cause::TailProbe => None,
         });
         #[cfg(test)]
@@ -243,6 +239,18 @@ impl Scheduler {
         now: Instant,
         ready: &Ready,
     ) -> Result<Decision> {
+        let room = pacing.window(
+            &mut flow.lane,
+            now,
+            flow.tx.flight(),
+            flow.tx.smoothed(),
+            flow.tx.probe_wait(),
+        );
+        let wake = room
+            .wake
+            .filter(|_| flow.queued_data_size(now).is_some())
+            .map(|at| (at, room.blackout));
+        flow.tx.set_cap(room.cap, wake);
         let decision = self.choose(flow, pacing, routes, now, ready);
         if let Some(limits) = &mut flow.limits {
             limits.track(flow.lane.path.map(|p| [p.via.get().get(), p.lease.tunnel]));
@@ -302,6 +310,7 @@ impl Scheduler {
                     let size = flow.queued_data_size(now);
                     if size.is_none() {
                         flow.limit(limits::Limit::App, now);
+                        pacing.app_limited(&flow.lane);
                     }
                     return size;
                 };

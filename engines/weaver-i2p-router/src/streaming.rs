@@ -41,7 +41,7 @@ pub(crate) use dispatch::{Dispatch, Receipt};
 #[cfg(test)]
 pub(crate) use dispatch::{measure_paths, measure_resends, observed_paths, observed_resends};
 use flow::{Kind, Prepared};
-pub(crate) use pacing::Path;
+pub(crate) use pacing::{LEASE_LEAD, Path};
 use pipe::{Mail, Ready};
 pub use pipe::{Opened, ReadMark};
 use window::{Receive, SendWindow, WINDOW};
@@ -133,6 +133,8 @@ struct Flow {
     retired: Arc<std::sync::atomic::AtomicBool>,
     tx: SendWindow,
     lane: pacing::Lane,
+    // Position in its destination's entry of `Streams::per_peer`.
+    peer_slot: usize,
     rx: Receive,
     ack: Option<Instant>,
     unacked: u8,
@@ -204,8 +206,9 @@ impl Streams {
         if limit == 0 {
             return Err(Error::Full);
         }
-        // Include retained per-peer ID vectors, their bucket slack, grant
-        // clocks and pending listener replies, even with no active streams.
+        // Include retained per-peer ID vectors, their bucket slack, kept
+        // tunnel estimates and pending listener replies, even with no
+        // active streams.
         let bytes = limit
             .checked_mul(1024 + 64 + PER_PEER * size_of::<u32>())
             .and_then(|n| n.checked_add(8192 + wire::MAX_PACKET * 2 + pacing::GRANT_BYTES))
@@ -340,7 +343,10 @@ impl Streams {
         #[cfg(test)]
         trace::opened(id);
         self.unreported.insert(id);
-        self.per_peer.entry(flow.peer).or_default().push(id);
+        let mut flow = flow;
+        let ids = self.per_peer.entry(flow.peer).or_default();
+        flow.peer_slot = ids.len();
+        ids.push(id);
         self.held
             .entry(flow.peer)
             .or_insert_with(|| flow.rx.peer_held().clone());
@@ -401,7 +407,8 @@ impl Streams {
             mail,
             retired: Arc::default(),
             tx: SendWindow::new(),
-            lane: pacing::Lane::default(),
+            lane: pacing::Lane::new(id),
+            peer_slot: 0,
             rx: Receive::new(&self.budget, held)?,
             ack: None,
             unacked: 0,
@@ -491,6 +498,7 @@ impl Streams {
         self.active()?;
         self.drain_receipts();
         let Decoded { received, from, to } = decoded;
+        let span = window::span_for(received.resend_delay);
         let packet = received.packet;
         let remote = packet.receive_id;
         let id = self.identify(peer, packet.send_id, remote, from, to)?;
@@ -513,6 +521,9 @@ impl Streams {
             if opening {
                 if flow.tx.next == 0 {
                     return Err(Error::Sequence);
+                }
+                if packet.syn {
+                    flow.tx.span = span;
                 }
                 match received.signer {
                     Some(signer) => flow.verifier = signer,
@@ -548,8 +559,11 @@ impl Streams {
                     self.pacing.feedback(
                         &mut flow.lane,
                         now,
-                        flow.tx.delivered - before,
-                        flow.tx.clean_since,
+                        pacing::Delivery {
+                            bytes: flow.tx.delivered - before,
+                            newest: flow.tx.newest_acked,
+                            rtt: flow.tx.rtt_sample,
+                        },
                     );
                 } else if flow.tx.migrated_acks != migrated {
                     self.pacing.migrated_progress(&mut flow.lane, now);
@@ -589,6 +603,7 @@ impl Streams {
                 return Ok(());
             }
             let mut flow = self.allocate(env, received.signer.ok_or(Error::Peer)?, to, from)?;
+            flow.tx.span = span;
             flow.input(packet, now, &self.budget)?;
             self.reserve_meters()?;
             let id = flow.id;
@@ -596,7 +611,9 @@ impl Streams {
             self.counts.stream(StreamEvent::IncomingAccepted);
             self.backlog.insert((now, id));
             self.incoming.insert((peer, remote), id);
-            self.per_peer.entry(peer).or_default().push(id);
+            let ids = self.per_peer.entry(peer).or_default();
+            flow.peer_slot = ids.len();
+            ids.push(id);
             self.held
                 .entry(peer)
                 .or_insert_with(|| flow.rx.peer_held().clone());
@@ -635,7 +652,11 @@ impl Streams {
                 self.meter_charge = None;
             }
             let ids = self.per_peer.get_mut(&flow.peer).unwrap();
-            ids.swap_remove(ids.iter().position(|&stream| stream == id).unwrap());
+            debug_assert_eq!(ids[flow.peer_slot], id);
+            ids.swap_remove(flow.peer_slot);
+            if let Some(&moved) = ids.get(flow.peer_slot) {
+                self.flows.get_mut(&moved).unwrap().peer_slot = flow.peer_slot;
+            }
             if ids.is_empty() {
                 self.per_peer.remove(&flow.peer);
                 self.held.remove(&flow.peer);
