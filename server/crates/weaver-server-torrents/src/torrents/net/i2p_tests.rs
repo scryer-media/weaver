@@ -25,6 +25,12 @@ impl I2pLeg for NamedOnly {
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         panic!("unexpected listen")
     }
+    async fn bind_datagrams(
+        &self,
+        _port: u16,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, weaver_tunnel::pipe::DialError> {
+        Err(weaver_tunnel::i2p::unsupported_datagrams())
+    }
 }
 
 // A leg that reaches I2P builds no client: a host off I2P, or any host at

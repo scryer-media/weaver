@@ -8,8 +8,8 @@ use crate::{
     TunnelError, TunnelProvider, TunnelStream,
     endpoint::DatagramSocket,
     i2p::{
-        DestHash, Destination, I2pLeg, I2pSessionOptions, LocalSession, Peer, SessionState,
-        TunnelShape, base64_decode,
+        DestHash, Destination, I2pDatagrams, I2pLeg, I2pSessionOptions, LocalSession, Peer,
+        SessionState, TunnelShape, base64_decode,
     },
     pipe::{
         DialError, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity, PortForwarding,
@@ -28,10 +28,15 @@ use tokio::{
     sync::{Mutex, watch},
     task::JoinHandle,
 };
-use weaver_i2p_proto::session::{Capabilities, Fault, Lost, NameFault};
+use weaver_i2p_proto::session::{
+    Capabilities, DatagramKind, DatagramKinds, Fault, Lost, NameFault, Received, Sender,
+};
 use weaver_i2p_router::{
     Opened, Stream,
-    address::{AddressHandle, Error, Listener, Options, RouterHandle, Shape, Unreached},
+    address::{
+        self as router_address, AddressHandle, DatagramPort, Error, Listener, Options,
+        RouterHandle, Shape, Unreached,
+    },
     names::{self, Names},
 };
 
@@ -307,9 +312,8 @@ impl I2pLeg for BuiltInLeg {
         self.state.subscribe()
     }
 
-    // The router speaks no datagrams yet.
     fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
+        Self::CAPABILITIES
     }
 
     async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
@@ -338,6 +342,86 @@ impl I2pLeg for BuiltInLeg {
             listener: Mutex::new(listener),
             users,
         }))
+    }
+
+    async fn bind_datagrams(&self, port: u16) -> Result<Box<dyn I2pDatagrams>, DialError> {
+        let (address, users) = self
+            .current()
+            .await
+            .map_err(|_| DialError::I2p(Fault::NoSession))?;
+        let bound = address
+            .bind_datagrams(port)
+            .await
+            .map_err(|error| match error {
+                // The port is bound already, or the destination binds no more.
+                Error::Listener => DialError::I2p(Fault::Busy),
+                error => failed(error),
+            })?;
+        Ok(Box::new(Datagrams {
+            leg: self.clone(),
+            port: bound,
+            _users: users,
+        }))
+    }
+}
+
+impl BuiltInLeg {
+    /// What a session on the built-in router does beyond streams: it sends
+    /// repliable datagrams and takes raw ones (proposal 160).
+    pub const CAPABILITIES: Capabilities = Capabilities {
+        datagrams: DatagramKinds::NONE
+            .with(DatagramKind::Raw)
+            .with(DatagramKind::Datagram2)
+            .with(DatagramKind::Datagram3),
+    };
+}
+
+// A datagram port of the leg's address, which holds the session in use.
+struct Datagrams {
+    leg: BuiltInLeg,
+    port: DatagramPort,
+    _users: Arc<()>,
+}
+
+#[async_trait]
+impl I2pDatagrams for Datagrams {
+    fn port(&self) -> u16 {
+        self.port.port()
+    }
+
+    fn send(
+        &self,
+        peer: Peer<'_>,
+        to_port: u16,
+        sender: Sender,
+        payload: &[u8],
+    ) -> Result<DestHash, DialError> {
+        if payload.len() > router_address::MAX_PAYLOAD {
+            return Err(DialError::I2p(Fault::DatagramTooLarge {
+                max: router_address::MAX_PAYLOAD,
+            }));
+        }
+        let hash = match self.leg.named(peer)? {
+            Named::Hash(hash) => hash,
+            Named::Destination(destination) => destination.hash(),
+        };
+        let sender = match sender {
+            Sender::Signed => router_address::Sender::Signed,
+            Sender::Hashed => router_address::Sender::Hashed,
+        };
+        self.port
+            .send(hash, to_port, sender, payload)
+            .map_err(failed)?;
+        Ok(hash)
+    }
+
+    async fn recv(&self) -> Result<Received, DialError> {
+        let received = self.port.recv().await.map_err(failed)?;
+        Ok(Received {
+            peer: received.peer,
+            from_port: received.from_port,
+            payload: received.payload,
+        })
     }
 }
 

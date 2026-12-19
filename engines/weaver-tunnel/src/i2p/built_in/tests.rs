@@ -60,7 +60,7 @@ async fn shutdown_invalidates_listener_and_non_i2p_dials_never_open_the_router()
         );
     }
     assert!(network.sessions_asked().is_empty());
-    assert!(leg.bind_datagrams(80).await.is_err());
+    assert!(Inbound::bind_datagrams(&leg, 80).await.is_err());
     leg.prepare().await.unwrap();
     let listener = Inbound::listen(&leg, 0, false).await.unwrap();
     leg.retire().await;

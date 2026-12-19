@@ -470,6 +470,12 @@ impl I2pLeg for CarriedI2p {
             carried: Arc::clone(&self.carried),
         }))
     }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
+        self.leg.bind_datagrams(port).await
+    }
 }
 // A pool leg's I2P leg: each open goes through the member held at that
 // moment, and fails as a dial does once there is none.
@@ -505,6 +511,12 @@ impl I2pLeg for PinnedMemberI2p {
             .map_err(|error| weaver_tunnel::HopFault::from(error).engine())?
             .listen()
             .await
+    }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
+        self.current()?.bind_datagrams(port).await
     }
 }
 // The leg under a torrent bridge, what its dials are for, and the addresses

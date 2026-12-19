@@ -147,6 +147,12 @@ pub(crate) trait AnnounceContribution: Send + Sync {
     fn handle(&self, _peer: TrackerPeer) -> Option<PeerHandle> {
         None
     }
+
+    /// What speaks to the UDP trackers it [`takes`](Self::takes), over its
+    /// datagrams.
+    fn udp(&self) -> Option<&crate::i2p::udp::UdpTrackers> {
+        None
+    }
 }
 
 /// The query of an HTTP announce, which a contribution adds arguments to,
@@ -214,6 +220,15 @@ impl AnnounceContributions {
             Some(addr) => Some(PeerHandle::from(addr)),
             None => self.0.iter().find_map(|c| c.handle(peer)),
         }
+    }
+
+    /// What speaks to `tracker`, a UDP tracker a transport takes, over
+    /// that transport's datagrams.
+    pub(crate) fn udp(&self, tracker: &Url) -> Option<&crate::i2p::udp::UdpTrackers> {
+        self.0
+            .iter()
+            .filter(|c| c.takes(tracker))
+            .find_map(|c| c.udp())
     }
 
     /// The arguments each adds to an HTTP announce to `tracker`, onto its
@@ -335,13 +350,11 @@ impl TrackerProtocols {
     }
 
     /// The protocol `tracker` is spoken to over, None when the session
-    /// speaks none for its scheme. A tracker on I2P is spoken to over HTTP
-    /// alone, never TLS, and never UDP (libtorrent 2.1 fails a UDP tracker
-    /// on I2P with `unsupported_url_protocol` rather than look its name up,
-    /// src/udp_tracker_connection.cpp:76-87).
+    /// speaks none for its scheme. A tracker on I2P is spoken to over plain
+    /// HTTP or over UDP (proposal 160, as i2psnark speaks it), never TLS.
     pub(super) fn of(&self, tracker: &Url) -> Option<&Arc<dyn TrackerProtocol>> {
         let scheme = tracker.scheme();
-        if on_i2p(tracker) && scheme != "http" {
+        if on_i2p(tracker) && scheme == "https" {
             return None;
         }
         self.rows

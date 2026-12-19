@@ -163,6 +163,14 @@ impl crate::i2p::I2pLeg for HopI2p {
         })?;
         self.leg.listen().await
     }
+    // The hop brings the session up first, as it does for a listener.
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+    ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
+        self.hop.prepare().await?;
+        self.leg.bind_datagrams(port).await
+    }
 }
 
 // Peers reach the session's destination, not a port: `port` and
@@ -237,6 +245,12 @@ impl crate::i2p::I2pLeg for RungI2p {
             listener: self.leg.listen().await?,
             rung: self.rung,
         }))
+    }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+    ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
+        self.leg.bind_datagrams(port).await
     }
 }
 

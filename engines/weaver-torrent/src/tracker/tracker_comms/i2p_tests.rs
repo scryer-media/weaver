@@ -978,54 +978,103 @@ async fn a_tracker_named_by_its_destination_reads_that_name_as_its_host() {
     assert_eq!(asked, ["short.i2p".to_owned(), b32]);
 }
 
-// A tracker on I2P is spoken to over plain HTTP alone: not over TLS, and
-// never over UDP, whose name would be looked up off I2P (libtorrent 2.0.15
-// src/udp_tracker_connection.cpp:98-108).
+// A tracker on I2P is spoken to over plain HTTP or over UDP, never over
+// TLS.
 #[test]
-fn an_i2p_tracker_is_spoken_to_over_plain_http_alone() {
+fn an_i2p_tracker_is_spoken_to_over_http_or_udp() {
     let protocols = super::tests::inert();
     let of = |s: &str| protocols.of(&s.parse().unwrap()).is_some();
     assert!(of("http://tracker.i2p/announce"));
     assert!(!of("https://tracker.i2p/announce"));
-    assert!(!of("udp://tracker.i2p:6969"));
+    assert!(of("udp://tracker.i2p:6969"));
     assert!(of("https://tracker.example.org/announce"));
     assert!(of("udp://tracker.example.org:6969"));
 }
 
-// A torrent that names its I2P trackers over both HTTP and UDP, as the
-// Arch Linux torrent does, lists every one. A UDP tracker on I2P is listed
-// as unsupported and never announced to, looked up or dialled, as
-// libtorrent 2.1 keeps it with `unsupported_url_protocol`
-// (src/udp_tracker_connection.cpp:76-87); a tier that holds only such
-// trackers does not hold back the next.
-#[tokio::test]
-async fn a_udp_tracker_on_i2p_is_listed_as_unsupported_and_never_asked() {
-    use super::Unannounced;
-    use crate::session_stats::tracker::AnnounceEvent;
+/// The `udp://` URL of the tracker at `hash`, by its `.b32.i2p` name.
+fn udp_tracker(hash: DestHash, port: &str) -> Url {
+    format!(
+        "udp://{}.b32.i2p{port}/announce",
+        weaver_tunnel::i2p::base32_encode(hash.as_bytes())
+    )
+    .parse()
+    .unwrap()
+}
 
-    let listener = listener().await;
-    let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
+/// What an announce to a UDP tracker on I2P holds after its connection id
+/// and transaction id.
+fn udp_fields(downloaded: u64, left: u64, uploaded: u64, event: u32, numwant: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&[1; 20]);
+    bytes.extend_from_slice(&[2; 20]);
+    for counter in [downloaded, left, uploaded] {
+        bytes.extend_from_slice(&counter.to_be_bytes());
+    }
+    for word in [event, 0, 0x5eed, numwant] {
+        bytes.extend_from_slice(&word.to_be_bytes());
+    }
+    bytes.extend_from_slice(&6880u16.to_be_bytes());
+    bytes.extend_from_slice(&[2, 9]);
+    bytes.extend_from_slice(b"/announce");
+    bytes
+}
+
+/// Reads the next announce `datagrams` sent to `tracker` under connection
+/// id `cid`: its fields after the ids, and its transaction id.
+async fn udp_announce(
+    datagrams: &mut crate::i2p::fake::FakeDatagrams,
+    tracker: DestHash,
+    cid: u64,
+) -> (Vec<u8>, [u8; 4]) {
+    use weaver_tunnel::i2p::session::Sender;
+    let sent = datagrams.next().await;
+    assert_eq!(
+        (sent.to, sent.from_port, sent.to_port, sent.sender),
+        (tracker, 6880, 6969, Sender::Hashed)
+    );
+    assert_eq!(sent.payload[..8], cid.to_be_bytes());
+    assert_eq!(sent.payload[8..12], 1u32.to_be_bytes());
+    (
+        sent.payload[16..].to_vec(),
+        sent.payload[12..16].try_into().unwrap(),
+    )
+}
+
+/// A UDP tracker's answer under `tid`, naming `peers`.
+fn udp_answer(tid: [u8; 4], peers: &[DestHash]) -> Vec<u8> {
+    let mut reply = 1u32.to_be_bytes().to_vec();
+    reply.extend_from_slice(&tid);
+    for word in [1800u32, 1, 2] {
+        reply.extend_from_slice(&word.to_be_bytes());
+    }
+    for peer in peers {
+        reply.extend_from_slice(peer.as_bytes());
+    }
+    reply
+}
+
+// A UDP tracker on I2P is spoken to over the I2P transport's datagrams,
+// as i2psnark speaks to one: a signed connect from port 6880, then hashed
+// announces under its connection id, each event once, with the port 6880
+// and the counters an HTTP announce gives. The 32-byte hashes it answers
+// with are I2P peers. No name is looked up and the route opens nothing.
+#[tokio::test(start_paused = true)]
+async fn a_udp_tracker_on_i2p_hears_a_connect_and_every_event() {
+    use weaver_tunnel::i2p::session::Sender;
+
+    let route = Arc::new(I2pRoute::at(SocketAddr::from((Ipv4Addr::LOCALHOST, 9))));
     let net = FakeI2p::default();
     let endpoint = net.endpoint(7);
+    let mut datagrams = endpoint.datagrams();
     let i2p = transport(&endpoint);
     let resolver = Arc::new(Counting::default());
     let stats = manual();
     let stopped = StoppedAnnounces::default();
     let token = CancellationToken::new();
-    let url = |s: &str| -> Url { s.parse().unwrap() };
-    let http = url("http://tracker.i2p/announce");
-    let udp = [
-        url("udp://tracker.i2p:6969/announce"),
-        url("udp://opentracker.i2p:6969/announce"),
-        url("udp://other.i2p:6969/announce"),
-    ];
-    let tiers = vec![
-        vec![udp[0].clone()],
-        vec![http.clone(), udp[1].clone()],
-        vec![udp[2].clone(), udp[0].clone()],
-    ];
-    let (peers, status) = start_tiers(
-        tiers,
+    let tracker = hash(9);
+    let url = udp_tracker(tracker, "");
+    let (mut peers, status) = start(
+        &url,
         route.clone(),
         Some(&i2p),
         resolver.clone(),
@@ -1035,76 +1084,108 @@ async fn a_udp_tracker_on_i2p_is_listed_as_unsupported_and_never_asked() {
     )
     .await;
 
-    let (conn, q) = read_announce(&listener).await;
-    assert_eq!(query_param(&q, "event"), Some("started"));
-    respond(conn, compact(&[], 0)).await;
-    let mut table = status.subscribe();
-    let rows: Vec<TrackerAnnounce> = table
-        .wait_for(|rows| {
-            rows.iter()
-                .any(|r| r.url == http.as_str() && r.last.is_some() && !r.in_flight)
-        })
-        .await
-        .unwrap()
-        .clone();
-    let listed: Vec<(&str, Option<Unannounced>)> = rows
-        .iter()
-        .map(|r| (r.url.as_str(), r.unannounced))
-        .collect();
-    let unsupported = Some(Unannounced::UnsupportedProtocol);
+    let connect = datagrams.next().await;
     assert_eq!(
-        listed,
-        [
-            (http.as_str(), None),
-            (udp[0].as_str(), unsupported),
-            (udp[1].as_str(), unsupported),
-            (udp[2].as_str(), unsupported),
-        ]
+        (
+            connect.to,
+            connect.from_port,
+            connect.to_port,
+            connect.sender
+        ),
+        (tracker, 6880, 6969, Sender::Signed)
     );
-    assert!(rows[0].last.as_ref().unwrap().result.is_ok());
-    for row in &rows[1..] {
-        assert_eq!(
-            (row.in_flight, &row.last, row.fails, row.next_announce),
-            (false, &None, 0, None),
-            "{row:?}"
-        );
-    }
-    // Only the HTTP tracker reached the route, and no name was looked up.
-    let asked: Vec<(String, u16)> = route
-        .asked
-        .lock()
-        .iter()
-        .map(|(host, port, _)| (host.clone(), *port))
-        .collect();
-    assert!(!asked.is_empty());
-    assert!(
-        asked.iter().all(|a| *a == ("tracker.i2p".to_owned(), 0)),
-        "{asked:?}"
+    let mut reply = 0u32.to_be_bytes().to_vec();
+    reply.extend_from_slice(&connect.payload[12..16]);
+    reply.extend_from_slice(&0xc1du64.to_be_bytes());
+    reply.extend_from_slice(&3600u16.to_be_bytes());
+    datagrams.reply(tracker, 6969, &reply);
+
+    let (fields, tid) = udp_announce(&mut datagrams, tracker, 0xc1d).await;
+    assert_eq!(fields, udp_fields(0, 90, 0, 2, 200));
+    datagrams.reply(tracker, 6969, &udp_answer(tid, &[hash(3)]));
+    assert_eq!(
+        i2p.book_endpoint(peers.next().await),
+        Some(Endpoint::I2p(hash(3)))
     );
-    assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
+
+    *stats.stats.lock() = TrackerCommsStats {
+        uploaded_bytes: 7,
+        ..live(90, 0, true)
+    };
+    stats.completed.send_replace(true);
+    let (fields, tid) = udp_announce(&mut datagrams, tracker, 0xc1d).await;
+    assert_eq!(fields, udp_fields(90, 0, 7, 1, 200));
+    datagrams.reply(tracker, 6969, &udp_answer(tid, &[hash(5)]));
+    assert_eq!(
+        i2p.book_endpoint(peers.next().await),
+        Some(Endpoint::I2p(hash(5)))
+    );
+
+    *stats.stats.lock() = TrackerCommsStats {
+        uploaded_bytes: 42,
+        torrent_state: TrackerCommsStatsState::Paused,
+        ..live(90, 0, false)
+    };
+    let ((fields, tid), ()) =
+        tokio::join!(udp_announce(&mut datagrams, tracker, 0xc1d), peers.stop());
+    assert_eq!(fields, udp_fields(90, 0, 42, 3, 0));
+    datagrams.reply(tracker, 6969, &udp_answer(tid, &[]));
+    stopped.wait_idle().await;
+    assert!(datagrams.try_next().is_none(), "one datagram per event");
+
     let counted = status.counted();
     let udp_counted: u64 = counted.announces[TrackerKind::Udp as usize]
         .iter()
         .flatten()
         .sum();
-    assert_eq!(udp_counted, 0);
-    let http_started: u64 = counted.announces[TrackerKind::Http as usize]
-        [AnnounceEvent::Started as usize]
-        .iter()
-        .sum();
-    assert_eq!(http_started, 1);
+    assert_eq!(udp_counted, 3, "started, completed and stopped");
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 0, "a resolver was asked");
+    assert!(route.asked.lock().is_empty());
+    assert_eq!(endpoint.binds.load(Ordering::Relaxed), 1);
+    token.cancel();
+}
 
-    // An edit that names another lists it the same way.
-    let added = url("udp://added.i2p:6969/announce");
-    status.replace(op(vec![vec![http.clone()], vec![added.clone()]]));
-    let rows = status.announces();
-    assert_eq!(rows.len(), 2);
+// A UDP tracker on I2P over a leg whose router sends no datagrams, as a
+// SAM bridge's, fails with the router's typed cause and is shown so; no
+// other route or tracker is tried in its place.
+#[tokio::test(start_paused = true)]
+async fn a_udp_tracker_on_a_leg_without_datagrams_fails_typed() {
+    use weaver_tunnel::i2p::session::{DatagramKind, Fault, Unsupported};
+
+    let route = Arc::new(I2pRoute::at(SocketAddr::from((Ipv4Addr::LOCALHOST, 9))));
+    let net = FakeI2p::default();
+    let endpoint = net.endpoint(7);
+    let i2p = transport(&endpoint);
+    let resolver = Arc::new(Counting::default());
+    let stats = manual();
+    let stopped = StoppedAnnounces::default();
+    let token = CancellationToken::new();
+    let url = udp_tracker(hash(9), ":6969");
+    let (peers, status) = start(
+        &url,
+        route.clone(),
+        Some(&i2p),
+        resolver.clone(),
+        &stats,
+        &stopped,
+        &token,
+    )
+    .await;
+    let mut table = status.subscribe();
+    let rows = table
+        .wait_for(|rows| rows.iter().any(|r| r.last.is_some()))
+        .await
+        .unwrap()
+        .clone();
+    let failed = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
     assert_eq!(
-        (rows[1].url.as_str(), rows[1].unannounced),
-        (added.as_str(), unsupported)
+        failed.kind,
+        AnnounceErrorKind::I2p(Fault::Unsupported(Unsupported::Datagrams(
+            DatagramKind::Raw
+        )))
     );
-    assert!(rows[0].last.is_some(), "the kept tracker keeps its row");
     assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
+    assert!(route.asked.lock().is_empty());
     peers.stop().await;
     token.cancel();
 }

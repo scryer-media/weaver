@@ -27,8 +27,8 @@ use tracing::{debug, debug_span, trace, warn};
 use crate::tracker::tracker_comms_http::TrackerRequestEvent;
 
 pub(crate) const ACTION_CONNECT: u32 = 0;
-const ACTION_ANNOUNCE: u32 = 1;
-const ACTION_ERROR: u32 = 3;
+pub(crate) const ACTION_ANNOUNCE: u32 = 1;
+pub(crate) const ACTION_ERROR: u32 = 3;
 
 pub const EVENT_NONE: u32 = 0;
 pub const EVENT_COMPLETED: u32 = 1;

@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use tokio::sync::watch;
-use weaver_i2p_proto::session::Capabilities;
+use weaver_i2p_proto::session::{Capabilities, DatagramKind, Fault, Received, Sender, Unsupported};
 
 use super::{DestHash, Destination, I2pTunnelProvider, SessionState};
 use crate::{
@@ -82,6 +82,35 @@ pub trait I2pLeg: Send + Sync {
     /// Listens at the session's destination. Each accepted stream comes with
     /// the hash of the peer's destination.
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError>;
+    /// Binds `port` of the session's destination for datagrams.
+    async fn bind_datagrams(&self, port: u16) -> Result<Box<dyn I2pDatagrams>, DialError>;
+}
+
+/// A port of the session's destination, bound for datagrams: it sends
+/// repliable datagrams and takes raw ones. Dropping it unbinds the port.
+/// What it sends and takes is the route's, as an opened stream is.
+#[async_trait::async_trait]
+pub trait I2pDatagrams: Send + Sync {
+    /// The port it is bound at, the from-port of what it sends.
+    fn port(&self) -> u16;
+    /// Queues `payload` to `to_port` on `peer`, as `sender` names us, and
+    /// says which destination it goes to. A datagram is not resent.
+    fn send(
+        &self,
+        peer: Peer<'_>,
+        to_port: u16,
+        sender: Sender,
+        payload: &[u8],
+    ) -> Result<DestHash, DialError>;
+    /// The next raw datagram sent to this port. One reader at a time.
+    async fn recv(&self) -> Result<Received, DialError>;
+}
+
+/// What a leg that carries no datagrams answers a bind.
+pub fn unsupported_datagrams() -> DialError {
+    DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(
+        DatagramKind::Raw,
+    )))
 }
 
 // A bare provider has no hop: what it opens is its own, and a failure is
@@ -109,5 +138,9 @@ impl I2pLeg for I2pTunnelProvider {
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Inbound::listen(self, 0, false).await
+    }
+    // A SAM session here is opened for streams alone.
+    async fn bind_datagrams(&self, _port: u16) -> Result<Box<dyn I2pDatagrams>, DialError> {
+        Err(unsupported_datagrams())
     }
 }

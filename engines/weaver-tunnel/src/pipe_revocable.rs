@@ -346,6 +346,57 @@ impl crate::i2p::I2pLeg for RevocableI2p {
             held: Arc::clone(&self.held),
         }))
     }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+    ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
+        let revoked = || DialError::Skipped(crate::Skip::LegRevoked);
+        if self.held.is_revoked() {
+            return Err(revoked());
+        }
+        let inner = tokio::select! {
+            biased;
+            _ = self.held.streams.cancelled() => return Err(revoked()),
+            bound = self.leg.bind_datagrams(port) => bound?,
+        };
+        Ok(Box::new(RevocableI2pDatagrams {
+            inner,
+            held: Arc::clone(&self.held),
+        }))
+    }
+}
+
+// A port bound through a leg: nothing is sent or taken on it once the leg
+// is revoked.
+struct RevocableI2pDatagrams {
+    inner: Box<dyn crate::i2p::I2pDatagrams>,
+    held: Arc<LegHeld>,
+}
+
+#[async_trait::async_trait]
+impl crate::i2p::I2pDatagrams for RevocableI2pDatagrams {
+    fn port(&self) -> u16 {
+        self.inner.port()
+    }
+    fn send(
+        &self,
+        peer: crate::i2p::Peer<'_>,
+        to_port: u16,
+        sender: weaver_i2p_proto::session::Sender,
+        payload: &[u8],
+    ) -> Result<crate::i2p::DestHash, DialError> {
+        if self.held.is_revoked() {
+            return Err(DialError::Skipped(crate::Skip::LegRevoked));
+        }
+        self.inner.send(peer, to_port, sender, payload)
+    }
+    async fn recv(&self) -> Result<weaver_i2p_proto::session::Received, DialError> {
+        tokio::select! {
+            biased;
+            _ = self.held.streams.cancelled() => Err(DialError::Skipped(crate::Skip::LegRevoked)),
+            received = self.inner.recv() => received,
+        }
+    }
 }
 
 fn revoked_open() -> TunnelError {

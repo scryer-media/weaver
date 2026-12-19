@@ -717,6 +717,13 @@ mod tests {
         {
             std::future::pending().await
         }
+        async fn bind_datagrams(
+            &self,
+            _port: u16,
+        ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, weaver_tunnel::pipe::DialError>
+        {
+            Err(weaver_tunnel::i2p::unsupported_datagrams())
+        }
     }
 
     const NO_CLEARNET: &str = "an I2P leg has no clearnet socket";

@@ -1476,7 +1476,11 @@ impl From<&anyhow::Error> for AnnounceError {
                 || c.is::<crate::core::net::OffI2p>()
         }) || matches!(http, Some(crate::i2p::http::HttpFault::OffI2p));
         let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
-        if let Some(fault) = http.and_then(crate::i2p::http::HttpFault::router) {
+        let udp = e
+            .chain()
+            .find_map(|c| c.downcast_ref::<crate::i2p::udp::UdpFault>())
+            .and_then(crate::i2p::udp::UdpFault::router);
+        if let Some(fault) = http.and_then(crate::i2p::http::HttpFault::router).or(udp) {
             return Self {
                 kind: AnnounceErrorKind::I2p(fault),
                 message: format!("{e:#}"),
@@ -3542,12 +3546,14 @@ fn announced<P>(
     }
 }
 
-/// UDP trackers (BEP 15).
+/// UDP trackers (BEP 15), and those on I2P (proposal 160) over the I2P
+/// transport's datagrams.
 struct UdpTracker {
     client: UdpTrackerClient,
     reachable: Reachable,
     /// How long the tracker may take to send each reply.
     receive: Duration,
+    contributions: AnnounceContributions,
 }
 
 impl TrackerProtocol for UdpTracker {
@@ -3561,6 +3567,17 @@ impl TrackerProtocol for UdpTracker {
     }
 
     fn classify(&self, cause: &(dyn std::error::Error + 'static)) -> Option<TrackerResult> {
+        use crate::i2p::udp::UdpFault;
+        if let Some(fault) = cause.downcast_ref::<UdpFault>() {
+            return match fault {
+                UdpFault::Refused(_) => Some(TrackerResult::Refused),
+                UdpFault::Unparsed => Some(TrackerResult::BadReply),
+                UdpFault::Unanswered => Some(TrackerResult::Timeout),
+                UdpFault::Bind(_) | UdpFault::Send(_) | UdpFault::Closed(_) | UdpFault::Busy => {
+                    None
+                }
+            };
+        }
         match cause.downcast_ref::<tracker_comms_udp::NoAnswer>()? {
             tracker_comms_udp::NoAnswer::Errored(_) => Some(TrackerResult::Refused),
             tracker_comms_udp::NoAnswer::Unparsed => Some(TrackerResult::BadReply),
@@ -3574,12 +3591,34 @@ impl UdpTracker {
             client: net.udp_client.clone(),
             reachable: net.reachable.clone(),
             receive: net.timeouts.receive,
+            contributions: net.contributions.clone(),
         }
     }
 
     async fn announce_udp(&self, ask: AnnounceAsk<'_>) -> anyhow::Result<Announced> {
         let (tracker, events) = (ask.tracker, ask.events);
         let url = &tracker.url;
+        // A tracker on I2P is asked over the route's I2P alone, by its
+        // name, never looked up or dialled off it.
+        if protocol::on_i2p(url) {
+            if !self.contributions.reaches(url) {
+                return Err(crate::core::net::NoI2p.into());
+            }
+            if !self.contributions.may_announce(url) {
+                return Err(Uncarried.into());
+            }
+            let udp = self.contributions.udp(url).ok_or(crate::core::net::NoI2p)?;
+            // One leg, held to no family, as an HTTP tracker on I2P has.
+            let answers = match events.over(Leg::Unbound) {
+                Some(event) => vec![(
+                    Leg::Unbound,
+                    event,
+                    self.announce_i2p(&ask, udp, event).await,
+                )],
+                None => Vec::new(),
+            };
+            return merged(answers);
+        }
         let (host, port) = (
             url.host().context("missing host")?,
             url.port().context("missing port")?,
@@ -3617,6 +3656,48 @@ impl UdpTracker {
                 .zip(answers)
                 .map(|((_, leg, event), answer)| (*leg, *event, answer)),
         )
+    }
+
+    async fn announce_i2p(
+        &self,
+        ask: &AnnounceAsk<'_>,
+        udp: &crate::i2p::udp::UdpTrackers,
+        event: Option<TrackerRequestEvent>,
+    ) -> anyhow::Result<Announced> {
+        use crate::i2p::udp;
+        use tracker_comms_udp::*;
+
+        let url = &ask.tracker.url;
+        let host = url.host_str().context("missing host")?;
+        let port = url.port().unwrap_or(udp::DEFAULT_TRACKER_PORT);
+        let (identity, stats) = (ask.identity, ask.stats);
+        let request = AnnounceFields {
+            info_hash: ask.info_hash,
+            peer_id: identity.peer_id,
+            downloaded: stats.downloaded_bytes,
+            left: stats.announced_left(),
+            uploaded: stats.uploaded_bytes,
+            event: udp_event(event),
+            key: identity.tracker_key,
+            num_want: numwant(event),
+            port: udp::PORT,
+            url_data: url_data(url),
+        };
+        let deadline = tokio::time::Instant::now() + completion_timeout(url, ask.completion);
+        let answer = udp.announce(host, port, request, deadline).await?;
+        trace!(len = answer.peers.len(), "received announce response");
+        Ok(Announced {
+            peers: answer.peers.into_iter().map(TrackerPeer::I2p).collect(),
+            interval: Duration::from_secs(answer.interval.into()),
+            min_interval: UDP_MIN_INTERVAL,
+            seeders: Some(answer.seeders),
+            leechers: Some(answer.leechers),
+            downloaded: None,
+            warning: None,
+            seen_as: None,
+            body_len: None,
+            accepted: Accepted::default(),
+        })
     }
 
     async fn announce_udp_addr(

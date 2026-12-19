@@ -15,8 +15,8 @@ use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
 
 use weaver_tunnel::TunnelError;
-use weaver_tunnel::i2p::session::{Capabilities, Fault, NameFault, Unreached};
-use weaver_tunnel::i2p::{Destination, LocalSession, Peer, SessionState};
+use weaver_tunnel::i2p::session::{Capabilities, Fault, NameFault, Received, Sender, Unreached};
+use weaver_tunnel::i2p::{Destination, I2pDatagrams, LocalSession, Peer, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity};
 
 use crate::network::{DestHash, I2pLeg};
@@ -24,6 +24,7 @@ use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 
 type Halves = (BoxAsyncReadVectored, BoxAsyncWrite);
 type Incoming = (tokio::io::DuplexStream, DestHash);
+type Replies = Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Received>>>;
 
 /// The fake network endpoints reach each other on.
 #[derive(Default, Clone)]
@@ -48,6 +49,49 @@ pub(crate) struct FakeEndpoint {
     pub connects: AtomicUsize,
     /// Links it accepted.
     pub accepted: Arc<AtomicUsize>,
+    // Where its bound datagram ports send, and what they receive; none
+    // until a test asks for them, and until then a bind is refused.
+    datagrams: Mutex<Option<(mpsc::UnboundedSender<SentDatagram>, Replies)>>,
+    /// Datagram ports bound on it.
+    pub binds: AtomicUsize,
+}
+
+/// A datagram an endpoint's port sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SentDatagram {
+    pub to: DestHash,
+    pub from_port: u16,
+    pub to_port: u16,
+    pub sender: Sender,
+    pub payload: Vec<u8>,
+}
+
+/// The far side of an endpoint's datagram ports: what they sent, and the
+/// raw replies handed to them.
+pub(crate) struct FakeDatagrams {
+    sent: mpsc::UnboundedReceiver<SentDatagram>,
+    replies: mpsc::UnboundedSender<Received>,
+}
+
+impl FakeDatagrams {
+    /// The next datagram sent.
+    pub async fn next(&mut self) -> SentDatagram {
+        self.sent.recv().await.expect("the endpoint is kept")
+    }
+
+    /// The next datagram sent, if one was.
+    pub fn try_next(&mut self) -> Option<SentDatagram> {
+        self.sent.try_recv().ok()
+    }
+
+    /// A raw datagram to the bound port, from port `from_port` of `from`.
+    pub fn reply(&self, from: DestHash, from_port: u16, payload: &[u8]) {
+        let _ = self.replies.send(Received {
+            peer: from,
+            from_port,
+            payload: bytes::Bytes::copy_from_slice(payload),
+        });
+    }
 }
 
 impl FakeI2p {
@@ -73,6 +117,8 @@ impl FakeI2p {
             at_gate: watch::Sender::new(0),
             connects: AtomicUsize::new(0),
             accepted: Arc::default(),
+            datagrams: Mutex::new(None),
+            binds: AtomicUsize::new(0),
         });
         endpoint.open(1);
         endpoint
@@ -127,6 +173,16 @@ impl FakeEndpoint {
             SessionState::Up(session) => Some(session.destination.hash()),
             SessionState::Down | SessionState::Creating => None,
         }
+    }
+
+    /// The far side of the datagram ports bound from now on. A port bound
+    /// before keeps the far side it had; its reads end once that is
+    /// dropped.
+    pub fn datagrams(&self) -> FakeDatagrams {
+        let (sent_tx, sent) = mpsc::unbounded_channel();
+        let (replies, replies_rx) = mpsc::unbounded_channel();
+        *self.datagrams.lock() = Some((sent_tx, Arc::new(tokio::sync::Mutex::new(replies_rx))));
+        FakeDatagrams { sent, replies }
     }
 
     /// Each connect takes `delay` from now on.
@@ -188,13 +244,19 @@ impl I2pLeg for FakeEndpoint {
     }
 
     async fn open(&self, peer: Peer<'_>, _: u16) -> Result<Dialed, DialError> {
-        let to = match peer {
-            Peer::Hash(hash) => hash,
-            Peer::Destination(destination) => destination.hash(),
-            Peer::Name(name) => weaver_tunnel::i2p::hash_of_b32_host(name)
-                .ok_or(DialError::I2p(Fault::Name(NameFault::Unknown)))?,
+        self.stream_to(hash_of(peer)?).await.map(dialed)
+    }
+
+    async fn bind_datagrams(&self, port: u16) -> Result<Box<dyn I2pDatagrams>, DialError> {
+        self.binds.fetch_add(1, Ordering::Relaxed);
+        let Some((sent, replies)) = self.datagrams.lock().clone() else {
+            return Err(weaver_tunnel::i2p::unsupported_datagrams());
         };
-        self.stream_to(to).await.map(dialed)
+        Ok(Box::new(FakePort {
+            port,
+            sent,
+            replies,
+        }))
     }
 
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
@@ -202,6 +264,57 @@ impl I2pLeg for FakeEndpoint {
             incoming: Arc::clone(&self.incoming),
             accepted: Arc::clone(&self.accepted),
         }))
+    }
+}
+
+// The hash a peer names: a `.b32.i2p` name alone of the names.
+fn hash_of(peer: Peer<'_>) -> Result<DestHash, DialError> {
+    match peer {
+        Peer::Hash(hash) => Ok(hash),
+        Peer::Destination(destination) => Ok(destination.hash()),
+        Peer::Name(name) => weaver_tunnel::i2p::hash_of_b32_host(name)
+            .ok_or(DialError::I2p(Fault::Name(NameFault::Unknown))),
+    }
+}
+
+// A bound datagram port of an endpoint.
+struct FakePort {
+    port: u16,
+    sent: mpsc::UnboundedSender<SentDatagram>,
+    replies: Replies,
+}
+
+#[async_trait::async_trait]
+impl I2pDatagrams for FakePort {
+    fn port(&self) -> u16 {
+        self.port
+    }
+
+    fn send(
+        &self,
+        peer: Peer<'_>,
+        to_port: u16,
+        sender: Sender,
+        payload: &[u8],
+    ) -> Result<DestHash, DialError> {
+        let to = hash_of(peer)?;
+        let _ = self.sent.send(SentDatagram {
+            to,
+            from_port: self.port,
+            to_port,
+            sender,
+            payload: payload.to_vec(),
+        });
+        Ok(to)
+    }
+
+    async fn recv(&self) -> Result<Received, DialError> {
+        self.replies
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or(DialError::I2p(Fault::NoSession))
     }
 }
 

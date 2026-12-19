@@ -11,7 +11,7 @@ mod shape;
 mod tiers;
 mod tracker_comms;
 mod tracker_comms_http;
-mod tracker_comms_udp;
+pub(crate) mod tracker_comms_udp;
 
 pub(crate) use handover::TrackerHandover;
 pub use shape::AnnounceShape;

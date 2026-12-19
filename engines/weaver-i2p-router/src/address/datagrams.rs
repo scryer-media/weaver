@@ -61,12 +61,13 @@ pub struct Received {
     _charge: Charge,
 }
 
-/// A bound datagram port. Dropping it unbinds the port.
+/// A bound datagram port. Dropping it unbinds the port. One owner reads
+/// it while others send from it.
 pub struct DatagramPort {
     owner: AddressHandle,
     port: u16,
     budget: Budget,
-    incoming: mpsc::Receiver<Received>,
+    incoming: tokio::sync::Mutex<mpsc::Receiver<Received>>,
 }
 
 /// A send waiting for the pump, its payload charged.
@@ -130,7 +131,7 @@ impl AddressHandle {
             owner: self.clone(),
             port,
             budget: self.budget.clone(),
-            incoming: received,
+            incoming: tokio::sync::Mutex::new(received),
         })
     }
 }
@@ -164,11 +165,12 @@ impl DatagramPort {
             .map_err(admission)
     }
 
-    pub async fn recv(&mut self) -> Result<Received> {
+    pub async fn recv(&self) -> Result<Received> {
+        let mut incoming = self.incoming.lock().await;
         tokio::select! {
             biased;
             _=self.owner.closed()=>Err(Error::Down),
-            item=self.incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Down)},
+            item=incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Down)},
         }
     }
 }

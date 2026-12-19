@@ -222,6 +222,45 @@ pub struct Capabilities {
     pub datagrams: DatagramKinds,
 }
 
+/// How a datagram a session sends names its sender to the destination it
+/// goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    /// Datagram2: our whole destination, signed for that destination only.
+    Signed,
+    /// Datagram3: our hash, unsigned.
+    Hashed,
+}
+
+impl Sender {
+    /// The kind of datagram it is sent as.
+    pub const fn kind(self) -> DatagramKind {
+        match self {
+            Self::Signed => DatagramKind::Datagram2,
+            Self::Hashed => DatagramKind::Datagram3,
+        }
+    }
+}
+
+/// A raw datagram a bound port received: who sent it, from which of its
+/// ports, and what it holds.
+pub struct Received {
+    /// The destination whose session carried it.
+    pub peer: crate::DestHash,
+    pub from_port: u16,
+    pub payload: bytes::Bytes,
+}
+
+// A datagram names no destination when written.
+impl fmt::Debug for Received {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Received")
+            .field("from_port", &self.from_port)
+            .field("len", &self.payload.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a router does not do, asked of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsupported {

@@ -1231,6 +1231,14 @@ impl I2pLeg for PinnedI2p {
     async fn listen(&self) -> Result<Box<dyn InboundListener>, weaver_tunnel::TunnelError> {
         self.leg.listen().await
     }
+    // Bound while the pin holds its member, as an open is made.
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
+        self.pin.state.current(&self.pin.member)?;
+        self.leg.bind_datagrams(port).await
+    }
 }
 impl Drop for PoolStage {
     fn drop(&mut self) {

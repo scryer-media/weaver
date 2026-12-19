@@ -1686,6 +1686,12 @@ impl weaver_tunnel::i2p::I2pLeg for I2pOnly {
     ) -> Result<Box<dyn weaver_tunnel::pipe::InboundListener>, weaver_tunnel::TunnelError> {
         panic!("a speed test never listens on I2P")
     }
+    async fn bind_datagrams(
+        &self,
+        _port: u16,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, weaver_tunnel::pipe::DialError> {
+        Err(weaver_tunnel::i2p::unsupported_datagrams())
+    }
 }
 
 #[async_trait::async_trait]

@@ -193,9 +193,8 @@ impl I2pLeg for Provider {
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.0.state.subscribe()
     }
-    // The router speaks no datagrams yet.
     fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
+        BuiltInLeg::CAPABILITIES
     }
     async fn open(&self, peer: Peer<'_>, port: u16) -> Result<Dialed, DialError> {
         if self.0.closed.load(Ordering::Acquire) {
@@ -209,6 +208,19 @@ impl I2pLeg for Provider {
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         I2pLeg::listen(&self.leg().await?).await
+    }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
+        if self.0.closed.load(Ordering::Acquire) {
+            return Err(DialError::I2p(Fault::NoSession));
+        }
+        self.leg()
+            .await
+            .map_err(|cause| DialError::I2p(cause.fault()))?
+            .bind_datagrams(port)
+            .await
     }
 }
 

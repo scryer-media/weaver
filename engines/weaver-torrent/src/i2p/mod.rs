@@ -20,6 +20,7 @@
 pub(crate) mod fake;
 pub(crate) mod http;
 mod session;
+pub(crate) mod udp;
 
 use session::I2pSession;
 pub(crate) use session::Local;
@@ -50,6 +51,7 @@ pub(crate) struct I2pTransport {
     session: I2pSession,
     book: Arc<PeerBook>,
     local: watch::Receiver<Option<Local>>,
+    udp: udp::UdpTrackers,
 }
 
 impl std::fmt::Debug for I2pTransport {
@@ -62,12 +64,14 @@ impl std::fmt::Debug for I2pTransport {
 
 impl I2pTransport {
     pub fn new(leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>, book: Arc<PeerBook>) -> Self {
+        let udp = udp::UdpTrackers::new(Arc::clone(&leg));
         let session = I2pSession::new(leg);
         let local = session.local();
         Self {
             session,
             book,
             local,
+            udp,
         }
     }
 
@@ -182,6 +186,10 @@ impl AnnounceContribution for I2pTransport {
             TrackerPeer::I2p(hash) => self.intern(hash),
             _ => None,
         }
+    }
+
+    fn udp(&self) -> Option<&udp::UdpTrackers> {
+        Some(&self.udp)
     }
 }
 

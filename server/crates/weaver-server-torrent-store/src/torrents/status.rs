@@ -813,7 +813,7 @@ mod tests {
         }
     }
 
-    // A tracker the run lists and never announces to, such as UDP to a
+    // A tracker the run lists and never announces to, such as HTTPS to a
     // tracker on I2P, keeps its tier and reads as unsupported.
     #[test]
     fn a_tracker_never_announced_to_is_listed_as_unsupported() {
@@ -823,15 +823,15 @@ mod tests {
             named_by: NamedBy::Torrent,
         };
         let http = "http://tracker.i2p/announce";
-        let udp = "udp://tracker.i2p:6969/announce";
-        let listed = vec![entry(0, udp), entry(1, http)];
+        let tls = "https://tracker.i2p/announce";
+        let listed = vec![entry(0, tls), entry(1, http)];
         let announces = [
             TrackerAnnounce {
                 url: http.into(),
                 ..announce(false, Some(Ok(accepted(1800, 60))))
             },
             TrackerAnnounce {
-                url: udp.into(),
+                url: tls.into(),
                 unannounced: Some(weaver_torrent::Unannounced::UnsupportedProtocol),
                 ..Default::default()
             },
@@ -843,7 +843,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (0, udp.to_owned(), TrackerStatus::Unsupported, false, 0),
+                (0, tls.to_owned(), TrackerStatus::Unsupported, false, 0),
                 (1, http.to_owned(), TrackerStatus::Working, false, 0),
             ]
         );
