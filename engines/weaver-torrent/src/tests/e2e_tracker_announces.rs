@@ -1733,8 +1733,9 @@ async fn test_a_torrent_added_again_waits_for_the_stopped_of_its_removal() -> an
     Ok(())
 }
 
-// Added again under another identity, a torrent is another peer to its
-// tracker: its `started` does not wait for the removed one's `stopped`.
+// Added again under another identity, a fresh peer id and key, a torrent is
+// another peer to its tracker: its `started` does not wait for the removed
+// one's `stopped`.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_torrent_added_again_as_another_peer_does_not_wait() -> anyhow::Result<()> {
     setup_test_logging();
@@ -1749,7 +1750,11 @@ async fn test_a_torrent_added_again_as_another_peer_does_not_wait() -> anyhow::R
         .await?;
     let (held, query) = next_heard(&mut heard).await?;
     assert_eq!(param(&query, "event"), Some("stopped"));
-    let again = seed_answered(&session, &t, &url, fixed_identity(b'h'), &mut heard).await?;
+    let other = crate::Identity {
+        tracker_key: 0x5eee,
+        ..identity_of(b'h')
+    };
+    let again = seed_answered(&session, &t, &url, other, &mut heard).await?;
     assert_eq!(session.stopped_announces().waiting_runs(), 0);
     respond(held, "d8:intervali1800e5:peers0:e").await?;
     session.pause(&again).await?;

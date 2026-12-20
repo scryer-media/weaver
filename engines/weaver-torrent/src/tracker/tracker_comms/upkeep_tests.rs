@@ -79,7 +79,7 @@ async fn stop_drain_does_not_rescan_waiting_registrations_per_reply() {
 #[tokio::test(start_paused = true)]
 async fn interrupted_stop_keeps_only_unfinished_registrations_in_order() {
     let stopped = StoppedAnnounces::new(Duration::from_secs(1));
-    let peer = (super::Id20::new([1; 20]), super::Id20::new([2; 20]), 1);
+    let peer = (super::Id20::new([1; 20]), 1);
     let waiting: super::StartedTrackers = ["a", "b", "c"]
         .map(|t| (http(t), super::Legs::default()))
         .into();

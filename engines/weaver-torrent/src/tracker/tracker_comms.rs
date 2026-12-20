@@ -2299,8 +2299,11 @@ pub struct StoppedAnnounces {
 }
 
 /// A torrent as a tracker tells its peers apart: the hash it announces
-/// under, its peer id and its key.
-type PeerOf = (Id20, Id20, u32);
+/// under and its key. The key is what a tracker keeps a peer by when its
+/// peer id or address changes, so a presence under another client's peer id
+/// but the same key is the same peer to it. An identity drawn afresh draws
+/// both.
+type PeerOf = (Id20, u32);
 
 /// The announces stopped runs still have out, by peer, then by tracker as
 /// announced to. An entry lives while a [`Hold`] on it does, at most the
@@ -2874,15 +2877,12 @@ impl TrackerComms {
 
     /// How its trackers tell this peer apart from others.
     fn peer(&self) -> PeerOf {
-        (
-            self.info_hash,
-            self.identity.peer_id,
-            self.identity.tracker_key,
-        )
+        (self.info_hash, self.identity.tracker_key)
     }
 
     /// Holds each tracker not yet sent `started` while an earlier presence
-    /// of this peer (same hash, peer id and key) still has an announce out
+    /// of this peer (same hash and key, under any peer id: a tracker rule
+    /// that names another client keeps the key) still has an announce out
     /// to it: the `stopped` its stop sent, or any announce left waiting for
     /// its answer then. A held tracker is not ready, as one waiting for its
     /// answer is not: it is no failure, it still stands for its tier, so the
