@@ -347,3 +347,64 @@ fn a_datagram1_waiting_is_charged_whole_and_given_back() {
     drop(got);
     assert_eq!(budget.used(Class::Streams), used);
 }
+
+// The torrent engine selects over two ports' `recv`: a losing branch is
+// dropped at whichever await it reached and must take nothing with it.
+#[tokio::test]
+async fn a_dropped_recv_takes_nothing_and_the_next_one_gets_the_datagram() {
+    use futures::FutureExt;
+    let (_route, caps) = tokio::sync::watch::channel(crate::Capabilities {
+        generation: crate::Generation(1),
+        route: Some(crate::RouteKey([1; 32])),
+        ipv4: None,
+        ipv6: None,
+    });
+    let budget = Budget::new(64).unwrap();
+    let (handle, mut requests) =
+        super::super::RouterHandle::bind(budget.clone(), caps, crate::Generation(1), 1).unwrap();
+    let (address, mut endpoint) = tokio::join!(
+        handle.open_address(super::super::Options::default()),
+        async {
+            let open = requests.recv().await.unwrap();
+            open.reply.send(Ok(Bytes::from_static(&[0; 387]))).unwrap();
+            open.endpoint
+        }
+    );
+    let address = address.unwrap();
+    let (port, incoming) = tokio::join!(address.bind_datagrams(7, RAW), async {
+        let Some(Command::BindDatagrams {
+            incoming, reply, ..
+        }) = endpoint.commands.recv().await
+        else {
+            panic!("expected a bind")
+        };
+        reply.send(Ok(())).unwrap();
+        incoming
+    });
+    let port = port.unwrap();
+    // One read waits on the channel holding the lock, a second waits on
+    // the lock behind it.
+    let mut first = Box::pin(port.recv());
+    let mut second = Box::pin(port.recv());
+    assert!(first.as_mut().now_or_never().is_none());
+    assert!(second.as_mut().now_or_never().is_none());
+    let charge = budget.charge(Class::Streams, 5).unwrap();
+    assert!(
+        incoming
+            .try_send(Received {
+                kind: DatagramKind::Raw,
+                peer: DestHash::new([2; 32]),
+                from_port: 9,
+                payload: Bytes::from_static(b"hello"),
+                _charge: charge,
+            })
+            .is_ok()
+    );
+    // Both are dropped before either is polled again.
+    drop(first);
+    drop(second);
+    let got = port.recv().await.unwrap();
+    assert_eq!((got.kind, got.from_port), (DatagramKind::Raw, 9));
+    assert_eq!(got.peer, DestHash::new([2; 32]));
+    assert_eq!(got.payload.as_ref(), b"hello");
+}
