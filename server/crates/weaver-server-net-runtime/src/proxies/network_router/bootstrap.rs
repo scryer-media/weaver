@@ -500,6 +500,18 @@ mod tests {
     use super::*;
     use weaver_tunnel::pipe::DnsChoice;
 
+    // What the mock's resolvers answer a name with no address.
+    #[derive(Debug)]
+    struct Empty;
+
+    impl std::fmt::Display for Empty {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the resolvers found no address")
+        }
+    }
+
+    impl std::error::Error for Empty {}
+
     struct Mock {
         answers: Option<Vec<IpAddr>>,
         // A negative answer the resolvers hold, whether the name does not
@@ -582,9 +594,7 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(found.is_empty());
-                return Err(DialError::Destination(io::Error::other(
-                    "the resolvers found no address",
-                )));
+                return Err(DialError::Destination(io::Error::other(Empty)));
             }
             Ok(self
                 .answers
@@ -768,7 +778,7 @@ mod tests {
     // resolve.
     #[tokio::test]
     async fn a_lookup_with_no_address_says_why_in_its_reason() {
-        for (nonexistent, expected) in [(true, "NoSuchName"), (false, "NoAddress")] {
+        for (nonexistent, expected) in [(true, Error::NoSuchName), (false, Error::NoAddress)] {
             let (mut path, _) = fixture(true, false, None);
             let mock = Arc::new(Mock {
                 answers: None,
@@ -790,29 +800,34 @@ mod tests {
                 None,
             );
             let err = path.resolve(&path.host).await.unwrap_err();
-            assert_eq!(format!("{:?}", path.lookup_error(&err)), expected);
-            // The error itself is what it was.
+            let reason = path.lookup_error(&err);
             assert_eq!(
-                err.to_string(),
-                DialError::Destination(io::Error::other("the resolvers found no address",))
-                    .to_string()
+                std::mem::discriminant(&reason),
+                std::mem::discriminant(&expected),
+                "{reason:?}"
+            );
+            // The error itself is what it was.
+            assert!(
+                matches!(&err, DialError::Destination(cause)
+                    if cause.get_ref().is_some_and(|cause| cause.is::<Empty>())),
+                "{err:?}"
             );
         }
         for (failure, expected) in [
-            (Some(LookupFailure::NoSuchName), "NoSuchName"),
-            (Some(LookupFailure::NoAddress), "NoAddress"),
-            (Some(LookupFailure::TimedOut), "LookupTimedOut"),
-            (Some(LookupFailure::Bogus), "NotValidated"),
-            (Some(LookupFailure::DnssecUnavailable), "NotValidated"),
-            (Some(LookupFailure::ServerFailure), "Name"),
-            (Some(LookupFailure::NoReply), "Name"),
-            (Some(LookupFailure::TlsFailed), "Name"),
-            (Some(LookupFailure::Other), "Name"),
-            (None, "Name"),
+            (Some(LookupFailure::NoSuchName), Error::NoSuchName),
+            (Some(LookupFailure::NoAddress), Error::NoAddress),
+            (Some(LookupFailure::TimedOut), Error::LookupTimedOut),
+            (Some(LookupFailure::Bogus), Error::NotValidated),
+            (Some(LookupFailure::DnssecUnavailable), Error::NotValidated),
+            (Some(LookupFailure::ServerFailure), Error::Name),
+            (Some(LookupFailure::NoReply), Error::Name),
+            (Some(LookupFailure::TlsFailed), Error::Name),
+            (Some(LookupFailure::Other), Error::Name),
+            (None, Error::Name),
         ] {
             assert_eq!(
-                format!("{:?}", unresolved(failure)),
-                expected,
+                std::mem::discriminant(&unresolved(failure)),
+                std::mem::discriminant(&expected),
                 "{failure:?}"
             );
         }
