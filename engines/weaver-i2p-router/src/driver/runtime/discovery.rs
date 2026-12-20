@@ -16,6 +16,12 @@ const LOOKUPS: usize = 16;
 // One full round of answers waits to be fetched; more are dropped.
 pub(super) const WANTED: usize = MAX_ROUND * MAX_RESULTS;
 
+// The directory is stalled after this many direct lookups in a row end
+// without an answer, the first at least `STALL_AFTER` ago: three normal
+// exploration intervals of a sparse directory.
+const STALL_MISSES: u32 = 3;
+const STALL_AFTER: Duration = Duration::from_secs(3 * 45);
+
 /// How long a router lookup waits for its answer.
 pub(super) const LOOKUP_WAIT: Duration = Duration::from_secs(20);
 
@@ -76,16 +82,32 @@ impl StateLoop {
             self.wanted.push_back(peer)
         }
     }
-    // A compatible record can still point at an offline router. Allow
-    // three normal exploration intervals without a verified reply before
-    // falling back to the accepted sources. Idle time never counts.
+    // A compatible record can still point at an offline router. The
+    // accepted sources are asked again only once lookups that were asked
+    // went unanswered, so a schedule that asks nothing for a while is no
+    // stall. Idle time never counts.
     pub(super) fn directory_stalled(&mut self, now: Instant) -> bool {
         if self.idle.is_some() {
-            self.unanswered_since = None;
+            self.unanswered = None;
             return false;
         }
-        let since = *self.unanswered_since.get_or_insert(now);
-        now.saturating_duration_since(since) >= Duration::from_secs(3 * 45)
+        self.unanswered.is_some_and(|(since, misses)| {
+            misses >= STALL_MISSES && now.saturating_duration_since(since) >= STALL_AFTER
+        })
+    }
+
+    pub(super) fn answered(&mut self) {
+        self.unanswered = None;
+    }
+
+    // `n` direct lookups ended without a usable answer, or found no linked
+    // floodfill to ask.
+    pub(super) fn missed(&mut self, now: Instant, n: u32) {
+        if self.idle.is_some() || n == 0 {
+            return;
+        }
+        let (_, misses) = self.unanswered.get_or_insert((now, 0));
+        *misses = misses.saturating_add(n);
     }
 
     /// Exploration and referral fetches. A round of exploratory lookups
@@ -108,6 +130,7 @@ impl StateLoop {
             return Ok(());
         }
         let ms = tcp::wall(env)?;
+        let mut timed_out = 0;
         self.lookups.retain(|_, (request, expires, kind)| {
             if *expires > now {
                 return true;
@@ -119,8 +142,10 @@ impl StateLoop {
                 now,
                 crate::events::Lookup::TimedOut,
             ));
+            timed_out += 1;
             false
         });
+        self.missed(now, timed_out);
         let known = a.known();
         if held {
             self.relinked = false;
@@ -192,8 +217,8 @@ impl StateLoop {
                 .nearest_linked(target.as_bytes(), UnixSeconds(ms / 1000), |hash| {
                     links.ports.contains_key(hash) && !links.banned(*hash, now)
                 });
-        if let Some(hash) = nearest {
-            self.send(a, env, hash, target, true, ms);
+        if !nearest.is_some_and(|hash| self.send(a, env, hash, target, true, ms)) {
+            self.missed(now, 1);
         }
     }
 

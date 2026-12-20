@@ -357,7 +357,9 @@ impl StateLoop {
                         .map_err(|error| Refusal::of(&error))
                 });
                 if outcome.is_ok() {
-                    self.unanswered_since = None;
+                    self.answered();
+                } else {
+                    self.missed(env.now(), 1);
                 }
                 let ended = match outcome {
                     Ok(lookup::Outcome::Referrals(peers)) => {

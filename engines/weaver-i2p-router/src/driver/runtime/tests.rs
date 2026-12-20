@@ -863,21 +863,98 @@ async fn transit_pressure_cannot_displace_local_tcp_frames_or_consume_a_nonce() 
     assert_eq!(bytes, 3 * 18 + 18 * 1040);
 }
 
+/// A dense directory's rounds come up to 224 s apart, and between them
+/// nothing is asked. That quiet is no stall: only lookups asked and left
+/// unanswered are, three in a row with the first 135 s back, and idle time
+/// never counts.
 #[tokio::test]
-async fn unreachable_floodfills_only_trigger_reseed_after_sustained_demand() {
+async fn a_dense_directory_on_its_schedule_never_stalls_but_unanswered_lookups_do() {
     let (clock, _, _) = fixture(Arc::new(Held::default()));
     let start = clock.now();
     let mut state = StateLoop::new(start);
     let at = |seconds| start + Duration::from_secs(seconds);
-    assert!(!state.directory_stalled(start));
-    state.resume_demand(at(600), MIN_KNOWN);
-    assert!(!state.directory_stalled(at(600)));
-    assert!(!state.directory_stalled(at(734)));
-    assert!(state.directory_stalled(at(735)));
-    state.idle = Some(at(736));
-    assert!(!state.directory_stalled(at(736)));
-    state.resume_demand(at(800), MIN_KNOWN);
-    assert!(!state.directory_stalled(at(800)));
+    state.resume_demand(start, MIN_KNOWN);
+    let longest = discovery::interval(2500, 169);
+    assert_eq!(longest, Duration::from_secs(224));
+    // Ten rounds at the longest interval, each lookup answered within
+    // its wait, a second at a time.
+    for round in 0..10 {
+        let sent = round * longest.as_secs();
+        for second in sent..sent + longest.as_secs() {
+            if second == sent + 10 {
+                state.answered();
+            }
+            assert!(!state.directory_stalled(at(second)), "{second}");
+        }
+    }
+    // Two unanswered and then an answer: still no stall.
+    let t = 10 * longest.as_secs();
+    state.missed(at(t), 2);
+    assert!(!state.directory_stalled(at(t + 600)));
+    state.answered();
+    // One unanswered is no stall however long ago; three are, once the
+    // first is 135 s back.
+    state.missed(at(t + 700), 1);
+    assert!(!state.directory_stalled(at(t + 700 + 200)));
+    state.missed(at(t + 700 + 224), 2);
+    assert!(state.directory_stalled(at(t + 700 + 224)));
+    state.answered();
+    state.missed(at(t + 950), 3);
+    assert!(!state.directory_stalled(at(t + 950 + 134)));
+    assert!(state.directory_stalled(at(t + 950 + 135)));
+    // Idle time clears it, and misses while idle are not counted.
+    state.idle = Some(at(t + 1100));
+    assert!(!state.directory_stalled(at(t + 1100)));
+    state.missed(at(t + 1101), 3);
+    state.resume_demand(at(t + 1200), MIN_KNOWN);
+    assert!(!state.directory_stalled(at(t + 1500)));
+}
+
+/// Exploratory lookups that are sent and time out count toward a stall.
+#[tokio::test]
+async fn exploratory_lookups_that_time_out_stall_the_directory() {
+    let (sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), false);
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let ms = tcp::wall(&clock).unwrap();
+    let mut state = StateLoop::new(clock.now());
+    state.idle = None;
+    for seed in 1..=12 {
+        let record = crate::directory::tests::floodfill_at(seed, ms, ms);
+        let peer = record.hash();
+        active.directory().bootstrap(record).unwrap();
+        let port = Port::new(&active, peer, None).unwrap();
+        state.links.ports.insert(peer, port);
+    }
+    let mut dial = Vec::new();
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    let sent = state.lookups.len();
+    assert!(sent >= 3);
+    assert!(!state.directory_stalled(clock.now()));
+    // Their wait passes unanswered; the next pass sees them time out.
+    sim.advance(discovery::LOOKUP_WAIT);
+    state.explore = clock.now() + Duration::from_secs(3600);
+    state.fetch = clock.now();
+    state.want(RouterHash::new([0x5a; 32]));
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    let missed = clock.now();
+    assert_eq!(state.unanswered, Some((missed, sent as u32)));
+    assert!(!state.directory_stalled(missed));
+    sim.advance(Duration::from_secs(3 * 45) - Duration::from_secs(1));
+    assert!(!state.directory_stalled(clock.now()));
+    sim.advance(Duration::from_secs(1));
+    assert!(state.directory_stalled(clock.now()));
 }
 
 #[tokio::test]

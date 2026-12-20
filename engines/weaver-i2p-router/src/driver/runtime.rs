@@ -126,7 +126,9 @@ struct StateLoop {
     relinked: bool,
     // The next referral fetch while serving demand.
     fetch: Instant,
-    unanswered_since: Option<Instant>,
+    // Since the last answered direct lookup: when the first lookup after it
+    // went unanswered, and how many have.
+    unanswered: Option<(Instant, u32)>,
     seeding: bool,
     idle: Option<Instant>,
     report: Instant,
@@ -200,7 +202,7 @@ impl StateLoop {
             exploring: Vec::new(),
             relinked: false,
             fetch: now,
-            unanswered_since: None,
+            unanswered: None,
             seeding: false,
             idle: Some(now),
             report: now,
