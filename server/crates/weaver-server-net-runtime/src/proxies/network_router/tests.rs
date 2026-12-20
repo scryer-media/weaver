@@ -386,7 +386,7 @@ async fn losing_the_required_family_releases_an_already_prepared_socket() {
         &settings,
     )
     .await;
-    assert!(matches!(result, Err(e) if e.kind() == ErrorKind::NetworkDown));
+    assert!(matches!(result, Err(saved::Unfit::Unopened)));
     assert_eq!(*wire.bound.lock().unwrap(), [0, REMOTE.1]);
     assert_eq!(account.held(), 0);
     assert_eq!(Arc::strong_count(&wire), 1);

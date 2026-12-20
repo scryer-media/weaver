@@ -590,8 +590,7 @@ fn a_manual_size_outside_the_routers_range_is_refused() {
     }
     for mib in [0, 63, max + 1] {
         saved.router.memory_mib = mib;
-        let refused = saved.validate().unwrap_err();
-        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(saved.validate(), Err(I2pFault::Refused));
     }
 }
 
@@ -916,7 +915,7 @@ async fn check_names(s: &SqlRouterStore) {
     )
     .await
     .unwrap();
-    assert!(s.set_name(&entry).await.is_err());
+    assert_eq!(s.set_name(&entry).await.err(), Some(I2pFault::NamesFull));
     entry.name = "TEST.I2P".into();
     assert!(matches!(
         s.set_name(&entry).await.unwrap(),
@@ -935,7 +934,7 @@ async fn check_names(s: &SqlRouterStore) {
     assert_eq!(last.rows[0].hash, destination(&entry.address).unwrap());
     assert_ne!(last.rows[0].hash, next.rows[0].hash);
     entry.address.clear();
-    assert!(s.set_name(&entry).await.is_err());
+    assert_eq!(s.set_name(&entry).await.err(), Some(I2pFault::Refused));
 
     // A malformed target can have the correct length.
     Sql::execute(
@@ -945,8 +944,38 @@ async fn check_names(s: &SqlRouterStore) {
     )
     .await
     .unwrap();
-    assert!(s.names(Some("999.i2p"), 1).await.is_err());
-    assert!(s.name_targets(Some("999.i2p"), 1).await.is_err());
+    assert_eq!(
+        s.names(Some("999.i2p"), 1).await.err(),
+        Some(I2pFault::Refused)
+    );
+    assert_eq!(
+        s.name_targets(Some("999.i2p"), 1).await.err(),
+        Some(I2pFault::Refused)
+    );
+
+    // A removal that would keep more removed names than the table allows
+    // is refused by that cause, and keeps the name.
+    Sql::execute(
+        s.db.write_exec(),
+        "UPDATE i2p_name SET origin = 3 WHERE name <> '1.i2p'",
+        &[],
+    )
+    .await
+    .unwrap();
+    Sql::execute(
+        s.db.write_exec(),
+        "INSERT INTO i2p_name (name, destination, target, origin)
+         SELECT 'x.i2p', destination, target, 3 FROM i2p_name WHERE name = '1.i2p'",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        s.remove_name("1.i2p").await.err(),
+        Some(I2pFault::RemovedFull)
+    );
+    let kept = s.name_keys(None, 1).await.unwrap();
+    assert_eq!(kept.rows, ["1.i2p"]);
 }
 
 #[tokio::test]

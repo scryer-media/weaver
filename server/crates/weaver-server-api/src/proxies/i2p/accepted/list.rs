@@ -278,7 +278,7 @@ impl Parsed {
                 .signers
                 .iter()
                 .map(|s| s.trusted())
-                .collect::<io::Result<Vec<_>>>()
+                .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| invalid_input("Invalid SU3 signer."))?;
             weaver_i2p_router::bootstrap::envelope(file, &trusted, now.0)
                 .map_err(|_| invalid_input("Check the SU3 file, signer and file age."))?;

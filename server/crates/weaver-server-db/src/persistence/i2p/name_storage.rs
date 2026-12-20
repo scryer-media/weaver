@@ -26,7 +26,7 @@ pub(super) fn destination_text(address: &[u8]) -> String {
     I2P.encode(address)
 }
 
-fn target(name: String, text: &str) -> io::Result<NameTarget> {
+fn target(name: String, text: &str) -> I2pResult<NameTarget> {
     if names::normalize(&name).map_err(|_| refused())? != name || text.len() != 44 {
         return Err(refused());
     }
@@ -40,14 +40,14 @@ fn target(name: String, text: &str) -> io::Result<NameTarget> {
     })
 }
 
-pub(super) fn read_target(row: &SqlRow) -> io::Result<NameTarget> {
+pub(super) fn read_target(row: &SqlRow) -> I2pResult<NameTarget> {
     target(
         row.text("name").map_err(storage)?,
         &row.text("target").map_err(storage)?,
     )
 }
 
-pub(super) fn decode(entry: NameTarget, destination: &str) -> io::Result<Name> {
+pub(super) fn decode(entry: NameTarget, destination: &str) -> I2pResult<Name> {
     if !matches!(destination.len(), 516 | 524) {
         return Err(refused());
     }
@@ -70,7 +70,7 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn current(name: String, destination: String, hash: &str, origin: i64) -> io::Result<Self> {
+    pub fn current(name: String, destination: String, hash: &str, origin: i64) -> I2pResult<Self> {
         let entry = target(name, hash)?;
         let hash = entry.hash;
         let name = decode(entry, &destination)?.name;

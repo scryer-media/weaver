@@ -166,7 +166,18 @@ impl Instance {
             observed,
         )
         .await
-        .map_err(|_| self.blocked(Reason::NoTransport))?;
+        .map_err(|unfit| match unfit {
+            // Whatever the cause, a route that cannot carry the saved
+            // transport is none.
+            router::Unfit::Settings
+            | router::Unfit::Endpoint
+            | router::Unfit::Path
+            | router::Unfit::Interrupted
+            | router::Unfit::Held
+            | router::Unfit::Sockets
+            | router::Unfit::Route(_)
+            | router::Unfit::Unopened => self.blocked(Reason::NoTransport),
+        })?;
         let discovering = sockets.discovering();
         let accepted = store.bootstrap().await.map_err(storage)?;
         if settings.dns_profile_id.is_none()

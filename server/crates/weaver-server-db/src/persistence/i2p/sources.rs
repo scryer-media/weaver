@@ -45,7 +45,7 @@ pub struct Signer {
 }
 
 impl Signer {
-    pub fn trusted(&self) -> io::Result<bootstrap::Signer> {
+    pub fn trusted(&self) -> I2pResult<bootstrap::Signer> {
         if self.name.len() > 255 {
             return Err(refused());
         }
@@ -140,7 +140,7 @@ impl NameOrigin {
         }
     }
 
-    pub fn from_code(code: i64) -> io::Result<Self> {
+    pub fn from_code(code: i64) -> I2pResult<Self> {
         Ok(match code {
             0 => Self::Listed,
             1 => Self::Edited,
@@ -185,7 +185,7 @@ impl Source {
         }
     }
 
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> I2pResult<()> {
         let raw = self.location.as_str();
         if !(1..=2048).contains(&raw.len())
             || raw.trim() != raw
@@ -250,7 +250,7 @@ fn upload_digest(raw: &str) -> bool {
     raw.len() == 64 && raw.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-async fn verify_upload(bytes: Vec<u8>, digest: &str) -> io::Result<Vec<u8>> {
+async fn verify_upload(bytes: Vec<u8>, digest: &str) -> I2pResult<Vec<u8>> {
     if !(1..=512 * 1024).contains(&bytes.len()) || !upload_digest(digest) {
         return Err(refused());
     }
@@ -369,7 +369,7 @@ async fn write_names(
         .ok_or_else(refused)?
         .i64("held")?;
     if held > names::MAX_NAMES as i64 {
-        return Err(refused().into());
+        return Err(I2pFault::NamesFull.into());
     }
     Ok(if restart {
         ListChange::Bootstrap
@@ -436,7 +436,7 @@ impl Bootstrap {
         Ok(true)
     }
 
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> I2pResult<()> {
         if self.sources.len() > MAX_ENTRIES || self.signers.len() > MAX_ENTRIES {
             return Err(refused());
         }
@@ -478,7 +478,7 @@ impl SqlRouterStore {
         &self,
         locations: Option<&'static str>,
         keys: Option<SignerFields>,
-    ) -> io::Result<(Vec<SqlRow>, Vec<SqlRow>)> {
+    ) -> I2pResult<(Vec<SqlRow>, Vec<SqlRow>)> {
         if locations.is_none() && keys.is_none() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -528,7 +528,7 @@ impl SqlRouterStore {
         locations: bool,
         upload: bool,
         keys: Option<SignerFields>,
-    ) -> io::Result<(Vec<String>, Option<String>, Vec<SignerView>)> {
+    ) -> I2pResult<(Vec<String>, Option<String>, Vec<SignerView>)> {
         let sql = match (locations, upload) {
             (false, false) => None,
             (true, false) => Some("SELECT location FROM i2p_bootstrap_source WHERE kind = 'https'
@@ -587,13 +587,13 @@ impl SqlRouterStore {
                     added_at,
                 })
             })
-            .collect::<io::Result<_>>()?;
+            .collect::<I2pResult<_>>()?;
         Ok((urls, digest, signers))
     }
 
     /// Each saved source that declares an operator, as its location and
     /// that label, in list order.
-    pub async fn source_operators(&self) -> io::Result<Vec<(String, String)>> {
+    pub async fn source_operators(&self) -> I2pResult<Vec<(String, String)>> {
         let (sources, _) = self
             .bootstrap_rows(
                 Some(
@@ -615,7 +615,7 @@ impl SqlRouterStore {
     }
 
     /// The source list and its trust anchors belong to one snapshot.
-    pub async fn bootstrap(&self) -> io::Result<Bootstrap> {
+    pub async fn bootstrap(&self) -> I2pResult<Bootstrap> {
         let (sources, signers) = self
             .bootstrap_rows(
                 Some(
@@ -650,7 +650,7 @@ impl SqlRouterStore {
                     operator: row.opt_text("operator").map_err(storage)?,
                 })
             })
-            .collect::<io::Result<_>>()?;
+            .collect::<I2pResult<_>>()?;
         let signers = signers
             .into_iter()
             .map(|row| {
@@ -669,14 +669,14 @@ impl SqlRouterStore {
                     ),
                 })
             })
-            .collect::<io::Result<_>>()?;
+            .collect::<I2pResult<_>>()?;
         let result = Bootstrap { sources, signers };
         result.validate()?;
         Ok(result)
     }
 
     /// A stale route cannot read a file accepted for a later generation.
-    pub async fn uploaded_su3(&self, digest: &str) -> io::Result<Vec<u8>> {
+    pub async fn uploaded_su3(&self, digest: &str) -> I2pResult<Vec<u8>> {
         if !upload_digest(digest) {
             return Err(refused());
         }
@@ -695,13 +695,13 @@ impl SqlRouterStore {
         verify_upload(bytes, digest).await
     }
 
-    pub async fn replace_bootstrap(&self, accepted: &Bootstrap) -> io::Result<()> {
+    pub async fn replace_bootstrap(&self, accepted: &Bootstrap) -> I2pResult<()> {
         self.accept_list(accepted, Vec::new()).await
     }
 
     /// Accept the new source list and listed name changes in one transaction.
     /// Existing names outside the list remain as the operator configured them.
-    pub async fn accept_list(&self, accepted: &Bootstrap, entries: Vec<Name>) -> io::Result<()> {
+    pub async fn accept_list(&self, accepted: &Bootstrap, entries: Vec<Name>) -> I2pResult<()> {
         self.accept_with_upload(accepted, entries, None)
             .await
             .map(drop)
@@ -712,7 +712,7 @@ impl SqlRouterStore {
         accepted: &Bootstrap,
         entries: Vec<Name>,
         upload: Option<Vec<u8>>,
-    ) -> io::Result<ListChange> {
+    ) -> I2pResult<ListChange> {
         accepted.validate()?;
         let file = match upload {
             Some(bytes) => {
@@ -753,7 +753,7 @@ impl SqlRouterStore {
                 Ok((args, keys))
             })
             .await
-            .map_err(|_| io::Error::other("I2P list validation failed"))??
+            .map_err(|_| I2pFault::Interrupted)??
         };
         // At most 160 and 96 binds. Validate and encode before taking the writer gate.
         let mut sources = Vec::new();
@@ -830,13 +830,10 @@ impl SqlRouterStore {
             })
         })
         .await
-        .map_err(|e| match e {
-            StateError::Io(error) if error.kind() == io::ErrorKind::InvalidData => refused(),
-            other => storage(other),
-        })
+        .map_err(fault_of)
     }
 
-    pub async fn has_https_sources(&self) -> io::Result<bool> {
+    pub async fn has_https_sources(&self) -> I2pResult<bool> {
         Ok(Sql::fetch_optional(
             self.db.read_exec(),
             "SELECT 1 FROM i2p_bootstrap_source WHERE kind = 'https' LIMIT 1",
@@ -847,7 +844,7 @@ impl SqlRouterStore {
         .is_some())
     }
 
-    fn name_cursor(after: Option<&str>) -> io::Result<String> {
+    fn name_cursor(after: Option<&str>) -> I2pResult<String> {
         after
             .map(names::normalize)
             .transpose()
@@ -856,7 +853,7 @@ impl SqlRouterStore {
     }
 
     /// Avoid decoding destinations for name-only pages.
-    pub async fn name_keys(&self, after: Option<&str>, limit: usize) -> io::Result<Page<String>> {
+    pub async fn name_keys(&self, after: Option<&str>, limit: usize) -> I2pResult<Page<String>> {
         let limit = page_size(limit)?;
         let rows = Sql::fetch_all(
             self.db.read_exec(),
@@ -873,11 +870,11 @@ impl SqlRouterStore {
             .into_iter()
             .take(limit)
             .map(|r| r.text("name").map_err(storage))
-            .collect::<io::Result<_>>()?;
+            .collect::<I2pResult<_>>()?;
         Ok(Page { rows, more })
     }
 
-    pub async fn more_names(&self, after: Option<&str>, limit: usize) -> io::Result<bool> {
+    pub async fn more_names(&self, after: Option<&str>, limit: usize) -> I2pResult<bool> {
         let limit = page_size(limit)?;
         Ok(Sql::fetch_optional(
             self.db.read_exec(),
@@ -889,7 +886,7 @@ impl SqlRouterStore {
         .is_some())
     }
 
-    pub async fn names(&self, after: Option<&str>, limit: usize) -> io::Result<Page<Name>> {
+    pub async fn names(&self, after: Option<&str>, limit: usize) -> I2pResult<Page<Name>> {
         self.name_page(
             after,
             limit,
@@ -908,7 +905,7 @@ impl SqlRouterStore {
         &self,
         after: Option<&str>,
         limit: usize,
-    ) -> io::Result<Page<NameTarget>> {
+    ) -> I2pResult<Page<NameTarget>> {
         self.name_page(
             after,
             limit,
@@ -923,8 +920,8 @@ impl SqlRouterStore {
         after: Option<&str>,
         limit: usize,
         sql: &'static str,
-        project: fn(&SqlRow) -> io::Result<T>,
-    ) -> io::Result<Page<T>> {
+        project: fn(&SqlRow) -> I2pResult<T>,
+    ) -> I2pResult<Page<T>> {
         let limit = page_size(limit)?;
         let cursor = Self::name_cursor(after)?;
         let rows = Sql::fetch_all(
@@ -946,14 +943,14 @@ impl SqlRouterStore {
                 .into_iter()
                 .take(limit)
                 .map(|row| project(&row))
-                .collect::<io::Result<_>>()?;
+                .collect::<I2pResult<_>>()?;
             Ok(Page { rows, more })
         })
         .await
-        .map_err(|_| io::Error::other("I2P name validation failed"))?
+        .map_err(|_| I2pFault::Interrupted)?
     }
 
-    pub async fn set_name(&self, entry: &Name) -> io::Result<ListChange> {
+    pub async fn set_name(&self, entry: &Name) -> I2pResult<ListChange> {
         let CheckedName {
             entry: Name { name, address },
             hash: target,
@@ -970,18 +967,13 @@ impl SqlRouterStore {
             )
         })
         .await
-        .map_err(|e| match e {
-            StateError::Io(error) if error.kind() == io::ErrorKind::InvalidData => {
-                io::Error::new(io::ErrorKind::InvalidData, "I2P name table full")
-            }
-            other => storage(other),
-        })
+        .map_err(fault_of)
     }
 
     /// A name a list named stays as `Removed`, so no later list brings it
     /// back; one only the operator set is deleted. At most `MAX_NAMES`
     /// removed names are kept.
-    pub async fn remove_name(&self, name: &str) -> io::Result<ListChange> {
+    pub async fn remove_name(&self, name: &str) -> I2pResult<ListChange> {
         let key = Arc::new(names::normalize(name).map_err(|_| refused())?);
         let removed = Sql::run_in_transaction(&self.db, "i2p_remove_name", move |tx| {
             let key = Arc::clone(&key);
@@ -1004,7 +996,7 @@ impl SqlRouterStore {
                         .ok_or_else(refused)?
                         .i64("held")?;
                     if held > names::MAX_NAMES as i64 {
-                        return Err(refused().into());
+                        return Err(I2pFault::RemovedFull.into());
                     }
                     return Ok(Some(key.as_ref().clone()));
                 }
@@ -1015,12 +1007,7 @@ impl SqlRouterStore {
             })
         })
         .await
-        .map_err(|e| match e {
-            StateError::Io(error) if error.kind() == io::ErrorKind::InvalidData => {
-                io::Error::new(io::ErrorKind::InvalidData, "I2P removed names full")
-            }
-            other => storage(other),
-        })?;
+        .map_err(fault_of)?;
         Ok(match removed {
             Some(key) => ListChange::Names(vec![(key, None)]),
             None => ListChange::Unchanged,
@@ -1030,7 +1017,7 @@ impl SqlRouterStore {
     /// What accepting `entries` would do to each, in order. One read of at
     /// most `MAX_NAMES` keys, by primary key. The entries were checked by
     /// `Name::check`, so every error here is storage.
-    pub async fn list_changes(&self, entries: &[CheckedName]) -> io::Result<Vec<ListNameChange>> {
+    pub async fn list_changes(&self, entries: &[CheckedName]) -> I2pResult<Vec<ListNameChange>> {
         if entries.len() > names::MAX_NAMES {
             return Err(refused());
         }
@@ -1048,7 +1035,7 @@ impl SqlRouterStore {
                 .unzip()
         })
         .await
-        .map_err(|_| io::Error::other("I2P list encoding failed"))?;
+        .map_err(|_| I2pFault::Interrupted)?;
         let list = std::iter::repeat_n("{}", keys.len())
             .collect::<Vec<_>>()
             .join(",");

@@ -35,8 +35,8 @@ mod relay;
 #[path = "network_embedded/settings.rs"]
 mod settings;
 
-pub use settings::I2pRouteMismatch;
 pub(super) use settings::path_key;
+pub use settings::{I2pRouteMismatch, I2pSettingsRefusal};
 
 type Store = Arc<Mutex<Option<Arc<SqlRouterStore>>>>;
 

@@ -30,6 +30,11 @@ pub enum StateError {
     // The input was refused; nothing is wrong with storage.
     #[error("{}", .0.message)]
     Refused(Refusal),
+
+    // An I2P list, name or settings call's cause, carried out of a
+    // transaction to the call that answers with it.
+    #[error("{0}")]
+    I2p(super::i2p::I2pFault),
 }
 
 // Why stored state did not load. `Read`: the database did not return it, or
@@ -55,7 +60,11 @@ impl StateError {
     pub fn refusal(&self) -> Option<&Refusal> {
         match self {
             Self::Refused(refusal) => Some(refusal),
-            _ => None,
+            Self::Io(_)
+            | Self::Database(_)
+            | Self::OutOfSpace(_)
+            | Self::Conflict(_)
+            | Self::I2p(_) => None,
         }
     }
 }
@@ -85,7 +94,10 @@ impl From<&StateError> for WriteFailed {
             out_of_space: match error {
                 StateError::OutOfSpace(_) => true,
                 StateError::Io(error) => weaver_server_disk::operations::is_out_of_space(error),
-                _ => false,
+                StateError::Database(_)
+                | StateError::Conflict(_)
+                | StateError::Refused(_)
+                | StateError::I2p(_) => false,
             },
         }
     }

@@ -91,26 +91,50 @@ impl Underlay {
     }
 }
 
+/// Why a saved route cannot carry the router's saved transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    /// The settings are outside what the router takes.
+    Settings,
+    /// The saved relay's public endpoint is missing, belongs to another
+    /// route, or does not match the route's port forwarding.
+    Endpoint,
+    /// The route's path cannot carry what the settings ask: discovery off
+    /// a direct path, a relay through a SOCKS5 or TCP hop, a tunnel with no
+    /// inbound or datagrams, or no datagram room on the family discovered.
+    Path,
+    /// The check of the egress's links did not finish.
+    Interrupted,
+    /// The new sockets were shared before they were set up.
+    Held,
+    /// The route's socket account has no room for the router's sockets.
+    Sockets,
+    /// The route refused the transport.
+    Route(RouteFault),
+    /// The public endpoint's family has no datagram socket on the route.
+    Unopened,
+}
+
 pub(super) fn policy(
     settings: &Settings,
     key: RouteKey,
     forwarding: Option<PortForwarding>,
-) -> io::Result<Option<(SocketAddr, AddressSource)>> {
+) -> Result<Option<(SocketAddr, AddressSource)>, Unfit> {
     let Some(relay) = settings.router.relay else {
         return Ok(None);
     };
-    let (owner, addr) = settings.public_endpoint.ok_or_else(down)?;
+    let (owner, addr) = settings.public_endpoint.ok_or(Unfit::Endpoint)?;
     if owner != key
         || !public_endpoint(addr)
         || Family::of(&addr) != relay.family
         || settings.reachability == Reachability::Firewalled
     {
-        return Err(down());
+        return Err(Unfit::Endpoint);
     }
     let source = match forwarding {
         None if settings.listen_port.is_none_or(|p| p == addr.port()) => AddressSource::Configured,
         Some(PortForwarding::Fixed(port)) if port == addr.port() => AddressSource::Forwarded,
-        _ => return Err(down()),
+        _ => return Err(Unfit::Endpoint),
     };
     Ok(Some((addr, source)))
 }
@@ -143,7 +167,7 @@ impl Sockets {
         generation: Generation,
         underlay: &Underlay,
         settings: &Settings,
-    ) -> io::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, Unfit> {
         Self::with_observation(inner, key, generation, underlay, settings, None).await
     }
 
@@ -167,8 +191,8 @@ impl Sockets {
         underlay: &Underlay,
         settings: &Settings,
         observed: Option<SocketAddr>,
-    ) -> io::Result<Arc<Self>> {
-        settings.validate()?;
+    ) -> Result<Arc<Self>, Unfit> {
+        settings.validate().map_err(|_| Unfit::Settings)?;
         let discover = settings
             .router
             .relay
@@ -179,7 +203,7 @@ impl Sockets {
         let mut effective = *settings;
         if discover.is_some() {
             if !matches!(underlay.kind, Kind::Direct(_)) {
-                return Err(down());
+                return Err(Unfit::Path);
             }
             if let Some(endpoint) = observed {
                 effective.public_endpoint = Some((key, endpoint));
@@ -194,7 +218,7 @@ impl Sockets {
         let (leg, endpoint, mtu): (Arc<dyn Dialer>, _, _) = match &underlay.kind {
             Kind::Direct(egress) => {
                 if !Arc::ptr_eq(&inner, &(egress.clone() as Arc<dyn Dialer>)) {
-                    return Err(down());
+                    return Err(Unfit::Path);
                 }
                 let binding = egress.binding().clone();
                 let (mtu, supported) = tokio::task::spawn_blocking(move || {
@@ -210,7 +234,7 @@ impl Sockets {
                     )
                 })
                 .await
-                .map_err(|_| down())?;
+                .map_err(|_| Unfit::Interrupted)?;
                 for i in 0..2 {
                     enabled[i] &= supported[i];
                 }
@@ -237,9 +261,9 @@ impl Sockets {
                 for i in 0..2 {
                     enabled[i] &= addresses[i];
                 }
-                let forwarding = inner.clone().inbound().ok_or_else(down)?.forwarding();
+                let forwarding = inner.clone().inbound().ok_or(Unfit::Path)?.forwarding();
                 if inner.clone().datagrams().is_none() {
-                    return Err(down());
+                    return Err(Unfit::Path);
                 }
                 (
                     inner,
@@ -249,7 +273,7 @@ impl Sockets {
             }
             Kind::Socks5(_) | Kind::Tcp => {
                 if settings.router.relay.is_some() {
-                    return Err(down());
+                    return Err(Unfit::Path);
                 }
                 let udp =
                     matches!(underlay.kind, Kind::Socks5(_)) && inner.clone().datagrams().is_some();
@@ -273,7 +297,7 @@ impl Sockets {
             },
         );
         if matches!(underlay.kind, Kind::Direct(_)) {
-            let direct = Arc::get_mut(&mut sockets).ok_or_else(down)?;
+            let direct = Arc::get_mut(&mut sockets).ok_or(Unfit::Held)?;
             let port = OnceLock::new();
             if let Some(value) = settings
                 .listen_port
@@ -291,12 +315,10 @@ impl Sockets {
                     .and_then(|caps| caps.udp_payload_max)
                     .is_none()
             }) {
-                return Err(down());
+                return Err(Unfit::Path);
             }
         }
-        // The caller keeps no cause: a route that cannot carry the saved
-        // policy is no transport.
-        sockets.check().map_err(|_| down())?;
+        sockets.check().map_err(Unfit::Route)?;
         if matches!(underlay.kind, Kind::WireGuard { .. } | Kind::Socks5(_)) {
             sockets.prepare_tunnel().await?;
         }
@@ -307,12 +329,12 @@ impl Sockets {
                 .family(Family::of(&addr))
                 .is_some_and(|c| c.udp_payload_max.is_some() && c.inbound == endpoint)
         {
-            return Err(down());
+            return Err(Unfit::Unopened);
         }
         Ok(sockets)
     }
 
-    async fn prepare_tunnel(&self) -> io::Result<()> {
+    async fn prepare_tunnel(&self) -> Result<(), Unfit> {
         let mut caps = self.caps.borrow().clone();
         for (index, (family, caps)) in [(Family::V4, &mut caps.ipv4), (Family::V6, &mut caps.ipv6)]
             .into_iter()
@@ -326,7 +348,7 @@ impl Sockets {
             let charge = self
                 .account
                 .take_many(1 + self.socks_hops)
-                .map_err(|_| down())?;
+                .map_err(|_| Unfit::Sockets)?;
             let bound = if self.socks_hops != 0 {
                 let Some(carrier) = self.leg.clone().datagrams() else {
                     continue;
@@ -336,7 +358,7 @@ impl Sockets {
                 self.leg
                     .clone()
                     .inbound()
-                    .ok_or_else(down)?
+                    .ok_or(Unfit::Path)?
                     .bind_datagrams(port)
                     .await
             };

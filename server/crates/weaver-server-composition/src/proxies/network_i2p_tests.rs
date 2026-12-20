@@ -590,12 +590,11 @@ async fn built_in_dns_cutover_keeps_session_generation_and_identity() {
         dns_profile_id: Some(i64::from(OTHER_DNS)),
         ..Default::default()
     };
-    let refused = runtime.validate_i2p_settings(&other).unwrap_err();
     assert_eq!(
-        refused
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<NetworkRefusal>()),
-        Some(&NetworkRefusal::BuiltInRouterPathConflict)
+        runtime.validate_i2p_settings(&other),
+        Err(I2pSettingsRefusal::Refused(
+            NetworkRefusal::BuiltInRouterPathConflict
+        ))
     );
     runtime.shutdown().await;
 }
@@ -1346,22 +1345,41 @@ async fn built_in_relay_requires_the_saved_path_and_matching_public_port() {
     // publication requires the operator's matching public address and port.
     runtime.validate_i2p_settings(&settings).unwrap();
     settings.reachability = Reachability::Published;
-    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    assert_eq!(
+        runtime.validate_i2p_settings(&settings),
+        Err(I2pSettingsRefusal::Mismatch(
+            I2pRouteMismatch::EndpointMissing
+        ))
+    );
     settings.public_endpoint = Some((key, ([127, 0, 0, 1], 17777).into()));
-    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    assert_eq!(
+        runtime.validate_i2p_settings(&settings),
+        Err(I2pSettingsRefusal::Invalid)
+    );
     // Validation is purely local. This assertion never goes to the store.
     settings.public_endpoint = Some((key, ([8, 8, 8, 8], 17777).into()));
     settings.listen_port = Some(17776);
-    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    assert_eq!(
+        runtime.validate_i2p_settings(&settings),
+        Err(I2pSettingsRefusal::Mismatch(
+            I2pRouteMismatch::ListenPortDiffers
+        ))
+    );
     settings.listen_port = Some(17777);
     runtime.validate_i2p_settings(&settings).unwrap();
     settings.reachability = Reachability::Firewalled;
-    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    assert_eq!(
+        runtime.validate_i2p_settings(&settings),
+        Err(I2pSettingsRefusal::Mismatch(I2pRouteMismatch::Firewalled))
+    );
     settings.reachability = Reachability::Auto;
     let mut config = runtime.configuration.read().unwrap().clone();
     config.policies.remove(&Consumer::Torrent(SCOPE).key());
     runtime.apply_configuration(config).unwrap();
-    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    assert_eq!(
+        runtime.validate_i2p_settings(&settings),
+        Err(I2pSettingsRefusal::Mismatch(I2pRouteMismatch::NoPath))
+    );
     assert!(nothing_asked(&fixture.dns));
     assert!(fixture.bridge.state(|state| state.commands().is_empty()));
     runtime.shutdown().await;
@@ -1397,7 +1415,13 @@ async fn a_published_relay_names_its_route_by_the_current_key_only() {
         earlier.0 = Sha256::digest(text.as_bytes()).into();
         assert!(earlier != key);
         settings.public_endpoint = Some((earlier, endpoint));
-        assert!(runtime.validate_i2p_settings(&settings).is_err(), "{text}");
+        assert_eq!(
+            runtime.validate_i2p_settings(&settings),
+            Err(I2pSettingsRefusal::Mismatch(
+                I2pRouteMismatch::EndpointStale
+            )),
+            "{text}"
+        );
     }
     assert!(nothing_asked(&fixture.dns));
     runtime.shutdown().await;

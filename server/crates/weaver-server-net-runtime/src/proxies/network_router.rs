@@ -41,6 +41,7 @@ mod packets;
 #[path = "network_router/saved.rs"]
 mod saved;
 pub use saved::Underlay;
+pub(crate) use saved::Unfit;
 #[cfg(test)]
 #[path = "network_router/tests.rs"]
 mod tests;

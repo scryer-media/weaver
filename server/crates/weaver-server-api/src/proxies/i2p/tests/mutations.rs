@@ -142,15 +142,14 @@ async fn failed_refresh_recovers_on_identical_edit_different_edit_or_regular_rel
 #[tokio::test]
 async fn lost_commit_reply_retires_the_old_state_and_unchanged_save_reconciles() {
     use super::super::write_result;
-    use std::io;
-    use weaver_server_db::persistence::i2p::Settings;
+    use weaver_server_db::persistence::i2p::{I2pFault, Settings};
 
     let Admin {
         schema, runtime, ..
     } = admin();
     let network = &runtime.network;
     let reloads = network.reloads();
-    let rejected = Err::<(), _>(io::Error::from(io::ErrorKind::InvalidData));
+    let rejected = Err::<(), _>(I2pFault::NamesFull);
     let (result, retire) = write_result(&runtime, rejected);
     assert!(result.is_err());
     assert!(retire.is_none());
@@ -166,7 +165,7 @@ async fn lost_commit_reply_retires_the_old_state_and_unchanged_save_reconciles()
         })
         .await;
     saved.unwrap();
-    let lost = Err::<(), _>(io::Error::other("lost commit reply"));
+    let lost = Err::<(), _>(I2pFault::Storage);
     let (result, retire) = write_result(&runtime, lost);
     assert!(result.is_err());
     retire.expect("a lost reply retires the old state").await;

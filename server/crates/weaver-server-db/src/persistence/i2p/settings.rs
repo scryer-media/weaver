@@ -64,21 +64,21 @@ impl Default for Settings {
     }
 }
 
-fn number<T: TryFrom<i64>>(row: &SqlRow, column: &str) -> io::Result<T> {
+fn number<T: TryFrom<i64>>(row: &SqlRow, column: &str) -> I2pResult<T> {
     row.i64(column)
         .map_err(storage)?
         .try_into()
         .map_err(|_| refused())
 }
 
-fn optional<T: TryFrom<i64>>(row: &SqlRow, column: &str) -> io::Result<Option<T>> {
+fn optional<T: TryFrom<i64>>(row: &SqlRow, column: &str) -> I2pResult<Option<T>> {
     row.opt_i64(column)
         .map_err(storage)?
         .map(|n| n.try_into().map_err(|_| refused()))
         .transpose()
 }
 
-fn flag(row: &SqlRow, column: &str) -> io::Result<bool> {
+fn flag(row: &SqlRow, column: &str) -> I2pResult<bool> {
     match row.i32(column).map_err(storage)? {
         0 => Ok(false),
         1 => Ok(true),
@@ -88,7 +88,7 @@ fn flag(row: &SqlRow, column: &str) -> io::Result<bool> {
 
 impl Settings {
     /// Read only the allowance required to plan memory for a built-in route.
-    pub async fn i2p_memory(db: &StoreDatastore) -> io::Result<I2pMemory> {
+    pub async fn i2p_memory(db: &StoreDatastore) -> I2pResult<I2pMemory> {
         let row = Sql::fetch_optional(
             db.read_exec(),
             "SELECT memory_mib FROM i2p_router_settings WHERE id = 1 AND auto_memory = 0",
@@ -128,7 +128,7 @@ impl Settings {
         self
     }
 
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> I2pResult<()> {
         let mut router = self.router;
         if self.automatic.memory {
             // A dormant value from a wider host must fit the stored range.
@@ -162,7 +162,7 @@ impl Settings {
         Ok(())
     }
 
-    fn decode(row: SqlRow) -> io::Result<Self> {
+    fn decode(row: SqlRow) -> I2pResult<Self> {
         let relay = if flag(&row, "relaying")? {
             Some(relay::Options {
                 family: match row.i64("relay_family").map_err(storage)? {
@@ -246,7 +246,7 @@ const READ_SETTINGS: &str =
      relay_stop_ms, dns_profile_id FROM i2p_router_settings WHERE id = 1";
 
 impl SqlRouterStore {
-    pub async fn settings(&self) -> io::Result<Settings> {
+    pub async fn settings(&self) -> I2pResult<Settings> {
         Sql::fetch_optional(self.db.read_exec(), READ_SETTINGS, &[])
             .await
             .map_err(storage)?
@@ -255,7 +255,7 @@ impl SqlRouterStore {
             .map(Option::unwrap_or_default)
     }
 
-    pub async fn save_settings(&self, value: &Settings) -> io::Result<()> {
+    pub async fn save_settings(&self, value: &Settings) -> I2pResult<()> {
         value.validate()?;
         let s = value.router;
         let r = s.relay.unwrap_or_default();

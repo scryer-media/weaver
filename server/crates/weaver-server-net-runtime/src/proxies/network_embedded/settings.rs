@@ -48,14 +48,26 @@ pub(in super::super) fn path_key(config: &Configuration, egress: u32, prefix: &[
     RouteKey(hash.finish().as_ref().try_into().expect("SHA-256 length"))
 }
 
-// A refusal the caller reports by its code.
-fn refused(refusal: NetworkRefusal) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidInput, refusal)
+/// Why I2P router settings were refused, for a caller to decide on by
+/// variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum I2pSettingsRefusal {
+    /// A value is outside what the router takes.
+    Invalid,
+    /// A refusal the caller reports by its code.
+    Refused(NetworkRefusal),
+    /// The settings do not fit the built-in router's saved route.
+    Mismatch(I2pRouteMismatch),
+}
+
+impl From<I2pRouteMismatch> for I2pSettingsRefusal {
+    fn from(cause: I2pRouteMismatch) -> Self {
+        Self::Mismatch(cause)
+    }
 }
 
 /// Why the saved I2P router settings do not fit the built-in router's
-/// saved route. It travels inside the `io::Error` the checks return, as a
-/// [`NetworkRefusal`] does, for a caller to decide on by variant.
+/// saved route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum I2pRouteMismatch {
     /// No saved route ends in an enabled built-in I2P proxy.
@@ -111,10 +123,6 @@ impl std::fmt::Display for I2pRouteMismatch {
 
 impl std::error::Error for I2pRouteMismatch {}
 
-fn mismatch(cause: I2pRouteMismatch) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidInput, cause)
-}
-
 impl NetworkRuntime {
     /// Whether `scope`'s torrent route has a path that ends in an enabled
     /// I2P profile, resolved as the route itself resolves its paths.
@@ -161,9 +169,9 @@ impl NetworkRuntime {
         &self,
         endpoint: Option<(std::net::SocketAddr, Option<u16>)>,
         discover: bool,
-    ) -> std::io::Result<RouteKey> {
+    ) -> Result<RouteKey, I2pRouteMismatch> {
         let config = self.configuration.read().expect("network configuration");
-        Self::i2p_path_in(&config, endpoint, discover).map_err(mismatch)
+        Self::i2p_path_in(&config, endpoint, discover)
     }
     // The one path every saved route that ends in an enabled built-in I2P
     // proxy takes, checked for discovery or for the public `endpoint`.
@@ -228,27 +236,34 @@ impl NetworkRuntime {
     pub fn validate_i2p_settings(
         &self,
         value: &weaver_server_db::persistence::i2p::Settings,
-    ) -> std::io::Result<()> {
-        use weaver_server_db::persistence::i2p::Reachability;
-        value.validate()?;
+    ) -> Result<(), I2pSettingsRefusal> {
+        use weaver_server_db::persistence::i2p::{I2pFault, Reachability};
+        value.validate().map_err(|fault| match fault {
+            I2pFault::Refused
+            | I2pFault::NamesFull
+            | I2pFault::RemovedFull
+            | I2pFault::Storage
+            | I2pFault::Interrupted => I2pSettingsRefusal::Invalid,
+        })?;
         if let Some(dns) = value.dns_profile_id {
             let config = self.configuration.read().expect("network configuration");
-            let dns =
-                u32::try_from(dns).map_err(|_| mismatch(I2pRouteMismatch::DnsProfileUnfit))?;
+            let dns = u32::try_from(dns).map_err(|_| I2pRouteMismatch::DnsProfileUnfit)?;
             if !config
                 .dns
                 .profile(dns)
                 .is_some_and(|p| p.selectable_as(DnsProfileKind::ProxyName))
             {
-                return Err(mismatch(I2pRouteMismatch::DnsProfileUnfit));
+                return Err(I2pRouteMismatch::DnsProfileUnfit.into());
             }
             // The built-in proxies and the router bootstrap through one
             // resolver; the refusal says so by its code.
             if builtin_dns(&config.profiles)
-                .map_err(refused)?
+                .map_err(I2pSettingsRefusal::Refused)?
                 .is_some_and(|id| id != dns)
             {
-                return Err(refused(NetworkRefusal::BuiltInRouterPathConflict));
+                return Err(I2pSettingsRefusal::Refused(
+                    NetworkRefusal::BuiltInRouterPathConflict,
+                ));
             }
         }
         if let Some(relay) = value.router.relay {
@@ -258,16 +273,16 @@ impl NetworkRuntime {
             }
             let (key, endpoint) = value
                 .public_endpoint
-                .ok_or_else(|| mismatch(I2pRouteMismatch::EndpointMissing))?;
+                .ok_or(I2pRouteMismatch::EndpointMissing)?;
             let current = self.i2p_path(Some((endpoint, value.listen_port)), false)?;
             if key != current {
-                return Err(mismatch(I2pRouteMismatch::EndpointStale));
+                return Err(I2pRouteMismatch::EndpointStale.into());
             }
             if Family::of(&endpoint) != relay.family {
-                return Err(mismatch(I2pRouteMismatch::FamilyDiffers));
+                return Err(I2pRouteMismatch::FamilyDiffers.into());
             }
             if value.reachability == Reachability::Firewalled {
-                return Err(mismatch(I2pRouteMismatch::Firewalled));
+                return Err(I2pRouteMismatch::Firewalled.into());
             }
         }
         Ok(())
@@ -319,8 +334,7 @@ mod tests {
         }
     }
 
-    // Each check of the built-in path refuses with its own cause, and the
-    // cause rides in the `io::Error` the runtime returns.
+    // Each check of the built-in path refuses with its own cause.
     #[test]
     fn a_path_that_does_not_fit_is_refused_by_its_cause() {
         use I2pRouteMismatch::*;
@@ -354,14 +368,5 @@ mod tests {
         let mut none = configuration();
         none.policies.clear();
         assert_eq!(NetworkRuntime::i2p_path_in(&none, None, false), Err(NoPath));
-
-        let carried = super::mismatch(EndpointStale);
-        assert_eq!(carried.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(
-            carried
-                .get_ref()
-                .and_then(|e| e.downcast_ref::<I2pRouteMismatch>()),
-            Some(&EndpointStale)
-        );
     }
 }

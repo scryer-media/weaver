@@ -141,7 +141,7 @@ pub(crate) fn state_code(error: &StateError) -> &'static str {
         StateError::Refused(refusal) => refusal.code,
         StateError::Conflict(_) => "CONFLICT",
         StateError::OutOfSpace(_) => "STORAGE_FULL",
-        StateError::Database(_) | StateError::Io(_) => "INTERNAL",
+        StateError::Database(_) | StateError::Io(_) | StateError::I2p(_) => "INTERNAL",
     }
 }
 

@@ -25,12 +25,9 @@ use super::{
     encryption::EncryptionKey,
     sql_runtime::{SqlArg as Arg, SqlResult, SqlRow, SqlRuntime as Sql, SqlTx, StoreDatastore},
 };
-use std::{
-    io,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::Mutex;
 use weaver_i2p_router::{
@@ -63,21 +60,72 @@ fn unavailable(_: StateError) -> StoreFault {
     StoreFault::Unavailable
 }
 
-// The lists, names and settings answer with an I/O error by kind alone; no
-// cause rides in it.
-fn refused() -> io::Error {
-    io::ErrorKind::InvalidData.into()
+/// Why an I2P list, name or settings call failed, by cause. A database error
+/// may include SQL values or a rejected URL: none of it is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum I2pFault {
+    /// The input, or a stored value, is not one this build takes.
+    #[error("I2P input refused")]
+    Refused,
+    /// The write would hold more names than the table allows.
+    #[error("I2P name table full")]
+    NamesFull,
+    /// The write would keep more removed names than the table allows.
+    #[error("I2P removed names full")]
+    RemovedFull,
+    /// The database did not answer; a write may have committed.
+    #[error("I2P storage unavailable")]
+    Storage,
+    /// The blocking step that checks or encodes the input did not finish.
+    #[error("I2P input check interrupted")]
+    Interrupted,
 }
 
-fn storage(_: StateError) -> io::Error {
-    io::ErrorKind::Other.into()
+impl I2pFault {
+    /// Whether the call failed before anything was written: a refusal. A
+    /// storage fault can follow a durable commit.
+    pub fn wrote_nothing(self) -> bool {
+        match self {
+            Self::Refused | Self::NamesFull | Self::RemovedFull => true,
+            Self::Storage | Self::Interrupted => false,
+        }
+    }
+}
+
+impl From<I2pFault> for StateError {
+    fn from(fault: I2pFault) -> Self {
+        Self::I2p(fault)
+    }
+}
+
+/// What the I2P list, name and settings calls answer.
+pub type I2pResult<T> = Result<T, I2pFault>;
+
+fn refused() -> I2pFault {
+    I2pFault::Refused
+}
+
+fn storage(_: StateError) -> I2pFault {
+    I2pFault::Storage
+}
+
+// The cause a transaction carried out, or storage for any other fault.
+fn fault_of(error: StateError) -> I2pFault {
+    match error {
+        StateError::I2p(fault) => fault,
+        StateError::Io(_)
+        | StateError::Database(_)
+        | StateError::OutOfSpace(_)
+        | StateError::Conflict(_)
+        | StateError::Refused(_) => I2pFault::Storage,
+    }
 }
 
 fn seconds(time: UnixSeconds) -> Result<i64, StoreFault> {
     time.0.try_into().map_err(|_| invalid())
 }
 
-fn page_size(limit: usize) -> io::Result<usize> {
+fn page_size(limit: usize) -> Result<usize, I2pFault> {
     bounded_page_size(limit, 64).map_err(|_| refused())
 }
 

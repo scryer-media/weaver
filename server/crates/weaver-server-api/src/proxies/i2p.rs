@@ -23,7 +23,6 @@ use async_graphql::{Context, Object, Result};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
 use status::I2pRouterStatus;
 use std::{
-    io,
     pin::Pin,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -31,7 +30,8 @@ use std::{
 use tokio::sync::TryAcquireError;
 use weaver_i2p_router::{UnixSeconds, recovery::Clear};
 use weaver_server_core::proxies::{
-    I2pRouteMismatch, NetworkRefusal, ProxyRuntime, network_runtime::router::public_endpoint,
+    I2pRouteMismatch, I2pSettingsRefusal, NetworkRefusal, ProxyRuntime,
+    network_runtime::router::public_endpoint,
 };
 use weaver_server_db::persistence::i2p as store;
 
@@ -42,17 +42,14 @@ fn unavailable<E>(_: E) -> async_graphql::Error {
 
 // A refusal the validator names by its code is reported under that code,
 // and a path that does not fit the built-in router by its cause.
-fn rejected(error: io::Error) -> async_graphql::Error {
-    let cause = error.get_ref();
-    if let Some(refusal) = cause.and_then(|e| e.downcast_ref::<NetworkRefusal>()) {
-        return refusal_error(refusal.clone());
+fn rejected(refusal: I2pSettingsRefusal) -> async_graphql::Error {
+    match refusal {
+        I2pSettingsRefusal::Refused(refusal) => refusal_error(refusal),
+        I2pSettingsRefusal::Mismatch(mismatch) => route_mismatch(mismatch),
+        I2pSettingsRefusal::Invalid => invalid_input(
+            "The I2P settings are incompatible with the saved route, DNS profile or relay endpoint.",
+        ),
     }
-    if let Some(mismatch) = cause.and_then(|e| e.downcast_ref::<I2pRouteMismatch>()) {
-        return route_mismatch(*mismatch);
-    }
-    invalid_input(
-        "The I2P settings are incompatible with the saved route, DNS profile or relay endpoint.",
-    )
 }
 
 /// The stable reason a caller decides on, beside `INVALID_INPUT`, for a
@@ -229,16 +226,19 @@ async fn refresh(runtime: &ProxyRuntime) {
 // will see an unchanged value. Validation failures did not commit.
 fn write_result<T>(
     runtime: &Arc<ProxyRuntime>,
-    result: io::Result<T>,
-) -> (io::Result<T>, Option<Followup>) {
+    result: store::I2pResult<T>,
+) -> (store::I2pResult<T>, Option<Followup>) {
     let retire = result
         .as_ref()
-        .is_err_and(|e| e.kind() != io::ErrorKind::InvalidData)
+        .is_err_and(|fault| !fault.wrote_nothing())
         .then(|| restart(runtime));
     (result, retire)
 }
 
-fn apply_list_change(runtime: &Arc<ProxyRuntime>, change: io::Result<store::ListChange>) -> Saved {
+fn apply_list_change(
+    runtime: &Arc<ProxyRuntime>,
+    change: store::I2pResult<store::ListChange>,
+) -> Saved {
     let change = match write_result(runtime, change) {
         (Ok(change), _) => change,
         (Err(error), retire) => return Saved(Err(unavailable(error)), retire),
@@ -291,10 +291,7 @@ async fn save_list(
         }
         let change = db.accept_with_upload(&accepted, names, upload).await;
         drop(guard);
-        if change
-            .as_ref()
-            .is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
-        {
+        if change.as_ref().is_err_and(|fault| fault.wrote_nothing()) {
             return Err(invalid_input("The list would exceed the 1,000-name limit."));
         }
         Ok(apply_list_change(&runtime, change))
