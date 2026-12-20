@@ -911,6 +911,68 @@ async fn a_lookup_reads_what_its_torrent_holds_as_its_walk_begins() {
     drop(walking);
 }
 
+// A torrent that becomes a seed while its walk runs announces as one: it
+// asked as a leecher (noseed=0), and holds every piece as the announce
+// goes out (i2psnark's announce_peer carries the flag, KRPC.java:791).
+#[tokio::test(start_paused = true)]
+async fn a_torrent_that_became_a_seed_during_its_walk_announces_as_one() {
+    let mut h = harness().await;
+    let a = node_with_id(id(&[0xc0], 1), 9000, 1);
+    h.enter(&a, 1).await;
+    let info_hash = Id20::new(id(&[0xf0], 0));
+    let seed = Arc::new(AtomicBool::new(false));
+    let reads: Holding = {
+        let seed = Arc::clone(&seed);
+        Arc::new(move || {
+            let seed = seed.load(Ordering::Relaxed);
+            Holds {
+                finished: seed,
+                seed,
+            }
+        })
+    };
+    let (found, found_rx) = oneshot::channel();
+    let _queued = h.node.lookup(Lookup {
+        info_hash,
+        announce: true,
+        holding: Some(reads),
+        found,
+    });
+    let sent = h.query_to(&a).await;
+    let Body::Query { query, .. } = decoded(&sent).body else {
+        panic!("not a query");
+    };
+    assert_eq!(
+        query,
+        Query::GetPeers {
+            info_hash,
+            noseed: false
+        }
+    );
+    seed.store(true, Ordering::Relaxed);
+    h.answer(
+        &a,
+        decoded(&sent).tid,
+        &Answer::Nodes {
+            token: Some(b"token-a!"),
+            nodes: &[],
+        },
+    );
+    assert_eq!(found_rx.await.unwrap().outcome, Outcome::Answered);
+    let announce = h.reply_to(&a).await;
+    let Body::Query { query, .. } = decoded(&announce).body else {
+        panic!("not a query");
+    };
+    assert_eq!(
+        query,
+        Query::AnnouncePeer {
+            info_hash,
+            token: b"token-a!",
+            seed: true
+        }
+    );
+}
+
 // The sizing: every one of 10,000 torrents begins its walk within the
 // least of its intervals, 880 s, and the caps never hold back a start the pace
 // allows, so a walk always finds a query place.

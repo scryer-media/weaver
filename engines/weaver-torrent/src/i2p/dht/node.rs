@@ -232,9 +232,9 @@ pub(crate) struct Lookup {
     pub info_hash: Id20,
     /// Announce the torrent once the walk ends.
     pub announce: bool,
-    /// What the torrent holds, read as its walk begins, not as it queues:
-    /// whether it wants seeds, and whether it announces as one. Nothing
-    /// held when none.
+    /// What the torrent holds, read as its walk begins, not as it queues,
+    /// for whether it wants seeds, and again as it announces, for whether
+    /// it announces as one. Nothing held when none.
     pub holding: Option<Holding>,
     pub found: oneshot::Sender<Found>,
 }
@@ -553,7 +553,10 @@ enum Goal {
     Peers {
         info_hash: Id20,
         noseed: bool,
-        announce: Option<bool>,
+        /// The torrent announces once the walk ends.
+        announce: bool,
+        /// What it holds as it announces.
+        holding: Option<Holding>,
         found: oneshot::Sender<Found>,
     },
     Explore,
@@ -878,13 +881,13 @@ impl Node {
             .as_ref()
             .map(|holding| holding())
             .unwrap_or_default();
-        let (noseed, announce) = (holds.finished, lookup.announce.then_some(holds.seed));
+        let noseed = holds.finished;
         // The torrent is ours to hand out as any announced to us, as both
         // references keep it (i2psnark TrackerClient.java:436-439; i2pd
         // TorrentsDHT.cpp:1270-1289).
-        if let Some(seed) = announce {
+        if lookup.announce {
             self.store
-                .announce(lookup.info_hash, self.own.hash, seed, now);
+                .announce(lookup.info_hash, self.own.hash, holds.seed, now);
         }
         if self.table.is_empty() {
             let peers = self.held(&lookup.info_hash, noseed, Vec::new(), now);
@@ -902,7 +905,8 @@ impl Node {
             Goal::Peers {
                 info_hash: lookup.info_hash,
                 noseed,
-                announce,
+                announce: lookup.announce,
+                holding: lookup.holding.filter(|_| lookup.announce),
                 found: lookup.found,
             },
             target,
@@ -1125,6 +1129,7 @@ impl Node {
                 info_hash,
                 noseed,
                 announce,
+                holding,
                 found,
             } => {
                 // The place is free: the next lookup waiting begins on the
@@ -1140,9 +1145,13 @@ impl Node {
                     (false, true, false) => Outcome::Unanswered,
                 };
                 let _ = found.send(Found { peers, outcome });
-                let Some(seed) = announce.filter(|_| !walk.failed) else {
+                if !announce || walk.failed {
                     return;
-                };
+                }
+                // A seed now says so, whatever it held as the walk began
+                // (i2psnark sends the flag, KRPC.java:791).
+                let seed = holding.is_some_and(|holding| holding().seed);
+                self.store.announce(info_hash, self.own.hash, seed, now);
                 let holders = walk
                     .heard
                     .into_values()
