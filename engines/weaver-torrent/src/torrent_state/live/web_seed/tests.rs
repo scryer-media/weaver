@@ -3052,6 +3052,9 @@ async fn a_pause_drops_a_kept_block() -> anyhow::Result<()> {
         }
     );
     s.session.unpause(&s.handle).await?;
+    // The table shows the last run's answer until this run's `started` is
+    // answered: it is heard first, so the wait is for its answer.
+    heard_event(&mut s.heard, "started").await;
     s.announced().await?;
     tokio::time::advance(URLSEED_WAIT_RETRY).await;
     let announced = heard_event(&mut s.heard, "completed").await;
