@@ -7,8 +7,8 @@
 use super::{
     ChaChaPoly, Error, MAX_TAGS, MAX_WIRE, Materials, Plain, Result, Tag, X25519,
     chain::{
-        AHEAD, Chain, Growth, MIN_AHEAD, Rate, WINDOW_FULL, WINDOW_MIN, Window, opening_span,
-        window_bytes,
+        AHEAD, Chain, Growth, MIN_AHEAD, Rate, WINDOW_FULL, WINDOW_MIN, WINDOW_WORKING,
+        WORKING_AHEAD, Window, opening_span, window_bytes,
     },
     hkdf_sha256,
     payload::{self, Block, NextKey, Stage},
@@ -31,12 +31,18 @@ pub const QUIET_HELD: usize =
     size_of::<Session>() + WINDOW_MIN + WORKING_JOURNAL * size_of::<TagChange>();
 /// The tags that window holds.
 pub const QUIET_TAGS: usize = MIN_AHEAD;
-/// What a session at the most receive rate holds when it steps its keys
-/// while growth is held: one window at its full look-ahead, one at the
-/// quiet look-ahead, and a journal drained after each message.
-pub const WORKING_HELD: usize = QUIET_HELD + WINDOW_FULL;
+/// What a session at the working receive rate holds when it steps its
+/// keys while growth is held: one window at the working look-ahead, one
+/// at the quiet look-ahead, and a journal drained after each message.
+pub const WORKING_HELD: usize = QUIET_HELD + WINDOW_WORKING;
 /// The tags those two windows hold.
-pub const WORKING_TAGS: usize = AHEAD + MIN_AHEAD;
+pub const WORKING_TAGS: usize = WORKING_AHEAD + MIN_AHEAD;
+/// What a session at the most receive rate holds when it steps its keys
+/// while growth is held: as `WORKING_HELD`, with the old window at its
+/// full look-ahead.
+pub const CEILING_HELD: usize = QUIET_HELD + WINDOW_FULL;
+/// The tags those two windows hold.
+pub const CEILING_TAGS: usize = AHEAD + MIN_AHEAD;
 /// The most one message adds to a session while growth is allowed: a new
 /// tagset's window at its full look-ahead, and the journal entries of the
 /// step that retires the oldest window's tags and adds the new one's.

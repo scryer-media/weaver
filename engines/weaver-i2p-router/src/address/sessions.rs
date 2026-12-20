@@ -61,6 +61,11 @@ pub(crate) const SESSION_QUIET: usize =
 #[cfg(test)]
 pub(crate) const SESSION_WORKING: usize =
     ratchet::WORKING_HELD + ratchet::WORKING_TAGS * TAG_BYTES + INDEX_BYTES;
+/// What a session at the most receive rate holds when it steps its keys
+/// while its growth is held.
+#[cfg(test)]
+pub(crate) const SESSION_CEILING: usize =
+    ratchet::CEILING_HELD + ratchet::CEILING_TAGS * TAG_BYTES + INDEX_BYTES;
 // The most one message adds to a session whose growth is allowed: what a
 // committed session is promised beyond what it holds while it is busy.
 const GROWTH_STEP: usize = ratchet::GROWTH_HELD + ratchet::GROWTH_TAGS * TAG_BYTES;
@@ -2159,10 +2164,11 @@ mod tests {
         assert_eq!(busy.promised_bytes(), promised - GROWTH_STEP);
     }
 
-    // A session moving data that steps its keys while its growth is held
-    // is charged its working allowance exactly, the step before it runs.
+    // A session moving data at the most rate that steps its keys while its
+    // growth is held is charged its ceiling figure exactly, the step
+    // before it runs.
     #[test]
-    fn a_held_key_step_weighs_the_working_allowance() {
+    fn a_held_key_step_weighs_the_ceiling_figure() {
         let mut env = Simulation::new(UNIX_EPOCH).env(49);
         let budget = Budget::configured(64).unwrap();
         let mut busy = party_on(&mut env, 1, budget.clone());
@@ -2203,7 +2209,7 @@ mod tests {
         }
         assert_eq!(waited, 1);
         drop(pressure);
-        assert_eq!(weight(&busy.peers[&slot].phase), SESSION_WORKING);
+        assert_eq!(weight(&busy.peers[&slot].phase), SESSION_CEILING);
     }
 
     // Take every free general Sessions byte.
@@ -2370,9 +2376,9 @@ mod tests {
     // refuses one. Sessions and lease rows are opened for real; each
     // stream is charged what an established idle stream holds (streaming
     // `an_idle_stream_holds_its_own_state_and_nothing_up_front`). Past the
-    // first `quiet` peers, each session is grown to the working figure,
-    // and a peer whose growth the class cannot back is not counted.
-    fn reach(mib: u32, quiet: usize, seed: u64) -> (usize, Refused) {
+    // first `quiet` peers, each session is grown to `size`, and a peer
+    // whose growth the class cannot back is not counted.
+    fn reach(mib: u32, quiet: usize, size: usize, seed: u64) -> (usize, Refused) {
         use crate::streaming::{FIN_BYTES, IDLE_STREAM_BYTES};
         let mut env = Simulation::new(UNIX_EPOCH).env(seed);
         let budget = Budget::configured(mib).unwrap();
@@ -2411,7 +2417,7 @@ mod tests {
             if peers >= quiet {
                 let slot = local.primary(remote.keys.hash).unwrap();
                 let state = local.peers.get_mut(&slot).unwrap();
-                state.grown = SESSION_WORKING - weight(&state.phase);
+                state.grown = size - weight(&state.phase);
                 local.resize(slot).unwrap();
                 if local.promised_bytes() < local.allowance() {
                     return (peers, Refused::Backing);
@@ -2422,23 +2428,33 @@ mod tests {
     }
 
     // The connected quiet peers one address reaches at 64 MiB, and how
-    // many when every session is at the working figure.
+    // many when every session is at the working figure, or at the most
+    // receive rate's.
     #[test]
     fn connected_peers_one_address_reaches_at_64_mib() {
-        assert_eq!(reach(64, usize::MAX, 60), (1038, Refused::Sessions));
-        assert_eq!(reach(64, 0, 61), (272, Refused::Sessions));
+        let quiet = SESSION_QUIET;
+        assert_eq!(reach(64, usize::MAX, quiet, 60), (1038, Refused::Sessions));
+        assert_eq!(reach(64, 0, SESSION_WORKING, 61), (272, Refused::Sessions));
+        assert_eq!(reach(64, 0, SESSION_CEILING, 62), (78, Refused::Backing));
     }
 
     // At 256 and 512 MiB, and at 512 MiB how many may move data at the
-    // working figure beside 10,000 quiet ones.
+    // working or ceiling figure beside 10,000 quiet ones.
     #[test]
     #[ignore = "measurement: opens over 40,000 sessions"]
     fn connected_peers_one_address_reaches_at_256_and_512_mib() {
-        assert_eq!(reach(256, usize::MAX, 63), (7441, Refused::Sessions));
-        assert_eq!(reach(256, 0, 64), (1950, Refused::Backing));
-        assert_eq!(reach(512, usize::MAX, 66), (15979, Refused::Sessions));
-        assert_eq!(reach(512, 0, 67), (4188, Refused::Backing));
-        assert_eq!(reach(512, 10_000, 70), (11567, Refused::Backing));
+        let (quiet, working, ceiling) = (SESSION_QUIET, SESSION_WORKING, SESSION_CEILING);
+        assert_eq!(reach(256, usize::MAX, quiet, 63), (7441, Refused::Sessions));
+        assert_eq!(reach(256, 0, working, 64), (1950, Refused::Backing));
+        assert_eq!(reach(256, 0, ceiling, 65), (561, Refused::Backing));
+        assert_eq!(
+            reach(512, usize::MAX, quiet, 66),
+            (15979, Refused::Sessions)
+        );
+        assert_eq!(reach(512, 0, working, 67), (4188, Refused::Backing));
+        assert_eq!(reach(512, 0, ceiling, 68), (1205, Refused::Backing));
+        assert_eq!(reach(512, 10_000, working, 70), (11567, Refused::Backing));
+        assert_eq!(reach(512, 10_000, ceiling, 71), (10450, Refused::Backing));
     }
 
     fn fill_replay_period(a: &mut Crypto, now: u32) {

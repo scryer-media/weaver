@@ -16,8 +16,8 @@ use crate::{
 pub use chain::{Growth, LOSS_SECONDS};
 use payload::Stage;
 pub use session::{
-    GROWTH_HELD, GROWTH_TAGS, MAX_HELD, QUIET_HELD, QUIET_TAGS, Session, Step, TagChange,
-    WORKING_HELD, WORKING_TAGS,
+    CEILING_HELD, CEILING_TAGS, GROWTH_HELD, GROWTH_TAGS, MAX_HELD, QUIET_HELD, QUIET_TAGS,
+    Session, Step, TagChange, WORKING_HELD, WORKING_TAGS,
 };
 use zeroize::Zeroizing;
 
@@ -27,8 +27,9 @@ mod tests;
 /// The I2NP payload length includes the four-byte garlic length.
 const MAX_WIRE: usize = u16::MAX as usize - 4;
 const REPLY_TAGS: usize = 12;
-/// Two overlapping receive generations with 160 ahead and 80 behind.
-pub const MAX_TAGS: usize = 480;
+/// Two overlapping receive generations, each at its full look-ahead with
+/// as many tags kept behind.
+pub const MAX_TAGS: usize = 2 * 2 * chain::AHEAD;
 
 // The provider holds an ML-KEM decapsulation key out of line: up to
 // 3,168 bytes for ML-KEM-1024, with its own bookkeeping.

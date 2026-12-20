@@ -3,13 +3,21 @@
 
 //! Independent forward-only KDFs for session tags and message keys.
 
-use super::{Error, Key, MAX_TAGS, Result, Tag, hkdf_sha256};
+use super::{Error, Key, Result, Tag, hkdf_sha256};
 use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
 const LIMIT: usize = u16::MAX as usize + 1;
-/// The most a window looks ahead, at any receive rate.
-pub(super) const AHEAD: usize = 160;
+/// The most a window looks ahead, at any receive rate: i2pd's ceiling
+/// (ECIESX25519AEADRatchetSession `ECIESX25519_MAX_NUM_GENERATED_TAGS`),
+/// two and a half times Java I2P's (RatchetSKM `MAX_RCV_WINDOW_ES`, 320).
+/// A peer sending 3,000 messages a second may lose a quarter second of
+/// them in a row and still be read.
+pub(super) const AHEAD: usize = 800;
+/// The look-ahead of a session reading 160 messages a loss period: the
+/// working figure per-address reach is measured at. A session reading
+/// faster grows past it, up to `AHEAD`, as its rate needs.
+pub(super) const WORKING_AHEAD: usize = 160;
 /// The look-ahead of a quiet session's window, and the span of a new
 /// tagset's window while growth is held.
 pub(super) const MIN_AHEAD: usize = 24;
@@ -23,13 +31,20 @@ pub(super) const MIN_AHEAD: usize = 24;
 /// 9 s (Streaming `INITIAL_RTO`, `HandleResendTimer`), so within 18 s.
 /// The longer of the two.
 pub const LOSS_SECONDS: u32 = 115;
-const SLOTS: usize = MAX_TAGS / 2;
+/// The positions one window spans at most: as many behind the newest
+/// message read as ahead of it, for messages that arrive out of order, as
+/// Java I2P and i2pd keep (RatchetTagSet `addTags` trims at the look-ahead;
+/// i2pd `HandleExistingSessionMessage` at index less 800), and that
+/// message's own.
+const SLOTS: usize = 2 * AHEAD + 1;
 
 /// The most heap bytes one window holds: its full span, at the capacity
 /// the queue rounds it up to.
 pub(super) const WINDOW_MAX: usize = SLOTS.next_power_of_two() * size_of::<Option<Entry>>();
 /// What a window holds at its full look-ahead with nothing lost.
 pub(super) const WINDOW_FULL: usize = window_bytes(AHEAD);
+/// What a window holds at the working look-ahead with nothing lost.
+pub(super) const WINDOW_WORKING: usize = window_bytes(WORKING_AHEAD);
 /// What a window holds at its opening look-ahead.
 pub(super) const WINDOW_MIN: usize = window_bytes(MIN_AHEAD);
 
@@ -317,7 +332,7 @@ impl Window {
         let n = usize::from(number);
         notify(Remove(self.remove(n).ok_or(Error::Tag)?));
         let ahead = span.clamp(MIN_AHEAD, AHEAD);
-        let floor = (n + 1).saturating_sub(ahead / 2);
+        let floor = n.saturating_sub(ahead);
         for old in self.floor..floor {
             if let Some(tag) = self.remove(old) {
                 notify(Remove(tag));
@@ -382,9 +397,13 @@ mod tests {
         for _ in 0..200 {
             rate.record(1100);
         }
+        assert_eq!(rate.span(1100), 300);
+        for _ in 0..AHEAD {
+            rate.record(1100);
+        }
         assert_eq!(rate.span(1100), AHEAD);
         // Half a period on, half of the full one is still inside it.
-        let full = 300;
+        let full = 300 + AHEAD as u64;
         let half = 1000 + LOSS_SECONDS + LOSS_SECONDS / 2;
         assert_eq!(
             rate.expected(half),
