@@ -139,9 +139,12 @@ async fn previous_hop_cap_is_released_on_expiry_and_does_not_block_another_peer(
     assert_eq!(l.relay.previous[&PEER], 4);
     assert_eq!(l.relay.previous[&OTHER], 1);
     assert_eq!(l.relay.active(), 5);
+    // The build filter's first array is charged with the first key.
+    let array = l.relay.duplicate.array_bytes();
+    assert!(array > 0);
     assert_eq!(
         budget.used(Class::Relay),
-        base + 5 * (TRANSIT_BYTES + TRANSIT_INDEX)
+        base + 5 * (TRANSIT_BYTES + TRANSIT_INDEX) + array
     );
     assert!(l.relay.table.capacity() >= 5);
     l.sim.advance(LIFE);
@@ -149,6 +152,6 @@ async fn previous_hop_cap_is_released_on_expiry_and_does_not_block_another_peer(
     assert!(l.relay.previous.is_empty());
     assert_eq!(l.relay.active(), 0);
     // The index's charge and the table's room leave with the tunnels.
-    assert_eq!(budget.used(Class::Relay), base);
+    assert_eq!(budget.used(Class::Relay), base + array);
     assert_eq!(l.relay.table.capacity(), 0);
 }

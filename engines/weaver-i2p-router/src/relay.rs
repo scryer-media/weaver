@@ -15,9 +15,6 @@ pub(crate) const CONTROL_BYTES: usize = build::STARTS * 160 + 8192;
 /// The enabled relay's transit index; its entries are charged with each
 /// transit.
 pub(crate) const INDEX_BYTES: usize = 128;
-/// The build replay filter, sized to the admitted starts.
-#[cfg(test)]
-pub(crate) const BUILDS_BYTES: usize = data::replay::builds_bytes(build::STARTS as u64);
 
 use crate::{
     Capabilities, Env, Family, RouterHash,
@@ -325,6 +322,7 @@ impl Relay {
         [
             self.expiry.first().map(|v| v.0),
             self.data.as_ref().and_then(|d| d.next_deadline()),
+            self.duplicate.next_release(),
             self.publish,
             self.shutdown,
             self.queues.deadline(),
@@ -369,6 +367,7 @@ impl Relay {
             }
         }
         self.queues.expire(now, &mut self.stats);
+        self.duplicate.release(now);
         if let Some(d) = &mut self.data {
             self.stats.dropped += d.expire(now) as u64;
         }

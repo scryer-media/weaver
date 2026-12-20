@@ -1901,14 +1901,14 @@ const IDLE: [usize; 7] = {
             + tcp::CONTROL_BYTES
             + udp::HUB_BYTES
             + relay::CONTROL_BYTES
-            + relay::data::replay::ENDPOINT_BYTES
+            + relay::data::replay::KEY_BYTES
             + tunnels::INDEX_BYTES,
         udp::SOCKET_BYTES,
         0,
         0,
         0,
         directory::RESEED_BYTES + MIN_KNOWN * directory::ROW_BYTES,
-        relay::INDEX_BYTES + relay::data::replay::KEY_BYTES + relay::BUILDS_BYTES,
+        relay::INDEX_BYTES + 2 * relay::data::replay::KEY_BYTES,
     ]
 };
 

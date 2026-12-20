@@ -270,6 +270,7 @@ impl Active<'_> {
         [
             self.tunnels.next_expiry(),
             self.relay.next_deadline(),
+            self.endpoints.next_release(),
             (!self.relay.draining()).then_some(self.retry.at).flatten(),
             include_save.then(|| self.run.next_save()),
         ]
@@ -311,6 +312,7 @@ impl Active<'_> {
             ))
         });
         self.relay.tick(&mut self.tunnels, now);
+        self.endpoints.release(now);
         if include_save && now >= self.run.next_save() {
             *save = self
                 .run

@@ -217,7 +217,10 @@ async fn build_memory_follows_queued_and_checked_work_and_preserves_retries() {
             .unwrap()
     );
     assert!(l.relay.send(&l.env, &mut l.link).unwrap());
-    assert_eq!(budget.used(class), base);
+    // The recorded key allocated the build filter's first array.
+    let array = l.relay.duplicate.array_bytes();
+    assert!(array > 0);
+    assert_eq!(budget.used(class), base + array);
 }
 
 #[tokio::test]
@@ -502,5 +505,10 @@ async fn a_relay_whose_transits_expired_holds_its_idle_bytes_again() {
     l.sim.advance(LIFE);
     l.relay.tick(&mut l.pool, l.env.now());
     assert_eq!(l.relay.active(), 0);
+    // The build filter keeps its array until a window after it stopped.
+    while let Some(at) = l.relay.duplicate.next_release() {
+        l.sim.advance(at.saturating_duration_since(l.env.now()));
+        l.relay.tick(&mut l.pool, l.env.now());
+    }
     assert_eq!(used(), idle);
 }
