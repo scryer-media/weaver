@@ -1977,6 +1977,56 @@ async fn an_i2p_get_that_ends_short_is_told_by_the_part_it_ended_in() {
     ours.release_connects();
 }
 
+// A request the tracker never reads is still being written when the
+// header bound runs out: its end is told as the request's write.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_get_whose_request_is_never_read_runs_out_in_its_write() {
+    use crate::i2p::http::{I2pEndCause, I2pGetEnd, I2pPhase};
+    use crate::tracker::tracker_comms_http::I2P_HEADER_TIMEOUT;
+    let net = FakeI2p::default();
+    let (ours, theirs) = (net.endpoint(7), net.endpoint(9));
+    let tracker: Url = format!("http://{}/announce", theirs.hash().unwrap().b32_host())
+        .parse()
+        .unwrap();
+    // A request longer than the stream holds unread, within the longest
+    // target a request line may carry (65,534 bytes).
+    let query = format!("info_hash=%01&pad={}", "a".repeat(65_480));
+    let route = FakeRoute(Arc::clone(&ours));
+    let (resolver, reach) = (Counting::default(), reach_all());
+    let get = crate::tracker::tracker_comms_http::get(
+        &route,
+        &resolver,
+        &reach,
+        &tracker,
+        None,
+        crate::core::net::NamedBy::Torrent,
+        None,
+        &query,
+        "Test/1.0",
+        &crate::tracker::AnnounceShape::WEAVER,
+        false,
+        super::COMPLETION_TIMEOUT,
+        Caller::SHARED,
+    );
+    // The tracker takes the stream and reads nothing from it.
+    let (got, held) = tokio::join!(get, theirs.accept_at());
+    assert!(held.is_some());
+    let e = got.err().expect("the GET ended short");
+    let end = I2pGetEnd {
+        phase: I2pPhase::Send,
+        cause: I2pEndCause::RanOut,
+    };
+    assert_eq!(end_of(&e), end, "{e:#}");
+    assert_eq!(
+        super::AnnounceError::from(&e).kind,
+        AnnounceErrorKind::I2pGet(end)
+    );
+    let ran_out = e
+        .chain()
+        .find_map(|c| c.downcast_ref::<super::Unanswered>());
+    assert_eq!(ran_out.map(|u| u.0), Some(I2P_HEADER_TIMEOUT), "{e:#}");
+}
+
 // The line a GET on I2P that ended short logs names the tracker by its
 // scheme, host and port alone, and the part it ended in.
 #[tokio::test(start_paused = true)]
