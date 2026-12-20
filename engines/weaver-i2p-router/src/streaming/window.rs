@@ -58,6 +58,22 @@ const MAX_RTO: Duration = Duration::from_secs(45);
 /// ConnectionOptions.java:143). Every timeout moves the stream to its next
 /// path, where a longer wait buys nothing.
 pub(super) const MAX_BACKOFF: Duration = INITIAL_RTO;
+/// The repairs the timer sends unanswered: from its firing, or from the
+/// last ACK that took new data, whichever is later. The rest of the flight
+/// waits for that ACK or the next firing. Java sends up to 16 per firing
+/// (`MAX_RTX`, Connection.java:127,1536) and i2pd one
+/// (`m_NumPacketsToSend = 1`, Streaming.cpp:1828). Each repair is a garlic
+/// message and spends a tag the peer has not seen. Ten firings unanswered
+/// end the stream, so it sends at most 160 repairs into silence: half
+/// Java's 320-tag look-ahead (`MAX_RCV_WINDOW_ES`, RatchetSKM.java:1013),
+/// a fifth of i2pd's 800 (ECIESX25519AEADRatchetSession.h:41).
+const BURST: u8 = 16;
+/// Sends of one packet, and timer firings with no new data acknowledged,
+/// before the stream ends: i2pd's `MAX_NUM_RESEND_ATTEMPTS` (Streaming.h:59),
+/// which it counts per stream and clears on any ACK (Streaming.cpp:957).
+/// Java ends a stream past 8 sends of one packet (`DEFAULT_MAX_SENDS`,
+/// ConnectionOptions.java:134).
+const MAX_RESENDS: u8 = 10;
 /// The ACK delay assumed of a peer until one is seen on the stream: Java
 /// holds an unrequested ACK this long.
 const ASSUMED_ACK_WAIT: Duration = Duration::from_millis(500);
@@ -704,6 +720,20 @@ struct Recovery {
     lost: bool,
 }
 
+/// The retransmission timer's firings and the repairs they sent.
+#[derive(Clone, Copy, Default)]
+struct Timer {
+    // When the timer last fired. A packet sent since then that times out
+    // fires it again.
+    fired: Option<Instant>,
+    // The firing, or the later ACK that took new data, the count runs from.
+    since: Option<Instant>,
+    // Repairs sent on the timer since then.
+    sent: u8,
+    // Firings in a row with no new data acknowledged.
+    firings: u8,
+}
+
 /// How long the shortest round trip stays the floor for early ACKs.
 /// Tunnels on either side rotate within ten minutes; a slower minimum must
 /// not hold a stream's growth back once the peer has moved.
@@ -790,6 +820,7 @@ pub(super) struct SendWindow {
     fast_count: usize,
     lost: Bits,
     recovery: Option<Recovery>,
+    timer: Timer,
     newest: Option<Newest>,
     // When the next packet named missing passes its reordering window.
     reorder_due: Option<Instant>,
@@ -844,6 +875,7 @@ impl SendWindow {
             fast_count: 0,
             lost: Bits::default(),
             recovery: None,
+            timer: Timer::default(),
             newest: None,
             reorder_due: None,
             last_sent: None,
@@ -1306,6 +1338,11 @@ impl SendWindow {
         }
         if advanced {
             self.probed = None;
+            // An answer: the timer may send another burst, and the firings
+            // count again from none.
+            self.timer.since = Some(now);
+            self.timer.sent = 0;
+            self.timer.firings = 0;
         }
         if let Some(sample) = sample {
             self.sample(sample, now);
@@ -1339,6 +1376,7 @@ impl SendWindow {
             // the timeout replaces it. A repaired SYN has no unambiguous
             // RTT sample yet.
             self.recovery = None;
+            self.timer = Timer::default();
             if self.smoothed.is_none() {
                 self.rto = INITIAL_RTO;
             }
@@ -1397,6 +1435,7 @@ impl SendWindow {
     fn undo(&mut self, flight: Recovery, now: Instant) {
         self.undone = self.undone.wrapping_add(1);
         self.recovery = None;
+        self.timer = Timer::default();
         let rtt = self.min_rtt(now).or(self.smoothed).unwrap_or_default();
         self.observe_ack_wait(
             now.saturating_duration_since(flight.original)
@@ -1410,20 +1449,45 @@ impl SendWindow {
     }
 
     /// The retransmission timer runs from the oldest packet in flight, and
-    /// again from a tail probe.
+    /// again from a tail probe. Once a burst is spent it runs from the
+    /// burst's start.
     pub fn timeout_due(&self) -> Option<(u32, Instant)> {
         let seq = self.order[SENT].head?;
         let sent = self.slots.get(seq).unwrap().sent.expect("in flight");
-        let Some(flight) = self.recovery else {
-            let probe = self.probed.map_or(sent, |at| at + self.rto);
-            return Some((seq, (sent + self.rto).max(probe)));
+        let due = match self.recovery {
+            None => {
+                let probe = self.probed.map_or(sent, |at| at + self.rto);
+                (sent + self.rto).max(probe)
+            }
+            Some(flight) if sent < flight.started => sent + flight.prior_rto,
+            Some(_) => sent + self.rto,
         };
-        let delay = if sent < flight.started {
-            flight.prior_rto
-        } else {
-            self.rto
+        let due = match self.timer.since {
+            Some(since) if self.timer.sent >= BURST => due.max(since + self.rto),
+            _ => due,
         };
-        Some((seq, sent + delay))
+        Some((seq, due))
+    }
+
+    /// Count a repair sent on the timer. The first after a firing's burst
+    /// is spent, or for a packet sent since the timer last fired, fires it
+    /// again; ten firings with no new data acknowledged end the stream.
+    fn fire(&mut self, previous: Instant, now: Instant) -> Result<()> {
+        let timer = &mut self.timer;
+        if timer
+            .fired
+            .is_none_or(|at| previous >= at || timer.sent >= BURST)
+        {
+            if timer.firings == MAX_RESENDS {
+                return Err(Error::Timeout);
+            }
+            timer.firings += 1;
+            timer.fired = Some(now);
+            timer.since = Some(now);
+            timer.sent = 0;
+        }
+        timer.sent += 1;
+        Ok(())
     }
 
     /// One tail probe per flight: two smoothed round trips and the peer's
@@ -1563,9 +1627,15 @@ impl SendWindow {
             return Ok(None);
         };
         let sent = self.slots.get(seq).unwrap();
-        if sent.retries == 10 {
+        if sent.retries == MAX_RESENDS {
             return Err(Error::Timeout);
         }
+        // A local retry was counted when it was first handed out.
+        if cause == Cause::Timeout && sent.phase != Phase::Retry {
+            let previous = sent.sent.expect("in flight");
+            self.fire(previous, now)?;
+        }
+        let sent = self.slots.get(seq).unwrap();
         if sent.phase == Phase::Retry {
             self.requeue(seq);
         } else {
@@ -1636,12 +1706,14 @@ impl SendWindow {
     }
 
     // The path controller answers loss. The window only backs off its
-    // timer, once per flight, even when packets were sent slightly apart.
+    // timer, once per firing, even when packets were sent slightly apart.
+    // A firing after a spent burst may resend a packet of the old flight.
     fn repaired(&mut self, seq: u32, now: Instant, previous: Instant, fast: bool) {
+        let fired = self.timer.fired;
         let timeout = !fast
-            && self
-                .recovery
-                .is_none_or(|flight| previous >= flight.started);
+            && self.recovery.is_none_or(|flight| {
+                previous >= flight.started || fired.is_some_and(|at| at > flight.started)
+            });
         if timeout {
             self.recovery = Some(Recovery {
                 started: now,
@@ -2230,6 +2302,100 @@ mod tests {
         assert_eq!(slot(next), slot(seq));
         assert!(!tx.complete(seq, None));
         assert!(tx.complete(next, Some(due)));
+    }
+
+    // Hand out and send every repair due at `now`, in order.
+    fn resend_due(tx: &mut SendWindow, now: Instant) -> Vec<u32> {
+        let mut sent = Vec::new();
+        while let Some((seq, _)) = tx.retransmit_pending(now).unwrap() {
+            assert_eq!(tx.slots.get(seq).unwrap().cause, Some(Cause::Timeout));
+            assert!(tx.complete(seq, Some(now)));
+            sent.push(seq);
+        }
+        sent
+    }
+
+    #[test]
+    fn a_timer_firing_resends_one_burst_and_each_answer_lets_another_go() {
+        let mut tx = SendWindow::new();
+        let start = Instant::now();
+        for _ in 0..100 {
+            tx.remember(message(), start, false);
+        }
+        // No round trip yet, so the first expiry is the timer's.
+        let due = tx.deadline(start).unwrap();
+        assert_eq!(due, start + INITIAL_RTO);
+        assert_eq!(resend_due(&mut tx, due), (0..16).collect::<Vec<_>>());
+        assert_eq!(tx.signals.timeouts, 1);
+        // The rest of the flight waits for an answer or the next firing.
+        assert_eq!(tx.deadline(due), Some(due + tx.rto));
+
+        // An answer lets the next burst go at once, with no new backoff.
+        let answer = due + Duration::from_secs(1);
+        tx.acknowledge(&ack(0), answer).unwrap();
+        assert_eq!(resend_due(&mut tx, answer), (16..32).collect::<Vec<_>>());
+        assert_eq!(tx.signals.timeouts, 1);
+
+        // Unanswered, the timer fires again from the answer and backs off.
+        let next = answer + tx.rto;
+        assert_eq!(tx.deadline(answer), Some(next));
+        assert_eq!(resend_due(&mut tx, next), (32..48).collect::<Vec<_>>());
+        assert_eq!(tx.signals.timeouts, 2);
+    }
+
+    #[test]
+    fn a_stream_that_hears_nothing_sends_ten_bursts_and_ends() {
+        let mut tx = SendWindow::new();
+        let start = Instant::now();
+        for _ in 0..100 {
+            tx.remember(message(), start, false);
+        }
+        let mut now = start;
+        let (mut firings, mut repairs) = (0, 0);
+        let ended = 'run: loop {
+            now = tx.deadline(now).unwrap();
+            firings += 1;
+            loop {
+                match tx.retransmit_pending(now) {
+                    Ok(Some((seq, _))) => {
+                        assert!(tx.complete(seq, Some(now)));
+                        repairs += 1;
+                    }
+                    Ok(None) => break,
+                    Err(error) => break 'run error,
+                }
+            }
+        };
+        assert!(matches!(ended, Error::Timeout));
+        // The eleventh firing ends the stream, as a packet's eleventh send
+        // did when every firing resent the whole flight.
+        assert_eq!(firings, 11);
+        assert_eq!(tx.signals.timeouts, 10);
+        // At most `BURST` tags per firing go to a peer that reads nothing.
+        assert_eq!(repairs, 10 * usize::from(BURST));
+    }
+
+    #[test]
+    fn a_path_that_lost_one_packet_repairs_it_alone_at_each_expiry() {
+        let rtt = Duration::from_millis(200);
+        let (mut tx, sent) = measured(rtt);
+        for _ in 0..20 {
+            tx.remember(message(), sent, false);
+        }
+        // Everything but the last packet arrives.
+        tx.acknowledge(&ack(19), sent + rtt).unwrap();
+        let mut now = sent + rtt;
+        for cause in [Cause::TailProbe, Cause::Timeout] {
+            now = tx.deadline(now).unwrap();
+            assert_eq!(tx.repair(now).unwrap().cause, cause);
+            let (seq, _) = tx.retransmit_pending(now).unwrap().unwrap();
+            assert_eq!(seq, 20);
+            assert!(tx.complete(seq, Some(now)));
+            assert!(tx.retransmit_pending(now).unwrap().is_none());
+        }
+        assert_eq!(tx.signals.timeouts, 1);
+        tx.acknowledge(&ack(20), now + rtt).unwrap();
+        assert!(tx.empty());
     }
 
     #[test]
