@@ -112,10 +112,12 @@ const MAX_TUNNELS: u16 = 25_000;
 // Tunnel build options use decimal KB/s. Operator limits are in KiB/s.
 const BUILD_KB: u64 = 1000;
 const TRANSIT_BYTES: usize = 1536 + size_of::<data::Hop>();
-/// Each transit's share of the table and its expiry entry, with room for
-/// spare buckets and rehashing. Charged with the transit, so the index
-/// grows with the tunnels held; the table shrinks as they leave.
-const TRANSIT_INDEX: usize = 4 * (size_of::<(u32, Box<Transit>)>() + 1);
+/// Each transit's share of the table, of the tunnel pool's reserved ids
+/// and its expiry entry, with room for spare buckets and rehashing.
+/// Charged with the transit, so the indexes grow with the tunnels held;
+/// the tables shrink as they leave.
+const TRANSIT_INDEX: usize =
+    4 * (size_of::<(u32, Box<Transit>)>() + 1) + 4 * (size_of::<crate::tunnels::TunnelId>() + 1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {

@@ -22,7 +22,7 @@ use weaver_i2p_proto::noise::X25519;
 use crate::{
     Capabilities, Env, Family, Generation, HISTORY_PAGE, Identity, IdentityError, Page, Prune,
     ROUTER_INFO_MAX, RouterHash, RouterStore, StoreFault, UnixSeconds,
-    budget::{Budget, Charge, Class},
+    budget::{Budget, Charge, Class, Storage, ordered_bytes},
     directory::{self, Directory, MAX_AGE_SECS, Verified},
     worker::Workers,
 };
@@ -181,6 +181,9 @@ pub struct Running {
     last_save: Instant,
     pending: Option<Box<Pending>>,
     invalid: BTreeSet<RouterHash>,
+    // The Control bytes the rejected rows' set holds: they are routers the
+    // directory does not hold, so no row charge covers them.
+    invalid_bytes: Storage,
     restored: bool,
     _control: Charge,
 }
@@ -302,6 +305,7 @@ impl Recovery {
             last_save: env.now(),
             pending: None,
             invalid: BTreeSet::new(),
+            invalid_bytes: Storage::default(),
             restored: false,
             _control: control,
         })
@@ -510,7 +514,17 @@ impl Running {
                 // One checkpoint deletes the rejected rows. Past that bound
                 // they stay stored, are rejected again on the next restore,
                 // and age out with the prune.
-                if !dir.contains(&hash) && self.invalid.len() < crate::directory::CHECKPOINT_ROUTERS
+                // A row the set has no bytes for is left the same way.
+                if !dir.contains(&hash)
+                    && self.invalid.len() < crate::directory::CHECKPOINT_ROUTERS
+                    && self
+                        .invalid_bytes
+                        .settle(
+                            &self.shared.budget,
+                            Class::Control,
+                            ordered_bytes::<RouterHash>(self.invalid.len() + 1),
+                        )
+                        .is_ok()
                 {
                     self.invalid.insert(hash);
                 }
@@ -561,7 +575,7 @@ impl Running {
         };
         match scope {
             Clear::Routers => {
-                self.invalid.clear();
+                self.clear_invalid();
                 // A router's profile leaves with it.
                 dir.clear();
                 prune.routers_kept = 0;
@@ -717,6 +731,15 @@ impl Running {
         }
     }
 
+    // The rejected rows are deleted, or no longer to be: their set and its
+    // charge go.
+    fn clear_invalid(&mut self) {
+        self.invalid.clear();
+        let _ = self
+            .invalid_bytes
+            .settle(&self.shared.budget, Class::Control, 0);
+    }
+
     /// Writes every change, one bounded checkpoint at a time.
     async fn save(&mut self, dir: &mut Directory, ms: u64) -> Result<()> {
         while let Some((delta, _charge)) = self.snapshot(dir, ms)? {
@@ -724,7 +747,7 @@ impl Running {
             self.check()?;
             dir.saved();
             dir.profiles_saved();
-            self.invalid.clear();
+            self.clear_invalid();
         }
         Ok(())
     }
@@ -770,7 +793,7 @@ impl Save {
             return;
         }
         if saved {
-            run.invalid.clear();
+            run.clear_invalid();
         } else {
             dir.retry(
                 std::mem::take(&mut batch.routers),

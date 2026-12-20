@@ -17,6 +17,22 @@ fn pool() -> Pool {
     .unwrap()
 }
 
+// The reserved transit ids give their table back as the transits leave;
+// each id is charged with its transit, in the relay's TRANSIT_INDEX.
+#[test]
+fn reserved_transit_ids_give_their_table_back() {
+    let mut pool = pool();
+    let (local, generation) = (pool.local, pool.generation);
+    for n in 1..=1000 {
+        assert!(pool.reserve_transit(local, generation, n));
+    }
+    assert!(pool.transit.capacity() >= 1000);
+    for n in 1..=1000 {
+        pool.release_transit(n);
+    }
+    assert_eq!(pool.transit.capacity(), 0);
+}
+
 fn id(n: u32) -> TunnelId {
     TunnelId(NonZeroU32::new(n).unwrap())
 }
@@ -83,6 +99,27 @@ fn completed_messages_keep_credit_when_link_memory_is_full() {
     drop(joined);
     assert_eq!(budget.used(Class::Reassembly), 0);
     assert_eq!(pool.dropped_messages(), 0);
+}
+
+// Partial messages on many tunnels grow the reassembly tables; once they
+// expire, the tables give their room back and the charge is idle again.
+#[test]
+fn reassembly_tables_give_their_room_back_after_a_peak() {
+    let mut pool = pool();
+    let now = Instant::now();
+    for tunnel in 1..=100 {
+        let partial = pool
+            .fragments
+            .assemble(&pool.budget, id(tunnel), 0, now, first(7))
+            .unwrap();
+        assert!(partial.is_none());
+    }
+    assert!(pool.fragments.room().0 >= 100);
+    assert!(pool.budget.used(Class::Reassembly) > 0);
+    pool.expire(now + Duration::from_secs(8));
+    assert_eq!(pool.drops().get(DropReason::FragmentExpired), 100);
+    assert_eq!(pool.fragments.room(), (0, 0));
+    assert_eq!(pool.budget.used(Class::Reassembly), 0);
 }
 
 #[test]

@@ -44,6 +44,12 @@ struct Partial {
 }
 
 impl Reassembly {
+    /// The room the partial-message and per-tunnel tables hold.
+    #[cfg(test)]
+    pub fn room(&self) -> (usize, usize) {
+        (self.entries.capacity(), self.tunnels.capacity())
+    }
+
     pub fn next_expiry(&self) -> Option<Instant> {
         self.head.map(|id| self.entries[&id].until)
     }
@@ -65,6 +71,10 @@ impl Reassembly {
         if ids.is_empty() {
             self.tunnels.remove(&id.0);
         }
+        // Each partial's charge covers its slots up to four times over;
+        // the tables give back their room after a peak.
+        self.entries.shrink();
+        self.tunnels.shrink();
         if let Some(prev) = part.prev {
             self.entries.get_mut(&prev).unwrap().next = part.next;
         } else {

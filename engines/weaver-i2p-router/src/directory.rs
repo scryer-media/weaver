@@ -1405,6 +1405,8 @@ impl Records {
         for tier in &mut self.tiers {
             tier.truncate(len);
         }
+        self.oldest.truncate(len);
+        self.current.truncate(len);
         self.live.shrink_to(len);
         self.slots.shrink_to(len);
         let keep = len.next_multiple_of(ROW_STEP).saturating_sub(self.reserved);

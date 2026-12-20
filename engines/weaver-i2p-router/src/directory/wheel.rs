@@ -57,6 +57,14 @@ impl Wheel {
         *self = Self::default();
     }
 
+    /// Gives back the place column past `slots`, none of which is in the
+    /// wheel: the directory gave those rows' charge back.
+    pub(crate) fn truncate(&mut self, slots: usize) {
+        debug_assert!(self.at.iter().skip(slots).all(|&at| at == NOWHERE));
+        self.at.truncate(slots);
+        self.at.shrink_to(slots);
+    }
+
     /// Adds `slot`, whose key must not change until it is removed.
     pub(crate) fn insert(&mut self, keys: Keys<'_>, slot: u32) {
         let i = slot as usize;
@@ -99,6 +107,8 @@ impl Wheel {
         }
         if bucket.slots.is_empty() {
             self.hours.remove(&hour);
+        } else if bucket.slots.len() * 4 <= bucket.slots.capacity() {
+            bucket.slots.shrink_to_fit();
         }
         self.len -= 1;
         true
@@ -165,6 +175,33 @@ mod tests {
     use crate::{Env, sim::Simulation};
     use std::collections::BTreeSet;
     use std::time::UNIX_EPOCH;
+
+    // Filled and drained, the wheel's buckets go and its place column
+    // gives its room back once the rows past the live ones are given back.
+    #[test]
+    fn a_drained_wheel_gives_its_room_back() {
+        let n = 4_096u32;
+        let published: Vec<u64> = (0..u64::from(n)).map(|i| i % 4 * HOUR_MS).collect();
+        let hash: Vec<RouterHash> = (0..n)
+            .map(|i| RouterHash::new([u8::try_from(i % 251).unwrap(); 32]))
+            .collect();
+        let keys = Keys {
+            published: &published,
+            hash: &hash,
+        };
+        let mut wheel = Wheel::default();
+        for slot in 0..n {
+            wheel.insert(keys, slot);
+        }
+        assert!(wheel.at.capacity() >= n as usize);
+        for slot in 0..n {
+            assert!(wheel.remove(keys, slot));
+        }
+        assert_eq!(wheel.len(), 0);
+        assert!(wheel.hours.is_empty());
+        wheel.truncate(0);
+        assert_eq!(wheel.at.capacity(), 0);
+    }
 
     #[test]
     fn the_wheel_orders_slots_as_an_ordered_set_of_their_keys_would() {

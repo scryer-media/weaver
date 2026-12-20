@@ -12,7 +12,7 @@ use crate::driver::metrics::Discard;
 use crate::events::{Event, Garlic, Outbox, SessionPhase, Side, Stall};
 use crate::{
     DestHash, Env,
-    budget::{Budget, Charge, Class},
+    budget::{Budget, Charge, Class, Shrink, Storage},
 };
 use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -65,6 +65,8 @@ type Rank = (bool, bool, u64);
 // A tag and its u32 owner use twelve bytes plus a hash table control byte,
 // with table growth and up to twice the live set before shrinking.
 const TAG_BYTES: usize = 40;
+// What one owner slot of an ended session holds, with its free index.
+const HOLE_BYTES: usize = size_of::<Option<Slot>>() + size_of::<u32>();
 // A session's entries in the peer, owner, expiry and eviction indexes, and
 // its update queue.
 const INDEX_BYTES: usize = size_of::<State>() + size_of::<Slot>() * 8 + 512;
@@ -101,6 +103,9 @@ pub(super) struct Crypto {
     // Each session's slot in the tag index, reused once it ends.
     owners: Vec<Option<Slot>>,
     free: Vec<u32>,
+    // The Sessions bytes for the owner slots of ended sessions, which no
+    // session's own charge covers.
+    holes: Storage,
     // Bytes all sessions, the opening buckets and the replay filter hold,
     // and the Sessions charge for what the allowances do not cover.
     held: usize,
@@ -314,6 +319,7 @@ impl Crypto {
             budget,
             tags: HashMap::new(),
             owners: Vec::new(),
+            holes: Storage::default(),
             free: Vec::new(),
             held: 0,
             extra: None,
@@ -631,6 +637,7 @@ impl Crypto {
         *entry.get_mut() -= 1;
         if *entry.get() == 0 {
             entry.remove();
+            self.promises.shrink();
             if !self.committed(&peer) {
                 self.uncount(&peer);
                 self.back_promises();
@@ -847,7 +854,7 @@ impl Crypto {
     /// eviction orders until `unpin`.
     pub(super) fn pin(&mut self, peer: DestHash) {
         let committed = self.committed(&peer);
-        if !self.cache.pin(peer) {
+        if !self.cache.pin(&self.budget, peer) {
             return;
         }
         if !committed {
@@ -865,7 +872,7 @@ impl Crypto {
 
     /// The peer's last live stream ended.
     pub(super) fn unpin(&mut self, peer: DestHash) {
-        if !self.cache.unpin(peer) {
+        if !self.cache.unpin(&self.budget, peer) {
             return;
         }
         if !self.committed(&peer) {
@@ -901,7 +908,24 @@ impl Crypto {
             self.peers.shrink_to_fit();
             self.by_peer.shrink_to_fit();
             self.previous.shrink_to_fit();
+            // Owner slots past the last live one go, with their free index.
+            while self.owners.last().is_some_and(Option::is_none) {
+                self.owners.pop();
+            }
+            let live = self.owners.len();
+            self.free.retain(|&owner| (owner as usize) < live);
+            self.owners.shrink_to_fit();
+            self.free.shrink_to_fit();
         }
+        self.settle_holes();
+    }
+
+    // Charge the owner slots of ended sessions. A slot is never refused for
+    // want of bytes: a refused charge stays as it was, and the slots go at
+    // the next halving or to the next session.
+    fn settle_holes(&mut self) {
+        let want = self.free.len() * HOLE_BYTES;
+        let _ = self.holes.settle(&self.budget, Class::Sessions, want);
     }
 
     // Replacing a chain reuses its reservation without releasing it to a
@@ -1122,6 +1146,7 @@ impl Crypto {
             (self.owners.len() - 1) as u32
         });
         self.owners[owner as usize] = Some(slot);
+        self.settle_holes();
         if let Phase::Opening(init) = &phase {
             for tag in init.tags() {
                 self.tags.insert(tag, owner);
@@ -1210,19 +1235,21 @@ impl Crypto {
         for change in session.changes() {
             match change {
                 TagChange::Add(tag) => {
-                    if *self.tags.entry(tag).or_insert(owner) != owner {
-                        conflict = true;
-                        break;
-                    }
+                    conflict |= *self.tags.entry(tag).or_insert(owner) != owner;
                 }
                 TagChange::Remove(tag) => {
-                    self.tags.remove(&tag);
+                    if let std::collections::hash_map::Entry::Occupied(entry) = self.tags.entry(tag)
+                        && *entry.get() == owner
+                    {
+                        entry.remove();
+                    }
                 }
                 TagChange::Reset => self.tags.retain(|_, p| *p != owner),
             }
         }
+        // Every change is applied, so the index holds only the tags the
+        // session's windows hold: ending it forgets them by its own list.
         if conflict {
-            self.tags.retain(|_, p| *p != owner);
             self.garlic(Garlic::Exhausted);
             self.remove(peer);
             return Err(Error::Unreachable);
@@ -2025,15 +2052,22 @@ mod tests {
         assert!(busy.primary(remote.keys.hash).is_some());
         assert!(busy.tags.capacity() < peak);
         assert_eq!(busy.extra_bytes(), busy.held);
+        assert_eq!(busy.holes.bytes(), busy.free.len() * HOLE_BYTES);
         let others_held: usize = others.iter().map(|o| o.extra_bytes()).sum();
-        assert_eq!(budget.used(Class::Sessions), busy.held + others_held);
+        let holes = busy.holes.bytes();
+        assert_eq!(
+            budget.used(Class::Sessions),
+            busy.held + holes + others_held
+        );
         busy.expire(NOW + 601);
         assert_eq!(busy.deadline(), None);
         assert_eq!(busy.held, 0);
         assert_eq!(busy.tags.capacity(), 0);
         assert_eq!(busy.peers.capacity(), 0);
         assert_eq!(busy.by_peer.capacity(), 0);
-        assert!(busy.owners.iter().all(Option::is_none));
+        assert_eq!(busy.owners.capacity(), 0);
+        assert_eq!(busy.free.capacity(), 0);
+        assert_eq!(busy.holes.bytes(), 0);
         assert!(busy.lru.is_empty() && busy.timers.is_empty());
         drop((busy, others));
         assert_eq!(budget.used(Class::Sessions), 0);
@@ -2312,6 +2346,40 @@ mod tests {
         assert_eq!(waited, 1);
         drop(pressure);
         assert_eq!(weight(&busy.peers[&slot].phase), SESSION_CEILING);
+    }
+
+    // A new tag that collides with another session's ends its session by
+    // its own tag list: the index keeps the other owner's tag and holds
+    // none of the ended session's.
+    #[test]
+    fn a_tag_conflict_ends_the_session_and_leaves_none_of_its_tags() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(53);
+        let mut busy = party(&mut env, 1);
+        let mut other = party(&mut env, 2);
+        let mut third = party(&mut env, 3);
+        establish(&mut env, &mut busy, &mut other);
+        establish(&mut env, &mut busy, &mut third);
+        let peer = other.keys.hash;
+        let owner = busy.peers[&busy.primary(peer).unwrap()].owner;
+        let rival = busy.peers[&busy.primary(third.keys.hash).unwrap()].owner;
+        // The peer's next messages carry the tags `busy` adds as it reads.
+        let sent: Vec<Delivery> = (0..64)
+            .map(|_| other.send(&mut env, busy.keys.hash, None, NOW).unwrap())
+            .collect();
+        let tag_of = |m: &Delivery| -> [u8; 8] { parse(m).payload[4..12].try_into().unwrap() };
+        let tag = sent
+            .iter()
+            .map(tag_of)
+            .find(|tag| !busy.tags.contains_key(tag))
+            .unwrap();
+        busy.tags.insert(tag, rival);
+        let ended = sent
+            .iter()
+            .position(|m| busy.receive(parse(m), NOW).is_err());
+        assert!(ended.is_some());
+        assert_eq!(busy.primary(peer), None);
+        assert_eq!(busy.tags.get(&tag), Some(&rival));
+        assert!(busy.tags.values().all(|&p| p != owner));
     }
 
     // Take every free general Sessions byte.

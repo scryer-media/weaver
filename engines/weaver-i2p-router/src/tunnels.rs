@@ -352,6 +352,7 @@ impl Pool {
     pub(crate) fn release_transit(&mut self, id: u32) {
         if let Some(n) = NonZeroU32::new(id) {
             self.transit.remove(&TunnelId(n));
+            self.transit.shrink();
         }
     }
 

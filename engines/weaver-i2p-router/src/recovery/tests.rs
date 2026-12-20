@@ -433,6 +433,37 @@ fn key(id: usize) -> RouterHash {
     RouterHash::new(hash)
 }
 
+// Rows the restore rejects are charged to Control until the checkpoint
+// that deletes them, then given back.
+#[tokio::test]
+async fn rejected_restore_rows_are_charged_until_their_delete_is_saved() {
+    let mut lab = Lab::new();
+    {
+        let mut db = lab.db.0.lock().unwrap();
+        for id in 0..300 {
+            let hash = key(id);
+            db.routers.insert(
+                hash,
+                StoredRouter {
+                    hash,
+                    info: RouterInfoBytes::new(Bytes::from_static(b"bad")).unwrap(),
+                    format_version: 1,
+                    published_at: UnixSeconds(NOW),
+                },
+            );
+        }
+    }
+    let mut run = lab.start(false).await.unwrap();
+    run.restore(&mut lab.dir, &lab.env).await.unwrap();
+    assert_eq!(run.invalid.len(), 300);
+    assert_eq!(run.invalid_bytes.bytes(), ordered_bytes::<RouterHash>(300));
+    lab.sim.advance(SAVE_INTERVAL);
+    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
+    assert!(run.invalid.is_empty());
+    assert_eq!(run.invalid_bytes.bytes(), 0);
+    assert!(lab.db.0.lock().unwrap().routers.is_empty());
+}
+
 #[tokio::test]
 async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() {
     let budget = Budget::configured(64).unwrap();

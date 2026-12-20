@@ -8,7 +8,7 @@
 use super::{Error, Refusal, Result, Unreached};
 use crate::{
     DestHash, Env,
-    budget::{Budget, Charge, Class},
+    budget::{Budget, Charge, Class, Shrink, Storage, table_bytes},
 };
 use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -298,6 +298,8 @@ pub(super) struct Cache {
     order: BTreeSet<((bool, u64), DestHash)>,
     expiry: BTreeSet<(u32, DestHash)>,
     pinned: HashSet<DestHash>,
+    // The Directory bytes the pinned set's table holds.
+    pins: Storage,
     tick: u64,
 }
 
@@ -309,6 +311,7 @@ impl Cache {
             order: BTreeSet::new(),
             expiry: BTreeSet::new(),
             pinned: HashSet::new(),
+            pins: Storage::default(),
             tick: 0,
         }
     }
@@ -327,10 +330,11 @@ impl Cache {
 
     /// The peer has a live stream: its row leaves the eviction order.
     /// False when it was pinned already.
-    pub fn pin(&mut self, hash: DestHash) -> bool {
+    pub fn pin(&mut self, budget: &Budget, hash: DestHash) -> bool {
         if !self.pinned.insert(hash) {
             return false;
         }
+        self.settle_pins(budget);
         if let Some(peer) = self.rows.get(&hash) {
             self.order.remove(&(peer.rank(), hash));
         }
@@ -338,14 +342,23 @@ impl Cache {
     }
 
     /// The peer's last live stream ended. False when it was not pinned.
-    pub fn unpin(&mut self, hash: DestHash) -> bool {
+    pub fn unpin(&mut self, budget: &Budget, hash: DestHash) -> bool {
         if !self.pinned.remove(&hash) {
             return false;
         }
+        self.pinned.shrink();
+        self.settle_pins(budget);
         if let Some(peer) = self.rows.get(&hash) {
             self.order.insert((peer.rank(), hash));
         }
         true
+    }
+
+    // Charge the pinned set's table. A pin is never refused for want of
+    // bytes: a refused charge stays as it was until the set changes again.
+    fn settle_pins(&mut self, budget: &Budget) {
+        let want = table_bytes::<DestHash>(self.pinned.capacity());
+        let _ = self.pins.settle(budget, Class::Directory, want);
     }
 
     pub fn deadline(&self) -> Option<u32> {
@@ -746,7 +759,7 @@ fn an_address_holds_its_share_of_peer_records_and_keeps_pinned_ones() {
     assert!(cache.get(held[0], now).is_none());
     held[0] = record.hash();
     for &peer in &held {
-        assert!(cache.pin(peer));
+        assert!(cache.pin(&budget, peer));
     }
     let used = budget.used(Class::Directory);
     let wire = signed(&mut env, now, 1);
@@ -759,13 +772,36 @@ fn an_address_holds_its_share_of_peer_records_and_keeps_pinned_ones() {
     assert_eq!(cache.rows.len(), limit);
     assert!(held.iter().all(|&peer| cache.get(peer, now).is_some()));
     // At its last stream's end a row may leave for room again.
-    assert!(cache.unpin(held[1]));
+    assert!(cache.unpin(&budget, held[1]));
     cache.learn(&budget, &record, now, true).unwrap();
     assert!(cache.get(held[1], now).is_none());
     // A pinned row still leaves when its leases end.
     cache.expire(now + 600);
     assert!(cache.rows.is_empty());
     drop(address);
+}
+
+// The pinned set's table is charged to Directory as it grows, and given
+// back as its peers' last streams end.
+#[test]
+fn the_pinned_set_is_charged_and_given_back() {
+    let budget = Budget::configured(64).unwrap();
+    let idle = budget.used(Class::Directory);
+    let mut cache = Cache::new();
+    let peers: Vec<DestHash> = (0..=255).map(|n| DestHash::new([n; 32])).collect();
+    for &peer in &peers {
+        assert!(cache.pin(&budget, peer));
+    }
+    let held = table_bytes::<DestHash>(cache.pinned.capacity());
+    assert!(held > 0);
+    assert_eq!(cache.pins.bytes(), held);
+    assert_eq!(budget.used(Class::Directory), idle + held);
+    for &peer in &peers {
+        assert!(cache.unpin(&budget, peer));
+    }
+    assert_eq!(cache.pinned.capacity(), 0);
+    assert_eq!(cache.pins.bytes(), 0);
+    assert_eq!(budget.used(Class::Directory), idle);
 }
 
 // A row is charged what it holds, not the largest record's charge.
@@ -823,7 +859,7 @@ fn a_refused_replacement_keeps_the_row_it_would_replace() {
         let hash = old.hash();
         cache.learn(&budget, &old, now, true).unwrap();
         if pinned {
-            assert!(cache.pin(hash));
+            assert!(cache.pin(&budget, hash));
         }
         let newer = keys.sign(&leases(8, now + 700), now + 1).unwrap();
         let newer = lease::LeaseSet::parse(&newer).unwrap().verify(now).unwrap();
@@ -844,6 +880,9 @@ fn a_refused_replacement_keeps_the_row_it_would_replace() {
         let row = cache.get(hash, now).unwrap();
         assert_eq!((row.published, row.expires), (now + 1, now + 700));
         assert_eq!(cache.rows.len(), 1);
-        assert_eq!(budget.used(Class::Directory), Peer::held(&newer));
+        assert_eq!(
+            budget.used(Class::Directory),
+            Peer::held(&newer) + cache.pins.bytes()
+        );
     }
 }

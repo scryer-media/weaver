@@ -745,10 +745,16 @@ impl Links {
     pub fn udp_port(&self, session: Session) -> Option<Port> {
         self.udp.get(&session).map(|(port, _)| port.clone())
     }
+    /// The hub can take `session`'s frames again. A session is in the
+    /// ready queue at most once: one already scheduled is left as it is.
     pub fn writable(&self, session: Session) {
-        if self.udp.contains_key(&session)
+        if let Some((port, _)) = self.udp.get(&session)
+            && let Ok(mut q) = port.locked()
+            && !q.scheduled
+            && q.lanes.iter().any(|lane| !lane.is_empty())
             && let Ok(mut ready) = self.ready.lock()
         {
+            q.scheduled = true;
             ready.push_back(session);
         }
     }
@@ -831,7 +837,11 @@ impl Links {
             match link.queue_frame(env, &frame.bytes, priority, reserved) {
                 Ok(()) => {}
                 Err(udp::Error::Data(udp::data::Error::Full)) if !priority.relayed() => {
-                    port.locked().ok()?.lanes[i].push_front(frame);
+                    // Out of the queue until the hub calls it writable.
+                    let mut q = port.locked().ok()?;
+                    q.lanes[i].push_front(frame);
+                    q.scheduled = false;
+                    drop(q);
                     net.hub.wait_writable(id);
                     continue;
                 }
@@ -909,6 +919,40 @@ fn udp_handoff_under_pressure_keeps_local_data_until_ack() {
         drop((tx, port, pressure));
         assert_eq!(budget.used(class), 0);
     }
+}
+
+// However often the hub calls a session writable, it sits in the ready
+// queue once, and only with frames to send.
+#[test]
+fn a_writable_session_is_queued_once() {
+    let budget = Budget::configured(64).unwrap();
+    let mut links = Links::default();
+    let session = (Family::V4, 1);
+    let port = Port {
+        peer: RouterHash::new([1; 32]),
+        generation: Generation(1),
+        priority: Priority::Own,
+        queues: Arc::new(Mutex::new(Queues::new(budget.clone()).unwrap())),
+        wake: Arc::default(),
+        udp: Some(session),
+        ready: Some(links.ready.clone()),
+    };
+    links.udp.insert(session, (port.clone(), 0));
+    let queued = |links: &Links| links.ready.lock().unwrap().len();
+    links.writable(session);
+    assert_eq!(queued(&links), 0);
+    let wire = Bytes::from_static(b"frame");
+    port.push(wire.len(), wire.clone()).unwrap();
+    assert_eq!(queued(&links), 1);
+    links.writable(session);
+    links.writable(session);
+    assert_eq!(queued(&links), 1);
+    // Out of the queue while the hub had no room: queued again once.
+    links.ready.lock().unwrap().clear();
+    port.locked().unwrap().scheduled = false;
+    links.writable(session);
+    links.writable(session);
+    assert_eq!(queued(&links), 1);
 }
 
 #[test]
