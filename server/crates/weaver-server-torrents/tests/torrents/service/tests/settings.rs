@@ -1356,7 +1356,8 @@ async fn webrtc_changes_reach_running_sessions_and_match_analysis_rules() {
     };
     let matched = report("TRACKER.test");
     let other = report("other.invalid");
-    assert!(!rig.service.analysis_webrtc(&other));
+    // WebRTC is on by default.
+    assert!(rig.service.analysis_webrtc(&other));
     rig.db
         .insert_tracker_rule(
             &TrackerRule {
@@ -1370,8 +1371,8 @@ async fn webrtc_changes_reach_running_sessions_and_match_analysis_rules() {
         .unwrap();
     rig.service.reload_tracker_rules().await.unwrap();
     let mut previous = session_of(&rig.service, job).await;
-    assert!(previous.webrtc_metrics().is_empty());
-    for (enabled, server) in [(true, ""), (true, "127.0.0.1:3478"), (false, "")] {
+    assert!(!previous.webrtc_metrics().is_empty());
+    for (enabled, server) in [(false, ""), (true, ""), (true, "127.0.0.1:3478")] {
         let mut settings = rig.service.settings();
         settings.torrent.webrtc = enabled;
         settings.torrent.stun_server = server.into();

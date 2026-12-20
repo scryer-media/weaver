@@ -2136,7 +2136,8 @@ fn the_built_session_options_carry_the_configured_values() {
         IpFilter::default(),
         &IDENTITY.identity(),
     );
-    assert!(!defaults.webrtc);
+    // WebRTC peers are on by default.
+    assert!(defaults.webrtc);
     // Changing the STUN endpoint only requires reopening an enabled session.
     let env = env(dir.path());
     let shape = leg(LegKind::System).shape;
@@ -2878,6 +2879,9 @@ async fn a_closed_route_lets_go_of_its_dht_socket_before_it_opens_again() {
     let after = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
     assert!(after.get_dht().is_some());
     assert_eq!(*log.lock().unwrap(), ["bound", "dropped", "bound"]);
+    // With WebRTC on, its endpoint shares the DHT socket and lives as long
+    // as the session: the stopped session's socket goes with its last handle.
+    drop(after);
     sessions.stop_all().await;
     assert_eq!(
         *log.lock().unwrap(),
