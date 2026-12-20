@@ -789,6 +789,8 @@ mod tests {
             .await
             .unwrap();
         let dht = Arc::clone(session.connector.i2p().unwrap().dht());
+        // No node runs yet: nothing to count.
+        assert_eq!(session.i2p_dht_counted(), None);
         let info_hash = crate::dht::Id20::new([1; 20]);
         let identity = session.identity().clone();
         let mut peers = super::after_trackers(
@@ -846,6 +848,17 @@ mod tests {
                 noseed: false
             }
         );
+        // The session reads the running node's counts: two queries asked,
+        // the first answered, finding one peer, with nothing announced. A
+        // lookup that began before the node was entered asked no one, so
+        // two or three began.
+        use crate::session_stats::dht::DhtQuery;
+        let counted = session.i2p_dht_counted().unwrap();
+        assert!(counted.lookups >= 2, "{counted:?}");
+        assert_eq!(counted.peers_found, 1);
+        assert_eq!(counted.sent[DhtQuery::GetPeers as usize], 2);
+        assert_eq!(counted.answered[DhtQuery::GetPeers as usize], 1);
+        assert_eq!(counted.sent[DhtQuery::AnnouncePeer as usize], 0);
         task.abort();
         drop(node);
         session.stop().await;

@@ -1081,6 +1081,12 @@ impl Session {
         self.dht.as_ref()
     }
 
+    /// What the I2P DHT node on the session's leg counted since it started;
+    /// none while no node runs there.
+    pub fn i2p_dht_counted(&self) -> Option<crate::session_stats::i2p_dht::I2pDhtSnapshot> {
+        Some(self.connector.i2p()?.dht().running()?.counted())
+    }
+
     /// Resolves once [`Session::stop`] has stopped the session's swarm: its
     /// listeners, DHT and local discovery are gone, and its DHT has written
     /// its table for the last time. Never before the stop begins. The

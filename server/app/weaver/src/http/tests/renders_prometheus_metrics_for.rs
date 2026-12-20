@@ -1657,6 +1657,16 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
             r#"weaver_torrent_dht_datagrams_ignored_total{{{ROUTE},reason="source_limit"}} 83"#
         ),
         format!("weaver_torrent_dht_peers_found_total{{{ROUTE}}} 84"),
+        format!("weaver_torrent_i2p_dht_nodes{{{ROUTE}}} 12"),
+        format!(r#"weaver_torrent_i2p_dht_queries_sent_total{{{ROUTE},type="get_peers"}} 15"#),
+        format!(r#"weaver_torrent_i2p_dht_queries_answered_total{{{ROUTE},type="ping"}} 16"#),
+        format!(
+            r#"weaver_torrent_i2p_dht_queries_received_total{{{ROUTE},type="announce_peer"}} 17"#
+        ),
+        format!(r#"weaver_torrent_i2p_dht_dropped_total{{{ROUTE},reason="raw_query"}} 18"#),
+        format!(r#"weaver_torrent_i2p_dht_dropped_total{{{ROUTE},reason="taken"}} 0"#),
+        format!("weaver_torrent_i2p_dht_lookups_total{{{ROUTE}}} 13"),
+        format!("weaver_torrent_i2p_dht_peers_found_total{{{ROUTE}}} 14"),
         format!(
             r#"weaver_torrent_incoming_connections_total{{{ROUTE},transport="tcp",result="accepted"}} 85"#
         ),
@@ -1728,6 +1738,8 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         format!("weaver_torrent_utp_packets_lost_total{{{HELD}}}"),
         format!("weaver_torrent_dht_nodes{{{HELD}"),
         format!("weaver_torrent_dht_outstanding_requests{{{HELD}}}"),
+        format!("weaver_torrent_i2p_dht_nodes{{{HELD}"),
+        format!("weaver_torrent_i2p_dht_queries_sent_total{{{HELD}"),
         format!("weaver_torrent_peer_messages_total{{{HELD}"),
         format!("weaver_torrent_peer_disconnects_total{{{HELD}"),
         format!("weaver_torrent_session_connected_seeders{{{HELD}}}"),

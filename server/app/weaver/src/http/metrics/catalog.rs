@@ -916,6 +916,21 @@ metric_families! {
         "Datagrams that reached the DHT node and were not acted on, by reason: malformed, filtered (the IP filter blocks the source), source_limit (the source sends too many), unmatched (a reply to no waiting query; one whose transaction id is not ours in shape is malformed) or no_budget (a query that came while the node's send budget was spent).");
     TORRENT_DHT_PEERS_FOUND = ("weaver_torrent_dht_peers_found_total", Counter,
         ["route"], "Peers the replies to the node's searches named since it started, repeats included.");
+    TORRENT_I2P_DHT_NODES = ("weaver_torrent_i2p_dht_nodes", Gauge, ["route"],
+        "Nodes in the routing table of the I2P DHT node on the route's I2P leg; absent while no node runs there.");
+    TORRENT_I2P_DHT_QUERIES_SENT = ("weaver_torrent_i2p_dht_queries_sent_total", Counter,
+        ["route", "type"], "I2P DHT queries the node sent since it started, by what they ask. Absent while no node runs.");
+    TORRENT_I2P_DHT_QUERIES_ANSWERED = ("weaver_torrent_i2p_dht_queries_answered_total", Counter,
+        ["route", "type"], "I2P DHT queries the node sent that were answered since it started, by what they ask.");
+    TORRENT_I2P_DHT_QUERIES_RECEIVED = ("weaver_torrent_i2p_dht_queries_received_total", Counter,
+        ["route", "type"], "I2P DHT queries other nodes asked the node since it started, by what they ask.");
+    TORRENT_I2P_DHT_DROPPED = ("weaver_torrent_i2p_dht_dropped_total", Counter,
+        ["route", "reason"],
+        "Datagrams the I2P DHT node did not act on and replies it did not send, by reason: limited (the sender sends too many), unreadable, raw_query (a query other than an announce that came raw), repliable_reply (a reply that came repliable), unbound (a sender id its destination may not hold), unmatched (a reply to no waiting query), wrong_node, unknown_token, backlog (more datagrams waited than the node reads behind), quota (the reply budget was spent), random (the system's random source failed) or taken (every draw gave an id in use).");
+    TORRENT_I2P_DHT_LOOKUPS = ("weaver_torrent_i2p_dht_lookups_total", Counter, ["route"],
+        "Torrent lookups the I2P DHT node began since it started.");
+    TORRENT_I2P_DHT_PEERS_FOUND = ("weaver_torrent_i2p_dht_peers_found_total", Counter, ["route"],
+        "Peers the I2P DHT node's lookups found since it started.");
     TORRENT_INCOMING_CONNECTIONS = ("weaver_torrent_incoming_connections_total", Counter,
         ["route", "transport", "result"],
         "Connections peers opened to the session since it opened, by transport and how each ended its way in: accepted, or the reason it was turned away (session_limit, filtered, family, banned, privileged_port, tls, encryption, handshake, unknown_torrent, ourselves, not_allowed, not_live, already_connected, torrent_limit, not_wanted, error). One still in its handshake is not counted yet.");

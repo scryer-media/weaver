@@ -196,7 +196,6 @@ enum Command {
 pub(crate) struct NodeHandle {
     commands: mpsc::Sender<Command>,
     queue: Arc<Queue>,
-    #[cfg(test)]
     counters: Arc<Counters>,
     own: CompactNode,
     _stop: DropGuard,
@@ -240,9 +239,14 @@ impl NodeHandle {
         let _ = self.commands.try_send(Command::Ping { hash, port });
     }
 
+    /// What the node counted since it started.
+    pub(crate) fn counted(&self) -> crate::session_stats::i2p_dht::I2pDhtSnapshot {
+        self.counters.snapshot()
+    }
+
     #[cfg(test)]
     pub(crate) fn stats(&self) -> Stats {
-        self.counters.stats()
+        self.counters.snapshot()
     }
 
     /// The node's counts once `done` holds of them.
@@ -332,7 +336,6 @@ pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) 
     NodeHandle {
         commands: commands_tx,
         queue,
-        #[cfg(test)]
         counters,
         own,
         _stop: stop.drop_guard(),

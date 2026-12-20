@@ -11,6 +11,7 @@
 // names a tracker, a peer or a torrent.
 
 use weaver_server_core::torrents::metrics::dht::{DhtIgnored, DhtQuery, DhtQueryEnd};
+use weaver_server_core::torrents::metrics::i2p_dht::{I2pDhtDropped, I2pDhtSnapshot};
 use weaver_server_core::torrents::metrics::incoming::{
     Already, EncryptionEnd, FromAddress, Held, IncomingEnd, PortOrder,
 };
@@ -165,6 +166,7 @@ pub(super) fn render(out: &mut Encoder, routes: &[SessionSeries]) {
         }
     }
     dht(out, routes);
+    i2p_dht(out, routes);
     incoming(out, routes);
     web_seeds(out, routes);
     network(out, routes);
@@ -403,6 +405,64 @@ fn dht(out: &mut Encoder, routes: &[SessionSeries]) {
             &f::TORRENT_DHT_PEERS_FOUND,
             &[("route", session.route.as_str())],
             session.dht_counts.peers_found,
+        );
+    }
+}
+
+// The I2P DHT node on each open route's I2P leg, while one runs there.
+fn i2p_dht(out: &mut Encoder, routes: &[SessionSeries]) {
+    let running = || {
+        routes
+            .iter()
+            .filter(|session| session.open)
+            .filter_map(|session| Some((session.route.as_str(), session.i2p_dht.as_ref()?)))
+    };
+    for (route, counts) in running() {
+        out.sample(&f::TORRENT_I2P_DHT_NODES, &[("route", route)], counts.nodes);
+    }
+    type ByQuery = fn(&I2pDhtSnapshot) -> &[u64; DhtQuery::COUNT];
+    let by_query: [(_, ByQuery); 3] = [
+        (&f::TORRENT_I2P_DHT_QUERIES_SENT, |counts| &counts.sent),
+        (&f::TORRENT_I2P_DHT_QUERIES_ANSWERED, |counts| {
+            &counts.answered
+        }),
+        (&f::TORRENT_I2P_DHT_QUERIES_RECEIVED, |counts| {
+            &counts.received
+        }),
+    ];
+    for (family, read) in by_query {
+        for (route, counts) in running() {
+            let by_query = read(counts);
+            for query in DhtQuery::ALL {
+                out.sample(
+                    family,
+                    &[("route", route), ("type", query.as_str())],
+                    by_query[*query as usize],
+                );
+            }
+        }
+    }
+    for (route, counts) in running() {
+        for why in I2pDhtDropped::ALL {
+            out.sample(
+                &f::TORRENT_I2P_DHT_DROPPED,
+                &[("route", route), ("reason", why.as_str())],
+                counts.dropped[*why as usize],
+            );
+        }
+    }
+    for (route, counts) in running() {
+        out.sample(
+            &f::TORRENT_I2P_DHT_LOOKUPS,
+            &[("route", route)],
+            counts.lookups,
+        );
+    }
+    for (route, counts) in running() {
+        out.sample(
+            &f::TORRENT_I2P_DHT_PEERS_FOUND,
+            &[("route", route)],
+            counts.peers_found,
         );
     }
 }

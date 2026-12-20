@@ -20,6 +20,7 @@ use crate::{Session, torrent_state::peers::stats::AggregatePeerStatsAtomic};
 pub mod check;
 pub mod dht;
 pub mod disk;
+pub mod i2p_dht;
 pub mod incoming;
 pub mod network;
 pub mod snapshot;

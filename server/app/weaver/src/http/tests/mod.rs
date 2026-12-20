@@ -1745,6 +1745,23 @@ fn sample_dht_counts() -> weaver_server_core::torrents::metrics::dht::DhtSnapsho
     dht
 }
 
+fn sample_i2p_dht() -> weaver_server_core::torrents::metrics::i2p_dht::I2pDhtSnapshot {
+    use weaver_server_core::torrents::metrics::dht::DhtQuery;
+    use weaver_server_core::torrents::metrics::i2p_dht::{I2pDhtDropped, I2pDhtSnapshot};
+
+    let mut i2p_dht = I2pDhtSnapshot {
+        nodes: 12,
+        lookups: 13,
+        peers_found: 14,
+        ..I2pDhtSnapshot::default()
+    };
+    i2p_dht.sent[DhtQuery::GetPeers as usize] = 15;
+    i2p_dht.answered[DhtQuery::Ping as usize] = 16;
+    i2p_dht.received[DhtQuery::AnnouncePeer as usize] = 17;
+    i2p_dht.dropped[I2pDhtDropped::RawQuery as usize] = 18;
+    i2p_dht
+}
+
 fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMetrics {
     use weaver_server_core::torrents::metrics::{
         FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
@@ -1936,6 +1953,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         swarm: sample_swarm(),
         trackers: sample_trackers(),
         dht_counts: sample_dht_counts(),
+        i2p_dht: Some(sample_i2p_dht()),
         webrtc: vec![
             (WebRtcMetric::Event("offers_sent"), 4),
             (WebRtcMetric::Open, 2),

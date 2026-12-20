@@ -7,66 +7,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::draw::Undrawn;
+use crate::session_stats::i2p_dht::I2pDhtSnapshot;
 
-/// A query's method.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Method {
-    Ping,
-    FindNode,
-    GetPeers,
-    AnnouncePeer,
-}
-
-impl Method {
-    pub(crate) const ALL: [Self; 4] = [
-        Self::Ping,
-        Self::FindNode,
-        Self::GetPeers,
-        Self::AnnouncePeer,
-    ];
-
-    const fn index(self) -> usize {
-        match self {
-            Self::Ping => 0,
-            Self::FindNode => 1,
-            Self::GetPeers => 2,
-            Self::AnnouncePeer => 3,
-        }
-    }
-}
-
+/// A query's method, as the IP DHT's counts name it.
+pub(crate) use crate::session_stats::dht::DhtQuery as Method;
 /// Why a datagram a node took was not acted on, or a reply not sent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Dropped {
-    /// Its sender sent too many within the window, or is blocked.
-    Limited,
-    /// Not a KRPC message within the bounds.
-    Unreadable,
-    /// A query other than an announce that came raw.
-    RawQuery,
-    /// A reply or error that came repliable to the query port.
-    RepliableReply,
-    /// A query whose sender's id is not one its destination and port may
-    /// hold.
-    Unbound,
-    /// A reply or error to no query waiting.
-    Unmatched,
-    /// A reply whose id is not one the node asked may hold.
-    WrongNode,
-    /// An announce whose token is not one we handed that node, or is past
-    /// its lifetime.
-    UnknownToken,
-    /// More datagrams waited than the node reads behind.
-    Backlog,
-    /// A reply not sent: the reply budget was spent.
-    Quota,
-    /// A query or reply not sent, or an explore not begun: the system's
-    /// random source failed.
-    Random,
-    /// A query or reply not sent: each draw allowed gave a transaction id
-    /// or token already in use.
-    Taken,
-}
+pub(crate) use crate::session_stats::i2p_dht::I2pDhtDropped as Dropped;
 
 impl From<Undrawn> for Dropped {
     fn from(cause: Undrawn) -> Self {
@@ -77,50 +23,16 @@ impl From<Undrawn> for Dropped {
     }
 }
 
-impl Dropped {
-    pub(crate) const ALL: [Self; 12] = [
-        Self::Limited,
-        Self::Unreadable,
-        Self::RawQuery,
-        Self::RepliableReply,
-        Self::Unbound,
-        Self::Unmatched,
-        Self::WrongNode,
-        Self::UnknownToken,
-        Self::Backlog,
-        Self::Quota,
-        Self::Random,
-        Self::Taken,
-    ];
-
-    const fn index(self) -> usize {
-        match self {
-            Self::Limited => 0,
-            Self::Unreadable => 1,
-            Self::RawQuery => 2,
-            Self::RepliableReply => 3,
-            Self::Unbound => 4,
-            Self::Unmatched => 5,
-            Self::WrongNode => 6,
-            Self::UnknownToken => 7,
-            Self::Backlog => 8,
-            Self::Quota => 9,
-            Self::Random => 10,
-            Self::Taken => 11,
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Counters {
-    sent: [AtomicU64; Method::ALL.len()],
-    answered: [AtomicU64; Method::ALL.len()],
+    sent: [AtomicU64; Method::COUNT],
+    answered: [AtomicU64; Method::COUNT],
     /// Queries other nodes asked us, by method.
-    asked: [AtomicU64; Method::ALL.len()],
+    asked: [AtomicU64; Method::COUNT],
     nodes: AtomicU64,
     lookups: AtomicU64,
     peers_found: AtomicU64,
-    dropped: [AtomicU64; Dropped::ALL.len()],
+    dropped: [AtomicU64; Dropped::COUNT],
     /// Rung at every count, for a test to wait on.
     #[cfg(test)]
     changed: tokio::sync::watch::Sender<()>,
@@ -133,17 +45,17 @@ impl Counters {
     }
 
     pub(crate) fn sent(&self, method: Method) {
-        self.sent[method.index()].fetch_add(1, Ordering::Relaxed);
+        self.sent[method as usize].fetch_add(1, Ordering::Relaxed);
         self.changed();
     }
 
     pub(crate) fn answered(&self, method: Method) {
-        self.answered[method.index()].fetch_add(1, Ordering::Relaxed);
+        self.answered[method as usize].fetch_add(1, Ordering::Relaxed);
         self.changed();
     }
 
     pub(crate) fn asked(&self, method: Method) {
-        self.asked[method.index()].fetch_add(1, Ordering::Relaxed);
+        self.asked[method as usize].fetch_add(1, Ordering::Relaxed);
         self.changed();
     }
 
@@ -163,7 +75,7 @@ impl Counters {
     }
 
     pub(crate) fn dropped(&self, cause: Dropped) {
-        self.dropped[cause.index()].fetch_add(1, Ordering::Relaxed);
+        self.dropped[cause as usize].fetch_add(1, Ordering::Relaxed);
         self.changed();
     }
 
@@ -173,52 +85,39 @@ impl Counters {
         self.changed.subscribe()
     }
 
-    #[cfg(test)]
-    pub(crate) fn stats(&self) -> Stats {
+    pub(crate) fn snapshot(&self) -> I2pDhtSnapshot {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        Stats {
+        I2pDhtSnapshot {
+            nodes: read(&self.nodes),
             sent: self.sent.each_ref().map(read),
             answered: self.answered.each_ref().map(read),
-            asked: self.asked.each_ref().map(read),
-            nodes: read(&self.nodes),
+            received: self.asked.each_ref().map(read),
+            dropped: self.dropped.each_ref().map(read),
             lookups: read(&self.lookups),
             peers_found: read(&self.peers_found),
-            dropped: self.dropped.each_ref().map(read),
         }
     }
 }
 
 /// A node's counts at one moment.
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Stats {
-    sent: [u64; Method::ALL.len()],
-    answered: [u64; Method::ALL.len()],
-    asked: [u64; Method::ALL.len()],
-    /// Nodes in the routing table.
-    pub nodes: u64,
-    /// Lookups begun for torrents.
-    pub lookups: u64,
-    /// Peers lookups found.
-    pub peers_found: u64,
-    dropped: [u64; Dropped::ALL.len()],
-}
+pub(crate) type Stats = I2pDhtSnapshot;
 
 #[cfg(test)]
-impl Stats {
+impl I2pDhtSnapshot {
     pub(crate) fn sent(&self, method: Method) -> u64 {
-        self.sent[method.index()]
+        self.sent[method as usize]
     }
 
     pub(crate) fn answered(&self, method: Method) -> u64 {
-        self.answered[method.index()]
+        self.answered[method as usize]
     }
 
     pub(crate) fn asked(&self, method: Method) -> u64 {
-        self.asked[method.index()]
+        self.received[method as usize]
     }
 
     pub(crate) fn dropped(&self, cause: Dropped) -> u64 {
-        self.dropped[cause.index()]
+        self.dropped[cause as usize]
     }
 }

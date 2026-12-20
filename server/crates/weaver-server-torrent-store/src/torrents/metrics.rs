@@ -20,6 +20,7 @@ pub use weaver_torrent::session_stats::dht;
 pub use weaver_torrent::session_stats::disk::{
     DiskOp, DiskOpSnapshot, DiskStatsSnapshot, SocketSnapshot,
 };
+pub use weaver_torrent::session_stats::i2p_dht;
 pub use weaver_torrent::session_stats::incoming;
 pub use weaver_torrent::session_stats::network;
 pub use weaver_torrent::session_stats::snapshot::{UtpCloseReason, UtpStatsSnapshot};
@@ -495,6 +496,9 @@ pub struct SessionSeries {
     /// What its DHT node has counted since it started; all zero while it
     /// runs none.
     pub dht_counts: dht::DhtSnapshot,
+    /// What the I2P DHT node on its I2P leg counted since it started,
+    /// while one runs there.
+    pub i2p_dht: Option<i2p_dht::I2pDhtSnapshot>,
     /// Fixed engine labels and counts only. No signalling data or addresses.
     pub webrtc: Vec<(WebRtcMetric, u64)>,
     pub webrtc_pools: Vec<WebRtcPool>,
@@ -626,6 +630,7 @@ impl SessionSeries {
             webrtc,
             webrtc_pools: session.webrtc_pools(),
             dht_counts: session.get_dht().map_or_default(|dht| dht.counted()),
+            i2p_dht: session.i2p_dht_counted(),
         }
     }
 }
