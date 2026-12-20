@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{
     AtomicU64, AtomicUsize,
     Ordering::{Relaxed, SeqCst},
+    fence,
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
@@ -195,10 +196,13 @@ struct Pool {
     issued: AtomicUsize,
     high_water: AtomicUsize,
     refusals: AtomicU64,
-    // Wakes callers that wait for bytes beyond a headroom, which no
-    // semaphore queue may hold for them while they wait.
-    released: Notify,
+    // Wakes callers that wait for general bytes, which no semaphore queue
+    // may hold for them while they wait.
+    released: Arc<Notify>,
     waiting: AtomicUsize,
+    // Callers of `Budget::wait`, served one at a time in arrival order: only
+    // the first waits on `released`, so a release wakes one of them.
+    turn: tokio::sync::Mutex<()>,
 }
 
 impl Pool {
@@ -213,8 +217,9 @@ impl Pool {
             issued: AtomicUsize::new(0),
             high_water: AtomicUsize::new(0),
             refusals: AtomicU64::new(0),
-            released: Notify::new(),
+            released: Arc::new(Notify::new()),
             waiting: AtomicUsize::new(0),
+            turn: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -256,6 +261,8 @@ impl Pool {
         self.general.store(general, Relaxed);
         self.permits.resize(general);
         self.limit.store(limit, Relaxed);
+        // A raised ceiling may fit a waiter; a lowered one may refuse it.
+        self.released.notify_waiters();
     }
 }
 
@@ -276,6 +283,30 @@ struct Waiting<'a>(&'a AtomicUsize);
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, SeqCst);
+    }
+}
+
+/// Resolves at the next release in a class, or a new ceiling, for work held
+/// back until bytes return. It counts as waiting from when it is made, so
+/// a caller that tries again after making it misses no release.
+pub(crate) struct Released {
+    notified: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
+    pool: Arc<Pool>,
+}
+
+impl Future for Released {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        self.notified.as_mut().poll(cx)
+    }
+}
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        self.pool.waiting.fetch_sub(1, SeqCst);
     }
 }
 
@@ -381,6 +412,35 @@ pub(crate) const fn table_bytes<T>(capacity: usize) -> usize {
     buckets * (size_of::<T>() + 1) + 16
 }
 
+/// The room a hash map holds. Removals can leave tombstones that `capacity`
+/// does not count, so the room is read after each insert, where a table
+/// that grew has none, and kept until the map is shrunk.
+#[derive(Default)]
+pub(crate) struct Room(usize);
+
+impl Room {
+    /// Call after each insert into `map`.
+    pub(crate) fn grown<K, V>(&mut self, map: &std::collections::HashMap<K, V>) {
+        self.0 = self.0.max(map.capacity());
+    }
+
+    /// Gives the map's room back once it uses a quarter or less of it.
+    pub(crate) fn shrink<K: Eq + std::hash::Hash, V>(
+        &mut self,
+        map: &mut std::collections::HashMap<K, V>,
+    ) {
+        if map.len() * 4 <= self.0 {
+            map.shrink_to_fit();
+            self.0 = map.capacity();
+        }
+    }
+
+    /// Heap bytes the room holds past what `len` entries of `T` need.
+    pub(crate) const fn spare<T>(&self, len: usize) -> usize {
+        table_bytes::<T>(self.0).saturating_sub(table_bytes::<T>(len))
+    }
+}
+
 /// The capacity a full hash table grows to on its next insert: twice the
 /// buckets.
 pub(crate) const fn grown_table(capacity: usize) -> usize {
@@ -443,9 +503,11 @@ impl Drop for Charge {
                     owed.forget();
                 }
             }
-            // Release first, so a woken caller finds the bytes.
+            // Release, then look for waiters: a caller that began waiting
+            // after the look tries after the release, and finds the bytes.
+            drop(self.permit.split(self.permit.num_permits()));
+            fence(SeqCst);
             if self.pool.waiting.load(SeqCst) != 0 {
-                drop(self.permit.split(self.permit.num_permits()));
                 self.pool.released.notify_waiters();
             }
         }
@@ -488,8 +550,8 @@ impl Budget {
         Ok(())
     }
 
-    /// Unavailable capacity, including reservations for pending waiters
-    /// and bytes held past a lowered ceiling.
+    /// Unavailable capacity, including bytes held past a lowered ceiling
+    /// and what a worker waiting on the progress part has been handed.
     pub fn used(&self, class: Class) -> usize {
         self.pools[class as usize].parts().map(Part::used).sum()
     }
@@ -550,12 +612,25 @@ impl Budget {
         Some(pool.issued(permits.split(bytes)?))
     }
 
+    /// Waits for the next release in `class`. Make it before trying again.
+    pub(crate) fn released(&self, class: Class) -> Released {
+        let pool = self.pools[class as usize].clone();
+        pool.waiting.fetch_add(1, SeqCst);
+        // Pairs with the fence in `Charge::drop`, as in `wait_headroom`.
+        fence(SeqCst);
+        let mut notified = Box::pin(pool.released.clone().notified_owned());
+        notified.as_mut().enable();
+        Released { notified, pool }
+    }
+
     pub(crate) fn has_reseed_reserve(&self) -> bool {
         self.pools[Class::Directory as usize].reseed.is_some()
     }
 
-    /// Prefer general bytes. When both pools are busy, join both FIFO
-    /// queues and release the unused reservation as soon as either wins.
+    /// Prefer general bytes. When both pools are busy, wait on both and
+    /// release the unused reservation as soon as either wins. The progress
+    /// part keeps a FIFO queue that holds bytes as they return: only worker
+    /// scratch draws on Control's, and no caller keeps a headroom in it.
     pub(crate) async fn worker_scratch(&self, bytes: usize) -> Result<Charge, Error> {
         let class = Class::Control;
         let pool = &self.pools[class as usize];
@@ -638,17 +713,35 @@ impl Budget {
     /// Waits until `address_packet` can charge. The wait holds nothing:
     /// a semaphore queue would hand it the headroom as bytes come back.
     pub(crate) async fn wait_address_packet(&self, bytes: usize) -> Result<Charge, Error> {
-        let pool = &self.pools[Class::Links as usize];
-        if bytes + PACKET_FRAMES > pool.general() {
-            return Err(pool.refused(Class::Links));
-        }
+        self.wait_headroom(Class::Links, bytes, PACKET_FRAMES).await
+    }
+
+    // Waits until `headroom` can charge, holding nothing meanwhile. Each
+    // release and each new ceiling wakes the callers here to try again; one
+    // that does not fit then waits for the next. A semaphore queue would
+    // instead hold the bytes as they come back, below any headroom other
+    // callers keep, so the work that would release more could not charge.
+    async fn wait_headroom(
+        &self,
+        class: Class,
+        bytes: usize,
+        headroom: usize,
+    ) -> Result<Charge, Error> {
+        let pool = &self.pools[class as usize];
         pool.waiting.fetch_add(1, SeqCst);
         let _waiting = Waiting(&pool.waiting);
+        // Pairs with the fence in `Charge::drop`: either that release finds
+        // this waiter, or the first try below finds its bytes.
+        fence(SeqCst);
         loop {
             let released = pool.released.notified();
             let mut released = std::pin::pin!(released);
             released.as_mut().enable();
-            if let Some(charge) = self.try_headroom(Class::Links, bytes, PACKET_FRAMES) {
+            // A lowered ceiling may leave the wait unable ever to fit.
+            if bytes + headroom > pool.general() {
+                return Err(pool.refused(class));
+            }
+            if let Some(charge) = self.try_headroom(class, bytes, headroom) {
                 return Ok(charge);
             }
             released.await;
@@ -716,17 +809,16 @@ impl Budget {
             .map_err(|_| pool.refused(class))
     }
 
+    /// Waits until `bytes` can be charged, holding nothing while it waits.
+    /// Waiters are served in arrival order; a caller that charges without
+    /// waiting may take bytes that come back before the first waiter fits.
     pub async fn wait(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[class as usize];
         if bytes > pool.general() {
             return Err(pool.refused(class));
         }
-        pool.permits
-            .owned()
-            .acquire_many_owned(bytes as u32)
-            .await
-            .map(|permit| pool.issued(permit))
-            .map_err(|_| pool.refused(class))
+        let _turn = pool.turn.lock().await;
+        self.wait_headroom(class, bytes, 0).await
     }
 }
 

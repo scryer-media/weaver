@@ -24,9 +24,9 @@ use weaver_i2p_proto::session::Caller;
 
 pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
-// What an open address holds in Control from its open: the first block of
-// its command mailbox, allocated with the channel.
-const ENDPOINT_BYTES: usize = pump::mailbox_block::<Command>();
+// What an open address holds in Control from its open: the blocks of its
+// command mailbox.
+const ENDPOINT_BYTES: usize = pump::MAILBOX_BLOCKS * pump::mailbox_block::<Command>();
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 // The pump answers every dial, lookup and SYN together, with its cause
 // by this deadline from when it takes the dial: the lookup's bound, then
@@ -269,6 +269,9 @@ pub(crate) enum Command {
 pub(crate) struct Handed {
     count: AtomicUsize,
     starved: AtomicBool,
+    // One past the count at which the pump can give back a block of the
+    // channel, or zero.
+    give_back: AtomicUsize,
 }
 
 impl Handed {
@@ -288,10 +291,18 @@ impl Handed {
         self.count.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Count one stream taken. True when the pump waits for it.
+    /// Count one stream taken. True when the pump waits for it, or when
+    /// the pump can give back a block of the channel.
     pub(crate) fn taken(&self) -> bool {
-        self.count.fetch_sub(1, Ordering::SeqCst);
-        self.starved.swap(false, Ordering::SeqCst)
+        let left = self.count.fetch_sub(1, Ordering::SeqCst) - 1;
+        let starved = self.starved.swap(false, Ordering::SeqCst);
+        starved || self.give_back.load(Ordering::SeqCst) == left + 1
+    }
+
+    /// Rings the pump when the count falls to `at`, or never.
+    pub(crate) fn give_back_at(&self, at: Option<usize>) {
+        self.give_back
+            .store(at.map_or(0, |at| at + 1), Ordering::SeqCst);
     }
 
     pub(crate) fn count(&self) -> usize {

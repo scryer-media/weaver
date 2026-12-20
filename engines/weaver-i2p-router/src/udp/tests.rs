@@ -1297,6 +1297,31 @@ async fn a_full_prefix_table_still_sends_a_newcomer_its_retry() {
     assert_eq!(listener.hub.outgoing(), sent);
 }
 
+// A map keeps its room once flights end, until it uses a quarter or less:
+// that room is charged, and given back when the map shrinks.
+#[tokio::test]
+async fn a_hubs_maps_are_charged_for_the_room_they_keep() {
+    let sim = world();
+    let node = Node::new(&sim, 2, 1360, true).await;
+    let budget = node.tcp.shared.budget.clone();
+    let mut listener = node.open().await;
+    listener.hub.upkeep_now(&listener.env);
+    assert_eq!(listener.hub.storage(), 0);
+    let idle = budget.used(Class::Control);
+    listener.hub.pend(100, 40);
+    listener.hub.upkeep_now(&listener.env);
+    let held = listener.hub.storage();
+    assert!(held > 0);
+    assert_eq!(budget.used(Class::Control), idle + held);
+    listener.hub.pend(40, 30);
+    listener.hub.upkeep_now(&listener.env);
+    assert!(listener.hub.storage() > held);
+    listener.hub.pend(30, 0);
+    listener.hub.upkeep_now(&listener.env);
+    assert_eq!(listener.hub.storage(), 0);
+    assert_eq!(budget.used(Class::Control), idle);
+}
+
 #[tokio::test]
 async fn a_hubs_admission_tables_are_charged_as_they_grow_and_given_back_when_quiet() {
     use weaver_i2p_proto::ssu2::{handshake as hs, packet};
@@ -1839,6 +1864,9 @@ async fn cancelled_queued_verification_resumes_while_established_links_make_prog
         let mut cx = Context::from_waker(Waker::noop());
         assert!(inbound.as_mut().poll(&mut cx).is_pending());
     }
+    // The queued verification holds nothing while it waits; take what is
+    // left, so the class is full.
+    let rest = budget.charge(class, budget.free(class)).unwrap();
     assert_eq!(budget.used(class), budget.limit(class));
     assert!(matches!(
         b.hub.worker(|| Ok(())).await,
@@ -1859,7 +1887,7 @@ async fn cancelled_queued_verification_resumes_while_established_links_make_prog
         .unwrap();
     b.hub.flush(&mut b.env).await.unwrap();
     a.message(sender, &bytes).await;
-    drop(pressure);
+    drop((pressure, rest));
     let ((_, peer), _) = tokio::try_join!(b.connected(), c.connected()).unwrap();
     assert_eq!(peer.unwrap().hash(), c.info.hash());
     assert_eq!(b.hub.id(a.info.hash()), Some(receiver));

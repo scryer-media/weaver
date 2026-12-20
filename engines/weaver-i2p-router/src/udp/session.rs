@@ -4,7 +4,7 @@
 use super::{record::Endpoint, *};
 use crate::{
     RouterHash,
-    budget::{Shrink, Storage},
+    budget::{Room, Shrink, Storage},
     directory::Verified,
     worker::Workers,
 };
@@ -318,6 +318,15 @@ impl Datagram {
     }
 }
 
+// The room each of the hub's link and flight maps holds.
+#[derive(Default)]
+struct Rooms {
+    links: Room,
+    peers: Room,
+    flights: Room,
+    pending: Room,
+}
+
 /// All sessions of one family share one socket. Only ready sessions and
 /// the earliest deadline are touched on a driver turn.
 pub struct Hub {
@@ -326,6 +335,7 @@ pub struct Hub {
     local: Local,
     inbox: VecDeque<Wire>,
     jobs: HashMap<SocketAddr, establish::Job>,
+    jobs_room: Room,
     _charge: Charge,
     // What the admission tables, held tokens and queues hold, settled
     // each turn.
@@ -348,6 +358,7 @@ struct Core {
     timers: timers::Timers,
     flights: HashMap<SocketAddr, Flight>,
     pending: HashMap<u64, SocketAddr>,
+    rooms: Rooms,
     retry: BTreeSet<(Instant, SocketAddr)>,
     out: VecDeque<Datagram>,
     events: VecDeque<Event>,
@@ -403,6 +414,7 @@ impl Hub {
             timers: timers::Timers::bounded(max),
             flights: HashMap::new(),
             pending: HashMap::new(),
+            rooms: Rooms::default(),
             retry: BTreeSet::new(),
             out: VecDeque::new(),
             events: VecDeque::new(),
@@ -418,6 +430,7 @@ impl Hub {
             local,
             inbox: VecDeque::new(),
             jobs: HashMap::new(),
+            jobs_room: Room::default(),
             _charge: charge,
             storage: Storage::default(),
             held_until: None,
@@ -524,8 +537,9 @@ impl Hub {
             .min()
     }
 
-    /// Heap bytes the admission tables, held tokens and queues hold. The
-    /// link and flight indices are charged with each slot.
+    /// Heap bytes the admission tables, held tokens and queues hold, and
+    /// the room the link and flight maps keep past their entries. The
+    /// entries are charged with each slot and flight.
     fn held_bytes(&self) -> usize {
         let payloads = self.inbox.iter().map(|(_, wire)| wire.len()).sum::<usize>()
             + self.core.out.iter().map(|d| d.bytes.len()).sum::<usize>();
@@ -535,6 +549,22 @@ impl Hub {
             + self.core.out.capacity() * size_of::<Datagram>()
             + self.core.events.capacity() * size_of::<Event>()
             + payloads
+            + self.spare_index_bytes()
+    }
+
+    // The room the maps keep once links and flights end, until a map using
+    // a quarter or less of it shrinks.
+    fn spare_index_bytes(&self) -> usize {
+        let (core, rooms) = (&self.core, &self.core.rooms);
+        rooms.links.spare::<(u64, Box<Link>)>(core.links.len())
+            + rooms.peers.spare::<(RouterHash, u64)>(core.peers.len())
+            + rooms
+                .flights
+                .spare::<(SocketAddr, Flight)>(core.flights.len())
+            + rooms.pending.spare::<(u64, SocketAddr)>(core.pending.len())
+            + self
+                .jobs_room
+                .spare::<(SocketAddr, establish::Job)>(self.jobs.len())
     }
 
     /// Forgets what expired, gives spare room back to the host, and
@@ -553,14 +583,14 @@ impl Hub {
             }
             Err(_) => self.held_until = None,
         }
-        core.links.shrink();
-        core.peers.shrink();
-        core.flights.shrink();
-        core.pending.shrink();
+        core.rooms.links.shrink(&mut core.links);
+        core.rooms.peers.shrink(&mut core.peers);
+        core.rooms.flights.shrink(&mut core.flights);
+        core.rooms.pending.shrink(&mut core.pending);
         core.out.shrink();
         core.events.shrink();
         self.inbox.shrink();
-        self.jobs.shrink();
+        self.jobs_room.shrink(&mut self.jobs);
         let want = self.held_bytes();
         let budget = &self.core.shared.budget;
         self.core.short = self.storage.settle(budget, Class::Control, want).is_err();

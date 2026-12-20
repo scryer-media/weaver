@@ -389,7 +389,9 @@ impl Core {
         self.inbound_flights += usize::from(f._charge.1.inbound.is_some());
         self.retry.insert((f.wakeup(), addr));
         self.pending.insert(f.ids.local, addr);
+        self.rooms.pending.grown(&self.pending);
         self.flights.insert(addr, f);
+        self.rooms.flights.grown(&self.flights);
     }
     fn take(&mut self, addr: SocketAddr) -> Option<Flight> {
         let f = self.flights.remove(&addr)?;
@@ -435,8 +437,10 @@ impl Core {
         }
         link.live = Some(self.shared.metrics.udp.open());
         self.peers.insert(link.peer(), id);
+        self.rooms.peers.grown(&self.peers);
         self.ready.insert(&mut link.ready, id);
         self.links.insert(id, Box::new(link));
+        self.rooms.links.grown(&self.links);
         self.events.push_back(Event::Connected { id, inbound });
         Ok(())
     }
@@ -774,6 +778,7 @@ impl Hub {
                 .map_err(worker_error)?
         });
         self.jobs.insert(addr, Job(std::sync::Mutex::new(wait)));
+        self.jobs_room.grown(&self.jobs);
         self.core.schedule(addr, f);
     }
 
@@ -1026,6 +1031,19 @@ impl Hub {
     /// Whether no new handshake begins for want of Control bytes.
     pub(in super::super) fn short(&self) -> bool {
         self.core.short
+    }
+
+    /// Keeps the pending ids below `len` of `made`, as when the rest of
+    /// `made` flights ended.
+    pub(in super::super) fn pend(&mut self, made: u64, len: u64) {
+        let addr = SocketAddr::from(([10, 0, 0, 1], 1));
+        for id in 0..made {
+            self.core.pending.insert(id, addr);
+            self.core.rooms.pending.grown(&self.core.pending);
+        }
+        for id in len..made {
+            self.core.pending.remove(&id);
+        }
     }
 
     /// Counts one Retry towards `ip`'s prefix, as a spoofed source would.

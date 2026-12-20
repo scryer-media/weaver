@@ -252,7 +252,7 @@ async fn pending_reservations_and_cancellation_are_not_issued_or_refused() {
                 .poll(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
         );
-        assert_eq!(budget.used(class), limit);
+        assert_eq!(budget.used(class), 12);
         let usage = budget.snapshot().get(class);
         assert_eq!((usage.used, usage.high_water, usage.refusals), (12, 12, 0));
     }
@@ -276,6 +276,37 @@ async fn pending_reservations_and_cancellation_are_not_issued_or_refused() {
         (usage.used, usage.high_water, usage.refusals),
         (0, limit, 1)
     );
+}
+
+// A waiter holds nothing while it waits: bytes that come back stay free for
+// a caller that fits, such as the frames that let a packet leave, and the
+// waiter is charged once its bytes fit. A ceiling lowered under it refuses
+// it.
+#[tokio::test]
+async fn a_waiter_holds_nothing_until_its_bytes_fit() {
+    let budget = Budget::configured(256).unwrap();
+    let class = Class::Links;
+    let general = budget.general_limit(class);
+    let small = budget.charge(class, 4096).unwrap();
+    let mut rest = budget.charge(class, general - 4096).unwrap();
+    let mut waiting = std::pin::pin!(budget.wait(class, 8192));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    drop(small);
+    assert!(futures::poll!(&mut waiting).is_pending());
+    assert_eq!(budget.free(class), 4096);
+    assert_eq!(budget.used(class), general - 4096);
+    drop(budget.charge(class, 4096).unwrap());
+    drop(rest.take(4096).unwrap());
+    let charge = waiting.await.unwrap();
+    assert_eq!(charge.bytes(), 8192);
+    assert_eq!(budget.free(class), 0);
+    let mut large = std::pin::pin!(budget.wait(class, general));
+    assert!(futures::poll!(&mut large).is_pending());
+    budget.set_ceiling(64).unwrap();
+    assert!(budget.general_limit(class) < general);
+    assert_eq!(large.await.err(), Some(Error::Exhausted(class)));
+    drop((charge, rest));
+    assert_eq!(budget.used(class), 0);
 }
 
 #[test]

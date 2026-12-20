@@ -423,7 +423,7 @@ impl AsyncWrite for Handle {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut io = self.mail.lock();
-        // A cancelled write may already own permits in its pending waiter.
+        // A cancelled write may hold the class's turn in its pending waiter.
         io.wait = None;
         if let Some(error) = io.error {
             return Poll::Ready(Err(error.into()));

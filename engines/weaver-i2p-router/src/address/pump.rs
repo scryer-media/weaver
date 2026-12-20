@@ -95,16 +95,22 @@ impl Port {
 
 type Segment = (Outbound, Option<Dispatch>);
 
-/// What one handed stream's place in the listener's channel holds, charged
-/// to Streams while it is out.
-pub(crate) const HANDED_BYTES: usize = size_of::<(DestHash, Opened)>();
+/// One block of the listener's channel, charged to Streams.
+pub(crate) const HANDED_BLOCK: usize = mailbox_block::<(DestHash, Opened)>();
+// The emptied blocks a tokio channel keeps past its tail for reuse; it
+// frees the rest.
+const SPARE_BLOCKS: usize = 3;
 
 /// The listener the pump hands accepted streams to.
 struct Handoff {
     tx: mpsc::UnboundedSender<(DestHash, Opened)>,
     handed: Arc<Handed>,
-    /// `HANDED_BYTES` for each stream out, settled at each turn.
+    /// The blocks the channel may hold, `HANDED_BLOCK` each in `charge`.
+    blocks: usize,
     charge: crate::budget::Storage,
+    /// Set when a stream's place was refused: rings the pump when Streams
+    /// bytes return.
+    refused: Option<crate::budget::Released>,
 }
 
 /// Accepted streams waiting for the listener.
@@ -124,13 +130,56 @@ impl Backlog for Streams {
 }
 
 impl Handoff {
+    /// Charges the block the channel is made with.
+    fn new(
+        tx: mpsc::UnboundedSender<(DestHash, Opened)>,
+        handed: Arc<Handed>,
+        budget: &Budget,
+    ) -> std::result::Result<Self, crate::budget::Error> {
+        let mut out = Self {
+            tx,
+            handed,
+            blocks: 0,
+            charge: Default::default(),
+            refused: None,
+        };
+        out.settle(budget, 0)?;
+        Ok(out)
+    }
+
+    // The blocks the channel may hold with `out` streams in it: the ones
+    // they span, at most one more than they fill, and the emptied ones it
+    // held before, kept up to `SPARE_BLOCKS` past its tail.
+    fn blocks(&self, out: usize) -> usize {
+        let span = 1 + out.div_ceil(MAILBOX_SLOTS);
+        self.blocks.max(span).min(span + SPARE_BLOCKS)
+    }
+
+    fn settle(
+        &mut self,
+        budget: &Budget,
+        out: usize,
+    ) -> std::result::Result<(), crate::budget::Error> {
+        let blocks = self.blocks(out);
+        self.charge
+            .settle(budget, Class::Streams, blocks * HANDED_BLOCK)?;
+        self.blocks = blocks;
+        Ok(())
+    }
+
     /// Hands waiting streams over while fewer than `share` are out and each
     /// one's place is charged, then gives back what the listener took.
     fn run(&mut self, budget: &Budget, share: usize, backlog: &mut impl Backlog) {
+        self.refused = None;
         while backlog.waiting() && self.handed.may_hand(share) {
-            let want = (self.handed.count() + 1) * HANDED_BYTES;
-            if self.charge.settle(budget, Class::Streams, want).is_err() {
-                break;
+            let out = self.handed.count() + 1;
+            if self.settle(budget, out).is_err() {
+                // A release before the wait is made is found by the retry.
+                let released = budget.released(Class::Streams);
+                if self.settle(budget, out).is_err() {
+                    self.refused = Some(released);
+                    break;
+                }
             }
             let Some(peer) = backlog.take() else {
                 break;
@@ -141,10 +190,27 @@ impl Handoff {
                 break;
             }
         }
-        // A smaller charge is never refused.
-        let _ = self
-            .charge
-            .settle(budget, Class::Streams, self.handed.count() * HANDED_BYTES);
+        // No more blocks than the last charge: never refused.
+        let _ = self.settle(budget, self.handed.count());
+        // The listener rings when its takes reach the count that frees a
+        // block; one that got there first is settled here.
+        loop {
+            let at = self.give_back_at();
+            self.handed.give_back_at(at);
+            match at {
+                Some(at) if self.handed.count() <= at => {
+                    let _ = self.settle(budget, self.handed.count());
+                }
+                _ => break,
+            }
+        }
+    }
+
+    // The most streams out at which fewer blocks are charged: emptied ones
+    // past `SPARE_BLOCKS`, which the channel frees.
+    fn give_back_at(&self) -> Option<usize> {
+        let keep = 1 + SPARE_BLOCKS;
+        (self.blocks > keep).then(|| MAILBOX_SLOTS * (self.blocks - keep - 1))
     }
 }
 type Segments = std::vec::IntoIter<Segment>;
@@ -152,18 +218,27 @@ const CRYPTO_SCRATCH: usize = crate::budget::WORKER_SCRATCH;
 // What starting an address holds on its worker beyond what the session
 // and stream tables charge: its new destination, built and then copied.
 const START_SCRATCH: usize = 2 * weaver_i2p_proto::lease::DESTINATION_BYTES;
-// What the pump holds from its start: the first block each mailbox
-// allocates when it is made, and the empty offer. A sealed packet waiting
-// for Links, the offers the transport publishes and the driver's per-hop
-// FIFO slots are charged as they are held. Wire bytes have their own
-// charges.
-pub(super) const PUMP_BYTES: usize =
-    mailbox_block::<Input>() + mailbox_block::<Out>() + 2 * size_of::<usize>() + size_of::<Offer>();
+// What the pump holds from its start: the blocks of both mailboxes and the
+// empty offer. A sealed packet waiting for Links, the offers the transport
+// publishes and the driver's per-hop FIFO slots are charged as they are
+// held. Wire bytes have their own charges.
+pub(super) const PUMP_BYTES: usize = MAILBOX_BLOCKS
+    * (mailbox_block::<Input>() + mailbox_block::<Out>())
+    + 2 * size_of::<usize>()
+    + size_of::<Offer>();
+
+// The slots in one block of a tokio mailbox.
+const MAILBOX_SLOTS: usize = if usize::BITS == 64 { 32 } else { 16 };
+
+// The blocks a mailbox of `PENDING` places holds once it has wrapped:
+// tokio makes the first with the channel and the second at the 33rd
+// message, and reuses both from then on. Both are charged from the start:
+// no sender or receiver sees when the second is made.
+pub(super) const MAILBOX_BLOCKS: usize = 1 + PENDING.div_ceil(MAILBOX_SLOTS);
 
 // One block of a tokio mailbox: its header and its slots.
 pub(super) const fn mailbox_block<T>() -> usize {
-    let slots = if usize::BITS == 64 { 32 } else { 16 };
-    4 * size_of::<usize>() + slots * size_of::<T>()
+    4 * size_of::<usize>() + MAILBOX_SLOTS * size_of::<T>()
 }
 
 /// What a published offer holds: the shared offer, its attached list,
@@ -629,19 +704,26 @@ impl<E: Env + Sync> Pump<E> {
                 if self.incoming.as_ref().is_some_and(|out| out.tx.is_closed()) {
                     self.close_listener()
                 }
-                let result = self
-                    .streams
-                    .listen(0)
-                    .map_err(|_| Error::Listener(ListenerCause::ListenFailed));
-                if result.is_ok() {
-                    self.incoming = Some(Handoff {
-                        tx: incoming,
-                        handed,
-                        charge: Default::default(),
+                // The channel's first block is charged before the streams
+                // listen, so a refused charge leaves no listener behind.
+                let result = Handoff::new(incoming, handed, &self.budget)
+                    .map_err(|_| Error::Busy)
+                    .and_then(|out| {
+                        self.streams
+                            .listen(0)
+                            .map(|()| out)
+                            .map_err(|_| Error::Listener(ListenerCause::ListenFailed))
                     });
-                    self.listening.send_replace(true);
+                match result {
+                    Ok(out) => {
+                        self.incoming = Some(out);
+                        self.listening.send_replace(true);
+                        let _ = reply.send(Ok(self.streams.ready()));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
                 }
-                let _ = reply.send(result.map(|()| self.streams.ready()));
             }
             Command::Connect {
                 peer,
@@ -1362,6 +1444,7 @@ impl<E: Env + Sync> Pump<E> {
                 .chain(self.renewal)
                 .chain(self.wake())
                 .min();
+            let refused = self.incoming.as_mut().and_then(|out| out.refused.take());
             tokio::select! {
                 changed=self.leases.changed(), if self.renewal.is_none()=>{
                     changed.map_err(|_| Error::Down)?;
@@ -1379,6 +1462,7 @@ impl<E: Env + Sync> Pump<E> {
                     self.observe_paths(true);
                 },
                 _=ready.notified()=>{},
+                _=async{match refused{Some(released)=>released.await,None=>std::future::pending().await}}=>{},
                 id=std::future::poll_fn(|cx| Self::poll_gone(&mut self.gone, cx)), if !self.gone.is_empty()=>self.end(id),
                 _=timer(deadline,instant)=>{},
                 _=async{if let Some(out)=&self.incoming{out.tx.closed().await}else{std::future::pending().await}}=>self.close_listener(),

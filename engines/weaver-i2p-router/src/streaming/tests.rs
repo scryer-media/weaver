@@ -2179,7 +2179,7 @@ async fn a_missing_packet_can_unlock_the_receive_window_at_the_stream_limit() {
 }
 
 #[tokio::test]
-async fn flushing_a_cancelled_write_releases_its_granted_permit() {
+async fn flushing_a_cancelled_write_gives_up_its_place() {
     let mut pair = Pair::new();
     let (mut left, mut right) = pair.connect().await;
     let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
@@ -2213,27 +2213,20 @@ async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() 
         let peer = pair.b.local.hash();
         let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
         let pressure = pair.budget.charge(Class::Streams, free).unwrap();
-        // The ACK empties the send window, whose slot table goes to the
-        // waiter queued after the writer.
         let mut table = Box::pin(pair.budget.wait(Class::Streams, window::TABLE_BYTES));
         if writer_waiting {
             assert!(once(left.write(b"x")).is_pending());
             assert!(once(table.as_mut()).is_pending());
         }
-        let result = pair.a.input(&mut pair.env, peer, reply.data.clone()).await;
-        let flow = pair.a.flows.values().next().unwrap();
-        assert!(flow.tx.empty());
+        // The ACK empties the send window. Waiters hold nothing, so the
+        // reverse payload is admitted on the bytes it gave back.
+        pair.a.input(&mut pair.env, peer, reply.data).await.unwrap();
+        assert!(pair.a.flows.values().next().unwrap().tx.empty());
         if writer_waiting {
-            // The queued writer owns the released permit. The reverse
-            // payload remains unacknowledged until its retransmission.
-            assert!(matches!(result, Err(Error::Budget(_))));
-            assert_eq!(flow.rx.ack(false).0, Some(1));
+            // The writer, then the waiter queued after it.
+            drop(pressure);
             assert!(matches!(once(left.write(b"x")), Poll::Ready(Ok(1))));
             assert!(matches!(once(table.as_mut()), Poll::Ready(Ok(_))));
-            drop(pressure);
-            pair.a.input(&mut pair.env, peer, reply.data).await.unwrap();
-        } else {
-            result.unwrap();
         }
         assert!(matches!(once(left.read_u8()), Poll::Ready(Ok(0))));
         assert!(matches!(once(left.read_u8()), Poll::Ready(Ok(2))));
