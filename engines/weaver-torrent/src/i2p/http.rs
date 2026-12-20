@@ -9,7 +9,11 @@
 //! The request goes out as the route's HTTP client would write it: the
 //! caller's headers in their order, then `accept: */*`, then the encodings
 //! the client reads when the caller names none and asks for no range,
-//! then `host` when the caller sets none. An answer in one of those
+//! then `host` when the caller sets none, then `connection: close` when
+//! the caller sets no `connection`, as i2psnark's GET says it
+//! (I2PSocketEepGet.java:257-260): the stream carries the one request. It
+//! is opened to the URL's port, or 80 when it names none, as i2psnark's is
+//! (I2PSocketEepGet.java:142-144, 201). An answer in one of those
 //! encodings is read decoded. The answer's head is bounded before it is
 //! parsed: [`HEAD_CAP`] bytes and [`HEADERS`] headers. How far a GET got
 //! is kept in its [`Progress`], so one that ends short of its answer, by a
@@ -45,6 +49,9 @@ pub(crate) const HEADERS: usize = 64;
 const READ: usize = 16 * 1024;
 /// What the route's client asks for when the caller names no encoding.
 const ENCODINGS: &str = "zstd,gzip,deflate,br";
+/// The port a stream is opened to when the URL names none: HTTP's
+/// (I2PSocketEepGet.java:142-144).
+const PORT: u16 = 80;
 
 /// Why a GET on I2P had no answer.
 #[derive(Debug, thiserror::Error)]
@@ -369,8 +376,10 @@ pub(crate) async fn get(
     let target = Uri::try_from(target).map_err(|_| HttpFault::Request)?;
     complete(&mut headers, url)?;
     let decode = headers.get(header::ACCEPT_ENCODING) == Some(&HeaderValue::from_static(ENCODINGS));
-    // A stream to a host on I2P names no port: 0 is the router's default.
-    let dialed = leg.open(peer, 0, caller).await.map_err(HttpFault::Open)?;
+    let dialed = leg
+        .open(peer, url.port().unwrap_or(PORT), caller)
+        .await
+        .map_err(HttpFault::Open)?;
     if let Some(progress) = progress {
         progress.opened.stamp();
         progress.enter(I2pPhase::Send);
@@ -486,7 +495,8 @@ impl AsyncWrite for Sending {
     }
 }
 
-// The headers the route's client adds to the caller's, in its order.
+// The headers the route's client adds to the caller's, in its order, and
+// `connection: close` last.
 fn complete(headers: &mut HeaderMap, url: &Url) -> Result<(), HttpFault> {
     if !headers.contains_key(header::ACCEPT) {
         headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
@@ -504,6 +514,9 @@ fn complete(headers: &mut HeaderMap, url: &Url) -> Result<(), HttpFault> {
             header::HOST,
             HeaderValue::from_str(&host).map_err(|_| HttpFault::Request)?,
         );
+    }
+    if !headers.contains_key(header::CONNECTION) {
+        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     Ok(())
 }

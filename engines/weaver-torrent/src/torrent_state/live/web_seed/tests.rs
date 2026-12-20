@@ -1814,7 +1814,8 @@ fn on_i2p() -> Hosts {
 }
 
 // A torrent on I2P asks its seed on I2P by name: no resolver is asked, no
-// client is built, and the route's I2P is handed the name.
+// client is built, and the route's I2P is handed the name and the URL's
+// port.
 #[tokio::test(start_paused = true)]
 async fn a_web_seed_on_i2p_is_asked_by_name_with_no_lookup() {
     let f = content(100, 21);
@@ -1835,7 +1836,7 @@ async fn a_web_seed_on_i2p_is_asked_by_name_with_no_lookup() {
     assert!(conn.pinned.lock().is_empty());
     assert_eq!(
         *clients.leg.asked.lock(),
-        [("seed.i2p".to_owned(), 0, Vec::new())]
+        [("seed.i2p".to_owned(), server.addr.port(), Vec::new())]
     );
 }
 

@@ -181,8 +181,9 @@ fn user_agent() -> HeaderMap {
 
 // The request goes out as the route's client writes one: the caller's
 // headers in their order, then `accept`, the encodings it reads and `host`,
-// names in lower case; a `.b32.i2p` host is opened at its hash, any other
-// `.i2p` host by its name, at port 0.
+// names in lower case, then `connection: close`; a `.b32.i2p` host is
+// opened at its hash, any other `.i2p` host by its name, at the URL's
+// port, or 80 when it names none.
 #[tokio::test]
 async fn a_get_on_i2p_is_written_as_the_routes_client_writes_it() {
     let listener = listener().await;
@@ -205,23 +206,26 @@ async fn a_get_on_i2p_is_written_as_the_routes_client_writes_it() {
     assert_eq!(
         heads[0],
         "GET /announce?a=1&b=%20 HTTP/1.1\r\nuser-agent: Weaver/0.18.0\r\naccept: */*\r\n\
-         accept-encoding: zstd,gzip,deflate,br\r\nhost: tracker.i2p\r\n\r\n"
+         accept-encoding: zstd,gzip,deflate,br\r\nhost: tracker.i2p\r\n\
+         connection: close\r\n\r\n"
     );
     assert_eq!(
         heads[1],
         format!(
             "GET /x HTTP/1.1\r\nuser-agent: Weaver/0.18.0\r\naccept: */*\r\n\
-             accept-encoding: zstd,gzip,deflate,br\r\nhost: {b32}:8080\r\n\r\n"
+             accept-encoding: zstd,gzip,deflate,br\r\nhost: {b32}:8080\r\n\
+             connection: close\r\n\r\n"
         )
     );
     assert_eq!(
         *leg.asked.lock(),
-        [("tracker.i2p".to_owned(), 0, vec![]), (b32, 0, vec![])]
+        [("tracker.i2p".to_owned(), 80, vec![]), (b32, 8080, vec![])]
     );
 }
 
 // Headers the caller sets stay as set, in its order, and title case writes
-// each name capitalised; a range asks for no encoding.
+// each name capitalised; a range asks for no encoding, and a `Connection`
+// the caller sets is the one sent.
 #[tokio::test]
 async fn the_callers_headers_keep_their_order_and_case() {
     let listener = listener().await;
@@ -253,7 +257,7 @@ async fn the_callers_headers_keep_their_order_and_case() {
     assert_eq!(
         heads[1],
         "GET /a HTTP/1.1\r\nuser-agent: Weaver/0.18.0\r\nrange: bytes=0-9\r\naccept: */*\r\n\
-         host: tracker.i2p\r\n\r\n"
+         host: tracker.i2p\r\nconnection: close\r\n\r\n"
     );
 }
 

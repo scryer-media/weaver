@@ -278,7 +278,7 @@ async fn an_i2p_trackers_announce_opens_for_the_torrent() {
 // answer's 32-byte entries are I2P peers, entered in the peer book, a
 // short one at the end left out as i2psnark leaves it
 // (TrackerInfo.java:177-197). The `.i2p` name is handed to the route,
-// never to a resolver.
+// never to a resolver, and its stream opened to HTTP's port.
 #[tokio::test]
 async fn an_i2p_tracker_hears_our_destination_and_port_6881_at_every_event() {
     let listener = listener().await;
@@ -377,7 +377,7 @@ async fn an_i2p_tracker_hears_our_destination_and_port_6881_at_every_event() {
     assert!(
         asked
             .iter()
-            .all(|(host, port, addrs)| host == "tracker.i2p" && *port == 0 && addrs.is_empty()),
+            .all(|(host, port, addrs)| host == "tracker.i2p" && *port == 80 && addrs.is_empty()),
         "{asked:?}"
     );
     token.cancel();
@@ -1571,7 +1571,9 @@ async fn a_silent_i2p_tracker_is_given_up_at_the_header_timeout() {
 
 // An announce on I2P is the bytes the route's client sends off it, under
 // either shape: the request line and every header, in order and case, with
-// only the host as written in the URL.
+// only the host as written in the URL, and `connection: close` last when
+// the shape sets no `Connection`, as i2psnark closes it
+// (I2PSocketEepGet.java:257-260).
 #[tokio::test]
 async fn an_announce_on_i2p_is_byte_for_byte_the_routed_one() {
     use crate::tracker::AnnounceShape;
@@ -1622,7 +1624,14 @@ async fn an_announce_on_i2p_is_byte_for_byte_the_routed_one() {
             };
             sent.push(head.replace(&at.to_string(), "tracker.i2p:6969"));
         }
-        assert_eq!(sent[0], sent[1], "{shape:?}");
+        let routed = match shape
+            .headers
+            .contains(&crate::tracker::shape::Header::ConnectionClose)
+        {
+            true => sent[1].clone(),
+            false => sent[1].replace("\r\n\r\n", "\r\nconnection: close\r\n\r\n"),
+        };
+        assert_eq!(sent[0], routed, "{shape:?}");
     }
 }
 
@@ -1997,4 +2006,40 @@ async fn an_i2p_get_that_ends_short_logs_the_tracker_without_its_passkey() {
         !line.contains("passkey") && !line.contains("s3cret"),
         "{line}"
     );
+}
+
+// A tracker on I2P is opened at the URL's port, or HTTP's when it names
+// none, and hears `connection: close`, as i2psnark's announce
+// (I2PSocketEepGet.java:142-144, 201, 257-260): once, in the shape's own
+// place and case where the shape sets it, else last.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_tracker_is_opened_at_its_port_and_hears_connection_close() {
+    use crate::tracker::AnnounceShape;
+    use crate::tracker::qbittorrent;
+    let net = FakeI2p::default();
+    let (ours, theirs) = (net.endpoint(7), net.endpoint(9));
+    let host = theirs.hash().unwrap().b32_host();
+    let empty = "d8:intervali1800e5:peers0:e";
+    let ok = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{empty}",
+        empty.len()
+    );
+    for (port, to_port) in [("", 80), (":6969", 6969), (":80", 80)] {
+        let tracker: Url = format!("http://{host}{port}/announce").parse().unwrap();
+        for (shape, close) in [
+            (&AnnounceShape::WEAVER, "connection: close\r\n\r\n"),
+            (
+                &qbittorrent::SHAPE,
+                "Connection: close\r\nAccept: */*\r\n\r\n",
+            ),
+        ] {
+            let (got, heard) =
+                get_on_fake(&ours, &theirs, &tracker, shape, ok.as_bytes(), false).await;
+            assert_eq!(got.unwrap().body, empty.as_bytes());
+            let (head, heard_port) = heard.unwrap();
+            assert_eq!(heard_port, to_port, "{tracker}");
+            assert!(head.ends_with(close), "{head}");
+            assert_eq!(head.to_ascii_lowercase().matches("connection:").count(), 1);
+        }
+    }
 }
