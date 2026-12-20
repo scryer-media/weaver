@@ -10,6 +10,8 @@
 //!   now; a new destination starts a new node at the next lookup.
 //! - Its query port is drawn at random from 6891 to 65524, as i2psnark
 //!   draws it (KRPC.java:185); the port after it takes the raw datagrams.
+//! - A torrent's lookup waits in the node's queue for its turn to walk;
+//!   the waits below run from when its walk ended.
 //! - A torrent looks up its peers at once (i2psnark's first pass,
 //!   TrackerClient.java:436-452; i2pd at add, TorrentsTunnel.cpp:463), then
 //!   19 minutes after a lookup some node answered (i2psnark
@@ -272,7 +274,9 @@ impl Looking {
             .map(|holding| holding())
             .unwrap_or_default();
         let (found, answer) = oneshot::channel();
-        node.lookup(Lookup {
+        // Its place in the queue is held until the answer comes, so a
+        // torrent that stops leaves the queue.
+        let _queued = node.lookup(Lookup {
             info_hash: self.info_hash,
             noseed: holds.finished,
             announce: self.announce.then_some(holds.seed),

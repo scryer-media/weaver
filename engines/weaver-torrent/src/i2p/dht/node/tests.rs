@@ -320,7 +320,7 @@ async fn a_lookup_walks_nearest_first_and_announces_to_the_nodes_that_gave_token
     h.enter(&far_b, 2).await;
 
     let (found, found_rx) = oneshot::channel();
-    h.node.lookup(Lookup {
+    let _queued = h.node.lookup(Lookup {
         info_hash,
         noseed: true,
         announce: Some(true),
@@ -404,7 +404,7 @@ async fn an_unanswered_query_moves_the_walk_on_after_its_wait() {
     h.enter(&a, 1).await;
     h.enter(&b, 2).await;
     let (found, found_rx) = oneshot::channel();
-    h.node.lookup(Lookup {
+    let _queued = h.node.lookup(Lookup {
         info_hash,
         noseed: false,
         announce: None,
@@ -434,7 +434,7 @@ async fn an_unanswered_query_moves_the_walk_on_after_its_wait() {
 async fn a_lookup_on_an_empty_table_finds_nothing_and_sends_nothing() {
     let mut h = harness().await;
     let (found, found_rx) = oneshot::channel();
-    h.node.lookup(Lookup {
+    let _queued = h.node.lookup(Lookup {
         info_hash: Id20::new([1; 20]),
         noseed: false,
         announce: Some(false),
@@ -590,7 +590,7 @@ async fn a_lookup_the_random_source_fails_ends_failed_and_sends_nothing() {
     h.enter(&a, 1).await;
     fail.store(true, Ordering::Relaxed);
     let (found, found_rx) = oneshot::channel();
-    h.node.lookup(Lookup {
+    let _queued = h.node.lookup(Lookup {
         info_hash: Id20::new(id(&[0xf0], 0)),
         noseed: false,
         announce: Some(false),
@@ -602,4 +602,121 @@ async fn a_lookup_the_random_source_fails_ends_failed_and_sends_nothing() {
     assert_eq!(h.node.stats().dropped(Dropped::Random), 1);
     assert_eq!(h.node.stats().sent(Method::GetPeers), 0);
     assert!(h.far.try_next().is_none());
+}
+
+/// The info hash a get_peers `sent` asks for.
+fn asks_for(sent: &SentDht) -> Id20 {
+    match decoded(sent).body {
+        Body::Query {
+            query: Query::GetPeers { info_hash, .. },
+            ..
+        } => info_hash,
+        other => panic!("not a get_peers: {other:?}"),
+    }
+}
+
+// More torrents look up at once than may walk: the first WALKS walk at
+// once, the rest wait their turn, and each walks as a place comes free,
+// first come first served. A lookup waiting is not answered for waiting:
+// its answer comes when its own walk ends, however long it waited.
+#[tokio::test(start_paused = true)]
+async fn lookups_past_the_walks_wait_their_turn_in_order() {
+    let mut h = harness().await;
+    let a = node_with_id(id(&[0xc0], 1), 9000, 1);
+    h.enter(&a, 1).await;
+    let count = WALKS + 8;
+    let info_hash = |n: usize| Id20::new([u8::try_from(n + 1).unwrap(); 20]);
+    let mut answers = Vec::new();
+    let mut places = Vec::new();
+    for n in 0..count {
+        let (found, answer) = oneshot::channel();
+        places.push(h.node.lookup(Lookup {
+            info_hash: info_hash(n),
+            noseed: false,
+            announce: None,
+            found,
+        }));
+        answers.push(answer);
+    }
+    let mut asked = std::collections::VecDeque::new();
+    for n in 0..WALKS {
+        let sent = h.query_to(&a).await;
+        assert_eq!(asks_for(&sent), info_hash(n));
+        asked.push_back(sent);
+    }
+    assert!(h.far.try_next().is_none());
+    for n in 0..count {
+        // Time passes while the rest wait: in all, less than a query's
+        // wait, so no walk moves on unanswered.
+        tokio::time::advance(GET_PEERS_WAIT / 32).await;
+        for waiting in &mut answers[n..] {
+            assert_eq!(waiting.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        }
+        let sent = asked.pop_front().unwrap();
+        let peer = DestHash::new([0x30 + u8::try_from(n).unwrap(); 32]);
+        h.answer(
+            &a,
+            &decoded(&sent).tid.to_vec(),
+            &Answer::Peers {
+                token: b"token-a!",
+                values: &[peer],
+            },
+        );
+        let found = (&mut answers[n]).await.unwrap();
+        assert_eq!(found.outcome, Outcome::Answered);
+        assert_eq!(found.peers, vec![peer]);
+        // The place it freed goes to the first still waiting.
+        if n + WALKS < count {
+            let sent = h.query_to(&a).await;
+            assert_eq!(asks_for(&sent), info_hash(n + WALKS));
+            asked.push_back(sent);
+        }
+    }
+    assert!(h.far.try_next().is_none());
+    assert_eq!(h.node.stats().lookups, count as u64);
+    drop(places);
+}
+
+// A lookup whose asker went before its turn is taken out of the queue: it
+// never walks, and the next one waiting walks in its place.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_whose_asker_went_leaves_the_queue() {
+    let mut h = harness().await;
+    let a = node_with_id(id(&[0xc0], 1), 9000, 1);
+    h.enter(&a, 1).await;
+    let info_hash = |n: usize| Id20::new([u8::try_from(n + 1).unwrap(); 20]);
+    let mut kept = Vec::new();
+    let mut gone = None;
+    for n in 0..WALKS + 2 {
+        let (found, answer) = oneshot::channel();
+        let place = h.node.lookup(Lookup {
+            info_hash: info_hash(n),
+            noseed: false,
+            announce: None,
+            found,
+        });
+        match n == WALKS {
+            true => gone = Some((place, answer)),
+            false => kept.push((place, answer)),
+        }
+    }
+    let mut first = None;
+    for n in 0..WALKS {
+        let sent = h.query_to(&a).await;
+        assert_eq!(asks_for(&sent), info_hash(n));
+        first.get_or_insert(sent);
+    }
+    drop(gone);
+    let sent = first.unwrap();
+    h.answer(
+        &a,
+        &decoded(&sent).tid.to_vec(),
+        &Answer::Peers {
+            token: b"token-a!",
+            values: &[DestHash::new([0x31; 32])],
+        },
+    );
+    let next = h.query_to(&a).await;
+    assert_eq!(asks_for(&next), info_hash(WALKS + 1));
+    assert_eq!(h.node.stats().lookups, WALKS as u64 + 1);
 }

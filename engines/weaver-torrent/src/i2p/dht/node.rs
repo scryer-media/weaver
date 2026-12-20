@@ -25,6 +25,8 @@
 //!   node, by a pong (KRPC.java:1339-1356; TorrentsDHT.cpp:688-705).
 //!
 //! Asking:
+//! - At most [`WALKS`] torrents' lookups walk at once; the rest wait in the
+//!   node's queue, first come first served, and none is turned away.
 //! - A get_peers walk asks one node at a time, nearest first, at most 22
 //!   (i2pd `DHT_MAX_NUM_GET_PEERS_ATTEMPTS`, TorrentsDHT.h; i2psnark asks
 //!   up to 30, KRPC.java:341), each given 25 s (i2pd
@@ -85,8 +87,8 @@ use super::wire::{Carry, DhtPorts, Inbound};
 /// 4 nodes; pings take at most [`PINGS`].
 pub(crate) const PENDING: usize = 128;
 
-/// The most torrent lookups walking at once. One past it is answered at
-/// once with nothing found, and the torrent asks again later.
+/// The most torrent lookups walking at once. Those past it wait their turn
+/// in the node's queue, first come first served.
 pub(crate) const WALKS: usize = 16;
 
 /// The most pings waiting at once, for nodes peers named.
@@ -98,7 +100,8 @@ const CANDIDATES: usize = 64;
 /// The most datagrams waiting to be read; one past it is dropped.
 const BACKLOG: usize = 64;
 
-/// The most requests from torrents waiting.
+/// The most pings of nodes peers named waiting to be read; one past it is
+/// not asked.
 const COMMANDS: usize = 64;
 
 pub(crate) const GET_PEERS_QUERIES: usize = 22;
@@ -146,13 +149,41 @@ pub(crate) struct Lookup {
     pub found: oneshot::Sender<Found>,
 }
 
+/// The lookups waiting for one of the [`WALKS`] places, first come first
+/// served, shared by a node and its handle. Each entry is one lookup asked
+/// and not yet begun, of constant size: a torrent asks for one lookup of
+/// an info hash at a time and waits for its answer, and an entry whose
+/// asker went is taken out ([`Queued`]).
+#[derive(Default)]
+struct Queue {
+    waiting: parking_lot::Mutex<Waiting>,
+    /// Rung when a lookup joins the queue, or a walk ends.
+    ready: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct Waiting {
+    lookups: BTreeMap<u64, Lookup>,
+    next: u64,
+}
+
+/// A lookup's place in its node's queue. Dropped while the lookup still
+/// waits, it leaves the queue.
+#[must_use = "a place dropped takes its lookup out of the queue"]
+pub(crate) struct Queued {
+    queue: Arc<Queue>,
+    place: u64,
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.queue.waiting.lock().lookups.remove(&self.place);
+    }
+}
+
 enum Command {
-    Lookup(Lookup),
     /// A peer named its node: ask it whether it is one.
-    Ping {
-        hash: DestHash,
-        port: QueryPort,
-    },
+    Ping { hash: DestHash, port: QueryPort },
     /// Answers the bytes the node's state holds, for a test to read.
     #[cfg(test)]
     Held(oneshot::Sender<usize>),
@@ -161,6 +192,7 @@ enum Command {
 /// A running node. Dropping it stops the node and gives back all it held.
 pub(crate) struct NodeHandle {
     commands: mpsc::Sender<Command>,
+    queue: Arc<Queue>,
     #[cfg(test)]
     counters: Arc<Counters>,
     own: CompactNode,
@@ -168,17 +200,21 @@ pub(crate) struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// Asks for a lookup. Its `found` is answered with nothing when the
-    /// node cannot take it.
-    pub(crate) fn lookup(&self, lookup: Lookup) {
-        use mpsc::error::TrySendError::{Closed, Full};
-        match self.commands.try_send(Command::Lookup(lookup)) {
-            Err(Full(Command::Lookup(lookup)) | Closed(Command::Lookup(lookup))) => {
-                let _ = lookup.found.send(Found::default());
-            }
-            Ok(()) | Err(Full(Command::Ping { .. }) | Closed(Command::Ping { .. })) => {}
-            #[cfg(test)]
-            Err(Full(Command::Held(_)) | Closed(Command::Held(_))) => {}
+    /// Queues a lookup; it walks once one of the [`WALKS`] places is its,
+    /// and `found` is answered when the walk ends. Holding the place keeps
+    /// it queued.
+    pub(crate) fn lookup(&self, lookup: Lookup) -> Queued {
+        let place = {
+            let mut waiting = self.queue.waiting.lock();
+            let place = waiting.next;
+            waiting.next += 1;
+            waiting.lookups.insert(place, lookup);
+            place
+        };
+        self.queue.ready.notify_one();
+        Queued {
+            queue: Arc::clone(&self.queue),
+            place,
         }
     }
 
@@ -214,6 +250,7 @@ pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) 
     let ports: Arc<dyn DhtPorts> = Arc::from(ports);
     let (inbound_tx, inbound) = mpsc::channel(BACKLOG);
     let (commands_tx, commands) = mpsc::channel(COMMANDS);
+    let queue = Arc::new(Queue::default());
     {
         let (ports, counters) = (Arc::clone(&ports), Arc::clone(&counters));
         crate::core::spawn_utils::spawn_with_cancel(
@@ -236,7 +273,9 @@ pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) 
         quota: SendQuota::new(DHT_UPLOAD_RATE_LIMIT, now),
         pending: HashMap::new(),
         deadlines: BTreeSet::new(),
+        queue: Arc::clone(&queue),
         walks: HashMap::new(),
+        peer_walks: 0,
         next_walk: 0,
         explores: Vec::new(),
         exploring: false,
@@ -253,6 +292,7 @@ pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) 
     );
     NodeHandle {
         commands: commands_tx,
+        queue,
         #[cfg(test)]
         counters,
         own,
@@ -387,7 +427,10 @@ struct Node {
     quota: SendQuota,
     pending: HashMap<Tid, Pending>,
     deadlines: BTreeSet<(Instant, Tid)>,
+    queue: Arc<Queue>,
     walks: HashMap<u64, Walk>,
+    /// The walks of torrents' lookups, at most [`WALKS`].
+    peer_walks: usize,
     next_walk: u64,
     /// Buckets due a find_node walk, one walked at a time.
     explores: Vec<[u8; ID_LEN]>,
@@ -418,8 +461,10 @@ impl Node {
         mut inbound: mpsc::Receiver<Inbound>,
         mut commands: mpsc::Receiver<Command>,
     ) -> Result<(), DialError> {
+        let queue = Arc::clone(&self.queue);
         loop {
             let wake = self.wake();
+            let room = self.peer_walks < WALKS;
             tokio::select! {
                 datagram = inbound.recv() => match datagram {
                     Some(datagram) => self.inbound(datagram, Instant::now()),
@@ -429,6 +474,7 @@ impl Node {
                     Some(command) => self.command(command, Instant::now()),
                     None => return Ok(()),
                 },
+                () = queue.ready.notified(), if room => self.begin_waiting(Instant::now()),
                 () = tokio::time::sleep_until(wake) => self.tick(Instant::now()),
             }
         }
@@ -462,6 +508,7 @@ impl Node {
             + self.limiter.held_bytes()
             + self.pending.capacity() * size_of::<(Tid, Pending)>()
             + self.deadlines.len() * size_of::<(Instant, Tid)>()
+            + self.queue.waiting.lock().lookups.len() * size_of::<(u64, Lookup)>()
             + self.walks.capacity() * size_of::<(u64, Walk)>()
             + walks
             + self.explores.capacity() * ID_LEN
@@ -528,44 +575,54 @@ impl Node {
         }
     }
 
+    /// Begins the lookups waiting, first come first served, while a place
+    /// is free. One whose asker went is passed over.
+    fn begin_waiting(&mut self, now: Instant) {
+        while self.peer_walks < WALKS {
+            let Some((_, lookup)) = self.queue.waiting.lock().lookups.pop_first() else {
+                return;
+            };
+            if !lookup.found.is_closed() {
+                self.begin(lookup, now);
+            }
+        }
+    }
+
+    fn begin(&mut self, lookup: Lookup, now: Instant) {
+        self.counters.lookup();
+        // The torrent is ours to hand out as any announced to us, as both
+        // references keep it (i2psnark TrackerClient.java:436-439; i2pd
+        // TorrentsDHT.cpp:1270-1289).
+        if let Some(seed) = lookup.announce {
+            self.store
+                .announce(lookup.info_hash, self.own.hash, seed, now);
+        }
+        if self.table.is_empty() {
+            let peers = self.held(&lookup.info_hash, lookup.noseed, Vec::new(), now);
+            self.counters.peers_found(peers.len());
+            let _ = lookup.found.send(Found {
+                peers,
+                outcome: Outcome::Unanswered,
+            });
+            return;
+        }
+        self.peer_walks += 1;
+        let target = lookup.info_hash.0;
+        self.walk(
+            Goal::Peers {
+                info_hash: lookup.info_hash,
+                noseed: lookup.noseed,
+                announce: lookup.announce,
+                found: lookup.found,
+            },
+            target,
+            now + GET_PEERS_TIME,
+            now,
+        );
+    }
+
     fn command(&mut self, command: Command, now: Instant) {
         match command {
-            Command::Lookup(lookup) => {
-                self.counters.lookup();
-                let walking = self
-                    .walks
-                    .values()
-                    .filter(|walk| matches!(walk.goal, Goal::Peers { .. }))
-                    .count();
-                // The torrent is ours to hand out as any announced to us,
-                // as both references keep it (i2psnark
-                // TrackerClient.java:436-439; i2pd TorrentsDHT.cpp:1270-1289).
-                if let Some(seed) = lookup.announce {
-                    self.store
-                        .announce(lookup.info_hash, self.own.hash, seed, now);
-                }
-                if walking >= WALKS || self.table.is_empty() {
-                    let peers = self.held(&lookup.info_hash, lookup.noseed, Vec::new(), now);
-                    self.counters.peers_found(peers.len());
-                    let _ = lookup.found.send(Found {
-                        peers,
-                        outcome: Outcome::Unanswered,
-                    });
-                    return;
-                }
-                let target = lookup.info_hash.0;
-                self.walk(
-                    Goal::Peers {
-                        info_hash: lookup.info_hash,
-                        noseed: lookup.noseed,
-                        announce: lookup.announce,
-                        found: lookup.found,
-                    },
-                    target,
-                    now + GET_PEERS_TIME,
-                    now,
-                );
-            }
             #[cfg(test)]
             Command::Held(tx) => {
                 let _ = tx.send(self.held_bytes());
@@ -700,6 +757,10 @@ impl Node {
                 announce,
                 found,
             } => {
+                // The place is free: the next lookup waiting begins on the
+                // node's next turn.
+                self.peer_walks -= 1;
+                self.queue.ready.notify_one();
                 let peers = self.held(&info_hash, noseed, walk.peers, now);
                 self.counters.peers_found(peers.len());
                 let outcome = match (walk.failed, walk.heard.is_empty()) {
