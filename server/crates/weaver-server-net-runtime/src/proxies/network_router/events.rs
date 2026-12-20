@@ -14,10 +14,10 @@ use std::sync::{
 };
 
 use weaver_i2p_router::events::{
-    Admission, Attempt, Budget, Build, Built, Class, Datagram, Decline, Dial, DialEnd, Direction,
-    Event, Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseSet, LeaseSource, Link,
-    LinkError, Lookup, LookupEnd, LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure, Pass,
-    PathChange, PathHalf, Pool, ROUND_TRIP_BOUNDS_MS, RecordSource, Refusal, Removal, Reseed,
+    AckMove, Admission, Attempt, Budget, Build, Built, Class, Datagram, Decline, Dial, DialEnd,
+    Direction, Event, Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseSet, LeaseSource,
+    Link, LinkError, Lookup, LookupEnd, LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure,
+    Pass, PathChange, PathHalf, Pool, ROUND_TRIP_BOUNDS_MS, RecordSource, Refusal, Removal, Reseed,
     ResetCause, STREAM_SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Stream, StreamEnd,
     StreamSignal, Transport, Trigger, Tunnel,
 };
@@ -75,6 +75,7 @@ const END: usize = StreamEnd::VALUES.len();
 const LOSS: usize = LossRule::VALUES.len();
 const HALF: usize = PathHalf::VALUES.len();
 const MOVE: usize = MoveCause::VALUES.len();
+const ACK_MOVE: usize = AckMove::VALUES.len();
 const SIGNAL: usize = Signal::VALUES.len();
 const LIMIT: usize = SendLimit::VALUES.len();
 const PATH: usize = PathChange::VALUES.len();
@@ -287,6 +288,7 @@ pub struct Events {
     stream_losses: Counts<LOSS>,
     stream_lost_packets: Counts<LOSS>,
     stream_moves: Counts<{ HALF * MOVE }>,
+    stream_ack_moves: Counts<ACK_MOVE>,
     stream_signals: Counts<SIGNAL>,
     stream_held_ms: Counts<LIMIT>,
     stream_paths: Counts<PATH>,
@@ -458,6 +460,7 @@ impl Events {
             stream_losses: Counts::new(),
             stream_lost_packets: Counts::new(),
             stream_moves: Counts::new(),
+            stream_ack_moves: Counts::new(),
             stream_signals: Counts::new(),
             stream_held_ms: Counts::new(),
             stream_paths: Counts::new(),
@@ -733,6 +736,10 @@ impl Events {
                     .add(half.id() * MOVE + cause.id(), u64::from(count));
                 true
             }
+            Stream::AckMoved { cause, count } => {
+                self.stream_ack_moves.add(cause.id(), u64::from(count));
+                false
+            }
             Stream::Held { limit, ms } => {
                 self.stream_held_ms.add(limit.id(), ms);
                 false
@@ -775,6 +782,9 @@ impl Events {
     }
     pub fn stream_moves(&self, half: PathHalf, cause: MoveCause) -> u64 {
         self.stream_moves.get(half.id() * MOVE + cause.id())
+    }
+    pub fn stream_ack_moves(&self, cause: AckMove) -> u64 {
+        self.stream_ack_moves.get(cause.id())
     }
     pub fn stream_signals(&self, signal: Signal) -> u64 {
         self.stream_signals.get(signal.id())
@@ -1250,6 +1260,10 @@ mod tests {
                 change: PathChange::Left,
                 count: 3,
             },
+            Stream::AckMoved {
+                cause: AckMove::Last,
+                count: 4,
+            },
         ] {
             events.record(&Event::Stream(event), 1);
         }
@@ -1281,7 +1295,9 @@ mod tests {
         assert_eq!(events.stream_held_ms(SendLimit::App), 0);
         assert_eq!(events.stream_paths(PathChange::Left), 3);
         assert_eq!(events.stream_paths(PathChange::Chosen), 0);
-        // Held time and path counts are not kept in the ring.
+        assert_eq!(events.stream_ack_moves(AckMove::Last), 4);
+        assert_eq!(events.stream_ack_moves(AckMove::Earlier), 0);
+        // Held time, path counts and ACK moves are not kept in the ring.
         // The idle end, the reset, the blackout and the move.
         let recent = events.recent();
         assert_eq!(recent.len(), 4);

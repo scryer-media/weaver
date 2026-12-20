@@ -221,10 +221,12 @@ struct Flow {
     resume_at: Option<Instant>,
     // When the last standalone ACK left.
     acked_at: Option<Instant>,
-    // Moves the tunnel and lease the stream's unpaced packets take, and
-    // the last duplicate that could move it.
+    // Moves the tunnel and lease the stream's unpaced packets take, the
+    // last duplicate that could move it, and why it last moved, until
+    // reported.
     ack_turn: u8,
     dup_mark: Option<u32>,
+    ack_moved: Option<crate::events::AckMove>,
     timer: Option<u32>,
     backlog: Option<(Instant, u32)>,
     linger: Option<Instant>,
@@ -662,6 +664,7 @@ impl Streams {
             acked_at: None,
             ack_turn: 0,
             dup_mark: None,
+            ack_moved: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
             limits,
             sent_bytes: 0,

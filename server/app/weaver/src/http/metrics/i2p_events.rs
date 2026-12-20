@@ -9,8 +9,8 @@
 use super::{catalog as f, encode::Encoder};
 use std::sync::Arc;
 use weaver_server_core::proxies::network_metrics::i2p::events::{
-    ASKED_BOUNDS, Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial, DialEnd,
-    Direction, Events, Garlic, Histogram, IssueReason, Label, LeaseRefusal, LeaseSetType,
+    ASKED_BOUNDS, AckMove, Admission, Attempt, Built, Class, DURATION_BOUNDS_MS, Decline, Dial,
+    DialEnd, Direction, Events, Garlic, Histogram, IssueReason, Label, LeaseRefusal, LeaseSetType,
     LeaseSource, LinkError, Lookup, LookupEnd, LookupKind, LossRule, Missed, MoveCause, Near,
     OpenFailure, Pass, PathChange, PathHalf, Pool, RecordSource, Refusal, Removal, ResetCause,
     Role, SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd, Termination,
@@ -380,6 +380,13 @@ pub(super) fn move_cause(value: MoveCause) -> &'static str {
     }
 }
 
+pub(super) fn ack_move(value: AckMove) -> &'static str {
+    match value {
+        AckMove::Last => "last",
+        AckMove::Earlier => "earlier",
+    }
+}
+
 pub(super) fn send_limit(value: SendLimit) -> &'static str {
     match value {
         SendLimit::App => "app",
@@ -463,7 +470,7 @@ fn histogram(
 
 /// Every family [`render_events`] writes.
 #[cfg(test)]
-static FAMILIES: [&super::encode::MetricFamily; 44] = [
+static FAMILIES: [&super::encode::MetricFamily; 45] = [
     &f::I2P_DIALS_STARTED,
     &f::I2P_DIALS,
     &f::I2P_DIAL_DURATION,
@@ -504,6 +511,7 @@ static FAMILIES: [&super::encode::MetricFamily; 44] = [
     &f::I2P_STREAM_LOSSES,
     &f::I2P_STREAM_LOST_PACKETS,
     &f::I2P_STREAM_PATH_MOVES,
+    &f::I2P_STREAM_ACK_MOVES,
     &f::I2P_STREAM_SIGNALS,
     &f::I2P_STREAM_HELD_SECONDS,
     &f::I2P_STREAM_PATHS,
@@ -809,6 +817,13 @@ fn render_streams(out: &mut Encoder, r: (&'static str, &'static str), events: &E
             );
         }
     }
+    for &cause in AckMove::VALUES {
+        out.sample(
+            &f::I2P_STREAM_ACK_MOVES,
+            &[r, ("cause", ack_move(cause))],
+            events.stream_ack_moves(cause),
+        );
+    }
     for &s in Signal::VALUES {
         out.sample(
             &f::I2P_STREAM_SIGNALS,
@@ -883,6 +898,7 @@ mod tests {
         distinct(LossRule::VALUES.iter().copied(), loss_rule);
         distinct(PathHalf::VALUES.iter().copied(), path_half);
         distinct(MoveCause::VALUES.iter().copied(), move_cause);
+        distinct(AckMove::VALUES.iter().copied(), ack_move);
         distinct(Signal::VALUES.iter().copied(), signal);
         distinct(SendLimit::VALUES.iter().copied(), send_limit);
         distinct(PathChange::VALUES.iter().copied(), path_change);

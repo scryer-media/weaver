@@ -676,6 +676,16 @@ pub enum MoveCause {
     Gone,
 }
 
+/// Which resend of what a stream acknowledged moved its ACKs to the next
+/// tunnel and lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AckMove {
+    /// The peer resent the last packet in order.
+    Last,
+    /// The peer resent a packet at or below the one it resent before.
+    Earlier,
+}
+
 /// What a stream's sender met, apart from how it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamSignal {
@@ -808,6 +818,12 @@ pub enum Stream {
         cause: MoveCause,
         count: u32,
     },
+    /// Resends of what streams had acknowledged moved their ACKs to the
+    /// next tunnel and lease `count` times.
+    AckMoved {
+        cause: AckMove,
+        count: u32,
+    },
     /// Streams were held by `limit` for `ms` between them, counted until
     /// each change of limit.
     Held {
@@ -907,6 +923,7 @@ fieldless! {
     LossRule => [Time, Tail];
     PathHalf => [Local, Remote, Both];
     MoveCause => [Timeout, Stalled, Spread, Gone];
+    AckMove => [Last, Earlier];
     StreamSignal => [ChokeSent, ChokeReceived, Timeout, TailProbe, BlackoutEntered, BlackoutLeft];
     SendLimit => [App, Opening, Choke, Window, Ring, Path, Receipts, Local, Lease, Tied, Probe, Sending];
     PathChange => [Chosen, Left];
@@ -1167,6 +1184,7 @@ mod tests {
         dense::<LossRule>();
         dense::<PathHalf>();
         dense::<MoveCause>();
+        dense::<AckMove>();
         dense::<StreamSignal>();
         dense::<SendLimit>();
         dense::<PathChange>();

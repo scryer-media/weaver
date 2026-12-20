@@ -9,7 +9,7 @@ use super::limits::Limit;
 use crate::{
     Env,
     events::{
-        DialEnd, Event, Label, LossRule, MoveCause, OpenFailure, PathChange, PathHalf,
+        AckMove, DialEnd, Event, Label, LossRule, MoveCause, OpenFailure, PathChange, PathHalf,
         ROUND_TRIP_BOUNDS_MS, ResetCause, STREAM_SIZE_BOUNDS_BYTES, SendLimit, Stream, StreamEnd,
         StreamSignal,
     },
@@ -28,6 +28,7 @@ const SIGNAL: usize = StreamSignal::VALUES.len();
 const LOSS: usize = LossRule::VALUES.len();
 const MOVE: usize = MoveCause::VALUES.len();
 const MOVES: usize = PathHalf::VALUES.len() * MOVE;
+const ACK_MOVE: usize = AckMove::VALUES.len();
 
 /// What an address's streams did since the last report. Each count costs
 /// the same whatever the number of streams.
@@ -43,6 +44,7 @@ pub(super) struct Tally {
     signals: [u32; SIGNAL],
     lost: [(u32, u64); LOSS],
     moved: [u32; MOVES],
+    ack_moved: [u32; ACK_MOVE],
     held: [Duration; Limit::COUNT],
     paths: [u32; 2],
     moved_any: bool,
@@ -110,6 +112,11 @@ impl Tally {
 
     pub fn path_moved(&mut self, half: PathHalf, cause: MoveCause) {
         add(&mut self.moved[half.id() * MOVE + cause.id()], 1);
+        self.moved_any = true;
+    }
+
+    pub fn ack_moved(&mut self, cause: AckMove) {
+        add(&mut self.ack_moved[cause.id()], 1);
         self.moved_any = true;
     }
 
@@ -220,6 +227,14 @@ impl Tally {
                 emit(Stream::PathMoved {
                     half: PathHalf::VALUES[at / MOVE],
                     cause: MoveCause::VALUES[at % MOVE],
+                    count: std::mem::take(count),
+                });
+            }
+        }
+        for (&cause, count) in AckMove::VALUES.iter().zip(&mut self.ack_moved) {
+            if *count > 0 {
+                emit(Stream::AckMoved {
+                    cause,
                     count: std::mem::take(count),
                 });
             }

@@ -85,6 +85,9 @@ impl Flow {
         if let Some((half, cause)) = self.moved.take() {
             tally.path_moved(half, cause);
         }
+        if let Some(cause) = self.ack_moved.take() {
+            tally.ack_moved(cause);
+        }
         if std::mem::take(&mut self.silence_changed) {
             tally.signal(
                 if self.silent {
@@ -191,10 +194,16 @@ impl Flow {
             // repeat of the last packet in order, or one at or below the
             // previous duplicate, moves the ACK to the next tunnel and
             // lease, as i2pd does (Streaming.cpp:328-337).
-            if packet.seq + 1 == self.rx.next()
-                || self.dup_mark.is_some_and(|mark| packet.seq <= mark)
-            {
+            let cause = if packet.seq + 1 == self.rx.next() {
+                Some(crate::events::AckMove::Last)
+            } else if self.dup_mark.is_some_and(|mark| packet.seq <= mark) {
+                Some(crate::events::AckMove::Earlier)
+            } else {
+                None
+            };
+            if let Some(cause) = cause {
                 self.ack_turn = self.ack_turn.wrapping_add(1);
+                self.ack_moved = Some(cause);
             }
             self.dup_mark = Some(packet.seq);
         }

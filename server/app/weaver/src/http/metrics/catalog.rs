@@ -1057,6 +1057,8 @@ metric_families! {
         "I2P stream packets found lost, by the rule that found them.");
     I2P_STREAM_PATH_MOVES = ("weaver_i2p_router_stream_path_moves_total", Counter, ["router", "half", "cause"],
         "I2P streams that left their tunnel or the peer's lease, by which changed and why.");
+    I2P_STREAM_ACK_MOVES = ("weaver_i2p_router_stream_ack_moves_total", Counter, ["router", "cause"],
+        "Times a peer's resend of what an I2P stream had acknowledged moved the stream's acknowledgements to the next tunnel and lease, by which resend.");
     I2P_STREAM_SIGNALS = ("weaver_i2p_router_stream_signals_total", Counter, ["router", "signal"],
         "I2P stream chokes sent and received, retransmission timeouts, tail probes, and paths that went silent or came back.");
     I2P_STREAM_HELD_SECONDS = ("weaver_i2p_router_stream_held_seconds_total", Counter, ["router", "limit"],

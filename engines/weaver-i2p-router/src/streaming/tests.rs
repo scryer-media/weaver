@@ -1511,6 +1511,51 @@ async fn a_resend_of_what_was_acknowledged_moves_the_acks_to_another_path() {
     assert_eq!(turns, [0, 1, 2, 2]);
 }
 
+// Each move of the ACK path is counted by the resend that made it.
+#[tokio::test]
+async fn a_move_of_the_ack_path_is_counted_by_the_resend_that_made_it() {
+    use crate::events::AckMove;
+    let mut pair = Pair::new();
+    let (_left, mut right) = pair.connect().await;
+    let peer = pair.b.local.hash();
+    let mut sent = Vec::new();
+    for byte in 1..=3 {
+        right.write_u8(byte).await.unwrap();
+        let out = pair.b.output(&pair.env).await.unwrap().unwrap();
+        pair.a
+            .input(&mut pair.env, peer, out.data.clone())
+            .await
+            .unwrap();
+        sent.push(out.data);
+    }
+    stream_events(&pair.env);
+    for dup in [2, 3, 1, 2] {
+        pair.a
+            .input(&mut pair.env, peer, sent[dup - 1].clone())
+            .await
+            .unwrap();
+    }
+    pair.sim.advance(tally::EVERY);
+    while pair.a.output(&pair.env).await.unwrap().is_some() {}
+    let moved: Vec<_> = stream_events(&pair.env)
+        .into_iter()
+        .filter(|event| matches!(event, Typed::AckMoved { .. }))
+        .collect();
+    assert_eq!(
+        moved,
+        [
+            Typed::AckMoved {
+                cause: AckMove::Last,
+                count: 1
+            },
+            Typed::AckMoved {
+                cause: AckMove::Earlier,
+                count: 1
+            },
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_quiet_probe_asks_for_an_ack_at_once() {
     let mut pair = Pair::new();
