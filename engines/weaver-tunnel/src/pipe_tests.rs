@@ -4459,9 +4459,14 @@ async fn a_socks5_proxy_silent_at_its_greeting_is_failing() {
 // A direct leg's blocking lookup, the NNTP address plan's, gives what its
 // async lookup gives: the host's own DNS on its one shared cache, in the
 // host's order, kept to the egress's address family. The async lookup hands
-// the same addresses on sorted.
+// the same addresses on sorted. The test holds a host cache of its own, so
+// another test's lookup or forgetting of the same name leaves it as is.
 #[tokio::test]
 async fn a_direct_legs_blocking_lookup_matches_its_async_lookup() {
+    crate::resolution::with_own_host_cache(blocking_and_async_lookups_agree()).await;
+}
+
+async fn blocking_and_async_lookups_agree() {
     let egress = bottom();
     let first = Arc::new(record::Recording::default());
     let blocking = first
