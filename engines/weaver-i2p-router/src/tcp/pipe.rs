@@ -23,7 +23,7 @@ use tokio::{
 
 use crate::{
     BoxFuture, Capabilities, Datagrams, Family, FamilyCaps, Generation, Listener, MayOpen,
-    RouteKey, Routed, RouterNet, Stream,
+    RouteFault, RouteKey, Routed, RouterNet, Stream,
 };
 
 const GENERATION: Generation = Generation(1);
@@ -106,10 +106,10 @@ impl RouterNet for Reference {
         self.caps.subscribe()
     }
 
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, Result<Routed<Stream>, RouteFault>> {
         Box::pin(async move {
             if to != self.addr {
-                return Err(io::ErrorKind::PermissionDenied.into());
+                return Err(RouteFault::Refused);
             }
             // The passed name selects a hard-coded private endpoint in
             // the helper too. Never pass an address from the RouterInfo.
@@ -126,9 +126,11 @@ impl RouterNet for Reference {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
-                .spawn()?;
-            if child.stdout.as_mut().unwrap().read_u8().await? != b'+' {
-                return Err(io::ErrorKind::ConnectionRefused.into());
+                .spawn()
+                .map_err(|_| RouteFault::Egress)?;
+            let answer = child.stdout.as_mut().unwrap().read_u8().await;
+            if answer.map_err(|_| RouteFault::PeerUnreachable)? != b'+' {
+                return Err(RouteFault::PeerRefused);
             }
             Ok(Routed {
                 generation: GENERATION,

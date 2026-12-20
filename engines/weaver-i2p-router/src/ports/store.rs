@@ -3,7 +3,7 @@
 
 //! What a restart needs.
 
-use std::{fmt, io, net::SocketAddr};
+use std::{fmt, net::SocketAddr};
 
 use bytes::Bytes;
 use weaver_i2p_proto::{ROUTER_INFO_MAX, RouterHash};
@@ -42,34 +42,40 @@ pub trait RouterStore: Send + Sync + 'static {
     /// Saves `identity` in place of the one before, in a transaction of its
     /// own, encrypted. It is durable once this returns; on an error the one
     /// before is untouched. The router uses no identity before then.
-    fn commit_identity<'a>(&'a self, identity: &'a Identity) -> BoxFuture<'a, io::Result<()>>;
+    fn commit_identity<'a>(
+        &'a self,
+        identity: &'a Identity,
+    ) -> BoxFuture<'a, Result<(), StoreFault>>;
 
     /// Router records past `after`, by hash, at most `limit`.
     fn load_routers(
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>>;
+    ) -> BoxFuture<'_, Result<Page<StoredRouter>, StoreFault>>;
 
     /// The record of one router, by its primary key, None when there is
     /// none. Read again when a record the router let go of is used.
-    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>>;
+    fn load_router(
+        &self,
+        hash: RouterHash,
+    ) -> BoxFuture<'_, Result<Option<StoredRouter>, StoreFault>>;
 
     /// Router histories past `after`, by hash, at most `limit`.
     fn load_history(
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredHistory>>>;
+    ) -> BoxFuture<'_, Result<Page<StoredHistory>, StoreFault>>;
 
     /// Saves the rows that changed, in one transaction. The router calls
     /// this at a bounded rate, and not at all when nothing changed. A save
     /// begun before the operator cleared the rows writes nothing.
-    fn save(&self, delta: Delta) -> BoxFuture<'_, io::Result<()>>;
+    fn save(&self, delta: Delta) -> BoxFuture<'_, Result<(), StoreFault>>;
 
     /// Removes one bounded batch of what `prune` names, oldest first and
     /// then by hash, and says whether more is left.
-    fn prune(&self, prune: Prune) -> BoxFuture<'_, io::Result<bool>>;
+    fn prune(&self, prune: Prune) -> BoxFuture<'_, Result<bool, StoreFault>>;
 }
 
 /// Seconds since 1970, UTC.
@@ -115,7 +121,29 @@ pub enum IdentityError {
     #[error("the saved identity cannot be read")]
     Unreadable,
     #[error("the store failed")]
-    Store(#[from] io::Error),
+    Store(#[from] StoreFault),
+}
+
+/// Why the store failed, by cause. What it says names no SQL value, URL or
+/// key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum StoreFault {
+    /// The identity was reset after this view of the store was made.
+    #[error("the I2P identity was reset")]
+    Reset,
+    /// The instance has no persistent key: none, or one that lives only for
+    /// this run.
+    #[error("the I2P router needs a persistent instance key")]
+    EphemeralKey,
+    /// A value to save, or a saved row, is not valid router state.
+    #[error("the I2P router state is invalid")]
+    Invalid,
+    /// The database did not answer or refused the statement.
+    #[error("the I2P router storage is unavailable")]
+    Unavailable,
+    /// The identity's keys could not be sealed with the instance key.
+    #[error("the I2P identity could not be sealed")]
+    Seal,
 }
 
 /// Some rows, in order of their hash.

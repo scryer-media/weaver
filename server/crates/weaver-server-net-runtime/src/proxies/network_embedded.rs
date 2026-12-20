@@ -40,7 +40,7 @@ pub(super) use settings::path_key;
 
 type Store = Arc<Mutex<Option<Arc<SqlRouterStore>>>>;
 
-fn storage_handle(slot: &Store, db: &NetDb) -> std::io::Result<Arc<SqlRouterStore>> {
+fn storage_handle(slot: &Store, db: &NetDb) -> Result<Arc<SqlRouterStore>, StoreFault> {
     let mut guard = slot.lock().expect("router store");
     if let Some(store) = guard.as_ref() {
         return Ok(store.clone());

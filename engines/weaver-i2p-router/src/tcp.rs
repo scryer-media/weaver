@@ -18,8 +18,8 @@ pub use handshake::{Accepted, Entropy, Incoming};
 pub use link::Link;
 
 use crate::{
-    Capabilities, Env, Generation, ROUTER_INFO_MAX, RouteKey, Routed, RouterHash, RouterNet,
-    Stream,
+    Capabilities, Env, Generation, ROUTER_INFO_MAX, RouteFault, RouteKey, Routed, RouterHash,
+    RouterNet, Stream,
     budget::{Budget, Charge, Class, Storage, grown_table, table_bytes},
     worker,
 };
@@ -41,8 +41,8 @@ type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error("invalid router limits")]
     Limits,
-    #[error("route unavailable or changed")]
-    Route,
+    #[error("route unavailable or changed: {0}")]
+    Route(#[from] RouteFault),
     #[error("no usable TCP address")]
     Address,
     #[error("invalid router record or signature")]
@@ -120,19 +120,21 @@ impl Route {
         self.retired.send_replace(true);
     }
 
-    pub(crate) fn check(&self) -> Result<()> {
+    /// [`RouteFault::Down`] once the route is retired or no longer the
+    /// one this was made on.
+    pub(crate) fn check(&self) -> std::result::Result<(), RouteFault> {
         if *self.retired.borrow()
             || !Capabilities::current(&self.caps, self.generation, Some(self.key))
         {
-            return Err(Error::Route);
+            return Err(RouteFault::Down);
         }
         Ok(())
     }
 
-    pub(crate) fn take<T>(&self, item: Routed<T>) -> Result<T> {
+    pub(crate) fn take<T>(&self, item: Routed<T>) -> std::result::Result<T, RouteFault> {
         self.check()?;
         if item.generation != self.generation {
-            return Err(Error::Route);
+            return Err(RouteFault::Down);
         }
         Ok(item.value)
     }
@@ -142,18 +144,27 @@ impl Route {
         job: impl Future<Output = std::result::Result<Routed<T>, worker::Error>>,
     ) -> Result<T> {
         let done = self.guard(async { Ok(job.await?) }).await?;
-        self.take(done)
+        Ok(self.take(done)?)
     }
 
     pub(crate) async fn guard<T>(&self, op: impl Future<Output = Result<T>>) -> Result<T> {
+        self.watch(op).await?
+    }
+
+    /// `op`'s answer, or [`RouteFault::Down`] when the route is retired or
+    /// changes first.
+    pub(crate) async fn watch<T>(
+        &self,
+        op: impl Future<Output = T>,
+    ) -> std::result::Result<T, RouteFault> {
         self.check()?;
         let mut watch = self.caps.clone();
         let mut retired = self.retired.subscribe();
         tokio::select! {
             biased;
-            _ = retired.wait_for(|closed| *closed) => Err(Error::Route),
-            _ = watch.wait_for(|c| !c.permits(self.generation, Some(self.key))) => Err(Error::Route),
-            result = op => {self.check()?; result}
+            _ = retired.wait_for(|closed| *closed) => Err(RouteFault::Down),
+            _ = watch.wait_for(|c| !c.permits(self.generation, Some(self.key))) => Err(RouteFault::Down),
+            result = op => {self.check()?; Ok(result)}
         }
     }
 }

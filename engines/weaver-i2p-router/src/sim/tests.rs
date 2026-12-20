@@ -83,7 +83,7 @@ async fn accept_survives_cancellation_and_streams_outlive_the_listener() {
     let mut client = a.connect(b.addr).await.unwrap().value;
     drop(accept);
     drop(b.listen());
-    assert!(matches!(b.listen().await, Err(e) if e.kind() == ErrorKind::AddrInUse));
+    assert!(matches!(b.listen().await, Err(RouteFault::InUse)));
     let (mut server, addr) = listener.accept().await.unwrap();
     assert_eq!(addr, a.addr);
     drop(listener);
@@ -138,7 +138,7 @@ async fn a_route_change_wakes_both_directions_and_invalidates_open_work() {
     assert!(b.connect(a.addr).await.is_err());
     assert_eq!(changes.borrow_and_update().route, None);
     b.change(Some((RouteKey([3; 32]), caps(b.addr))));
-    assert!(matches!(pending.await, Err(e) if e.kind() == ErrorKind::ConnectionAborted));
+    assert!(matches!(pending.await, Err(RouteFault::Down)));
     let replacement = b.listen().await.unwrap().unwrap();
     assert_eq!(replacement.generation, Generation(3));
     assert_eq!(

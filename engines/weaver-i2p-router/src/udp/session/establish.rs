@@ -22,10 +22,23 @@ const _: () = assert!(PER_SECOND * REPLAY_SECONDS <= REPLAY_CAP);
 
 fn worker_error(error: tcp::Error) -> Error {
     match error {
-        tcp::Error::Route => Error::Route,
+        tcp::Error::Route(fault) => Error::Route(fault),
         tcp::Error::Busy => Error::Full,
         tcp::Error::Budget(error) => Error::Budget(error),
-        _ => Error::Worker,
+        tcp::Error::Limits
+        | tcp::Error::Address
+        | tcp::Error::Signature
+        | tcp::Error::Identity
+        | tcp::Error::Network
+        | tcp::Error::Date
+        | tcp::Error::Replay
+        | tcp::Error::EarlyData
+        | tcp::Error::Worker
+        | tcp::Error::Closed
+        | tcp::Error::Expired
+        | tcp::Error::Io(_)
+        | tcp::Error::Handshake(_)
+        | tcp::Error::Frame(_) => Error::Worker,
     }
 }
 
@@ -608,7 +621,7 @@ impl Hub {
     ) -> Result<()> {
         let Some(f) = self.core.take(addr) else {
             let result = self.incoming(env, addr, wire);
-            return if matches!(result, Err(Error::Route)) {
+            return if matches!(result, Err(Error::Route(_))) {
                 result
             } else {
                 Ok(())

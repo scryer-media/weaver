@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use crate::Listener;
+use crate::{AcceptError, Listener};
 use ntcp2::{Initiator, Request};
 use std::net::SocketAddr;
 use tokio::io::AsyncWriteExt;
@@ -118,7 +118,10 @@ impl Tcp {
         }
         let route = &self.shared.route;
         let listener = route
-            .guard(async { route.take(self.net.listen().await?.ok_or(Error::Route)?) })
+            .guard(async {
+                let opened = self.net.listen().await?;
+                Ok(route.take(opened.ok_or(RouteFault::Down)?)?)
+            })
             .await?;
         Ok(Incoming {
             tcp: self,
@@ -230,7 +233,14 @@ impl Tcp {
         let (stream, addr) = self
             .shared
             .route
-            .guard(async { Ok(listener.accept().await.map_err(std::io::Error::from)?) })
+            .guard(async {
+                listener.accept().await.map_err(|error| match error {
+                    AcceptError::Final(error)
+                    | AcceptError::Transient(error)
+                    | AcceptError::Again(error) => Error::from(error),
+                    AcceptError::Route(fault) => Error::Route(fault),
+                })
+            })
             .await?;
         self.admit_socket(env, stream, addr)
     }

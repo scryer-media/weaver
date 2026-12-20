@@ -7,7 +7,7 @@
 use super::*;
 use crate::{
     AddressSource, BoxFuture, Capabilities, FamilyCaps, Listener, MayOpen, ROUTER_INFO_MAX,
-    RouteKey, Routed, RouterNet, Stream,
+    RouteFault, RouteKey, Routed, RouterNet, Stream,
     budget::Budget,
     directory::Verified,
     recovery::test_identity,
@@ -72,7 +72,10 @@ impl RouterNet for Network {
     fn capabilities(&self) -> watch::Receiver<Capabilities> {
         self.net.capabilities()
     }
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(
+        &self,
+        to: SocketAddr,
+    ) -> BoxFuture<'_, std::result::Result<Routed<Stream>, RouteFault>> {
         self.net.connect(to)
     }
     fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
@@ -780,9 +783,12 @@ async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traf
         .unwrap();
     a.net.net.change(None);
     a.net.net.change(Some((KEY, caps(address(1), 1280, false))));
-    assert!(matches!(a.hub.flush(&mut a.env).await, Err(Error::Route)));
-    assert!(matches!(a.hub.link(left), Err(Error::Route)));
-    assert!(matches!(a.hub.writable(left), Err(Error::Route)));
+    assert!(matches!(
+        a.hub.flush(&mut a.env).await,
+        Err(Error::Route(_))
+    ));
+    assert!(matches!(a.hub.link(left), Err(Error::Route(_))));
+    assert!(matches!(a.hub.writable(left), Err(Error::Route(_))));
 }
 
 /// Runs `from`'s hub, and so its sends and resends, until `to` has
@@ -1009,7 +1015,7 @@ async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revoca
     assert!(!signal.0.load(Ordering::Relaxed));
     b.net.net.change(None);
     assert!(signal.0.load(Ordering::Relaxed));
-    assert!(matches!(waiting.await, Err(Error::Route)));
+    assert!(matches!(waiting.await, Err(Error::Route(_))));
 }
 
 #[tokio::test]

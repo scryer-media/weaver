@@ -326,8 +326,8 @@ async fn handshake_records_and_revocation() {
     assert_eq!(server.sent_bytes(), client.accepted_bytes());
     assert_eq!(client.shared.metrics.tcp.count(), 1);
     let (err, ()) = tokio::join!(biased; out.receive(&env,|_|()), async {one.change(None)});
-    assert!(matches!(err, Err(Error::Route)));
-    assert!(matches!(out.queue(&[]), Err(Error::Route)));
+    assert!(matches!(err, Err(Error::Route(_))));
+    assert!(matches!(out.queue(&[]), Err(Error::Route(_))));
     assert_eq!(client.shared.metrics.tcp.count(), 0);
     drop(out);
     assert_eq!(budget.used(Class::Links), 0);
@@ -539,8 +539,11 @@ async fn stale_results_and_wrong_address_never_establish() {
         value: 42,
     };
     let (accept, ()) = tokio::join!(biased; listener.accept(&env), async {net.change(None); net.change(Some((ROUTE,caps)));});
-    assert!(matches!(accept, Err(Error::Route)));
-    assert!(matches!(tcp.shared.route.take(result), Err(Error::Route)));
+    assert!(matches!(accept, Err(Error::Route(_))));
+    assert!(matches!(
+        tcp.shared.route.take(result),
+        Err(crate::RouteFault::Down)
+    ));
 }
 
 #[tokio::test]

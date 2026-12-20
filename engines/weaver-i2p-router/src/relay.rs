@@ -85,6 +85,13 @@ pub enum Error {
     #[error(transparent)]
     Transit(#[from] data::Error),
 }
+
+impl From<crate::RouteFault> for Error {
+    fn from(fault: crate::RouteFault) -> Self {
+        Self::Link(tcp::Error::Route(fault))
+    }
+}
+
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Default, Clone, Copy)]

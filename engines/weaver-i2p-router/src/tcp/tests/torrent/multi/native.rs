@@ -32,19 +32,24 @@ impl RouterNet for Pinned {
         self.caps.subscribe()
     }
 
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<crate::Stream>>> {
+    fn connect(
+        &self,
+        to: SocketAddr,
+    ) -> BoxFuture<'_, std::result::Result<Routed<crate::Stream>, crate::RouteFault>> {
         Box::pin(async move {
             if to != self.relay {
-                return Err(io::ErrorKind::PermissionDenied.into());
+                return Err(crate::RouteFault::Refused);
             }
             let dialed = egress()
                 .connect_address(to)
                 .await
-                .map_err(io::Error::other)?;
+                .map_err(|_| crate::RouteFault::PeerUnreachable)?;
             let DialedStream::Socket(stream) = dialed.stream else {
-                return Err(io::ErrorKind::PermissionDenied.into());
+                return Err(crate::RouteFault::Refused);
             };
-            stream.set_nodelay(true)?;
+            stream
+                .set_nodelay(true)
+                .map_err(|_| crate::RouteFault::Egress)?;
             let value: crate::Stream = if let Some(gate) = &self.gate {
                 Box::new(recovery::Link::new(stream, gate))
             } else {

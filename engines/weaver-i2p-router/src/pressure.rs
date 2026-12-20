@@ -7,7 +7,7 @@
 
 use crate::{
     AddressSource, BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Listener, MayOpen,
-    RouteKey, Routed, RouterNet, RouterStore, Stream,
+    RouteFault, RouteKey, Routed, RouterNet, RouterStore, Stream,
     bootstrap::tests::{Files, NOW, signer},
     budget::{Budget, Class, Error, Snapshot},
     driver::{Configured, Demand, Seed, Settings, Shutdown},
@@ -19,7 +19,6 @@ use crate::{
 };
 use bytes::Bytes;
 use std::{
-    io,
     net::SocketAddr,
     sync::Arc,
     time::{Duration, UNIX_EPOCH},
@@ -332,7 +331,10 @@ impl RouterNet for Dual {
     fn capabilities(&self) -> watch::Receiver<Capabilities> {
         self.caps.subscribe()
     }
-    fn connect(&self, _: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(
+        &self,
+        _: SocketAddr,
+    ) -> BoxFuture<'_, std::result::Result<Routed<Stream>, RouteFault>> {
         panic!("bootstrap must not dial a peer")
     }
     fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {

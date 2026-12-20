@@ -6,13 +6,12 @@
 
 use crate::{
     Bootstrap, BootstrapError, BoxFuture, Delta, Generation, HistoryBytes, Identity, IdentityError,
-    Page, Prune, RouteKey, Routed, RouterHash, RouterInfoBytes, RouterStore, SourceId,
-    StoredHistory, StoredRouter, UnixSeconds, bootstrap,
+    Page, Prune, ReadFault, RouteKey, Routed, RouterHash, RouterInfoBytes, RouterStore, SourceId,
+    StoreFault, StoredHistory, StoredRouter, UnixSeconds, bootstrap,
 };
 use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
 use std::{
-    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -140,7 +139,7 @@ impl Bootstrap for Fixture {
                 .store
                 .uploaded_su3(&upload.location)
                 .await
-                .map_err(BootstrapError::Read)?;
+                .map_err(|_| BootstrapError::Read(ReadFault::Store))?;
             if file.len() > limit {
                 return Err(BootstrapError::TooLarge);
             }
@@ -161,7 +160,7 @@ impl RouterStore for Fixture {
                 .await
                 .map_err(|error| match error {
                     linked::IdentityError::Unreadable => IdentityError::Unreadable,
-                    linked::IdentityError::Store(error) => IdentityError::Store(error),
+                    linked::IdentityError::Store(error) => IdentityError::Store(fault(error)),
                 })?;
             Ok(saved.map(|row| Identity {
                 route: RouteKey(row.route.0),
@@ -175,7 +174,7 @@ impl RouterStore for Fixture {
         })
     }
 
-    fn commit_identity<'a>(&'a self, row: &'a Identity) -> BoxFuture<'a, io::Result<()>> {
+    fn commit_identity<'a>(&'a self, row: &'a Identity) -> BoxFuture<'a, Result<(), StoreFault>> {
         Box::pin(async move {
             self.store
                 .commit_identity(&linked::Identity {
@@ -188,6 +187,7 @@ impl RouterStore for Fixture {
                     last_shutdown_at: row.last_shutdown_at.map(|at| linked::UnixSeconds(at.0)),
                 })
                 .await
+                .map_err(fault)
         })
     }
 
@@ -195,9 +195,9 @@ impl RouterStore for Fixture {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>> {
+    ) -> BoxFuture<'_, Result<Page<StoredRouter>, StoreFault>> {
         Box::pin(async move {
-            let page = self.store.load_routers(after, limit).await?;
+            let page = self.store.load_routers(after, limit).await.map_err(fault)?;
             Ok(Page {
                 more: page.more,
                 rows: page
@@ -214,14 +214,22 @@ impl RouterStore for Fixture {
         })
     }
 
-    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+    fn load_router(
+        &self,
+        hash: RouterHash,
+    ) -> BoxFuture<'_, Result<Option<StoredRouter>, StoreFault>> {
         Box::pin(async move {
-            Ok(self.store.load_router(hash).await?.map(|row| StoredRouter {
-                hash: row.hash,
-                published_at: UnixSeconds(row.published_at.0),
-                format_version: row.format_version,
-                info: RouterInfoBytes::new(row.info.as_bytes().clone()).unwrap(),
-            }))
+            Ok(self
+                .store
+                .load_router(hash)
+                .await
+                .map_err(fault)?
+                .map(|row| StoredRouter {
+                    hash: row.hash,
+                    published_at: UnixSeconds(row.published_at.0),
+                    format_version: row.format_version,
+                    info: RouterInfoBytes::new(row.info.as_bytes().clone()).unwrap(),
+                }))
         })
     }
 
@@ -229,9 +237,9 @@ impl RouterStore for Fixture {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredHistory>>> {
+    ) -> BoxFuture<'_, Result<Page<StoredHistory>, StoreFault>> {
         Box::pin(async move {
-            let page = self.store.load_history(after, limit).await?;
+            let page = self.store.load_history(after, limit).await.map_err(fault)?;
             Ok(Page {
                 more: page.more,
                 rows: page
@@ -248,8 +256,8 @@ impl RouterStore for Fixture {
         })
     }
 
-    fn save(&self, delta: Delta) -> BoxFuture<'_, io::Result<()>> {
-        self.store.save(linked::Delta {
+    fn save(&self, delta: Delta) -> BoxFuture<'_, Result<(), StoreFault>> {
+        let saved = self.store.save(linked::Delta {
             routers: delta
                 .routers
                 .into_iter()
@@ -272,15 +280,28 @@ impl RouterStore for Fixture {
                 })
                 .collect(),
             history_removed: delta.history_removed,
-        })
+        });
+        Box::pin(async move { saved.await.map_err(fault) })
     }
 
-    fn prune(&self, prune: Prune) -> BoxFuture<'_, io::Result<bool>> {
-        self.store.prune(linked::Prune {
+    fn prune(&self, prune: Prune) -> BoxFuture<'_, Result<bool, StoreFault>> {
+        let pruned = self.store.prune(linked::Prune {
             routers_before: linked::UnixSeconds(prune.routers_before.0),
             routers_kept: prune.routers_kept,
             history_before: linked::UnixSeconds(prune.history_before.0),
             history_kept: prune.history_kept,
-        })
+        });
+        Box::pin(async move { pruned.await.map_err(fault) })
+    }
+}
+
+/// The linked build's store fault as this build's: the same causes.
+fn fault(fault: linked::StoreFault) -> StoreFault {
+    match fault {
+        linked::StoreFault::Reset => StoreFault::Reset,
+        linked::StoreFault::EphemeralKey => StoreFault::EphemeralKey,
+        linked::StoreFault::Invalid => StoreFault::Invalid,
+        linked::StoreFault::Unavailable => StoreFault::Unavailable,
+        linked::StoreFault::Seal => StoreFault::Seal,
     }
 }

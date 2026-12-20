@@ -7,7 +7,7 @@ use super::*;
 use crate::proxies::{AttemptError, FetchFailureKind, FetchOptions, FetchPath, fetch_on};
 use bytes::Bytes;
 use std::{collections::HashMap, io::Read, path::PathBuf, time::Duration};
-use weaver_i2p_router::{Bootstrap, BootstrapError as Error, SourceId};
+use weaver_i2p_router::{Bootstrap, BootstrapError as Error, ConnectFault, ReadFault, SourceId};
 use weaver_server_db::persistence::i2p::{Source, SourceKind, SqlRouterStore};
 use weaver_tunnel::{
     TunnelError, TunnelProvider,
@@ -136,81 +136,12 @@ impl Sockets {
     }
 }
 
-/// Why a starter file was not read. The router's port takes an I/O error
-/// for it: this rides inside one, so no cause travels as text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadFault {
-    /// The path names no regular file.
-    NotAFile,
-    /// The file could not be opened or read.
-    File,
-    /// The blocking reader stopped before it answered.
-    Worker,
-    /// No store holds uploaded files.
-    NoStore,
-    /// The store could not read the uploaded file.
-    Store,
-    /// The source's answer failed while its body was read.
-    Body,
-}
-
-impl std::fmt::Display for ReadFault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::NotAFile => "the starter file is not a regular file",
-            Self::File => "the starter file could not be read",
-            Self::Worker => "the starter file reader stopped",
-            Self::NoStore => "no store holds uploaded starter files",
-            Self::Store => "the uploaded starter file could not be read from the store",
-            Self::Body => "the source's answer failed before its end",
-        })
-    }
-}
-
-impl std::error::Error for ReadFault {}
-
-/// Why a starter source was not reached. The router's port takes an I/O
-/// error for it: this rides inside one, so no cause travels as text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConnectFault {
-    /// The route below the router opened no connection to the source.
-    Route(RouteFault),
-    /// The client asked for another host or port than the source's.
-    Unaccepted,
-    /// The source's name had no address this path approved.
-    Unpinned,
-    /// The request failed once it was handed to the client.
-    Sent,
-    /// The time ran out with the request out.
-    TimedOut,
-    /// The source refused the connection.
-    Refused,
-    /// The source failed the request on a connection.
-    Connection,
-}
-
-impl std::fmt::Display for ConnectFault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Route(fault) => write!(f, "the route to the source: {fault}"),
-            Self::Unaccepted => f.write_str("the connection named another host than the source"),
-            Self::Unpinned => f.write_str("the source's name had no approved address"),
-            Self::Sent => f.write_str("the request to the source failed"),
-            Self::TimedOut => f.write_str("the source did not answer in time"),
-            Self::Refused => f.write_str("the source refused the connection"),
-            Self::Connection => f.write_str("the source failed the request"),
-        }
-    }
-}
-
-impl std::error::Error for ConnectFault {}
-
 fn read_error(fault: ReadFault) -> Error {
-    Error::Read(io::Error::other(fault))
+    Error::Read(fault)
 }
 
 fn connect_error(fault: ConnectFault) -> Error {
-    Error::Connect(io::Error::other(fault))
+    Error::Connect(fault)
 }
 
 fn read_file(path: PathBuf, limit: usize) -> Result<Bytes, Error> {
@@ -424,9 +355,7 @@ impl Path {
                 FetchFailureKind::Redirect => Error::Redirected,
             },
             AttemptError::Route => Error::RouteDown,
-            AttemptError::Routed(error) => {
-                connect_error(ConnectFault::Route(RouteFault::of_dial(&error)))
-            }
+            AttemptError::Routed(error) => connect_error(ConnectFault::Route(dial_fault(&error))),
             // A connection this path did not open fails the request once it
             // is sent; the path kept why.
             AttemptError::Sent { .. } => connect_error(
@@ -813,13 +742,10 @@ mod tests {
                 destination: String::new(),
                 cause: String::new(),
             });
-            let Error::Connect(error) = error else {
+            let Error::Connect(fault) = error else {
                 panic!("a failed request is a connect fault");
             };
-            error
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<ConnectFault>())
-                .copied()
+            Some(fault)
         };
         assert!(path.dial("elsewhere.example", 443).await.is_err());
         assert_eq!(failed(&path), Some(ConnectFault::Unaccepted));

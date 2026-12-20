@@ -32,7 +32,7 @@ impl MigrationRunner for RouterMigration {
                 let active = tx
                     .fetch_optional("SELECT current_schema()::text AS active", &[])
                     .await?
-                    .ok_or_else(invalid)?;
+                    .ok_or_else(refused)?;
                 assert_eq!(active.text("active")?, schema);
                 for statement in POSTGRES.split(';').filter(|sql| !sql.trim().is_empty()) {
                     tx.execute(statement, &[]).await?;

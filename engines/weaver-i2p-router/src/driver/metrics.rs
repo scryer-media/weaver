@@ -787,8 +787,7 @@ fn a_pass_whose_only_source_was_out_of_date_is_a_failed_source_with_its_skips() 
 fn bootstrap_issues_hide_transport_details_and_expire_on_success() {
     let mut progress = Progress::default();
     let order = vec![SourceId(55), SourceId(7)];
-    let problem =
-        bootstrap::Failure::Fetch(BootstrapError::Connect(std::io::Error::other("sensitive")));
+    let problem = bootstrap::Failure::Fetch(BootstrapError::Connect(crate::ConnectFault::Sent));
     progress.failed(
         &bootstrap::Error::Failed(bootstrap::Rejected {
             failures: vec![(SourceId(7), problem)],

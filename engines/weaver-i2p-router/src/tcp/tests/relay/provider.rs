@@ -23,7 +23,8 @@ use tokio::{
 
 use crate::{
     AcceptError, AddressSource, BoxFuture, Capabilities, Datagrams, Family, FamilyCaps, Generation,
-    Listener, MayOpen, Outgoing, ROUTER_INFO_MAX, Received, RouteKey, Routed, RouterNet, Stream,
+    Listener, MayOpen, Outgoing, ROUTER_INFO_MAX, Received, RouteFault, RouteKey, Routed,
+    RouterNet, Stream,
 };
 
 pub(super) const LOCAL: SocketAddr =
@@ -161,14 +162,18 @@ impl RouterNet for Route {
         self.caps.subscribe()
     }
 
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, Result<Routed<Stream>, RouteFault>> {
         Box::pin(async move {
             let name = match to {
                 I2PD => "i2pd",
                 JAVA => "java",
-                _ => return Err(io::ErrorKind::PermissionDenied.into()),
+                _ => return Err(RouteFault::Refused),
             };
-            let pipe = Pipe(ready("tcp", name).await?);
+            let pipe = Pipe(
+                ready("tcp", name)
+                    .await
+                    .map_err(|_| RouteFault::PeerUnreachable)?,
+            );
             Ok(Routed {
                 generation: GENERATION,
                 value: Box::new(pipe) as Stream,
@@ -178,7 +183,7 @@ impl RouterNet for Route {
 
     fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
         Box::pin(async move {
-            let pending = Pending::bind().await?;
+            let pending = Pending::bind().await.map_err(|_| RouteFault::Egress)?;
             let listener = Incoming {
                 pending: tokio::sync::Mutex::new(Some(pending)),
             };
@@ -194,12 +199,7 @@ impl RouterNet for Route {
             if family != Family::V4 {
                 return Ok(None);
             }
-            let socket = self
-                .udp
-                .lock()
-                .unwrap()
-                .take()
-                .ok_or(io::ErrorKind::AddrInUse)?;
+            let socket = self.udp.lock().unwrap().take().ok_or(RouteFault::InUse)?;
             Ok(Some(Routed {
                 generation: GENERATION,
                 value: Box::new(socket) as Box<dyn Datagrams>,

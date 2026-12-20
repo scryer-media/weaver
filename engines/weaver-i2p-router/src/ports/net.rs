@@ -28,7 +28,7 @@ use super::BoxFuture;
 ///   under the one before.
 pub trait RouterNet: Send + Sync + 'static {
     /// A TCP link out.
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>>;
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, Result<Routed<Stream>, RouteFault>>;
 
     /// Where other routers' TCP links arrive; None on a route that cannot
     /// accept.
@@ -55,7 +55,58 @@ pub trait RouterNet: Send + Sync + 'static {
 }
 
 /// A socket the route opened, None when it carries none of the kind.
-pub type MayOpen<T> = io::Result<Option<Routed<Box<T>>>>;
+pub type MayOpen<T> = Result<Option<Routed<Box<T>>>, RouteFault>;
+
+/// Why the route below the router opened no socket, or ended one, by
+/// cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum RouteFault {
+    /// The route is down, disabled or changed, or the random source failed.
+    #[error("the route is down")]
+    Down,
+    /// The address is not one the route dials: its family is off, or it is
+    /// not public.
+    #[error("the address is not one the route dials")]
+    Refused,
+    /// The route's socket limit for the router is reached.
+    #[error("the router's socket limit is reached")]
+    Ledger,
+    /// The route's legs or tunnel are full.
+    #[error("the route is at capacity")]
+    Capacity,
+    /// The route has no path that carries the socket now.
+    #[error("the route has no path now")]
+    NoPath,
+    /// The host's own egress could not bind or connect.
+    #[error("the route's egress failed")]
+    Egress,
+    /// A proxy or tunnel on the route could not be reached or kept.
+    #[error("a proxy on the route failed")]
+    Proxy,
+    /// A proxy or tunnel on the route refused: its configuration,
+    /// credentials or host key.
+    #[error("a proxy on the route refused")]
+    ProxyRefused,
+    /// The far end refused the connection.
+    #[error("the peer refused the connection")]
+    PeerRefused,
+    /// The far end could not be reached.
+    #[error("the peer could not be reached")]
+    PeerUnreachable,
+    /// The dial ran out of time.
+    #[error("the dial timed out")]
+    TimedOut,
+    /// The route already holds a socket of this kind for the router.
+    #[error("the route already holds this socket")]
+    InUse,
+    /// The route publishes inbound addresses on both families; the router
+    /// listens on one.
+    #[error("the route publishes more than one inbound address")]
+    Inbound,
+    /// The route bound another port or family than the one it publishes.
+    #[error("the route bound another address")]
+    Unbound,
+}
 
 /// Which state of the route something was opened or fetched under. The
 /// router drops a result whose generation is not the current one, so work
@@ -177,7 +228,10 @@ pub trait Listener: Send + Sync + 'static {
     /// loses no link. On [`AcceptError::Final`] the router drops the
     /// listener and asks for another; on [`AcceptError::Transient`] it keeps
     /// the listener and waits before it accepts again; on
-    /// [`AcceptError::Again`] it accepts the next arrival at once.
+    /// [`AcceptError::Again`] it accepts the next arrival at once. On
+    /// [`AcceptError::Route`] it keeps the listener and waits when the route
+    /// is full ([`RouteFault::Ledger`], [`RouteFault::Capacity`]) and drops
+    /// it for every other cause.
     fn accept(&self) -> BoxFuture<'_, Result<(Stream, SocketAddr), AcceptError>>;
 }
 
@@ -196,6 +250,9 @@ pub enum AcceptError {
     /// next one is accepted at once.
     #[error("arrival failed: {0}")]
     Again(io::Error),
+    /// The route below the listener refused the arrival or ended it.
+    #[error("the route ended the arrival: {0}")]
+    Route(RouteFault),
 }
 
 impl AcceptError {
@@ -228,16 +285,6 @@ impl AcceptError {
     /// The host is out of descriptors, buffers or memory.
     fn exhausted(error: &io::Error) -> bool {
         error.kind() == io::ErrorKind::OutOfMemory || error.raw_os_error().is_some_and(exhausted)
-    }
-}
-
-impl From<AcceptError> for io::Error {
-    fn from(error: AcceptError) -> Self {
-        match error {
-            AcceptError::Final(error)
-            | AcceptError::Transient(error)
-            | AcceptError::Again(error) => error,
-        }
     }
 }
 

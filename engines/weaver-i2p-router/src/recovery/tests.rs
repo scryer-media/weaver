@@ -76,7 +76,10 @@ impl RouterStore for Fake {
         })
     }
 
-    fn commit_identity<'a>(&'a self, id: &'a Identity) -> BoxFuture<'a, io::Result<()>> {
+    fn commit_identity<'a>(
+        &'a self,
+        id: &'a Identity,
+    ) -> BoxFuture<'a, std::result::Result<(), StoreFault>> {
         Box::pin(async {
             let pause = self.0.lock().unwrap().pause_commit.take();
             if let Some((entered, wait)) = pause {
@@ -85,7 +88,7 @@ impl RouterStore for Fake {
             }
             let mut db = self.0.lock().unwrap();
             if db.fail_commit {
-                return Err(io::ErrorKind::StorageFull.into());
+                return Err(StoreFault::Unavailable);
             }
             db.id = Some(id.clone());
             db.commits += 1;
@@ -98,7 +101,7 @@ impl RouterStore for Fake {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>> {
+    ) -> BoxFuture<'_, std::result::Result<Page<StoredRouter>, StoreFault>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
             assert_eq!(limit, PAGE);
@@ -107,7 +110,10 @@ impl RouterStore for Fake {
         })
     }
 
-    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+    fn load_router(
+        &self,
+        hash: RouterHash,
+    ) -> BoxFuture<'_, std::result::Result<Option<StoredRouter>, StoreFault>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
             db.router_reads += 1;
@@ -119,7 +125,7 @@ impl RouterStore for Fake {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredHistory>>> {
+    ) -> BoxFuture<'_, std::result::Result<Page<StoredHistory>, StoreFault>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
             assert_eq!(limit, HISTORY_PAGE);
@@ -128,12 +134,12 @@ impl RouterStore for Fake {
         })
     }
 
-    fn save(&self, delta: Delta) -> BoxFuture<'_, io::Result<()>> {
+    fn save(&self, delta: Delta) -> BoxFuture<'_, std::result::Result<(), StoreFault>> {
         Box::pin(async move {
             assert!(!delta.is_empty());
             let mut db = self.0.lock().unwrap();
             if db.fail_save {
-                return Err(io::ErrorKind::StorageFull.into());
+                return Err(StoreFault::Unavailable);
             }
             db.saves += 1;
             for hash in delta.routers_removed {
@@ -149,13 +155,13 @@ impl RouterStore for Fake {
                 db.history.insert(row.hash, row);
             }
             if std::mem::take(&mut db.lose_save_reply) {
-                return Err(io::ErrorKind::ConnectionReset.into());
+                return Err(StoreFault::Unavailable);
             }
             Ok(())
         })
     }
 
-    fn prune(&self, prune: Prune) -> BoxFuture<'_, io::Result<bool>> {
+    fn prune(&self, prune: Prune) -> BoxFuture<'_, std::result::Result<bool, StoreFault>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
             // A small batch makes a clear span several transactions.

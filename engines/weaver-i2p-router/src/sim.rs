@@ -21,7 +21,7 @@ use tokio::sync::watch;
 
 use crate::{
     AcceptError, BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Generation, Listener,
-    MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
+    MayOpen, Outgoing, Received, RouteFault, RouteKey, Routed, RouterNet, Stream,
 };
 
 mod tcp;
@@ -364,6 +364,11 @@ impl SimNet {
             .ok_or_else(|| ErrorKind::NetworkDown.into())
     }
 
+    fn route(&self, world: &World, generation: Generation) -> Result<FamilyCaps, RouteFault> {
+        self.current(world, generation)
+            .map_err(|_| RouteFault::Down)
+    }
+
     fn generation(&self) -> Generation {
         self.sim.world().nodes[&self.addr].caps.borrow().generation
     }
@@ -382,28 +387,25 @@ impl RouterNet for SimNet {
         self.sim.world().nodes[&self.addr].caps.subscribe()
     }
 
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, Result<Routed<Stream>, RouteFault>> {
         let generation = self.generation();
         Box::pin(async move {
             let mut world = self.sim.world();
-            self.current(&world, generation)?;
+            self.route(&world, generation)?;
             if Family::of(&to) != Family::of(&self.addr) {
-                return Err(ErrorKind::NetworkUnreachable.into());
+                return Err(RouteFault::Refused);
             }
             let node = world.nodes.get_mut(&self.addr).unwrap();
             if node.only.is_some_and(|allowed| allowed != to) {
                 node.refused.tcp += 1;
-                return Err(ErrorKind::PermissionDenied.into());
+                return Err(RouteFault::Refused);
             }
             let source = node.caps.subscribe();
             let node_echo = node.echo.clone();
-            let peer = world
-                .nodes
-                .get_mut(&to)
-                .ok_or(ErrorKind::ConnectionRefused)?;
-            let listener = peer.listener.as_mut().ok_or(ErrorKind::ConnectionRefused)?;
+            let peer = world.nodes.get_mut(&to).ok_or(RouteFault::PeerRefused)?;
+            let listener = peer.listener.as_mut().ok_or(RouteFault::PeerRefused)?;
             if listener.queue.len() == BACKLOG {
-                return Err(ErrorKind::ConnectionRefused.into());
+                return Err(RouteFault::PeerRefused);
             }
             let echo = (node_echo, peer.echo.clone());
             let (value, incoming) = tcp::pair(source, peer.caps.subscribe(), echo);
@@ -421,12 +423,12 @@ impl RouterNet for SimNet {
         let generation = self.generation();
         Box::pin(async move {
             let mut world = self.sim.world();
-            if self.current(&world, generation)?.inbound.is_none() {
+            if self.route(&world, generation)?.inbound.is_none() {
                 return Ok(None);
             }
             let node = world.nodes.get_mut(&self.addr).unwrap();
             if node.listener.is_some() {
-                return Err(ErrorKind::AddrInUse.into());
+                return Err(RouteFault::InUse);
             }
             node.listener = Some(Backlog::default());
             Ok(Some(Routed {
@@ -440,13 +442,13 @@ impl RouterNet for SimNet {
         let generation = self.generation();
         Box::pin(async move {
             let mut world = self.sim.world();
-            let caps = self.current(&world, generation)?;
+            let caps = self.route(&world, generation)?;
             if Family::of(&self.addr) != family || caps.udp_payload_max.is_none() {
                 return Ok(None);
             }
             let node = world.nodes.get_mut(&self.addr).unwrap();
             if node.udp.is_some() {
-                return Err(ErrorKind::AddrInUse.into());
+                return Err(RouteFault::InUse);
             }
             node.udp = Some(Inbox::default());
             Ok(Some(Routed {

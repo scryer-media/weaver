@@ -196,15 +196,30 @@ impl Controller {
                 Ok(actions) => return Ok(actions),
                 Err(error) => error,
             };
-            let code = match (test.message, error) {
-                (1, Error::Address | Error::Endpoint(_)) => PeerTestCode::BobUnsupportedAddress,
-                (1, Error::Signature) => PeerTestCode::BobSignature,
-                (1, Error::Full) => PeerTestCode::BobLimit,
-                (2, Error::Address | Error::Endpoint(_)) => PeerTestCode::CharlieUnsupportedAddress,
-                (2, Error::Full) => PeerTestCode::CharlieLimit,
-                (2, Error::Signature) => PeerTestCode::CharlieSignature,
-                (2, Error::Unexpected) if other.is_none() => PeerTestCode::CharlieAliceUnknown,
-                (_, e) => return Err(e),
+            let code = match error {
+                Error::Address | Error::Endpoint(_) => match test.message {
+                    1 => PeerTestCode::BobUnsupportedAddress,
+                    2 => PeerTestCode::CharlieUnsupportedAddress,
+                    _ => return Err(error),
+                },
+                Error::Signature => match test.message {
+                    1 => PeerTestCode::BobSignature,
+                    2 => PeerTestCode::CharlieSignature,
+                    _ => return Err(error),
+                },
+                Error::Full => match test.message {
+                    1 => PeerTestCode::BobLimit,
+                    2 => PeerTestCode::CharlieLimit,
+                    _ => return Err(error),
+                },
+                Error::Unexpected if test.message == 2 && other.is_none() => {
+                    PeerTestCode::CharlieAliceUnknown
+                }
+                Error::Unexpected
+                | Error::Route
+                | Error::Packet
+                | Error::Expired
+                | Error::Budget(_) => return Err(error),
             };
             match self.fresh_nonce(clock.now, test.nonce) {
                 Ok(()) => self.remember(clock.now, test.nonce, None),

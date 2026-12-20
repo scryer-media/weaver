@@ -95,7 +95,7 @@ impl Hub {
 
     fn check_dispatch(&self, generation: Generation, count: usize) -> Result<()> {
         if generation != self.generation() {
-            return Err(Error::Route);
+            return Err(Error::Route(crate::RouteFault::Down));
         }
         if count > BATCH {
             return Err(Error::Full);

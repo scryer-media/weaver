@@ -116,7 +116,7 @@ impl Link {
         priority: crate::relay::Priority,
         reserved: Option<&mut Charge>,
     ) -> Result<()> {
-        self.shared.route.check().map_err(|_| Error::Route)?;
+        self.shared.route.check()?;
         self.data
             .queue_frame(bytes, priority, env.now(), wall(env)?, reserved)?;
         Ok(())
@@ -430,7 +430,7 @@ impl Hub {
         self.socket.generation()
     }
     pub(super) fn check_route(&self) -> Result<()> {
-        self.core.shared.route.check().map_err(|_| Error::Route)?;
+        self.core.shared.route.check()?;
         self.socket.socket.as_ref().map(|_| ()).ok_or(Error::Socket)
     }
     pub fn discarded_bytes(&self) -> u64 {

@@ -49,14 +49,22 @@ impl State {
         match error {
             Error::Route
             | Error::Storage(recovery::Error::Route | recovery::Error::Stale)
-            | Error::Link(tcp::Error::Route)
-            | Error::Bootstrap(bootstrap::Error::Route)
-            | Error::Datagram(crate::udp::Error::Route) => Self::RouteDown,
+            | Error::Bootstrap(bootstrap::Error::Route) => Self::RouteDown,
+            Error::Link(error) => Self::link(error),
+            Error::Datagram(error) => Self::datagram(error),
             Error::Storage(recovery::Error::Unreadable) => {
                 Self::Blocked(Reason::UnreadableIdentity)
             }
             Error::Storage(recovery::Error::Random) => Self::Blocked(Reason::RandomUnavailable),
-            Error::Storage(_) => Self::Blocked(Reason::Storage),
+            Error::Storage(
+                recovery::Error::Store(_)
+                | recovery::Error::Page
+                | recovery::Error::Clock
+                | recovery::Error::Worker
+                | recovery::Error::Restore
+                | recovery::Error::Budget(_)
+                | recovery::Error::Directory(_),
+            ) => Self::Blocked(Reason::Storage),
             Error::Bootstrap(bootstrap::Error::NoSources) => Self::Blocked(Reason::NeedsSources),
             Error::Bootstrap(bootstrap::Error::InvalidManifest) => {
                 Self::Blocked(Reason::InvalidSources)
@@ -64,7 +72,92 @@ impl State {
             Error::Bootstrap(bootstrap::Error::Failed(_)) => Self::Blocked(Reason::BootstrapFailed),
             Error::Relay(crate::relay::Error::Route) => Self::Blocked(Reason::NoTransport),
             Error::Random => Self::Blocked(Reason::RandomUnavailable),
-            _ => Self::Degraded,
+            Error::Settings
+            | Error::Budget(_)
+            | Error::Bootstrap(bootstrap::Error::Budget(_) | bootstrap::Error::Worker(_))
+            | Error::Directory(_)
+            | Error::Tunnels(_)
+            | Error::Reachability(_)
+            | Error::Relay(
+                crate::relay::Error::Limits
+                | crate::relay::Error::Full
+                | crate::relay::Error::Peer
+                | crate::relay::Error::Invalid
+                | crate::relay::Error::Duplicate
+                | crate::relay::Error::Stopped
+                | crate::relay::Error::Budget(_)
+                | crate::relay::Error::Link(_)
+                | crate::relay::Error::Transit(_),
+            )
+            | Error::Unknown
+            | Error::Clock => Self::Degraded,
+        }
+    }
+
+    fn link(error: &tcp::Error) -> Self {
+        match error {
+            tcp::Error::Route(fault) => Self::route(*fault),
+            tcp::Error::Limits
+            | tcp::Error::Address
+            | tcp::Error::Signature
+            | tcp::Error::Identity
+            | tcp::Error::Network
+            | tcp::Error::Date
+            | tcp::Error::Replay
+            | tcp::Error::EarlyData
+            | tcp::Error::Busy
+            | tcp::Error::Worker
+            | tcp::Error::Closed
+            | tcp::Error::Expired
+            | tcp::Error::Io(_)
+            | tcp::Error::Budget(_)
+            | tcp::Error::Handshake(_)
+            | tcp::Error::Frame(_) => Self::Degraded,
+        }
+    }
+
+    fn datagram(error: &crate::udp::Error) -> Self {
+        use crate::udp::Error;
+        match error {
+            Error::Route(fault) => Self::route(*fault),
+            Error::Socket
+            | Error::Send
+            | Error::Address
+            | Error::Endpoint(_)
+            | Error::Packet
+            | Error::Full
+            | Error::Handshake
+            | Error::Negotiation(_)
+            | Error::Data(_)
+            | Error::Closed(_)
+            | Error::Expired
+            | Error::Idle
+            | Error::Replaced
+            | Error::Worker
+            | Error::Shutdown
+            | Error::Budget(_) => Self::Degraded,
+        }
+    }
+
+    /// Only a route that is gone is the route down; one socket the route
+    /// refused leaves the router degraded.
+    fn route(fault: crate::RouteFault) -> Self {
+        use crate::RouteFault;
+        match fault {
+            RouteFault::Down => Self::RouteDown,
+            RouteFault::Refused
+            | RouteFault::Ledger
+            | RouteFault::Capacity
+            | RouteFault::NoPath
+            | RouteFault::Egress
+            | RouteFault::Proxy
+            | RouteFault::ProxyRefused
+            | RouteFault::PeerRefused
+            | RouteFault::PeerUnreachable
+            | RouteFault::TimedOut
+            | RouteFault::InUse
+            | RouteFault::Inbound
+            | RouteFault::Unbound => Self::Degraded,
         }
     }
 }

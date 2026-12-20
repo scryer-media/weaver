@@ -7,6 +7,7 @@
 //! count or a duration. Paths that run per packet emit nothing; they count.
 
 pub use crate::{
+    RouteFault,
     budget::Class,
     driver::IssueReason,
     driver::metrics::{Discard, FirstFragment, Ssu2Discard},
@@ -142,8 +143,9 @@ pub enum Dial {
 /// Why a dial failed or a link ended, for either transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LinkError {
-    /// The route beneath the router is down or changed.
-    Route,
+    /// The route beneath the router is down or changed, or refused the
+    /// socket.
+    Route(RouteFault),
     /// No usable address.
     Address,
     /// The link admission limit was reached.
@@ -205,7 +207,7 @@ impl LinkError {
         use crate::tcp::Error;
         match error {
             Error::Limits => Self::Limits,
-            Error::Route => Self::Route,
+            Error::Route(fault) => Self::Route(*fault),
             Error::Address => Self::Address,
             Error::Signature => Self::Signature,
             Error::Identity => Self::Identity,
@@ -229,7 +231,7 @@ impl LinkError {
         match error {
             Error::Socket => Self::Io,
             Error::Send => Self::Send,
-            Error::Route => Self::Route,
+            Error::Route(fault) => Self::Route(*fault),
             Error::Address | Error::Endpoint(_) => Self::Address,
             Error::Packet => Self::Packet,
             Error::Full => Self::Full,
@@ -927,6 +929,22 @@ fieldless! {
     LeaseSource => [Garlic, Lookup];
     Removal => [TestFailed, Surplus];
     Class => [Control, Links, Streams, Sessions, Reassembly, Directory, Relay];
+    RouteFault => [
+        Down,
+        Refused,
+        Ledger,
+        Capacity,
+        NoPath,
+        Egress,
+        Proxy,
+        ProxyRefused,
+        PeerRefused,
+        PeerUnreachable,
+        TimedOut,
+        InUse,
+        Inbound,
+        Unbound,
+    ];
     Discard => [
         Malformed, Expired, UnknownTunnel, EndedTunnel, NotForUs, NoSession, SessionFailed,
         Replayed, UnknownSender, LeaseSet, Unexpected, Reply, Build, Busy, Stopped,
@@ -1015,15 +1033,21 @@ impl Label for Termination {
     }
 }
 
-/// The link errors other than a received termination, in id order.
-const LINK_ERRORS: usize = 27;
+/// The route causes, then the link errors other than a route cause or a
+/// received termination, in id order.
+const ROUTE_FAULTS: usize = RouteFault::VALUES.len();
+const LINK_ERRORS: usize = 26;
 const TERMINATIONS: usize = Termination::VALUES.len();
 
 impl Label for LinkError {
     const VALUES: &'static [Self] = &{
-        let mut out = [Self::Route; LINK_ERRORS + TERMINATIONS];
+        let mut out = [Self::Idle; ROUTE_FAULTS + LINK_ERRORS + TERMINATIONS];
+        let mut r = 0;
+        while r < ROUTE_FAULTS {
+            out[r] = Self::Route(RouteFault::VALUES[r]);
+            r += 1;
+        }
         let plain = [
-            Self::Route,
             Self::Address,
             Self::Busy,
             Self::Worker,
@@ -1053,46 +1077,46 @@ impl Label for LinkError {
         ];
         let mut i = 0;
         while i < LINK_ERRORS {
-            out[i] = plain[i];
+            out[ROUTE_FAULTS + i] = plain[i];
             i += 1;
         }
         let mut t = 0;
         while t < TERMINATIONS {
-            out[LINK_ERRORS + t] = Self::Terminated(Termination::VALUES[t]);
+            out[ROUTE_FAULTS + LINK_ERRORS + t] = Self::Terminated(Termination::VALUES[t]);
             t += 1;
         }
         out
     };
     fn id(self) -> usize {
         match self {
-            Self::Route => 0,
-            Self::Address => 1,
-            Self::Busy => 2,
-            Self::Worker => 3,
-            Self::Budget => 4,
-            Self::Expired => 5,
-            Self::Closed => 6,
-            Self::Io => 7,
-            Self::Limits => 8,
-            Self::Signature => 9,
-            Self::Identity => 10,
-            Self::Network => 11,
-            Self::Date => 12,
-            Self::Replay => 13,
-            Self::EarlyData => 14,
-            Self::Handshake => 15,
-            Self::Frame => 16,
-            Self::Send => 17,
-            Self::Packet => 18,
-            Self::Full => 19,
-            Self::Negotiation => 20,
-            Self::Data => 21,
-            Self::Unstarted => 22,
-            Self::Introduction => 23,
-            Self::Idle => 24,
-            Self::Replaced => 25,
-            Self::Shutdown => 26,
-            Self::Terminated(reason) => LINK_ERRORS + reason.id(),
+            Self::Route(fault) => fault.id(),
+            Self::Address => ROUTE_FAULTS,
+            Self::Busy => ROUTE_FAULTS + 1,
+            Self::Worker => ROUTE_FAULTS + 2,
+            Self::Budget => ROUTE_FAULTS + 3,
+            Self::Expired => ROUTE_FAULTS + 4,
+            Self::Closed => ROUTE_FAULTS + 5,
+            Self::Io => ROUTE_FAULTS + 6,
+            Self::Limits => ROUTE_FAULTS + 7,
+            Self::Signature => ROUTE_FAULTS + 8,
+            Self::Identity => ROUTE_FAULTS + 9,
+            Self::Network => ROUTE_FAULTS + 10,
+            Self::Date => ROUTE_FAULTS + 11,
+            Self::Replay => ROUTE_FAULTS + 12,
+            Self::EarlyData => ROUTE_FAULTS + 13,
+            Self::Handshake => ROUTE_FAULTS + 14,
+            Self::Frame => ROUTE_FAULTS + 15,
+            Self::Send => ROUTE_FAULTS + 16,
+            Self::Packet => ROUTE_FAULTS + 17,
+            Self::Full => ROUTE_FAULTS + 18,
+            Self::Negotiation => ROUTE_FAULTS + 19,
+            Self::Data => ROUTE_FAULTS + 20,
+            Self::Unstarted => ROUTE_FAULTS + 21,
+            Self::Introduction => ROUTE_FAULTS + 22,
+            Self::Idle => ROUTE_FAULTS + 23,
+            Self::Replaced => ROUTE_FAULTS + 24,
+            Self::Shutdown => ROUTE_FAULTS + 25,
+            Self::Terminated(reason) => ROUTE_FAULTS + LINK_ERRORS + reason.id(),
         }
     }
 }

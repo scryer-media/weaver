@@ -51,7 +51,7 @@ fn observed(n: u32, successes: u32) -> StoredHistory {
 }
 
 async fn scan<'a, T: 'a>(
-    load: impl Fn(Option<RouterHash>) -> BoxFuture<'a, io::Result<Page<T>>>,
+    load: impl Fn(Option<RouterHash>) -> BoxFuture<'a, Result<Page<T>, StoreFault>>,
     fields: impl Fn(&T, u32) -> (RouterHash, usize),
     first: u32,
     count: u32,

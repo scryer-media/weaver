@@ -12,6 +12,7 @@ use std::sync::{Arc, Weak, atomic::Ordering};
 #[cfg(feature = "test-support")]
 use tokio::sync::watch;
 use weaver_i2p_router::driver::{Diagnostics, Reason, State};
+use weaver_server_db::persistence::i2p::StoreFault;
 use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore};
 
 #[derive(Clone, Copy)]
@@ -71,7 +72,7 @@ impl NetworkRuntime {
         drop(self.embedded.gate.acquire().await.unwrap());
     }
 
-    pub fn i2p_store(&self) -> std::io::Result<Arc<SqlRouterStore>> {
+    pub fn i2p_store(&self) -> Result<Arc<SqlRouterStore>, StoreFault> {
         storage_handle(&self.embedded.store, &self.db)
     }
 
@@ -285,13 +286,13 @@ impl NetworkRuntime {
         let _guard = self.embedded.edits.lock().await;
         drop(self.stop_i2p().await);
     }
-    pub async fn reset_i2p_identity(&self) -> std::io::Result<()> {
+    pub async fn reset_i2p_identity(&self) -> Result<(), StoreFault> {
         self.reset(Reset::Identity).await
     }
     pub async fn reset_i2p(
         &self,
         scope: weaver_i2p_router::recovery::Clear,
-    ) -> std::io::Result<()> {
+    ) -> Result<(), StoreFault> {
         use weaver_i2p_router::recovery::Clear;
         self.reset(match scope {
             Clear::Routers => Reset::Routers,
@@ -299,7 +300,7 @@ impl NetworkRuntime {
         })
         .await
     }
-    async fn reset(&self, scope: Reset) -> std::io::Result<()> {
+    async fn reset(&self, scope: Reset) -> Result<(), StoreFault> {
         let _guard = self.embedded.edits.lock().await;
         let _permit = self.stop_i2p().await;
         // Only a successful retry of the same explicit operation may

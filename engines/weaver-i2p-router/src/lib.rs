@@ -47,16 +47,18 @@ pub(crate) mod sim;
 
 pub use ports::{
     BoxFuture,
-    bootstrap::{Bootstrap, BootstrapError, SourceId},
+    bootstrap::{Bootstrap, BootstrapError, ConnectFault, ReadFault, SourceId},
     env::{Env, RandomUnavailable},
     net::{
         AcceptError, AddressSource, ByteStream, Capabilities, Datagrams, Family, FamilyCaps,
-        Generation, Listener, MayOpen, Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
+        Generation, Listener, MayOpen, Outgoing, Received, RouteFault, RouteKey, Routed, RouterNet,
+        Stream,
     },
     store::{
         CHECKPOINT_BATCH, CHECKPOINT_ROUTERS, Delta, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE,
         HistoryBytes, Identity, IdentityError, MAX_ROUTERS, Page, Prune, ROUTER_PAGE,
-        RouterInfoBytes, RouterStore, StoredHistory, StoredRouter, TooLong, UnixSeconds,
+        RouterInfoBytes, RouterStore, StoreFault, StoredHistory, StoredRouter, TooLong,
+        UnixSeconds,
     },
 };
 pub use streaming::{
