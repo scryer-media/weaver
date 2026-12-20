@@ -376,6 +376,61 @@ async fn a_stopped_torrent_is_no_longer_handed_out_as_a_peer() {
     drop(node);
 }
 
+// Two lookup streams of one info hash on one node, as a torrent's old and
+// new lookups overlap across a re-add or a restart of its task: the old
+// stream stopping after the new one announced leaves the new entry, and a
+// node asking for the torrent's peers is still handed our destination. The
+// new stream stopping takes it off.
+#[tokio::test(start_paused = true)]
+async fn an_older_stream_stopping_leaves_a_newer_streams_announce() {
+    let mut rig = rig(true);
+    let old = rig.look(true, None);
+    let node = rig.node().await;
+    rig.enter(&node).await;
+    let ask = rig.next_ask().await;
+    rig.answer_peers(&ask, &[]);
+    assert!(matches!(
+        query(&rig.next_ask().await),
+        Query::AnnouncePeer { .. }
+    ));
+    let new = rig.look(true, None);
+    let ask = rig.next_ask().await;
+    get_peers(&ask, false);
+    rig.answer_peers(&ask, &[]);
+    assert!(matches!(
+        query(&rig.next_ask().await),
+        Query::AnnouncePeer { .. }
+    ));
+    let ours = rig.endpoint.hash().unwrap();
+    let two = remote(2);
+    old.task.abort();
+    let _ = old.task.await;
+    assert_eq!(peers_for(&mut rig.far, &two, 2).await, vec![ours]);
+    new.task.abort();
+    let _ = new.task.await;
+    assert_eq!(peers_for(&mut rig.far, &two, 3).await, Vec::new());
+    assert!(rig.far.try_next().is_none());
+    drop(node);
+}
+
+// A torrent that stops while its walk runs announces nothing when the walk
+// ends: no announce_peer goes out, and no node is handed our destination.
+#[tokio::test(start_paused = true)]
+async fn a_torrent_that_stopped_during_its_walk_announces_nothing() {
+    let mut rig = rig(true);
+    let running = rig.look(true, None);
+    let node = rig.node().await;
+    rig.enter(&node).await;
+    let ask = rig.next_ask().await;
+    running.task.abort();
+    let _ = running.task.await;
+    rig.answer_peers(&ask, &[]);
+    let two = remote(2);
+    assert_eq!(peers_for(&mut rig.far, &two, 2).await, Vec::new());
+    assert!(rig.far.try_next().is_none());
+    drop(node);
+}
+
 // A bind the leg refuses starts no node, and is counted by its typed cause;
 // the next lookup binds again and starts one.
 #[tokio::test(start_paused = true)]

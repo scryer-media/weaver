@@ -91,7 +91,7 @@ use super::draw::{self, Undrawn};
 use super::id::{CompactNode, ID_LEN, NodeId, QueryPort};
 use super::lookups::{AGAIN, Holding};
 use super::saved::{I2pDhtNodeStore, Keeping, Loaded, NodeStoreFault, SAVE_EVERY};
-use super::store::PeerStore;
+use super::store::{PeerStore, Stored};
 use super::table::{self, K, RoutingTable, shrink_map, shrink_vec};
 use super::tokens::Tokens;
 use super::wire::{Carry, DhtPorts, Inbound};
@@ -231,6 +231,8 @@ pub(crate) enum Outcome {
 /// A torrent's lookup.
 pub(crate) struct Lookup {
     pub info_hash: Id20,
+    /// Whose lookups these are: the announce is theirs.
+    pub by: Announcer,
     /// Announce the torrent once the walk ends.
     pub announce: bool,
     /// What the torrent holds, read as its walk begins, not as it queues,
@@ -239,6 +241,12 @@ pub(crate) struct Lookup {
     pub holding: Option<Holding>,
     pub found: oneshot::Sender<Found>,
 }
+
+/// One torrent's lookup stream, as its announce names it: a stream that
+/// stops takes off only the entry it announced, never a later stream's of
+/// the same info hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Announcer(pub u64);
 
 /// The lookups waiting for one of the walk places, first come first
 /// served, shared by a node and its handle. Each entry is one lookup asked
@@ -257,8 +265,9 @@ struct Waiting {
     lookups: BTreeMap<u64, Lookup>,
     next: u64,
     /// Torrents that stopped, whose own entry the node drops before its
-    /// next turn. One entry per torrent stopped since that turn.
-    stopped: Vec<Id20>,
+    /// next turn where they announced it. One entry per torrent stopped
+    /// since that turn.
+    stopped: Vec<(Id20, Announcer)>,
 }
 
 /// A lookup's place in its node's queue. Dropped while the lookup still
@@ -342,8 +351,8 @@ impl NodeHandle {
     /// from the node's store before the node next answers anyone, as
     /// i2psnark's `DHTTracker.unannounce` drops it (DHTTracker.java:96-101).
     /// Nothing goes on the wire: KRPC has no un-announce.
-    pub(crate) fn unannounce(&self, info_hash: Id20) {
-        self.queue.waiting.lock().stopped.push(info_hash);
+    pub(crate) fn unannounce(&self, info_hash: Id20, by: Announcer) {
+        self.queue.waiting.lock().stopped.push((info_hash, by));
     }
 
     /// A peer named its node at `port`.
@@ -455,6 +464,7 @@ pub(crate) fn start_paced(
         table: RoutingTable::new(own.id),
         tokens: Tokens::default(),
         store: PeerStore::default(),
+        announced: HashMap::new(),
         limiter: QueryLimiter::new(),
         quota: SendQuota::new(DHT_UPLOAD_RATE_LIMIT, now),
         pending: HashMap::new(),
@@ -555,6 +565,8 @@ enum Goal {
     Peers {
         info_hash: Id20,
         noseed: bool,
+        /// Whose lookup it is.
+        by: Announcer,
         /// The torrent announces once the walk ends.
         announce: bool,
         /// What it holds as it announces.
@@ -632,6 +644,8 @@ struct Node {
     table: RoutingTable,
     tokens: Tokens,
     store: PeerStore,
+    /// Whose announce our own entry of each info hash is.
+    announced: HashMap<Id20, Announcer>,
     limiter: QueryLimiter<DestHash>,
     quota: SendQuota,
     pending: HashMap<Tid, Pending>,
@@ -715,6 +729,16 @@ impl Node {
         }
     }
 
+    /// Keeps our own entry of `info_hash`, as `by` announced it.
+    fn own_entry(&mut self, info_hash: Id20, by: Announcer, seed: bool, now: Instant) {
+        match self.store.announce(info_hash, self.own.hash, seed, now) {
+            Stored::Added | Stored::Renewed => {
+                self.announced.insert(info_hash, by);
+            }
+            Stored::Full => {}
+        }
+    }
+
     /// Drops our own entry of each torrent that stopped.
     fn forget_stopped(&mut self) {
         let stopped = {
@@ -724,8 +748,13 @@ impl Node {
             }
             std::mem::take(&mut waiting.stopped)
         };
-        for info_hash in &stopped {
-            self.store.remove(info_hash, &self.own.hash);
+        for (info_hash, by) in stopped {
+            // Only the entry this stream announced: a later stream's of
+            // the same info hash stays.
+            if self.announced.get(&info_hash) == Some(&by) {
+                self.announced.remove(&info_hash);
+                self.store.remove(&info_hash, &self.own.hash);
+            }
         }
     }
 
@@ -754,6 +783,7 @@ impl Node {
         self.table.held_bytes()
             + self.tokens.held_bytes()
             + self.store.held_bytes()
+            + self.announced.capacity() * size_of::<(Id20, Announcer)>()
             + self.limiter.held_bytes()
             + self.pending.capacity() * size_of::<(Tid, Pending)>()
             + self.deadlines.len() * size_of::<(Instant, Tid)>()
@@ -816,6 +846,7 @@ impl Node {
             self.limiter.expire(now);
             shrink_map(&mut self.pending);
             shrink_map(&mut self.walks);
+            shrink_map(&mut self.announced);
             shrink_vec(&mut self.explores);
             if let Some(keeping) = &mut self.keeping {
                 keeping.shrink();
@@ -898,8 +929,7 @@ impl Node {
         // references keep it (i2psnark TrackerClient.java:436-439; i2pd
         // TorrentsDHT.cpp:1270-1289).
         if lookup.announce {
-            self.store
-                .announce(lookup.info_hash, self.own.hash, holds.seed, now);
+            self.own_entry(lookup.info_hash, lookup.by, holds.seed, now);
         }
         if self.table.is_empty() {
             let peers = self.held(&lookup.info_hash, noseed, Vec::new(), now);
@@ -917,6 +947,7 @@ impl Node {
             Goal::Peers {
                 info_hash: lookup.info_hash,
                 noseed,
+                by: lookup.by,
                 announce: lookup.announce,
                 holding: lookup.holding.filter(|_| lookup.announce),
                 found: lookup.found,
@@ -1143,6 +1174,7 @@ impl Node {
             Goal::Peers {
                 info_hash,
                 noseed,
+                by,
                 announce,
                 holding,
                 found,
@@ -1159,14 +1191,16 @@ impl Node {
                     (false, true, true) => Outcome::Unsent,
                     (false, true, false) => Outcome::Unanswered,
                 };
-                let _ = found.send(Found { peers, outcome });
-                if !announce || walk.failed {
+                // A torrent that stopped while its walk ran took its answer
+                // with it, and announces nothing.
+                let asked = found.send(Found { peers, outcome }).is_ok();
+                if !announce || walk.failed || !asked {
                     return;
                 }
                 // A seed now says so, whatever it held as the walk began
                 // (i2psnark sends the flag, KRPC.java:791).
                 let seed = holding.is_some_and(|holding| holding().seed);
-                self.store.announce(info_hash, self.own.hash, seed, now);
+                self.own_entry(info_hash, by, seed, now);
                 let holders = walk
                     .heard
                     .into_values()

@@ -344,6 +344,7 @@ async fn a_lookup_walks_nearest_first_and_announces_to_the_nodes_that_gave_token
 
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
+        by: Announcer(0),
         info_hash,
         announce: true,
         holding: Some(holding(Holds {
@@ -431,6 +432,7 @@ async fn an_unanswered_query_moves_the_walk_on_after_its_wait() {
     h.enter(&b, 2).await;
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
+        by: Announcer(0),
         info_hash,
         announce: false,
         holding: None,
@@ -461,6 +463,7 @@ async fn a_lookup_on_an_empty_table_finds_nothing_and_sends_nothing() {
     let mut h = harness().await;
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
+        by: Announcer(0),
         info_hash: Id20::new([1; 20]),
         announce: true,
         holding: None,
@@ -617,6 +620,7 @@ async fn a_lookup_the_random_source_fails_ends_failed_and_sends_nothing() {
     fail.store(true, Ordering::Relaxed);
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
+        by: Announcer(0),
         info_hash: Id20::new(id(&[0xf0], 0)),
         announce: true,
         holding: None,
@@ -644,6 +648,7 @@ async fn a_query_the_leg_did_not_send_is_sent_to_the_same_node_once_it_can() {
     let info_hash = Id20::new(id(&[0xf0], 0));
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
+        by: Announcer(0),
         info_hash,
         announce: false,
         holding: None,
@@ -686,6 +691,7 @@ async fn a_walk_whose_sends_keep_failing_ends_at_its_deadline_as_unsent() {
     let began = Instant::now();
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
+        by: Announcer(0),
         info_hash: Id20::new(id(&[0xf0], 0)),
         announce: true,
         holding: None,
@@ -740,6 +746,7 @@ async fn lookups_past_the_walks_wait_their_turn_in_order() {
     for n in 0..count {
         let (found, answer) = oneshot::channel();
         places.push(h.node.lookup(Lookup {
+            by: Announcer(0),
             info_hash: info_hash(n),
             announce: false,
             holding: None,
@@ -800,6 +807,7 @@ async fn a_lookup_whose_asker_went_leaves_the_queue() {
     for n in 0..walks + 2 {
         let (found, answer) = oneshot::channel();
         let place = h.node.lookup(Lookup {
+            by: Announcer(0),
             info_hash: info_hash(n),
             announce: false,
             holding: None,
@@ -845,6 +853,7 @@ async fn a_lookup_reads_what_its_torrent_holds_as_its_walk_begins() {
     for n in 0..walks {
         let (found, answer) = oneshot::channel();
         let place = h.node.lookup(Lookup {
+            by: Announcer(0),
             info_hash: info_hash(n),
             announce: false,
             holding: None,
@@ -865,6 +874,7 @@ async fn a_lookup_reads_what_its_torrent_holds_as_its_walk_begins() {
     };
     let (found, _answer) = oneshot::channel();
     let _waiting = h.node.lookup(Lookup {
+        by: Announcer(0),
         info_hash: info_hash(walks),
         announce: true,
         holding: Some(reads),
@@ -933,6 +943,7 @@ async fn a_torrent_that_became_a_seed_during_its_walk_announces_as_one() {
     };
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
+        by: Announcer(0),
         info_hash,
         announce: true,
         holding: Some(reads),
@@ -988,7 +999,7 @@ fn the_pace_begins_ten_thousand_walks_within_the_interval() {
     assert_eq!(ANNOUNCES, 4 * (16 + 4546));
     assert_eq!(PENDING, WALKS + 1 + PINGS + ANNOUNCES);
     // A torrent waiting holds one queue entry, whatever the pace.
-    assert_eq!(std::mem::size_of::<(u64, Lookup)>(), 56);
+    assert_eq!(std::mem::size_of::<(u64, Lookup)>(), 64);
 }
 
 // Walks begin 16 at once, then one each 88 ms: the 17th and 18th torrent
@@ -1004,6 +1015,7 @@ async fn walks_past_the_burst_begin_one_each_start_every() {
     for n in 0..burst + 2 {
         let (found, answer) = oneshot::channel();
         let place = h.node.lookup(Lookup {
+            by: Announcer(0),
             info_hash: info_hash(n),
             announce: false,
             holding: None,

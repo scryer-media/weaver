@@ -52,7 +52,7 @@ use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
 use super::draw;
 use super::id::{CompactNode, NodeId, QueryPort};
-use super::node::{self, Found, Keep, Lookup, NodeHandle, Outcome};
+use super::node::{self, Announcer, Found, Keep, Lookup, NodeHandle, Outcome};
 use super::saved::I2pDhtNodeStore;
 use super::wire::{DhtDatagrams, LegDht};
 
@@ -113,6 +113,8 @@ pub(crate) struct I2pDht {
     starting: tokio::sync::Mutex<()>,
     /// The binds that started no node, by cause.
     bind_failed: [AtomicU64; I2pDhtBindFailed::COUNT],
+    /// The next lookup stream's name.
+    next_announcer: AtomicU64,
     /// Where the route keeps its table, if it does: each node loads it as
     /// it starts.
     keep: Option<KeepOn>,
@@ -132,6 +134,7 @@ impl I2pDht {
             node: Mutex::new(None),
             starting: tokio::sync::Mutex::new(()),
             bind_failed: Default::default(),
+            next_announcer: AtomicU64::new(0),
             keep,
         }
     }
@@ -233,6 +236,7 @@ impl I2pDht {
         let looking = Looking {
             dht: Arc::clone(self),
             info_hash,
+            by: Announcer(self.next_announcer.fetch_add(1, Ordering::Relaxed)),
             announce,
             holding,
             node: None,
@@ -281,6 +285,8 @@ fn bind_failed(error: &DialError) -> I2pDhtBindFailed {
 struct Looking {
     dht: Arc<I2pDht>,
     info_hash: Id20,
+    /// This stream's name, which its announces carry.
+    by: Announcer,
     announce: bool,
     holding: Option<Holding>,
     /// The node, held between lookups so it runs while the torrent does.
@@ -290,14 +296,16 @@ struct Looking {
 
 // A torrent that announced and stops takes its own entry out of the node
 // it announced on, as i2psnark does at stop (TrackerClient.java:831-835).
-// A node under an earlier destination went with that destination.
+// A node under an earlier destination went with that destination. Only
+// the entry this stream announced is taken: another stream's of the same
+// info hash, announced later, stays.
 impl Drop for Looking {
     fn drop(&mut self) {
         if !self.announce {
             return;
         }
         if let Some(node) = self.node.take().or_else(|| self.dht.running()) {
-            node.unannounce(self.info_hash);
+            node.unannounce(self.info_hash, self.by);
         }
     }
 }
@@ -367,6 +375,7 @@ impl Looking {
         // torrent that stops leaves the queue.
         let _queued = node.lookup(Lookup {
             info_hash: self.info_hash,
+            by: self.by,
             announce: self.announce,
             holding: self.holding.clone(),
             found,
