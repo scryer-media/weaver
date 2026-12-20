@@ -71,7 +71,8 @@ impl Active<'_> {
                 open=input.requests.next(env.clone())=>match open {
                     Ok(addr)=>return Ok(Some(addr)),
                     Err(address::Error::Down)=>return Err(Error::Route),
-                    Err(_)=>{}
+                    // One refused open leaves the others queued.
+                    Err(address::Error::Closed | address::Error::Settings | address::Error::Busy | address::Error::Sessions | address::Error::Records | address::Error::Unreachable | address::Error::Open(_) | address::Error::Listener(_) | address::Error::Random | address::Error::Name(_))=>{}
                 },
             }
         }
@@ -159,7 +160,8 @@ impl Active<'_> {
             open=input.requests.next(env.clone()),if !stopping=>match open {
                 Ok(addr)=>state.owners.open(addr,env.now(),&mut self.progress.addresses),
                 Err(address::Error::Down)=>return Err(Error::Route),
-                Err(_)=>{}
+                // One refused open leaves the others queued.
+                Err(address::Error::Closed | address::Error::Settings | address::Error::Busy | address::Error::Sessions | address::Error::Records | address::Error::Unreachable | address::Error::Open(_) | address::Error::Listener(_) | address::Error::Random | address::Error::Name(_))=>{}
             },
             _=poll_fn(|cx|state.owners.poll(cx)),if !stopping && !state.parked(self.known())=>{}
             Some(event)=state.links.jobs.next(),if !state.links.jobs.is_empty()=>state.event(self,env,event).await?,

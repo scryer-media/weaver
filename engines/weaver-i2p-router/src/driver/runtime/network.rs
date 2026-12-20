@@ -80,7 +80,39 @@ impl Network {
                 state.bind_at[usize::from(family == Family::V6)] =
                     Some(env.now() + Duration::from_secs(5));
             }
-            Err(_) => {
+            // Every other cause gets the same soft reset.
+            Err(
+                Error::Datagram(
+                    udp::Error::Route(_)
+                    | udp::Error::Address
+                    | udp::Error::Endpoint(_)
+                    | udp::Error::Packet
+                    | udp::Error::Full
+                    | udp::Error::Handshake
+                    | udp::Error::Negotiation(_)
+                    | udp::Error::Data(_)
+                    | udp::Error::Closed(_)
+                    | udp::Error::Expired
+                    | udp::Error::Idle
+                    | udp::Error::Replaced
+                    | udp::Error::Worker
+                    | udp::Error::Shutdown
+                    | udp::Error::Budget(_),
+                )
+                | Error::Settings
+                | Error::Budget(_)
+                | Error::Storage(_)
+                | Error::Bootstrap(_)
+                | Error::Directory(_)
+                | Error::Tunnels(_)
+                | Error::Link(_)
+                | Error::Reachability(_)
+                | Error::Relay(_)
+                | Error::Route
+                | Error::Unknown
+                | Error::Clock
+                | Error::Random,
+            ) => {
                 if net.controller.is_none() && net.work.is_none() {
                     net.cancel_introduction(&mut state.links);
                     net.verified_until = None;
@@ -383,19 +415,24 @@ impl Network {
             }
             Next::Incoming(event) => event,
         };
+        // Reachability work defers only control payloads and probes.
+        let deferred = match &event {
+            udp::Event::Control { payload, .. } => Some(payload.len()),
+            udp::Event::Probe { wire, .. } => Some(wire.len()),
+            udp::Event::Writable { .. }
+            | udp::Event::Connected { .. }
+            | udp::Event::Messages { .. }
+            | udp::Event::Ended { .. } => None,
+        };
         if self.work.is_some()
-            && matches!(event, udp::Event::Control { .. } | udp::Event::Probe { .. })
+            && let Some(len) = deferred
         {
             if self.deferred.len() < DEFERRED
                 && let Ok(charge) = a.owner.budget.charge(Class::Links, 2048)
             {
                 self.deferred.push_back((event, charge));
             } else {
-                self.hub.discard(match event {
-                    udp::Event::Control { payload, .. } => payload.len(),
-                    udp::Event::Probe { wire, .. } => wire.len(),
-                    _ => unreachable!(),
-                });
+                self.hub.discard(len);
             }
             return Ok(());
         }

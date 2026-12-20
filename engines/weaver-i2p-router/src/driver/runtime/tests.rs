@@ -2150,3 +2150,20 @@ async fn an_exploratory_target_with_no_linked_floodfill_is_let_go_at_its_bound()
     assert!(state.exploring.is_empty());
     assert!(state.lookups.is_empty());
 }
+
+#[tokio::test]
+async fn diagnostics_debug_shows_an_interface_only_as_present() {
+    let (_, mut clock, _net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
+    let active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut report = active.diagnostics(Owner::Router);
+    report.interfaces = [Some("en7secret".into()), Some("wg-hidden0".into())];
+    let text = format!("{report:?}");
+    assert!(!text.contains("en7") && !text.contains("wg-hidden0"));
+    assert!(text.contains("interfaces: [true, true]"));
+    report.interfaces = [None, Some("wg-hidden0".into())];
+    assert!(format!("{report:#?}").contains("interfaces: [\n        false,\n        true,\n    ]"));
+}

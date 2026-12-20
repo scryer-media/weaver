@@ -327,7 +327,7 @@ impl Scheduler {
         let decision = self.choose(flow, pacing, routes, now, ready);
         let sent = match &decision {
             Ok(Decision::Repeat(_, Some(_), _)) => true,
-            Ok(Decision::Fresh(packet, Some(_))) => matches!(packet.kind, Kind::Data),
+            Ok(Decision::Fresh(packet, Some(_))) => packet.kind.is_data(),
             Ok(Decision::Repeat(_, None, _) | Decision::Fresh(_, None) | Decision::Wait(_))
             | Err(_) => false,
         };
@@ -338,10 +338,12 @@ impl Scheduler {
             limits.track(flow.lane.path.map(|p| [p.via.get().get(), p.lease.tunnel]));
             match &decision {
                 Ok(Decision::Repeat(_, Some(_), repair)) => limits.sent(now, *repair),
-                Ok(Decision::Fresh(packet, Some(_))) if matches!(packet.kind, Kind::Data) => {
+                Ok(Decision::Fresh(packet, Some(_))) if packet.kind.is_data() => {
                     limits.sent(now, false)
                 }
-                _ => {}
+                // Nothing left on a path: an error sends nothing, whatever its cause.
+                Ok(Decision::Fresh(_, _) | Decision::Repeat(_, None, _) | Decision::Wait(_))
+                | Err(_) => {}
             }
             if limits.due(now) {
                 let meters = pacing.limits_view(&flow.lane);
@@ -474,7 +476,7 @@ impl Scheduler {
         let Some(packet) = flow.prepare(now, size.is_some())? else {
             return Ok(Decision::Wait(flow.due(flow.tx.deadline(now))));
         };
-        let token = if matches!(packet.kind, Kind::Data) {
+        let token = if packet.kind.is_data() {
             if probe {
                 flow.tx.probed(now);
             }

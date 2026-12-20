@@ -712,7 +712,20 @@ impl Paths {
                 None => match addr.try_next(&a.tunnels, &mut a.directory, env) {
                     Ok(Some(p)) => (None, p),
                     Ok(None) => return,
-                    Err(_) => {
+                    // Any failure to take a packet waits one short retry.
+                    Err(
+                        address::Error::Down
+                        | address::Error::Closed
+                        | address::Error::Settings
+                        | address::Error::Busy
+                        | address::Error::Sessions
+                        | address::Error::Records
+                        | address::Error::Unreachable
+                        | address::Error::Open(_)
+                        | address::Error::Listener(_)
+                        | address::Error::Random
+                        | address::Error::Name(_),
+                    ) => {
                         self.retry = Some(now + Duration::from_millis(250));
                         return;
                     }

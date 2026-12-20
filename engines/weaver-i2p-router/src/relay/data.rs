@@ -194,7 +194,8 @@ impl Data {
                     Ok(vec![self.forward_data(env, hop, &body, ms)?])
                 }
             }
-            _ => Err(Error::Delivery),
+            // Each role takes one tunnel message type; any other is misdelivered.
+            (Role::Gateway | Role::Participant | Role::Endpoint, _) => Err(Error::Delivery),
         }
     }
 

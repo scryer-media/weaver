@@ -102,7 +102,16 @@ impl StateLoop {
                 MessageType::VariableTunnelBuild
                 | MessageType::TunnelBuild
                 | MessageType::ShortTunnelBuild => a.tunnels.upkeep.discarded(bytes),
-                _ => metrics.unclassified.discarded(Discard::Expired, bytes),
+                MessageType::DeliveryStatus
+                | MessageType::Garlic
+                | MessageType::TunnelData
+                | MessageType::TunnelGateway
+                | MessageType::Data
+                | MessageType::TunnelBuildReply
+                | MessageType::VariableTunnelBuildReply
+                | MessageType::OutboundTunnelBuildReply => {
+                    metrics.unclassified.discarded(Discard::Expired, bytes)
+                }
             }
             return Ok(());
         }
@@ -245,7 +254,13 @@ impl StateLoop {
                     metrics.unclassified.discarded(Discard::Reply, bytes);
                 }
             }
-            _ => metrics.unclassified.discarded(Discard::Unexpected, bytes),
+            // Replies arrive through tunnels, data only inside garlic.
+            MessageType::Data
+            | MessageType::TunnelBuildReply
+            | MessageType::VariableTunnelBuildReply
+            | MessageType::OutboundTunnelBuildReply => {
+                metrics.unclassified.discarded(Discard::Unexpected, bytes)
+            }
         }
         Ok(())
     }

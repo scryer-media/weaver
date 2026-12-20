@@ -167,7 +167,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Diagnostics {
     /// The route generation these counts belong to. Every count below
     /// starts from zero in a new generation.
@@ -250,6 +250,121 @@ pub struct Diagnostics {
     /// IPv6), on a valid route that leaves through the host's own
     /// interfaces. A host detail: no metric or status field carries it.
     pub interfaces: [Option<String>; 2],
+}
+
+// By hand so interface names are never written: each one shows only as
+// present or absent. Destructured so a new field is not missed.
+impl std::fmt::Debug for Diagnostics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            generation,
+            state,
+            settings,
+            inbound,
+            outbound_only,
+            known_routers,
+            current_routers,
+            floodfills,
+            current_floodfills,
+            hop_cutoff_ms,
+            floodfill_cutoff_ms,
+            tcp_links,
+            udp_links,
+            sent_bytes,
+            accepted_bytes,
+            discarded_bytes,
+            udp_resends,
+            udp_resend_bytes,
+            udp_handshake_resends,
+            udp_handshake_resend_bytes,
+            stream_resend_bytes,
+            tcp_framing_bytes,
+            udp_framing_bytes,
+            relayed_tunnels,
+            relay,
+            streams,
+            address_directory,
+            tunnel_builds,
+            direct_directory,
+            transit,
+            upkeep,
+            unclassified,
+            discards,
+            memory,
+            builds,
+            build_refusals,
+            leaves_started,
+            on_leave,
+            lease_sets,
+            stream_events,
+            dropped_messages,
+            drops,
+            fragment_expiries,
+            ssu2_discards,
+            bootstrap,
+            source_issues,
+            seed_passes,
+            addresses,
+            transports,
+            maintenance_wakeups,
+            selection_misses,
+            interfaces,
+        } = self;
+        f.debug_struct("Diagnostics")
+            .field("generation", generation)
+            .field("state", state)
+            .field("settings", settings)
+            .field("inbound", inbound)
+            .field("outbound_only", outbound_only)
+            .field("known_routers", known_routers)
+            .field("current_routers", current_routers)
+            .field("floodfills", floodfills)
+            .field("current_floodfills", current_floodfills)
+            .field("hop_cutoff_ms", hop_cutoff_ms)
+            .field("floodfill_cutoff_ms", floodfill_cutoff_ms)
+            .field("tcp_links", tcp_links)
+            .field("udp_links", udp_links)
+            .field("sent_bytes", sent_bytes)
+            .field("accepted_bytes", accepted_bytes)
+            .field("discarded_bytes", discarded_bytes)
+            .field("udp_resends", udp_resends)
+            .field("udp_resend_bytes", udp_resend_bytes)
+            .field("udp_handshake_resends", udp_handshake_resends)
+            .field("udp_handshake_resend_bytes", udp_handshake_resend_bytes)
+            .field("stream_resend_bytes", stream_resend_bytes)
+            .field("tcp_framing_bytes", tcp_framing_bytes)
+            .field("udp_framing_bytes", udp_framing_bytes)
+            .field("relayed_tunnels", relayed_tunnels)
+            .field("relay", relay)
+            .field("streams", streams)
+            .field("address_directory", address_directory)
+            .field("tunnel_builds", tunnel_builds)
+            .field("direct_directory", direct_directory)
+            .field("transit", transit)
+            .field("upkeep", upkeep)
+            .field("unclassified", unclassified)
+            .field("discards", discards)
+            .field("memory", memory)
+            .field("builds", builds)
+            .field("build_refusals", build_refusals)
+            .field("leaves_started", leaves_started)
+            .field("on_leave", on_leave)
+            .field("lease_sets", lease_sets)
+            .field("stream_events", stream_events)
+            .field("dropped_messages", dropped_messages)
+            .field("drops", drops)
+            .field("fragment_expiries", fragment_expiries)
+            .field("ssu2_discards", ssu2_discards)
+            .field("bootstrap", bootstrap)
+            .field("source_issues", source_issues)
+            .field("seed_passes", seed_passes)
+            .field("addresses", addresses)
+            .field("transports", transports)
+            .field("maintenance_wakeups", maintenance_wakeups)
+            .field("selection_misses", selection_misses)
+            .field("interfaces", &interfaces.each_ref().map(Option::is_some))
+            .finish()
+    }
 }
 
 impl Active<'_> {

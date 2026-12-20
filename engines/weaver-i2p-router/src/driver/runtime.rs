@@ -443,7 +443,23 @@ impl Active<'_> {
                     None => state.opening.push(job),
                 },
                 Ok(None) => {}
-                Err(_) => state.bind_at[i] = Some(now + Duration::from_secs(5)),
+                // A family that cannot open tries again later, whatever the cause.
+                Err(
+                    Error::Settings
+                    | Error::Budget(_)
+                    | Error::Storage(_)
+                    | Error::Bootstrap(_)
+                    | Error::Directory(_)
+                    | Error::Tunnels(_)
+                    | Error::Link(_)
+                    | Error::Datagram(_)
+                    | Error::Reachability(_)
+                    | Error::Relay(_)
+                    | Error::Route
+                    | Error::Unknown
+                    | Error::Clock
+                    | Error::Random,
+                ) => state.bind_at[i] = Some(now + Duration::from_secs(5)),
             }
         }
     }

@@ -116,7 +116,20 @@ impl Streams {
                     self.remove(id, StreamEnd::TimedOut);
                     self.ready.notify.notify_one();
                 }
-                Err(_) => self.remove(id, StreamEnd::Invalid),
+                Err(
+                    Error::Packet(_)
+                    | Error::Budget(_)
+                    | Error::Full
+                    | Error::Held
+                    | Error::Ended
+                    | Error::Worker
+                    | Error::Closed
+                    | Error::Listening
+                    | Error::Unknown
+                    | Error::Peer
+                    | Error::Sequence
+                    | Error::Clock,
+                ) => self.remove(id, StreamEnd::Invalid),
             }
         }
         Ok(self.next_reset().await.map(|message| (message, None)))
@@ -154,9 +167,10 @@ impl Streams {
         let close = out.packet.close;
         let event = match out.kind {
             Kind::Control if out.packet.syn && flow.remote == 0 => Some(StreamEvent::Opened),
+            Kind::Control => None,
             Kind::Data if out.packet.delay == Some(0) => Some(StreamEvent::AckRequested),
+            Kind::Data => None,
             Kind::Ack => Some(StreamEvent::StandaloneAck),
-            _ => None,
         };
         let kind = out.kind;
         let peer = flow.peer;

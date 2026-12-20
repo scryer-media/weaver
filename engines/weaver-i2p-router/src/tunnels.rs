@@ -236,7 +236,28 @@ impl Snapshot {
             // The reply's own expiration is supplied by the peer.
             Error::Expired => &mut self.timeout,
             Error::Build(build::Error::Rejected { .. }) => &mut self.rejected,
-            _ => {
+            Error::Build(
+                build::Error::InvalidPath
+                | build::Error::InvalidReply
+                | build::Error::Expired
+                | build::Error::Crypto,
+            )
+            | Error::Clock
+            | Error::Path
+            | Error::Unknown
+            | Error::Scope
+            | Error::Full
+            | Error::Delivery
+            | Error::Fragment
+            | Error::TooLong
+            | Error::Message
+            | Error::Stale
+            | Error::Replay
+            | Error::Random
+            | Error::Codec(_)
+            | Error::Budget(_)
+            | Error::Link(_)
+            | Error::Datagram(_) => {
                 self.other_errors = self.other_errors.saturating_add(1);
                 return;
             }

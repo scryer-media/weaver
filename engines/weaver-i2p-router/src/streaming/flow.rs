@@ -34,6 +34,15 @@ pub(super) enum Kind {
     Ack,
 }
 
+impl Kind {
+    pub(super) fn is_data(&self) -> bool {
+        match self {
+            Self::Data => true,
+            Self::Control | Self::Ack => false,
+        }
+    }
+}
+
 pub(super) struct Prepared {
     pub(super) packet: Packet,
     pub(super) kind: Kind,
@@ -348,10 +357,10 @@ impl Flow {
         // A full reverse packet cannot carry the selective report. A
         // lower cumulative ACK would clear i2pd's pending NACKs, so
         // leave feedback to the standalone ACK while the gap is open.
-        if !matches!(kind, Kind::Data) || !self.rx.has_gaps() {
+        if !kind.is_data() || !self.rx.has_gaps() {
             (packet.ack, packet.nacks) = self.rx.ack(selective);
         }
-        let data = matches!(kind, Kind::Data);
+        let data = kind.is_data();
         packet.delay = match self.delay(now, data.then(|| app.outgoing.len())) {
             None if probe => Some(0),
             delay => delay,
@@ -419,7 +428,7 @@ impl Flow {
             self.tx.remember(message, now, close);
         }
         let mut app = self.mail.lock();
-        if matches!(kind, Kind::Data) {
+        if kind.is_data() {
             app.sent();
         }
         if close {

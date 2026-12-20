@@ -845,7 +845,26 @@ impl Links {
                     net.hub.wait_writable(id);
                     continue;
                 }
-                Err(_) => net.hub.discard(frame.bytes.len()),
+                // A full relayed queue drops the frame like any other failure.
+                Err(
+                    udp::Error::Data(_)
+                    | udp::Error::Socket
+                    | udp::Error::Send
+                    | udp::Error::Route(_)
+                    | udp::Error::Address
+                    | udp::Error::Endpoint(_)
+                    | udp::Error::Packet
+                    | udp::Error::Full
+                    | udp::Error::Handshake
+                    | udp::Error::Negotiation(_)
+                    | udp::Error::Closed(_)
+                    | udp::Error::Expired
+                    | udp::Error::Idle
+                    | udp::Error::Replaced
+                    | udp::Error::Worker
+                    | udp::Error::Shutdown
+                    | udp::Error::Budget(_),
+                ) => net.hub.discard(frame.bytes.len()),
             }
             let mut q = port.locked().ok()?;
             q.scheduled = q.lanes.iter().any(|q| !q.is_empty());
