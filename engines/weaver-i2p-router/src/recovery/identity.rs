@@ -70,7 +70,7 @@ pub(super) fn prepare(
 }
 
 pub(super) fn static_key(id: &Identity) -> Result<X25519> {
-    X25519::new(id.keys.first_chunk().ok_or(Error::Unreadable)?).map_err(|_| Error::Unreadable)
+    X25519::new(id.keys.first_chunk().ok_or(Error::Unreadable)?).map_err(|_| Error::Key)
 }
 
 /// Derive independent SSU2 keys from the existing encrypted identity.
@@ -78,11 +78,11 @@ pub(super) fn static_key(id: &Identity) -> Result<X25519> {
 pub(super) fn udp_keys(id: &Identity) -> Result<(X25519, [u8; 32])> {
     let material =
         weaver_i2p_proto::noise::hkdf_sha256::<64>(&[], &id.keys, b"Weaver I2P SSU2 identity v1")
-            .map_err(|_| Error::Unreadable)?;
+            .map_err(|_| Error::Key)?;
     let [secret, intro] = material.as_chunks::<32>().0 else {
-        return Err(Error::Unreadable);
+        return Err(Error::Key);
     };
-    Ok((X25519::new(secret).map_err(|_| Error::Unreadable)?, *intro))
+    Ok((X25519::new(secret).map_err(|_| Error::Key)?, *intro))
 }
 
 /// Outbound only. The route's last published IP is input to the identity
@@ -99,9 +99,9 @@ pub(super) fn sign(
     let [_, signing, padding, encryption] = fields else {
         return Err(Error::Unreadable);
     };
-    let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Unreadable);
+    let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Key);
     let ntcp = I2P.encode(public(&static_key(id)?)?);
-    let encryption_key = public(&X25519::new(encryption).map_err(|_| Error::Unreadable)?)?;
+    let encryption_key = public(&X25519::new(encryption).map_err(|_| Error::Key)?)?;
     let mut wire = [0; ROUTER_INFO_MAX];
     let ntcp_options: &[(&[u8], &[u8])] =
         &[(b"caps", families), (b"s", ntcp.as_bytes()), (b"v", b"2")];
@@ -157,7 +157,7 @@ pub(super) fn sign(
         ],
     }
     .sign(signing, &mut wire)
-    .map_err(|_| Error::Unreadable)?;
+    .map_err(Error::Record)?;
     Ok(Bytes::copy_from_slice(record))
 }
 
@@ -168,7 +168,7 @@ pub(super) fn encryption_key(id: &Identity) -> Result<X25519> {
             .and_then(|b| b.try_into().ok())
             .ok_or(Error::Unreadable)?,
     )
-    .map_err(|_| Error::Unreadable)
+    .map_err(|_| Error::Key)
 }
 
 /// Publish exactly the endpoint committed for this route. Addresses
@@ -195,11 +195,11 @@ pub(super) fn reachable(
     let [_, signing, padding, _] = id.keys.as_chunks::<32>().0 else {
         return Err(Error::Unreadable);
     };
-    let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Unreadable);
+    let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Key);
     let ntcp = I2P.encode(public(&static_key(id)?)?);
     let iv = I2P.encode(
         weaver_i2p_proto::noise::hkdf_sha256::<16>(&[], &id.keys, b"Weaver I2P NTCP2 IV v1")
-            .map_err(|_| Error::Unreadable)?
+            .map_err(|_| Error::Key)?
             .as_slice(),
     );
     let (udp, intro) = udp_keys(id)?;
@@ -248,6 +248,6 @@ pub(super) fn reachable(
         ],
     }
     .sign(signing, &mut wire)
-    .map_err(|_| Error::Unreadable)?;
+    .map_err(Error::Record)?;
     Ok(Bytes::copy_from_slice(signed))
 }

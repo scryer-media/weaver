@@ -134,6 +134,15 @@ pub enum Clear {
 pub enum Error {
     #[error("the saved identity cannot be read")]
     Unreadable,
+    /// The crypto provider refused to derive a key from a sound identity.
+    #[error("a router key cannot be derived")]
+    Key,
+    /// The local record cannot be encoded or signed. The saved identity is
+    /// not at fault and is kept.
+    #[error("the local router record cannot be built")]
+    Record(weaver_i2p_proto::record::Error),
+    #[error("the local router record does not fit one packet")]
+    Compress,
     #[error("router storage failed")]
     Store(#[from] StoreFault),
     #[error("invalid storage page")]
@@ -369,10 +378,9 @@ impl Running {
         Ok(Box::pin(async move {
             let result = workers
                 .run(generation, 65536, move || {
-                    let signed =
-                        identity::reachable(&id, ms, &caps, tier).map_err(|_| Error::Worker)?;
+                    let signed = identity::reachable(&id, ms, &caps, tier)?;
                     let gzip = weaver_i2p_proto::ssu2::packet::gzip_record(&signed)
-                        .map_err(|_| Error::Worker)?;
+                        .map_err(|_| Error::Compress)?;
                     Ok(Publication { signed, gzip, caps })
                 })
                 .await

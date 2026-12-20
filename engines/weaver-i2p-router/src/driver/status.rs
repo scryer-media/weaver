@@ -56,6 +56,11 @@ impl State {
                 Self::Blocked(Reason::UnreadableIdentity)
             }
             Error::Storage(recovery::Error::Random) => Self::Blocked(Reason::RandomUnavailable),
+            // A record that cannot be built leaves the saved identity sound:
+            // nothing here asks the operator to replace it.
+            Error::Storage(
+                recovery::Error::Key | recovery::Error::Record(_) | recovery::Error::Compress,
+            ) => Self::Degraded,
             Error::Storage(
                 recovery::Error::Store(_)
                 | recovery::Error::Page

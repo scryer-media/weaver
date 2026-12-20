@@ -404,6 +404,30 @@ async fn unreadable_identity_and_failed_commit_never_replace_keys() {
 }
 
 #[tokio::test]
+async fn a_record_that_cannot_be_built_keeps_the_saved_identity() {
+    let mut lab = Lab::new();
+    let run = lab.start(false).await.unwrap();
+    let saved = lab.db.0.lock().unwrap().id.clone().unwrap();
+    // A caps value past one length byte cannot be encoded.
+    let failed = identity::sign(&saved, NOW * 1000, &[b'4'; 256], None);
+    assert!(matches!(
+        failed,
+        Err(Error::Record(weaver_i2p_proto::record::Error::TooLong))
+    ));
+    let failure = crate::driver::Error::Storage(failed.unwrap_err());
+    assert_eq!(
+        crate::driver::State::failure(&failure),
+        crate::driver::State::Degraded
+    );
+    // No published address: the route cause reaches the caller unchanged.
+    let publication = run.publication(&lab.env, b'L').unwrap().await;
+    assert!(matches!(publication, Err(Error::Route)));
+    drop(run);
+    assert_eq!(lab.db.0.lock().unwrap().id.as_ref(), Some(&saved));
+    drop(lab.start(false).await.unwrap());
+}
+
+#[tokio::test]
 async fn reset_fences_the_periodic_save_queued_behind_it() {
     let mut lab = Lab::new();
     let mut old = lab.start(false).await.unwrap();
