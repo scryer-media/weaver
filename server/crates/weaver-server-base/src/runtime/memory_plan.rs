@@ -86,6 +86,8 @@ pub struct Asked {
     // The ceiling asked for the entire embedded router, zero when
     // disabled.
     pub i2p_bytes: u64,
+    // Whether WebRTC is on, so its memory is counted.
+    pub webrtc: bool,
 }
 
 // Sized once from the machine, independent of scheduled changes to the
@@ -150,9 +152,9 @@ pub struct MemoryPlan {
 
 impl MemoryPlan {
     // The plan for `asked` on the machine `probe` describes, which may use
-    // `memory_bytes`. WebRTC's memory is counted only when `webrtc` is on;
-    // its sizes are kept either way.
-    pub fn fit(probe: &SystemProfile, memory_bytes: u64, asked: Asked, webrtc: bool) -> Self {
+    // `memory_bytes`. WebRTC's memory is counted only when `asked.webrtc`
+    // is on; its sizes are kept either way.
+    pub fn fit(probe: &SystemProfile, memory_bytes: u64, asked: Asked) -> Self {
         let base = BacklogSizing::for_runtime_memory(
             probe.memory.available_bytes,
             probe.memory.cgroup_limit,
@@ -200,7 +202,7 @@ impl MemoryPlan {
                 memory_bytes,
                 super::hardware_profile::HardwareProfile::effective_cores(probe),
             ),
-            webrtc_counted: webrtc,
+            webrtc_counted: asked.webrtc,
             i2p_bytes: asked.i2p_bytes,
             archive_bytes: asked.archive_bytes,
             window_bytes: asked.window_bytes.min(asked.archive_bytes),

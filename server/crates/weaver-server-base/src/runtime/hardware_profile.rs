@@ -515,8 +515,8 @@ impl HardwareProfile {
                 repair_slots: row.max_concurrent_extractions,
                 holds_cap_bytes: row.direct_store_resident_default_cap_bytes,
                 i2p_bytes: router.bytes(i2p),
+                webrtc,
             },
-            webrtc,
         );
         // A ceiling below the ask only lowers the router's other limits.
         let i2p = if memory_plan.i2p_bytes < router.bytes(i2p) {

@@ -271,9 +271,17 @@ fn webrtc_off_counts_no_webrtc_memory() {
             repair_slots: 2,
             holds_cap_bytes: None,
             i2p_bytes: 0,
+            webrtc: true,
         };
-        let on = MemoryPlan::fit(&pod, mib * MIB, asked, true);
-        let off = MemoryPlan::fit(&pod, mib * MIB, asked, false);
+        let on = MemoryPlan::fit(&pod, mib * MIB, asked);
+        let off = MemoryPlan::fit(
+            &pod,
+            mib * MIB,
+            Asked {
+                webrtc: false,
+                ..asked
+            },
+        );
         assert!(on.webrtc_counted);
         assert!(!off.webrtc_counted);
         assert_eq!(off.webrtc, on.webrtc);
@@ -609,10 +617,11 @@ fn with_the_router_off_the_plan_is_the_released_fit() {
             repair_slots: slots,
             holds_cap_bytes: holds_cap,
             i2p_bytes: 0,
+            // WebRTC off: its sizes are kept and none of its memory is counted.
+            webrtc: false,
         };
         let (decode, waiting, holds, nntp, archive, window, repair) = expected;
-        // WebRTC off: its sizes are kept and none of its memory is counted.
-        let plan = MemoryPlan::fit(&machine, memory, asked, false);
+        let plan = MemoryPlan::fit(&machine, memory, asked);
         assert_eq!(
             plan,
             MemoryPlan {
