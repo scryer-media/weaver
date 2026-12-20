@@ -8955,6 +8955,9 @@ type TorrentSettings {
 	announcePort: Int
 	upnp: Boolean!
 	encryption: TorrentEncryption!
+	"""
+	Torrents downloading at once; 0 for no limit.
+	"""
 	maxActiveDownloads: Int!
 	maxPeersTotal: Int!
 	sessionDir: String
@@ -8990,6 +8993,14 @@ type TorrentSettings {
 	"""
 	preferSeeding: PeerTransport!
 	dhtBootstrapNodes: String!
+	"""
+	Enable WebSocket trackers and WebRTC peers unless a rule opts out.
+	"""
+	webrtc: Boolean!
+	"""
+	One host:port, or empty to skip STUN.
+	"""
+	stunServer: String!
 	"""
 	Whether the sessions run a DHT node. Off, no torrent uses the DHT,
 	whatever its tracker rule says.
@@ -9034,6 +9045,9 @@ input TorrentSettingsInput {
 	announcePort: Int
 	upnp: Boolean
 	encryption: TorrentEncryption
+	"""
+	Torrents downloading at once; 0 for no limit.
+	"""
 	maxActiveDownloads: Int
 	maxPeersTotal: Int
 	sessionDir: String
@@ -9057,7 +9071,9 @@ input TorrentSettingsInput {
 	preferDownloading: PeerTransport
 	preferSeeding: PeerTransport
 	dhtBootstrapNodes: String
+	stunServer: String
 	dht: Boolean
+	webrtc: Boolean
 	lsd: Boolean
 	pex: Boolean
 	blocklistEnabled: Boolean
@@ -9481,7 +9497,7 @@ type TrackerBinding {
 	"""
 	importedAt: Int!
 	"""
-	The fields the file locked: dht, pex, lsd, encryption, ssl.
+	The fields the file locked: dht, webrtc, pex, lsd, encryption, transports, ssl.
 	"""
 	locked: [String!]!
 	"""
@@ -9576,6 +9592,7 @@ type TrackerRule {
 	private torrent does not, whatever this says.
 	"""
 	dht: Boolean
+	webrtc: Boolean
 	"""
 	Whether its torrents exchange peers with their peers (PEX); absent
 	inherits. A private torrent does not, whatever this says.
@@ -9650,6 +9667,7 @@ input TrackerRuleInput {
 	client: TorrentClient
 	torrentRoute: Boolean! = false
 	dht: Boolean
+	webrtc: Boolean
 	pex: Boolean
 	lsd: Boolean
 	encryption: TorrentEncryption
