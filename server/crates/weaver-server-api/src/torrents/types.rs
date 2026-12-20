@@ -1901,50 +1901,138 @@ mod tests {
         );
     }
 
-    // An I2P failure reaches a tracker's row as its leg raised it: the
-    // row names the cause in its message, each cause apart, and the
-    // tracker is not working.
-    #[test]
-    fn an_i2p_failure_reaches_the_tracker_row_as_raised() {
+    // An I2P failure reaches a tracker's row as its leg raised it: a client
+    // reading the torrent's trackers gets the cause's code in `i2pCause`,
+    // one code per cause, and the cause in its message, each apart. A
+    // failure the router did not answer has no code.
+    #[tokio::test]
+    async fn an_i2p_failure_reaches_the_tracker_row_as_raised() {
+        use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
         use weaver_i2p_router::driver::Reason;
         use weaver_torrent::{AnnounceError, AnnounceErrorKind, LastAnnounce, TrackerAnnounce};
         use weaver_tunnel::i2p::RouterUnavailable;
-        use weaver_tunnel::i2p::session::{Fault, NoSessionCause, Table};
+        use weaver_tunnel::i2p::session::{
+            DatagramKind, Fault, Lost, NameFault, NoSessionCause, Refusal, RouterDownCause,
+            RouterFault, SamResult, Table, Unreached, Unsupported,
+        };
+
+        struct Torrent(Vec<TorrentTrackerGql>);
+        #[Object]
+        impl Torrent {
+            async fn trackers(&self) -> Vec<TorrentTrackerGql> {
+                self.0.clone()
+            }
+        }
+
+        let blocked = |reason| RouterUnavailable::Blocked(reason).fault();
         let raised = [
             // A router that is not up, with why.
-            RouterUnavailable::Blocked(Reason::NoTransport).fault(),
-            RouterUnavailable::Blocked(Reason::Storage).fault(),
-            RouterUnavailable::NotRunning.fault(),
-            RouterUnavailable::Stopped.fault(),
-            RouterUnavailable::Failed.fault(),
+            (blocked(Reason::NeedsSources), "ROUTER_NEEDS_SOURCES"),
+            (blocked(Reason::InvalidSources), "ROUTER_INVALID_SOURCES"),
+            (blocked(Reason::BootstrapFailed), "ROUTER_BOOTSTRAP_FAILED"),
+            (
+                blocked(Reason::UnreadableIdentity),
+                "ROUTER_UNREADABLE_IDENTITY",
+            ),
+            (blocked(Reason::NoTransport), "ROUTER_NO_TRANSPORT"),
+            (blocked(Reason::Storage), "ROUTER_STORAGE"),
+            (blocked(Reason::RandomUnavailable), "RANDOM_UNAVAILABLE"),
+            (RouterUnavailable::NotRunning.fault(), "ROUTER_STOPPED"),
+            (RouterUnavailable::Stopped.fault(), "ROUTER_STOPPED"),
+            (
+                Fault::Lost(Lost::RouterDown(RouterDownCause::Ended)),
+                "ROUTER_STOPPED",
+            ),
+            (RouterUnavailable::Failed.fault(), "ROUTER_FAILED"),
+            (RouterUnavailable::Starting.fault(), "SESSION_STARTING"),
             // No session, with why.
-            RouterUnavailable::Closed.fault(),
-            Fault::NoSession(NoSessionCause::NotOpened),
-            Fault::NoSession(NoSessionCause::Ended),
+            (RouterUnavailable::Closed.fault(), "NO_SESSION"),
+            (Fault::NoSession(NoSessionCause::NotOpened), "NO_SESSION"),
+            (Fault::NoSession(NoSessionCause::Ended), "NO_SESSION"),
+            (Fault::Lost(Lost::Revoked), "NO_SESSION"),
             // A full table, by name; a datagram port bound already.
-            Fault::Busy(Table::Address),
-            Fault::Busy(Table::Records),
-            Fault::Busy(Table::Ports),
+            (Fault::Busy(Table::Address), "ROUTER_FULL"),
+            (Fault::Busy(Table::Records), "ROUTER_FULL"),
+            (Fault::Busy(Table::Names), "NAMES_FULL"),
+            (Fault::Busy(Table::Ports), "PORT_IN_USE"),
+            // The tracker, or its name.
+            (Fault::Unreached(Unreached::NotFound), "TRACKER_UNREACHED"),
+            (
+                Fault::Unreached(Unreached::Refused(Refusal::Keys)),
+                "TRACKER_INCOMPATIBLE",
+            ),
+            (Fault::Unreached(Unreached::NoTunnels), "NO_TUNNELS"),
+            (Fault::Name(NameFault::Unknown), "NAME_UNKNOWN"),
+            (Fault::Name(NameFault::Invalid), "NAME_INVALID"),
+            // What the session or the route's router does not take.
+            (Fault::Settings, "SESSION_SETTINGS"),
+            (
+                Fault::Unsupported(Unsupported::Datagrams(DatagramKind::Raw)),
+                "UDP_UNSUPPORTED",
+            ),
+            (Fault::Unsupported(Unsupported::Https), "HTTPS_UNSUPPORTED"),
+            (Fault::DatagramTooLarge { max: 1024 }, "DATAGRAM_TOO_LARGE"),
+            // An external router.
+            (Fault::Router(RouterFault::Unreachable), "SAM_UNREACHABLE"),
+            (
+                Fault::Router(RouterFault::Sam(SamResult::I2pError)),
+                "SAM_ERROR",
+            ),
         ];
-        let mut messages = std::collections::HashSet::new();
-        for fault in raised {
-            let announce = TrackerAnnounce {
-                url: "http://tracker.i2p/announce".into(),
-                last: Some(LastAnnounce {
-                    at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000),
-                    result: Err(AnnounceError {
-                        kind: AnnounceErrorKind::I2p(fault),
-                        message: fault.to_string(),
+        let row = |kind, message: String| {
+            TorrentTrackerGql::from(status::tracker_view(
+                0,
+                &TrackerAnnounce {
+                    url: "http://tracker.i2p/announce".into(),
+                    last: Some(LastAnnounce {
+                        at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000),
+                        result: Err(AnnounceError { kind, message }),
                     }),
-                }),
-                fails: 1,
-                ..TrackerAnnounce::default()
-            };
-            let row = TorrentTrackerGql::from(status::tracker_view(0, &announce));
-            assert_eq!(row.status, TrackerStatusGql::NotWorking, "{fault:?}");
-            assert_eq!(row.message, Some(fault.to_string()), "{fault:?}");
+                    fails: 1,
+                    ..TrackerAnnounce::default()
+                },
+            ))
+        };
+        let mut rows: Vec<_> = raised
+            .iter()
+            .map(|(fault, _)| row(AnnounceErrorKind::I2p(*fault), fault.to_string()))
+            .collect();
+        // A failure the router did not answer.
+        rows.push(row(AnnounceErrorKind::Failed, "no answer".into()));
+
+        let answer = Schema::new(Torrent(rows), EmptyMutation, EmptySubscription)
+            .execute("{ trackers { status message i2pCause } }")
+            .await;
+        assert!(answer.errors.is_empty(), "{:?}", answer.errors);
+        let answer = answer.data.into_json().unwrap();
+        let trackers = answer["trackers"].as_array().unwrap();
+        assert_eq!(trackers.len(), raised.len() + 1);
+        let mut messages = std::collections::HashSet::new();
+        for ((fault, code), tracker) in raised.iter().zip(trackers) {
+            let unsupported = matches!(fault, Fault::Unsupported(_));
+            assert_eq!(
+                tracker["status"],
+                if unsupported {
+                    "UNSUPPORTED"
+                } else {
+                    "NOT_WORKING"
+                },
+                "{fault:?}"
+            );
+            assert_eq!(tracker["i2pCause"], *code, "{fault:?}");
+            assert_eq!(tracker["message"], fault.to_string(), "{fault:?}");
             messages.insert(fault.to_string());
         }
         assert_eq!(messages.len(), raised.len(), "{messages:?}");
+        // Every code the schema has is answered for a cause raised.
+        let codes: std::collections::HashSet<_> = raised.iter().map(|(_, code)| *code).collect();
+        assert_eq!(
+            codes.len(),
+            <TrackerI2pCauseGql as async_graphql::resolver_utils::EnumType>::items().len()
+        );
+        let unanswered = &trackers[raised.len()];
+        assert_eq!(unanswered["status"], "NOT_WORKING");
+        assert_eq!(unanswered["i2pCause"], serde_json::Value::Null);
+        assert_eq!(unanswered["message"], "no answer");
     }
 }
