@@ -242,6 +242,41 @@ pub fn resolved_here(resolver: Resolver) -> u64 {
 // A lookup of routed DNS came to an answer from a server on `wire`.
 pub fn record_dns_wire(wire: WireKind) {
     DNS_WIRES[wire as usize].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    WIRES_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[wire as usize] += 1;
+        counted.set(all);
+    });
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // The routed DNS answers and judgements counted on this thread, by wire
+    // and by outcome. A test on a runtime of one thread reads its own
+    // lookups' counts here, whatever other tests count at the same time.
+    static WIRES_HERE: std::cell::Cell<[u64; WireKind::ALL.len()]> =
+        const { std::cell::Cell::new([0; WireKind::ALL.len()]) };
+    static JUDGED_HERE: std::cell::Cell<[u64; TrustOutcome::ALL.len()]> =
+        const { std::cell::Cell::new([0; TrustOutcome::ALL.len()]) };
+}
+
+// `dns_snapshot` of the counts made on this thread only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn dns_here() -> DnsMetricsSnapshot {
+    let wires = WIRES_HERE.get();
+    let judged = JUDGED_HERE.get();
+    DnsMetricsSnapshot {
+        wires: WireKind::ALL
+            .into_iter()
+            .map(|wire| (wire, wires[wire as usize]))
+            .collect(),
+        trust: TrustOutcome::ALL
+            .into_iter()
+            .map(|outcome| (outcome, judged[outcome as usize]))
+            .collect(),
+        dnssec_queries: DNSSEC_QUERIES_HERE.get(),
+    }
 }
 
 // How a lookup of routed DNS was judged: an answer taken as sent,
@@ -252,6 +287,12 @@ pub fn record_dns_trust(outcome: TrustOutcome) {
     DNS_TRUST[outcome as usize].fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     TRUST_HERE.with_borrow_mut(|judged| judged.push(outcome));
+    #[cfg(any(test, feature = "test-support"))]
+    JUDGED_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[outcome as usize] += 1;
+        counted.set(all);
+    });
 }
 
 #[cfg(test)]
@@ -270,11 +311,11 @@ static DNSSEC_QUERIES: AtomicU64 = AtomicU64::new(0);
 
 pub fn record_dnssec_queries(sent: u64) {
     DNSSEC_QUERIES.fetch_add(sent, Ordering::Relaxed);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     DNSSEC_QUERIES_HERE.set(DNSSEC_QUERIES_HERE.get() + sent);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     // The DNSSEC queries counted on this thread. A test on a runtime of one
     // thread reads its own lookups' queries here, whatever other tests

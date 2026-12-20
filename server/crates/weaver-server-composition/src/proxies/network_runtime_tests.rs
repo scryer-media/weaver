@@ -1741,22 +1741,87 @@ fn wireguard_profile(
 // The port the near peer relays to the far one, inside its tunnel.
 const FAR_PORT: u16 = 51820;
 
+// The keys of a client and of the two stacked peers it reaches.
+struct StackedKeys {
+    client: [u8; 32],
+    near: [u8; 32],
+    far: [u8; 32],
+}
+
+impl StackedKeys {
+    // The fixed test keys, shared by every test that takes them.
+    fn shared() -> Self {
+        use weaver_tunnel::test_support::{
+            test_client_private_key, test_key, test_peer_private_key,
+        };
+        Self {
+            client: test_client_private_key(),
+            near: test_peer_private_key(),
+            far: test_key(31),
+        }
+    }
+
+    // Keys no other test holds. A WireGuard session claims its key pair for
+    // the whole process, and a probe is lent the tunnel of a session that
+    // holds its pair: a test on keys of its own is never lent another test's
+    // tunnel, which leads to that test's peers.
+    fn own() -> Self {
+        let key = || {
+            let mut key = [0; 32];
+            getrandom::fill(&mut key).expect("random test key");
+            key
+        };
+        Self {
+            client: key(),
+            near: key(),
+            far: key(),
+        }
+    }
+
+    // `profile` signed in with this client key.
+    fn as_client(&self, mut profile: ProxyProfile) -> ProxyProfile {
+        use base64::Engine;
+        profile.secrets.private_key =
+            Some(base64::engine::general_purpose::STANDARD.encode(self.client));
+        profile
+    }
+}
+
 // Two peers, the far one reachable only through the near one, which also
 // resolves `far.vpn.test` to it.
 async fn stacked_peers() -> (
     weaver_tunnel::test_support::WireGuardTestPeer,
     weaver_tunnel::test_support::WireGuardTestPeer,
 ) {
+    stacked_peers_keyed(&StackedKeys::shared()).await
+}
+
+// `stacked_peers` on `keys`.
+async fn stacked_peers_keyed(
+    keys: &StackedKeys,
+) -> (
+    weaver_tunnel::test_support::WireGuardTestPeer,
+    weaver_tunnel::test_support::WireGuardTestPeer,
+) {
+    use base64::Engine;
     use weaver_tunnel::test_support::{
-        TEST_PEER_ADDRESS, WireGuardTestPeer, WireGuardTestPeerOptions, test_key,
+        TEST_PEER_ADDRESS, WireGuardTestPeer, WireGuardTestPeerOptions,
     };
+    let client_public_key: [u8; 32] = base64::engine::general_purpose::STANDARD
+        .decode(weaver_tunnel::public_key_of(&keys.client))
+        .expect("public key")
+        .try_into()
+        .expect("32-byte public key");
     let far = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
-        private_key: test_key(31),
+        private_key: keys.far,
+        client_public_key,
         body: "beyond the second tunnel".into(),
         ..WireGuardTestPeerOptions::default()
     })
     .await;
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: keys.near,
+        client_public_key,
         names: HashMap::from([("far.vpn.test".into(), vec![TEST_PEER_ADDRESS.into()])]),
         udp_forward: Some((FAR_PORT, far.endpoint())),
         body: "the near peer".into(),
