@@ -9,13 +9,14 @@ use super::{
     records::{Cache, Keys},
 };
 use crate::driver::metrics::Discard;
-use crate::events::{Event, Garlic, Outbox, SessionPhase, Side};
+use crate::events::{Event, Garlic, Outbox, SessionPhase, Side, Stall};
 use crate::{
     DestHash, Env,
     budget::{Budget, Charge, Class},
 };
 use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::num::NonZeroU32;
 
 mod openings;
 use crate::tunnels::replay::Replay;
@@ -39,6 +40,23 @@ const PER_PEER: usize = 4;
 /// until its own timer ends.
 const INACTIVE: u32 = 90;
 const RESTART: u32 = 120;
+/// A session to a peer with a live stream that has opened nothing for this
+/// long, while our messages went out unanswered or garlic no session could
+/// open arrived, is replaced at the next send instead of after `INACTIVE`:
+/// one end can no longer read the other, and the far stream gives up
+/// before `INACTIVE` (i2pd after ten resends, 61 to 90 s in the lab). Two
+/// of the far stream's first resends go unanswered in this time (i2pd and
+/// Weaver start at a 9 s timeout), and i2pd has moved to another lease on
+/// its second. Both routers read a new session's message from a peer they
+/// hold a session with: Java I2P delivers its cloves whether or not it
+/// replaces its own session (ECIESAEADEngine `decryptNewSession`, RatchetSKM
+/// `addSession`), and so does i2pd (ECIESX25519AEADRatchetSession
+/// `HandleNewIncomingSession`). Each replaces its own sending session only
+/// when that one is older than two minutes (RatchetSKM
+/// `SESSION_REPLACE_AGE`; i2pd `CanBeRestarted`, as `RESTART` here). The
+/// session must itself be this old, so a peer's sessions are replaced at
+/// most once in this time, whatever arrives.
+const STALLED: u32 = 20;
 // An address may always hold this many full ratchets beyond its first from
 // the shared remainder, however many addresses share it.
 const SHARE_FLOOR: usize = 4;
@@ -89,6 +107,8 @@ pub(super) struct Crypto {
     extra: Option<Charge>,
     peak: usize,
     peers: HashMap<Slot, State>,
+    // When garlic no session could open last reached this address.
+    unreadable: Option<NonZeroU32>,
     by_peer: HashMap<DestHash, VecDeque<Slot>>,
     timers: BTreeSet<(u32, Slot)>,
     retirement: BTreeSet<(u32, Slot)>,
@@ -157,13 +177,16 @@ struct State {
     received: u32,
     /// When the session was set up: the reply sent or received.
     created: u32,
+    /// When the first message sent since a message last opened on this
+    /// session went out. Four bytes, so a quiet session holds no more.
+    waiting: Option<NonZeroU32>,
     /// A newer session replaced this idle one for sending. It only
     /// receives until its timer ends.
     retired: bool,
     /// The receive rate needs more than the quiet span, and when that is
     /// next looked at.
     busy: bool,
-    quiet_due: Option<u32>,
+    quiet_due: Option<NonZeroU32>,
     // Bytes a test adds to what the session holds, to grow it at will.
     #[cfg(test)]
     grown: usize,
@@ -180,6 +203,24 @@ impl State {
         matches!(self.phase, Phase::Active(_))
             && now > self.received.saturating_add(INACTIVE)
             && now > self.created.saturating_add(RESTART)
+    }
+    /// Why this session, to a peer with a live stream, is to be replaced
+    /// early (`STALLED`), when it is; `unreadable` is when garlic no
+    /// session could open last reached the address.
+    fn stall(&self, now: u32, unreadable: Option<NonZeroU32>) -> Option<Stall> {
+        let since = now.checked_sub(STALLED)?;
+        if !matches!(self.phase, Phase::Active(_)) || self.received > since || self.created > since
+        {
+            return None;
+        }
+        let waiting = self.waiting?.get();
+        if waiting <= since {
+            Some(Stall::Unanswered)
+        } else if unreadable.is_some_and(|at| at.get() > self.received) {
+            Some(Stall::Unreadable)
+        } else {
+            None
+        }
     }
 }
 
@@ -276,6 +317,7 @@ impl Crypto {
             extra: None,
             peak: 0,
             peers: HashMap::new(),
+            unreadable: None,
             timers: BTreeSet::new(),
             recent: Replay::default(),
             openings: Openings::new(),
@@ -365,6 +407,16 @@ impl Crypto {
         self.by_peer.get(&peer).is_none_or(|s| s.len() < PER_PEER)
             && self.headroom()
             && (!self.committed(&peer) || self.fits(self.allowance() + SESSION_QUIET))
+    }
+
+    /// Why `slot` is to be replaced early, when it is: only a session to a
+    /// peer with a live stream, and not past its inactivity limit.
+    fn stall(&self, slot: Slot, now: u32) -> Option<Stall> {
+        let state = self.peers.get(&slot)?;
+        if state.retired || state.idle(now) || !self.cache.pinned(&slot.0) {
+            return None;
+        }
+        state.stall(now, self.unreadable)
     }
 
     /// Whether `peer` has a live stream or a pending dial.
@@ -531,13 +583,15 @@ impl Crypto {
             return;
         };
         let busy = matches!(&state.phase, Phase::Active(session) if session.busy(now));
-        let due = busy.then(|| now.saturating_add(ratchet::LOSS_SECONDS));
+        let due = busy
+            .then(|| NonZeroU32::new(now.saturating_add(ratchet::LOSS_SECONDS)))
+            .flatten();
         if state.quiet_due != due {
             if let Some(at) = std::mem::replace(&mut state.quiet_due, due) {
-                self.quiet.remove(&(at, slot));
+                self.quiet.remove(&(at.get(), slot));
             }
             if let Some(at) = due {
-                self.quiet.insert((at, slot));
+                self.quiet.insert((at.get(), slot));
             }
         }
         if state.busy != busy {
@@ -845,7 +899,7 @@ impl Crypto {
                 self.updates.remove(&(at, peer));
             }
             if let Some(at) = state.quiet_due {
-                self.quiet.remove(&(at, peer));
+                self.quiet.remove(&(at.get(), peer));
             }
             let slots = self.by_peer.get_mut(&peer.0).unwrap();
             slots.retain(|&id| id != peer);
@@ -984,7 +1038,16 @@ impl Crypto {
             && slots.len() == PER_PEER
         {
             let victim = match displace {
-                Displace::Any => unused.or_else(|| slots.iter().rev().copied().find(eligible)),
+                // An unanswered handshake goes before a session that
+                // reads: a peer that kept its own session after our
+                // restart still sends on the old one.
+                Displace::Any => unused
+                    .or_else(|| {
+                        slots.iter().rev().copied().find(|id| {
+                            eligible(id) && matches!(self.peers[id].phase, Phase::Opening(_))
+                        })
+                    })
+                    .or_else(|| slots.iter().rev().copied().find(eligible)),
                 Displace::Unused => unused,
                 Displace::Restart(old) => Some(old),
             };
@@ -1060,6 +1123,7 @@ impl Crypto {
                 update_due: None,
                 received: now,
                 created: now,
+                waiting: None,
                 retired: false,
                 busy: false,
                 quiet_due: None,
@@ -1179,6 +1243,7 @@ impl Crypto {
         let state = &self.peers[&slot];
         state.sent == self.revision
             && !state.idle(now)
+            && self.stall(slot, now).is_none()
             && matches!(&state.phase, Phase::Active(session) if !session.needs_prepare())
             && self
                 .cache
@@ -1221,7 +1286,9 @@ impl Crypto {
         });
         // Under a full pool a restart would end another session to open
         // this one; the idle session goes on carrying until a slot frees.
-        let stale = found.filter(|id| self.peers[id].idle(now) && self.room(peer));
+        let stall = found.and_then(|id| self.stall(id, now));
+        let stale =
+            found.filter(|id| (self.peers[id].idle(now) || stall.is_some()) && self.room(peer));
         let slot = found.filter(|_| stale.is_none());
         if local
             && let Some(id) = slot
@@ -1326,6 +1393,9 @@ impl Crypto {
             if wire.is_ok() && data.is_some() {
                 state.carried = true;
             }
+            if wire.is_ok() {
+                state.waiting = state.waiting.or(NonZeroU32::new(now));
+            }
             if matches!(wire, Err(ratchet::Error::Exhausted)) {
                 self.events.emit(Event::Garlic(Garlic::Exhausted));
             }
@@ -1364,8 +1434,10 @@ impl Crypto {
                     stale.map_or(Displace::Any, Displace::Restart),
                 )?;
                 self.garlic(Garlic::Opened { by: Side::Local });
-                if stale.is_some() {
-                    self.garlic(Garlic::Restarted);
+                match (stale, stall) {
+                    (None, _) => {}
+                    (Some(_), Some(cause)) => self.garlic(Garlic::Stalled { cause }),
+                    (Some(_), None) => self.garlic(Garlic::Restarted),
                 }
                 if let Some(old) = stale
                     && let Some(state) = self.peers.get_mut(&old)
@@ -1426,6 +1498,7 @@ impl Crypto {
                 let plain = session.open(wire, now);
                 if plain.is_ok() {
                     state.received = now;
+                    state.waiting = None;
                 }
                 self.update(slot, plain.is_ok().then_some(now))?;
                 let plain = plain?;
@@ -1466,15 +1539,16 @@ impl Crypto {
             self.tagged(peer, tag, wire, now)
                 .because(Discard::SessionFailed)?
         } else {
-            let mut unknown = ratchet::Opening::new(wire)
-                .map_err(Error::from)
-                .because(Discard::NoSession)?;
+            let Ok(mut unknown) = ratchet::Opening::new(wire) else {
+                self.unreadable = NonZeroU32::new(now);
+                return Err(Dropped::new(Discard::NoSession));
+            };
             let key = unknown.replay_key();
             // A recorded opening is refused before any key agreement.
             if self.recent.contains(&key, now) {
                 return Err(Dropped::new(Discard::Replayed));
             }
-            let ((responder, plain), kem) = [
+            let opened = [
                 Some(MlKem::MlKem768),
                 None,
                 Some(MlKem::MlKem512),
@@ -1491,8 +1565,11 @@ impl Crypto {
                     .accept(suite(kem), secret, u64::from(now))
                     .ok()
                     .map(|r| (r, kem))
-            })
-            .because(Discard::NoSession)?;
+            });
+            let Some(((responder, plain), kem)) = opened else {
+                self.unreadable = NonZeroU32::new(now);
+                return Err(Dropped::new(Discard::NoSession));
+            };
 
             let remote = Key {
                 public: responder.peer(),
@@ -2939,6 +3016,161 @@ mod tests {
             b.receive(parse(&next), now).unwrap().data[0].as_ref(),
             b"\0\0\0\x04next"
         );
+    }
+
+    // The garlic session events `c` emitted since last asked.
+    fn garlics(c: &mut Crypto) -> Vec<Garlic> {
+        c.events
+            .take()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Garlic(g) => Some(g),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // A pinned peer's session that opens nothing while our sends go out
+    // for `STALLED` is replaced at the next send, which the far end reads
+    // while it holds the old session. The old session goes on reading
+    // what the far end still sends on it, however many handshakes follow.
+    #[test]
+    fn unanswered_sends_to_a_live_stream_restart_its_session_early() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(81);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        establish(&mut env, &mut a, &mut b);
+        a.pin(right);
+        garlics(&mut a);
+        // From here on nothing of ours opens at the far end.
+        let first = NOW + STALLED;
+        a.send(&mut env, right, Some(b"\0\0\0\x01a"), first)
+            .unwrap();
+        let old = a.primary(right).unwrap();
+        let before = first + STALLED - 1;
+        assert!(a.can_seal_inline(right, before));
+        a.send(&mut env, right, Some(b"\0\0\0\x01b"), before)
+            .unwrap();
+        assert_eq!(a.primary(right), Some(old));
+        assert_eq!(garlics(&mut a), []);
+        let now = first + STALLED;
+        assert!(!a.can_seal_inline(right, now));
+        let open = a.send(&mut env, right, Some(b"\0\0\0\x01c"), now).unwrap();
+        assert_ne!(a.primary(right), Some(old));
+        assert_eq!(
+            garlics(&mut a),
+            [
+                Garlic::Opened { by: Side::Local },
+                Garlic::Stalled {
+                    cause: Stall::Unanswered
+                }
+            ]
+        );
+        // Unanswered handshakes go before the old session, which still
+        // reads what the far end sends on it.
+        for _ in 0..2 * PER_PEER {
+            a.send(&mut env, right, Some(b"\0\0\0\x01d"), now).unwrap();
+        }
+        let late = b.send(&mut env, left, Some(b"\0\0\0\x01e"), now);
+        let got = a.receive(parse(&late.unwrap()), now).unwrap();
+        assert_eq!(got.data[0].as_ref(), b"\0\0\0\x01e");
+        assert_eq!(
+            b.receive(parse(&open), now).unwrap().data[0].as_ref(),
+            b"\0\0\0\x01c"
+        );
+    }
+
+    // A pinned peer's session that opens nothing for `STALLED`, while
+    // garlic no session could open reaches the address after our send,
+    // is replaced at the next send.
+    #[test]
+    fn unreadable_garlic_for_a_silent_live_stream_restarts_its_session_early() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(82);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        establish(&mut env, &mut a, &mut b);
+        a.pin(right);
+        garlics(&mut a);
+        let first = NOW + STALLED;
+        a.send(&mut env, right, None, first).unwrap();
+        let old = a.primary(right).unwrap();
+        // The far end's messages run past our quiet window.
+        for _ in 0..=ratchet::QUIET_TAGS {
+            b.send(&mut env, left, None, first).unwrap();
+        }
+        let past = b.send(&mut env, left, None, first).unwrap();
+        let dropped = a.receive(parse(&past), first + 1).err();
+        assert_eq!(dropped.map(|d| d.reason), Some(Discard::NoSession));
+        let now = first + 2;
+        let open = a.send(&mut env, right, None, now).unwrap();
+        assert_ne!(a.primary(right), Some(old));
+        assert_eq!(
+            garlics(&mut a),
+            [
+                Garlic::Opened { by: Side::Local },
+                Garlic::Stalled {
+                    cause: Stall::Unreadable
+                }
+            ]
+        );
+        assert!(b.receive(parse(&open), now).is_ok());
+    }
+
+    // Unanswered sends and unreadable garlic restart nothing early for a
+    // peer without a live stream, for a session that read since, or for a
+    // session younger than `STALLED`; so a peer's sessions are replaced
+    // at most once each `STALLED`, whatever arrives.
+    #[test]
+    fn an_early_restart_needs_a_live_stream_a_silent_session_and_waits_its_turn() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(83);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        establish(&mut env, &mut a, &mut b);
+        garlics(&mut a);
+        // No live stream: the inactivity limit alone applies.
+        let first = NOW + STALLED;
+        a.send(&mut env, right, None, first).unwrap();
+        let mut junk = 200u32.to_be_bytes().to_vec();
+        junk.extend_from_slice(&[7; 200]);
+        let junk = Message {
+            kind: MessageType::Garlic,
+            id: 1,
+            expiration_ms: u64::from(first + 60) * 1000,
+            payload: &junk,
+        };
+        let dropped = a.receive(junk, first).err();
+        assert_eq!(dropped.map(|d| d.reason), Some(Discard::NoSession));
+        assert!(a.can_seal_inline(right, first + STALLED));
+        a.send(&mut env, right, None, first + STALLED).unwrap();
+        // Pinned, but the session read after the unreadable garlic.
+        a.pin(right);
+        let reply = b.send(&mut env, left, None, first + STALLED).unwrap();
+        a.receive(parse(&reply), first + STALLED).unwrap();
+        let now = first + STALLED + 1;
+        a.send(&mut env, right, None, now).unwrap();
+        assert!(a.can_seal_inline(right, now + STALLED - 1));
+        assert_eq!(garlics(&mut a), []);
+        // Unanswered for `STALLED`: replaced once.
+        let stalled = now + STALLED;
+        let open = a.send(&mut env, right, None, stalled).unwrap();
+        b.receive(parse(&open), stalled).unwrap();
+        let reply = b.send(&mut env, left, None, stalled).unwrap();
+        a.receive(parse(&reply), stalled).unwrap();
+        assert_eq!(
+            garlics(&mut a)
+                .into_iter()
+                .filter(|g| matches!(g, Garlic::Stalled { .. }))
+                .count(),
+            1
+        );
+        // The new session goes unanswered at once; it is not replaced
+        // before it is `STALLED` old.
+        a.send(&mut env, right, None, stalled).unwrap();
+        assert!(a.can_seal_inline(right, stalled + STALLED - 1));
+        assert!(!a.can_seal_inline(right, stalled + STALLED));
     }
 
     #[test]

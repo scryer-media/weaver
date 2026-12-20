@@ -412,6 +412,18 @@ pub enum SessionPhase {
     Active,
 }
 
+/// Why a session to a peer with a live stream was replaced before its
+/// inactivity limit: what showed that one end can no longer read the
+/// other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stall {
+    /// Nothing opened on it while our messages went out unanswered.
+    Unanswered,
+    /// Nothing opened on it, and garlic no session could open reached the
+    /// address since it last read: the peer's tags may lie past our window.
+    Unreadable,
+}
+
 /// The life of one end-to-end session. A message the router could not
 /// open is counted, not emitted: its causes arrive in
 /// [`Inbound::Discarded`] as `NoSession`, `SessionFailed` and `Replayed`.
@@ -426,6 +438,9 @@ pub enum Garlic {
     /// A send on a session silent past its inactivity limit opened a new
     /// session instead.
     Restarted,
+    /// A send to a peer with a live stream found its session stalled and
+    /// opened a new session early.
+    Stalled { cause: Stall },
     /// A session's timer ran out.
     Expired { phase: SessionPhase },
     /// A session could not go on: it ran out of tags or key ids, or a
@@ -924,6 +939,7 @@ fieldless! {
     Pass => [Imported, Failed];
     Side => [Local, Remote];
     SessionPhase => [Opening, Answering, Active];
+    Stall => [Unanswered, Unreadable];
     Trigger => [Paths, Unconfirmed, VerifyFailed];
     VerifyMiss => [NotFound, Unanswered, Different];
     LeaseSource => [Garlic, Lookup];
@@ -1216,6 +1232,7 @@ mod tests {
         dense::<Near>();
         dense::<Side>();
         dense::<SessionPhase>();
+        dense::<Stall>();
         dense::<Trigger>();
         dense::<LeaseSource>();
         dense::<Removal>();

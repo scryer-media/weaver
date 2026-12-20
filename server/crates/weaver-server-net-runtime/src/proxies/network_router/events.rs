@@ -18,7 +18,7 @@ use weaver_i2p_router::events::{
     Direction, Event, Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseSet, LeaseSource,
     Link, LinkError, Lookup, LookupEnd, LookupKind, LossRule, MoveCause, Near, NetDb, OpenFailure,
     Pass, PathChange, PathHalf, Pool, ROUND_TRIP_BOUNDS_MS, RecordSource, Refusal, Removal, Reseed,
-    ResetCause, STREAM_SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Stream, StreamEnd,
+    ResetCause, STREAM_SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Stall, Stream, StreamEnd,
     StreamSignal, Transport, Trigger, Tunnel,
 };
 
@@ -64,6 +64,7 @@ const I: usize = IssueReason::VALUES.len();
 const Q: usize = Pass::VALUES.len();
 const SIDE: usize = Side::VALUES.len();
 const PHASE: usize = SessionPhase::VALUES.len();
+const STALL: usize = Stall::VALUES.len();
 const TRIGGER: usize = Trigger::VALUES.len();
 const SOURCE: usize = LeaseSource::VALUES.len();
 const REMOVAL: usize = Removal::VALUES.len();
@@ -81,7 +82,7 @@ const LIMIT: usize = SendLimit::VALUES.len();
 const PATH: usize = PathChange::VALUES.len();
 const LEASE_END: usize = LookupEnd::VALUES.len();
 /// A garlic session event that is not an opening or an establishment.
-const GARLIC: usize = 4 + PHASE;
+const GARLIC: usize = 4 + PHASE + STALL;
 /// A tunnel test: passed, or missed on a direction.
 const TEST: usize = 1 + D;
 
@@ -357,6 +358,7 @@ fn garlic(event: Garlic) -> Option<usize> {
         Garlic::Terminated => Some(2),
         Garlic::Displaced => Some(3),
         Garlic::Expired { phase } => Some(4 + phase.id()),
+        Garlic::Stalled { cause } => Some(4 + PHASE + cause.id()),
     }
 }
 
@@ -379,6 +381,7 @@ pub fn garlic_events() -> impl Iterator<Item = Garlic> {
             .iter()
             .map(|&phase| Garlic::Expired { phase }),
     )
+    .chain(Stall::VALUES.iter().map(|&cause| Garlic::Stalled { cause }))
 }
 
 /// Every tunnel test result: passed (`None`), or missed on a direction.

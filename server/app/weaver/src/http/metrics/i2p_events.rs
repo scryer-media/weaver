@@ -13,7 +13,7 @@ use weaver_server_core::proxies::network_metrics::i2p::events::{
     DialEnd, Direction, Events, Garlic, Histogram, IssueReason, Label, LeaseRefusal, LeaseSetType,
     LeaseSource, LinkError, Lookup, LookupEnd, LookupKind, LossRule, Missed, MoveCause, Near,
     OpenFailure, Pass, PathChange, PathHalf, Pool, RecordSource, Refusal, Removal, ResetCause,
-    Role, RouteFault, SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd,
+    Role, RouteFault, SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, Stall, StreamEnd,
     Termination, Transport, Trigger, admissions, build_results, dial_results, garlic_events,
     lookup_results, tunnel_tests,
 };
@@ -261,6 +261,10 @@ pub(super) fn garlic(value: Garlic) -> &'static str {
             SessionPhase::Opening => "expired_opening",
             SessionPhase::Answering => "expired_answering",
             SessionPhase::Active => "expired_active",
+        },
+        Garlic::Stalled { cause } => match cause {
+            Stall::Unanswered => "stalled_unanswered",
+            Stall::Unreadable => "stalled_unreadable",
         },
     }
 }

@@ -49,7 +49,7 @@ pub mod i2p {
             LeaseSet, LeaseSetType, LeaseSource, Link, LinkError, Lookup, LookupEnd, LookupKind,
             LossRule, Missed, MoveCause, Near, NetDb, OpenFailure, Pass, PathChange, PathHalf,
             Pool, RecordSource, Refusal, Removal, Reseed, ResetCause, RouteFault, SendLimit,
-            SessionPhase, Side, Stream, StreamEnd, Termination, Transport, Trigger, Tunnel,
+            SessionPhase, Side, Stall, Stream, StreamEnd, Termination, Transport, Trigger, Tunnel,
         };
     }
 
