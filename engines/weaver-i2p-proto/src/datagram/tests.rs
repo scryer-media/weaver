@@ -644,3 +644,13 @@ fn datagram1_size_is_bounded_on_send() {
         Error::Size
     );
 }
+
+#[test]
+fn an_envelope_is_written_without_its_body() {
+    let envelope = unwrap(&wrap(Kind::Raw, 1, 2, b"peer.b32.i2p").unwrap()).unwrap();
+    let written = format!("{envelope:?}");
+    assert!(written.contains("body_len: 12"), "{written}");
+    for secret in ["peer", "112", "101"] {
+        assert!(!written.contains(secret), "{secret} in {written}");
+    }
+}
