@@ -794,3 +794,39 @@ fn a_quiet_session_holds_what_it_held_before_the_ceiling_rose() {
     assert_eq!(b.tag_count(), QUIET_TAGS);
     assert_eq!(b.held_bytes(), QUIET_HELD);
 }
+// A step deferred for want of room seals on the current tagsets with no
+// reverse key and stays owed; the peer keeps repeating its forward key,
+// and the next send that takes the step answers it.
+#[test]
+fn a_deferred_key_step_seals_without_the_reverse_key_and_stays_owed() {
+    let (mut a, mut b) = pair();
+    let (_, start) = a.next_message().unwrap();
+    for n in start..4096 {
+        let packet = a.seal(&[]).unwrap();
+        if n % 16 == 0 {
+            b.open(&packet, NOW).unwrap();
+        }
+    }
+    a.prepare(|bytes| bytes.fill(53), NOW).unwrap();
+    b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+    let owed = b.step(NOW);
+    assert!(owed.is_some());
+    let generation = b.receive_generation();
+    b.prepare_with(|bytes| bytes.fill(106), NOW, KeyStep::Defer)
+        .unwrap();
+    a.open(&b.seal(&[]).unwrap(), NOW).unwrap();
+    assert_eq!(a.next_message().unwrap().0, 0);
+    assert_eq!(b.receive_generation(), generation);
+    assert_eq!(b.step(NOW), owed);
+    // The deferral covers one seal only.
+    assert!(matches!(b.seal(&[]), Err(Error::Prepare)));
+    // The same forward key again is accepted while the step waits.
+    b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+    assert!(b.step(NOW).is_some());
+    b.prepare(|bytes| bytes.fill(106), NOW).unwrap();
+    assert_eq!(b.step(NOW), None);
+    assert_eq!(b.receive_generation(), generation + 1);
+    a.open(&b.seal(&[]).unwrap(), NOW).unwrap();
+    assert_eq!(a.next_message().unwrap(), (1, 0));
+    b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+}

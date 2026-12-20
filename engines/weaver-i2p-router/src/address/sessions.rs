@@ -138,6 +138,8 @@ pub(super) struct Crypto {
     // After a publish, the next owner index to offer the new lease set
     // to: the sessions are reached a turn at a time, not in the publish.
     sweep: Option<(u32, usize)>,
+    // Key steps deferred because the Sessions class had no room for them.
+    deferred_steps: u64,
     pub(super) events: Outbox,
     _address: crate::budget::Address,
 }
@@ -332,6 +334,7 @@ impl Crypto {
             by_peer: HashMap::new(),
             updates: BTreeSet::new(),
             sweep: None,
+            deferred_steps: 0,
             events: Outbox::default(),
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
@@ -542,6 +545,12 @@ impl Crypto {
         let allowed = self.promised_bytes().min(self.allowance());
         let over = (self.committed_held + committed).saturating_sub(allowed);
         self.held - self.committed_held + other + over
+    }
+
+    /// Key steps deferred for want of Sessions room.
+    #[cfg(test)]
+    pub(crate) fn deferred_steps(&self) -> u64 {
+        self.deferred_steps
     }
 
     /// Whether `slot`'s receive windows may take more memory for the next
@@ -776,18 +785,20 @@ impl Crypto {
     /// sessions it may displace for room. A busy committed session's step
     /// is in its growth promise. Bytes a committed session owed before are
     /// not the step's: it goes once what it adds is charged. Refused,
-    /// nothing is charged and the step waits for the next send: the peer
-    /// keeps its current tagset until the step's reply reaches it.
-    fn charge_step(&mut self, slot: Slot, step: ratchet::Step) -> Result<()> {
+    /// nothing is charged and the step is deferred: this send goes out on
+    /// the current tagsets without the reverse key, and a later send takes
+    /// the step once it is charged. The peer keeps its current tagset
+    /// until the step's reply reaches it.
+    fn charge_step(&mut self, slot: Slot, step: ratchet::Step) -> Result<ratchet::KeyStep> {
         let held = self.peers.get(&slot).ok_or(Error::Unreachable)?.held;
         let before = self.owed(0, 0);
         self.hold(slot, held + step.held + step.tags * TAG_BYTES)?;
         if self.make_room(slot) {
-            return Ok(());
+            return Ok(ratchet::KeyStep::Take);
         }
         let more = self.owed(0, 0).saturating_sub(before);
         if more == 0 {
-            return Ok(());
+            return Ok(ratchet::KeyStep::Take);
         }
         if let Ok(charge) = self.budget.charge(Class::Sessions, more) {
             let charged = match &mut self.extra {
@@ -798,12 +809,13 @@ impl Crypto {
                 }
             };
             if charged {
-                return Ok(());
+                return Ok(ratchet::KeyStep::Take);
             }
         }
         self.hold(slot, held)?;
         self.settle();
-        Err(Error::Sessions)
+        self.deferred_steps = self.deferred_steps.saturating_add(1);
+        Ok(ratchet::KeyStep::Defer)
     }
 
     // Place `slot` in the eviction order at its rank, unless its peer has
@@ -1356,40 +1368,43 @@ impl Crypto {
             let Phase::Active(session) = &self.peers[&slot].phase else {
                 unreachable!()
             };
-            if let Some(step) = session.step(now) {
-                self.charge_step(slot, step)?;
-            }
+            let key_step = match session.step(now) {
+                Some(step) => self.charge_step(slot, step)?,
+                None => ratchet::KeyStep::Take,
+            };
             let state = self.peers.get_mut(&slot).unwrap();
             let stale = state.stale(self.revision);
             let Phase::Active(session) = &mut state.phase else {
                 unreachable!()
             };
-            let wire = session.prepare(|b| env.fill(b), now).and_then(|()| {
-                let message = session.next_message()?;
-                let wire = session.seal_garlic(&blocks)?;
-                if update {
-                    if stale {
-                        state.pending.clear();
+            let wire = session
+                .prepare_with(|b| env.fill(b), now, key_step)
+                .and_then(|()| {
+                    let message = session.next_message()?;
+                    let wire = session.seal_garlic(&blocks)?;
+                    if update {
+                        if stale {
+                            state.pending.clear();
+                        }
+                        if state.pending.len() == 8 {
+                            state.pending.pop_front();
+                        }
+                        state.pending.push_back((message, self.revision));
+                        if let Some(at) = state.update_due.take() {
+                            self.updates.remove(&(at, slot));
+                        }
+                        // After the initial retries, retry at most once per
+                        // minute until confirmed.
+                        let at = if state.pending.len() >= 5 {
+                            now.saturating_add(60)
+                        } else {
+                            now.saturating_add(1 << state.pending.len())
+                        };
+                        state.update_due = Some(at);
+                        self.updates.insert((at, slot));
                     }
-                    if state.pending.len() == 8 {
-                        state.pending.pop_front();
-                    }
-                    state.pending.push_back((message, self.revision));
-                    if let Some(at) = state.update_due.take() {
-                        self.updates.remove(&(at, slot));
-                    }
-                    // After the initial retries, retry at most once per
-                    // minute until confirmed.
-                    let at = if state.pending.len() >= 5 {
-                        now.saturating_add(60)
-                    } else {
-                        now.saturating_add(1 << state.pending.len())
-                    };
-                    state.update_due = Some(at);
-                    self.updates.insert((at, slot));
-                }
-                Ok(wire)
-            });
+                    Ok(wire)
+                });
             if wire.is_ok() && data.is_some() {
                 state.carried = true;
             }
@@ -2261,8 +2276,9 @@ mod tests {
             let m = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
             busy.receive(parse(&m), NOW).unwrap();
             let peer = other.keys.hash;
-            let m = send_stepping(&mut env, busy, peer, pressure, &mut waited);
-            other.receive(parse(&m), NOW).unwrap();
+            for m in send_stepping(&mut env, busy, peer, pressure, &mut waited) {
+                other.receive(parse(&m), NOW).unwrap();
+            }
         };
         let generation = |busy: &Crypto| match &busy.peers[&slot].phase {
             Phase::Active(session) => session.receive_generation(),
@@ -2303,33 +2319,102 @@ mod tests {
     }
 
     // Send from `busy` to `peer`. A key step refused for want of Sessions
-    // bytes is charged nothing; with exactly its own bytes given back from
-    // `pressure`, it goes. Counts the refused steps in `waited`.
+    // bytes is charged nothing and deferred: the message goes without it.
+    // With exactly its own bytes given back from `pressure`, the next send
+    // takes it. Counts the deferred steps in `waited`.
     fn send_stepping(
         env: &mut impl Env,
         busy: &mut Crypto,
         peer: DestHash,
         pressure: &mut [Charge],
         waited: &mut usize,
-    ) -> Delivery {
+    ) -> impl Iterator<Item = Delivery> {
         let used = busy.budget.used(Class::Sessions);
-        match busy.send(env, peer, None, NOW) {
-            Ok(m) => m,
-            Err(Error::Sessions) => {
-                assert_eq!(busy.budget.used(Class::Sessions), used);
-                let slot = busy.primary(peer).unwrap();
-                let Phase::Active(session) = &busy.peers[&slot].phase else {
-                    unreachable!()
-                };
-                let step = session.step(NOW).unwrap();
-                let bytes = step.held + step.tags * TAG_BYTES;
-                let charge = pressure.iter_mut().find(|c| c.bytes() >= bytes).unwrap();
-                drop(charge.take(bytes).unwrap());
-                *waited += 1;
-                busy.send(env, peer, None, NOW).unwrap()
-            }
-            Err(error) => panic!("{error:?}"),
+        let deferred = busy.deferred_steps();
+        let first = busy.send(env, peer, None, NOW).unwrap();
+        if busy.deferred_steps() == deferred {
+            return [Some(first), None].into_iter().flatten();
         }
+        assert_eq!(busy.budget.used(Class::Sessions), used);
+        let slot = busy.primary(peer).unwrap();
+        let Phase::Active(session) = &busy.peers[&slot].phase else {
+            unreachable!()
+        };
+        let step = session.step(NOW).unwrap();
+        let bytes = step.held + step.tags * TAG_BYTES;
+        let charge = pressure.iter_mut().find(|c| c.bytes() >= bytes).unwrap();
+        drop(charge.take(bytes).unwrap());
+        *waited += 1;
+        let next = busy.send(env, peer, None, NOW).unwrap();
+        assert_eq!(busy.deferred_steps(), deferred + 1);
+        [Some(first), Some(next)].into_iter().flatten()
+    }
+
+    // The key generation `peer`'s first session at `local` sends on.
+    fn sending(local: &Crypto, peer: DestHash) -> u16 {
+        let slot = local.primary(peer).unwrap();
+        let Phase::Active(session) = &local.peers[&slot].phase else {
+            unreachable!()
+        };
+        session.next_message().unwrap().0
+    }
+
+    // With the Sessions class taken by other holders, a committed session
+    // owed a key step still carries data: the peer reads it, gets no
+    // reverse key and stays on its tagset, and its repeated forward key is
+    // accepted. With room back, the next send carries the reverse key, the
+    // peer moves to the new tagset, and the new receive window reads it.
+    #[test]
+    fn a_key_step_without_room_is_deferred_and_data_still_reaches_the_peer() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(51);
+        let budget = Budget::configured(64).unwrap();
+        let mut busy = party_on(&mut env, 1, budget.clone());
+        let mut other = party(&mut env, 2);
+        busy.promise(other.keys.hash).unwrap();
+        establish(&mut env, &mut busy, &mut other);
+        know(&mut busy, &other);
+        busy.pin(other.keys.hash);
+        busy.release(other.keys.hash);
+        let slot = busy.primary(other.keys.hash).unwrap();
+        busy.peers.get_mut(&slot).unwrap().grown = SESSION_MAX;
+        busy.resize(slot).unwrap();
+        let pressure = exhaust(&budget);
+        let peer = other.keys.hash;
+        let owed = |busy: &Crypto| match &busy.peers[&slot].phase {
+            Phase::Active(session) => session.step(NOW).is_some(),
+            _ => unreachable!(),
+        };
+        let mut data = vec![0x5a; 64];
+        data[..4].copy_from_slice(&60u32.to_be_bytes());
+        // Read the peer until it sends a forward key.
+        while !owed(&busy) {
+            let m = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
+            busy.receive(parse(&m), NOW).unwrap();
+        }
+        let generation = sending(&other, busy.keys.hash);
+        for _ in 0..3 {
+            let m = busy.send(&mut env, peer, Some(&data), NOW).unwrap();
+            let got = other.receive(parse(&m), NOW).unwrap();
+            assert_eq!(got.data.len(), 1);
+            assert_eq!(got.data[0].as_ref(), &data[..]);
+            assert_eq!(sending(&other, busy.keys.hash), generation);
+            // The peer repeats the same forward key; it is accepted.
+            let m = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
+            busy.receive(parse(&m), NOW).unwrap();
+            assert!(owed(&busy));
+        }
+        assert_eq!(busy.deferred_steps(), 3);
+        assert_eq!(busy.primary(peer), Some(slot));
+        drop(pressure);
+        let m = busy.send(&mut env, peer, Some(&data), NOW).unwrap();
+        assert_eq!(busy.deferred_steps(), 3);
+        assert!(!owed(&busy));
+        other.receive(parse(&m), NOW).unwrap();
+        assert_eq!(sending(&other, busy.keys.hash), generation + 1);
+        let m = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
+        let tag: [u8; 8] = parse(&m).payload[4..12].try_into().unwrap();
+        assert!(busy.tags.contains_key(&tag));
+        busy.receive(parse(&m), NOW).unwrap();
     }
 
     // The tags `peer`'s first session at `local` holds.
@@ -2371,8 +2456,9 @@ mod tests {
                 let m = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
                 busy.receive(parse(&m), NOW).unwrap();
                 let peer = other.keys.hash;
-                let m = send_stepping(&mut env, busy, peer, pressure, &mut waited);
-                other.receive(parse(&m), NOW).unwrap();
+                for m in send_stepping(&mut env, busy, peer, pressure, &mut waited) {
+                    other.receive(parse(&m), NOW).unwrap();
+                }
             }
             waited
         };

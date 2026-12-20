@@ -143,6 +143,15 @@ impl Dh {
     }
 }
 
+/// Whether a send takes the key step the peer's forward key owes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyStep {
+    /// Step the receive keys and send the reverse key.
+    Take,
+    /// Keep the current receive tagset; the step waits for a later send.
+    Defer,
+}
+
 pub struct Session {
     send: Chain,
     recv: Window,
@@ -152,6 +161,9 @@ pub struct Session {
     forward: Option<NextKey>,
     reverse: Option<NextKey>,
     offer: Option<NextKey>,
+    // The last `prepare` deferred the offer: the next seal may go out
+    // without its step.
+    deferred: bool,
     acks: Vec<u8>,
     journal: Journal,
     rate: Rate,
@@ -177,6 +189,7 @@ impl Session {
             forward: None,
             reverse: None,
             offer: None,
+            deferred: false,
             acks: Vec::new(),
             journal: Journal {
                 entries: Vec::new(),
@@ -273,16 +286,34 @@ impl Session {
 
     /// Whether the next send requires a key exchange before sealing.
     pub fn needs_prepare(&self) -> bool {
-        self.offer.is_some() || (self.send.next >= REKEY && self.forward.is_none())
+        self.offer.is_some() || !self.forward_ready()
+    }
+
+    // Whether the send chain needs no new forward key before sealing.
+    fn forward_ready(&self) -> bool {
+        self.send.next < REKEY || self.forward.is_some()
     }
 
     /// Before sending, prepare any outstanding reverse key and initiate a
     /// new outbound DH step if needed. Only key generation draws entropy.
     /// A new tagset's window opens at the span the receive rate at `now`
     /// needs.
-    pub fn prepare(&mut self, mut fill: impl FnMut(&mut [u8]), now: u32) -> Result<()> {
+    pub fn prepare(&mut self, fill: impl FnMut(&mut [u8]), now: u32) -> Result<()> {
+        self.prepare_with(fill, now, KeyStep::Take)
+    }
+
+    /// `prepare`, taking the peer's forward key only at `KeyStep::Take`.
+    /// Deferred, the message seals on the current tagsets with no reverse
+    /// key, and the step stays owed: `step` still reports it.
+    pub fn prepare_with(
+        &mut self,
+        mut fill: impl FnMut(&mut [u8]),
+        now: u32,
+        key_step: KeyStep,
+    ) -> Result<()> {
         self.journal.trim();
-        if let Some(offer) = self.offer {
+        self.deferred = self.offer.is_some() && key_step == KeyStep::Defer;
+        if let (Some(offer), KeyStep::Take) = (self.offer, key_step) {
             let public = if offer.request {
                 Some(self.inbound.generate(&mut fill)?)
             } else {
@@ -374,7 +405,8 @@ impl Session {
         payload_len: usize,
         append: impl FnOnce(&mut Vec<u8>) -> Result<()>,
     ) -> Result<Vec<u8>> {
-        if self.needs_prepare() {
+        let deferred = std::mem::take(&mut self.deferred);
+        if self.needs_prepare() && !(deferred && self.forward_ready()) {
             return Err(Error::Prepare);
         }
         let (_, number) = self.next_message()?;
