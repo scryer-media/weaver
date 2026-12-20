@@ -3988,9 +3988,19 @@ impl TrackerProtocol for UdpTracker {
                 | UdpFault::Random => None,
             };
         }
-        match cause.downcast_ref::<tracker_comms_udp::NoAnswer>()? {
-            tracker_comms_udp::NoAnswer::Errored(_) => Some(TrackerResult::Refused),
-            tracker_comms_udp::NoAnswer::Unparsed => Some(TrackerResult::BadReply),
+        use tracker_comms_udp::UdpTrackerFault as Fault;
+        match cause.downcast_ref::<Fault>()? {
+            Fault::Refused(_) => Some(TrackerResult::Refused),
+            Fault::Unparsed => Some(TrackerResult::BadReply),
+            Fault::Unanswered => Some(TrackerResult::Timeout),
+            // Counted as any other error: nothing was sent, the socket
+            // failed, or the reply was another request's kind.
+            Fault::Random
+            | Fault::Busy
+            | Fault::Oversized
+            | Fault::Send(_)
+            | Fault::Closed
+            | Fault::OtherAction => None,
         }
     }
 }
@@ -4154,7 +4164,7 @@ impl UdpTracker {
             }
             Err(e) => {
                 debug!(?addr, "error reading announce response: {e:#}");
-                Err(e)
+                Err(e.into())
             }
         }
     }

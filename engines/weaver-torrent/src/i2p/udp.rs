@@ -512,7 +512,12 @@ impl TrackerMessage {
     /// The text up to the first NUL, redacted.
     fn read(text: &[u8]) -> Self {
         let text = text.split(|b| *b == 0).next().unwrap_or_default();
-        Self(crate::tracker::redacted_tracker_text(&String::from_utf8_lossy(text)).into())
+        Self::redacted(&String::from_utf8_lossy(text))
+    }
+
+    /// `text`, redacted.
+    pub(crate) fn redacted(text: &str) -> Self {
+        Self(crate::tracker::redacted_tracker_text(text).into())
     }
 }
 

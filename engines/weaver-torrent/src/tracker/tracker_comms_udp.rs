@@ -23,6 +23,7 @@ use parking_lot::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span, trace, warn};
 
+use crate::i2p::udp::TrackerMessage;
 use crate::tracker::tracker_comms_http::TrackerRequestEvent;
 
 pub(crate) const ACTION_CONNECT: u32 = 0;
@@ -182,7 +183,7 @@ pub enum Response {
     Connect(ConnectionId),
     Announce(AnnounceResponse),
     #[allow(dead_code)]
-    Error(String),
+    Error(TrackerMessage),
     Unknown,
 }
 
@@ -298,9 +299,7 @@ impl Response {
                     .and_then(|s| s.to_str().ok())
                     .or_else(|| std::str::from_utf8(buf).ok())
                     .unwrap_or("<invalid UTF-8>");
-                return Ok(Response::Error(
-                    crate::tracker::tracker_comms::redacted_tracker_text(msg),
-                ));
+                return Ok(Response::Error(TrackerMessage::redacted(msg)));
             }
             _ => bail!("unsupported action {action}"),
         };
@@ -337,25 +336,39 @@ struct ClientShared {
     locked: RwLock<ClientLocked>,
 }
 
-/// A tracker's reply that is no answer to the request.
-#[derive(Debug)]
-pub(crate) enum NoAnswer {
-    /// The tracker's error message (BEP 15 action 3).
-    Errored(String),
-    /// A reply of no known action.
+/// Why a request to a UDP tracker brought no answer to it, by cause. The
+/// text names no tracker: its URL and address stay out of it.
+#[derive(Debug, thiserror::Error)]
+pub enum UdpTrackerFault {
+    /// The system's random source gave no transaction id; nothing was
+    /// sent.
+    #[error("the system's random source failed")]
+    Random,
+    /// Every transaction id drawn was one in use; nothing was sent.
+    #[error("no transaction id free of those in use was drawn")]
+    Busy,
+    /// The request does not fit its datagram; nothing was sent.
+    #[error("the request does not fit its datagram")]
+    Oversized,
+    /// The socket did not send the request.
+    #[error("the request was not sent")]
+    Send(#[source] std::io::Error),
+    /// No reply came in the request's time.
+    #[error("the tracker did not answer")]
+    Unanswered,
+    /// The socket's reader stopped while the request waited.
+    #[error("the UDP tracker socket stopped reading")]
+    Closed,
+    /// The tracker's error reply (BEP 15 action 3).
+    #[error("tracker returned failure: {0}")]
+    Refused(TrackerMessage),
+    /// A reply of no known action, or one that could not be read.
+    #[error("the tracker's reply could not be read")]
     Unparsed,
+    /// A reply of a known action, but not the one the request asks for.
+    #[error("the tracker's reply was of another action than the request's")]
+    OtherAction,
 }
-
-impl std::fmt::Display for NoAnswer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Errored(e) => write!(f, "remote errored: {e}"),
-            Self::Unparsed => f.write_str("remote replied with something we could not parse"),
-        }
-    }
-}
-
-impl std::error::Error for NoAnswer {}
 
 #[derive(Clone)]
 pub struct UdpTrackerClient {
@@ -532,7 +545,7 @@ impl UdpTrackerClient {
         &self,
         addr: SocketAddr,
         receive: Duration,
-    ) -> anyhow::Result<ConnectionId> {
+    ) -> Result<ConnectionId, UdpTrackerFault> {
         if let Some(m) = self.state.locked.read().connections.get(&addr)
             && m.created.elapsed() < Duration::from_secs(60)
         {
@@ -551,7 +564,9 @@ impl UdpTrackerClient {
                 );
                 Ok(connection_id)
             }
-            _ => anyhow::bail!("expected connect response"),
+            Response::Announce(_) | Response::Error(_) | Response::Unknown => {
+                Err(UdpTrackerFault::OtherAction)
+            }
         }
     }
 
@@ -562,42 +577,43 @@ impl UdpTrackerClient {
         addr: SocketAddr,
         request: Request,
         receive: Duration,
-    ) -> anyhow::Result<Response> {
+    ) -> Result<Response, UdpTrackerFault> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let tid_g = self.reserve_transaction_id(addr, tx)?;
 
         let mut write_buf = [0u8; 1024];
-        let len = request.serialize(tid_g.tid, &mut write_buf)?;
+        let len = request
+            .serialize(tid_g.tid, &mut write_buf)
+            .map_err(|_| UdpTrackerFault::Oversized)?;
         self.state
             .sock
             .send_to(&write_buf[..len], addr)
             .await
-            .with_context(|| format!("error sending to {addr:?}"))?;
+            .map_err(UdpTrackerFault::Send)?;
 
         let reply = tokio::time::timeout(receive, rx)
             .await
-            .with_context(|| format!("the tracker sent no reply for {receive:?}"))?
-            .context("sender dead")?;
-        let (_, response) = Response::parse(&reply, lists_ipv6_peers(addr))?;
+            .map_err(|_| UdpTrackerFault::Unanswered)?
+            .map_err(|_| UdpTrackerFault::Closed)?;
+        let (_, response) = Response::parse(&reply, lists_ipv6_peers(addr))
+            .map_err(|_| UdpTrackerFault::Unparsed)?;
         trace!(tid = tid_g.tid, ?response, ?addr, "parsed");
-        match &response {
-            Response::Error(e) => {
-                return Err(NoAnswer::Errored(e.to_string()).into());
-            }
-            Response::Unknown => return Err(NoAnswer::Unparsed.into()),
-            _ => {}
+        match response {
+            Response::Error(said) => Err(UdpTrackerFault::Refused(said)),
+            Response::Unknown => Err(UdpTrackerFault::Unparsed),
+            Response::Connect(_) | Response::Announce(_) => Ok(response),
         }
-        Ok(response)
     }
 
     fn reserve_transaction_id(
         &self,
         tracker: SocketAddr,
         tx: tokio::sync::oneshot::Sender<Vec<u8>>,
-    ) -> anyhow::Result<TransactionIdGuard<'_>> {
+    ) -> Result<TransactionIdGuard<'_>, UdpTrackerFault> {
         let mut g = self.state.locked.write();
         for _ in 0..10 {
-            let t = new_transaction_id(&self.state.random)?;
+            let t = new_transaction_id(&self.state.random)
+                .map_err(|RandomFailed| UdpTrackerFault::Random)?;
             match g.transactions.entry(t) {
                 Entry::Occupied(_) => continue,
                 Entry::Vacant(vac) => {
@@ -609,7 +625,7 @@ impl UdpTrackerClient {
                 }
             }
         }
-        bail!("cant generate transaction id")
+        Err(UdpTrackerFault::Busy)
     }
 
     /// Announces `fields` to `tracker`, waiting `receive` for each reply.
@@ -618,13 +634,15 @@ impl UdpTrackerClient {
         tracker: SocketAddr,
         fields: AnnounceFields,
         receive: Duration,
-    ) -> anyhow::Result<AnnounceResponse> {
+    ) -> Result<AnnounceResponse, UdpTrackerFault> {
         let connection_id = self.get_connection_id(tracker, receive).await?;
         let request = Request::Announce(connection_id, fields);
         let response = self.request(tracker, request, receive).await?;
         match response {
             Response::Announce(r) => Ok(r),
-            other => bail!("unexpected response {other:?}, expected announce"),
+            Response::Connect(_) | Response::Error(_) | Response::Unknown => {
+                Err(UdpTrackerFault::OtherAction)
+            }
         }
     }
 }
@@ -715,7 +733,10 @@ mod tests {
             .get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT)
             .await
             .unwrap_err();
-        assert!(failed.is::<super::RandomFailed>(), "{failed:#}");
+        assert!(
+            matches!(failed, super::UdpTrackerFault::Random),
+            "{failed:#}"
+        );
 
         let fake_tracker = async {
             let mut buf = [0u8; 1024];
@@ -732,6 +753,44 @@ mod tests {
             fake_tracker
         );
         assert_eq!(connection_id.unwrap(), 9);
+        token.cancel();
+    }
+
+    // A tracker's error reply comes back as its typed cause, the text
+    // redacted to the URL's scheme, host and port, as does the whole
+    // error's text.
+    #[tokio::test]
+    async fn an_error_reply_is_a_refusal_whose_text_keeps_no_passkey() {
+        let tracker = crate::test_support::loopback_udp().await;
+        let tracker_addr = tracker.bind_addr();
+        let token = CancellationToken::new();
+        let client = UdpTrackerClient::new_with_socket(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            None,
+        );
+        let fake_tracker = async {
+            let mut buf = [0u8; 1024];
+            let (_, from) = tracker.recv_from(&mut buf).await.unwrap();
+            let mut reply = super::ACTION_ERROR.to_be_bytes().to_vec();
+            reply.extend_from_slice(&buf[12..16]);
+            reply.extend_from_slice(b"bad passkey udp://t.example:6969/abcdef123/announce\0");
+            tracker.send_to(&reply, from).await.unwrap();
+        };
+        let (failed, ()) = tokio::join!(
+            client.get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT),
+            fake_tracker
+        );
+        let failed = failed.unwrap_err();
+        let super::UdpTrackerFault::Refused(said) = &failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(
+            said.to_string(),
+            "bad passkey udp://t.example:6969/\u{2026}"
+        );
+        let shown = format!("{:#}", anyhow::Error::from(failed));
+        assert!(!shown.contains("abcdef123"), "{shown}");
         token.cancel();
     }
 
@@ -842,7 +901,10 @@ mod tests {
         let (_, response) = Response::parse(&b, false).unwrap();
         match response {
             Response::Error(said) => {
-                assert_eq!(said, "unknown passkey for udp://t.example:6969/\u{2026}")
+                assert_eq!(
+                    said.to_string(),
+                    "unknown passkey for udp://t.example:6969/\u{2026}"
+                )
             }
             other => panic!("{other:?}"),
         }
