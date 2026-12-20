@@ -180,7 +180,7 @@ struct Pool {
     general: AtomicUsize,
     permits: Part,
     reseed: Option<Part>,
-    // Worker scratch, address packets, direct lookups or new destinations.
+    // Worker scratch, address packets or direct lookups.
     progress: Option<Part>,
     checkpoint: Option<Part>,
     // Address directory floors, outside the general bytes the router
@@ -620,10 +620,6 @@ impl Budget {
         self.progress(Class::Directory, bytes)
     }
 
-    pub(crate) fn destination(&self, bytes: usize) -> Result<Charge, Error> {
-        self.progress(Class::Sessions, bytes)
-    }
-
     fn progress(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[class as usize];
         if let Some(permits) = &pool.progress
@@ -756,12 +752,6 @@ fn layout(
             Class::Control if reserve[i] != 0 => WORKER_SCRATCH,
             Class::Links if reserve[Class::Control as usize] != 0 => ADDRESS_PACKETS,
             Class::Directory if reserve[i] != 0 => crate::directory::lookup::DIRECT_BYTES,
-            // A busy destination can open additional ratchets only from
-            // the shared remainder. Protect the first ratchet and base
-            // state of four destinations per 64 MiB (up to 64).
-            Class::Sessions if reserve[Class::Control as usize] != 0 => {
-                protected(mib) * crate::address::DESTINATION_RESERVE
-            }
             Class::Control
             | Class::Links
             | Class::Streams
@@ -770,7 +760,8 @@ fn layout(
             | Class::Directory
             | Class::Relay => 0,
         };
-        // The same destinations keep a directory floor each.
+        // Four destinations per 64 MiB (up to 64) keep a directory floor
+        // each.
         let floors = match class {
             Class::Directory if reserve[i] != 0 => protected(mib) * ADDRESS_DIRECTORY,
             Class::Control
@@ -795,8 +786,8 @@ fn layout(
     Ok(layouts)
 }
 
-/// Destinations whose admission and directory floor are held back, four
-/// per 64 MiB up to 64.
+/// Destinations whose directory floor is held back, four per 64 MiB up
+/// to 64.
 fn protected(mib: u32) -> usize {
     (mib as usize / 64 * 4).min(64)
 }

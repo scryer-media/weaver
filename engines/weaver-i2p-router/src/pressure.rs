@@ -246,7 +246,13 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
         max_sample = max_sample.max(check(&snapshot));
     }
     let measured = budget.snapshot();
-    assert!(measured.classes.iter().all(|usage| usage.used > 0));
+    // The addresses have opened no session, so they hold no Sessions bytes.
+    assert!(
+        measured
+            .classes
+            .iter()
+            .all(|usage| (usage.used > 0) == (usage.class != Class::Sessions))
+    );
     for class in [Class::Links, Class::Reassembly] {
         let usage = measured.get(class);
         assert!(usage.high_water > usage.limit * 99 / 100);
@@ -507,10 +513,6 @@ async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool(
         .await
         .unwrap()
         .unwrap();
-    let full = budget
-        .charge(Class::Sessions, budget.general_limit(Class::Sessions))
-        .unwrap();
-    assert!(budget.charge(Class::Sessions, 1).is_err());
     let workers = active.workers();
     let network = Network::with_workers(budget.clone(), workers.clone());
     let handle = network.handle();
@@ -535,6 +537,11 @@ async fn active_ratchets_renew_and_checkpoint_when_other_sessions_fill_the_pool(
         }
         owners.extend([a, b]);
     }
+    // Other sessions take the rest of the pool.
+    let full = budget
+        .charge(Class::Sessions, budget.free(Class::Sessions))
+        .unwrap();
+    assert!(budget.charge(Class::Sessions, 1).is_err());
     assert_eq!(budget.used(Class::Sessions), budget.limit(Class::Sessions));
     for cycle in 0..4 {
         for (index, (tx, rx)) in channels.iter_mut().enumerate() {

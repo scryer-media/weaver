@@ -1168,11 +1168,13 @@ async fn an_address_that_grew_and_went_quiet_holds_its_idle_bytes_again() {
     let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
     let used = |f: &Fixture| Class::ALL.map(|class| f.budget.used(class));
     let idle = used(&f);
+    // A quiet address holds no Sessions bytes: nothing is set aside for
+    // sessions it has not opened.
+    assert_eq!(idle[Class::Sessions as usize], 0);
+    assert_eq!(f.pump.crypto.as_ref().unwrap().held_bytes(), 0);
     let mut env = f.sim.env(400);
     let us = f.pump.crypto.as_ref().unwrap().keys.hash;
     let (mut open, mut ids) = (Vec::new(), Vec::new());
-    // Quiet sessions are promised what they hold: enough of them pass
-    // the destination's reserve.
     for seed in 0..10 {
         let mut remote = remote_peer(&mut f, 401 + seed);
         let caller = f.dial(remote.keys.hash).await;
@@ -1220,6 +1222,7 @@ async fn an_address_that_grew_and_went_quiet_holds_its_idle_bytes_again() {
     while f.port.out.try_recv().is_ok() {}
     assert_eq!(f.pump.streams.stream_count(), 0);
     assert_eq!(used(&f), idle);
+    assert_eq!(f.pump.crypto.as_ref().unwrap().held_bytes(), 0);
 }
 
 // Waiting lookups take turns across callers, each caller's in the order

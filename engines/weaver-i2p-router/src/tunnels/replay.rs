@@ -20,6 +20,8 @@ const HASHES: usize = 6;
 /// The largest load n with BUCKETS * (1 - e^(-HASHES n / bits))^HASHES
 /// at or under 1/1000, rounded down; the bound is checked in the tests.
 pub(crate) const CAP: u32 = 5500;
+/// What one period's bucket holds once allocated.
+pub(crate) const BUCKET_BYTES: usize = WORDS * size_of::<u64>() + size_of::<Bucket>();
 
 struct Bucket {
     epoch: u32,
@@ -66,15 +68,61 @@ impl Replay {
             .is_none_or(|bucket| bucket.epoch != epoch || bucket.count < CAP)
     }
 
-    /// Record an opening's key while the current period has room; past
-    /// `CAP` the key is not recorded. Returns whether it was.
-    pub fn insert(&mut self, key: &[u8; 32], now: u32) -> bool {
+    /// The bytes the allocated buckets hold.
+    pub fn bytes(&self) -> usize {
+        self.buckets.iter().flatten().count() * BUCKET_BYTES
+    }
+
+    /// The bytes recording a key at `now` would allocate: a bucket for a
+    /// period whose slot holds none.
+    pub fn growth(&self, now: u32) -> usize {
         let epoch = now / PERIOD;
-        let bucket = self.buckets[epoch as usize % BUCKETS].get_or_insert_with(|| Bucket {
+        if self.buckets[epoch as usize % BUCKETS].is_some() {
+            0
+        } else {
+            BUCKET_BYTES
+        }
+    }
+
+    /// Allocate the bucket for `now`'s period, if its slot holds none.
+    pub fn open(&mut self, now: u32) {
+        let epoch = now / PERIOD;
+        self.buckets[epoch as usize % BUCKETS].get_or_insert_with(|| Bucket {
             epoch,
             count: 0,
             bits: vec![0; WORDS],
         });
+    }
+
+    /// When the oldest bucket can no longer match, if any is held.
+    pub fn deadline(&self) -> Option<u32> {
+        self.buckets
+            .iter()
+            .flatten()
+            .map(|bucket| (bucket.epoch + BUCKETS as u32).saturating_mul(PERIOD))
+            .min()
+    }
+
+    /// Free every bucket that can no longer match at `now`.
+    pub fn expire(&mut self, now: u32) {
+        for slot in &mut self.buckets {
+            if slot
+                .as_ref()
+                .is_some_and(|bucket| (now / PERIOD).saturating_sub(bucket.epoch) >= BUCKETS as u32)
+            {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Record an opening's key while the current period has room; past
+    /// `CAP` the key is not recorded. Returns whether it was.
+    pub fn insert(&mut self, key: &[u8; 32], now: u32) -> bool {
+        let epoch = now / PERIOD;
+        self.open(now);
+        let Some(bucket) = &mut self.buckets[epoch as usize % BUCKETS] else {
+            return false;
+        };
         if bucket.epoch != epoch {
             bucket.epoch = epoch;
             bucket.count = 0;
@@ -138,5 +186,26 @@ mod tests {
         assert!(recent.admits(BUCKETS as u32 * PERIOD));
         assert!(recent.contains(&key(0, 0), 60 + 421));
         assert!(!recent.contains(&key(0, 0), BUCKETS as u32 * PERIOD + PERIOD));
+    }
+
+    #[test]
+    fn buckets_are_allocated_by_use_and_freed_once_they_cannot_match() {
+        let mut recent = Replay::default();
+        assert_eq!((recent.bytes(), recent.deadline()), (0, None));
+        assert_eq!(recent.growth(0), BUCKET_BYTES);
+        recent.insert(&key(1, 0), 0);
+        assert_eq!(recent.growth(PERIOD - 1), 0);
+        recent.insert(&key(2, 0), 3 * PERIOD);
+        assert_eq!(recent.bytes(), 2 * BUCKET_BYTES);
+        let first = recent.deadline().unwrap();
+        assert_eq!(first, BUCKETS as u32 * PERIOD);
+        // The key matches up to the bucket's end and not after.
+        recent.expire(first - 1);
+        assert!(recent.contains(&key(1, 0), first - 1));
+        assert_eq!(recent.bytes(), 2 * BUCKET_BYTES);
+        recent.expire(first);
+        assert_eq!(recent.bytes(), BUCKET_BYTES);
+        recent.expire(recent.deadline().unwrap());
+        assert_eq!((recent.bytes(), recent.deadline()), (0, None));
     }
 }

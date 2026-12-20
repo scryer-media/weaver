@@ -35,7 +35,6 @@ mod records;
 mod sessions;
 pub(crate) use pump::DIAL_BYTES;
 pub(crate) use records::PEER_BYTES;
-pub(crate) use sessions::DESTINATION_RESERVE;
 pub(crate) mod transport;
 pub use datagrams::{DatagramPort, MAX_PAYLOAD, PORTS, Received, Sender};
 

@@ -64,10 +64,6 @@ pub(crate) const SESSION_WORKING: usize =
 // The most one message adds to a session whose growth is allowed: what a
 // committed session is promised beyond what it holds while it is busy.
 const GROWTH_STEP: usize = ratchet::GROWTH_HELD + ratchet::GROWTH_TAGS * TAG_BYTES;
-// The first ratchet is part of destination admission. All further ratchets
-// charge the bytes they hold to the shared session budget, independent of
-// address count.
-pub(crate) const DESTINATION_RESERVE: usize = 192 * 1024 + SESSION_MAX;
 
 pub(super) struct Crypto {
     pub keys: Keys,
@@ -82,8 +78,8 @@ pub(super) struct Crypto {
     // Each session's slot in the tag index, reused once it ends.
     owners: Vec<Option<Slot>>,
     free: Vec<u32>,
-    // Bytes all sessions hold, and the Sessions charge for what the
-    // destination's reserve does not cover.
+    // Bytes all sessions, the opening buckets and the replay filter hold,
+    // and the Sessions charge for what the allowances do not cover.
     held: usize,
     extra: Option<Charge>,
     peak: usize,
@@ -119,7 +115,6 @@ pub(super) struct Crypto {
     sweep: Option<(u32, usize)>,
     pub(super) events: Outbox,
     _address: crate::budget::Address,
-    _charge: Charge,
 }
 
 /// Which slot a new session may take when it needs one.
@@ -259,9 +254,6 @@ impl Crypto {
     }
 
     pub fn new(keys: Keys, budget: Budget) -> Result<Self> {
-        let charge = budget
-            .destination(DESTINATION_RESERVE)
-            .map_err(|_| Error::Busy)?;
         let address = budget.address();
         Ok(Self {
             keys,
@@ -297,7 +289,6 @@ impl Crypto {
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
             _address: address,
-            _charge: charge,
         })
     }
 
@@ -415,32 +406,24 @@ impl Crypto {
         self.committed_empty -= empty;
     }
 
-    // The Sessions permits an allowance of `bytes` takes from the class:
-    // the destination's reserve backs the first of them.
-    fn promised_for(bytes: usize) -> usize {
-        bytes.saturating_sub(SESSION_MAX)
-    }
-
     /// An allowance of `bytes` fits in this address's share of the
     /// Sessions class, and the class has the permits for it.
     fn fits(&self, bytes: usize) -> bool {
-        let want = Self::promised_for(bytes);
-        want <= self.budget.session_share_bytes()
-            && want.saturating_sub(self.promised_bytes()) <= self.budget.free(Class::Sessions)
+        bytes <= self.budget.session_share_bytes()
+            && bytes.saturating_sub(self.promised_bytes()) <= self.budget.free(Class::Sessions)
     }
 
     /// How many peers without sessions could be committed at once, with
     /// what the sessions hold now.
     #[cfg(test)]
     pub(super) fn promise_room(&self) -> usize {
-        // Once allowances take the reserve, the extra charge holds every
-        // unpinned session's bytes.
+        // The extra charge holds every unpinned session's bytes.
         let unpinned = self.held - self.committed_held;
         let backing =
             (self.promised_bytes() + self.budget.free(Class::Sessions) + self.extra_bytes())
                 .saturating_sub(unpinned)
                 .min(self.budget.session_share_bytes());
-        (backing + SESSION_MAX) / SESSION_QUIET
+        backing / SESSION_QUIET
     }
 
     /// Whether a stream to `peer` may begin: its sessions are committed
@@ -474,7 +457,7 @@ impl Crypto {
     /// False when more are needed and the class refuses them; what was
     /// held stays held.
     fn back_promises(&mut self) -> bool {
-        let want = Self::promised_for(self.allowance());
+        let want = self.allowance();
         let have = self.promised_bytes();
         if want > have {
             let Ok(more) = self.budget.charge(Class::Sessions, want - have) else {
@@ -497,13 +480,11 @@ impl Crypto {
     // The bytes the extra charge must hold if committed sessions held
     // `committed` more and the others `other` more: every unpinned
     // session's bytes and committed sessions' bytes past their backed
-    // allowance, less what of the reserve the allowance leaves. An
-    // allowance the class could not back covers nothing.
+    // allowance. An allowance the class could not back covers nothing.
     fn owed(&self, committed: usize, other: usize) -> usize {
-        let allowed = (self.promised_bytes() + SESSION_MAX).min(self.allowance());
+        let allowed = self.promised_bytes().min(self.allowance());
         let over = (self.committed_held + committed).saturating_sub(allowed);
-        (self.held - self.committed_held + other + over)
-            .saturating_sub(SESSION_MAX.saturating_sub(allowed))
+        self.held - self.committed_held + other + over
     }
 
     /// Whether `slot`'s receive windows may take more memory for the next
@@ -594,8 +575,7 @@ impl Crypto {
         }
     }
 
-    // The Sessions bytes this address may hold beyond its reserve and its
-    // allowances: what its share leaves after the allowances, and never
+    // The Sessions bytes this address may hold beyond its allowances: what its share leaves after the allowances, and never
     // less than the floor every address keeps for unpinned sessions.
     fn cap(&self) -> usize {
         self.budget
@@ -604,7 +584,7 @@ impl Crypto {
             .max(SHARE_FLOOR * SESSION_MAX)
     }
 
-    // The Sessions bytes this address may hold beyond its reserve.
+    // The Sessions bytes this address may hold.
     fn share(&self) -> usize {
         Self::share_of(&self.budget)
     }
@@ -621,6 +601,12 @@ impl Crypto {
         self.settle();
     }
 
+    /// What the sessions, opening buckets and replay filter hold.
+    #[cfg(test)]
+    pub(super) fn held_bytes(&self) -> usize {
+        self.held
+    }
+
     fn extra_bytes(&self) -> usize {
         self.extra.as_ref().map_or(0, Charge::bytes)
     }
@@ -634,14 +620,20 @@ impl Crypto {
     }
 
     /// Match the Sessions charge to what the sessions hold beyond the
-    /// reserve and the allowances. False when the growth does not fit.
+    /// allowances. False when the growth does not fit, or when what is
+    /// held is past this address's share, which falls as addresses join.
     fn settle(&mut self) -> bool {
         let want = self.owed(0, 0);
         let have = self.extra_bytes();
-        if want > have {
-            if want > self.cap() {
-                return false;
+        if want > self.cap() {
+            if let Some(extra) = &mut self.extra
+                && want < have
+            {
+                drop(extra.take(have - want));
             }
+            return false;
+        }
+        if want > have {
             let Ok(more) = self.budget.charge(Class::Sessions, want - have) else {
                 return false;
             };
@@ -843,6 +835,7 @@ impl Crypto {
             // Due from the publish until it has run.
             self.sweep.map(|(since, _)| since),
             self.openings.deadline(),
+            self.recent.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -855,6 +848,12 @@ impl Crypto {
             let before = self.openings.bytes();
             self.openings.expire(now);
             self.held -= before - self.openings.bytes();
+            self.settle();
+        }
+        if self.recent.deadline().is_some_and(|due| due <= now) {
+            let before = self.recent.bytes();
+            self.recent.expire(now);
+            self.held -= before - self.recent.bytes();
             self.settle();
         }
         while let Some(&(at, peer)) = self.timers.first()
@@ -1550,7 +1549,21 @@ impl Crypto {
             if !self.settle() {
                 return Err(Dropped::of(Error::Sessions, Discard::Busy));
             }
-            let displace = if self.recent.admits(now) {
+            // A period's first key allocates its bucket, charged with the
+            // sessions it guards; refused, the key is not recorded.
+            let recorded = self.recent.admits(now) && {
+                let grow = self.recent.growth(now);
+                self.held += grow;
+                (self.settle() && {
+                    self.recent.open(now);
+                    true
+                }) || {
+                    self.held -= grow;
+                    self.settle();
+                    false
+                }
+            };
+            let displace = if recorded {
                 Displace::Any
             } else {
                 Displace::Unused
@@ -1569,7 +1582,9 @@ impl Crypto {
             // Past the period's cap the opening is answered but not
             // recorded; a replay of it then meets the per-remote opening
             // rate, and takes only a slot that never carried data.
-            self.recent.insert(&key, now);
+            if recorded {
+                self.recent.insert(&key, now);
+            }
             id
         } else {
             known.because(Discard::UnknownSender)?
@@ -1791,11 +1806,15 @@ mod tests {
         }
     }
 
+    // An address holds nothing until it opens a session. One that took the
+    // whole class gives its idle sessions back at its next growth once
+    // other addresses share the class, and they open theirs.
     #[test]
     fn busy_address_leaves_other_destinations_a_first_ratchet_and_releases_idle_indices() {
         let mut env = Simulation::new(UNIX_EPOCH).env(42);
         let budget = Budget::configured(64).unwrap();
         let mut busy = party_on(&mut env, 1, budget.clone());
+        assert_eq!(budget.used(Class::Sessions), 0);
         let mut remote = party(&mut env, 2);
         establish(&mut env, &mut busy, &mut remote);
         // Carrying data keeps it past the idle sessions.
@@ -1804,23 +1823,29 @@ mod tests {
             .unwrap();
         remote.receive(parse(&packet), NOW).unwrap();
         fill(&mut env, &mut busy, 3);
-        // What the sessions hold is charged, beyond the reserve's one.
+        // What the sessions hold is charged, and nothing else.
         assert_eq!(
             busy.held,
             busy.peers.values().map(|s| s.held).sum::<usize>()
         );
-        assert_eq!(busy.extra_bytes(), busy.held - SESSION_MAX);
-        assert_eq!(
-            budget.used(Class::Sessions),
-            DESTINATION_RESERVE + busy.extra_bytes()
-        );
+        assert_eq!(busy.extra_bytes(), busy.held);
+        assert_eq!(budget.used(Class::Sessions), busy.extra_bytes());
         assert!(budget.charge(Class::Sessions, SESSION_MAX).is_err());
-        let used = budget.used(Class::Sessions);
         let mut others = [4, 5, 6].map(|n| party_on(&mut env, n, budget.clone()));
+        assert_eq!(budget.used(Class::Sessions), busy.extra_bytes());
+        // Its share is now a quarter: its next session ends idle ones
+        // until it holds no more.
+        let mut late = party(&mut env, 7);
+        establish(&mut env, &mut busy, &mut late);
+        assert!(busy.extra_bytes() <= budget.session_share_bytes());
+        assert!(busy.primary(remote.keys.hash).is_some());
+        let used = budget.used(Class::Sessions);
         for local in &mut others {
             establish(&mut env, local, &mut remote);
         }
-        assert_eq!(budget.used(Class::Sessions), used + 3 * DESTINATION_RESERVE);
+        let opened: usize = others.iter().map(|o| o.extra_bytes()).sum();
+        assert!(opened > 0);
+        assert_eq!(budget.used(Class::Sessions), used + opened);
         // The fill outran the lease cache's rows; learn the remote again.
         know(&mut busy, &remote);
         // Exercise the same remote through four independent tag spaces.
@@ -1837,8 +1862,9 @@ mod tests {
         assert_eq!(busy.peers.len(), 1);
         assert!(busy.primary(remote.keys.hash).is_some());
         assert!(busy.tags.capacity() < peak);
-        assert_eq!(busy.extra_bytes(), 0);
-        assert_eq!(budget.used(Class::Sessions), 4 * DESTINATION_RESERVE);
+        assert_eq!(busy.extra_bytes(), busy.held);
+        let others_held: usize = others.iter().map(|o| o.extra_bytes()).sum();
+        assert_eq!(budget.used(Class::Sessions), busy.held + others_held);
         busy.expire(NOW + 601);
         assert_eq!(busy.deadline(), None);
         assert_eq!(busy.held, 0);
@@ -1873,10 +1899,7 @@ mod tests {
         // Half the remainder is left for the neighbour.
         assert!(busy.extra_bytes() <= share);
         assert!(!busy.headroom());
-        assert_eq!(
-            budget.used(Class::Sessions),
-            2 * DESTINATION_RESERVE + busy.extra_bytes()
-        );
+        assert_eq!(budget.used(Class::Sessions), busy.extra_bytes());
         // The oldest session carried data, so the oldest idle one went.
         assert!(busy.primary(first.keys.hash).is_some());
         assert!(busy.primary(quiet[0]).is_none());
@@ -1952,10 +1975,7 @@ mod tests {
         assert!(live.iter().all(|&p| busy.primary(p).is_some()));
         // Quiet, they are promised what they hold.
         assert_eq!(busy.allowance(), busy.committed_held);
-        assert_eq!(
-            busy.promised_bytes(),
-            Crypto::promised_for(busy.committed_held)
-        );
+        assert_eq!(busy.promised_bytes(), busy.committed_held);
         assert!(budget.used(Class::Sessions) >= before + busy.promised_bytes());
         assert!(!busy.admits_stream(&late.keys.hash));
         // Past what was promised, growth is best effort and still ends no
@@ -1989,10 +2009,7 @@ mod tests {
             busy.peers.get_mut(&slot).unwrap().grown = 0;
             busy.resize(slot).unwrap();
         }
-        assert_eq!(
-            busy.promised_bytes(),
-            Crypto::promised_for(busy.allowance())
-        );
+        assert_eq!(busy.promised_bytes(), busy.allowance());
         // The last streams to peers end: what they held goes back, and the
         // late peer's sessions, an inbound and an outbound one by now, fit.
         let mut ended = 0;
@@ -2001,10 +2018,7 @@ mod tests {
             ended += 1;
         }
         assert!(ended <= 4, "{ended}");
-        assert_eq!(
-            busy.promised_bytes(),
-            Crypto::promised_for(busy.allowance())
-        );
+        assert_eq!(busy.promised_bytes(), busy.allowance());
         for &peer in &live[ended..] {
             busy.unpin(peer);
         }
@@ -2031,16 +2045,14 @@ mod tests {
         busy.release(other.keys.hash);
         let slot = busy.primary(other.keys.hash).unwrap();
         let peer = other.keys.hash;
-        // Past the reserve, so every byte the session holds is promised.
-        busy.peers.get_mut(&slot).unwrap().grown = SESSION_MAX;
-        busy.resize(slot).unwrap();
+        // Every byte the session holds is promised; nothing else is held.
         let charged = |busy: &Crypto| {
             let state = &busy.peers[&slot];
             let held = weight(&state.phase);
-            assert_eq!(state.held, held + SESSION_MAX);
+            assert_eq!(state.held, held);
             assert_eq!(busy.extra_bytes(), 0);
             let promised = held + usize::from(state.busy) * GROWTH_STEP;
-            assert_eq!(budget.used(Class::Sessions), DESTINATION_RESERVE + promised);
+            assert_eq!(budget.used(Class::Sessions), promised);
             (held, state.busy)
         };
         // A message read on the session, and a reply so neither end
@@ -2307,7 +2319,7 @@ mod tests {
                 let state = local.peers.get_mut(&slot).unwrap();
                 state.grown = SESSION_WORKING - weight(&state.phase);
                 local.resize(slot).unwrap();
-                if local.promised_bytes() < Crypto::promised_for(local.allowance()) {
+                if local.promised_bytes() < local.allowance() {
                     return (peers, Refused::Backing);
                 }
             }
@@ -2319,8 +2331,8 @@ mod tests {
     // many when every session is at the working figure.
     #[test]
     fn connected_peers_one_address_reaches_at_64_mib() {
-        assert_eq!(reach(64, usize::MAX, 60), (886, Refused::Sessions));
-        assert_eq!(reach(64, 0, 61), (232, Refused::Backing));
+        assert_eq!(reach(64, usize::MAX, 60), (1038, Refused::Sessions));
+        assert_eq!(reach(64, 0, 61), (272, Refused::Sessions));
     }
 
     // At 256 and 512 MiB, and at 512 MiB how many may move data at the
@@ -2340,6 +2352,7 @@ mod tests {
         while a.recent.admits(now) {
             let mut key = [7; 32];
             key[..4].copy_from_slice(&n.to_be_bytes());
+            a.held += a.recent.growth(now);
             a.recent.insert(&key, now);
             n += 1;
         }
@@ -2926,6 +2939,36 @@ mod tests {
         assert!(a.cache.get(c.keys.hash, NOW).is_none());
     }
 
+    // An inbound opening's key is recorded in its period's bucket, which
+    // is allocated with it and charged with the session it guards; once it
+    // can no longer match, it is freed and its charge goes back.
+    #[test]
+    fn an_opening_charges_its_replay_bucket_until_it_can_no_longer_match() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(73);
+        let budget = Budget::configured(64).unwrap();
+        let mut a = party_on(&mut env, 1, budget.clone());
+        let mut b = party(&mut env, 2);
+        assert_eq!((a.recent.bytes(), budget.used(Class::Sessions)), (0, 0));
+        know(&mut b, &a);
+        let open = b.send(&mut env, a.keys.hash, None, NOW).unwrap();
+        a.receive(parse(&open), NOW).unwrap();
+        let bucket = crate::tunnels::replay::BUCKET_BYTES;
+        assert_eq!(a.recent.bytes(), bucket);
+        let sessions: usize = a.peers.values().map(|s| s.held).sum();
+        assert_eq!(a.held, sessions + a.openings.bytes() + bucket);
+        assert_eq!(budget.used(Class::Sessions), a.held);
+        // The session and the opening bucket go first; the replay bucket
+        // when its period has left the window.
+        let mut now = NOW;
+        while let Some(due) = a.deadline() {
+            now = due;
+            a.expire(now);
+        }
+        assert!(now >= a.recent.deadline().unwrap_or(now));
+        assert_eq!((a.recent.bytes(), a.held), (0, 0));
+        assert_eq!(budget.used(Class::Sessions), 0);
+    }
+
     #[test]
     fn under_pressure_inbound_cannot_evict_local_handshakes() {
         let mut env = Simulation::new(UNIX_EPOCH).env(72);
@@ -2936,6 +2979,7 @@ mod tests {
         know(&mut a, &b);
         know(&mut c, &a);
         know(&mut d, &a);
+        a.send(&mut env, b.keys.hash, None, NOW).unwrap();
         let _hold = a
             .budget
             .charge(
@@ -2943,7 +2987,6 @@ mod tests {
                 a.budget.limit(Class::Sessions) - a.budget.used(Class::Sessions),
             )
             .unwrap();
-        a.send(&mut env, b.keys.hash, None, NOW).unwrap();
         for peer in [&mut c, &mut d] {
             let open = peer.send(&mut env, a.keys.hash, None, NOW).unwrap();
             assert_eq!(

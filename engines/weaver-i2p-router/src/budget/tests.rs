@@ -118,11 +118,6 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
             assert!(futures::poll!(&mut waiting).is_pending());
         }
         reserved.push(budget.address_packet(ADDRESS_PACKETS).unwrap());
-        let bytes = crate::address::DESTINATION_RESERVE;
-        for _ in 0..(mib / 64 * 4).min(64) {
-            reserved.push(budget.destination(bytes).unwrap());
-        }
-        assert!(budget.destination(bytes).is_err());
         // Each protected destination's directory floor comes from its own
         // reserve, which the general bytes never reach.
         let mut addresses = Vec::new();
