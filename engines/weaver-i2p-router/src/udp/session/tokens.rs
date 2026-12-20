@@ -11,6 +11,7 @@
 //! to. The tokens peers issue to us are kept in one bounded table.
 
 use super::*;
+use crate::budget::{Shrink, ordered_bytes, table_bytes};
 use aws_lc_rs::{constant_time, hmac};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -194,6 +195,36 @@ impl Minter {
         }
     }
 
+    /// Heap bytes the spent sets hold.
+    pub fn bytes(&self) -> usize {
+        self.spent
+            .iter()
+            .flatten()
+            .map(|(_, set)| table_bytes::<u64>(set.capacity()))
+            .sum()
+    }
+
+    /// Forgets the spent sets of buckets no longer accepted at `now`.
+    pub fn expire(&mut self, now: Instant) {
+        if let Some(sec) = self.seconds(now) {
+            self.latest = (sec / RETRY_BUCKET).max(self.latest);
+            self.prune(self.latest);
+        }
+    }
+
+    /// When a spent set is next forgotten: once its bucket and the next
+    /// have passed.
+    pub fn next_release(&self) -> Option<Instant> {
+        let origin = self.origin?;
+        self.spent
+            .iter()
+            .flatten()
+            .map(|&(bucket, _)| {
+                origin + Duration::from_secs(u64::from(bucket + 2) * u64::from(RETRY_BUCKET))
+            })
+            .min()
+    }
+
     /// Keeps only the buckets `check` accepts at `current`: the current
     /// one and the one before. `current` never decreases, so a bucket
     /// pruned here is never accepted again.
@@ -233,6 +264,23 @@ impl Issued {
             self.expiry.pop_first();
             self.tokens.remove(&addr);
         }
+    }
+
+    /// Heap bytes the table and its expiry order hold.
+    pub fn bytes(&self) -> usize {
+        table_bytes::<(SocketAddr, (u64, Instant))>(self.tokens.capacity())
+            + ordered_bytes::<(Instant, SocketAddr)>(self.expiry.len())
+    }
+
+    /// Forgets expired tokens and gives back spare room.
+    pub fn expire(&mut self, now: Instant) {
+        self.prune(now);
+        self.tokens.shrink();
+    }
+
+    /// When the next token expires.
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.expiry.first().map(|&(until, _)| until)
     }
 
     /// Whether a token for `addr` fits: the table has room or already
@@ -336,6 +384,31 @@ impl Held {
         let entry = self.tokens.remove(key)?;
         self.order.remove(&(entry.1, *key));
         Some(entry)
+    }
+
+    /// Heap bytes the table and its order hold.
+    pub fn bytes(&self) -> usize {
+        table_bytes::<(Key, (u64, u32))>(self.tokens.capacity())
+            + ordered_bytes::<(u32, Key)>(self.order.len())
+    }
+
+    /// Forgets tokens `take` would no longer return at `sec` and gives
+    /// back spare room.
+    pub fn expire(&mut self, sec: u32) {
+        while let Some(&(expires, key)) = self.order.first()
+            && expires <= sec.saturating_add(MARGIN)
+        {
+            self.order.pop_first();
+            self.tokens.remove(&key);
+        }
+        self.tokens.shrink();
+    }
+
+    /// The second the next token stops being returned.
+    pub fn next_expiry(&self) -> Option<u32> {
+        self.order
+            .first()
+            .map(|&(expires, _)| expires.saturating_sub(MARGIN))
     }
 
     /// Our own address changed: no token issued to the old one holds.
@@ -463,7 +536,7 @@ impl<const TABLE: usize, const LIMIT: u8> PrefixRate<TABLE, LIMIT> {
         self.take(ip, now) != Share::Spent
     }
 
-    pub fn take(&mut self, ip: IpAddr, now: Instant) -> Share {
+    fn prune(&mut self, now: Instant) {
         while let Some(&(until, key)) = self.order.front()
             && until <= now
         {
@@ -479,6 +552,29 @@ impl<const TABLE: usize, const LIMIT: u8> PrefixRate<TABLE, LIMIT> {
         {
             self.evictable.pop_front();
         }
+    }
+
+    /// Heap bytes the counts and both queues hold.
+    pub fn bytes(&self) -> usize {
+        table_bytes::<([u8; 8], (Instant, u8))>(self.counts.capacity())
+            + (self.order.capacity() + self.evictable.capacity()) * size_of::<(Instant, [u8; 8])>()
+    }
+
+    /// Forgets expired counts and gives back spare room.
+    pub fn expire(&mut self, now: Instant) {
+        self.prune(now);
+        self.counts.shrink();
+        self.order.shrink();
+        self.evictable.shrink();
+    }
+
+    /// When the next count expires.
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.order.front().map(|&(until, _)| until)
+    }
+
+    pub fn take(&mut self, ip: IpAddr, now: Instant) -> Share {
+        self.prune(now);
         let key = tcp::prefix(ip);
         if let Some((_, used)) = self.counts.get_mut(&key) {
             if *used >= LIMIT {

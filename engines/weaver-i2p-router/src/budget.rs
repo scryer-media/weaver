@@ -329,6 +329,99 @@ impl Charge {
     }
 }
 
+/// A charge settled to what a structure holds: more is charged as it
+/// grows, the difference given back as it shrinks.
+#[derive(Default)]
+pub(crate) struct Storage(Option<Charge>);
+
+impl Storage {
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.as_ref().map_or(0, Charge::bytes)
+    }
+
+    /// Charges or gives back the difference to `want`. A refused charge
+    /// leaves the charge as it was.
+    pub(crate) fn settle(
+        &mut self,
+        budget: &Budget,
+        class: Class,
+        want: usize,
+    ) -> Result<(), Error> {
+        let have = self.bytes();
+        if want > have {
+            let more = budget.charge(class, want - have)?;
+            match &mut self.0 {
+                Some(charge) => charge.merge(more)?,
+                None => self.0 = Some(more),
+            }
+        } else if want == 0 {
+            self.0 = None;
+        } else if let Some(charge) = &mut self.0
+            && want < have
+        {
+            drop(charge.take(have - want)?);
+        }
+        Ok(())
+    }
+}
+
+/// Heap bytes a hash table with room for `capacity` entries of `T`
+/// holds: a bucket and a control byte each, and one trailing group.
+pub(crate) const fn table_bytes<T>(capacity: usize) -> usize {
+    let buckets = match capacity {
+        0 => return 0,
+        1..8 => capacity + 1,
+        _ => capacity / 7 * 8,
+    };
+    buckets * (size_of::<T>() + 1) + 16
+}
+
+/// The capacity a full hash table grows to on its next insert: twice the
+/// buckets.
+pub(crate) const fn grown_table(capacity: usize) -> usize {
+    match capacity {
+        0 => 3,
+        1..8 => 7,
+        _ => capacity * 2,
+    }
+}
+
+/// Gives a collection's spare room back once it uses a quarter or less.
+pub(crate) trait Shrink {
+    fn shrink(&mut self);
+}
+
+impl<K: Eq + std::hash::Hash, V> Shrink for std::collections::HashMap<K, V> {
+    fn shrink(&mut self) {
+        if self.len() * 4 <= self.capacity() {
+            self.shrink_to_fit();
+        }
+    }
+}
+
+impl<T: Eq + std::hash::Hash> Shrink for std::collections::HashSet<T> {
+    fn shrink(&mut self) {
+        if self.len() * 4 <= self.capacity() {
+            self.shrink_to_fit();
+        }
+    }
+}
+
+impl<T> Shrink for std::collections::VecDeque<T> {
+    fn shrink(&mut self) {
+        if self.len() * 4 <= self.capacity() {
+            self.shrink_to_fit();
+        }
+    }
+}
+
+/// At most the heap bytes an ordered set of `len` entries of `T` holds:
+/// every node at least five entries full, each with room for eleven and
+/// twelve child links.
+pub(crate) const fn ordered_bytes<T>(len: usize) -> usize {
+    len.div_ceil(5) * (11 * size_of::<T>() + 12 * size_of::<usize>() + 16)
+}
+
 impl Drop for Charge {
     fn drop(&mut self) {
         // Subtract before the semaphore hands the capacity to a waiter.

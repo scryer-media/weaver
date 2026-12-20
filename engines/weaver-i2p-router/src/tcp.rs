@@ -20,7 +20,7 @@ pub use link::Link;
 use crate::{
     Capabilities, Env, Generation, ROUTER_INFO_MAX, RouteKey, Routed, RouterHash, RouterNet,
     Stream,
-    budget::{Budget, Charge, Class},
+    budget::{Budget, Charge, Class, Storage, grown_table, table_bytes},
     worker,
 };
 use bytes::Bytes;
@@ -221,56 +221,22 @@ struct Admission {
     previous: HashSet<[u8; 32]>,
     epoch: Option<Instant>,
     // What the queues and sets above hold.
-    storage: Option<Charge>,
-}
-
-// A replay set's bytes at `capacity`: its buckets, a key and a control
-// byte each, and one group of trailing control bytes.
-fn set_bytes(capacity: usize) -> usize {
-    let buckets = match capacity {
-        0 => return 0,
-        1..8 => capacity + 1,
-        _ => capacity / 7 * 8,
-    };
-    buckets * 33 + 16
-}
-
-// The capacity a full set grows to on its next insert: twice the buckets.
-fn grown_capacity(capacity: usize) -> usize {
-    match capacity {
-        0 => 3,
-        1..8 => 7,
-        _ => capacity * 2,
-    }
+    storage: Storage,
 }
 
 impl Admission {
     fn bytes(&self) -> usize {
-        set_bytes(self.seen.capacity())
-            + set_bytes(self.previous.capacity())
+        table_bytes::<[u8; 32]>(self.seen.capacity())
+            + table_bytes::<[u8; 32]>(self.previous.capacity())
             + (self.inbound.capacity() + self.starts.capacity()) * size_of::<Instant>()
     }
 
     // Charges or gives back the difference between what is held and
     // `want`, which is at least what the queues and sets hold.
     fn settle(&mut self, budget: &Budget, want: usize) -> Result<()> {
-        let have = self.storage.as_ref().map_or(0, Charge::bytes);
-        if want > have {
-            let more = budget
-                .charge(Class::Control, want - have)
-                .map_err(|_| Error::Busy)?;
-            match &mut self.storage {
-                Some(storage) => storage.merge(more).map_err(|_| Error::Busy)?,
-                None => self.storage = Some(more),
-            }
-        } else if want == 0 {
-            self.storage = None;
-        } else if let Some(storage) = &mut self.storage
-            && want < have
-        {
-            drop(storage.take(have - want));
-        }
-        Ok(())
+        self.storage
+            .settle(budget, Class::Control, want)
+            .map_err(|_| Error::Busy)
     }
 
     // Charges a queue's growth before it is allocated: a queue's first
@@ -350,10 +316,11 @@ impl Admission {
             return Err(Error::Replay);
         }
         if self.seen.len() == self.seen.capacity() {
-            let grown = set_bytes(grown_capacity(self.seen.capacity()));
+            let capacity = self.seen.capacity();
+            let grown = table_bytes::<[u8; 32]>(grown_table(capacity));
             self.settle(
                 budget,
-                self.bytes() + grown - set_bytes(self.seen.capacity()),
+                self.bytes() + grown - table_bytes::<[u8; 32]>(capacity),
             )?;
         }
         self.seen.insert(x);

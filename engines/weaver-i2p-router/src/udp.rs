@@ -111,9 +111,10 @@ const MAX: usize = 1500;
 /// What a bound socket holds from its start: its receive batch and its
 /// own state.
 pub(crate) const SOCKET_BYTES: usize = BATCH * MAX + 4096;
-/// What a family's session hub holds from its start; each link's indices
-/// are charged with its slot, `LINK_INDEX_BYTES` a link.
-pub(crate) const HUB_BYTES: usize = 512 * 1024;
+/// What a family's session hub holds from its start: its own state. Its
+/// tables and queues are charged each turn as they hold, and each link's
+/// indices with its slot, `LINK_INDEX_BYTES` a link.
+pub(crate) const HUB_BYTES: usize = size_of::<Hub>();
 const EMPTY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
 
 /// The smallest IP MTU SSU2 runs on, for both families. At it a payload is
