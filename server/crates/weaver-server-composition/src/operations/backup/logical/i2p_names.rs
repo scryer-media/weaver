@@ -8,7 +8,7 @@ use super::*;
 use weaver_server_db::persistence::i2p::name_storage::{self, LIMIT, PAGE, Record};
 
 fn invalid() -> StateError {
-    StateError::Database("invalid I2P name in backup".into())
+    StateError::I2p(weaver_server_db::persistence::i2p::I2pFault::Refused)
 }
 
 fn record(row: JsonMap<String, JsonValue>) -> Result<Record, StateError> {

@@ -15,11 +15,11 @@ use super::{
     Consumer, DnsProfile, DnsProfileKind, DnsServerList, DnsTrust, DnsWho, LegPath, NetworkRefusal,
     ProxyKind, ProxyPool, ProxyProfile, Route, Rung, SYSTEM_DNS_PROFILE_ID,
 };
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
 };
+use weaver_server_db::persistence::{NetworkStoreFault, StateError};
 use weaver_tunnel::pipe::DnsChoice;
 
 fn error(value: impl std::fmt::Display) -> StateError {
@@ -343,15 +343,13 @@ pub(super) async fn validate_route_dns(
     touched: Touched<'_>,
 ) -> Result<(), StateError> {
     let stored = load(tx).await?;
-    if let Some(list) = stored
+    if stored
         .profiles
         .values()
         .filter_map(|profile| profile.server_list_id)
-        .find(|list| !stored.lists.contains_key(list))
+        .any(|list| !stored.lists.contains_key(&list))
     {
-        return Err(StateError::Database(format!(
-            "a DNS profile names server list {list}, which does not exist"
-        )));
+        return Err(NetworkStoreFault::MissingServerList.into());
     }
     for proxy in profiles.values() {
         if !touched.saves_proxy(proxy.id) {
@@ -941,10 +939,8 @@ pub async fn validate_restored_dns(conn: &mut SqlConn<'_>) -> Result<(), StateEr
         .await?
     {
         let (list, fault) = list_row(&row)?;
-        if let Some(fault) = fault {
-            return Err(StateError::Database(format!(
-                "a restored DNS server list cannot be read: {fault}"
-            )));
+        if fault.is_some() {
+            return Err(NetworkStoreFault::UnreadableServerList.into());
         }
         list.validate()?;
     }
@@ -957,9 +953,7 @@ pub async fn validate_restored_dns(conn: &mut SqlConn<'_>) -> Result<(), StateEr
     {
         let profile = profile_row(&row)?;
         if profile.clone().normal() != profile {
-            return Err(StateError::Database(
-                "a restored DNS profile is not in the form a save stores".into(),
-            ));
+            return Err(NetworkStoreFault::UnsavedProfileForm.into());
         }
         profile.validate()?;
     }

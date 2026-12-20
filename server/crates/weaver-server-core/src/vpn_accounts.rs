@@ -486,9 +486,9 @@ impl VpnAccountsService {
                 let server = servers
                     .get(endpoint)
                     .ok_or_else(|| refused(VpnProviderRefusal::ServerNotFound))?;
-                next_id = next_id
-                    .checked_add(1)
-                    .ok_or_else(|| StateError::Database("proxy IDs exhausted".into()))?;
+                next_id = next_id.checked_add(1).ok_or(StateError::Network(
+                    weaver_server_db::persistence::NetworkStoreFault::ProxyIdsExhausted,
+                ))?;
                 let name =
                     unique_proxy_name(server.display_name(), names.iter().map(String::as_str));
                 names.push(name.clone());

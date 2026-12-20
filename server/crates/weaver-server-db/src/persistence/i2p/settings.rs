@@ -229,9 +229,7 @@ impl Settings {
     /// manual memory limit valid on the source can exceed this host's limit.
     pub async fn validate_restored(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
         if let Some(row) = conn.fetch_all(READ_SETTINGS, &[]).await?.pop() {
-            Self::decode(row).map_err(|_| {
-                StateError::Database("invalid I2P router settings in backup".into())
-            })?;
+            Self::decode(row).map_err(|_| StateError::I2p(I2pFault::Refused))?;
         }
         Ok(())
     }

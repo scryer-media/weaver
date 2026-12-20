@@ -101,7 +101,7 @@ pub use operations::{
     MetricsHistoryQueryResult, MetricsHistoryTier, RETIRED_METRIC_KEY, RawMetricsHistoryPoint,
     RollupMetricsHistoryPoint, StableStateExport,
 };
-pub use persistence::{Database, LoadError, Refusal, StateError};
+pub use persistence::{Database, LoadError, NetworkStoreFault, Refusal, StateError};
 pub use rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenDecision, RssSeenItemRow};
 pub use runtime::affinity::{
     install_tokio_worker_affinity, pin_current_thread_for_hot_download_path,

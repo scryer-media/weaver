@@ -15,5 +15,5 @@ pub mod sqlite_writer;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_postgres;
 pub mod wal_checkpoint;
-pub use error::StateError;
+pub use error::{NetworkStoreFault, StateError};
 pub use wal_checkpoint::WalCheckpointMetricsSnapshot;

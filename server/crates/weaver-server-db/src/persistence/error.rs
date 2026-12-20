@@ -35,6 +35,32 @@ pub enum StateError {
     // transaction to the call that answers with it.
     #[error("{0}")]
     I2p(super::i2p::I2pFault),
+
+    // Stored routes, proxies, egresses or DNS settings that do not hold
+    // together.
+    #[error("{0}")]
+    Network(NetworkStoreFault),
+}
+
+// Why stored network settings do not hold together, by cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NetworkStoreFault {
+    #[error("a DNS profile names a server list that does not exist")]
+    MissingServerList,
+    #[error("a restored DNS server list cannot be read")]
+    UnreadableServerList,
+    #[error("a restored DNS profile is not in the form a save stores")]
+    UnsavedProfileForm,
+    #[error("proxy IDs exhausted")]
+    ProxyIdsExhausted,
+    #[error("the egress is gone")]
+    EgressGone,
+}
+
+impl From<NetworkStoreFault> for StateError {
+    fn from(fault: NetworkStoreFault) -> Self {
+        Self::Network(fault)
+    }
 }
 
 // Why stored state did not load. `Read`: the database did not return it, or
@@ -64,7 +90,8 @@ impl StateError {
             | Self::Database(_)
             | Self::OutOfSpace(_)
             | Self::Conflict(_)
-            | Self::I2p(_) => None,
+            | Self::I2p(_)
+            | Self::Network(_) => None,
         }
     }
 }
@@ -97,7 +124,8 @@ impl From<&StateError> for WriteFailed {
                 StateError::Database(_)
                 | StateError::Conflict(_)
                 | StateError::Refused(_)
-                | StateError::I2p(_) => false,
+                | StateError::I2p(_)
+                | StateError::Network(_) => false,
             },
         }
     }

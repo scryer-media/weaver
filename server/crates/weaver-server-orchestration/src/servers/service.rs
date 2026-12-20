@@ -228,7 +228,7 @@ impl ServersService {
                     .list_egress_interfaces()?
                     .into_iter()
                     .find(|egress| egress.id == egress_id)
-                    .ok_or_else(|| StateError::Database(format!("egress {egress_id} not found")))?;
+                    .ok_or(StateError::Network(crate::NetworkStoreFault::EgressGone))?;
                 egress.download_bps = previous;
                 db.update_egress_interface(&egress).map(|_| ())
             })
