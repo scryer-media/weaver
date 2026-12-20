@@ -55,7 +55,7 @@ impl NodeId {
         let [high, low] = port.get().to_be_bytes();
         id[4] ^= high;
         id[5] ^= low;
-        random(&mut id[6..]).map_err(|_| RandomFailed)?;
+        super::draw::fill(random, &mut id[6..])?;
         Ok(Self(id))
     }
 

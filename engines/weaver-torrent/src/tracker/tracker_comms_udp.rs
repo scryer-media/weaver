@@ -63,7 +63,7 @@ pub(crate) fn system_random() -> Random {
 }
 
 /// The random source failed; the request was not sent.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the system's random source failed")]
 pub(crate) struct RandomFailed;
 

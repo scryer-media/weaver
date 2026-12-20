@@ -96,6 +96,11 @@ impl PeerStore {
         Stored::Added
     }
 
+    /// The peers held for `info_hash`, at most [`PEERS_PER_TORRENT`].
+    pub(crate) fn count(&self, info_hash: &Id20) -> usize {
+        self.torrents.get(info_hash).map_or(0, Vec::len)
+    }
+
     /// Up to [`PEERS_PER_REPLY`] peers of `info_hash`, read from `start`
     /// on around the list, leaving out `asker`, and seeds when `noseed`.
     pub(crate) fn peers(

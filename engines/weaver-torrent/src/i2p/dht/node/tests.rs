@@ -4,7 +4,7 @@
 //! Each test reads the datagrams the far node would take: to which
 //! destination and port, from which port, as protocol 17 or 18.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::*;
 use crate::i2p::dht::codec::Message;
@@ -26,6 +26,21 @@ fn counting() -> Random {
     })
 }
 
+/// Draws counting up until the switch it hands back is set; then each
+/// draw fails, as the system's source may.
+fn failing_when_set() -> (Random, Arc<AtomicBool>) {
+    let fail = Arc::new(AtomicBool::new(false));
+    let counting = counting();
+    let random: Random = Arc::new({
+        let fail = Arc::clone(&fail);
+        move |bytes: &mut [u8]| match fail.load(Ordering::Relaxed) {
+            true => Err(getrandom::Error::UNEXPECTED),
+            false => counting(bytes),
+        }
+    });
+    (random, fail)
+}
+
 /// An id whose leading bytes are `lead`, the rest `fill`.
 fn id(lead: &[u8], fill: u8) -> [u8; ID_LEN] {
     let mut id = [fill; ID_LEN];
@@ -41,12 +56,16 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_with(counting()).await
+}
+
+async fn harness_with(random: Random) -> Harness {
     let endpoint = FakeI2p::default().endpoint(1);
     let far = endpoint.dht();
     let own = node_with_id(id(&[0x00], 0x00), PORT, 0xee);
     let ports = DhtDatagrams::bind(&*endpoint, own.port).await.unwrap();
     assert_eq!(far.bound(), Some(PORT));
-    let node = start(ports, own, counting());
+    let node = start(ports, own, random);
     Harness {
         far,
         node,
@@ -343,7 +362,7 @@ async fn a_lookup_walks_nearest_first_and_announces_to_the_nodes_that_gave_token
     );
     let found = found_rx.await.unwrap();
     assert_eq!(found.peers, vec![p1, p2]);
-    assert!(found.answered);
+    assert_eq!(found.outcome, Outcome::Answered);
 
     // Announces: raw, to the port after each query port, nearest first,
     // with the token each gave, as a seed.
@@ -406,7 +425,7 @@ async fn an_unanswered_query_moves_the_walk_on_after_its_wait() {
     );
     let found = found_rx.await.unwrap();
     assert!(found.peers.is_empty());
-    assert!(found.answered);
+    assert_eq!(found.outcome, Outcome::Answered);
     // No announce was asked for.
     assert!(h.far.try_next().is_none());
 }
@@ -534,4 +553,53 @@ async fn memory_grows_with_use_and_is_given_back_at_idle() {
         tokio::task::yield_now().await;
     }
     assert_eq!(h.node.stats().nodes, 0);
+}
+
+// A get_peers whose token, or whose place in the stored peers, the random
+// source cannot draw is not answered: no reply goes with a fixed token or
+// a fixed place in its stead.
+#[tokio::test(start_paused = true)]
+async fn a_get_peers_the_random_source_fails_is_not_answered() {
+    let (random, fail) = failing_when_set();
+    let mut h = harness_with(random).await;
+    let a = node_with_id(id(&[0x80], 1), 9000, 1);
+    let b = node_with_id(id(&[0x40], 2), 9100, 2);
+    h.enter(&a, 1).await;
+    fail.store(true, Ordering::Relaxed);
+    let info_hash = Id20::new([0x55; 20]);
+    let get = Ask::GetPeers {
+        info_hash: &info_hash,
+        noseed: false,
+    };
+    h.ask(&a, tid(2), &get);
+    // A barrier: a ping needs no draw, and is answered after the get_peers
+    // was read.
+    h.enter(&b, 3).await;
+    assert_eq!(h.node.stats().dropped(Dropped::Random), 1);
+    assert_eq!(h.node.stats().asked(Method::GetPeers), 1);
+    assert!(h.far.try_next().is_none());
+}
+
+// A lookup whose transaction id the random source cannot draw ends as
+// failed: no node is asked, and nothing is announced.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_the_random_source_fails_ends_failed_and_sends_nothing() {
+    let (random, fail) = failing_when_set();
+    let mut h = harness_with(random).await;
+    let a = node_with_id(id(&[0xc0], 1), 9000, 1);
+    h.enter(&a, 1).await;
+    fail.store(true, Ordering::Relaxed);
+    let (found, found_rx) = oneshot::channel();
+    h.node.lookup(Lookup {
+        info_hash: Id20::new(id(&[0xf0], 0)),
+        noseed: false,
+        announce: Some(false),
+        found,
+    });
+    let found = found_rx.await.unwrap();
+    assert_eq!(found.outcome, Outcome::RandomFailed);
+    assert!(found.peers.is_empty());
+    assert_eq!(h.node.stats().dropped(Dropped::Random), 1);
+    assert_eq!(h.node.stats().sent(Method::GetPeers), 0);
+    assert!(h.far.try_next().is_none());
 }

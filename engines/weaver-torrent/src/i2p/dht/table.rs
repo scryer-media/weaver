@@ -327,7 +327,7 @@ impl RoutingTable {
                 continue;
             }
             let mut target = [0; ID_LEN];
-            random(&mut target).map_err(|_| RandomFailed)?;
+            super::draw::fill(random, &mut target)?;
             // Our leading `index` bits, then the bit that differs, except in
             // the last bucket, which holds ids sharing at least `index`.
             for bit in 0..index {

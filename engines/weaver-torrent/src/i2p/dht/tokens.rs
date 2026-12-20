@@ -21,8 +21,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
+use crate::tracker::tracker_comms_udp::Random;
 
+use super::draw::{self, Undrawn};
 use super::id::{CompactNode, NodeId};
 use super::table::{shrink_deque, shrink_map};
 
@@ -64,7 +65,7 @@ impl Tokens {
         node: CompactNode,
         now: Instant,
         random: &Random,
-    ) -> Result<Token, RandomFailed> {
+    ) -> Result<Token, Undrawn> {
         self.expire(now);
         if self.order.len() >= MAX_ISSUED
             && let Some(oldest) = self.order.pop_front()
@@ -73,14 +74,14 @@ impl Tokens {
         }
         for _ in 0..DRAWS {
             let mut token = [0; TOKEN_LEN];
-            random(&mut token).map_err(|_| RandomFailed)?;
+            draw::fill(random, &mut token)?;
             if let Entry::Vacant(slot) = self.issued.entry(token) {
                 slot.insert(Issued { node, at: now });
                 self.order.push_back(token);
                 return Ok(token);
             }
         }
-        Err(RandomFailed)
+        Err(Undrawn::Taken)
     }
 
     /// The node `token` went to, when it is ours, still live, and `from`

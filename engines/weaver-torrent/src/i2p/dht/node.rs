@@ -53,6 +53,7 @@
 //! for the same work.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,12 +67,13 @@ use crate::core::hash_id::Id20;
 use crate::dht::query_limiter::QueryLimiter;
 use crate::dht::send_quota::{DHT_UPLOAD_RATE_LIMIT, SendQuota};
 use crate::network::DestHash;
-use crate::tracker::tracker_comms_udp::Random;
+use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
 use super::codec::{self, Answer, Ask, Body, Query, Response, Tid};
 #[cfg(test)]
 use super::counters::Stats;
 use super::counters::{Counters, Dropped, Method};
+use super::draw::{self, Undrawn};
 use super::id::{CompactNode, ID_LEN, NodeId, QueryPort};
 use super::store::PeerStore;
 use super::table::{self, K, RoutingTable, shrink_map, shrink_vec};
@@ -117,8 +119,20 @@ pub(crate) const CLEAN_EVERY: Duration = Duration::from_secs(63);
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Found {
     pub peers: Vec<DestHash>,
-    /// Whether any node answered.
-    pub answered: bool,
+    pub outcome: Outcome,
+}
+
+/// How a lookup ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Some node answered.
+    Answered,
+    /// No node answered, or none was there to ask.
+    #[default]
+    Unanswered,
+    /// The system's random source failed: the walk stopped there, and
+    /// announced nothing.
+    RandomFailed,
 }
 
 /// A torrent's lookup.
@@ -317,6 +331,8 @@ struct Walk {
     waiting: bool,
     peers: Vec<DestHash>,
     done: bool,
+    /// The random source failed: no query is started after.
+    failed: bool,
 }
 
 impl Walk {
@@ -330,7 +346,7 @@ impl Walk {
     /// The next node to ask, or none when the walk is over.
     fn next(&mut self, table: &RoutingTable, now: Instant) -> Option<CompactNode> {
         let (max, _) = self.limits();
-        if self.done || self.queries >= max || now >= self.ends {
+        if self.done || self.failed || self.queries >= max || now >= self.ends {
             return None;
         }
         while let Some((distance, node)) = self.candidates.pop_first() {
@@ -383,8 +399,18 @@ struct Node {
     next_explore: Instant,
 }
 
-/// A query was not sent.
-struct NotSent;
+/// Why a query was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotSent {
+    /// [`PENDING`] queries wait already.
+    Full,
+    /// The node is ours.
+    Own,
+    /// No transaction id was drawn.
+    Tid(Undrawn),
+    /// The leg did not send it.
+    Send,
+}
 
 impl Node {
     async fn run(
@@ -475,8 +501,11 @@ impl Node {
             if !self.explored {
                 self.explored = true;
                 self.explores.push(*self.own.id.as_bytes());
-            } else if let Ok(due) = self.table.due(now, &self.random) {
-                self.explores = due;
+            } else {
+                match self.table.due(now, &self.random) {
+                    Ok(due) => self.explores = due,
+                    Err(RandomFailed) => self.counters.dropped(Dropped::Random),
+                }
             }
             self.explore(now);
         }
@@ -520,7 +549,7 @@ impl Node {
                     self.counters.peers_found(peers.len());
                     let _ = lookup.found.send(Found {
                         peers,
-                        answered: false,
+                        outcome: Outcome::Unanswered,
                     });
                     return;
                 }
@@ -589,6 +618,7 @@ impl Node {
             waiting: false,
             peers: Vec::new(),
             done: false,
+            failed: false,
         };
         for node in self.table.closest(&target, K, None) {
             walk.consider(node);
@@ -633,12 +663,20 @@ impl Node {
                     self.query(node.into(), Purpose::Walk(id), &ask, wait, now)
                 }
             };
-            if sent.is_ok()
-                && let Some(walk) = self.walks.get_mut(&id)
-            {
-                walk.queries += 1;
-                walk.waiting = true;
+            let Some(walk) = self.walks.get_mut(&id) else {
                 return;
+            };
+            match sent {
+                Ok(_) => {
+                    walk.queries += 1;
+                    walk.waiting = true;
+                    return;
+                }
+                // Fail closed: the walk asks no one else.
+                Err(NotSent::Tid(Undrawn::Random)) => walk.failed = true,
+                Err(
+                    NotSent::Full | NotSent::Own | NotSent::Tid(Undrawn::Taken) | NotSent::Send,
+                ) => {}
             }
         }
     }
@@ -650,7 +688,11 @@ impl Node {
         match walk.goal {
             Goal::Explore => {
                 self.exploring = false;
-                self.explore(now);
+                if walk.failed {
+                    self.explores.clear();
+                } else {
+                    self.explore(now);
+                }
             }
             Goal::Peers {
                 info_hash,
@@ -660,11 +702,13 @@ impl Node {
             } => {
                 let peers = self.held(&info_hash, noseed, walk.peers, now);
                 self.counters.peers_found(peers.len());
-                let _ = found.send(Found {
-                    peers,
-                    answered: !walk.heard.is_empty(),
-                });
-                let Some(seed) = announce else {
+                let outcome = match (walk.failed, walk.heard.is_empty()) {
+                    (true, _) => Outcome::RandomFailed,
+                    (false, false) => Outcome::Answered,
+                    (false, true) => Outcome::Unanswered,
+                };
+                let _ = found.send(Found { peers, outcome });
+                let Some(seed) = announce.filter(|_| !walk.failed) else {
                     return;
                 };
                 let holders = walk
@@ -711,10 +755,16 @@ impl Node {
         wait: Duration,
         now: Instant,
     ) -> Result<Tid, NotSent> {
-        if self.pending.len() >= PENDING || to.hash == self.own.hash {
-            return Err(NotSent);
+        if self.pending.len() >= PENDING {
+            return Err(NotSent::Full);
         }
-        let tid = self.tid()?;
+        if to.hash == self.own.hash {
+            return Err(NotSent::Own);
+        }
+        let tid = self.tid().map_err(|cause| {
+            self.counters.dropped(cause.into());
+            NotSent::Tid(cause)
+        })?;
         let (method, carry, port) = match ask {
             Ask::Ping => (Method::Ping, Carry::Repliable, to.port.get()),
             Ask::FindNode { .. } => (Method::FindNode, Carry::Repliable, to.port.get()),
@@ -724,7 +774,7 @@ impl Node {
         let message = codec::query(&tid, &self.own.id, ask);
         self.ports
             .send(to.hash, port, carry, &message)
-            .map_err(|_| NotSent)?;
+            .map_err(|_| NotSent::Send)?;
         self.counters.sent(method);
         let deadline = now + wait;
         self.pending.insert(
@@ -741,15 +791,15 @@ impl Node {
     }
 
     /// A transaction id no query waiting holds.
-    fn tid(&self) -> Result<Tid, NotSent> {
+    fn tid(&self) -> Result<Tid, Undrawn> {
         for _ in 0..4 {
             let mut tid = [0; 8];
-            (self.random)(&mut tid).map_err(|_| NotSent)?;
+            draw::fill(&self.random, &mut tid)?;
             if !self.pending.contains_key(&Tid(tid)) {
                 return Ok(Tid(tid));
             }
         }
-        Err(NotSent)
+        Err(Undrawn::Taken)
     }
 
     fn inbound(&mut self, datagram: Inbound, now: Instant) {
@@ -827,13 +877,17 @@ impl Node {
             }
             Query::GetPeers { info_hash, noseed } => {
                 self.counters.asked(Method::GetPeers);
-                let Ok(token) = self.tokens.issue(node, now, &self.random) else {
-                    return;
+                let token = match self.tokens.issue(node, now, &self.random) {
+                    Ok(token) => token,
+                    Err(cause) => return self.counters.dropped(cause.into()),
                 };
-                let mut start = [0; 2];
-                let start = match (self.random)(&mut start) {
-                    Ok(()) => usize::from(u16::from_be_bytes(start)),
-                    Err(_) => 0,
+                // The stored peers handed out start at a random one. At
+                // most 150 are held for a torrent.
+                let held = NonZeroU32::new(self.store.count(&info_hash) as u32);
+                let start = match held.map(|held| draw::below(&self.random, held)) {
+                    None => 0,
+                    Some(Ok(start)) => start as usize,
+                    Some(Err(RandomFailed)) => return self.counters.dropped(Dropped::Random),
                 };
                 let peers = self.store.peers(&info_hash, &node.hash, noseed, start, now);
                 if peers.is_empty() {

@@ -37,6 +37,10 @@ struct Rig {
 
 /// A leg's DHT over the fake endpoint, carrying one when `carries` holds.
 fn rig(carries: bool) -> Rig {
+    rig_with(carries, counting())
+}
+
+fn rig_with(carries: bool, random: Random) -> Rig {
     let endpoint = FakeI2p::default().endpoint(1);
     let far = endpoint.dht();
     let hash = endpoint.hash().unwrap();
@@ -48,7 +52,7 @@ fn rig(carries: bool) -> Rig {
     let dht = Arc::new(I2pDht::new(
         Arc::clone(&endpoint) as Arc<dyn I2pLeg>,
         local,
-        counting(),
+        random,
     ));
     if carries {
         dht.use_datagrams(Arc::clone(&endpoint) as Arc<dyn DhtDatagrams>);
@@ -252,4 +256,17 @@ async fn no_node_starts_on_a_leg_without_a_dht() {
     assert!(rig.dht.running().is_none());
     assert_eq!(rig.far.bound(), None);
     drop(rig.endpoint);
+}
+
+// With the random source failing, no port or id is drawn: no node starts,
+// nothing is bound, and the torrent's lookups end rather than run on a
+// fixed port or wait.
+#[tokio::test(start_paused = true)]
+async fn lookups_end_when_the_random_source_fails() {
+    let failing: Random = Arc::new(|_: &mut [u8]| Err(getrandom::Error::UNEXPECTED));
+    let rig = rig_with(true, failing);
+    let mut peers = rig.dht.peers(info_hash(), true, None);
+    assert_eq!(peers.next().await, None);
+    assert!(rig.dht.running().is_none());
+    assert_eq!(rig.far.bound(), None);
 }

@@ -6,6 +6,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::draw::Undrawn;
+
 /// A query's method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Method {
@@ -58,10 +60,25 @@ pub(crate) enum Dropped {
     Backlog,
     /// A reply not sent: the reply budget was spent.
     Quota,
+    /// A query or reply not sent, or an explore not begun: the system's
+    /// random source failed.
+    Random,
+    /// A query or reply not sent: each draw allowed gave a transaction id
+    /// or token already in use.
+    Taken,
+}
+
+impl From<Undrawn> for Dropped {
+    fn from(cause: Undrawn) -> Self {
+        match cause {
+            Undrawn::Random => Self::Random,
+            Undrawn::Taken => Self::Taken,
+        }
+    }
 }
 
 impl Dropped {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Limited,
         Self::Unreadable,
         Self::RawQuery,
@@ -72,6 +89,8 @@ impl Dropped {
         Self::UnknownToken,
         Self::Backlog,
         Self::Quota,
+        Self::Random,
+        Self::Taken,
     ];
 
     const fn index(self) -> usize {
@@ -86,6 +105,8 @@ impl Dropped {
             Self::UnknownToken => 7,
             Self::Backlog => 8,
             Self::Quota => 9,
+            Self::Random => 10,
+            Self::Taken => 11,
         }
     }
 }

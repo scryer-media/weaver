@@ -17,7 +17,11 @@
 //!   s, Torrents.h:71-72), or 100 to 140 s after one none did (i2pd
 //!   `DHT_TORRENT_INITIAL_UPDATE_INTERVAL`, Torrents.h:73-74; i2psnark's
 //!   next pass, 90 s, TrackerClient.java:85,481-485).
+//! - A draw the system's random source cannot give (the port, the node's
+//!   id, the wait, a walk's transaction id) ends the torrent's lookups:
+//!   nothing falls back to a fixed value.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -31,15 +35,19 @@ use weaver_tunnel::pipe::DialError;
 use crate::core::hash_id::Id20;
 use crate::i2p::Local;
 use crate::network::DestHash;
-use crate::tracker::tracker_comms_udp::Random;
+use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
+use super::draw;
 use super::id::{CompactNode, NodeId, QueryPort};
-use super::node::{self, Found, Lookup, NodeHandle};
+use super::node::{self, Found, Lookup, NodeHandle, Outcome};
 use super::wire::{DhtDatagrams, DhtPorts};
 
 /// The query ports a node draws from: i2psnark's
 /// (`TrackerClient.PORT + 10` up, KRPC.java:185).
 const PORTS: std::ops::RangeInclusive<u16> = 6891..=65524;
+
+/// How many ports [`PORTS`] holds.
+const PORT_COUNT: NonZeroU32 = NonZeroU32::new((*PORTS.end() - *PORTS.start()) as u32 + 1).unwrap();
 
 /// The wait after a lookup some node answered.
 pub(crate) const AGAIN: Duration = Duration::from_secs(19 * 60);
@@ -48,6 +56,9 @@ pub(crate) const AGAIN: Duration = Duration::from_secs(19 * 60);
 /// may be.
 pub(crate) const RETRY: Duration = Duration::from_secs(100);
 pub(crate) const RETRY_SPREAD: u64 = 40;
+
+/// How many whole seconds the spread is drawn from: 0 to [`RETRY_SPREAD`].
+const SPREAD_SECONDS: NonZeroU32 = NonZeroU32::new(RETRY_SPREAD as u32 + 1).unwrap();
 
 /// What a torrent holds when it looks up: whether it wants no seeds, and
 /// whether it announces as one.
@@ -129,22 +140,29 @@ impl I2pDht {
 
     /// The node running under the destination we have now, started when
     /// none does; none while we have no destination, or the leg carries no
-    /// DHT or binds no ports.
-    async fn node(&self) -> Option<Arc<NodeHandle>> {
+    /// DHT or binds no ports. A draw the random source cannot give starts
+    /// none, and fails.
+    async fn node(&self) -> Result<Option<Arc<NodeHandle>>, RandomFailed> {
         let _starting = self.starting.lock().await;
         if let Some(node) = self.running() {
-            return Some(node);
+            return Ok(Some(node));
         }
         let datagrams = Arc::clone(&*self.datagrams.lock());
         if !datagrams.carries() {
-            return None;
+            return Ok(None);
         }
         let Some(local) = self.local.borrow().clone() else {
-            return None;
+            return Ok(None);
         };
-        let port = self.draw_port()?;
-        let id = NodeId::generate(&local.hash, port, &self.random).ok()?;
-        let ports = datagrams.bind(port).await.ok()?;
+        // Every port of `PORTS` is a query port.
+        let drawn = draw::below(&self.random, PORT_COUNT)? as u16;
+        let Some(port) = QueryPort::new(PORTS.start() + drawn) else {
+            return Ok(None);
+        };
+        let id = NodeId::generate(&local.hash, port, &self.random)?;
+        let Ok(ports) = datagrams.bind(port).await else {
+            return Ok(None);
+        };
         let own = CompactNode {
             id,
             hash: local.hash,
@@ -152,14 +170,7 @@ impl I2pDht {
         };
         let node = Arc::new(node::start(ports, own, Arc::clone(&self.random)));
         *self.node.lock() = Some((local.generation, Arc::downgrade(&node)));
-        Some(node)
-    }
-
-    fn draw_port(&self) -> Option<QueryPort> {
-        let mut bytes = [0; 2];
-        (self.random)(&mut bytes).ok()?;
-        let span = PORTS.end() - PORTS.start() + 1;
-        QueryPort::new(PORTS.start() + u16::from_be_bytes(bytes) % span)
+        Ok(Some(node))
     }
 
     /// The peers lookups of `info_hash` find, on the schedule above,
@@ -177,10 +188,10 @@ impl I2pDht {
             announce,
             holding,
             node: None,
-            wait: None,
+            next: Next::Now,
         };
         futures::stream::unfold(looking, |mut looking| async move {
-            let peers = looking.next().await;
+            let peers = looking.next().await?;
             Some((futures::stream::iter(peers), looking))
         })
         .flatten()
@@ -196,41 +207,64 @@ struct Looking {
     holding: Option<Holding>,
     /// The node, held between lookups so it runs while the torrent does.
     node: Option<Arc<NodeHandle>>,
-    /// The wait before the next lookup; none before the first.
-    wait: Option<Duration>,
+    next: Next,
+}
+
+/// When a torrent's next lookup runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// The first: at once.
+    Now,
+    /// After this wait.
+    After(Duration),
+    /// Never: the random source failed.
+    Never,
 }
 
 impl Looking {
-    /// The peers the next lookup finds, after its wait.
-    async fn next(&mut self) -> Vec<DestHash> {
-        if let Some(wait) = self.wait {
-            tokio::time::sleep(wait).await;
+    /// The peers the next lookup finds, after its wait; none once the
+    /// lookups ended.
+    async fn next(&mut self) -> Option<Vec<DestHash>> {
+        match self.next {
+            Next::Now => {}
+            Next::After(wait) => tokio::time::sleep(wait).await,
+            Next::Never => return None,
         }
-        let found = self.lookup().await;
-        self.wait = Some(match found.answered {
-            true => AGAIN,
-            false => {
-                let mut spread = [0; 1];
-                let spread = match (self.dht.random)(&mut spread) {
-                    Ok(()) => u64::from(spread[0]) % (RETRY_SPREAD + 1),
-                    Err(_) => RETRY_SPREAD,
-                };
-                RETRY + Duration::from_secs(spread)
-            }
-        });
-        found.peers
+        let found = match self.lookup().await {
+            Ok(found) => found,
+            Err(RandomFailed) => Found {
+                peers: Vec::new(),
+                outcome: Outcome::RandomFailed,
+            },
+        };
+        self.next = match found.outcome {
+            Outcome::Answered => Next::After(AGAIN),
+            Outcome::Unanswered => match draw::below(&self.dht.random, SPREAD_SECONDS) {
+                Ok(spread) => Next::After(RETRY + Duration::from_secs(u64::from(spread))),
+                Err(RandomFailed) => Next::Never,
+            },
+            Outcome::RandomFailed => Next::Never,
+        };
+        if self.next == Next::Never {
+            tracing::warn!(
+                cause = %RandomFailed,
+                "a torrent's lookups on the I2P DHT ended"
+            );
+            self.node = None;
+        }
+        Some(found.peers)
     }
 
     /// One lookup on the node running now. With no node to ask it finds
     /// nothing, and no node answered.
-    async fn lookup(&mut self) -> Found {
+    async fn lookup(&mut self) -> Result<Found, RandomFailed> {
         // A node held under an earlier destination is let go first.
         self.node = self.dht.running();
         if self.node.is_none() {
-            self.node = self.dht.node().await;
+            self.node = self.dht.node().await?;
         }
         let Some(node) = &self.node else {
-            return Found::default();
+            return Ok(Found::default());
         };
         let holds = self
             .holding
@@ -244,7 +278,7 @@ impl Looking {
             announce: self.announce.then_some(holds.seed),
             found,
         });
-        answer.await.unwrap_or_default()
+        Ok(answer.await.unwrap_or_default())
     }
 }
 

@@ -9,6 +9,7 @@
 
 pub(crate) mod codec;
 mod counters;
+mod draw;
 pub(crate) mod id;
 pub(crate) mod lookups;
 pub(crate) mod node;

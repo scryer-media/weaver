@@ -83,7 +83,10 @@ fn no_token_without_the_random_source() {
     let failing: Random = Arc::new(|_: &mut [u8]| Err(getrandom::Error::UNEXPECTED));
     let mut tokens = Tokens::default();
     let node = node_with_id([1; 20], 6891, 1);
-    assert!(tokens.issue(node, Instant::now(), &failing).is_err());
+    assert_eq!(
+        tokens.issue(node, Instant::now(), &failing),
+        Err(Undrawn::Random)
+    );
     assert_eq!(tokens.len(), 0);
     // A source that keeps drawing a token already out gives none either.
     let same: Random = Arc::new(|bytes: &mut [u8]| {
@@ -91,6 +94,9 @@ fn no_token_without_the_random_source() {
         Ok(())
     });
     tokens.issue(node, Instant::now(), &same).unwrap();
-    assert!(tokens.issue(node, Instant::now(), &same).is_err());
+    assert_eq!(
+        tokens.issue(node, Instant::now(), &same),
+        Err(Undrawn::Taken)
+    );
     assert_eq!(tokens.len(), 1);
 }
