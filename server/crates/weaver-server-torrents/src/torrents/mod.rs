@@ -11,6 +11,7 @@ pub use weaver_server_torrent_store::torrents::saved_peers;
 pub(crate) use weaver_server_torrent_store::torrents::{
     files, intake, layout, relocate, side, writes,
 };
+pub mod i2p_dht_nodes;
 pub mod naming;
 pub mod net;
 pub mod service;

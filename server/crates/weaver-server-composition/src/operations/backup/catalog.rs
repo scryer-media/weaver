@@ -69,6 +69,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("i2p_router", ResetOnRestore, RequireEmpty),
     table!("i2p_router_info", Rebuild, Replace),
     table!("i2p_router_history", ResetOnRestore, Replace),
+    // DHT nodes a route learned, sealed with the source's instance key.
+    table!("i2p_dht_node", ResetOnRestore, Replace),
     table!("server_download_usage", Export, RequireZeroUsage),
     table!("server_tls_diagnostics", Export, Replace),
     // Data used per day is history a person keeps across a move.
