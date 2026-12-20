@@ -643,7 +643,8 @@ impl Running {
         } else {
             0
         };
-        let charge = budget.checkpoint(checkpoint_bytes(writes, deletes, slots, configured))?;
+        let bytes = checkpoint_bytes(writes, deletes, slots, configured);
+        let charge = budget.charge(Class::Control, bytes)?;
         let mut delta = dir.changes();
         delta.routers_removed.extend(&self.invalid);
         dir.profile_changes(&mut delta);

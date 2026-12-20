@@ -59,7 +59,10 @@ const fn memory_ceiling(permits: u64) -> u32 {
     ceiling as u32
 }
 
-/// Enough to seal one address batch even if its packets hold all general control bytes.
+/// What one address batch's seal holds while it runs. Control keeps this
+/// much for it when the router is configured: with the general bytes
+/// taken, a seal still runs, so admitted stream control packets go out
+/// and give their bytes back.
 pub(crate) const WORKER_SCRATCH: usize = 128 * 1024;
 /// Links bytes an address packet leaves free: the frames of one largest
 /// packet queued on its link, and the one being sealed.
@@ -181,7 +184,6 @@ struct Pool {
     reseed: Option<Part>,
     // Worker scratch or direct lookups.
     progress: Option<Part>,
-    checkpoint: Option<Part>,
     issued: AtomicUsize,
     high_water: AtomicUsize,
     refusals: AtomicU64,
@@ -192,15 +194,14 @@ struct Pool {
 }
 
 impl Pool {
-    fn new(limit: usize, reseed: usize, progress: usize, checkpoint: usize) -> Self {
-        let general = limit - reseed - progress - checkpoint;
+    fn new(limit: usize, reseed: usize, progress: usize) -> Self {
+        let general = limit - reseed - progress;
         Self {
             limit: AtomicUsize::new(limit),
             general: AtomicUsize::new(general),
             permits: Part::new(general),
             reseed: Part::reserve(reseed),
             progress: Part::reserve(progress),
-            checkpoint: Part::reserve(checkpoint),
             issued: AtomicUsize::new(0),
             high_water: AtomicUsize::new(0),
             refusals: AtomicU64::new(0),
@@ -229,7 +230,7 @@ impl Pool {
     }
 
     fn parts(&self) -> impl Iterator<Item = &Part> {
-        [&self.reseed, &self.progress, &self.checkpoint]
+        [&self.reseed, &self.progress]
             .into_iter()
             .flatten()
             .chain([&self.permits])
@@ -237,25 +238,21 @@ impl Pool {
 
     // Sizes every part from `layout`, in Layout order, and the limit.
     fn resize(&self, layout: Layout) {
-        let [limit, reseed, progress, checkpoint] = layout;
-        for (part, size) in [
-            (&self.reseed, reseed),
-            (&self.progress, progress),
-            (&self.checkpoint, checkpoint),
-        ] {
+        let [limit, reseed, progress] = layout;
+        for (part, size) in [(&self.reseed, reseed), (&self.progress, progress)] {
             if let Some(part) = part {
                 part.resize(size);
             }
         }
-        let general = limit - reseed - progress - checkpoint;
+        let general = limit - reseed - progress;
         self.general.store(general, Relaxed);
         self.permits.resize(general);
         self.limit.store(limit, Relaxed);
     }
 }
 
-/// A class's limit, then its reseed, progress and checkpoint reservations.
-type Layout = [usize; 4];
+/// A class's limit, then its reseed and progress reservations.
+type Layout = [usize; 3];
 
 #[derive(Clone)]
 pub struct Budget {
@@ -465,8 +462,8 @@ impl Budget {
             addresses: Arc::new(AtomicUsize::new(0)),
             reserve,
             pools: std::array::from_fn(|i| {
-                let [limit, reseed, progress, checkpoint] = layout[i];
-                Arc::new(Pool::new(limit, reseed, progress, checkpoint))
+                let [limit, reseed, progress] = layout[i];
+                Arc::new(Pool::new(limit, reseed, progress))
             }),
         })
     }
@@ -547,20 +544,6 @@ impl Budget {
 
     pub(crate) fn has_reseed_reserve(&self) -> bool {
         self.pools[Class::Directory as usize].reseed.is_some()
-    }
-
-    pub(crate) fn checkpoint(&self, bytes: usize) -> Result<Charge, Error> {
-        let class = Class::Control;
-        let pool = &self.pools[class as usize];
-        let Some(reserve) = &pool.checkpoint else {
-            return self.charge(class, bytes);
-        };
-        let count = u32::try_from(bytes).map_err(|_| pool.refused(class))?;
-        reserve
-            .owned()
-            .try_acquire_many_owned(count)
-            .map(|permit| pool.issued(permit))
-            .map_err(|_| pool.refused(class))
     }
 
     /// Prefer general bytes. When both pools are busy, join both FIFO
@@ -739,12 +722,14 @@ impl Budget {
     }
 }
 
-/// What Control holds back before any share when the router is configured:
-/// at maximum settings, recovery, TCP, two UDP hubs and controllers,
-/// tunnel indices and the hidden build filter need just under 9 MiB, and
-/// 6 MiB are left for pending addresses and stream control. Workers, the
-/// single checkpoint and the own-endpoint TunnelData filter have
-/// dedicated space.
+/// What Control is sized at before any share when the router is
+/// configured: at maximum settings, recovery, TCP, two UDP hubs and
+/// controllers, tunnel indices and the hidden build filter can hold just
+/// under 9 MiB, and 6 MiB are left for pending addresses and stream
+/// control; beside them, one address batch's seal, the single checkpoint
+/// and the own-endpoint TunnelData filter at their largest. Only the seal
+/// is held (`WORKER_SCRATCH`); the checkpoint and the filter are charged
+/// from the general bytes as they allocate.
 const CONTROL_FLOOR: usize = 15 * 1024 * 1024
     + WORKER_SCRATCH
     + crate::recovery::CHECKPOINT_BYTES
@@ -789,7 +774,7 @@ fn layout(
     let remainder = total
         .checked_sub(fixed.iter().map(|&n| n as u64).sum())
         .ok_or(Error::InvalidLimit)?;
-    let mut layouts = [[0; 4]; Class::ALL.len()];
+    let mut layouts = [[0; 3]; Class::ALL.len()];
     for (i, class) in Class::ALL.into_iter().enumerate() {
         let limit = fixed[i] as u64 + remainder * SHARES[i] as u64 / 100;
         if limit > Semaphore::MAX_PERMITS as u64 {
@@ -807,16 +792,11 @@ fn layout(
             | Class::Directory
             | Class::Relay => 0,
         };
-        let checkpoint = if class == Class::Control && reserve[i] != 0 {
-            crate::recovery::CHECKPOINT_BYTES
-        } else {
-            0
-        };
         // Every reservation lies inside the class; the rest is general.
-        if reserve[i] + progress + checkpoint > limit {
+        if reserve[i] + progress > limit {
             return Err(Error::InvalidLimit);
         }
-        layouts[i] = [limit, reserve[i], progress, checkpoint];
+        layouts[i] = [limit, reserve[i], progress];
     }
     Ok(layouts)
 }

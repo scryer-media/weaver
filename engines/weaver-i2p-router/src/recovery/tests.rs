@@ -446,6 +446,12 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
         run.observe(&mut lab.dir, *hash, UnixSeconds(NOW), Outcome::Refused)
             .unwrap();
     }
+    // The save charges its checkpoint from the general Control bytes
+    // before the pressure takes the rest.
+    let shared = run.shared.clone();
+    let gate = shared.writer.lock().await;
+    lab.db.0.lock().unwrap().lose_save_reply = true;
+    let ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
     let free = |class| budget.general_limit(class) - budget.used(class);
     let _control = budget.charge(Class::Control, free(Class::Control)).unwrap();
     let held = budget
@@ -453,10 +459,6 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
         .unwrap();
     let mut waiting = Box::pin(budget.wait(Class::Control, 1));
     assert!(futures::poll!(&mut waiting).is_pending());
-    let shared = run.shared.clone();
-    let gate = shared.writer.lock().await;
-    lab.db.0.lock().unwrap().lose_save_reply = true;
-    let ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
     let rows = lab.dir.row_bytes();
     // The expired routers take their profiles with them, and the rows
     // past the reseed's go back.
@@ -495,8 +497,10 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     assert_eq!(lab.dir.profile_counts(), (slots, slots + 1));
     drop(held);
     assert_eq!(budget.used(Class::Directory), baseline);
+    // The shutdown save charges its checkpoint from the general Control
+    // bytes too, so the pressure ends first.
+    drop((waiting, _rest, _control));
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
-    assert!(futures::poll!(&mut waiting).is_pending());
     assert_eq!(budget.snapshot().get(Class::Control).refusals, 0);
     let db = lab.db.0.lock().unwrap();
     assert_eq!(db.saves, 2);

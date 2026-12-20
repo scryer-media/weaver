@@ -108,12 +108,6 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
                 assert!(budget.direct_lookup(1).is_err());
             } else {
                 reserved.push(budget.worker_scratch(WORKER_SCRATCH).await.unwrap());
-                reserved.push(
-                    budget
-                        .checkpoint(crate::recovery::CHECKPOINT_BYTES)
-                        .unwrap(),
-                );
-                assert!(budget.checkpoint(1).is_err());
             }
             assert!(futures::poll!(&mut waiting).is_pending());
         }
