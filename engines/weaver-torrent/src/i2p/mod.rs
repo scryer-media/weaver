@@ -16,6 +16,9 @@
 //!   over ut_pex, never holepunched, outside the IP filter and the
 //!   per-host limits) is its [`crate::peer_handle::Standing`] row.
 
+// Compiled for its tests until the session runs it.
+#[cfg(test)]
+mod dht;
 #[cfg(test)]
 pub(crate) mod fake;
 pub(crate) mod http;
