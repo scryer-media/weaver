@@ -10,7 +10,9 @@ mod control;
 mod probe;
 
 pub use block::{Block, ack_ranges, blocks, encode};
-pub use control::{PeerTest, PeerTestCode, RelayCode, RelayRequest, RelayResponse};
+pub use control::{
+    PeerTest, PeerTestCode, PeerTestMessage, RelayCode, RelayRequest, RelayResponse,
+};
 pub use probe::{open_probe, seal_probe};
 
 use crate::cipher::chacha20;

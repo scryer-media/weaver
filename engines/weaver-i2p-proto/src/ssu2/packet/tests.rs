@@ -303,9 +303,40 @@ fn relay_and_peer_test_codes_round_trip_every_byte() {
 }
 
 #[test]
+fn peer_test_messages_are_one_to_seven_and_nothing_else_parses() {
+    for byte in 0..=u8::MAX {
+        let message = PeerTestMessage::from_wire(byte);
+        assert_eq!(
+            message.map(PeerTestMessage::wire),
+            (1..=7).contains(&byte).then_some(byte)
+        );
+        assert_eq!(
+            message.map(PeerTestMessage::out_of_session),
+            (1..=7).contains(&byte).then_some(byte >= 5)
+        );
+    }
+    let request = PeerTest {
+        message: PeerTestMessage::Request,
+        code: PeerTestCode::Accept,
+        router: None,
+        nonce: 31,
+        timestamp: 5,
+        address: address(),
+        signature: Some([0; 64]),
+    };
+    let mut body = Vec::new();
+    request.write(&mut body);
+    assert!(PeerTest::parse(&body).unwrap() == request);
+    for byte in [0, 8, u8::MAX] {
+        body[0] = byte;
+        assert_eq!(PeerTest::parse(&body).err(), Some(Error::Block));
+    }
+}
+
+#[test]
 fn peer_test_messages_bind_nonce_route_and_signature_context() {
     let request = PeerTest {
-        message: 1,
+        message: PeerTestMessage::Request,
         code: PeerTestCode::Accept,
         router: None,
         nonce: 31,
@@ -316,23 +347,28 @@ fn peer_test_messages_bind_nonce_route_and_signature_context() {
     assert!(encode(&[Block::PeerTest(request)]).is_err());
     let signed = request.sign(&SEED, INTRODUCER, None).unwrap();
     let forwarded = PeerTest {
-        message: 2,
+        message: PeerTestMessage::Forward,
         router: Some(TARGET),
         ..signed
     };
     forwarded.verify(&public(), INTRODUCER, None).unwrap();
     assert!(encode(&[Block::PeerTest(forwarded)]).is_ok());
     let response = PeerTest {
-        message: 3,
+        message: PeerTestMessage::CharlieAnswer,
         ..request
     }
     .sign(&SEED, INTRODUCER, Some(TARGET))
     .unwrap();
     assert!(response.verify(&public(), INTRODUCER, None).is_err());
-    for message in 5..=7 {
+    for message in [
+        PeerTestMessage::Probe,
+        PeerTestMessage::ProbeReply,
+        PeerTestMessage::ProbeResult,
+    ] {
+        let reply = message == PeerTestMessage::ProbeReply;
         let test = PeerTest {
             message,
-            ..if message == 6 { signed } else { response }
+            ..if reply { signed } else { response }
         };
         let list = [
             Block::DateTime(11),
@@ -340,9 +376,9 @@ fn peer_test_messages_bind_nonce_route_and_signature_context() {
             Block::PeerTest(test),
             Block::Padding(&[]),
         ];
-        let mut packet = seal_probe(&INTRO, 77, 2, message.into(), 12, &list).unwrap();
+        let mut packet = seal_probe(&INTRO, 77, 2, message.wire().into(), 12, &list).unwrap();
         let repeated = (31u64 << 32) | 31;
-        let expected = if message == 6 { !repeated } else { repeated };
+        let expected = if reply { !repeated } else { repeated };
         assert_eq!(destination(&packet, &INTRO), Ok(expected));
         assert_eq!(
             open_probe(&INTRO, 2, &mut packet.clone()).err(),

@@ -346,7 +346,11 @@ impl Drop for Port {
 }
 
 impl Datagrams for Port {
-    fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        batch: &[Outgoing<'_>],
+    ) -> Poll<std::result::Result<usize, crate::SendError>> {
         let packet = batch.first().ok_or(io::ErrorKind::InvalidInput)?;
         if packet.to != self.peer || !(1..=MAX).contains(&packet.payload.len()) {
             return Poll::Ready(Err(io::ErrorKind::PermissionDenied.into()));

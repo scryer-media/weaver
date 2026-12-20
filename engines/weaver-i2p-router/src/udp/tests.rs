@@ -95,7 +95,11 @@ impl RouterNet for Network {
 struct FaultSocket(Box<dyn Datagrams>, Arc<Fault>);
 
 impl Datagrams for FaultSocket {
-    fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        batch: &[Outgoing<'_>],
+    ) -> Poll<std::result::Result<usize, crate::SendError>> {
         if self.1.fail_send.swap(false, Ordering::Relaxed) {
             return Poll::Ready(Err(io::ErrorKind::NetworkUnreachable.into()));
         }
@@ -106,7 +110,7 @@ impl Datagrams for FaultSocket {
         {
             if at == 0 {
                 self.1.oversize.store(0, Ordering::Relaxed);
-                return Poll::Ready(Err(Oversize::error(0)));
+                return Poll::Ready(Err(crate::SendError::Oversize { sent: 0 }));
             }
             return self.0.poll_send(cx, &batch[..at]);
         }

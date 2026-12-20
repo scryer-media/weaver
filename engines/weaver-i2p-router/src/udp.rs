@@ -28,7 +28,7 @@ pub(crate) use data::Fragments;
 pub use session::{Event, Hub, Link};
 
 use crate::{
-    Datagrams, Env, Family, Generation, Outgoing, Received, RouteFault,
+    Datagrams, Env, Family, Generation, Outgoing, Received, RouteFault, SendError,
     budget::{Charge, Class},
     tcp::{self, Shared, Tcp},
 };
@@ -223,42 +223,6 @@ impl Gates<'_> {
     }
 }
 
-/// The error a [`Datagrams`] port ends a send with when the OS refused
-/// `batch[sent]` as larger than its path allows. The `sent` datagrams
-/// before it went; that one is dropped, and the socket stays usable.
-#[derive(Debug, thiserror::Error)]
-#[error("datagram larger than its path allows")]
-pub struct Oversize {
-    pub sent: usize,
-}
-
-impl Oversize {
-    pub fn error(sent: usize) -> std::io::Error {
-        std::io::Error::other(Self { sent })
-    }
-
-    /// Whether the OS refused a datagram as larger than its path allows
-    /// (EMSGSIZE, WSAEMSGSIZE), as the host numbers it.
-    pub fn refused(error: &std::io::Error) -> bool {
-        #[cfg(windows)]
-        const CODE: Option<i32> = Some(10040);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        const CODE: Option<i32> = Some(90);
-        #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-        const CODE: Option<i32> = Some(40);
-        #[cfg(not(any(unix, windows)))]
-        const CODE: Option<i32> = None;
-        CODE.is_some() && error.raw_os_error() == CODE
-    }
-
-    pub fn of(error: &std::io::Error) -> Option<usize> {
-        error
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<Self>())
-            .map(|o| o.sent)
-    }
-}
-
 pub struct Socket {
     socket: Option<(Box<dyn Datagrams>, tokio::sync::OwnedSemaphorePermit)>,
     shared: Arc<Shared>,
@@ -430,14 +394,12 @@ impl Socket {
                         Ok(_) => Err(Error::Send),
                         // One datagram too large for its path is that
                         // datagram's refusal, not the socket's end.
-                        Err(error) => match Oversize::of(&error) {
-                            Some(n) if n < len => {
-                                meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
-                                oversized = Some(n);
-                                Ok(Ok(n + 1))
-                            }
-                            Some(_) | None => Err(Error::Send),
-                        },
+                        Err(SendError::Oversize { sent: n }) if n < len => {
+                            meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
+                            oversized = Some(n);
+                            Ok(Ok(n + 1))
+                        }
+                        Err(SendError::Oversize { .. } | SendError::Socket(_)) => Err(Error::Send),
                     })
                 })
                 .await?;

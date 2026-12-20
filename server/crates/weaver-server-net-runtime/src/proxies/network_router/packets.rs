@@ -6,7 +6,7 @@
 use super::*;
 use bytes::Bytes;
 use std::task::Waker;
-use weaver_i2p_router::{Outgoing, Received, udp::Oversize};
+use weaver_i2p_router::{Outgoing, Received, SendError};
 use weaver_tunnel::{endpoint::DatagramSocket, pipe::LocalUdp};
 
 const BATCH: usize = 64;
@@ -330,7 +330,7 @@ impl State {
         socket: &tokio::net::UdpSocket,
         cx: &mut Context<'_>,
         batch: &[Outgoing<'_>],
-    ) -> Poll<io::Result<usize>> {
+    ) -> Poll<std::result::Result<usize, SendError>> {
         self.check()?;
         let allowed =
             |d: &&Outgoing<'_>| d.payload.len() <= self.max && admitted(d.to, self.family);
@@ -350,10 +350,10 @@ impl State {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => continue,
                 Err(error) if refused(&error) => return Poll::Ready(Ok(1)),
                 // The first datagram was too large for its path.
-                Err(error) if Oversize::refused(&error) => {
-                    return Poll::Ready(Err(Oversize::error(0)));
+                Err(error) if SendError::too_large(&error) => {
+                    return Poll::Ready(Err(SendError::Oversize { sent: 0 }));
                 }
-                result => return Poll::Ready(result),
+                result => return Poll::Ready(result.map_err(SendError::Socket)),
             }
         }
     }
@@ -389,7 +389,11 @@ impl State {
 }
 
 impl Datagrams for Packets {
-    fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        batch: &[Outgoing<'_>],
+    ) -> Poll<std::result::Result<usize, SendError>> {
         let mut held = self.0.0.lock().expect("router binding");
         let state = held.as_mut().ok_or_else(down)?;
         if batch.is_empty() {
@@ -398,16 +402,16 @@ impl Datagrams for Packets {
         state.writer = None;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Carrier::Local(socket, _) = &state.carrier {
-            let result = state.local_send(socket, cx, batch);
-            if let Poll::Ready(Err(error)) = result
-                && Oversize::of(&error).is_none()
-            {
-                return state.failed(0, error);
-            }
-            if result.is_pending() {
-                state.writer = Some(cx.waker().clone());
-            }
-            return result;
+            return match state.local_send(socket, cx, batch) {
+                Poll::Ready(Err(SendError::Socket(error))) => {
+                    state.failed(0, error).map_err(SendError::Socket)
+                }
+                Poll::Pending => {
+                    state.writer = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+                result => result,
+            };
         }
         let mut sent = 0;
         for item in batch.iter().take(BATCH) {
@@ -419,15 +423,17 @@ impl Datagrams for Packets {
                 Poll::Pending => break,
                 // One datagram too large for its path ends the call; the
                 // socket stays.
-                Poll::Ready(Err(e)) if Oversize::refused(&e) => {
-                    return Poll::Ready(Err(Oversize::error(sent)));
+                Poll::Ready(Err(e)) if SendError::too_large(&e) => {
+                    return Poll::Ready(Err(SendError::Oversize { sent }));
                 }
-                Poll::Ready(Err(e)) if !refused(&e) => return state.failed(sent, e),
+                Poll::Ready(Err(e)) if !refused(&e) => {
+                    return state.failed(sent, e).map_err(SendError::Socket);
+                }
                 Poll::Ready(_) => sent += 1,
             }
         }
         if let Err(error) = state.check() {
-            return state.failed(sent, error);
+            return state.failed(sent, error).map_err(SendError::Socket);
         }
         Poll::Ready(Ok(sent))
     }

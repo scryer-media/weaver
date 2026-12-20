@@ -482,7 +482,9 @@ impl Network {
                 for block in packet::blocks(&payload).unwrap_or_default() {
                     let hash = match block {
                         packet::Block::RelayIntro { initiator, .. } => Some(initiator),
-                        packet::Block::PeerTest(p) if p.message == 1 => {
+                        packet::Block::PeerTest(p)
+                            if p.message == packet::PeerTestMessage::Request =>
+                        {
                             helper = state.links.other(family, id, random(env));
                             helper
                         }
@@ -520,7 +522,9 @@ impl Network {
                     for block in blocks {
                         let other = match block {
                             packet::Block::RelayIntro { initiator, .. } => others.get(&initiator),
-                            packet::Block::PeerTest(p) if p.message == 1 => {
+                            packet::Block::PeerTest(p)
+                                if p.message == packet::PeerTestMessage::Request =>
+                            {
                                 helper.and_then(|h| others.get(&h))
                             }
                             packet::Block::PeerTest(p) => p.router.and_then(|h| others.get(&h)),

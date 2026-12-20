@@ -231,6 +231,62 @@ impl RelayCode {
     }
 }
 
+/// A Peer Test block's message number, 1 to 7, named for who sends it to
+/// whom. Alice tests her address, Bob introduces, Charlie answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PeerTestMessage {
+    /// 1: Alice asks Bob, in session.
+    Request,
+    /// 2: Bob passes Alice's request to Charlie, in session.
+    Forward,
+    /// 3: Charlie answers Bob, in session.
+    CharlieAnswer,
+    /// 4: Bob passes the answer, or his own refusal, to Alice.
+    Answer,
+    /// 5: Charlie's first packet to Alice, out of session.
+    Probe,
+    /// 6: Alice's reply to Charlie, out of session.
+    ProbeReply,
+    /// 7: Charlie's last packet to Alice, out of session.
+    ProbeResult,
+}
+
+impl PeerTestMessage {
+    /// `None` for a number the spec does not define.
+    pub fn from_wire(message: u8) -> Option<Self> {
+        Some(match message {
+            1 => Self::Request,
+            2 => Self::Forward,
+            3 => Self::CharlieAnswer,
+            4 => Self::Answer,
+            5 => Self::Probe,
+            6 => Self::ProbeReply,
+            7 => Self::ProbeResult,
+            _ => return None,
+        })
+    }
+
+    pub fn wire(self) -> u8 {
+        match self {
+            Self::Request => 1,
+            Self::Forward => 2,
+            Self::CharlieAnswer => 3,
+            Self::Answer => 4,
+            Self::Probe => 5,
+            Self::ProbeReply => 6,
+            Self::ProbeResult => 7,
+        }
+    }
+
+    /// Sent out of session, to or from Charlie (5 to 7).
+    pub fn out_of_session(self) -> bool {
+        match self {
+            Self::Probe | Self::ProbeReply | Self::ProbeResult => true,
+            Self::Request | Self::Forward | Self::CharlieAnswer | Self::Answer => false,
+        }
+    }
+}
+
 /// A Peer Test block's code. 1 to 63 come from Bob, 64 to 127 from
 /// Charlie, as i2pd's `SSU2PeerTestCode` names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -387,7 +443,7 @@ impl RelayResponse {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct PeerTest {
-    pub message: u8,
+    pub message: PeerTestMessage,
     pub code: PeerTestCode,
     pub router: Option<RouterHash>,
     pub nonce: u32,
@@ -405,15 +461,20 @@ impl PeerTest {
 
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let mut input = Reader(bytes);
-        let message = input.byte()?;
+        let message = PeerTestMessage::from_wire(input.byte()?).ok_or(Error::Block)?;
         let code = PeerTestCode::from_wire(input.byte()?);
-        if !(1..=7).contains(&message)
-            || (code != PeerTestCode::Accept && !matches!(message, 3 | 4))
-            || input.byte()? != 0
-        {
+        let answer = match message {
+            PeerTestMessage::CharlieAnswer | PeerTestMessage::Answer => true,
+            PeerTestMessage::Request
+            | PeerTestMessage::Forward
+            | PeerTestMessage::Probe
+            | PeerTestMessage::ProbeReply
+            | PeerTestMessage::ProbeResult => false,
+        };
+        if (code != PeerTestCode::Accept && !answer) || input.byte()? != 0 {
             return Err(Error::Block);
         }
-        let router = if matches!(message, 2 | 4) {
+        let router = if matches!(message, PeerTestMessage::Forward | PeerTestMessage::Answer) {
             Some(RouterHash::new(input.fixed()?))
         } else {
             None
@@ -424,7 +485,7 @@ impl PeerTest {
         let nonce = input.word()?;
         let timestamp = input.word()?;
         let address = input.endpoint()?.ok_or(Error::Address)?;
-        let signature = if message >= 5 && input.0.is_empty() {
+        let signature = if message.out_of_session() && input.0.is_empty() {
             None
         } else {
             Some(input.fixed()?)
@@ -449,7 +510,7 @@ impl PeerTest {
     }
 
     pub(super) fn write(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&[self.message, self.code.wire(), 0]);
+        out.extend_from_slice(&[self.message.wire(), self.code.wire(), 0]);
         if let Some(router) = self.router {
             out.extend_from_slice(router.as_bytes());
         }
@@ -466,7 +527,16 @@ impl PeerTest {
     ) -> Result<Vec<u8>, Error> {
         // Requests are forwarded as messages 2 and 6. Responses (including
         // those reused in out-of-session probes) bind the initiator as well.
-        if matches!(self.message, 3 | 4 | 5 | 7) != initiator.is_some() {
+        let binds = match self.message {
+            PeerTestMessage::Request | PeerTestMessage::Forward | PeerTestMessage::ProbeReply => {
+                false
+            }
+            PeerTestMessage::CharlieAnswer
+            | PeerTestMessage::Answer
+            | PeerTestMessage::Probe
+            | PeerTestMessage::ProbeResult => true,
+        };
+        if binds != initiator.is_some() {
             return Err(Error::Signature);
         }
         let mut bytes = transcript(b"PeerTestValidate", introducer, initiator);

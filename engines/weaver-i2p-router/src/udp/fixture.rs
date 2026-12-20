@@ -323,7 +323,11 @@ impl Drop for Adapter {
 }
 
 impl Datagrams for Adapter {
-    fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        batch: &[Outgoing<'_>],
+    ) -> Poll<std::result::Result<usize, crate::SendError>> {
         let first = batch.first().ok_or(io::ErrorKind::InvalidInput)?;
         if first.to != self.remote || first.payload.len() > self.max {
             return Poll::Ready(Err(io::ErrorKind::PermissionDenied.into()));

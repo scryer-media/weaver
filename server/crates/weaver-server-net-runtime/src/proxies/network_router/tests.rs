@@ -700,7 +700,7 @@ async fn udp_send_preserves_the_prefix_and_stops_both_directions() {
     assert!(matches!(udp.poll_send(&mut cx, &batch), Poll::Ready(Ok(2))));
     assert!(waiter.awake());
     assert!(
-        matches!(udp.poll_send(&mut cx,&batch[2..]),Poll::Ready(Err(e)) if e.kind()==ErrorKind::BrokenPipe)
+        matches!(udp.poll_send(&mut cx,&batch[2..]),Poll::Ready(Err(weaver_i2p_router::SendError::Socket(e))) if e.kind()==ErrorKind::BrokenPipe)
     );
     assert!(
         matches!(udp.poll_recv(&mut cx,&mut [&mut buf],&mut meta),Poll::Ready(Err(e)) if e.kind()==ErrorKind::BrokenPipe)

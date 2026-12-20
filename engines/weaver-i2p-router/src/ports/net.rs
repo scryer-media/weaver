@@ -328,14 +328,59 @@ fn exhausted(code: i32) -> bool {
     CODES.contains(&code)
 }
 
+/// Why a send through [`Datagrams`] ended.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    /// The OS refused `batch[sent]` as larger than its path allows. The
+    /// `sent` datagrams before it went; that one is dropped, and the socket
+    /// stays usable.
+    #[error("datagram larger than its path allows")]
+    Oversize { sent: usize },
+    /// The socket's own error, and final.
+    #[error("datagram socket failed")]
+    Socket(#[source] io::Error),
+}
+
+impl SendError {
+    /// Whether the OS refused a datagram as larger than its path allows
+    /// (EMSGSIZE, WSAEMSGSIZE), as the host numbers it.
+    pub fn too_large(error: &io::Error) -> bool {
+        #[cfg(windows)]
+        const CODE: Option<i32> = Some(10040);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const CODE: Option<i32> = Some(90);
+        #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+        const CODE: Option<i32> = Some(40);
+        #[cfg(not(any(unix, windows)))]
+        const CODE: Option<i32> = None;
+        CODE.is_some() && error.raw_os_error() == CODE
+    }
+}
+
+impl From<io::Error> for SendError {
+    fn from(error: io::Error) -> Self {
+        Self::Socket(error)
+    }
+}
+
+impl From<io::ErrorKind> for SendError {
+    fn from(kind: io::ErrorKind) -> Self {
+        Self::Socket(kind.into())
+    }
+}
+
 /// A UDP socket, polled by the router's one task, a batch at a time.
 pub trait Datagrams: Send + Sync + 'static {
     /// Sends from the front of `batch` and says how many went, at least one
     /// when ready. A datagram the destination refused counts as sent: UDP
     /// promises nothing. A datagram the OS refused as too large ends the
-    /// call with [`crate::udp::Oversize`], and the socket stays usable.
+    /// call with [`SendError::Oversize`], and the socket stays usable.
     /// Any other error is the socket's own, and final.
-    fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>>;
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        batch: &[Outgoing<'_>],
+    ) -> Poll<Result<usize, SendError>>;
 
     /// Fills `into` from the front, one datagram a buffer, writes what each
     /// holds to the same place in `received`, and says how many, at least

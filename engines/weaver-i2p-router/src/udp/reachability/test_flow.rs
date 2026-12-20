@@ -61,7 +61,7 @@ impl Trial {
         // The public intro key does not authenticate the source. Require
         // the helper's signature for a positive inbound result. A Java
         // message 7 can be unsigned and can only confirm a solicited reply.
-        if test.message == 5 || test.signature.is_some() {
+        if test.message == PeerTestMessage::Probe || test.signature.is_some() {
             test.verify(&helper.public, self.via, Some(local))?;
         }
         Ok(())
@@ -82,7 +82,7 @@ impl Trial {
                 Block::DateTime(clock.wall),
                 Block::Address(to),
                 Block::PeerTest(PeerTest {
-                    message: 6,
+                    message: PeerTestMessage::ProbeReply,
                     ..self.request
                 }),
             ],
@@ -153,7 +153,7 @@ impl Controller {
         let nonce = u32::from_be_bytes(random(env));
         self.fresh_nonce(clock.now, nonce)?;
         let request = PeerTest {
-            message: 1,
+            message: PeerTestMessage::Request,
             code: PeerTestCode::Accept,
             router: None,
             nonce,
@@ -186,72 +186,73 @@ impl Controller {
         other: Option<Peer>,
     ) -> Result<Vec<Action>> {
         clock.fresh(test.timestamp)?;
-        if matches!(test.message, 1 | 2) {
-            let result = match self.endpoint(test.address) {
-                Err(e) => Err(e),
-                Ok(()) if test.message == 1 => self.forward_test(clock, from, test, other),
-                Ok(()) => self.answer_test(env, clock, from.peer, test, other),
-            };
-            let error = match result {
-                Ok(actions) => return Ok(actions),
-                Err(error) => error,
-            };
-            let code = match error {
-                Error::Address | Error::Endpoint(_) => match test.message {
-                    1 => PeerTestCode::BobUnsupportedAddress,
-                    2 => PeerTestCode::CharlieUnsupportedAddress,
-                    _ => return Err(error),
-                },
-                Error::Signature => match test.message {
-                    1 => PeerTestCode::BobSignature,
-                    2 => PeerTestCode::CharlieSignature,
-                    _ => return Err(error),
-                },
-                Error::Full => match test.message {
-                    1 => PeerTestCode::BobLimit,
-                    2 => PeerTestCode::CharlieLimit,
-                    _ => return Err(error),
-                },
-                Error::Unexpected if test.message == 2 && other.is_none() => {
-                    PeerTestCode::CharlieAliceUnknown
-                }
-                Error::Unexpected
-                | Error::Route
-                | Error::Packet
-                | Error::Expired
-                | Error::Budget(_) => return Err(error),
-            };
-            match self.fresh_nonce(clock.now, test.nonce) {
-                Ok(()) => self.remember(clock.now, test.nonce, None),
-                Err(Error::Full) => {}
-                Err(e) => return Err(e),
+        // Bob takes message 1 and Charlie message 2; 3 and 4 carry an answer
+        // back. 5 to 7 travel out of session only.
+        let bob = match test.message {
+            PeerTestMessage::Request => true,
+            PeerTestMessage::Forward => false,
+            PeerTestMessage::CharlieAnswer => {
+                self.endpoint(test.address)?;
+                return self.forward_agreement(clock, from.peer, test);
             }
-            let reject = if test.message == 1 {
-                PeerTest {
-                    message: 4,
-                    code,
-                    router: Some(RouterHash::new([0; 32])),
-                    ..test
-                }
-            } else {
-                let initiator = test.router.ok_or(Error::Packet)?;
-                PeerTest {
-                    message: 3,
-                    code,
-                    router: None,
-                    timestamp: clock.wall,
-                    ..test
-                }
-                .sign(&self.seed, from.peer.hash, Some(initiator))?
-            };
-            return Ok(vec![Action::send(from.peer.hash, Block::PeerTest(reject))]);
+            PeerTestMessage::Answer => {
+                self.endpoint(test.address)?;
+                return self.agreement(env, clock, from.peer, test, other);
+            }
+            PeerTestMessage::Probe | PeerTestMessage::ProbeReply | PeerTestMessage::ProbeResult => {
+                self.endpoint(test.address)?;
+                return Err(Error::Packet);
+            }
+        };
+        let result = match self.endpoint(test.address) {
+            Err(e) => Err(e),
+            Ok(()) if bob => self.forward_test(clock, from, test, other),
+            Ok(()) => self.answer_test(env, clock, from.peer, test, other),
+        };
+        let error = match result {
+            Ok(actions) => return Ok(actions),
+            Err(error) => error,
+        };
+        let code = match error {
+            Error::Address | Error::Endpoint(_) if bob => PeerTestCode::BobUnsupportedAddress,
+            Error::Address | Error::Endpoint(_) => PeerTestCode::CharlieUnsupportedAddress,
+            Error::Signature if bob => PeerTestCode::BobSignature,
+            Error::Signature => PeerTestCode::CharlieSignature,
+            Error::Full if bob => PeerTestCode::BobLimit,
+            Error::Full => PeerTestCode::CharlieLimit,
+            Error::Unexpected if !bob && other.is_none() => PeerTestCode::CharlieAliceUnknown,
+            Error::Unexpected
+            | Error::Route
+            | Error::Packet
+            | Error::Expired
+            | Error::Budget(_) => {
+                return Err(error);
+            }
+        };
+        match self.fresh_nonce(clock.now, test.nonce) {
+            Ok(()) => self.remember(clock.now, test.nonce, None),
+            Err(Error::Full) => {}
+            Err(e) => return Err(e),
         }
-        self.endpoint(test.address)?;
-        match test.message {
-            3 => self.forward_agreement(clock, from.peer, test),
-            4 => self.agreement(env, clock, from.peer, test, other),
-            _ => Err(Error::Packet),
-        }
+        let reject = if bob {
+            PeerTest {
+                message: PeerTestMessage::Answer,
+                code,
+                router: Some(RouterHash::new([0; 32])),
+                ..test
+            }
+        } else {
+            let initiator = test.router.ok_or(Error::Packet)?;
+            PeerTest {
+                message: PeerTestMessage::CharlieAnswer,
+                code,
+                router: None,
+                timestamp: clock.wall,
+                ..test
+            }
+            .sign(&self.seed, from.peer.hash, Some(initiator))?
+        };
+        Ok(vec![Action::send(from.peer.hash, Block::PeerTest(reject))])
     }
 
     fn forward_test(
@@ -270,7 +271,7 @@ impl Controller {
         let Some(helper) = other else {
             self.remember(clock.now, test.nonce, None);
             let reject = PeerTest {
-                message: 4,
+                message: PeerTestMessage::Answer,
                 code: PeerTestCode::BobNoCharlie,
                 router: Some(RouterHash::new([0; 32])),
                 ..test
@@ -290,7 +291,7 @@ impl Controller {
             }),
         );
         let second = PeerTest {
-            message: 2,
+            message: PeerTestMessage::Forward,
             router: Some(initiator),
             ..test
         };
@@ -324,14 +325,14 @@ impl Controller {
         test.verify(&initiator.public, via.hash, None)?;
         self.punch(clock.now, test.address)?;
         let agreement = PeerTest {
-            message: 3,
+            message: PeerTestMessage::CharlieAnswer,
             router: None,
             timestamp: clock.wall,
             ..test
         }
         .sign(&self.seed, via.hash, Some(initiator.hash))?;
         let five = PeerTest {
-            message: 5,
+            message: PeerTestMessage::Probe,
             ..agreement
         };
         let probe = Action::probe(
@@ -377,7 +378,7 @@ impl Controller {
         test.verify(&helper.public, self.local, Some(initiator))?;
         self.pending.remove(&test.nonce);
         let fourth = PeerTest {
-            message: 4,
+            message: PeerTestMessage::Answer,
             router: Some(helper.hash),
             ..test
         };
@@ -441,10 +442,14 @@ impl Controller {
     ) -> Result<Vec<Action>> {
         clock.fresh(test.timestamp)?;
         let role = self.role(clock.now, test.nonce)?;
-        match (role, test.message) {
-            (Role::Request(mut trial), 5)
-                if !trial.sent && test.address == trial.request.address =>
-            {
+        match test.message {
+            PeerTestMessage::Probe => {
+                let Role::Request(mut trial) = role else {
+                    return Err(Error::Unexpected);
+                };
+                if trial.sent || test.address != trial.request.address {
+                    return Err(Error::Unexpected);
+                }
                 if test.signature.is_none() {
                     return Err(Error::Signature);
                 }
@@ -463,14 +468,15 @@ impl Controller {
                 self.pending.get_mut(&test.nonce).unwrap().role = Role::Request(trial);
                 Ok(actions)
             }
-            (
-                Role::Answer {
+            PeerTestMessage::ProbeReply => {
+                let Role::Answer {
                     initiator,
                     request,
                     agreement,
-                },
-                6,
-            ) => {
+                } = role
+                else {
+                    return Err(Error::Unexpected);
+                };
                 if request.address.ip() != from.ip() || request.address != test.address {
                     return Err(Error::Address);
                 }
@@ -484,7 +490,7 @@ impl Controller {
                     return Err(Error::Signature);
                 }
                 let seven = PeerTest {
-                    message: 7,
+                    message: PeerTestMessage::ProbeResult,
                     ..agreement
                 };
                 let reply = Action::probe(
@@ -501,7 +507,13 @@ impl Controller {
                 self.pending.remove(&test.nonce);
                 Ok(vec![reply])
             }
-            (Role::Request(trial), 7) if trial.sent => {
+            PeerTestMessage::ProbeResult => {
+                let Role::Request(trial) = role else {
+                    return Err(Error::Unexpected);
+                };
+                if !trial.sent {
+                    return Err(Error::Unexpected);
+                }
                 trial.validate(from, test, self.local)?;
                 let observed = reported.ok_or(Error::Address)?;
                 self.endpoint(observed)?;
@@ -522,7 +534,11 @@ impl Controller {
                 };
                 Ok(vec![Action::Status(self.status)])
             }
-            _ => Err(Error::Unexpected),
+            // 1 to 4 travel in session only.
+            PeerTestMessage::Request
+            | PeerTestMessage::Forward
+            | PeerTestMessage::CharlieAnswer
+            | PeerTestMessage::Answer => Err(Error::Unexpected),
         }
     }
 }

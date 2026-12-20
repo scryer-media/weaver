@@ -327,7 +327,10 @@ fn only_an_accepted_test_vouches_for_the_record_it_names() {
     };
     assert_eq!(
         (test.message, test.code),
-        (3, PeerTestCode::CharlieSignature)
+        (
+            PeerTestMessage::CharlieAnswer,
+            PeerTestCode::CharlieSignature
+        )
     );
     assert_eq!(c.controller.take_vouched(), None);
     let (_, mut env, mut a, mut b, mut c) = setup();
@@ -661,7 +664,7 @@ fn missing_initiator_is_refused_over_the_authenticated_sessions_without_punching
     assert!(matches!(
         reject,
         Block::PeerTest(PeerTest {
-            message: 3,
+            message: PeerTestMessage::CharlieAnswer,
             code: PeerTestCode::CharlieAliceUnknown,
             ..
         })
@@ -674,7 +677,7 @@ fn missing_initiator_is_refused_over_the_authenticated_sessions_without_punching
     assert!(matches!(
         reject,
         Block::PeerTest(PeerTest {
-            message: 4,
+            message: PeerTestMessage::Answer,
             code: PeerTestCode::CharlieAliceUnknown,
             ..
         })

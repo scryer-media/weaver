@@ -44,7 +44,11 @@ pub(crate) fn private_net(
 
 struct Mappings(HashMap<SocketAddr, Box<dyn Datagrams>>);
 impl Datagrams for Mappings {
-    fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        batch: &[Outgoing<'_>],
+    ) -> Poll<std::result::Result<usize, crate::SendError>> {
         let socket = self
             .0
             .get(&batch[0].to)

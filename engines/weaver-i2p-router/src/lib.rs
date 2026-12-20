@@ -52,7 +52,7 @@ pub use ports::{
     net::{
         AcceptError, AddressSource, ByteStream, Capabilities, Datagrams, Family, FamilyCaps,
         Generation, Listener, MayOpen, Outgoing, Received, RouteFault, RouteKey, Routed, RouterNet,
-        Stream,
+        SendError, Stream,
     },
     store::{
         CHECKPOINT_BATCH, CHECKPOINT_ROUTERS, Delta, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE,

@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use weaver_i2p_proto::ssu2::packet::{
-    self, Block, PeerTest, PeerTestCode, RelayCode, RelayRequest, RelayResponse,
+    self, Block, PeerTest, PeerTestCode, PeerTestMessage, RelayCode, RelayRequest, RelayResponse,
 };
 use zeroize::Zeroizing;
 

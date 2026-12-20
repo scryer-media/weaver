@@ -503,7 +503,11 @@ impl Listener for Socket {
 }
 
 impl Datagrams for Socket {
-    fn poll_send(&self, _: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
+    fn poll_send(
+        &self,
+        _: &mut Context<'_>,
+        batch: &[Outgoing<'_>],
+    ) -> Poll<std::result::Result<usize, crate::SendError>> {
         let mut world = self.net.sim.world();
         let caps = self.net.current(&world, self.generation)?;
         if batch.is_empty() {

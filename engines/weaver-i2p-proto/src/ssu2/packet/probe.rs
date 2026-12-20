@@ -4,7 +4,9 @@
 //! Peer tests 5–7 and relay hole punches. An introduction key is public.
 //! Valid framing and a correct MAC do not authenticate the sender.
 
-use super::{Block, Data, Error, Header, MAX_PACKET, Opened, TAG, block, long_header, mask};
+use super::{
+    Block, Data, Error, Header, MAX_PACKET, Opened, PeerTestMessage, TAG, block, long_header, mask,
+};
 
 const TEST: u8 = 7;
 const PUNCH: u8 = 11;
@@ -19,11 +21,17 @@ fn route(blocks: &[Block<'_>], version: u8) -> Result<(u8, u64), Error> {
         _ => body,
     };
     let (kind, nonce, reverse) = match body {
-        [Block::PeerTest(test)] if test.message == 5 && version == 2 => (TEST, test.nonce, false),
+        [Block::PeerTest(test)] if test.message == PeerTestMessage::Probe && version == 2 => {
+            (TEST, test.nonce, false)
+        }
         [Block::Address(_), Block::PeerTest(test)]
-            if (5..=7).contains(&test.message) && version == 2 =>
+            if test.message.out_of_session() && version == 2 =>
         {
-            (TEST, test.nonce, test.message == 6)
+            (
+                TEST,
+                test.nonce,
+                test.message == PeerTestMessage::ProbeReply,
+            )
         }
         [Block::Address(_), Block::RelayResponse(response)]
             if response.code == super::RelayCode::Accept && (2..=4).contains(&version) =>
