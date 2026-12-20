@@ -7,7 +7,7 @@
 use super::*;
 use crate::{
     AddressSource, BoxFuture, Capabilities, FamilyCaps, Listener, MayOpen, ROUTER_INFO_MAX,
-    RouteKey, Routed, RouterNet, Stream,
+    RouteFault, RouteKey, Routed, RouterNet, Stream,
     budget::Budget,
     directory::Verified,
     recovery::test_identity,
@@ -72,7 +72,10 @@ impl RouterNet for Network {
     fn capabilities(&self) -> watch::Receiver<Capabilities> {
         self.net.capabilities()
     }
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(
+        &self,
+        to: SocketAddr,
+    ) -> BoxFuture<'_, std::result::Result<Routed<Stream>, RouteFault>> {
         self.net.connect(to)
     }
     fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
@@ -780,9 +783,12 @@ async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traf
         .unwrap();
     a.net.net.change(None);
     a.net.net.change(Some((KEY, caps(address(1), 1280, false))));
-    assert!(matches!(a.hub.flush(&mut a.env).await, Err(Error::Route)));
-    assert!(matches!(a.hub.link(left), Err(Error::Route)));
-    assert!(matches!(a.hub.writable(left), Err(Error::Route)));
+    assert!(matches!(
+        a.hub.flush(&mut a.env).await,
+        Err(Error::Route(_))
+    ));
+    assert!(matches!(a.hub.link(left), Err(Error::Route(_))));
+    assert!(matches!(a.hub.writable(left), Err(Error::Route(_))));
 }
 
 /// Runs `from`'s hub, and so its sends and resends, until `to` has
@@ -1009,7 +1015,7 @@ async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revoca
     assert!(!signal.0.load(Ordering::Relaxed));
     b.net.net.change(None);
     assert!(signal.0.load(Ordering::Relaxed));
-    assert!(matches!(waiting.await, Err(Error::Route)));
+    assert!(matches!(waiting.await, Err(Error::Route(_))));
 }
 
 #[tokio::test]
@@ -1289,6 +1295,73 @@ async fn a_full_prefix_table_still_sends_a_newcomer_its_retry() {
         .receive_one(&mut listener.env, over, request(9))
         .unwrap();
     assert_eq!(listener.hub.outgoing(), sent);
+}
+
+#[tokio::test]
+async fn a_hubs_admission_tables_are_charged_as_they_grow_and_given_back_when_quiet() {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    let sim = world();
+    let node = Node::new(&sim, 2, 1360, true).await;
+    let budget = node.tcp.shared.budget.clone();
+    let mut listener = node.open().await;
+    listener.hub.allow_incoming(true);
+    listener.hub.upkeep_now(&listener.env);
+    assert_eq!(listener.hub.storage(), 0);
+    let idle = budget.used(Class::Control);
+    let prefix = |n: u32| IpAddr::from([10, 100 + (n >> 8) as u8, n as u8, 1]);
+    let now = listener.env.now();
+    for n in 0..1024 {
+        listener.hub.track_prefix(prefix(n), now);
+    }
+    listener.hub.upkeep_now(&listener.env);
+    let held = listener.hub.storage();
+    assert!(held >= 1024 * size_of::<([u8; 8], (std::time::Instant, u8))>());
+    assert_eq!(budget.used(Class::Control), idle + held);
+    assert!(!listener.hub.short());
+    // The counts expire a second after they began, and with them the
+    // table: the hub wakes for it and gives it back.
+    assert_eq!(
+        listener.hub.next_deadline(),
+        Some(now + Duration::from_secs(1))
+    );
+    sim.advance(Duration::from_secs(1));
+    listener.hub.upkeep_now(&listener.env);
+    assert_eq!(listener.hub.storage(), 0);
+    assert_eq!(budget.used(Class::Control), idle);
+    assert_eq!(listener.hub.next_deadline(), None);
+    // With no Control bytes for what the tables hold, no new handshake
+    // begins until the class can cover them again.
+    let fill = budget
+        .charge(Class::Control, budget.free(Class::Control))
+        .unwrap();
+    let now = listener.env.now();
+    listener.hub.track_prefix(prefix(0), now);
+    listener.hub.upkeep_now(&listener.env);
+    assert!(listener.hub.short());
+    assert_eq!(listener.hub.storage(), 0);
+    let from = SocketAddr::from(([10, 77, 192, 1], 19555));
+    let request = record::endpoint(
+        &listener.info,
+        Limit::route(Family::V4, 1360).unwrap(),
+        None,
+    )
+    .unwrap();
+    let body = packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 32])]).unwrap();
+    let wire = Bytes::from(hs::token_request(&request.target, seen(2), 1, &body).unwrap());
+    let sent = listener.hub.outgoing();
+    let _ = listener
+        .hub
+        .receive_one(&mut listener.env, from, wire.clone());
+    assert_eq!(listener.hub.outgoing(), sent);
+    drop(fill);
+    listener.hub.upkeep_now(&listener.env);
+    assert!(!listener.hub.short());
+    assert!(listener.hub.storage() > 0);
+    listener
+        .hub
+        .receive_one(&mut listener.env, from, wire)
+        .unwrap();
+    assert_eq!(listener.hub.outgoing(), sent + 1);
 }
 
 #[tokio::test]
@@ -1754,8 +1827,9 @@ async fn cancelled_queued_verification_resumes_while_established_links_make_prog
     c.hub.flush(&mut c.env).await.unwrap();
     b.hub.admit_one(&mut b.env, address(3)).await;
     // Wait for any previous worker's scratch charge to be released.
-    // Only this eight-slot hub and the new inbound flight stay charged.
-    let reserved = 512 * 1024 + 8 * 256 + 32 * 1024;
+    // Only this eight-slot hub, its tables and the new inbound flight
+    // stay charged.
+    let reserved = HUB_BYTES + b.hub.storage() + 8 * 256 + 32 * 1024;
     let pressure = budget
         .wait(class, budget.limit(class) - reserved)
         .await
@@ -1845,15 +1919,24 @@ async fn authenticated_rebind_replaces_old_endpoint_then_idles_out() {
     .unwrap();
     assert_eq!(b.hub.id(a.info.hash()), Some(new));
     assert_eq!(b.hub.link(new).unwrap().remote(), address(3));
-    assert_eq!(
-        b.hub.next_deadline(),
-        Some(b.env.now() + Duration::from_secs(165))
-    );
+    // The hub first wakes to give back its expired admission counts.
+    let idle = b.env.now() + Duration::from_secs(165);
+    while let Some(at) = b.hub.next_deadline().filter(|&at| at < idle) {
+        sim.advance(at.saturating_duration_since(b.env.now()));
+        b.hub.upkeep_now(&b.env);
+    }
+    assert_eq!(b.hub.next_deadline(), Some(idle));
     sim.advance(Duration::from_secs(165));
     assert!(matches!(b.hub.next(&mut b.env).await,
         Ok(Event::Ended { id, reason: Error::Idle }) if id == new));
     assert_eq!(b.hub.id(a.info.hash()), None);
-    assert_eq!(b.hub.next_deadline(), None);
+    // What is left are the New Tokens issued to the ended links, given
+    // back as they expire.
+    while let Some(at) = b.hub.next_deadline() {
+        sim.advance(at.saturating_duration_since(b.env.now()));
+        b.hub.upkeep_now(&b.env);
+    }
+    assert_eq!(b.hub.storage(), 0);
 }
 
 #[tokio::test]

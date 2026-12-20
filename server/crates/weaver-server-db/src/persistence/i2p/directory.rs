@@ -47,8 +47,8 @@ impl Table {
         db: &StoreDatastore,
         after: Option<RouterHash>,
         limit: usize,
-        decode: impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> io::Result<T>,
-    ) -> io::Result<Page<T>> {
+        decode: impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> Result<T, StoreFault>,
+    ) -> Result<Page<T>, StoreFault> {
         let limit = bounded_page_size(limit, self.page_size)?;
         let mut args = Vec::with_capacity(2);
         let filter = if let Some(hash) = after {
@@ -64,13 +64,13 @@ impl Table {
         );
         let result = Sql::fetch_all(db.read_exec(), &query, &args)
             .await
-            .map_err(storage)?;
+            .map_err(unavailable)?;
         let more = result.len() > limit;
         let rows = result
             .into_iter()
             .take(limit)
             .map(|row| self.decode(&row, &decode))
-            .collect::<io::Result<Vec<T>>>()?;
+            .collect::<Result<Vec<T>, StoreFault>>()?;
         Ok(Page { rows, more })
     }
 
@@ -79,8 +79,8 @@ impl Table {
         self,
         db: &StoreDatastore,
         hash: RouterHash,
-        decode: impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> io::Result<T>,
-    ) -> io::Result<Option<T>> {
+        decode: impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> Result<T, StoreFault>,
+    ) -> Result<Option<T>, StoreFault> {
         let query = format!(
             "SELECT router_hash, {}, format_version, {} FROM {} WHERE router_hash = {{}}",
             self.age, self.blob, self.name
@@ -91,7 +91,7 @@ impl Table {
             &[Arg::Bytes(hash.as_bytes().to_vec())],
         )
         .await
-        .map_err(storage)?
+        .map_err(unavailable)?
         .map(|row| self.decode(&row, &decode))
         .transpose()
     }
@@ -99,26 +99,31 @@ impl Table {
     fn decode<T>(
         self,
         row: &SqlRow,
-        decode: &impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> io::Result<T>,
-    ) -> io::Result<T> {
+        decode: &impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> Result<T, StoreFault>,
+    ) -> Result<T, StoreFault> {
         let hash = RouterHash::new(
             row.bytes("router_hash")
-                .map_err(storage)?
+                .map_err(unavailable)?
                 .try_into()
                 .map_err(|_| invalid())?,
         );
         let time = UnixSeconds(
             row.i64(self.age)
-                .map_err(storage)?
+                .map_err(unavailable)?
                 .try_into()
                 .map_err(|_| invalid())?,
         );
         let version = row
             .i64("format_version")
-            .map_err(storage)?
+            .map_err(unavailable)?
             .try_into()
             .map_err(|_| invalid())?;
-        decode(hash, time, version, row.bytes(self.blob).map_err(storage)?)
+        decode(
+            hash,
+            time,
+            version,
+            row.bytes(self.blob).map_err(unavailable)?,
+        )
     }
 
     async fn remove(self, tx: &mut SqlTx<'_>, hashes: &[RouterHash]) -> SqlResult<()> {
@@ -147,7 +152,7 @@ impl Table {
         fields: impl Fn(&T) -> (RouterHash, UnixSeconds, u32, &[u8]) + Send,
     ) -> SqlResult<()> {
         if rows.len() > self.rows {
-            return Err(invalid().into());
+            return Err(refused().into());
         }
         if rows.is_empty() {
             return Ok(());
@@ -163,11 +168,11 @@ impl Table {
             for item in batch {
                 let (hash, date, version, bytes) = fields(item);
                 if bytes.is_empty() || version == 0 || !seen.insert(hash) {
-                    return Err(invalid().into());
+                    return Err(refused().into());
                 }
                 args.extend([
                     Arg::Bytes(hash.as_bytes().to_vec()),
-                    Arg::I64(seconds(date)?),
+                    Arg::I64(seconds(date).map_err(|_| refused())?),
                     Arg::I64(version.into()),
                     Arg::Bytes(bytes.to_vec()),
                 ]);
@@ -189,10 +194,10 @@ impl Table {
         let held = tx
             .fetch_optional(&format!("SELECT COUNT(*) AS held FROM {name}"), &[])
             .await?
-            .ok_or_else(invalid)?
+            .ok_or_else(refused)?
             .i64("held")?;
         if held > self.cap as i64 {
-            return Err(invalid().into());
+            return Err(refused().into());
         }
         Ok(())
     }
@@ -211,11 +216,11 @@ impl Table {
             (SELECT COUNT(*) FROM {name} WHERE {age} < {{}}) AS expired FROM {name}"
         );
         let counts = tx
-            .fetch_optional(&query, &[Arg::I64(seconds(before)?)])
+            .fetch_optional(&query, &[Arg::I64(seconds(before).map_err(|_| refused())?)])
             .await?
-            .ok_or_else(invalid)?;
-        let held = usize::try_from(counts.i64("held")?).map_err(|_| invalid())?;
-        let expired = usize::try_from(counts.i64("expired")?).map_err(|_| invalid())?;
+            .ok_or_else(refused)?;
+        let held = usize::try_from(counts.i64("held")?).map_err(|_| refused())?;
+        let expired = usize::try_from(counts.i64("expired")?).map_err(|_| refused())?;
         Ok(held.saturating_sub(keep.min(cap)).max(expired))
     }
 
@@ -251,7 +256,7 @@ impl SqlRouterStore {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> io::Result<Page<StoredRouter>> {
+    ) -> Result<Page<StoredRouter>, StoreFault> {
         INFO.page(
             &self.db,
             after,
@@ -267,7 +272,10 @@ impl SqlRouterStore {
         )
         .await
     }
-    pub(super) async fn read_router(&self, hash: RouterHash) -> io::Result<Option<StoredRouter>> {
+    pub(super) async fn read_router(
+        &self,
+        hash: RouterHash,
+    ) -> Result<Option<StoredRouter>, StoreFault> {
         INFO.one(
             &self.db,
             hash,
@@ -287,7 +295,7 @@ impl SqlRouterStore {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> io::Result<Page<StoredHistory>> {
+    ) -> Result<Page<StoredHistory>, StoreFault> {
         HISTORY
             .page(
                 &self.db,
@@ -308,7 +316,7 @@ impl SqlRouterStore {
     pub(super) async fn save_delta<const HISTORY_BATCH: usize>(
         &self,
         delta: Delta,
-    ) -> io::Result<()> {
+    ) -> Result<(), StoreFault> {
         const { assert!(HISTORY_BATCH > 0 && HISTORY_BATCH <= HISTORY_CHECKPOINT_BATCH) }
         let delta = Arc::new(delta);
         Sql::run_in_transaction(&self.db, "i2p_save_directory", move |tx| {
@@ -339,10 +347,10 @@ impl SqlRouterStore {
             })
         })
         .await
-        .map_err(storage)
+        .map_err(unavailable)
     }
 
-    pub(super) async fn prune_batch(&self, p: Prune) -> io::Result<bool> {
+    pub(super) async fn prune_batch(&self, p: Prune) -> Result<bool, StoreFault> {
         Sql::run_in_transaction(&self.db, "i2p_prune_directory", move |tx| {
             Box::pin(async move {
                 let mut remaining = PRUNE_BATCH;
@@ -358,7 +366,7 @@ impl SqlRouterStore {
             })
         })
         .await
-        .map_err(storage)
+        .map_err(unavailable)
     }
 
     pub(super) async fn clear(&self, table: Table) -> Result<(), StoreFault> {

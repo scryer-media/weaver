@@ -144,7 +144,8 @@ impl Instance {
         let r = &self.route;
         *self.state.lock().expect("router state") = State::Connecting;
         let storage = |_| self.blocked(Reason::Storage);
-        let store = storage_handle(&self.store, &r.db).map_err(storage)?;
+        let store =
+            storage_handle(&self.store, &r.db).map_err(|_| self.blocked(Reason::Storage))?;
         let generation_store = store.for_generation();
         let settings = store.settings().await.map_err(storage)?;
         if settings

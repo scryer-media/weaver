@@ -28,7 +28,7 @@ use super::BoxFuture;
 ///   under the one before.
 pub trait RouterNet: Send + Sync + 'static {
     /// A TCP link out.
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>>;
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, Result<Routed<Stream>, RouteFault>>;
 
     /// Where other routers' TCP links arrive; None on a route that cannot
     /// accept.
@@ -55,7 +55,58 @@ pub trait RouterNet: Send + Sync + 'static {
 }
 
 /// A socket the route opened, None when it carries none of the kind.
-pub type MayOpen<T> = io::Result<Option<Routed<Box<T>>>>;
+pub type MayOpen<T> = Result<Option<Routed<Box<T>>>, RouteFault>;
+
+/// Why the route below the router opened no socket, or ended one, by
+/// cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum RouteFault {
+    /// The route is down, disabled or changed, or the random source failed.
+    #[error("the route is down")]
+    Down,
+    /// The address is not one the route dials: its family is off, or it is
+    /// not public.
+    #[error("the address is not one the route dials")]
+    Refused,
+    /// The route's socket limit for the router is reached.
+    #[error("the router's socket limit is reached")]
+    Ledger,
+    /// The route's legs or tunnel are full.
+    #[error("the route is at capacity")]
+    Capacity,
+    /// The route has no path that carries the socket now.
+    #[error("the route has no path now")]
+    NoPath,
+    /// The host's own egress could not bind or connect.
+    #[error("the route's egress failed")]
+    Egress,
+    /// A proxy or tunnel on the route could not be reached or kept.
+    #[error("a proxy on the route failed")]
+    Proxy,
+    /// A proxy or tunnel on the route refused: its configuration,
+    /// credentials or host key.
+    #[error("a proxy on the route refused")]
+    ProxyRefused,
+    /// The far end refused the connection.
+    #[error("the peer refused the connection")]
+    PeerRefused,
+    /// The far end could not be reached.
+    #[error("the peer could not be reached")]
+    PeerUnreachable,
+    /// The dial ran out of time.
+    #[error("the dial timed out")]
+    TimedOut,
+    /// The route already holds a socket of this kind for the router.
+    #[error("the route already holds this socket")]
+    InUse,
+    /// The route publishes inbound addresses on both families; the router
+    /// listens on one.
+    #[error("the route publishes more than one inbound address")]
+    Inbound,
+    /// The route bound another port or family than the one it publishes.
+    #[error("the route bound another address")]
+    Unbound,
+}
 
 /// Which state of the route something was opened or fetched under. The
 /// router drops a result whose generation is not the current one, so work
@@ -84,7 +135,7 @@ impl fmt::Debug for RouteKey {
 
 /// What a route carries. A change is published before a socket of the new
 /// generation is handed out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Capabilities {
     pub generation: Generation,
     /// None while the route is down or disabled; the families are then None
@@ -94,6 +145,19 @@ pub struct Capabilities {
     pub ipv4: Option<FamilyCaps>,
     /// None when the route carries no IPv6, or the operator turned it off.
     pub ipv6: Option<FamilyCaps>,
+}
+
+// Addresses and interface names are never written: `RouteKey` and
+// `FamilyCaps` print none.
+impl fmt::Debug for Capabilities {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Capabilities")
+            .field("generation", &self.generation)
+            .field("route", &self.route)
+            .field("ipv4", &self.ipv4)
+            .field("ipv6", &self.ipv6)
+            .finish()
+    }
 }
 
 impl Capabilities {
@@ -122,7 +186,7 @@ impl Capabilities {
 
 /// What a route carries for one address family. Connecting out over TCP is
 /// given.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct FamilyCaps {
     /// The largest UDP payload that fits one packet, after the route's own
     /// overhead. None: no UDP. The router decides whether it is enough.
@@ -134,6 +198,18 @@ pub struct FamilyCaps {
     /// leaves through the host's own interfaces. None on a tunnel or a
     /// proxy, or when no interface gave evidence.
     pub interface: Option<String>,
+}
+
+// The inbound address and the interface name are never written: only how
+// the address is known, and whether an interface gave evidence.
+impl fmt::Debug for FamilyCaps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FamilyCaps")
+            .field("udp_payload_max", &self.udp_payload_max)
+            .field("inbound", &self.inbound.map(|(_, source)| source))
+            .field("interface", &self.interface.is_some())
+            .finish()
+    }
 }
 
 /// How an inbound address is known.
@@ -177,7 +253,10 @@ pub trait Listener: Send + Sync + 'static {
     /// loses no link. On [`AcceptError::Final`] the router drops the
     /// listener and asks for another; on [`AcceptError::Transient`] it keeps
     /// the listener and waits before it accepts again; on
-    /// [`AcceptError::Again`] it accepts the next arrival at once.
+    /// [`AcceptError::Again`] it accepts the next arrival at once. On
+    /// [`AcceptError::Route`] it keeps the listener and waits when the route
+    /// is full ([`RouteFault::Ledger`], [`RouteFault::Capacity`]) and drops
+    /// it for every other cause.
     fn accept(&self) -> BoxFuture<'_, Result<(Stream, SocketAddr), AcceptError>>;
 }
 
@@ -196,6 +275,9 @@ pub enum AcceptError {
     /// next one is accepted at once.
     #[error("arrival failed: {0}")]
     Again(io::Error),
+    /// The route below the listener refused the arrival or ended it.
+    #[error("the route ended the arrival: {0}")]
+    Route(RouteFault),
 }
 
 impl AcceptError {
@@ -228,16 +310,6 @@ impl AcceptError {
     /// The host is out of descriptors, buffers or memory.
     fn exhausted(error: &io::Error) -> bool {
         error.kind() == io::ErrorKind::OutOfMemory || error.raw_os_error().is_some_and(exhausted)
-    }
-}
-
-impl From<AcceptError> for io::Error {
-    fn from(error: AcceptError) -> Self {
-        match error {
-            AcceptError::Final(error)
-            | AcceptError::Transient(error)
-            | AcceptError::Again(error) => error,
-        }
     }
 }
 
@@ -279,15 +351,33 @@ pub trait Datagrams: Send + Sync + 'static {
 }
 
 /// A datagram to send.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Outgoing<'a> {
     pub to: SocketAddr,
     pub payload: &'a [u8],
 }
 
+// The peer's address is never written.
+impl fmt::Debug for Outgoing<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Outgoing")
+            .field("len", &self.payload.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A datagram received: its length in its buffer, and where it came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Received {
     pub len: usize,
     pub from: SocketAddr,
+}
+
+// The peer's address is never written.
+impl fmt::Debug for Received {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Received")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
 }

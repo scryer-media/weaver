@@ -7,7 +7,7 @@
 
 use crate::{
     AddressSource, BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Listener, MayOpen,
-    RouteKey, Routed, RouterNet, RouterStore, Stream,
+    RouteFault, RouteKey, Routed, RouterNet, RouterStore, Stream,
     bootstrap::tests::{Files, NOW, signer},
     budget::{Budget, Class, Error, Snapshot},
     driver::{Configured, Demand, Seed, Settings, Shutdown},
@@ -19,7 +19,6 @@ use crate::{
 };
 use bytes::Bytes;
 use std::{
-    io,
     net::SocketAddr,
     sync::Arc,
     time::{Duration, UNIX_EPOCH},
@@ -149,10 +148,10 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
     // Exercise both per-peer admission and the shared hub's oldest-first
     // eviction. One peer alone is capped well below the reassembly pool.
     const PEERS: usize = 8;
-    // Fill the independent destination queue while admitting link frames.
-    let _queued_packets = budget
-        .address_packet(crate::budget::ADDRESS_PACKETS)
-        .unwrap();
+    // Destinations queue 1 MiB of sealed packets while links fill the rest.
+    let _queued_packets: Vec<_> = (0..64)
+        .map(|_| budget.address_packet(16 * 1024).unwrap())
+        .collect();
     let fragments = data::Fragments::shared(budget).unwrap();
     let _scratch = budget
         .charge(Class::Control, packet::MAX_PACKET + 128)
@@ -166,6 +165,7 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
         .collect();
     let mut links: Vec<_> = (0..64).map(|_| new_link()).collect();
     let mut queued = 0;
+    let empty = budget.used(Class::Links);
     'fill: for link in &mut links {
         for _ in 0..4 {
             match link.queue(message(queued + 1), env.now(), NOW) {
@@ -176,6 +176,8 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
         }
     }
     let full_links = queued as usize / 4;
+    // What one queued message holds, so the fill ends within one of the limit.
+    let message_bytes = (budget.used(Class::Links) - empty) / queued as usize;
     assert!((1..links.len()).contains(&full_links));
     let baseline = budget.snapshot();
     assert_eq!(baseline.get(Class::Links).refusals, 1);
@@ -253,9 +255,11 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> S
             .iter()
             .all(|usage| (usage.used > 0) == (usage.class != Class::Sessions))
     );
-    for class in [Class::Links, Class::Reassembly] {
-        let usage = measured.get(class);
-        assert!(usage.high_water > usage.limit * 99 / 100);
+    let frames = measured.get(Class::Links);
+    assert!(frames.high_water + message_bytes > frames.limit);
+    let reassembly = measured.get(Class::Reassembly);
+    assert!(reassembly.high_water > reassembly.limit * 99 / 100);
+    for usage in [frames, reassembly] {
         assert!(usage.refusals > 0);
     }
     let evictions: u64 = receivers.iter().map(Data::discarded).sum();
@@ -327,7 +331,10 @@ impl RouterNet for Dual {
     fn capabilities(&self) -> watch::Receiver<Capabilities> {
         self.caps.subscribe()
     }
-    fn connect(&self, _: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(
+        &self,
+        _: SocketAddr,
+    ) -> BoxFuture<'_, std::result::Result<Routed<Stream>, RouteFault>> {
         panic!("bootstrap must not dial a peer")
     }
     fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {

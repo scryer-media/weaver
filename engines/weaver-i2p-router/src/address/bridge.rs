@@ -24,8 +24,8 @@ pub enum Operation {
         reply: oneshot::Sender<Result<Opened>>,
     },
     Listen {
-        incoming: mpsc::Sender<(DestHash, Opened)>,
-        reply: oneshot::Sender<Result<()>>,
+        incoming: Incoming,
+        reply: Listening,
     },
     BindDatagrams {
         port: u16,
@@ -40,6 +40,50 @@ pub enum Operation {
         sender: Sender,
         payload: Bytes,
     },
+}
+
+/// The listener's side of a hand-off: one stream out at a time.
+pub struct Incoming {
+    tx: mpsc::UnboundedSender<(DestHash, Opened)>,
+    handed: Arc<Handed>,
+    ready: Arc<Notify>,
+}
+
+/// The listener closed.
+#[derive(Debug)]
+pub struct Closed;
+
+impl Incoming {
+    /// Hands `stream` over once the listener has taken the last one.
+    pub async fn send(&self, peer: DestHash, stream: Opened) -> std::result::Result<(), Closed> {
+        while !self.handed.may_hand(1) {
+            tokio::select! {
+                _=self.tx.closed()=>return Err(Closed),
+                _=self.ready.notified()=>{},
+            }
+        }
+        self.handed.hand();
+        self.tx.send((peer, stream)).map_err(|_| {
+            self.handed.taken();
+            Closed
+        })
+    }
+
+    pub async fn closed(&self) {
+        self.tx.closed().await
+    }
+}
+
+/// The answer to a listen.
+pub struct Listening {
+    reply: oneshot::Sender<Result<Arc<Notify>>>,
+    ready: Arc<Notify>,
+}
+
+impl Listening {
+    pub fn send(self, result: Result<()>) {
+        let _ = self.reply.send(result.map(|()| self.ready));
+    }
 }
 
 impl Bridge {
@@ -88,7 +132,21 @@ impl Session {
                 port,
                 reply,
             },
-            Command::Listen { incoming, reply } => Operation::Listen { incoming, reply },
+            Command::Listen {
+                incoming,
+                handed,
+                reply,
+            } => {
+                let ready = Arc::new(Notify::new());
+                Operation::Listen {
+                    incoming: Incoming {
+                        tx: incoming,
+                        handed,
+                        ready: ready.clone(),
+                    },
+                    reply: Listening { reply, ready },
+                }
+            }
             Command::BindDatagrams {
                 port,
                 takes,

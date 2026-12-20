@@ -57,6 +57,7 @@ mod admission;
 mod blocks;
 mod disk_jobs;
 mod handler;
+mod i2p_dht;
 pub(crate) mod i2p_pex;
 mod lifecycle;
 mod on_i2p;
@@ -832,6 +833,14 @@ struct PeerHandler {
     // sender: once, at the first extended handshake that names the one the
     // connection speaks.
     pex_started: AtomicBool,
+
+    // The peer named its I2P DHT node on this connection, and we asked the
+    // node: once a connection, whatever it sends after.
+    heard_i2p_dht: AtomicBool,
+
+    // Our I2P DHT node's ports went to the peer on this connection
+    // (i2p_dht): apart from BEP 5 PORT, which an I2P link never sends.
+    sent_i2p_dht_port: AtomicBool,
 
     addr: PeerHandle,
     // The connection's number: what it does to the peer's state it does

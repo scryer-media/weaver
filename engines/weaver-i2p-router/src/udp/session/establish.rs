@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::budget::{Shrink, table_bytes};
 use aws_lc_rs::hmac;
 use std::{collections::HashSet, net::IpAddr, pin::Pin};
 
@@ -21,10 +22,23 @@ const _: () = assert!(PER_SECOND * REPLAY_SECONDS <= REPLAY_CAP);
 
 fn worker_error(error: tcp::Error) -> Error {
     match error {
-        tcp::Error::Route => Error::Route,
+        tcp::Error::Route(fault) => Error::Route(fault),
         tcp::Error::Busy => Error::Full,
         tcp::Error::Budget(error) => Error::Budget(error),
-        _ => Error::Worker,
+        tcp::Error::Limits
+        | tcp::Error::Address
+        | tcp::Error::Signature
+        | tcp::Error::Identity
+        | tcp::Error::Network
+        | tcp::Error::Date
+        | tcp::Error::Replay
+        | tcp::Error::EarlyData
+        | tcp::Error::Worker
+        | tcp::Error::Closed
+        | tcp::Error::Expired
+        | tcp::Error::Io(_)
+        | tcp::Error::Handshake(_)
+        | tcp::Error::Frame(_) => Error::Worker,
     }
 }
 
@@ -158,6 +172,21 @@ impl Admission {
 }
 
 impl Rate {
+    fn bytes(&self) -> usize {
+        self.0.capacity() * size_of::<(Instant, IpAddr)>()
+    }
+
+    fn expire(&mut self, now: Instant) {
+        while self.0.front().is_some_and(|&(t, _)| t <= now) {
+            self.0.pop_front();
+        }
+        self.0.shrink();
+    }
+
+    fn next_expiry(&self) -> Option<Instant> {
+        self.0.front().map(|&(t, _)| t)
+    }
+
     pub(super) fn allow(&mut self, from: SocketAddr, now: Instant) -> bool {
         self.admit(from, now, |_, _, _| true)
     }
@@ -211,14 +240,75 @@ impl Admission {
         })
     }
 
-    fn remember(&mut self, from: SocketAddr, x: [u8; 32], now: Instant) -> Result<()> {
-        if !self.rate.allow(from, now) {
-            return Err(Error::Full);
-        }
+    fn forget_replays(&mut self, now: Instant) {
         while self.replay.front().is_some_and(|(t, _)| *t <= now) {
             let (_, key) = self.replay.pop_front().unwrap();
             self.seen.remove(&key);
         }
+    }
+
+    /// Heap bytes the tables and queues hold.
+    pub(super) fn bytes(&self) -> usize {
+        self.grants.bytes()
+            + self.sessions.bytes()
+            + table_bytes::<[u8; 32]>(self.seen.capacity())
+            + self.replay.capacity() * size_of::<(Instant, [u8; 32])>()
+            + [&self.rate, &self.challenges, &self.retries, &self.probes]
+                .into_iter()
+                .map(Rate::bytes)
+                .sum::<usize>()
+            + self.minter.bytes()
+            + self.prefixes.bytes()
+            + self.checks.bytes()
+            + self.handshakes.bytes()
+    }
+
+    /// Forgets what expired by `now` and gives back spare room.
+    pub(super) fn expire(&mut self, now: Instant) {
+        self.grants.expire(now);
+        self.sessions.expire(now);
+        self.forget_replays(now);
+        self.seen.shrink();
+        self.replay.shrink();
+        for rate in [
+            &mut self.rate,
+            &mut self.challenges,
+            &mut self.retries,
+            &mut self.probes,
+        ] {
+            rate.expire(now);
+        }
+        self.minter.expire(now);
+        self.prefixes.expire(now);
+        self.checks.expire(now);
+        self.handshakes.expire(now);
+    }
+
+    /// When something held next expires.
+    pub(super) fn next_expiry(&self) -> Option<Instant> {
+        [
+            self.grants.next_expiry(),
+            self.sessions.next_expiry(),
+            self.replay.front().map(|&(t, _)| t),
+            self.rate.next_expiry(),
+            self.challenges.next_expiry(),
+            self.retries.next_expiry(),
+            self.probes.next_expiry(),
+            self.minter.next_release(),
+            self.prefixes.next_expiry(),
+            self.checks.next_expiry(),
+            self.handshakes.next_expiry(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn remember(&mut self, from: SocketAddr, x: [u8; 32], now: Instant) -> Result<()> {
+        if !self.rate.allow(from, now) {
+            return Err(Error::Full);
+        }
+        self.forget_replays(now);
         if self.replay.len() >= REPLAY_CAP || !self.seen.insert(x) {
             return Err(Error::Handshake);
         }
@@ -253,7 +343,8 @@ impl Core {
         }
     }
     fn capacity(&self, id: u64, addr: SocketAddr, inbound: bool) -> Result<(Charge, Slot)> {
-        if self.events.len() >= BATCH
+        if self.short
+            || self.events.len() >= BATCH
             || self.links.len() + self.flights.len() >= self.max
             || self.flights.len() >= 32
             || (inbound && self.inbound_flights >= 16)
@@ -292,12 +383,7 @@ impl Core {
                 .charge(Class::Control, super::LINK_INDEX_BYTES)?,
             inbound,
         };
-        Ok((
-            self.shared
-                .budget
-                .handshake(32 * 1024, slot.inbound.is_some())?,
-            slot,
-        ))
+        Ok((self.shared.budget.handshake(32 * 1024)?, slot))
     }
     fn schedule(&mut self, addr: SocketAddr, f: Flight) {
         self.inbound_flights += usize::from(f._charge.1.inbound.is_some());
@@ -535,7 +621,7 @@ impl Hub {
     ) -> Result<()> {
         let Some(f) = self.core.take(addr) else {
             let result = self.incoming(env, addr, wire);
-            return if matches!(result, Err(Error::Route)) {
+            return if matches!(result, Err(Error::Route(_))) {
                 result
             } else {
                 Ok(())
@@ -793,6 +879,11 @@ impl Hub {
     }
 
     fn incoming(&mut self, env: &mut impl Env, addr: SocketAddr, wire: Bytes) -> Result<()> {
+        // New input grows the admission tables, which the class cannot
+        // cover now.
+        if self.core.short {
+            return Ok(());
+        }
         let now = env.now();
         let sec = seconds(env)?;
         let Ok(initial) = hs::Initial::parse(&wire, &self.local.target) else {
@@ -920,6 +1011,21 @@ impl Hub {
         let now = env.now();
         self.core.admission.minter.rotate(env, now);
         self.core.admission.minter.mint(addr, ids, now).unwrap().0
+    }
+
+    /// Runs the upkeep each turn of `next` begins with.
+    pub(in super::super) fn upkeep_now(&mut self, env: &impl Env) {
+        self.upkeep(env, env.now());
+    }
+
+    /// What the hub's tables and queues are charged.
+    pub(in super::super) fn storage(&self) -> usize {
+        self.storage.bytes()
+    }
+
+    /// Whether no new handshake begins for want of Control bytes.
+    pub(in super::super) fn short(&self) -> bool {
+        self.core.short
     }
 
     /// Counts one Retry towards `ip`'s prefix, as a spoofed source would.

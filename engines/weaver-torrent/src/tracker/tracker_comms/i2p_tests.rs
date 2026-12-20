@@ -1044,6 +1044,35 @@ fn an_i2p_tracker_is_spoken_to_over_http_or_udp() {
     assert!(of("udp://tracker.example.org:6969"));
 }
 
+// A UDP tracker on I2P that did not answer in time is counted as a
+// timeout; a request that found no place to wait for a reply in time sent
+// nothing, so the tracker is not counted slow: it counts as the session's
+// own error, as one past the trackers kept does.
+#[tokio::test]
+async fn a_udp_request_with_no_place_in_time_is_no_tracker_timeout() {
+    use super::{TrackerResult, counted_result};
+    use crate::i2p::udp::UdpFault;
+
+    let token = CancellationToken::new();
+    let udp_sock = crate::test_support::loopback_udp().await;
+    let protocols = TrackerProtocols::new(TrackerNet {
+        http_clients: crate::test_support::loopback(),
+        reachable: reach_all(),
+        udp_client: UdpTrackerClient::new_with_socket(token.clone(), udp_sock, None),
+        http_announces: HttpAnnounces::default(),
+        allow_idna: false,
+        contributions: Default::default(),
+        timeouts: Default::default(),
+        i2p_caller: Caller::of_index(TORRENT),
+    });
+    let udp = protocols.of(&udp_tracker(hash(9), ":6969")).unwrap();
+    let counted = |fault: UdpFault| counted_result::<()>(&Err(anyhow::Error::new(fault)), &**udp);
+    assert_eq!(counted(UdpFault::Unanswered), TrackerResult::Timeout);
+    assert_eq!(counted(UdpFault::NoPlace), TrackerResult::Error);
+    assert_eq!(counted(UdpFault::Busy), TrackerResult::Error);
+    token.cancel();
+}
+
 /// The `udp://` URL of the tracker at `hash`, by its `.b32.i2p` name.
 fn udp_tracker(hash: DestHash, port: &str) -> Url {
     format!(

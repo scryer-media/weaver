@@ -18,16 +18,33 @@ pub(super) struct Inputs {
 impl Active<'_> {
     /// A failed arrival keeps the listener and changes nothing: the next
     /// one is accepted at once. A transient failure keeps the listener and
-    /// pauses accepting. A final one drops the listener; true when another
-    /// must be bound.
+    /// pauses accepting, as does a route that is full. A final one, or any
+    /// other route cause, drops the listener; true when another must be
+    /// bound.
     pub(super) fn accept_failed(&mut self, error: crate::AcceptError, now: Instant) -> bool {
+        use crate::{AcceptError, RouteFault};
         match error {
-            crate::AcceptError::Again(_) => false,
-            crate::AcceptError::Transient(_) => {
+            AcceptError::Again(_) => false,
+            AcceptError::Transient(_)
+            | AcceptError::Route(RouteFault::Ledger | RouteFault::Capacity) => {
                 self.tcp.accept_failed(now);
                 false
             }
-            crate::AcceptError::Final(_) => {
+            AcceptError::Final(_)
+            | AcceptError::Route(
+                RouteFault::Down
+                | RouteFault::Refused
+                | RouteFault::NoPath
+                | RouteFault::Egress
+                | RouteFault::Proxy
+                | RouteFault::ProxyRefused
+                | RouteFault::PeerRefused
+                | RouteFault::PeerUnreachable
+                | RouteFault::TimedOut
+                | RouteFault::InUse
+                | RouteFault::Inbound
+                | RouteFault::Unbound,
+            ) => {
                 self.listener = None;
                 true
             }

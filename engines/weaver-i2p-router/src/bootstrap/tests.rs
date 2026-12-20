@@ -571,9 +571,6 @@ async fn no_source_single_source_and_insufficient_diversity() {
 async fn reseed_survives_full_general_pools_and_waiting_workers() {
     let budget = Budget::configured(64).unwrap();
     let workers = Workers::new(budget.clone()).unwrap();
-    let checkpoint = budget
-        .checkpoint(crate::recovery::CHECKPOINT_BYTES)
-        .unwrap();
     let scratch = crate::budget::WORKER_SCRATCH;
     let control = budget
         .charge(Class::Control, budget.general_limit(Class::Control))
@@ -616,7 +613,7 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
             assert!(usage.high_water <= usage.limit);
         }
     }
-    drop((waiting, control, worker, directory, lookups, checkpoint));
+    drop((waiting, control, worker, directory, lookups));
     assert!(
         budget
             .snapshot()

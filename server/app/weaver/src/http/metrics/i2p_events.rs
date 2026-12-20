@@ -13,9 +13,9 @@ use weaver_server_core::proxies::network_metrics::i2p::events::{
     DialEnd, Direction, Events, Garlic, Histogram, IssueReason, Label, LeaseRefusal, LeaseSetType,
     LeaseSource, LinkError, Lookup, LookupEnd, LookupKind, LossRule, Missed, MoveCause, Near,
     OpenFailure, Pass, PathChange, PathHalf, Pool, RecordSource, Refusal, Removal, ResetCause,
-    Role, SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd, Termination,
-    Transport, Trigger, admissions, build_results, dial_results, garlic_events, lookup_results,
-    tunnel_tests,
+    Role, RouteFault, SIZE_BOUNDS_BYTES, SendLimit, SessionPhase, Side, Signal, StreamEnd,
+    Termination, Transport, Trigger, admissions, build_results, dial_results, garlic_events,
+    lookup_results, tunnel_tests,
 };
 
 pub(super) fn transport(value: Transport) -> &'static str {
@@ -63,7 +63,7 @@ pub(super) fn termination(value: Termination) -> &'static str {
 
 pub(super) fn link_error(value: LinkError) -> &'static str {
     match value {
-        LinkError::Route => "route",
+        LinkError::Route(fault) => route_fault(fault),
         LinkError::Address => "address",
         LinkError::Busy => "busy",
         LinkError::Worker => "worker",
@@ -91,6 +91,25 @@ pub(super) fn link_error(value: LinkError) -> &'static str {
         LinkError::Replaced => "replaced",
         LinkError::Shutdown => "shutdown",
         LinkError::Terminated(reason) => termination(reason),
+    }
+}
+
+pub(super) fn route_fault(value: RouteFault) -> &'static str {
+    match value {
+        RouteFault::Down => "route_down",
+        RouteFault::Refused => "route_refused",
+        RouteFault::Ledger => "route_ledger",
+        RouteFault::Capacity => "route_capacity",
+        RouteFault::NoPath => "route_no_path",
+        RouteFault::Egress => "route_egress",
+        RouteFault::Proxy => "route_proxy",
+        RouteFault::ProxyRefused => "route_proxy_refused",
+        RouteFault::PeerRefused => "route_peer_refused",
+        RouteFault::PeerUnreachable => "route_peer_unreachable",
+        RouteFault::TimedOut => "route_timed_out",
+        RouteFault::InUse => "route_in_use",
+        RouteFault::Inbound => "route_inbound",
+        RouteFault::Unbound => "route_unbound",
     }
 }
 

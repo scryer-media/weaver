@@ -108,16 +108,9 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
                 assert!(budget.direct_lookup(1).is_err());
             } else {
                 reserved.push(budget.worker_scratch(WORKER_SCRATCH).await.unwrap());
-                reserved.push(
-                    budget
-                        .checkpoint(crate::recovery::CHECKPOINT_BYTES)
-                        .unwrap(),
-                );
-                assert!(budget.checkpoint(1).is_err());
             }
             assert!(futures::poll!(&mut waiting).is_pending());
         }
-        reserved.push(budget.address_packet(ADDRESS_PACKETS).unwrap());
         let mut total = 0u64;
         for usage in budget.snapshot().classes {
             assert_eq!(usage.used, usage.limit);
@@ -138,46 +131,50 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
     }
 }
 
+// Address packets stop while the frames of one more largest packet stay
+// free, so a sealed packet can always queue its frames on its link and
+// leave. Without the headroom the packets take the class and no sealed
+// packet's frames can be queued: none leaves.
 #[tokio::test]
-async fn a_stalled_destination_cannot_take_another_destinations_last_packet() {
+async fn address_packets_leave_one_largest_packets_frames_free() {
+    use crate::tunnels::{FRAME_BYTES, MAX_FRAGMENTS, QUEUED_FRAME_BYTES};
+    const PACKET: usize = 16 * 1024;
     let budget = Budget::configured(64).unwrap();
-    let a = budget.clone().for_destination().unwrap();
-    let b = budget.clone().for_destination().unwrap();
-    let shared = a.address_packet(ADDRESS_PACKETS).unwrap();
-    let held = a.address_packet(16 * 1024).unwrap();
-    let mut queued = std::pin::pin!(a.wait_address_packet(1));
-    assert!(futures::poll!(&mut queued).is_pending());
-    let packet = b.wait_address_packet(8192).await.unwrap();
-    drop(b);
-    assert_eq!(budget.used(Class::Links), ADDRESS_PACKETS + 32 * 1024);
-    drop(packet);
-    assert_eq!(budget.used(Class::Links), ADDRESS_PACKETS + 16 * 1024);
-    drop(held);
-    drop(queued.await.unwrap());
-    drop(shared);
-}
-
-#[tokio::test]
-async fn sealed_address_packets_leave_space_for_their_next_link_frame() {
-    let budget = Budget::configured(64).unwrap();
-    let queued = budget.address_packet(ADDRESS_PACKETS).unwrap();
-    assert!(budget.address_packet(1).is_err());
+    let mut packets = Vec::new();
+    while let Ok(charge) = budget.address_packet(PACKET) {
+        packets.push(charge)
+    }
+    assert!(!packets.is_empty());
+    let free = budget.free(Class::Links);
+    assert!((PACKET_FRAMES..PACKET_FRAMES + PACKET).contains(&free));
+    let mut next = std::pin::pin!(budget.wait_address_packet(PACKET));
+    assert!(futures::poll!(&mut next).is_pending());
+    let frames: Vec<_> = (0..MAX_FRAGMENTS)
+        .map(|_| budget.charge(Class::Links, QUEUED_FRAME_BYTES).unwrap())
+        .collect();
+    let sealing = budget.charge(Class::Links, FRAME_BYTES).unwrap();
+    drop((frames, sealing));
+    // The framed packet leaves, and the waiting one is charged.
+    drop(packets.pop());
+    let packet = next.await.unwrap();
     assert!(
         budget
-            .wait_address_packet(ADDRESS_PACKETS + 1)
+            .wait_address_packet(budget.general_limit(Class::Links))
             .await
             .is_err()
     );
-    let mut next = std::pin::pin!(budget.wait_address_packet(128));
-    assert!(futures::poll!(&mut next).is_pending());
-    let frame = budget
-        .charge(Class::Links, budget.general_limit(Class::Links))
-        .unwrap();
-    assert_eq!(budget.used(Class::Links), budget.limit(Class::Links));
-    drop(queued);
-    let packet = next.await.unwrap();
-    assert!(budget.charge(Class::Links, 1).is_err());
-    drop((frame, packet));
+    // The same packets charged with no headroom, the last one smaller.
+    let mut taken = Vec::new();
+    while let Ok(charge) = budget.charge(Class::Links, PACKET) {
+        taken.push(charge)
+    }
+    taken.push(
+        budget
+            .charge(Class::Links, budget.free(Class::Links))
+            .unwrap(),
+    );
+    assert!(budget.charge(Class::Links, FRAME_BYTES).is_err());
+    drop((packets, packet, taken));
     assert_eq!(budget.used(Class::Links), 0);
 }
 

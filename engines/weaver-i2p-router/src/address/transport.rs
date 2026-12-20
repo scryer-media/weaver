@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     Env, RouterHash, UnixSeconds,
+    budget::Storage,
     directory::Directory,
     tunnels::{Incoming, Owner, Packets, Pool, TunnelId},
     worker::Workers,
@@ -140,6 +141,7 @@ impl Requests {
             ready: VecDeque::new(),
             prefer_fresh: false,
             events: crate::events::Outbox::default(),
+            offer: Storage::default(),
         })
     }
 }
@@ -410,7 +412,7 @@ pub struct Transport {
     port: Port,
     options: Options,
     route: Route,
-    budget: Budget,
+    pub(crate) budget: Budget,
     pump: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     inbound: Vec<TunnelId>,
     draining: Vec<(TunnelId, Instant)>,
@@ -443,6 +445,8 @@ pub struct Transport {
     ready: VecDeque<Attempt>,
     prefer_fresh: bool,
     events: crate::events::Outbox,
+    // What the published offer and the path lists above hold.
+    offer: Storage,
 }
 
 pub struct Outgoing {
@@ -722,6 +726,13 @@ impl Transport {
             }
             live_until = Some(live_until.map_or(latest, |at: Instant| at.min(latest)));
         }
+        // The offer and the lists kept here are charged before they
+        // replace the working set; without the bytes the set stays.
+        let held = pump::offer_bytes(outbound.len(), grants.len())
+            + (inbound.len() + outbound.len()) * size_of::<TunnelId>();
+        self.offer
+            .settle(&self.budget, Class::Control, held)
+            .map_err(|_| Error::Busy)?;
         let renew = self.inbound != inbound;
         if renew {
             self.port.renew(leases)?;
@@ -1146,7 +1157,6 @@ impl Transport {
             {
                 return Err(Dropped::new(Discard::Reply));
             }
-            self.port.published().because(Discard::Reply)?;
             let publication = self.published.take().unwrap();
             self.acknowledged = true;
             if let Out::Store(revision, Some(record)) = publication.attempt.item {

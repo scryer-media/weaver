@@ -4,8 +4,8 @@
 //! Manual two-tunnel measurement. The endpoint and gateway are distinct
 //! routers. Throughput belongs to the whole path.
 use super::*;
-use crate::{BoxFuture, Datagrams, Family, Listener, MayOpen, tunnels};
-use std::{io, process::Stdio};
+use crate::{BoxFuture, Datagrams, Family, Listener, MayOpen, RouteFault, tunnels};
+use std::process::Stdio;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -18,7 +18,10 @@ impl RouterNet for Peers {
     fn capabilities(&self) -> watch::Receiver<Capabilities> {
         self.0.capabilities()
     }
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(
+        &self,
+        to: SocketAddr,
+    ) -> BoxFuture<'_, std::result::Result<Routed<Stream>, RouteFault>> {
         if to == SocketAddr::from(([10, 78, 190, 5], 19777)) {
             self.1.connect(to)
         } else {

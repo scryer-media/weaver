@@ -52,6 +52,51 @@ fn an_identity_is_written_without_its_keys_route_or_address() {
 }
 
 #[test]
+fn capabilities_and_datagrams_are_written_without_addresses_or_interfaces() {
+    let family = |inbound: &str| FamilyCaps {
+        udp_payload_max: Some(1472),
+        inbound: Some((inbound.parse().unwrap(), AddressSource::Observed)),
+        interface: Some("en7secret".into()),
+    };
+    let caps = Capabilities {
+        generation: Generation(3),
+        route: Some(RouteKey([0x5e; 32])),
+        ipv4: Some(family("192.0.2.1:23456")),
+        ipv6: Some(family("[2001:db8::7]:23457")),
+    };
+    let payload = [0; 9];
+    let outgoing = Outgoing {
+        to: "198.51.100.4:45678".parse().unwrap(),
+        payload: &payload,
+    };
+    let received = Received {
+        len: 9,
+        from: "[2001:db8::8]:45679".parse().unwrap(),
+    };
+    for written in [
+        format!("{caps:?}"),
+        format!("{outgoing:?}"),
+        format!("{received:?}"),
+    ] {
+        for secret in [
+            "192.0.2.1",
+            "2001",
+            "db8",
+            "198.51.100.4",
+            "23456",
+            "23457",
+            "45678",
+            "45679",
+            "en7secret",
+            "5e",
+            "94",
+        ] {
+            assert!(!written.contains(secret), "{secret} in {written}");
+        }
+    }
+}
+
+#[test]
 fn a_delta_with_any_row_is_not_empty() {
     let hash = RouterHash::new([1; 32]);
     assert!(Delta::default().is_empty());

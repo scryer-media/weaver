@@ -26,7 +26,7 @@ use tokio::{
 
 use crate::{
     BoxFuture, Capabilities, Datagrams, Family, FamilyCaps, Generation, Listener, MayOpen,
-    Outgoing, Received, RouteKey, Routed, RouterNet, Stream,
+    Outgoing, Received, RouteFault, RouteKey, Routed, RouterNet, Stream,
 };
 
 const MAX: usize = 1500;
@@ -275,8 +275,8 @@ impl RouterNet for Fixture {
         self.caps.subscribe()
     }
 
-    fn connect(&self, _: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
-        Box::pin(async { Err(io::ErrorKind::PermissionDenied.into()) })
+    fn connect(&self, _: SocketAddr) -> BoxFuture<'_, Result<Routed<Stream>, RouteFault>> {
+        Box::pin(async { Err(RouteFault::Refused) })
     }
 
     fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
@@ -289,14 +289,14 @@ impl RouterNet for Fixture {
                 return Ok(None);
             }
             if self.caps.borrow().generation != GENERATION {
-                return Err(io::ErrorKind::NotConnected.into());
+                return Err(RouteFault::Down);
             }
             let socket = self
                 .adapter
                 .lock()
                 .unwrap()
                 .take()
-                .ok_or(io::ErrorKind::AddrInUse)?;
+                .ok_or(RouteFault::InUse)?;
             Ok(Some(Routed {
                 generation: GENERATION,
                 value: Box::new(socket) as Box<dyn Datagrams>,

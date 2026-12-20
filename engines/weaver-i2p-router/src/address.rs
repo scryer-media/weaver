@@ -12,12 +12,21 @@ use crate::{
     names,
 };
 use bytes::Bytes;
-use std::{sync::Arc, time::Duration};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use weaver_i2p_proto::session::Caller;
 
 pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
+// What an open address holds in Control from its open: the first block of
+// its command mailbox, allocated with the channel.
+const ENDPOINT_BYTES: usize = pump::mailbox_block::<Command>();
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 // The pump answers every dial, lookup and SYN together, with its cause
 // by this deadline from when it takes the dial: the lookup's bound, then
@@ -238,8 +247,11 @@ pub(crate) enum Command {
         gone: oneshot::Receiver<()>,
     },
     Listen {
-        incoming: mpsc::Sender<(DestHash, Opened)>,
-        reply: oneshot::Sender<Result<()>>,
+        incoming: mpsc::UnboundedSender<(DestHash, Opened)>,
+        handed: Arc<Handed>,
+        /// Answers with what the listener rings when it takes a stream
+        /// from a pump that waits for one.
+        reply: oneshot::Sender<Result<Arc<Notify>>>,
     },
     BindDatagrams {
         port: u16,
@@ -248,6 +260,43 @@ pub(crate) enum Command {
         reply: oneshot::Sender<Result<()>>,
     },
     SendDatagram(datagrams::Outgoing),
+}
+
+/// Streams handed to a listener and not yet taken. The pump hands one over
+/// while fewer than its share are out; past that it waits, and the
+/// listener's next take wakes it.
+#[derive(Default)]
+pub(crate) struct Handed {
+    count: AtomicUsize,
+    starved: AtomicBool,
+}
+
+impl Handed {
+    /// Whether one more may go out while `share` may. When not, the next
+    /// take wakes the pump.
+    pub(crate) fn may_hand(&self, share: usize) -> bool {
+        if self.count.load(Ordering::SeqCst) < share {
+            return true;
+        }
+        self.starved.store(true, Ordering::SeqCst);
+        // A take between the load and the store found no one waiting.
+        self.count.load(Ordering::SeqCst) < share
+    }
+
+    /// Count one stream out, before it is sent.
+    pub(crate) fn hand(&self) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Count one stream taken. True when the pump waits for it.
+    pub(crate) fn taken(&self) -> bool {
+        self.count.fetch_sub(1, Ordering::SeqCst);
+        self.starved.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
 }
 
 pub(crate) struct Endpoint {
@@ -268,12 +317,11 @@ pub struct AddressHandle {
     _charge: Arc<Charge>,
 }
 
-/// Accepted streams in the listener's channel, waiting to be taken.
-const HANDOFF: usize = 1;
-
 pub struct Listener {
     owner: AddressHandle,
-    incoming: mpsc::Receiver<(DestHash, Opened)>,
+    incoming: mpsc::UnboundedReceiver<(DestHash, Opened)>,
+    handed: Arc<Handed>,
+    ready: Arc<Notify>,
 }
 
 fn admission<T>(error: mpsc::error::TrySendError<T>) -> Error {
@@ -327,7 +375,7 @@ impl RouterHandle {
             .map_err(|_| Error::Busy)?;
         let charge = Arc::new(
             self.budget
-                .charge(Class::Control, 16384)
+                .charge(Class::Control, ENDPOINT_BYTES)
                 .map_err(|_| Error::Busy)?,
         );
         let (tx, commands) = mpsc::channel(PENDING);
@@ -430,18 +478,25 @@ impl AddressHandle {
     pub async fn listen(&self) -> Result<Listener> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
-        // One stream handed over at a time. The rest wait in the stream
-        // table's backlog, which grows on use and is bounded by the live
-        // Streams share at each accept, so no capacity here is fixed from
-        // the share at listen time.
-        let (incoming, accepted) = mpsc::channel(HANDOFF);
+        // Up to half the address's live Streams share is handed over at a
+        // time, counted in `handed`; the rest wait in the stream table's
+        // backlog. The channel holds only what is out, so nothing here is
+        // sized from the share at listen time.
+        let (incoming, accepted) = mpsc::unbounded_channel();
+        let handed = Arc::new(Handed::default());
         self.tx
-            .try_send(Command::Listen { incoming, reply })
+            .try_send(Command::Listen {
+                incoming,
+                handed: handed.clone(),
+                reply,
+            })
             .map_err(admission)?;
-        self.receive(rx).await?;
+        let ready = self.receive(rx).await?;
         Ok(Listener {
             owner: self.clone(),
             incoming: accepted,
+            handed,
+            ready,
         })
     }
 }
@@ -451,7 +506,14 @@ impl Listener {
         tokio::select! {
             biased;
             _=self.owner.closed()=>Err(self.owner.ended()),
-            item=self.incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Listener(ListenerCause::ChannelClosed))},
+            item=self.incoming.recv()=>{
+                let item = item.ok_or(Error::Listener(ListenerCause::ChannelClosed))?;
+                if self.handed.taken() {
+                    self.ready.notify_one();
+                }
+                self.owner.check()?;
+                Ok(item)
+            },
         }
     }
 }

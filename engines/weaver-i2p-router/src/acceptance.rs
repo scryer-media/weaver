@@ -7,8 +7,8 @@
 
 use crate::{
     AddressSource, Bootstrap, BootstrapError, BoxFuture, Delta, Env, Family, FamilyCaps,
-    Generation, Identity, IdentityError, Page, Prune, RouteKey, Routed, RouterHash, RouterNet,
-    RouterStore, SourceId, StoredHistory, StoredRouter, address,
+    Generation, Identity, IdentityError, Page, Prune, RouteFault, RouteKey, Routed, RouterHash,
+    RouterNet, RouterStore, SourceId, StoreFault, StoredHistory, StoredRouter, address,
     budget::Budget,
     directory::Verified,
     driver::{self, Router},
@@ -20,7 +20,6 @@ use crate::{
 };
 use bytes::Bytes;
 use std::{
-    io::{self, ErrorKind},
     net::SocketAddr,
     sync::{
         Arc, Mutex,
@@ -44,7 +43,7 @@ impl Bootstrap for Empty {
     }
 }
 
-fn empty_page<T: Send + 'static>() -> BoxFuture<'static, io::Result<Page<T>>> {
+fn empty_page<T: Send + 'static>() -> BoxFuture<'static, Result<Page<T>, StoreFault>> {
     Box::pin(async {
         Ok(Page {
             rows: vec![],
@@ -57,7 +56,7 @@ impl RouterStore for Empty {
     fn load_identity(&self) -> BoxFuture<'_, Result<Option<Identity>, IdentityError>> {
         Box::pin(async { Ok(self.0.lock().unwrap().clone()) })
     }
-    fn commit_identity<'a>(&'a self, id: &'a Identity) -> BoxFuture<'a, io::Result<()>> {
+    fn commit_identity<'a>(&'a self, id: &'a Identity) -> BoxFuture<'a, Result<(), StoreFault>> {
         Box::pin(async {
             *self.0.lock().unwrap() = Some(id.clone());
             Ok(())
@@ -67,23 +66,26 @@ impl RouterStore for Empty {
         &self,
         _: Option<RouterHash>,
         _: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>> {
+    ) -> BoxFuture<'_, Result<Page<StoredRouter>, StoreFault>> {
         empty_page()
     }
-    fn load_router(&self, _: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+    fn load_router(
+        &self,
+        _: RouterHash,
+    ) -> BoxFuture<'_, Result<Option<StoredRouter>, StoreFault>> {
         Box::pin(async { Ok(None) })
     }
     fn load_history(
         &self,
         _: Option<RouterHash>,
         _: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredHistory>>> {
+    ) -> BoxFuture<'_, Result<Page<StoredHistory>, StoreFault>> {
         empty_page()
     }
-    fn save(&self, _: Delta) -> BoxFuture<'_, io::Result<()>> {
+    fn save(&self, _: Delta) -> BoxFuture<'_, Result<(), StoreFault>> {
         panic!("unexpected write")
     }
-    fn prune(&self, _: Prune) -> BoxFuture<'_, io::Result<bool>> {
+    fn prune(&self, _: Prune) -> BoxFuture<'_, Result<bool, StoreFault>> {
         Box::pin(async { Ok(false) })
     }
 }
@@ -159,9 +161,7 @@ async fn a_route_that_admits_one_destination_refuses_every_other_dial_and_datagr
         let entropy = Entropy::draw(&mut env);
         assert!(matches!(
             client.connect(&env, hash, entropy).await,
-            Err(driver::Error::Link(tcp::Error::Io(
-                ErrorKind::PermissionDenied
-            )))
+            Err(driver::Error::Link(tcp::Error::Route(RouteFault::Refused)))
         ));
         // Exercise a mixed batch, including an allowed destination.
         hub.probe(to, Bytes::from_static(&[1; 64])).unwrap();
@@ -213,7 +213,7 @@ async fn failed_start_drops_partial_listener_and_down_route_stays_closed() {
                 Some(relay::Options::default())
             )
             .await,
-        Err(driver::Error::Datagram(udp::Error::Route))
+        Err(driver::Error::Datagram(udp::Error::Route(_)))
     ));
     assert_eq!(net.bindings(), Counts { tcp: 0, udp: 1 });
     drop(occupied);
@@ -261,9 +261,10 @@ async fn client_only_stays_hidden_on_a_forwarded_route_and_sends_outbound() {
     assert_eq!(left.bindings(), Counts::default());
     assert!(client.relay().unwrap().2.is_none());
     assert!(matches!(client.accept(&a).await, Err(driver::Error::Route)));
-    assert!(
-        matches!(right.connect(addr(1)).await, Err(e) if e.kind() == ErrorKind::ConnectionRefused)
-    );
+    assert!(matches!(
+        right.connect(addr(1)).await,
+        Err(RouteFault::PeerRefused)
+    ));
 
     let mut b = sim.env(2);
     let mut responder = router(&right);
@@ -391,7 +392,10 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
             generation
         })
         .await;
-    assert!(matches!(late, Err(driver::Error::Link(tcp::Error::Route))));
+    assert!(matches!(
+        late,
+        Err(driver::Error::Link(tcp::Error::Route(_)))
+    ));
     assert_eq!(right.capabilities().borrow().generation, Generation(2));
     assert_eq!(right.bindings(), Counts::default());
     let stale = server.diagnostics(Owner::Router);
@@ -402,9 +406,12 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     let entropy = Entropy::draw(&mut b);
     assert!(matches!(
         accepted.establish(&b, entropy).await,
-        Err(tcp::Error::Route)
+        Err(tcp::Error::Route(_))
     ));
-    assert!(matches!(incoming.flush(&b).await, Err(tcp::Error::Route)));
+    assert!(matches!(
+        incoming.flush(&b).await,
+        Err(tcp::Error::Route(_))
+    ));
     assert!(
         out.receive(&a, |_| panic!("old frame delivered"))
             .await
@@ -412,7 +419,7 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     );
     assert!(matches!(
         server.accept(&b).await,
-        Err(driver::Error::Link(tcp::Error::Route))
+        Err(driver::Error::Link(tcp::Error::Route(_)))
     ));
     assert!(matches!(server.relay(), Err(driver::Error::Route)));
     assert!(matches!(
@@ -427,9 +434,9 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     assert_eq!(right.bindings(), BOTH);
     hub.probe(addr(2), Bytes::from_static(&[4; 64])).unwrap();
     left.change(None);
-    assert!(matches!(hub.writable(id), Err(udp::Error::Route)));
-    assert!(matches!(hub.flush(&mut a).await, Err(udp::Error::Route)));
-    assert!(matches!(hub.next(&mut a).await, Err(udp::Error::Route)));
+    assert!(matches!(hub.writable(id), Err(udp::Error::Route(_))));
+    assert!(matches!(hub.flush(&mut a).await, Err(udp::Error::Route(_))));
+    assert!(matches!(hub.next(&mut a).await, Err(udp::Error::Route(_))));
     assert_eq!(right.queued(), Counts::default());
     assert_eq!(left.bindings(), Counts::default());
 }
@@ -513,9 +520,9 @@ fn idle_requests_and_listeners_register_no_timers_and_wake_on_revocation() {
             assert!(matches!(open.await, Err(address::Error::Down)));
             assert!(matches!(
                 tcp.await,
-                Err(driver::Error::Link(tcp::Error::Route))
+                Err(driver::Error::Link(tcp::Error::Route(_)))
             ));
-            assert!(matches!(udp.await, Err(udp::Error::Route)));
+            assert!(matches!(udp.await, Err(udp::Error::Route(_))));
         });
 }
 
@@ -540,8 +547,11 @@ async fn shutdown_retires_external_hubs_even_when_the_provider_does_not_change()
                 drop(run);
             }
         });
-        assert!(matches!(result, Err(udp::Error::Route)));
-        assert!(matches!(hub.flush(&mut env).await, Err(udp::Error::Route)));
+        assert!(matches!(result, Err(udp::Error::Route(_))));
+        assert!(matches!(
+            hub.flush(&mut env).await,
+            Err(udp::Error::Route(_))
+        ));
         drop(hub);
         assert_eq!(net.bindings(), Counts::default());
         let restarted = owner

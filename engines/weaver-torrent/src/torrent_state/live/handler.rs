@@ -16,7 +16,8 @@ use crate::core::{lengths::ChunkInfo, spawn_utils::spawn_with_cancel};
 use crate::peer_protocol::{
     Handshake, MY_EXTENDED_UT_HOLEPUNCH, Message, PartialBlock,
     extended::{
-        ExtendedMessage, MY_EXTENDED_I2P_PEX, handshake::ExtendedHandshake, ut_metadata::UtMetadata,
+        ExtendedMessage, MY_EXTENDED_I2P_DHT, MY_EXTENDED_I2P_PEX, handshake::ExtendedHandshake,
+        ut_metadata::UtMetadata,
     },
 };
 use anyhow::Context;
@@ -198,6 +199,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             Message::Extended(ExtendedMessage::NotAdvertised(id)) => {
                 trace!(id, "ignoring an extended message we did not advertise");
             }
+            // Read only on a connection we advertised it on, and acted on
+            // only while the torrent looks on the I2P DHT.
+            Message::Extended(ExtendedMessage::I2pDht(ports)) => self.on_i2p_dht_message(&ports),
             // Read only on a connection we advertised it on: an I2P one of
             // a torrent that speaks it.
             Message::Extended(ExtendedMessage::I2pPex(pex)) => {
@@ -569,6 +573,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                     .task_send_i2p_pex_to_peer(self.tx.clone()),
             );
         }
+        // A peer that names i2p_dht is told where our node takes queries.
+        if hs.m.i2p_dht.is_some() {
+            self.send_i2p_dht_port();
+        }
         // `yourip`, our address as the peer sees it, is the peer's vote on
         // our external address (libtorrent
         // `bt_peer_connection::on_extended_handshake`, into
@@ -638,6 +646,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         handshake.m.i2p_pex = (self.state.i2p_pex.get().is_some()
             && self.addr.network() == Some(crate::peer_handle::Network::I2p))
         .then_some(MY_EXTENDED_I2P_PEX);
+        // The I2P DHT's, on an I2P link of a torrent that looks on it.
+        handshake.m.i2p_dht = self.i2p_dht().is_some().then_some(MY_EXTENDED_I2P_DHT);
         // The most blocks the peer may have asked us for and not been sent
         // (libtorrent `bt_peer_connection::write_extensions`).
         handshake.reqq = Some(MAX_ALLOWED_IN_REQUEST_QUEUE);

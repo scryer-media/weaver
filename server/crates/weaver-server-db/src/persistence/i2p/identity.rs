@@ -18,7 +18,7 @@ const SAVE:&str="INSERT INTO i2p_router
         listen_port = excluded.listen_port, published_address = excluded.published_address,
         created_at = excluded.created_at, last_shutdown_at = excluded.last_shutdown_at";
 
-fn address(addr: SocketAddr) -> io::Result<Vec<u8>> {
+fn address(addr: SocketAddr) -> Result<Vec<u8>, StoreFault> {
     if addr.port() == 0 {
         return Err(invalid());
     }
@@ -67,7 +67,7 @@ impl SqlRouterStore {
     pub(super) async fn read_identity(&self) -> Result<Option<Identity>, IdentityError> {
         let Some(row) = Sql::fetch_optional(self.db.read_exec(), SELECT, &[])
             .await
-            .map_err(storage)?
+            .map_err(unavailable)?
         else {
             return Ok(None);
         };
@@ -113,11 +113,11 @@ impl SqlRouterStore {
         Some(id)
     }
 
-    pub(super) async fn write_identity(&self, id: &Identity) -> io::Result<()> {
+    pub(super) async fn write_identity(&self, id: &Identity) -> Result<(), StoreFault> {
         Ok(self.durable_identity_write(SAVE, self.seal(id)?).await?)
     }
 
-    fn seal(&self, id: &Identity) -> io::Result<Vec<Arg>> {
+    fn seal(&self, id: &Identity) -> Result<Vec<Arg>, StoreFault> {
         if !(1..=MAX_KEYS).contains(&id.keys.len()) || id.listen_port == 0 || id.format_version == 0
         {
             return Err(invalid());

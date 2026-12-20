@@ -715,7 +715,7 @@ pub(crate) async fn get(
             let connecting = phases.connecting(began, Instant::now());
             let progress = Progress::default();
             let reply = headers(phases, connecting, progress.opened(), async {
-                Ok(crate::i2p::http::get(
+                crate::i2p::http::get(
                     &*leg,
                     &url,
                     headers_set,
@@ -723,7 +723,8 @@ pub(crate) async fn get(
                     Some(&progress),
                     caller,
                 )
-                .await?)
+                .await
+                .map_err(OnI2p::Fault)
             })
             .await
             .map_err(|e| ended_on_i2p(e, &progress, tracker))?;
@@ -754,7 +755,7 @@ pub(crate) async fn get(
             let connecting = phases.connecting(began, Instant::now());
             let opened = Opened::default();
             let response = headers(phases, connecting, &opened, async {
-                Ok(request.send().await?)
+                anyhow::Ok(request.send().await?)
             })
             .await?;
             (
@@ -793,13 +794,22 @@ pub(crate) async fn get(
         return Err(HttpStatus(response.status()).into());
     }
     let from = response.remote_addr().map(|addr| addr.ip());
-    let chunks = futures::stream::try_unfold(response, |mut response| async move {
-        Ok(response.chunk().await?.map(|chunk| (chunk, response)))
-    });
-    let body = read_body(timed(phases, connecting, opened, chunks)).await;
-    let body = match &progress {
-        Some(progress) => body.map_err(|e| ended_on_i2p(e, progress, tracker))?,
-        None => body?,
+    let body = match (response, &progress) {
+        (Reply::I2p(reply), Some(progress)) => {
+            let chunks = futures::stream::try_unfold(reply, |mut reply| async move {
+                let chunk = reply.chunk().await.map_err(OnI2p::Fault)?;
+                Ok(chunk.map(|chunk| (chunk, reply)))
+            });
+            read_body(timed(phases, connecting, opened, chunks))
+                .await
+                .map_err(|e| ended_on_i2p(e, progress, tracker))?
+        }
+        (response, _) => {
+            let chunks = futures::stream::try_unfold(response, |mut response| async move {
+                anyhow::Ok(response.chunk().await?.map(|chunk| (chunk, response)))
+            });
+            read_body(timed(phases, connecting, opened, chunks)).await?
+        }
     };
     Ok(Answer { body, from })
 }
@@ -809,19 +819,44 @@ pub(crate) async fn get(
 #[error("tracker responded with {0:?}")]
 pub(crate) struct HttpStatus(pub(crate) reqwest::StatusCode);
 
+/// How a GET to a tracker on I2P ended short of its answer.
+#[derive(Debug)]
+enum OnI2p {
+    /// A bound its caller gave it ran out.
+    RanOut(Unanswered),
+    /// The GET failed.
+    Fault(HttpFault),
+    /// The answer passed [`MAX_RESPONSE_LENGTH`].
+    TooLong(TooLong),
+}
+
+impl From<Unanswered> for OnI2p {
+    fn from(ran_out: Unanswered) -> Self {
+        Self::RanOut(ran_out)
+    }
+}
+
+impl From<TooLong> for OnI2p {
+    fn from(too_long: TooLong) -> Self {
+        Self::TooLong(too_long)
+    }
+}
+
 /// `e`, the GET to `tracker` that `progress` follows having ended short of
 /// its answer, with the part it ended in and why ([`I2pGetEnd`]) when the
 /// router was asked: logged with the tracker's scheme, host and port.
-fn ended_on_i2p(e: anyhow::Error, progress: &Progress, tracker: &url::Url) -> anyhow::Error {
-    let end = e.chain().find_map(|cause| {
-        if cause.is::<Unanswered>() {
-            Some(I2pGetEnd::ran_out(progress))
-        } else {
-            cause
-                .downcast_ref::<HttpFault>()
-                .and_then(|fault| I2pGetEnd::of(progress, fault))
+fn ended_on_i2p(e: OnI2p, progress: &Progress, tracker: &url::Url) -> anyhow::Error {
+    let (e, end) = match e {
+        OnI2p::RanOut(ran_out) => (
+            anyhow::Error::new(ran_out),
+            Some(I2pGetEnd::ran_out(progress)),
+        ),
+        OnI2p::Fault(fault) => {
+            let end = I2pGetEnd::of(progress, &fault);
+            (anyhow::Error::new(fault), end)
         }
-    });
+        OnI2p::TooLong(too_long) => (anyhow::Error::new(too_long), None),
+    };
     let Some(end) = end else {
         return e;
     };
@@ -934,10 +969,10 @@ impl Deadline {
 /// `work`, given up as unanswered once the deadline `due` gives has passed.
 /// `due` is read again when the deadline it gave passes, as what it counts
 /// from may have moved since.
-async fn by<T>(
+async fn by<T, E: From<Unanswered>>(
     due: impl Fn() -> Deadline,
-    work: impl std::future::Future<Output = anyhow::Result<T>>,
-) -> anyhow::Result<T> {
+    work: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, E> {
     let mut work = std::pin::pin!(work);
     loop {
         let deadline = due();
@@ -957,12 +992,12 @@ async fn by<T>(
 /// The answer's headers, from `send`, under `phases`: the connection
 /// `send` opens is stamped in `opened`, which starts the time the headers
 /// are given.
-async fn headers<R>(
+async fn headers<R, E: From<Unanswered>>(
     phases: Phases,
     connecting: Instant,
     opened: &Opened,
-    send: impl std::future::Future<Output = anyhow::Result<R>>,
-) -> anyhow::Result<R> {
+    send: impl std::future::Future<Output = Result<R, E>>,
+) -> Result<R, E> {
     by(
         || phases.headers(connecting, opened.at()),
         opened.during(send),
@@ -972,12 +1007,12 @@ async fn headers<R>(
 
 /// `chunks`, each given up as unanswered once `phases` says the body's
 /// next bytes are late.
-fn timed(
+fn timed<E: From<Unanswered>>(
     phases: Phases,
     connecting: Instant,
     opened: Option<Instant>,
-    chunks: impl futures::Stream<Item = anyhow::Result<bytes::Bytes>>,
-) -> impl futures::Stream<Item = anyhow::Result<bytes::Bytes>> {
+    chunks: impl futures::Stream<Item = Result<bytes::Bytes, E>>,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, E>> {
     futures::stream::try_unfold(
         (Box::pin(chunks), Instant::now()),
         move |(mut chunks, last)| async move {
@@ -997,11 +1032,16 @@ pub(crate) struct Answer {
     pub(crate) from: Option<IpAddr>,
 }
 
+/// A tracker's answer longer than [`MAX_RESPONSE_LENGTH`].
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("the tracker's answer is longer than {MAX_RESPONSE_LENGTH} bytes")]
+pub(crate) struct TooLong;
+
 /// Collects a body from `chunks`, [`MAX_RESPONSE_LENGTH`] in all
 /// (libtorrent `http_connection::on_read`'s size limit).
-async fn read_body(
-    chunks: impl futures::Stream<Item = anyhow::Result<bytes::Bytes>>,
-) -> anyhow::Result<Vec<u8>> {
+async fn read_body<E: From<TooLong>>(
+    chunks: impl futures::Stream<Item = Result<bytes::Bytes, E>>,
+) -> Result<Vec<u8>, E> {
     let mut chunks = std::pin::pin!(chunks);
     let mut body = Vec::new();
     loop {
@@ -1009,7 +1049,7 @@ async fn read_body(
             return Ok(body);
         };
         if body.len() + chunk.len() > MAX_RESPONSE_LENGTH {
-            anyhow::bail!("the tracker's answer is longer than {MAX_RESPONSE_LENGTH} bytes");
+            return Err(TooLong.into());
         }
         body.extend_from_slice(&chunk);
     }
@@ -1952,7 +1992,7 @@ mod tests {
         ))
         .await
         .unwrap_err();
-        assert!(format!("{e:#}").contains("longer than"), "{e:#}");
+        assert!(e.is::<TooLong>(), "{e:#}");
     }
 
     // The longest answer read holds fewer than MAX_I2P_PEERS compact I2P
@@ -1982,7 +2022,7 @@ mod tests {
             let e = read_body(trickle(vec![answer(hashes)], Duration::ZERO))
                 .await
                 .unwrap_err();
-            assert!(format!("{e:#}").contains("longer than"), "{e:#}");
+            assert!(e.is::<TooLong>(), "{e:#}");
         }
     }
 

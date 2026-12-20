@@ -64,8 +64,10 @@ pub(super) async fn on_i2p(
     on_i2p_as(name, ours, private, 0x00, add).await
 }
 
-/// [`on_i2p`], holding the pieces `have` names, added with `add`.
-async fn on_i2p_as(
+/// [`on_i2p`], holding the pieces `have` names, added with `add`. The
+/// session's I2P DHT runs over `ours`, which carries one once its far
+/// side is taken.
+pub(super) async fn on_i2p_as(
     name: &str,
     ours: &Arc<FakeEndpoint>,
     private: bool,
@@ -80,6 +82,12 @@ async fn on_i2p_as(
     let session = Session::new_with_opts(out.path().into(), opts)
         .await
         .unwrap();
+    session
+        .connector
+        .i2p()
+        .unwrap()
+        .dht()
+        .use_datagrams(Arc::clone(ours) as Arc<dyn crate::i2p::dht::wire::DhtDatagrams>);
     let mut torrent = TestTorrent::new(name, (PIECES * PIECE_LENGTH) as usize, PIECE_LENGTH)
         .await
         .unwrap();

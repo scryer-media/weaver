@@ -23,7 +23,7 @@
 use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -422,9 +422,11 @@ pub(crate) async fn get(
         Some(encoding) => {
             head.headers.remove(header::CONTENT_ENCODING);
             head.headers.remove(header::CONTENT_LENGTH);
+            let ended = Arc::default();
             Bodied::Decoded {
-                decoder: encoding.decoder(body),
+                decoder: encoding.decoder(body, Arc::clone(&ended)),
                 buf: Vec::new(),
+                ended,
             }
         }
     };
@@ -535,20 +537,20 @@ impl I2pReply {
     pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, HttpFault> {
         match &mut self.body {
             Bodied::Plain(body) => next_data(body).await.map_err(HttpFault::Answer),
-            Bodied::Decoded { decoder, buf } => {
+            Bodied::Decoded {
+                decoder,
+                buf,
+                ended,
+            } => {
                 // One buffer a body, taken at its first read and gone with it;
                 // each chunk is a copy of what was read into it.
                 if buf.is_empty() {
                     buf.resize(READ, 0);
                 }
-                let read = decoder.read(buf).await.map_err(|error| {
-                    HttpFault::Answer(
-                        error
-                            .get_ref()
-                            .and_then(|inner| inner.downcast_ref::<Answer>())
-                            .copied()
-                            .unwrap_or(Answer::Encoding),
-                    )
+                // A read that fails with no fault of the answer's failed
+                // in the decoder: the bytes are not in their encoding.
+                let read = decoder.read(buf).await.map_err(|_| {
+                    HttpFault::Answer(ended.get().copied().unwrap_or(Answer::Encoding))
                 })?;
                 if read == 0 {
                     return Ok(None);
@@ -580,6 +582,8 @@ enum Bodied {
     Decoded {
         decoder: Pin<Box<dyn AsyncRead + Send>>,
         buf: Vec<u8>,
+        /// The answer's fault, when reading it failed under the decoder.
+        ended: Arc<OnceLock<Answer>>,
     },
 }
 
@@ -610,14 +614,22 @@ impl Encoding {
         }
     }
 
-    fn decoder(self, body: Incoming) -> Pin<Box<dyn AsyncRead + Send>> {
-        let chunks = futures::stream::unfold(body, |mut body| async move {
+    // A reader of `body` in this encoding. A fault of the answer is kept
+    // in `ended`, for `chunk` to read, and fails the read with no cause of
+    // its own.
+    fn decoder(
+        self,
+        body: Incoming,
+        ended: Arc<OnceLock<Answer>>,
+    ) -> Pin<Box<dyn AsyncRead + Send>> {
+        let chunks = futures::stream::unfold((body, ended), |(mut body, ended)| async move {
             match next_data(&mut body).await {
-                Ok(Some(data)) => Some((Ok(data), body)),
+                Ok(Some(data)) => Some((Ok(data), (body, ended))),
                 Ok(None) => None,
-                // The answer's fault rides the reader's error as its typed
-                // value; `chunk` takes it back out.
-                Err(answer) => Some((Err(io::Error::other(answer)), body)),
+                Err(answer) => {
+                    let _ = ended.set(answer);
+                    Some((Err(io::Error::from(io::ErrorKind::Other)), (body, ended)))
+                }
             }
         })
         .boxed();

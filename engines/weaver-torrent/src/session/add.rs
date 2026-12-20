@@ -436,6 +436,7 @@ impl Session {
                     dht_announce: dht_announce.subscribe(),
                     initial_peers: own_peers(&opts.initial_peers, &opts.found_peers, private),
                     i2p: None,
+                    holding: None,
                     trackers: TrackerAsk {
                         identity,
                         naming: naming.clone(),
@@ -544,8 +545,10 @@ impl Session {
                 // The DHT and local discovery, when the session runs either
                 // and the torrent was not added without it.
                 let sources = Discovery::added(AddTorrentOptions::networks(false, on_i2p), &opts);
-                let discovery =
-                    (sources.dht && self.dht.is_some()) || (sources.lsd && self.lsd.is_some());
+                let i2p_dht = || self.connector.i2p().is_some_and(|i2p| i2p.dht().carries());
+                let discovery = (sources.dht && self.dht.is_some())
+                    || (sources.lsd && self.lsd.is_some())
+                    || (sources.i2p_dht && on_i2p && i2p_dht());
                 // A session that listens may get the metadata from a peer
                 // that connects to it (libtorrent keeps such a magnet
                 // waiting).
@@ -607,6 +610,7 @@ impl Session {
                     let session = self.clone();
                     let dht_announce = dht_announce.subscribe();
                     let identity = identity.clone();
+                    let fetched_on_i2p = on_i2p;
                     async move {
                         follow_fetch(
                             table.map(|t| t.subscribe()),
@@ -625,6 +629,7 @@ impl Session {
                             &identity,
                             dht_announce,
                             sources,
+                            fetched_on_i2p,
                         )
                         .unwrap_or_else(|| futures::stream::empty().boxed())
                     }

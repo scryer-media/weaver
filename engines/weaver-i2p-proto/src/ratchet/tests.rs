@@ -10,6 +10,9 @@ use payload::Block;
 use std::collections::BTreeSet;
 
 const NOW: u32 = 1_800_000_000;
+// What a quiet session and one at the working rate held at 160 ahead.
+const QUIET_HELD_BEFORE: usize = 4364;
+const WORKING_HELD_BEFORE: usize = 15_628;
 
 fn ephemeral(mut n: u8) -> Ephemeral {
     Ephemeral::generate(|bytes| {
@@ -270,18 +273,19 @@ fn out_of_order_trim_replay_and_tag_deltas_follow_only_authenticated_packets() {
     recv.open(&packets[23], NOW).unwrap();
     update(&mut tags, &mut recv);
     assert!(matches!(recv.open(&packets[23], NOW), Err(Error::Tag)));
-    // A quiet window keeps half its span behind the newest message read.
-    assert!(matches!(recv.open(&packets[0], NOW), Err(Error::Tag)));
-    assert!(matches!(recv.open(&packets[11], NOW), Err(Error::Tag)));
-    recv.open(&packets[12], NOW).unwrap();
+    // A quiet window keeps its span behind the newest message read.
+    recv.open(&packets[0], NOW).unwrap();
+    packets.extend((25..48).map(|_| sender.seal(&[]).unwrap()));
+    recv.open(&packets[47], NOW).unwrap();
+    assert!(matches!(recv.open(&packets[22], NOW), Err(Error::Tag)));
     recv.open(&packets[24], NOW).unwrap();
     update(&mut tags, &mut recv);
-    for _ in 0..600 {
+    // Simulate a caller missing enough changes to require a bounded reset.
+    for _ in 0..MAX_TAGS {
         recv.open(&sender.seal(&[]).unwrap(), NOW).unwrap();
     }
-    // Simulate a caller missing enough changes to require a bounded reset.
     update(&mut tags, &mut recv);
-    assert!(tags.len() >= 160 && tags.len() <= 240);
+    assert_eq!(tags.len(), chain::AHEAD);
     let request = payload::encode(&[Block::AckRequest]).unwrap();
     let (_, n) = sender.next_message().unwrap();
     recv.open(&sender.seal(&request).unwrap(), NOW).unwrap();
@@ -296,6 +300,7 @@ fn out_of_order_trim_replay_and_tag_deltas_follow_only_authenticated_packets() {
 #[test]
 fn dh_rotation_survives_lost_requests_and_late_messages() {
     let (mut a, mut b) = pair();
+    let mut read = 0;
     for step in 1..=3 {
         // Reach the real rekey boundary. Deliver in batches with gaps
         // smaller than the initial lookahead.
@@ -304,6 +309,7 @@ fn dh_rotation_survives_lost_requests_and_late_messages() {
             let packet = a.seal(&[]).unwrap();
             if n % 16 == 0 {
                 b.open(&packet, NOW).unwrap();
+                read += 1;
             }
         }
         assert!(!a.needs_prepare());
@@ -322,10 +328,14 @@ fn dh_rotation_survives_lost_requests_and_late_messages() {
         a.open(&b.seal(&[]).unwrap(), NOW).unwrap();
         assert_eq!(a.next_message().unwrap(), (u16::from(step), 0));
         b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+        read += 2;
+        // The new tagset looks as far ahead as the messages read so far.
+        let span = read.min(chain::AHEAD);
         b.open(&late, NOW).unwrap();
+        read += 1;
         assert_eq!(b.seal(&[]).unwrap().len(), 24);
         b.retire_previous();
-        assert_eq!(b.tags().count(), 160);
+        assert_eq!(b.tags().count(), span);
     }
 }
 
@@ -539,6 +549,56 @@ fn carry_at(a: &mut Session, b: &mut Session, count: usize, mut at: impl FnMut(u
     }
 }
 
+// A key step adds no more than `step` said before it ran, held or not,
+// with the retired window given back first and kept alike.
+#[test]
+fn a_key_step_adds_at_most_what_step_said() {
+    for (growth, keep) in [
+        (Growth::Held, false),
+        (Growth::Held, true),
+        (Growth::Allowed, false),
+        (Growth::Allowed, true),
+    ] {
+        let (mut a, mut b) = pair();
+        b.set_growth(growth);
+        let mut steps = 0;
+        for n in 0..20_000 {
+            if a.needs_prepare() {
+                a.prepare(|bytes| bytes.fill(n as u8 | 1), NOW).unwrap();
+            }
+            b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+            b.changes().for_each(drop);
+            if !b.needs_prepare() && !b.needs_reply() {
+                assert_eq!(b.step(NOW), None);
+                continue;
+            }
+            let step = b.step(NOW);
+            if step.is_some() && !keep {
+                b.retire_previous();
+                b.changes().for_each(drop);
+            }
+            let held = b.held_bytes();
+            let tags = b.tag_count();
+            b.prepare(|bytes| bytes.fill(n as u8 | 2), NOW).unwrap();
+            let step = step.unwrap_or(Step { held: 0, tags: 0 });
+            assert!(b.held_bytes() <= held + step.held);
+            assert!(b.tag_count() <= tags + step.tags);
+            if step.tags > 0 {
+                steps += 1;
+                if !keep {
+                    assert_eq!(b.tag_count(), tags + step.tags);
+                }
+                if growth == Growth::Held {
+                    assert_eq!(step.tags, chain::MIN_AHEAD);
+                }
+            }
+            a.open(&b.seal(&[]).unwrap(), NOW).unwrap();
+            a.changes().for_each(drop);
+        }
+        assert!(steps >= 2, "{steps}");
+    }
+}
+
 #[test]
 fn held_growth_reads_every_in_order_message_across_key_steps_and_resumes() {
     let (mut a, mut b) = pair();
@@ -585,21 +645,27 @@ fn a_loss_run_past_the_held_span_ends_that_tagset() {
 }
 
 // A session moving data that steps its keys while growth is held holds
-// its working figure exactly: the old window at its full look-ahead, the
-// new one at its opening span, and one message's journal.
+// its figure exactly: the old window at the look-ahead its rate reached,
+// the new one at its opening span, and one message's journal. At the
+// working rate that is the working figure, at the most the ceiling one.
 #[test]
-fn a_held_key_step_holds_the_working_figure() {
-    let (mut a, mut b) = pair();
-    carry(&mut a, &mut b, 1000);
-    b.set_growth(Growth::Held);
-    while b.receive_generation() == 0 {
-        carry(&mut a, &mut b, 1);
+fn a_held_key_step_holds_the_working_and_ceiling_figures() {
+    for (rate, held, tags) in [
+        (chain::WORKING_AHEAD, WORKING_HELD, WORKING_TAGS),
+        (2 * chain::AHEAD, CEILING_HELD, CEILING_TAGS),
+    ] {
+        let (mut a, mut b) = pair();
+        carry(&mut a, &mut b, rate);
+        b.set_growth(Growth::Held);
+        while b.receive_generation() == 0 {
+            carry(&mut a, &mut b, 1);
+        }
+        // The step's journal entries are drained after it; the next
+        // message gives their memory back.
+        carry(&mut a, &mut b, 2);
+        assert_eq!(b.held_bytes(), held);
+        assert_eq!(b.tag_count(), tags);
     }
-    // The step's journal entries are drained after it; the next message
-    // gives their memory back.
-    carry(&mut a, &mut b, 2);
-    assert_eq!(b.held_bytes(), WORKING_HELD);
-    assert_eq!(b.tag_count(), WORKING_TAGS);
 }
 
 // One message every ten seconds: a quiet peer's rate.
@@ -636,7 +702,7 @@ fn a_busy_window_grows_to_its_rate_and_comes_back_when_the_rate_falls() {
     carry_at(&mut a, &mut b, 80, |_| NOW);
     assert!(b.busy(NOW));
     assert_eq!(b.tag_count(), 80);
-    carry_at(&mut a, &mut b, 400, |_| NOW);
+    carry_at(&mut a, &mut b, chain::AHEAD, |_| NOW);
     assert_eq!(b.tag_count(), chain::AHEAD);
     assert_eq!(
         b.held_bytes(),
@@ -651,19 +717,27 @@ fn a_busy_window_grows_to_its_rate_and_comes_back_when_the_rate_falls() {
     assert_eq!(b.receive_generation(), 0);
 }
 
-// A loss run inside the span the rate needs is read; one past it leaves
-// every later tag of that tagset outside the window.
+// A loss run inside the span the rate needs is read, and the messages
+// after it are too; one past it leaves every later tag of that tagset
+// outside the window. At the ceiling rate, a run of up to 799 messages is
+// read: a peer at 3,000 a second losing a quarter second of them.
 #[test]
 fn a_loss_run_inside_the_span_is_read_and_one_past_it_ends_the_tagset() {
-    for (rate, lost) in [(400, chain::AHEAD - 1), (0, chain::MIN_AHEAD - 1)] {
+    for (rate, lost) in [
+        (chain::AHEAD, chain::AHEAD - 1),
+        (chain::AHEAD, chain::AHEAD / 2),
+        (chain::WORKING_AHEAD, chain::WORKING_AHEAD - 1),
+        (0, chain::MIN_AHEAD - 1),
+    ] {
         let (mut a, mut b) = pair();
         carry_at(&mut a, &mut b, rate, |_| NOW);
         for _ in 0..lost {
             a.seal(&[]).unwrap();
         }
         b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+        carry(&mut a, &mut b, 2 * chain::AHEAD);
     }
-    for (rate, lost) in [(400, chain::AHEAD), (0, chain::MIN_AHEAD)] {
+    for (rate, lost) in [(chain::AHEAD, chain::AHEAD), (0, chain::MIN_AHEAD)] {
         let (mut a, mut b) = pair();
         carry_at(&mut a, &mut b, rate, |_| NOW);
         for _ in 0..lost {
@@ -676,4 +750,47 @@ fn a_loss_run_inside_the_span_is_read_and_one_past_it_ends_the_tagset() {
             ));
         }
     }
+}
+
+// Messages that arrive out of order are read as far behind the newest one
+// as the window looks ahead: at the ceiling rate, a whole look-ahead's
+// messages read newest first. One further behind has been retired.
+#[test]
+fn messages_behind_the_newest_are_read_up_to_the_look_ahead() {
+    for read_late in [true, false] {
+        let (mut a, mut b) = pair();
+        carry(&mut a, &mut b, 2 * chain::AHEAD);
+        let late = a.seal(&[]).unwrap();
+        let mut flight: Vec<_> = (1..chain::AHEAD).map(|_| a.seal(&[]).unwrap()).collect();
+        let newest = flight.pop().unwrap();
+        b.open(&newest, NOW).unwrap();
+        for packet in flight.iter().rev() {
+            b.open(packet, NOW).unwrap();
+        }
+        if read_late {
+            // `late` is one short of the look-ahead behind the newest.
+            b.open(&late, NOW).unwrap();
+        }
+        // Two more in order put it past the look-ahead behind.
+        carry(&mut a, &mut b, 2);
+        assert!(matches!(b.open(&late, NOW), Err(Error::Tag)));
+        assert!(matches!(b.open(&newest, NOW), Err(Error::Tag)));
+        carry(&mut a, &mut b, 2);
+    }
+}
+
+// A quiet session holds what it held before the look-ahead's ceiling
+// rose: the window's ceiling only grows the windows of sessions whose rate
+// needs it.
+#[test]
+fn a_quiet_session_holds_what_it_held_before_the_ceiling_rose() {
+    assert_eq!(QUIET_TAGS, 24);
+    assert_eq!(QUIET_HELD, QUIET_HELD_BEFORE);
+    assert_eq!(WORKING_TAGS, 184);
+    assert_eq!(WORKING_HELD, WORKING_HELD_BEFORE);
+    let (mut a, mut b) = pair();
+    let mut clock = quietly(NOW);
+    carry_at(&mut a, &mut b, 40, |n| clock(n));
+    assert_eq!(b.tag_count(), QUIET_TAGS);
+    assert_eq!(b.held_bytes(), QUIET_HELD);
 }

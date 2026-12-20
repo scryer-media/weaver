@@ -164,12 +164,24 @@ impl Flags {
 }
 
 /// A Data payload opened: its kind, ports and decompressed datagram.
-#[derive(Debug)]
 pub struct Envelope {
     pub kind: Kind,
     pub from_port: u16,
     pub to_port: u16,
     pub body: Vec<u8>,
+}
+
+// The body is never written: a repliable datagram opens with its sender's
+// destination, and a tracker or DHT reply names peers.
+impl std::fmt::Debug for Envelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Envelope")
+            .field("kind", &self.kind)
+            .field("from_port", &self.from_port)
+            .field("to_port", &self.to_port)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 fn short(bytes: &[u8]) -> u16 {

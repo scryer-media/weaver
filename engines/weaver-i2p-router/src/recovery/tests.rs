@@ -76,7 +76,10 @@ impl RouterStore for Fake {
         })
     }
 
-    fn commit_identity<'a>(&'a self, id: &'a Identity) -> BoxFuture<'a, io::Result<()>> {
+    fn commit_identity<'a>(
+        &'a self,
+        id: &'a Identity,
+    ) -> BoxFuture<'a, std::result::Result<(), StoreFault>> {
         Box::pin(async {
             let pause = self.0.lock().unwrap().pause_commit.take();
             if let Some((entered, wait)) = pause {
@@ -85,7 +88,7 @@ impl RouterStore for Fake {
             }
             let mut db = self.0.lock().unwrap();
             if db.fail_commit {
-                return Err(io::ErrorKind::StorageFull.into());
+                return Err(StoreFault::Unavailable);
             }
             db.id = Some(id.clone());
             db.commits += 1;
@@ -98,7 +101,7 @@ impl RouterStore for Fake {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>> {
+    ) -> BoxFuture<'_, std::result::Result<Page<StoredRouter>, StoreFault>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
             assert_eq!(limit, PAGE);
@@ -107,7 +110,10 @@ impl RouterStore for Fake {
         })
     }
 
-    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+    fn load_router(
+        &self,
+        hash: RouterHash,
+    ) -> BoxFuture<'_, std::result::Result<Option<StoredRouter>, StoreFault>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
             db.router_reads += 1;
@@ -119,7 +125,7 @@ impl RouterStore for Fake {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredHistory>>> {
+    ) -> BoxFuture<'_, std::result::Result<Page<StoredHistory>, StoreFault>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
             assert_eq!(limit, HISTORY_PAGE);
@@ -128,12 +134,12 @@ impl RouterStore for Fake {
         })
     }
 
-    fn save(&self, delta: Delta) -> BoxFuture<'_, io::Result<()>> {
+    fn save(&self, delta: Delta) -> BoxFuture<'_, std::result::Result<(), StoreFault>> {
         Box::pin(async move {
             assert!(!delta.is_empty());
             let mut db = self.0.lock().unwrap();
             if db.fail_save {
-                return Err(io::ErrorKind::StorageFull.into());
+                return Err(StoreFault::Unavailable);
             }
             db.saves += 1;
             for hash in delta.routers_removed {
@@ -149,13 +155,13 @@ impl RouterStore for Fake {
                 db.history.insert(row.hash, row);
             }
             if std::mem::take(&mut db.lose_save_reply) {
-                return Err(io::ErrorKind::ConnectionReset.into());
+                return Err(StoreFault::Unavailable);
             }
             Ok(())
         })
     }
 
-    fn prune(&self, prune: Prune) -> BoxFuture<'_, io::Result<bool>> {
+    fn prune(&self, prune: Prune) -> BoxFuture<'_, std::result::Result<bool, StoreFault>> {
         Box::pin(async move {
             let mut db = self.0.lock().unwrap();
             // A small batch makes a clear span several transactions.
@@ -446,6 +452,12 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
         run.observe(&mut lab.dir, *hash, UnixSeconds(NOW), Outcome::Refused)
             .unwrap();
     }
+    // The save charges its checkpoint from the general Control bytes
+    // before the pressure takes the rest.
+    let shared = run.shared.clone();
+    let gate = shared.writer.lock().await;
+    lab.db.0.lock().unwrap().lose_save_reply = true;
+    let ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
     let free = |class| budget.general_limit(class) - budget.used(class);
     let _control = budget.charge(Class::Control, free(Class::Control)).unwrap();
     let held = budget
@@ -453,10 +465,6 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
         .unwrap();
     let mut waiting = Box::pin(budget.wait(Class::Control, 1));
     assert!(futures::poll!(&mut waiting).is_pending());
-    let shared = run.shared.clone();
-    let gate = shared.writer.lock().await;
-    lab.db.0.lock().unwrap().lose_save_reply = true;
-    let ticket = run.start_save(&mut lab.dir, &lab.env).unwrap().unwrap();
     let rows = lab.dir.row_bytes();
     // The expired routers take their profiles with them, and the rows
     // past the reseed's go back.
@@ -495,8 +503,10 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     assert_eq!(lab.dir.profile_counts(), (slots, slots + 1));
     drop(held);
     assert_eq!(budget.used(Class::Directory), baseline);
+    // The shutdown save charges its checkpoint from the general Control
+    // bytes too, so the pressure ends first.
+    drop((waiting, _rest, _control));
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
-    assert!(futures::poll!(&mut waiting).is_pending());
     assert_eq!(budget.snapshot().get(Class::Control).refusals, 0);
     let db = lab.db.0.lock().unwrap();
     assert_eq!(db.saves, 2);

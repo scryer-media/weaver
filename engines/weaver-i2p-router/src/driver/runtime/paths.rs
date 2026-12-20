@@ -691,7 +691,7 @@ impl Paths {
         let now = env.now();
         let _ = addr.expire(now);
         if self.dirty || self.live.iter().any(Vec::is_empty) {
-            self.deferred.retain(|packet| {
+            self.deferred.retain(&addr.budget, |packet| {
                 if packet.current(addr, now) {
                     return true;
                 }
@@ -706,7 +706,7 @@ impl Paths {
             self.retry = None;
         }
         for _ in 0..4 {
-            let (prior, mut packet) = match self.deferred.next(now) {
+            let (prior, mut packet) = match self.deferred.next(&addr.budget, now) {
                 Some((peer, p)) => (Some(peer), p),
                 None if self.retry.is_some() => return,
                 None => match addr.try_next(&a.tunnels, &mut a.directory, env) {
@@ -741,7 +741,7 @@ impl Paths {
                 // The pump can already have a batch sealed when a lane
                 // fills. Return its reservations for local replanning
                 // without starting a wire timer or displacing another hop.
-                match self.deferred.append(first, packet) {
+                match self.deferred.append(&addr.budget, first, packet) {
                     Ok(Some(next)) => packet = next,
                     Ok(None) => continue,
                     Err(refused) => {
@@ -755,7 +755,7 @@ impl Paths {
                 requests.push(first);
                 if let Err(refused) =
                     self.deferred
-                        .retry(first, packet, now + Duration::from_secs(1))
+                        .retry(&addr.budget, first, packet, now + Duration::from_secs(1))
                 {
                     refused.discarded(addr);
                     a.tunnels.discard_output(DropReason::NoLink);
@@ -780,10 +780,12 @@ impl Paths {
                 sent
             };
             if !sent {
-                if let Err(refused) =
-                    self.deferred
-                        .retry(first, packet, now + Duration::from_millis(50))
-                {
+                if let Err(refused) = self.deferred.retry(
+                    &addr.budget,
+                    first,
+                    packet,
+                    now + Duration::from_millis(50),
+                ) {
                     refused.discarded(addr);
                     a.tunnels.discard_output(DropReason::SendFailed);
                 }

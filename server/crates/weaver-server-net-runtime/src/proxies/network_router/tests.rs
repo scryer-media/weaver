@@ -432,9 +432,6 @@ async fn a_failed_dial_keeps_its_cause_to_the_router() {
             "test".into()
         }
     }
-    fn cause(error: &io::Error) -> Option<RouteFault> {
-        error.get_ref()?.downcast_ref::<RouteFault>().copied()
-    }
     let cases = [
         (
             DialError::Refused(ErrorKind::ConnectionRefused.into()),
@@ -487,13 +484,13 @@ async fn a_failed_dial_keeps_its_cause_to_the_router() {
         let Err(error) = sockets.connect(REMOTE.into()).await else {
             panic!("the dial fails");
         };
-        assert_eq!((error.kind(), cause(&error)), (fault.kind(), Some(fault)));
+        assert_eq!(error, fault);
         assert_eq!(sockets.account.held(), 0);
     }
     let Err(error) = sockets.connect(LAN.into()).await else {
         panic!("a private address is refused");
     };
-    assert_eq!(cause(&error), Some(RouteFault::Refused));
+    assert_eq!(error, RouteFault::Refused);
 
     let key = RouteKey([2; 32]);
     let full = Sockets::on_route(
@@ -508,15 +505,12 @@ async fn a_failed_dial_keeps_its_cause_to_the_router() {
     let Err(error) = full.connect(REMOTE.into()).await else {
         panic!("a full ledger refuses");
     };
-    assert_eq!(
-        (error.kind(), cause(&error)),
-        (ErrorKind::WouldBlock, Some(RouteFault::Ledger))
-    );
+    assert_eq!(error, RouteFault::Ledger);
     full.revoke();
     let Err(error) = full.connect(REMOTE.into()).await else {
         panic!("a revoked route refuses");
     };
-    assert_eq!(cause(&error), Some(RouteFault::Down));
+    assert_eq!(error, RouteFault::Down);
 
     let full_tunnel = TunnelError::AtCapacity {
         open: 1,
@@ -524,11 +518,11 @@ async fn a_failed_dial_keeps_its_cause_to_the_router() {
     };
     assert!(matches!(
         inner_accept(full_tunnel),
-        AcceptError::Transient(error) if cause(&error) == Some(RouteFault::Capacity)
+        AcceptError::Route(RouteFault::Capacity)
     ));
     assert!(matches!(
         inner_accept(TunnelError::Http3ProxyStatus { status: 403 }),
-        AcceptError::Final(error) if cause(&error) == Some(RouteFault::ProxyRefused)
+        AcceptError::Route(RouteFault::ProxyRefused)
     ));
 }
 
@@ -631,9 +625,10 @@ async fn ipv6_only_admits_public_unscoped_unicast_on_both_transports() {
         "8.8.4.4:4444",
     ] {
         let to = address.parse().unwrap();
-        assert!(
-            matches!(sockets.connect(to).await, Err(e) if e.kind() == ErrorKind::PermissionDenied)
-        );
+        assert!(matches!(
+            sockets.connect(to).await,
+            Err(RouteFault::Refused)
+        ));
         batch.push(Outgoing {
             to,
             payload: b"old",
@@ -954,7 +949,7 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
     ]);
     // A full tunnel leaves the listener open, and frees its socket.
     let failed = listener.accept().await.err().unwrap();
-    assert!(matches!(failed, AcceptError::Transient(_)));
+    assert!(matches!(failed, AcceptError::Route(RouteFault::Capacity)));
     assert_eq!(sockets.account.held(), 1);
     let (mut stream, from) = listener.accept().await.unwrap();
     assert_eq!(from, SocketAddr::from(REMOTE));
@@ -965,7 +960,10 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
     // Any other failure of the inner listener ends it, so the router binds
     // another rather than retrying a dead one.
     let dead = listener.accept().await.err().unwrap();
-    assert!(matches!(dead, AcceptError::Final(_)));
+    assert!(matches!(
+        dead,
+        AcceptError::Route(fault) if !matches!(fault, RouteFault::Capacity | RouteFault::Ledger)
+    ));
     assert_eq!(sockets.account.held(), 2);
     drop(stream);
     assert_eq!(sockets.account.held(), 1);
@@ -1005,7 +1003,7 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
     let Poll::Ready(Err(revoked)) = accept.as_mut().poll(&mut cx) else {
         panic!("accept outlived revocation")
     };
-    assert!(matches!(revoked, AcceptError::Final(_)));
+    assert!(matches!(revoked, AcceptError::Route(RouteFault::Down)));
     assert_eq!(sockets.account.held(), 0);
 }
 

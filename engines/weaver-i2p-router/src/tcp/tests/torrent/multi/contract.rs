@@ -21,7 +21,7 @@ use std::{
     },
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::watch,
     task::{JoinHandle, JoinSet},
 };
 use weaver_tunnel::i2p::{
@@ -279,9 +279,9 @@ async fn forward(mut session: Session, address: &AddressHandle, state: &Controls
                             let hash=*address.local().unwrap().1.as_bytes();
                             state.listening.send_modify(|set|{set.insert(hash);});
                             listeners.spawn(accept(listener,incoming,state.listening.clone(),hash));
-                            let _=reply.send(Ok(()));
+                            reply.send(Ok(()));
                         }
-                        Err(e)=>{let _=reply.send(Err(error(e)));}
+                        Err(e)=>reply.send(Err(error(e))),
                     }
                 }
                 // The linked contract carries streams only; a dropped reply
@@ -295,7 +295,7 @@ async fn forward(mut session: Session, address: &AddressHandle, state: &Controls
 
 async fn accept(
     mut listener: address::Listener,
-    incoming: mpsc::Sender<(linked::DestHash, linked::Opened)>,
+    incoming: linked::address::bridge::Incoming,
     listening: watch::Sender<HashSet<[u8; 32]>>,
     hash: [u8; 32],
 ) {
@@ -306,13 +306,13 @@ async fn accept(
         };
         let Ok((peer, stream)) = accepted else { break };
         if incoming
-            .send((
+            .send(
                 linked::DestHash::new(*peer.as_bytes()),
                 linked::Opened {
                     stream: Box::new(stream.stream),
                     read_mark: Default::default(),
                 },
-            ))
+            )
             .await
             .is_err()
         {

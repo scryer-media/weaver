@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use crate::Listener;
+use crate::{AcceptError, Listener};
 use ntcp2::{Initiator, Request};
 use std::net::SocketAddr;
 use tokio::io::AsyncWriteExt;
@@ -118,7 +118,10 @@ impl Tcp {
         }
         let route = &self.shared.route;
         let listener = route
-            .guard(async { route.take(self.net.listen().await?.ok_or(Error::Route)?) })
+            .guard(async {
+                let opened = self.net.listen().await?;
+                Ok(route.take(opened.ok_or(RouteFault::Down)?)?)
+            })
             .await?;
         Ok(Incoming {
             tcp: self,
@@ -199,10 +202,11 @@ impl Tcp {
             let reply = socket.read(initiator.created_len()).await?;
             let created = initiator.read_created(&reply, seconds(env)?)?;
             let y = *reply.first_chunk::<32>().ok_or(Error::Closed)?;
-            self.admission
-                .lock()
-                .map_err(|_| Error::Worker)?
-                .remember(y, env.now())?;
+            self.admission.lock().map_err(|_| Error::Worker)?.remember(
+                &self.shared.budget,
+                y,
+                env.now(),
+            )?;
             let pad = socket.read(created.padding_len()).await?;
             socket.end_of_flight().await?;
             let (keys, confirm) = created.confirm(&pad, &self.key, &payload)?;
@@ -229,7 +233,14 @@ impl Tcp {
         let (stream, addr) = self
             .shared
             .route
-            .guard(async { Ok(listener.accept().await.map_err(std::io::Error::from)?) })
+            .guard(async {
+                listener.accept().await.map_err(|error| match error {
+                    AcceptError::Final(error)
+                    | AcceptError::Transient(error)
+                    | AcceptError::Again(error) => Error::from(error),
+                    AcceptError::Route(fault) => Error::Route(fault),
+                })
+            })
             .await?;
         self.admit_socket(env, stream, addr)
     }
@@ -282,10 +293,11 @@ impl Accepted<'_> {
                 .await?
                 .try_into()
                 .map_err(|_| Error::Closed)?;
-            tcp.admission
-                .lock()
-                .map_err(|_| Error::Worker)?
-                .remember(x, env.now())?;
+            tcp.admission.lock().map_err(|_| Error::Worker)?.remember(
+                &tcp.shared.budget,
+                x,
+                env.now(),
+            )?;
             let request = Request::begin(self.target, x)?;
             let first = socket.read(request.remaining_len()).await?;
             let received = request.read(&first, &tcp.key, seconds(env)?)?;

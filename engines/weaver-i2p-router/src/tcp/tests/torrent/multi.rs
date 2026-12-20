@@ -5,7 +5,8 @@
 //! pinned addresses, with independent UDP return mappings behind WireGuard.
 use super::*;
 use crate::{
-    BoxFuture, Datagrams, Family, Listener, MayOpen, Outgoing, Received, driver, tunnels::Owner,
+    BoxFuture, Datagrams, Family, Listener, MayOpen, Outgoing, Received, RouteFault, driver,
+    tunnels::Owner,
 };
 use std::{
     collections::HashMap,
@@ -68,11 +69,14 @@ impl RouterNet for Routes {
     fn capabilities(&self) -> watch::Receiver<Capabilities> {
         self.caps.subscribe()
     }
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+    fn connect(
+        &self,
+        to: SocketAddr,
+    ) -> BoxFuture<'_, std::result::Result<Routed<Stream>, RouteFault>> {
         Box::pin(async move {
             self.peers
                 .get(&to)
-                .ok_or(io::ErrorKind::PermissionDenied)?
+                .ok_or(RouteFault::Refused)?
                 .connect(to)
                 .await
         })

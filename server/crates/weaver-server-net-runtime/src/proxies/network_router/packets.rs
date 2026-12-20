@@ -73,47 +73,49 @@ impl Sockets {
                 }
                 let charge = self.account.take_many(1 + self.socks_hops)?;
                 let socket = if port == 0 {
-                    carrier.bind(local).await.map_err(|_| down())?
+                    carrier.bind(local).await.map_err(|_| RouteFault::Down)?
                 } else {
                     self.leg
                         .clone()
                         .inbound()
-                        .ok_or_else(down)?
+                        .ok_or(RouteFault::Down)?
                         .bind_datagrams(port)
                         .await
-                        .map_err(|_| down())?
+                        .map_err(|_| RouteFault::Down)?
                 };
-                Ok::<_, io::Error>(Charged { socket, charge })
+                Ok::<_, RouteFault>(Charged { socket, charge })
             };
             let Charged { socket, charge } = tokio::select! {
                 biased;
-                _=self.leg.cancelled()=>return Err(down()),
+                _=self.leg.cancelled()=>return Err(RouteFault::Down),
                 bound=bind=>bound?,
             };
             if self
                 .datagram_limit(socket.as_ref(), family, port)
                 .is_none_or(|n| n < max)
             {
-                return Err(ErrorKind::AddrNotAvailable.into());
+                return Err(RouteFault::Unbound);
             }
             (Carrier::Tunnel(socket), charge)
         } else {
             // Only an explicitly configured host leg may return LocalUdp.
             // A failed tunnel bind never reaches this branch.
             if self.socks_hops != 0 {
-                return Err(down());
+                return Err(RouteFault::Down);
             }
             let charge = self.account.take()?;
-            let LocalUdp { socket, gate } = self.leg.bind_local_udp(local).ok_or_else(down)??;
-            gate.check()?;
-            let actual = socket.local_addr()?;
+            let LocalUdp { socket, gate } = self
+                .leg
+                .bind_local_udp(local)
+                .ok_or(RouteFault::Down)?
+                .map_err(|_| RouteFault::Egress)?;
+            gate.check().map_err(|_| RouteFault::Down)?;
+            let actual = socket.local_addr().map_err(|_| RouteFault::Egress)?;
             if Family::of(&actual) != family || (port != 0 && actual.port() != port) {
-                return Err(ErrorKind::AddrNotAvailable.into());
+                return Err(RouteFault::Unbound);
             }
-            (
-                Carrier::Local(tokio::net::UdpSocket::from_std(socket)?, gate),
-                charge,
-            )
+            let socket = tokio::net::UdpSocket::from_std(socket).map_err(|_| RouteFault::Egress)?;
+            (Carrier::Local(socket, gate), charge)
         };
         let state = Arc::new(Binding(Mutex::new(Some(State {
             family,

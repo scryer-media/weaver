@@ -49,7 +49,6 @@ pub(super) enum Input {
 enum LeaseState {
     Idle,
     Renew(u64, Vec<Lease>),
-    Published,
 }
 
 // A pressure update can hide a path without changing its authenticated
@@ -92,22 +91,86 @@ impl Port {
     pub(super) fn revision(&self) -> u64 {
         self.revision
     }
-
-    pub(super) fn published(&self) -> Result<()> {
-        self.leases
-            .send(LeaseState::Published)
-            .map_err(|_| Error::Down)
-    }
 }
 
 type Segment = (Outbound, Option<Dispatch>);
+
+/// What one handed stream's place in the listener's channel holds, charged
+/// to Streams while it is out.
+pub(crate) const HANDED_BYTES: usize = size_of::<(DestHash, Opened)>();
+
+/// The listener the pump hands accepted streams to.
+struct Handoff {
+    tx: mpsc::UnboundedSender<(DestHash, Opened)>,
+    handed: Arc<Handed>,
+    /// `HANDED_BYTES` for each stream out, settled at each turn.
+    charge: crate::budget::Storage,
+}
+
+/// Accepted streams waiting for the listener.
+trait Backlog {
+    fn waiting(&self) -> bool;
+    fn take(&mut self) -> Option<(DestHash, Opened)>;
+}
+
+impl Backlog for Streams {
+    fn waiting(&self) -> bool {
+        self.awaiting_accept()
+    }
+
+    fn take(&mut self) -> Option<(DestHash, Opened)> {
+        self.accept()
+    }
+}
+
+impl Handoff {
+    /// Hands waiting streams over while fewer than `share` are out and each
+    /// one's place is charged, then gives back what the listener took.
+    fn run(&mut self, budget: &Budget, share: usize, backlog: &mut impl Backlog) {
+        while backlog.waiting() && self.handed.may_hand(share) {
+            let want = (self.handed.count() + 1) * HANDED_BYTES;
+            if self.charge.settle(budget, Class::Streams, want).is_err() {
+                break;
+            }
+            let Some(peer) = backlog.take() else {
+                break;
+            };
+            self.handed.hand();
+            if self.tx.send(peer).is_err() {
+                self.handed.taken();
+                break;
+            }
+        }
+        // A smaller charge is never refused.
+        let _ = self
+            .charge
+            .settle(budget, Class::Streams, self.handed.count() * HANDED_BYTES);
+    }
+}
 type Segments = std::vec::IntoIter<Segment>;
 const CRYPTO_SCRATCH: usize = crate::budget::WORKER_SCRATCH;
-// Pump mailboxes and one blocked seal, lookup retry metadata, and the
-// driver's retained per-hop FIFO slots. Wire bytes have separate permits.
-pub(super) const PUMP_BYTES: usize = 64 * 1024
-    + 2 * (64 + MAX_QUANTITY as usize * size_of::<TunnelId>())
-    + PENDING * (2048 + FIFO_SLACK * size_of::<transport::Outgoing>());
+// What the pump holds from its start: the first block each mailbox
+// allocates when it is made, and the empty offer. A sealed packet waiting
+// for Links, the offers the transport publishes and the driver's per-hop
+// FIFO slots are charged as they are held. Wire bytes have their own
+// charges.
+pub(super) const PUMP_BYTES: usize =
+    mailbox_block::<Input>() + mailbox_block::<Out>() + 2 * size_of::<usize>() + size_of::<Offer>();
+
+// One block of a tokio mailbox: its header and its slots.
+pub(super) const fn mailbox_block<T>() -> usize {
+    let slots = if usize::BITS == 64 { 32 } else { 16 };
+    4 * size_of::<usize>() + slots * size_of::<T>()
+}
+
+/// What a published offer holds: the shared offer, its attached list,
+/// its ids and its grants.
+pub(super) const fn offer_bytes(ids: usize, grants: usize) -> usize {
+    4 * size_of::<usize>()
+        + size_of::<Offer>()
+        + 2 * ids * size_of::<TunnelId>()
+        + grants * size_of::<(TunnelId, u64)>()
+}
 
 struct Sealed {
     ready: Vec<Out>,
@@ -222,7 +285,7 @@ pub(super) struct Pump<E> {
     outbound: watch::Receiver<Arc<Offer>>,
     attached: Arc<[TunnelId]>,
     endpoint: Endpoint,
-    incoming: Option<mpsc::Sender<(DestHash, Opened)>>,
+    incoming: Option<Handoff>,
     listening: watch::Sender<bool>,
     // Every limit below is read from the address's share when work is
     // admitted, so a share that shrinks only refuses new work.
@@ -539,13 +602,11 @@ impl<E: Env + Sync> Pump<E> {
                 }
             }
         }
-        if let Some(incoming) = &self.incoming {
-            while let Ok(slot) = incoming.try_reserve() {
-                let Some(peer) = self.streams.accept() else {
-                    break;
-                };
-                slot.send(peer);
-            }
+        if let Some(out) = &mut self.incoming {
+            // Half the live share, read at each turn: a share that shrinks
+            // hands fewer over and takes back none.
+            let share = self.streams.limit().div_ceil(2);
+            out.run(&self.budget, share, &mut self.streams);
         }
     }
 
@@ -557,8 +618,12 @@ impl<E: Env + Sync> Pump<E> {
 
     async fn command(&mut self, cmd: Command, now: u32) -> Result<()> {
         match cmd {
-            Command::Listen { incoming, reply } => {
-                if self.incoming.as_ref().is_some_and(mpsc::Sender::is_closed) {
+            Command::Listen {
+                incoming,
+                handed,
+                reply,
+            } => {
+                if self.incoming.as_ref().is_some_and(|out| out.tx.is_closed()) {
                     self.close_listener()
                 }
                 let result = self
@@ -566,10 +631,14 @@ impl<E: Env + Sync> Pump<E> {
                     .listen(0)
                     .map_err(|_| Error::Listener(ListenerCause::ListenFailed));
                 if result.is_ok() {
-                    self.incoming = Some(incoming);
+                    self.incoming = Some(Handoff {
+                        tx: incoming,
+                        handed,
+                        charge: Default::default(),
+                    });
                     self.listening.send_replace(true);
                 }
-                let _ = reply.send(result);
+                let _ = reply.send(result.map(|()| self.streams.ready()));
             }
             Command::Connect {
                 peer,
@@ -854,14 +923,23 @@ impl<E: Env + Sync> Pump<E> {
     }
 
     async fn enqueue(&mut self, packet: Delivery) -> Result<()> {
-        let charge = self
-            .crypto
-            .as_ref()
-            .unwrap()
-            .budget
-            .wait_address_packet(packet.wire.len())
-            .await
-            .map_err(|_| Error::Busy)?;
+        let budget = &self.crypto.as_ref().unwrap().budget;
+        let len = packet.wire.len();
+        let charge = match budget.address_packet(len) {
+            Ok(charge) => charge,
+            Err(_) => {
+                // A sealed packet waits for Links bytes under a Control
+                // charge of its own size. Without one it is dropped as
+                // lost: stream retransmission resends it.
+                let Ok(_held) = budget.charge(Class::Control, len) else {
+                    return Ok(());
+                };
+                budget
+                    .wait_address_packet(len)
+                    .await
+                    .map_err(|_| Error::Busy)?
+            }
+        };
         self.output
             .send(Out::Packet(packet, charge))
             .await
@@ -1021,26 +1099,38 @@ impl<E: Env + Sync> Pump<E> {
                     // catches up, even if several sets arrived in the meantime.
                     self.renewal = Some(requested + Duration::from_secs(1));
                 } else if !self.leases.has_changed().map_err(|_| Error::Down)? {
+                    let signed = result.is_ok();
                     // Never substitute the previous signed record on failure.
                     self.output
                         .send(Out::Store(revision, result.ok()))
                         .await
                         .map_err(|_| Error::Down)?;
-                }
-            }
-            LeaseState::Published => {
-                if let Some(reply) = self.reply.take() {
-                    let crypto = self.crypto.as_ref().unwrap();
-                    if crypto.local.is_empty() {
-                        return Err(Error::Down);
+                    if signed {
+                        self.opened()?;
                     }
-                    reply
-                        .send(Ok(crypto.keys.destination.clone()))
-                        .map_err(|_| Error::Down)?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// The open is answered once a lease set exists and its first signed
+    /// store has gone to the transport, as Java's client returns once it
+    /// has signed and handed over its first lease set
+    /// (`I2PSessionImpl.connect`) and i2pd's destination is ready once it
+    /// holds one (`LeaseSetDestination::IsReady`). Neither waits for a
+    /// floodfill to acknowledge the store.
+    fn opened(&mut self) -> Result<()> {
+        let Some(reply) = self.reply.take() else {
+            return Ok(());
+        };
+        let crypto = self.crypto.as_ref().unwrap();
+        if crypto.local.is_empty() {
+            return Err(Error::Down);
+        }
+        reply
+            .send(Ok(crypto.keys.destination.clone()))
+            .map_err(|_| Error::Down)
     }
 
     async fn event(&mut self, event: Input) -> Result<()> {
@@ -1286,14 +1376,9 @@ impl<E: Env + Sync> Pump<E> {
                     self.observe_paths(true);
                 },
                 _=ready.notified()=>{},
-                _=async {
-                    if let Some(tx)=&self.incoming {
-                        let _=tx.reserve().await;
-                    }
-                }, if self.streams.awaiting_accept() && self.incoming.is_some()=>{},
                 id=std::future::poll_fn(|cx| Self::poll_gone(&mut self.gone, cx)), if !self.gone.is_empty()=>self.end(id),
                 _=timer(deadline,instant)=>{},
-                _=async{if let Some(tx)=&self.incoming{tx.closed().await}else{std::future::pending().await}}=>self.close_listener(),
+                _=async{if let Some(out)=&self.incoming{out.tx.closed().await}else{std::future::pending().await}}=>self.close_listener(),
             }
         }
     }

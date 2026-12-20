@@ -62,9 +62,37 @@ struct Control {
     members: Mutex<HashMap<DestHash, Member>>,
 }
 
+/// The caller's answer to an open, and the pump's. The pump answers once its
+/// first signed store has gone out; the caller is answered once this
+/// network has that record, so a peer opened after it always finds it.
+struct Opening {
+    caller: Option<oneshot::Sender<Result<Bytes>>>,
+    answer: oneshot::Receiver<Result<Bytes>>,
+    answered: Option<Result<Bytes>>,
+}
+
+impl Opening {
+    fn hand(&mut self, registered: bool) {
+        let ready = match &self.answered {
+            None => false,
+            Some(answer) => registered || answer.is_err(),
+        };
+        if let Some(caller) = self.caller.take_if(|_| ready) {
+            let _ = caller.send(self.answered.take().unwrap());
+        }
+    }
+}
+
 impl Control {
-    async fn forward(self: Arc<Self>, mut port: Port, mut end: watch::Receiver<u64>, id: u32) {
+    async fn forward(
+        self: Arc<Self>,
+        mut port: Port,
+        mut end: watch::Receiver<u64>,
+        id: u32,
+        mut opening: Opening,
+    ) {
         let hash = port.owner;
+        let mut registered = false;
         let mut lease = Lease {
             gateway: RouterHash::new(*hash.as_bytes()),
             tunnel: id,
@@ -78,6 +106,11 @@ impl Control {
         loop {
             let item = tokio::select! {
                 _=end.changed()=>break,
+                answer = &mut opening.answer, if opening.caller.is_some() && opening.answered.is_none() => {
+                    opening.answered = Some(answer.unwrap_or(Err(Error::Down)));
+                    opening.hand(registered);
+                    continue;
+                }
                 Some(reply) = renewals.recv(), if pending.is_none() => {
                     lease.tunnel += 100;
                     lease.expires = self.wall.load(Ordering::Relaxed) + 600;
@@ -101,9 +134,8 @@ impl Control {
                             renew: renew.clone(),
                         },
                     );
-                    if port.published().is_err() {
-                        break;
-                    }
+                    registered = true;
+                    opening.hand(registered);
                     if let Some(reply) = pending.take() {
                         let _ = reply.send(());
                     }
@@ -189,7 +221,7 @@ impl Network {
         let root = tokio::spawn(async move {
             let now = Instant::now();
             let mut sequence = 0u32;
-            while let Some(open) = requests.recv().await {
+            while let Some(mut open) = requests.recv().await {
                 state.asked.lock().unwrap().push(open.options);
                 let mut held = state.held.subscribe();
                 let _ = held.wait_for(|value| !*value).await;
@@ -199,6 +231,12 @@ impl Network {
                 }
                 sequence += 1;
                 let end = state.end.subscribe();
+                let (answer, answered) = oneshot::channel();
+                let mut opening = Opening {
+                    caller: Some(std::mem::replace(&mut open.reply, answer)),
+                    answer: answered,
+                    answered: None,
+                };
                 let Ok((pump, port)) = Pump::start(
                     open,
                     Clock(now, state.wall.clone()),
@@ -208,10 +246,15 @@ impl Network {
                 )
                 .await
                 else {
+                    // A start that fails answers the open itself.
+                    if let (Some(caller), Ok(answer)) = (opening.caller, opening.answer.try_recv())
+                    {
+                        let _ = caller.send(answer);
+                    }
                     continue;
                 };
                 tokio::spawn(pump.run_loopback());
-                tokio::spawn(state.clone().forward(port, end, sequence));
+                tokio::spawn(state.clone().forward(port, end, sequence, opening));
             }
         });
         Self {

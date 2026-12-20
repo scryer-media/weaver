@@ -14,17 +14,11 @@ const LIFETIME: Duration = Duration::from_secs(600);
 const BUILD_WINDOW: Duration = Duration::from_secs(14 * 60);
 /// 1 MiB per array: 524,288 keys at sixteen bits each.
 pub(crate) const ENDPOINT_WORDS: usize = 128 * 1024;
-/// What the own-endpoint filter charges: both arrays and the key.
+/// The most the own-endpoint filter holds: both arrays and the key.
 pub(crate) const ENDPOINT_BYTES: usize = ENDPOINT_WORDS * 16 + KEY_BYTES;
 /// What every filter holds besides its arrays: the key and the state
 /// around it.
 pub(crate) const KEY_BYTES: usize = 1024;
-
-/// What the build filter for `starts` admitted builds a second charges:
-/// its arrays and the key.
-pub(crate) const fn builds_bytes(starts: u64) -> usize {
-    build_words(starts) * 16 + KEY_BYTES
-}
 
 // Admission bounds the number of decrypted requests. Use 32 bits per
 // token, including refused builds while relaying is disabled.
@@ -191,11 +185,11 @@ struct Array {
     second: u64,
     in_second: u32,
     peak: u32,
-    _charge: Option<Charge>,
+    _charge: Charge,
 }
 
 impl Array {
-    fn new(bits: Box<[u64]>, now: Instant, charge: Option<Charge>) -> Self {
+    fn new(bits: Box<[u64]>, now: Instant, charge: Charge) -> Self {
         Self {
             bits,
             keys: 0,
@@ -254,8 +248,6 @@ impl Array {
 /// with at most MAX_ARRAYS held the bound is 2.3e-3, and in the usual
 /// two, 1.1e-3.
 struct Adaptive {
-    budget: Budget,
-    class: Class,
     bytes_per_second: Option<u64>,
 }
 
@@ -269,12 +261,12 @@ struct Sizing {
 }
 
 impl Adaptive {
-    fn sizing(&self) -> Sizing {
+    fn sizing(&self, budget: &Budget, class: Class) -> Sizing {
         // One IV and up to one complete message per ordinary 1 KiB packet.
         // Sixteen bits per insertion, per window. Reserve one extra second
         // for the two partial admission intervals straddling a rotation.
         let seconds = LIFETIME.as_secs() + 1;
-        let ceiling = self.budget.limit(self.class) as u64 / 3 / 4 / seconds;
+        let ceiling = budget.limit(class) as u64 / 3 / 4 / seconds;
         let rate = self
             .bytes_per_second
             .map_or(ceiling, |n| n.div_ceil(512).max(256))
@@ -289,9 +281,12 @@ const FLOOR_RATE: u64 = 64;
 const MAX_ARRAYS: usize = 4;
 
 pub(crate) struct Filter {
-    // Oldest first; the last takes new keys until it ends.
+    // Oldest first; the last takes new keys until it ends. Each is charged
+    // as it is allocated.
     arrays: Vec<Array>,
-    // The words of a fixed filter's arrays, charged up front in `_permit`.
+    budget: Budget,
+    class: Class,
+    // The words of a fixed filter's arrays.
     words: usize,
     window: Duration,
     per_second: Option<u32>,
@@ -305,14 +300,9 @@ impl Filter {
     pub(super) fn new(budget: &Budget, bytes_per_second: Option<u64>) -> Result<Self> {
         // The rate and array sizes follow the ceiling, read again at each
         // rotation.
-        let adaptive = Adaptive {
-            budget: budget.clone(),
-            class: Class::Relay,
-            bytes_per_second,
-        };
-        let rate = adaptive.sizing().rate;
-        let permit = budget.charge(Class::Relay, KEY_BYTES)?;
-        let mut filter = Self::with(permit, 0, LIFETIME, Some(rate as u32));
+        let adaptive = Adaptive { bytes_per_second };
+        let rate = adaptive.sizing(budget, Class::Relay).rate;
+        let mut filter = Self::with(budget, Class::Relay, 0, LIFETIME, Some(rate as u32))?;
         filter.adaptive = Some(adaptive);
         Ok(filter)
     }
@@ -326,25 +316,33 @@ impl Filter {
         class: Class,
     ) -> std::result::Result<Self, crate::budget::Error> {
         let rate = ENDPOINT_WORDS as u64 * 4 / (LIFETIME.as_secs() + 1);
-        let permit = budget.charge(class, ENDPOINT_BYTES)?;
-        Ok(Self::with(
-            permit,
-            ENDPOINT_WORDS,
-            LIFETIME,
-            Some(rate as u32),
-        ))
+        Self::with(budget, class, ENDPOINT_WORDS, LIFETIME, Some(rate as u32))
     }
 
     pub(in super::super) fn builds(budget: &Budget, class: Class, starts: u64) -> Result<Self> {
-        let permit = budget.charge(class, builds_bytes(starts))?;
-        Ok(Self::with(permit, build_words(starts), BUILD_WINDOW, None))
+        Ok(Self::with(
+            budget,
+            class,
+            build_words(starts),
+            BUILD_WINDOW,
+            None,
+        )?)
     }
 
-    // A fixed filter's two arrays are charged here and allocated as they
-    // are first used.
-    fn with(permit: Charge, words: usize, window: Duration, per_second: Option<u32>) -> Self {
-        Self {
+    // Only the key is charged here; each array is charged as it is
+    // allocated, and given back a window after it stopped taking keys.
+    fn with(
+        budget: &Budget,
+        class: Class,
+        words: usize,
+        window: Duration,
+        per_second: Option<u32>,
+    ) -> std::result::Result<Self, crate::budget::Error> {
+        let permit = budget.charge(class, KEY_BYTES)?;
+        Ok(Self {
             arrays: Vec::new(),
+            budget: budget.clone(),
+            class,
             words,
             window,
             per_second,
@@ -352,7 +350,7 @@ impl Filter {
             key: None,
             adaptive: None,
             _permit: permit,
-        }
+        })
     }
 
     pub(in super::super) fn build(&mut self, env: &mut impl Env, token: &[u8; 32]) -> Result<()> {
@@ -366,8 +364,7 @@ impl Filter {
     /// An endpoint filter that records nothing, as one past its capacity.
     #[cfg(test)]
     pub(crate) fn unrecording(budget: &Budget) -> Self {
-        let permit = budget.charge(Class::Control, 1024).unwrap();
-        Self::with(permit, 1, LIFETIME, Some(0))
+        Self::with(budget, Class::Control, 1, LIFETIME, Some(0)).unwrap()
     }
 
     /// Gives back every array whose keys are a window or more past their
@@ -451,7 +448,10 @@ impl Filter {
     /// ones or its class has no room even for the floor.
     fn start_array(&mut self, now: Instant) -> bool {
         let window = self.window;
-        let sizing = self.adaptive.as_ref().map(Adaptive::sizing);
+        let sizing = self
+            .adaptive
+            .as_ref()
+            .map(|a| a.sizing(&self.budget, self.class));
         let words = sizing.map_or(self.words, |sizing| self.next_words(sizing));
         let expired = |a: &Array| {
             let ended = a.ended.unwrap_or_else(|| now.min(a.started + window));
@@ -461,13 +461,30 @@ impl Filter {
         if self.adaptive.is_some() && live >= MAX_ARRAYS {
             return false;
         }
-        let charge = match &self.adaptive {
-            None => None,
-            Some(adaptive) => {
-                // Freed arrays go back first, so their bytes count.
-                self.arrays.retain(|a| a.ended.is_none() || !expired(a));
-                let fits = |w: usize| adaptive.budget.free(adaptive.class) >= w * 8;
-                let words = if fits(words) {
+        // A fixed filter ends its array whatever follows: with no room for
+        // the next, keys are refused rather than kept past the window. It
+        // reuses an expired array of its size, with its charge. Any other
+        // expired array goes back first, so its bytes count.
+        if self.adaptive.is_none() {
+            self.end_current(now);
+        }
+        let spare = match self.adaptive {
+            Some(_) => None,
+            None => self
+                .arrays
+                .iter()
+                .position(|a| a.ended.is_some() && expired(a) && a.bits.len() == words)
+                .map(|i| self.arrays.remove(i)),
+        };
+        self.arrays.retain(|a| a.ended.is_none() || !expired(a));
+        let array = match spare {
+            Some(mut array) => {
+                array.bits.fill(0);
+                Array::new(array.bits, now, array._charge)
+            }
+            None => {
+                let fits = |w: usize| self.budget.free(self.class) >= w * 8;
+                let words = if sizing.is_none() || fits(words) {
                     words
                 } else if let Some(sizing) = sizing
                     && fits(sizing.floor)
@@ -476,47 +493,28 @@ impl Filter {
                 } else {
                     return false;
                 };
-                if let Some(sizing) = sizing {
-                    self.per_second = Some(sizing.rate as u32);
-                }
-                match adaptive.budget.charge(adaptive.class, words * 8) {
-                    Ok(charge) => Some((charge, words)),
-                    Err(_) => return false,
-                }
+                let Ok(charge) = self.budget.charge(self.class, words * 8) else {
+                    return false;
+                };
+                Array::new(vec![0; words].into_boxed_slice(), now, charge)
             }
         };
+        if let Some(sizing) = sizing {
+            self.per_second = Some(sizing.rate as u32);
+        }
+        self.end_current(now);
+        self.arrays.retain(|a| !expired(a));
+        self.arrays.push(array);
+        true
+    }
+
+    // The array taking keys stops: at once, or a window after it started.
+    fn end_current(&mut self, now: Instant) {
         if let Some(current) = self.arrays.last_mut()
             && current.ended.is_none()
         {
-            current.ended = Some(now.min(current.started + window));
+            current.ended = Some(now.min(current.started + self.window));
         }
-        let mut spare = None;
-        let mut kept = Vec::with_capacity(self.arrays.len() + 1);
-        for array in self.arrays.drain(..) {
-            if expired(&array) {
-                spare = Some(array.bits);
-            } else {
-                kept.push(array);
-            }
-        }
-        let array = match charge {
-            Some((charge, words)) => {
-                Array::new(vec![0; words].into_boxed_slice(), now, Some(charge))
-            }
-            None => {
-                let bits = match spare {
-                    Some(mut bits) if bits.len() == words => {
-                        bits.fill(0);
-                        bits
-                    }
-                    _ => vec![0; words].into_boxed_slice(),
-                };
-                Array::new(bits, now, None)
-            }
-        };
-        kept.push(array);
-        self.arrays = kept;
-        true
     }
 
     fn check_at(
@@ -579,10 +577,7 @@ impl Filter {
     /// The bytes charged for the arrays held.
     #[cfg(test)]
     pub(crate) fn array_bytes(&self) -> usize {
-        self.arrays
-            .iter()
-            .filter_map(|a| a._charge.as_ref().map(Charge::bytes))
-            .sum()
+        self.arrays.iter().map(|a| a._charge.bytes()).sum()
     }
 
     /// The words of each array held, oldest first.
@@ -620,10 +615,76 @@ mod tests {
         let rate = endpoints.per_second.unwrap();
         assert_eq!(rate, 872);
         assert!(u64::from(rate) * 601 <= ENDPOINT_WORDS as u64 * 4);
-        assert_eq!(budget.used(Class::Control) - before, ENDPOINT_BYTES);
+        assert_eq!(budget.used(Class::Control) - before, KEY_BYTES);
         assert_eq!(budget.used(Class::Relay), 0);
         drop(endpoints);
         assert_eq!(budget.used(Class::Control), before);
+    }
+
+    fn body(n: u8) -> [u8; 1024] {
+        let mut body = [0; 1024];
+        body[0] = n;
+        body
+    }
+
+    // A fixed filter charges each array as its first key allocates it and
+    // gives it back a window after it stopped, so a quiet filter holds its
+    // key alone again. The arrays of both windows are its most.
+    #[test]
+    fn a_fixed_filter_charges_its_arrays_as_they_are_used_and_gives_them_back() {
+        let budget = Budget::new(64).unwrap();
+        let sim = Simulation::new(UNIX_EPOCH);
+        let mut env = sim.env(3);
+        let before = budget.used(Class::Control);
+        let mut endpoints = Filter::endpoints(&budget, Class::Control).unwrap();
+        let array = ENDPOINT_WORDS * 8;
+        assert_eq!(endpoints.next_release(), None);
+        endpoints.packet(&mut env, &body(1)).unwrap();
+        assert_eq!(budget.used(Class::Control) - before, KEY_BYTES + array);
+        assert_eq!(endpoints.array_bytes(), array);
+        sim.advance(LIFETIME);
+        endpoints.packet(&mut env, &body(2)).unwrap();
+        assert_eq!(budget.used(Class::Control) - before, ENDPOINT_BYTES);
+        assert_eq!(endpoints.packet(&mut env, &body(1)), Err(Error::Replay));
+        // The first array expires and is reused for the third window.
+        sim.advance(LIFETIME);
+        endpoints.packet(&mut env, &body(3)).unwrap();
+        assert_eq!(budget.used(Class::Control) - before, ENDPOINT_BYTES);
+        assert_eq!(endpoints.packet(&mut env, &body(2)), Err(Error::Replay));
+        let release = endpoints.next_release().unwrap();
+        assert_eq!(release, env.now() + LIFETIME);
+        endpoints.release(release);
+        assert_eq!(endpoints.array_bytes(), array);
+        let last = endpoints.next_release().unwrap();
+        endpoints.release(last);
+        assert_eq!(endpoints.next_release(), None);
+        assert_eq!(budget.used(Class::Control) - before, KEY_BYTES);
+        drop(endpoints);
+        assert_eq!(budget.used(Class::Control), before);
+    }
+
+    // With no room for its next array a fixed filter refuses keys rather
+    // than keep its array taking them past its window.
+    #[test]
+    fn a_fixed_filter_without_room_for_its_next_array_refuses_keys() {
+        let budget = Budget::new(64).unwrap();
+        let sim = Simulation::new(UNIX_EPOCH);
+        let mut env = sim.env(4);
+        let mut endpoints = Filter::endpoints(&budget, Class::Control).unwrap();
+        let free = budget.free(Class::Control);
+        let full = budget.charge(Class::Control, free).unwrap();
+        assert_eq!(endpoints.packet(&mut env, &body(1)), Err(Error::Full));
+        drop(full);
+        endpoints.packet(&mut env, &body(1)).unwrap();
+        let full = budget
+            .charge(Class::Control, budget.free(Class::Control))
+            .unwrap();
+        sim.advance(LIFETIME);
+        assert_eq!(endpoints.packet(&mut env, &body(2)), Err(Error::Full));
+        assert!(endpoints.arrays.iter().all(|a| a.ended.is_some()));
+        assert_eq!(endpoints.packet(&mut env, &body(1)), Err(Error::Replay));
+        drop(full);
+        endpoints.packet(&mut env, &body(2)).unwrap();
     }
 
     #[test]
@@ -699,7 +760,7 @@ mod tests {
         let mut env = sim.env(98);
         let mut small = Filter::new(&budget, Some(1024)).unwrap();
         let large = Filter::new(&budget, None).unwrap();
-        let max = |f: &Filter| f.adaptive.as_ref().unwrap().sizing().max;
+        let max = |f: &Filter| f.adaptive.as_ref().unwrap().sizing(&f.budget, f.class).max;
         assert!(max(&small) < max(&large));
         let rate = small.per_second.unwrap();
         for n in 0..rate {
@@ -771,7 +832,11 @@ mod tests {
         let mut filter = Filter::new(&budget, None).unwrap();
         // Idle, it holds the key's charge alone.
         assert_eq!(budget.used(Class::Relay) - before, 1024);
-        let Sizing { floor, max, .. } = filter.adaptive.as_ref().unwrap().sizing();
+        let Sizing { floor, max, .. } = filter
+            .adaptive
+            .as_ref()
+            .unwrap()
+            .sizing(&filter.budget, filter.class);
         assert_eq!(floor, 9_616);
         let start = env.now();
         filter
@@ -802,7 +867,11 @@ mod tests {
         let mut env = sim.env(101);
         let before = budget.used(Class::Relay);
         let mut filter = Filter::new(&budget, None).unwrap();
-        let Sizing { floor, max, .. } = filter.adaptive.as_ref().unwrap().sizing();
+        let Sizing { floor, max, .. } = filter
+            .adaptive
+            .as_ref()
+            .unwrap()
+            .sizing(&filter.budget, filter.class);
         record(&sim, &mut env, &mut filter, 0, floor as u32 * 4 + 1);
         assert_eq!(filter.sizes(), [floor, max]);
         // The busy array's window passes with one key a minute.

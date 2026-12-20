@@ -7,7 +7,6 @@
 
 use std::{
     collections::BTreeSet,
-    io,
     net::SocketAddr,
     sync::{
         Arc,
@@ -22,7 +21,7 @@ use weaver_i2p_proto::noise::X25519;
 
 use crate::{
     Capabilities, Env, Family, Generation, HISTORY_PAGE, Identity, IdentityError, Page, Prune,
-    ROUTER_INFO_MAX, RouterHash, RouterStore, UnixSeconds,
+    ROUTER_INFO_MAX, RouterHash, RouterStore, StoreFault, UnixSeconds,
     budget::{Budget, Charge, Class},
     directory::{self, Directory, MAX_AGE_SECS, Verified},
     worker::Workers,
@@ -130,7 +129,7 @@ pub enum Error {
     #[error("the saved identity cannot be read")]
     Unreadable,
     #[error("router storage failed")]
-    Store(io::ErrorKind),
+    Store(#[from] StoreFault),
     #[error("invalid storage page")]
     Page,
     #[error("the router or route changed")]
@@ -149,12 +148,6 @@ pub enum Error {
     Budget(#[from] crate::budget::Error),
     #[error(transparent)]
     Directory(#[from] directory::Error),
-}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Self::Store(error.kind())
-    }
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -264,7 +257,7 @@ impl Recovery {
         } else {
             self.0.store.load_identity().await.map_err(|e| match e {
                 IdentityError::Unreadable => Error::Unreadable,
-                IdentityError::Store(error) => error.into(),
+                IdentityError::Store(fault) => Error::Store(fault),
             })?
         };
         check(&caps, generation)?;
@@ -643,7 +636,8 @@ impl Running {
         } else {
             0
         };
-        let charge = budget.checkpoint(checkpoint_bytes(writes, deletes, slots, configured))?;
+        let bytes = checkpoint_bytes(writes, deletes, slots, configured);
+        let charge = budget.charge(Class::Control, bytes)?;
         let mut delta = dir.changes();
         delta.routers_removed.extend(&self.invalid);
         dir.profile_changes(&mut delta);

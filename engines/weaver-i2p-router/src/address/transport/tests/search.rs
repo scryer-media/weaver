@@ -183,6 +183,7 @@ impl Fixture {
         );
         let mut addr = requests.next(sim.env(128)).await.unwrap();
         let mut pool = Pool::new(RouterHash::new([1; 32]), generation, budget.clone(), 8).unwrap();
+        let control = budget.clone();
         let mut dir = Directory::new(budget).unwrap();
         for n in 8..11 {
             dir.direct(Hop::new(n).record).unwrap();
@@ -192,7 +193,14 @@ impl Fixture {
         let inbound = hop.establish(&mut pool, &mut env, owner, None);
         let outbound = hop.establish(&mut pool, &mut env, owner, Some(inbound));
         assert!(addr.attach(&pool, &env, &[outbound], &[inbound]).is_err());
+        assert_eq!(addr.offer.bytes(), 0);
+        let before = control.used(Class::Control);
         addr.attach(&pool, &env, &[inbound], &[outbound]).unwrap();
+        // The offer and the path lists are charged as they are published.
+        let grants = addr.port.outbound.borrow().grants.len();
+        let held = pump::offer_bytes(1, grants) + 2 * size_of::<TunnelId>();
+        assert_eq!(addr.offer.bytes(), held);
+        assert_eq!(control.used(Class::Control), before + held);
         let first = addr.next(&pool, &mut dir, &mut env).await.unwrap();
         assert!(matches!(first.delivery, Delivery::Router(_)));
         assert_eq!(addr.published.as_ref().unwrap().tokens.len(), PARALLEL);
@@ -1912,4 +1920,76 @@ async fn lease_changes_within_30_s_publish_twice_and_the_second_carries_the_newe
     };
     assert_eq!(revision, f.addr.port.revision());
     assert_eq!(f.addr.counts.lease_sets().publishes_sent, sent + 2);
+}
+
+// The open is answered once the first signed store has gone to a
+// floodfill, before any acknowledgement, as both reference routers do.
+#[tokio::test]
+async fn an_open_proceeds_once_the_first_store_is_sent_without_waiting_for_its_acknowledgement() {
+    let budget = Budget::new(64).unwrap();
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
+    let mut env = sim.env(71);
+    let generation = Generation(1);
+    let (_caps, caps) = watch::channel(Capabilities {
+        generation,
+        route: Some(RouteKey([3; 32])),
+        ipv4: None,
+        ipv6: None,
+    });
+    let (_running, running) = watch::channel(());
+    let workers = Arc::new(Workers::new(budget.clone()).unwrap());
+    let (router, mut requests) =
+        Requests::bind(budget.clone(), caps, generation, 2, workers, running).unwrap();
+    let shape = Shape {
+        quantity: 3,
+        length: 1,
+        variance: 0,
+    };
+    let mut opening = Box::pin(router.open_address(Options {
+        inbound: shape,
+        outbound: shape,
+    }));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(opening.as_mut().poll(&mut cx).is_pending());
+    let mut addr = requests.next(sim.env(128)).await.unwrap();
+    let mut pool = Pool::new(RouterHash::new([1; 32]), generation, budget.clone(), 8).unwrap();
+    let mut dir = Directory::new(budget).unwrap();
+    for n in 8..11 {
+        dir.direct(Hop::new(n).record).unwrap();
+    }
+    // No paths, so no lease set: the transport sends nothing and the open
+    // has nothing to be answered with.
+    assert!(addr.try_next(&pool, &mut dir, &mut env).unwrap().is_none());
+    assert_eq!(addr.port.revision(), 0);
+    assert!(opening.as_mut().poll(&mut cx).is_pending());
+    let mut hop = Hop::new(32);
+    let owner = addr.owner();
+    let inbound = hop.establish(&mut pool, &mut env, owner, None);
+    let outbound = hop.establish(&mut pool, &mut env, owner, Some(inbound));
+    addr.attach(&pool, &env, &[inbound], &[outbound]).unwrap();
+    let first = addr.next(&pool, &mut dir, &mut env).await.unwrap();
+    assert!(matches!(first.delivery, Delivery::Router(_)));
+    addr.events.flush(&env);
+    let lease_events: Vec<_> = (env.events().into_iter())
+        .filter_map(|event| match event {
+            crate::events::Event::Lease(lease) => Some(lease),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        lease_events[..],
+        [crate::events::LeaseSet::Published { .. }]
+    ));
+    // No DeliveryStatus has come back.
+    assert!(!addr.is_published());
+    assert!(addr.published.is_some());
+    let _address = tokio::select! {
+        result = &mut opening => result.unwrap(),
+        _ = addr.closed() => panic!("unexpected closure"),
+    };
+    addr.events.flush(&env);
+    assert!(!(env.events().into_iter()).any(|event| matches!(
+        event,
+        crate::events::Event::Lease(crate::events::LeaseSet::Confirmed { .. })
+    )));
 }

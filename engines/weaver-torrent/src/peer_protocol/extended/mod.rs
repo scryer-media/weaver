@@ -11,6 +11,7 @@ use crate::bencode::bencode_serialize_to_writer;
 use crate::buffers::ByteBuf;
 use crate::buffers::ByteBufT;
 use byteorder::{BE, WriteBytesExt};
+use i2p_dht::I2pDhtPorts;
 use i2p_pex::I2pPex;
 use serde_derive::Deserialize;
 use serde_derive::Serialize;
@@ -28,6 +29,7 @@ use self::{handshake::ExtendedHandshake, ut_metadata::UtMetadata};
 use super::MessageDeserializeError;
 
 pub mod handshake;
+pub mod i2p_dht;
 pub mod i2p_pex;
 pub mod ut_holepunch;
 pub mod ut_metadata;
@@ -46,6 +48,11 @@ pub const MY_EXTENDED_LT_DONTHAVE: u8 = 7;
 /// The id we name for i2p_pex, on an I2P link alone (libtorrent v2.1.2
 /// src/i2p_pex.cpp:34-38, `extension_index`).
 pub const MY_EXTENDED_I2P_PEX: u8 = 9;
+
+/// The id we name for i2p_dht, on an I2P link alone. Ours to choose (BEP
+/// 10): i2psnark and i2pd name 3 (ExtensionHandler.java:34; Torrents.h:111),
+/// our ut_metadata's.
+pub const MY_EXTENDED_I2P_DHT: u8 = 8;
 
 // An extension we do not speak has no entry in `m` (libtorrent
 // `bt_peer_connection::write_handshake` lists the loaded plugins only). An
@@ -89,6 +96,12 @@ pub struct PeerExtendedMessageIds {
         skip_serializing_if = "Option::is_none"
     )]
     pub i2p_pex: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "handshake::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub i2p_dht: Option<u8>,
 }
 
 impl PeerExtendedMessageIds {
@@ -100,6 +113,7 @@ impl PeerExtendedMessageIds {
             upload_only: Some(MY_EXTENDED_UPLOAD_ONLY),
             lt_donthave: Some(MY_EXTENDED_LT_DONTHAVE),
             i2p_pex: None,
+            i2p_dht: None,
         }
     }
 
@@ -108,6 +122,7 @@ impl PeerExtendedMessageIds {
         Self {
             ut_holepunch: Some(MY_EXTENDED_UT_HOLEPUNCH),
             i2p_pex: Some(MY_EXTENDED_I2P_PEX),
+            i2p_dht: Some(MY_EXTENDED_I2P_DHT),
             ..Self::my()
         }
     }
@@ -128,6 +143,7 @@ impl PeerExtendedMessageIds {
             upload_only: withdrawn(self.upload_only, earlier.upload_only),
             lt_donthave: withdrawn(self.lt_donthave, earlier.lt_donthave),
             i2p_pex: withdrawn(self.i2p_pex, earlier.i2p_pex),
+            i2p_dht: withdrawn(self.i2p_dht, earlier.i2p_dht),
         }
     }
 
@@ -140,6 +156,7 @@ impl PeerExtendedMessageIds {
             self.upload_only,
             self.lt_donthave,
             self.i2p_pex,
+            self.i2p_dht,
         ]
         .contains(&Some(id))
     }
@@ -166,6 +183,7 @@ impl PeerExtendedMessageIds {
             upload_only: take(self.upload_only, m.upload_only),
             lt_donthave: take(self.lt_donthave, m.lt_donthave),
             i2p_pex: take(self.i2p_pex, m.i2p_pex),
+            i2p_dht: take(self.i2p_dht, m.i2p_dht),
         }
     }
 }
@@ -178,6 +196,8 @@ pub enum ExtendedMessage<ByteBuf: ByteBufT> {
     UtHolepunch(UtHolepunch),
     /// An I2P peer exchange message (libtorrent v2.1.2 src/i2p_pex.cpp).
     I2pPex(I2pPex<ByteBuf>),
+    /// Where the sender's I2P DHT node takes queries; see [`i2p_dht`].
+    I2pDht(I2pDhtPorts),
     /// We only upload the torrent, or no longer only do: one byte, 1 or 0
     /// (libtorrent `bt_peer_connection::write_upload_only`).
     UploadOnly(bool),
@@ -233,6 +253,13 @@ impl<'a> ExtendedMessage<ByteBuf<'a>> {
                     .ok_or(SerializeError::NeedI2pPex)?;
                 out.write_u8(emsg_id)?;
                 bencode_serialize_to_writer(m, &mut out)?;
+            }
+            ExtendedMessage::I2pDht(ports) => {
+                let emsg_id = peer_extended_msg_ids()
+                    .i2p_dht
+                    .ok_or(SerializeError::NeedI2pDht)?;
+                out.write_u8(emsg_id)?;
+                ports.write(&mut out)?;
             }
             ExtendedMessage::UploadOnly(enabled) => {
                 let emsg_id = peer_extended_msg_ids()
@@ -321,6 +348,15 @@ impl<'a> ExtendedMessage<ByteBuf<'a>> {
                 Err(MessageDeserializeError::PexTooLarge(buf.len()))
             }
             MY_EXTENDED_I2P_PEX => Ok(ExtendedMessage::I2pPex(from_bytes_contig(&buf)?)),
+            // Its length is judged before it is read; one past it, or one
+            // that is not the dictionary, names no port (see `i2p_dht`).
+            MY_EXTENDED_I2P_DHT if buf.len() > i2p_dht::MAX_I2P_DHT_LEN => {
+                Ok(ExtendedMessage::I2pDht(I2pDhtPorts::default()))
+            }
+            MY_EXTENDED_I2P_DHT => Ok(ExtendedMessage::I2pDht(I2pDhtPorts::read(
+                buf.get_contiguous(buf.len())
+                    .ok_or(MessageDeserializeError::NeedContiguous)?,
+            ))),
             // One byte, nonzero when the peer only uploads; one of another
             // size is ignored (libtorrent `bt_peer_connection::on_extended`,
             // `upload_only_msg`, a packet of 3 bytes).
@@ -589,6 +625,7 @@ mod tests {
             upload_only: Some(3),
             lt_donthave: Some(7),
             i2p_pex: Some(9),
+            i2p_dht: Some(3),
         });
         assert_eq!(
             first,
@@ -597,6 +634,7 @@ mod tests {
                 upload_only: Some(3),
                 lt_donthave: Some(7),
                 i2p_pex: Some(9),
+                i2p_dht: Some(3),
                 ..Default::default()
             }
         );
@@ -604,6 +642,7 @@ mod tests {
             ut_metadata: Some(2),
             ut_pex: Some(9),
             lt_donthave: Some(0),
+            i2p_dht: Some(0),
             ..Default::default()
         });
         assert_eq!(

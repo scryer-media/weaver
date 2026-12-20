@@ -28,7 +28,7 @@ pub(crate) use data::Fragments;
 pub use session::{Event, Hub, Link};
 
 use crate::{
-    Datagrams, Env, Family, Generation, Outgoing, Received,
+    Datagrams, Env, Family, Generation, Outgoing, Received, RouteFault,
     budget::{Charge, Class},
     tcp::{self, Shared, Tcp},
 };
@@ -41,8 +41,8 @@ pub enum Error {
     Socket,
     #[error("SSU2 datagram send failed")]
     Send,
-    #[error("SSU2 route unavailable")]
-    Route,
+    #[error("SSU2 route unavailable: {0}")]
+    Route(#[from] RouteFault),
     #[error("unsupported SSU2 address")]
     Address,
     #[error("no usable SSU2 endpoint: {0}")]
@@ -80,7 +80,9 @@ impl Error {
     /// our Termination.
     fn termination(&self) -> Option<Termination> {
         match self {
-            Self::Socket | Self::Send | Self::Route | Self::Closed(Termination::Received) => None,
+            Self::Socket | Self::Send | Self::Route(_) | Self::Closed(Termination::Received) => {
+                None
+            }
             Self::Closed(_) => Some(Termination::Received),
             Self::Idle => Some(Termination::Idle),
             Self::Shutdown => Some(Termination::Shutdown),
@@ -111,9 +113,10 @@ const MAX: usize = 1500;
 /// What a bound socket holds from its start: its receive batch and its
 /// own state.
 pub(crate) const SOCKET_BYTES: usize = BATCH * MAX + 4096;
-/// What a family's session hub holds from its start; each link's indices
-/// are charged with its slot, `LINK_INDEX_BYTES` a link.
-pub(crate) const HUB_BYTES: usize = 512 * 1024;
+/// What a family's session hub holds from its start: its own state. Its
+/// tables and queues are charged each turn as they hold, and each link's
+/// indices with its slot, `LINK_INDEX_BYTES` a link.
+pub(crate) const HUB_BYTES: usize = size_of::<Hub>();
 const EMPTY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
 
 /// The smallest IP MTU SSU2 runs on, for both families. At it a payload is
@@ -273,7 +276,7 @@ impl Socket {
     pub async fn open(tcp: &Tcp, family: Family) -> Result<Option<Self>> {
         let shared = tcp.shared.clone();
         let route = &shared.route;
-        route.check().map_err(|_| Error::Route)?;
+        route.check()?;
         let Some(limit) = route
             .caps
             .borrow()
@@ -288,12 +291,10 @@ impl Socket {
             .try_acquire_owned()
             .map_err(|_| Error::Full)?;
         let charge = shared.budget.charge(Class::Links, SOCKET_BYTES)?;
-        let bound = route
-            .guard(async { Ok(tcp.net.udp(family).await?) })
-            .await
-            .map_err(|_| Error::Route)?;
-        let Some(item) = bound else { return Ok(None) };
-        let socket = route.take(item).map_err(|_| Error::Route)?;
+        let Some(item) = route.watch(tcp.net.udp(family)).await?? else {
+            return Ok(None);
+        };
+        let socket = route.take(item)?;
         Ok(Some(Self {
             socket: Some((socket, slot)),
             shared,
@@ -424,6 +425,9 @@ impl Socket {
                             meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
                             Ok(Ok(n))
                         }
+                        // The port broke its contract: nothing sent while
+                        // ready, or more than it was handed.
+                        Ok(_) => Err(Error::Send),
                         // One datagram too large for its path is that
                         // datagram's refusal, not the socket's end.
                         Err(error) => match Oversize::of(&error) {
@@ -432,9 +436,8 @@ impl Socket {
                                 oversized = Some(n);
                                 Ok(Ok(n + 1))
                             }
-                            _ => Err(tcp::Error::Address),
+                            Some(_) | None => Err(Error::Send),
                         },
-                        _ => Err(tcp::Error::Address),
                     })
                 })
                 .await?;
@@ -448,36 +451,38 @@ impl Socket {
             let mut iter = self.buffers.iter_mut();
             let mut slices: [&mut [u8]; BATCH] =
                 std::array::from_fn(|_| iter.next().unwrap().as_mut_slice());
-            let count = poll_fn(|cx| socket.poll_recv(cx, &mut slices, &mut self.info[..])).await?;
+            let count = poll_fn(|cx| socket.poll_recv(cx, &mut slices, &mut self.info[..]))
+                .await
+                .map_err(|_| Error::Socket)?;
             if !(1..=BATCH).contains(&count) {
-                return Err(tcp::Error::Closed);
+                return Err(Error::Socket);
             }
             Ok(Ready::Received(count))
         };
         let result = self
             .shared
             .route
-            .guard(async {
+            .watch(async {
                 tokio::select! {
                     sent = send, if !batch.is_empty() => sent,
                     received = read, if receive => received,
                 }
             })
             .await;
-        if result.is_ok() {
-            self.oversized = oversized;
-        }
-        result.map_err(|error| {
-            // The provider consumes destination refusals. An I/O error is
-            // final for this binding, including its family permit.
-            self.socket = None;
-            if self.shared.route.check().is_err() {
-                Error::Route
-            } else if matches!(error, tcp::Error::Address) {
-                Error::Send
-            } else {
-                Error::Socket
+        let error = match result {
+            Ok(Ok(ready)) => {
+                self.oversized = oversized;
+                return Ok(ready);
             }
+            Ok(Err(error)) => error,
+            Err(fault) => Error::Route(fault),
+        };
+        // The provider consumes destination refusals. An I/O error is
+        // final for this binding, including its family permit.
+        self.socket = None;
+        Err(match self.shared.route.check() {
+            Err(fault) => Error::Route(fault),
+            Ok(()) => error,
         })
     }
 }

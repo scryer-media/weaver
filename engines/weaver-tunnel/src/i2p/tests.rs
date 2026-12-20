@@ -790,8 +790,6 @@ fn replies_are_read_as_libtorrent_reads_them() {
     assert_eq!(reply.value(), Some("abc~-"));
     let quoted = Reply::parse("NAMING REPLY VALUE=\"a b\" RESULT=OK", ("NAMING", "REPLY")).unwrap();
     assert_eq!(quoted.value(), Some("a b"));
-    // A reply with no RESULT succeeds, as libtorrent's does.
-    assert!(Reply::parse("HELLO REPLY VERSION=3.1", ("HELLO", "REPLY")).is_ok());
     assert!(matches!(
         Reply::parse("HELLO REPLY RESULT=OK", ("STREAM", "STATUS")),
         Err(SamError::Malformed)
@@ -815,6 +813,52 @@ fn replies_are_read_as_libtorrent_reads_them() {
             Err(SamError::Refused(got)) => assert_eq!(got, expected, "{result}"),
             _ => panic!("{result} refused"),
         }
+    }
+}
+
+// Every reply the specification defines with a RESULT must carry exactly
+// one: a reply with none, or with a second, fails instead of passing for
+// OK, and a second fails even when the first refused.
+#[test]
+fn a_reply_carries_exactly_one_result() {
+    use super::sam::{Reply, SamError};
+    for (words, fields) in [
+        (("HELLO", "REPLY"), "VERSION=3.1"),
+        (("SESSION", "STATUS"), "DESTINATION=abc"),
+        (("STREAM", "STATUS"), "MESSAGE=\"a b\""),
+        (("NAMING", "REPLY"), "NAME=ME VALUE=abc"),
+    ] {
+        let kind = format!("{} {}", words.0, words.1);
+        let missing = format!("{kind} {fields}");
+        assert!(
+            matches!(Reply::parse(&missing, words), Err(SamError::NoResult)),
+            "{kind} without RESULT"
+        );
+        for twice in [
+            format!("{kind} RESULT=OK {fields} RESULT=OK"),
+            format!("{kind} RESULT=OK RESULT=I2P_ERROR {fields}"),
+            format!("{kind} RESULT=I2P_ERROR {fields} RESULT=OK"),
+        ] {
+            assert!(
+                matches!(Reply::parse(&twice, words), Err(SamError::SecondResult)),
+                "{twice}"
+            );
+        }
+        let present = format!("{kind} RESULT=OK {fields}");
+        assert!(Reply::parse(&present, words).is_ok(), "{kind} with RESULT");
+        let refused = format!("{kind} {fields} RESULT=I2P_ERROR");
+        assert!(
+            matches!(
+                Reply::parse(&refused, words),
+                Err(SamError::Refused(SamResult::I2pError))
+            ),
+            "{kind} refused"
+        );
+    }
+    // A STREAM STATUS where an accepted peer's line belongs is the bridge's
+    // failure, with or without its RESULT.
+    for line in ["STREAM STATUS", "STREAM STATUS RESULT=OK RESULT=OK"] {
+        assert!(super::sam::accepted_peer(line).is_err(), "{line}");
     }
 }
 
@@ -864,6 +908,16 @@ fn a_failed_open_names_the_bridges_cause() {
         ),
         (
             SamError::Malformed,
+            router(RouterFault::Protocol(Protocol::Malformed)),
+            false,
+        ),
+        (
+            SamError::NoResult,
+            router(RouterFault::Protocol(Protocol::Malformed)),
+            false,
+        ),
+        (
+            SamError::SecondResult,
             router(RouterFault::Protocol(Protocol::Malformed)),
             false,
         ),

@@ -27,12 +27,12 @@ pub(super) fn destination_text(address: &[u8]) -> String {
 }
 
 fn target(name: String, text: &str) -> io::Result<NameTarget> {
-    if names::normalize(&name).map_err(|_| invalid())? != name || text.len() != 44 {
-        return Err(invalid());
+    if names::normalize(&name).map_err(|_| refused())? != name || text.len() != 44 {
+        return Err(refused());
     }
     let mut hash = [0; 32];
-    if I2P.decode_slice(text, &mut hash).map_err(|_| invalid())? != hash.len() {
-        return Err(invalid());
+    if I2P.decode_slice(text, &mut hash).map_err(|_| refused())? != hash.len() {
+        return Err(refused());
     }
     Ok(NameTarget {
         name,
@@ -49,11 +49,11 @@ pub(super) fn read_target(row: &SqlRow) -> io::Result<NameTarget> {
 
 pub(super) fn decode(entry: NameTarget, destination: &str) -> io::Result<Name> {
     if !matches!(destination.len(), 516 | 524) {
-        return Err(invalid());
+        return Err(refused());
     }
-    let address = I2P.decode(destination).map_err(|_| invalid())?;
-    if names::destination(&address).map_err(|_| invalid())? != entry.hash {
-        return Err(invalid());
+    let address = I2P.decode(destination).map_err(|_| refused())?;
+    if names::destination(&address).map_err(|_| refused())? != entry.hash {
+        return Err(refused());
     }
     Ok(Name {
         name: entry.name,
@@ -87,7 +87,7 @@ impl Record {
 /// binds at most 192 arguments, below both engines' bind limits.
 pub async fn insert_page(conn: &mut SqlConn<'_>, page: Vec<Record>) -> SqlResult<()> {
     if page.is_empty() || page.len() > PAGE {
-        return Err(invalid().into());
+        return Err(refused().into());
     }
     let values = page
         .iter()

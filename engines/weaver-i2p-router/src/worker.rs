@@ -20,6 +20,13 @@ pub(crate) const DEFAULT_THREADS: u8 = 2;
 pub(crate) const MAX_THREADS: u8 = 8;
 const BACKLOG: usize = 16;
 const MAX_IN_FLIGHT: usize = BACKLOG + MAX_THREADS as usize;
+/// The most Control bytes one establishment step charges for its worker
+/// job (an SSU2 step; NTCP2 takes 8 KiB, a tunnel build 16 KiB).
+pub(crate) const STEP_BYTES: usize = 32 * 1024;
+/// What the worker jobs that may run at once can charge for establishment
+/// steps: a new handshake leaves this much of the Control class free, so a
+/// handshake already begun finds the bytes for its next step.
+pub(crate) const STEPS_BYTES: usize = MAX_IN_FLIGHT * STEP_BYTES;
 type Job = Box<dyn FnOnce() + Send>;
 type Result<T> = std::result::Result<T, Error>;
 

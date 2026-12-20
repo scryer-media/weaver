@@ -753,20 +753,37 @@ async fn owner_updates_both_transport_meters_and_advertised_tier() {
     ));
 }
 
+// New handshakes stop while what is left free covers every worker step
+// that may run at once, so each handshake already begun can take its next
+// step. Without the headroom the handshakes take the class and a begun
+// one's step is refused: it cannot complete.
 #[test]
-fn inbound_handshake_pressure_preserves_outbound_and_worker_capacity() {
-    let budget = Budget::new(64).unwrap();
+fn handshake_pressure_leaves_each_begun_handshake_its_next_step() {
+    use crate::worker::{STEP_BYTES, STEPS_BYTES};
+    let budget = Budget::configured(64).unwrap();
     let mut permits = Vec::new();
-    while let Ok(charge) = budget.handshake(64 * 1024, true) {
+    while let Ok(charge) = budget.handshake(64 * 1024) {
         permits.push(charge)
     }
     assert!(!permits.is_empty());
-    for _ in 0..8 {
-        permits.push(budget.handshake(64 * 1024, false).unwrap());
+    let free = budget.free(Class::Control);
+    assert!((STEPS_BYTES..STEPS_BYTES + 64 * 1024).contains(&free));
+    let steps: Vec<_> = (0..STEPS_BYTES / STEP_BYTES)
+        .map(|_| budget.charge(Class::Control, STEP_BYTES).unwrap())
+        .collect();
+    drop(steps);
+    // The same handshakes charged with no headroom, the last one smaller.
+    let mut taken = Vec::new();
+    while let Ok(charge) = budget.charge(Class::Control, 64 * 1024) {
+        taken.push(charge)
     }
-    assert!(budget.handshake(64 * 1024, false).is_err());
-    permits.push(budget.charge(Class::Control, 512 * 1024).unwrap());
-    drop(permits);
+    taken.push(
+        budget
+            .charge(Class::Control, budget.free(Class::Control))
+            .unwrap(),
+    );
+    assert!(budget.charge(Class::Control, STEP_BYTES).is_err());
+    drop((permits, taken));
     assert_eq!(budget.used(Class::Control), 0);
 }
 
@@ -1884,14 +1901,14 @@ const IDLE: [usize; 7] = {
             + tcp::CONTROL_BYTES
             + udp::HUB_BYTES
             + relay::CONTROL_BYTES
-            + relay::data::replay::ENDPOINT_BYTES
+            + relay::data::replay::KEY_BYTES
             + tunnels::INDEX_BYTES,
         udp::SOCKET_BYTES,
         0,
         0,
         0,
         directory::RESEED_BYTES + MIN_KNOWN * directory::ROW_BYTES,
-        relay::INDEX_BYTES + relay::data::replay::KEY_BYTES + relay::BUILDS_BYTES,
+        relay::INDEX_BYTES + 2 * relay::data::replay::KEY_BYTES,
     ]
 };
 

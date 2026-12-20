@@ -175,7 +175,7 @@ async fn prepared_intro_is_bounded_ordered_and_bound_to_its_record_and_route() {
             [intro()].into_iter(),
             Some(&prepared)
         ),
-        Err(Error::Route)
+        Err(Error::Route(_))
     ));
 }
 

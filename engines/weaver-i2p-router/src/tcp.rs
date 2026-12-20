@@ -18,9 +18,9 @@ pub use handshake::{Accepted, Entropy, Incoming};
 pub use link::Link;
 
 use crate::{
-    Capabilities, Env, Generation, ROUTER_INFO_MAX, RouteKey, Routed, RouterHash, RouterNet,
-    Stream,
-    budget::{Budget, Charge, Class},
+    Capabilities, Env, Generation, ROUTER_INFO_MAX, RouteFault, RouteKey, Routed, RouterHash,
+    RouterNet, Stream,
+    budget::{Budget, Charge, Class, Storage, grown_table, table_bytes},
     worker,
 };
 use bytes::Bytes;
@@ -41,8 +41,8 @@ type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error("invalid router limits")]
     Limits,
-    #[error("route unavailable or changed")]
-    Route,
+    #[error("route unavailable or changed: {0}")]
+    Route(#[from] RouteFault),
     #[error("no usable TCP address")]
     Address,
     #[error("invalid router record or signature")]
@@ -120,19 +120,21 @@ impl Route {
         self.retired.send_replace(true);
     }
 
-    pub(crate) fn check(&self) -> Result<()> {
+    /// [`RouteFault::Down`] once the route is retired or no longer the
+    /// one this was made on.
+    pub(crate) fn check(&self) -> std::result::Result<(), RouteFault> {
         if *self.retired.borrow()
             || !Capabilities::current(&self.caps, self.generation, Some(self.key))
         {
-            return Err(Error::Route);
+            return Err(RouteFault::Down);
         }
         Ok(())
     }
 
-    pub(crate) fn take<T>(&self, item: Routed<T>) -> Result<T> {
+    pub(crate) fn take<T>(&self, item: Routed<T>) -> std::result::Result<T, RouteFault> {
         self.check()?;
         if item.generation != self.generation {
-            return Err(Error::Route);
+            return Err(RouteFault::Down);
         }
         Ok(item.value)
     }
@@ -142,18 +144,27 @@ impl Route {
         job: impl Future<Output = std::result::Result<Routed<T>, worker::Error>>,
     ) -> Result<T> {
         let done = self.guard(async { Ok(job.await?) }).await?;
-        self.take(done)
+        Ok(self.take(done)?)
     }
 
     pub(crate) async fn guard<T>(&self, op: impl Future<Output = Result<T>>) -> Result<T> {
+        self.watch(op).await?
+    }
+
+    /// `op`'s answer, or [`RouteFault::Down`] when the route is retired or
+    /// changes first.
+    pub(crate) async fn watch<T>(
+        &self,
+        op: impl Future<Output = T>,
+    ) -> std::result::Result<T, RouteFault> {
         self.check()?;
         let mut watch = self.caps.clone();
         let mut retired = self.retired.subscribe();
         tokio::select! {
             biased;
-            _ = retired.wait_for(|closed| *closed) => Err(Error::Route),
-            _ = watch.wait_for(|c| !c.permits(self.generation, Some(self.key))) => Err(Error::Route),
-            result = op => {self.check()?; result}
+            _ = retired.wait_for(|closed| *closed) => Err(RouteFault::Down),
+            _ = watch.wait_for(|c| !c.permits(self.generation, Some(self.key))) => Err(RouteFault::Down),
+            result = op => {self.check()?; Ok(result)}
         }
     }
 }
@@ -180,8 +191,10 @@ pub(crate) struct Shared {
     pub(crate) transit: crate::relay::WireLimit,
 }
 
-/// What a transport holds from its start, whatever it later carries.
-pub(crate) const CONTROL_BYTES: usize = 384 * 1024;
+/// What a transport holds from its start: its own state and its signed
+/// record. Its replay sets are charged as they grow, and each inbound
+/// handshake's source entries ride on that handshake's charge.
+pub(crate) const CONTROL_BYTES: usize = size_of::<Tcp>() + size_of::<Shared>() + ROUTER_INFO_MAX;
 
 pub struct Tcp {
     pub(crate) shared: Arc<Shared>,
@@ -218,10 +231,47 @@ struct Admission {
     seen: HashSet<[u8; 32]>,
     previous: HashSet<[u8; 32]>,
     epoch: Option<Instant>,
+    // What the queues and sets above hold.
+    storage: Storage,
 }
 
 impl Admission {
-    fn inbound(&mut self, now: Instant) -> Result<()> {
+    fn bytes(&self) -> usize {
+        table_bytes::<[u8; 32]>(self.seen.capacity())
+            + table_bytes::<[u8; 32]>(self.previous.capacity())
+            + (self.inbound.capacity() + self.starts.capacity()) * size_of::<Instant>()
+    }
+
+    // Charges or gives back the difference between what is held and
+    // `want`, which is at least what the queues and sets hold.
+    fn settle(&mut self, budget: &Budget, want: usize) -> Result<()> {
+        self.storage
+            .settle(budget, Class::Control, want)
+            .map_err(|_| Error::Busy)
+    }
+
+    // Charges a queue's growth before it is allocated: a queue's first
+    // push takes four slots, and each later growth doubles it.
+    fn push(&mut self, budget: &Budget, now: Instant, inbound: bool) -> Result<()> {
+        let queue = if inbound {
+            &mut self.inbound
+        } else {
+            &mut self.starts
+        };
+        if queue.len() == queue.capacity() {
+            let grown = queue.capacity().max(4) * size_of::<Instant>();
+            self.settle(budget, self.bytes() + grown)?;
+        }
+        let queue = if inbound {
+            &mut self.inbound
+        } else {
+            &mut self.starts
+        };
+        queue.push_back(now);
+        self.settle(budget, self.bytes())
+    }
+
+    fn inbound(&mut self, budget: &Budget, now: Instant) -> Result<()> {
         while self
             .inbound
             .front()
@@ -232,11 +282,10 @@ impl Admission {
         if self.inbound.len() >= PER_SECOND / 2 {
             return Err(Error::Busy);
         }
-        self.start(now)?;
-        self.inbound.push_back(now);
-        Ok(())
+        self.start(budget, now)?;
+        self.push(budget, now, true)
     }
-    fn start(&mut self, now: Instant) -> Result<()> {
+    fn start(&mut self, budget: &Budget, now: Instant) -> Result<()> {
         while self
             .starts
             .front()
@@ -247,28 +296,79 @@ impl Admission {
         if self.starts.len() >= PER_SECOND {
             return Err(Error::Busy);
         }
-        self.starts.push_back(now);
-        Ok(())
+        self.push(budget, now, false)
     }
 
-    fn remember(&mut self, x: [u8; 32], now: Instant) -> Result<()> {
-        let elapsed = now.saturating_duration_since(*self.epoch.get_or_insert(now));
-        if elapsed >= WINDOW {
-            self.previous.clear();
-            if elapsed >= 2 * WINDOW {
-                self.seen.clear();
-            } else {
-                std::mem::swap(&mut self.seen, &mut self.previous);
-            }
-            self.epoch = Some(now);
+    // Starts a new window once one has passed since the last began, and
+    // gives back the sets that can no longer hold a live key: their
+    // tables go with them.
+    fn rotate(&mut self, now: Instant) {
+        let Some(epoch) = self.epoch else { return };
+        let elapsed = now.saturating_duration_since(epoch);
+        if elapsed < WINDOW {
+            return;
         }
+        self.previous = if elapsed >= 2 * WINDOW {
+            HashSet::new()
+        } else {
+            std::mem::take(&mut self.seen)
+        };
+        self.seen = HashSet::new();
+        self.epoch = (!self.previous.is_empty()).then_some(now);
+    }
+
+    fn remember(&mut self, budget: &Budget, x: [u8; 32], now: Instant) -> Result<()> {
+        self.rotate(now);
+        self.epoch.get_or_insert(now);
         if self.seen.len() >= REPLAYS {
             return Err(Error::Busy);
         }
-        if self.previous.contains(&x) || !self.seen.insert(x) {
+        if self.previous.contains(&x) || self.seen.contains(&x) {
             return Err(Error::Replay);
         }
-        Ok(())
+        if self.seen.len() == self.seen.capacity() {
+            let capacity = self.seen.capacity();
+            let grown = table_bytes::<[u8; 32]>(grown_table(capacity));
+            self.settle(
+                budget,
+                self.bytes() + grown - table_bytes::<[u8; 32]>(capacity),
+            )?;
+        }
+        self.seen.insert(x);
+        self.settle(budget, self.bytes())
+    }
+
+    /// When memory is next given back: a window after the current one
+    /// began, or a second after the last start once starts stop.
+    fn deadline(&self) -> Option<Instant> {
+        let last = [&self.inbound, &self.starts]
+            .into_iter()
+            .filter_map(|queue| queue.back())
+            .max()
+            .map(|&at| at + Duration::from_secs(1));
+        self.epoch
+            .map(|epoch| epoch + WINDOW)
+            .into_iter()
+            .chain(last)
+            .min()
+    }
+
+    /// Gives back what the queues and sets no longer need.
+    fn expire(&mut self, budget: &Budget, now: Instant) {
+        self.rotate(now);
+        for queue in [&mut self.inbound, &mut self.starts] {
+            while queue
+                .front()
+                .is_some_and(|&t| now.saturating_duration_since(t) >= Duration::from_secs(1))
+            {
+                queue.pop_front();
+            }
+            if queue.is_empty() {
+                queue.shrink_to_fit();
+            }
+        }
+        // Giving back never needs a new charge.
+        let _ = self.settle(budget, self.bytes());
     }
 }
 
@@ -385,6 +485,17 @@ impl Tcp {
         self.local.send_replace(signed);
     }
 
+    /// When the admission queues and replay sets next give memory back.
+    pub(crate) fn admission_deadline(&self) -> Option<Instant> {
+        self.admission.lock().ok()?.deadline()
+    }
+
+    pub(crate) fn expire_admission(&self, now: Instant) {
+        if let Ok(mut admission) = self.admission.lock() {
+            admission.expire(&self.shared.budget, now);
+        }
+    }
+
     pub(crate) fn next_accept(&self, now: Instant) -> Instant {
         let Ok(admission) = self.admission.lock() else {
             return now + Duration::from_secs(1);
@@ -442,12 +553,12 @@ impl Tcp {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Busy)?;
-        let charge = self.shared.budget.handshake(64 * 1024, inbound)?;
+        let charge = self.shared.budget.handshake(64 * 1024)?;
         let mut limiter = self.admission.lock().map_err(|_| Error::Worker)?;
         if inbound {
-            limiter.inbound(now)?
+            limiter.inbound(&self.shared.budget, now)?
         } else {
-            limiter.start(now)?
+            limiter.start(&self.shared.budget, now)?
         }
         Ok((slot, charge))
     }

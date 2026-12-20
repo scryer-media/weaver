@@ -3,11 +3,12 @@
 
 //! The starter files.
 
-use std::io;
-
 use bytes::Bytes;
 
-use super::{BoxFuture, net::Routed};
+use super::{
+    BoxFuture,
+    net::{RouteFault, Routed},
+};
 
 /// Fetches starter files from the sources the operator accepted.
 ///
@@ -70,7 +71,7 @@ pub enum BootstrapError {
     #[error("use a source and DNS profile that return addresses on an enabled IP family")]
     AddressFamily,
     #[error("the source could not be reached")]
-    Connect(#[source] io::Error),
+    Connect(#[source] ConnectFault),
     #[error("the source's certificate was refused")]
     Certificate,
     #[error("the source answered with status {0}")]
@@ -80,5 +81,54 @@ pub enum BootstrapError {
     #[error("the file is larger than the limit")]
     TooLarge,
     #[error("the file could not be read to its end")]
-    Read(#[source] io::Error),
+    Read(#[source] ReadFault),
+}
+
+/// Why a starter source was not reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConnectFault {
+    /// The route below the router opened no connection to the source.
+    #[error("the route to the source: {0}")]
+    Route(RouteFault),
+    /// The client asked for another host or port than the source's.
+    #[error("the connection named another host than the source")]
+    Unaccepted,
+    /// The source's name had no address this path approved.
+    #[error("the source's name had no approved address")]
+    Unpinned,
+    /// The request failed once it was handed to the client.
+    #[error("the request to the source failed")]
+    Sent,
+    /// The time ran out with the request out.
+    #[error("the source did not answer in time")]
+    TimedOut,
+    /// The source refused the connection.
+    #[error("the source refused the connection")]
+    Refused,
+    /// The source failed the request on a connection.
+    #[error("the source failed the request")]
+    Connection,
+}
+
+/// Why a starter file was not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReadFault {
+    /// The path names no regular file.
+    #[error("the starter file is not a regular file")]
+    NotAFile,
+    /// The file could not be opened or read.
+    #[error("the starter file could not be read")]
+    File,
+    /// The blocking reader stopped before it answered.
+    #[error("the starter file reader stopped")]
+    Worker,
+    /// No store holds uploaded files.
+    #[error("no store holds uploaded starter files")]
+    NoStore,
+    /// The store could not read the uploaded file.
+    #[error("the uploaded starter file could not be read from the store")]
+    Store,
+    /// The source's answer failed while its body was read.
+    #[error("the source's answer failed before its end")]
+    Body,
 }

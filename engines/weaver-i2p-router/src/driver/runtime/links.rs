@@ -313,7 +313,7 @@ impl Socket {
             if self
                 .port
                 .queue_tcp(&mut self.link, env.now())
-                .map_err(|_| LinkError::Route)?
+                .map_err(|_| LinkError::Route(crate::RouteFault::Down))?
             {
                 self.last = env.now();
             } else if env.now() >= self.ping {

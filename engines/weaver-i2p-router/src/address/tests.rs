@@ -87,17 +87,23 @@ async fn revocation_closes_listener_and_discards_already_accepted_stream() {
     });
     let address = address.unwrap();
     let (listener, incoming) = tokio::join!(address.listen(), async {
-        let Command::Listen { incoming, reply } = endpoint.commands.recv().await.unwrap() else {
+        let Command::Listen {
+            incoming,
+            handed,
+            reply,
+        } = endpoint.commands.recv().await.unwrap()
+        else {
             panic!()
         };
-        reply.send(Ok(())).unwrap();
+        reply.send(Ok(Arc::new(Notify::new()))).unwrap();
+        handed.hand();
         incoming
     });
     let mut listener = listener.unwrap();
     let (a, _b) = tokio::io::duplex(32);
     assert!(
         incoming
-            .try_send((
+            .send((
                 DestHash::new([2; 32]),
                 Opened {
                     stream: Box::new(a),
@@ -110,6 +116,54 @@ async fn revocation_closes_listener_and_discards_already_accepted_stream() {
     address.closed().await;
     assert!(matches!(listener.accept().await, Err(Error::Closed)));
     assert!(matches!(address.local(), Err(Error::Closed)));
+}
+
+// A listener that takes a stream from a pump waiting for room wakes it;
+// one that takes from a pump with room left does not.
+#[tokio::test]
+async fn a_listener_wakes_the_pump_only_when_it_waits_for_room() {
+    use futures::FutureExt;
+    let (_route, handle, mut requests) = channel();
+    let (address, mut endpoint) = tokio::join!(handle.open_address(Options::default()), async {
+        let open = requests.recv().await.unwrap();
+        open.reply.send(Ok(Bytes::from_static(&[0; 387]))).unwrap();
+        open.endpoint
+    });
+    let address = address.unwrap();
+    let ready = Arc::new(Notify::new());
+    let (listener, (incoming, handed)) = tokio::join!(address.listen(), async {
+        let Command::Listen {
+            incoming,
+            handed,
+            reply,
+        } = endpoint.commands.recv().await.unwrap()
+        else {
+            panic!()
+        };
+        reply.send(Ok(ready.clone())).unwrap();
+        (incoming, handed)
+    });
+    let mut listener = listener.unwrap();
+    let hand = |peer: u8| {
+        handed.hand();
+        let (stream, _) = tokio::io::duplex(8);
+        let opened = Opened {
+            stream: Box::new(stream),
+            read_mark: Default::default(),
+        };
+        assert!(incoming.send((DestHash::new([peer; 32]), opened)).is_ok());
+    };
+    assert!(handed.may_hand(2));
+    hand(1);
+    assert_eq!(listener.accept().await.unwrap().0, DestHash::new([1; 32]));
+    assert!(ready.notified().now_or_never().is_none());
+    hand(2);
+    hand(3);
+    assert!(!handed.may_hand(2));
+    assert_eq!(listener.accept().await.unwrap().0, DestHash::new([2; 32]));
+    assert!(ready.notified().now_or_never().is_some());
+    assert_eq!(handed.count(), 1);
+    assert!(handed.may_hand(2));
 }
 
 // The pump takes a dial after its caller sends it, and answers it with its

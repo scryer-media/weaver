@@ -100,10 +100,14 @@ pub enum UdpFault {
     /// sent.
     #[error("the system's random source failed")]
     Random,
-    /// No reply came in the announce's time, no place to wait for one came
-    /// free in it, or the connect it waited on failed.
+    /// No reply came in the announce's time, or the connect it waited on
+    /// failed.
     #[error("the tracker did not answer")]
     Unanswered,
+    /// As many requests as are kept waited for replies until the
+    /// announce's time ran out: nothing was sent.
+    #[error("no place to wait for a UDP tracker reply on I2P came free in time")]
+    NoPlace,
     /// The tracker's error reply, its text redacted.
     #[error("tracker returned failure: {0}")]
     Refused(String),
@@ -123,6 +127,7 @@ impl UdpFault {
             | Self::Busy
             | Self::Random
             | Self::Unanswered
+            | Self::NoPlace
             | Self::Refused(_)
             | Self::Unparsed => None,
         }
@@ -381,7 +386,7 @@ impl Shared {
             Ok(Ok(place)) => place,
             // The places are never closed; were they, none would come free.
             Ok(Err(_closed)) => return Err(UdpFault::Closed(None)),
-            Err(_elapsed) => return Err(UdpFault::Unanswered),
+            Err(_elapsed) => return Err(UdpFault::NoPlace),
         };
         let (reply, delivered) = oneshot::channel();
         let mut pending = self.pending.lock();

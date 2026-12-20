@@ -36,38 +36,13 @@ impl Fixture {
     }
 
     async fn with_budget(budget: Budget) -> Self {
-        let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
-        let (_caps, rx) = watch::channel(Capabilities {
-            generation: Generation(3),
-            route: Some(RouteKey([1; 32])),
-            ipv4: None,
-            ipv6: None,
-        });
-        let (router, mut opens) = RouterHandle::bind(budget.clone(), rx, Generation(3), 1).unwrap();
-        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
-        let mut opening = Box::pin(router.open_address(Options::default()));
-        assert!(
-            opening
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
-        let (mut pump, port) = Pump::start(
-            opens.recv().await.unwrap(),
-            sim.env(83),
-            &router,
-            workers,
-            Arc::default(),
-        )
-        .await
-        .unwrap();
+        let (mut pump, port, sim, _caps, opening) = Self::opening(budget.clone()).await;
         pump.crypto
             .as_mut()
             .unwrap()
             .publish(&lease(NOW + 600), NOW)
             .unwrap();
-        port.published().unwrap();
-        pump.apply_leases().await.unwrap();
+        pump.opened().unwrap();
         let _handle = opening.await.unwrap();
         Self {
             pump,
@@ -77,6 +52,46 @@ impl Fixture {
             _caps,
             _handle,
         }
+    }
+
+    /// A started pump whose open has not been answered.
+    async fn opening(
+        budget: Budget,
+    ) -> (
+        Pump<SimEnv>,
+        Port,
+        Simulation,
+        watch::Sender<Capabilities>,
+        Pin<Box<dyn Future<Output = Result<AddressHandle>>>>,
+    ) {
+        let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
+        let (_caps, rx) = watch::channel(Capabilities {
+            generation: Generation(3),
+            route: Some(RouteKey([1; 32])),
+            ipv4: None,
+            ipv6: None,
+        });
+        let (router, mut opens) = RouterHandle::bind(budget.clone(), rx, Generation(3), 1).unwrap();
+        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
+        let opener = router.clone();
+        let mut opening: Pin<Box<dyn Future<Output = Result<AddressHandle>>>> =
+            Box::pin(async move { opener.open_address(Options::default()).await });
+        assert!(
+            opening
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let (pump, port) = Pump::start(
+            opens.recv().await.unwrap(),
+            sim.env(83),
+            &router,
+            workers,
+            Arc::default(),
+        )
+        .await
+        .unwrap();
+        (pump, port, sim, _caps, opening)
     }
     async fn dial(&mut self, peer: DestHash) -> Caller {
         let (reply, rx) = oneshot::channel();
@@ -169,6 +184,33 @@ async fn unreadable_packets_never_count_as_stream_traffic() {
     assert_eq!(f.pump.counts.streams.read().received, 0);
     assert_eq!(f.port.received_bytes(), 0);
     assert_eq!(f.pump.counts.directory.read().received, 0);
+}
+
+#[tokio::test]
+async fn an_open_is_answered_once_its_first_signed_store_is_sent_and_never_before() {
+    let budget = Budget::new(64).unwrap();
+    let (mut pump, mut port, _sim, _caps, mut opening) = Fixture::opening(budget).await;
+    let mut cx = Context::from_waker(Waker::noop());
+    // No lease set yet: nothing to answer with.
+    pump.apply_leases().await.unwrap();
+    assert!(opening.as_mut().poll(&mut cx).is_pending());
+    // A set that cannot be signed stores nothing, so the open still waits.
+    port.renew(Vec::new()).unwrap();
+    pump.apply_leases().await.unwrap();
+    assert!(matches!(port.out.try_recv(), Ok(Out::Store(1, None))));
+    assert!(opening.as_mut().poll(&mut cx).is_pending());
+    assert!(pump.reply.is_some());
+    // The first signed store goes to the transport and the open is
+    // answered with it: no floodfill has acknowledged anything.
+    port.renew(lease(NOW + 600).to_vec()).unwrap();
+    pump.apply_leases().await.unwrap();
+    assert!(matches!(port.out.try_recv(), Ok(Out::Store(2, Some(_)))));
+    assert!(pump.reply.is_none());
+    let handle = opening.await.unwrap();
+    assert_eq!(
+        handle.local().unwrap().0,
+        &pump.crypto.as_ref().unwrap().keys.destination[..]
+    );
 }
 
 #[tokio::test]
@@ -364,9 +406,12 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
             expected.push((peer, item.0.data.clone(), receiver));
             items.push(item);
         }
-        // Filling the link frame pool must leave room for both forms of
-        // sealed output. Neither can consume the frame pool's last slot.
-        let frames = f.budget.general_limit(Class::Links) - f.budget.used(Class::Links);
+        // Both forms of sealed output charge the class only while the frames
+        // of one more largest packet stay free.
+        let frames = f.budget.general_limit(Class::Links)
+            - f.budget.used(Class::Links)
+            - crate::budget::PACKET_FRAMES
+            - 64 * 1024;
         let _full = f.budget.charge(Class::Links, frames).unwrap();
         let before = f.budget.used(Class::Links);
         if batch {
@@ -380,6 +425,7 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
             }
         }
         let charged = f.budget.used(Class::Links) - before;
+        assert!(f.budget.free(Class::Links) >= crate::budget::PACKET_FRAMES);
         let mut bytes = 0;
         let mut packets = Vec::new();
         for (peer, data, mut receiver) in expected {
@@ -408,6 +454,67 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
         }
         assert_eq!(charged, bytes);
         assert_eq!(f.budget.used(Class::Links), before);
+    }
+}
+
+// A sealed packet that finds Links short waits under a Control charge of
+// its own size, and is dropped as lost when Control cannot hold it either.
+#[tokio::test]
+async fn a_sealed_packet_waiting_for_links_is_charged_to_control() {
+    for control in [true, false] {
+        let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+        let keys = Keys::generate(&mut f.sim.env(311)).unwrap();
+        let wire = keys.sign(&lease(NOW + 600), NOW).unwrap();
+        let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+            .unwrap()
+            .verify(NOW)
+            .unwrap();
+        f.pump
+            .crypto
+            .as_mut()
+            .unwrap()
+            .cache
+            .insert(&f.budget, &record, NOW)
+            .unwrap();
+        let _caller = f.dial(keys.hash).await;
+        let (item, path) = f.pump.next_stream().await.unwrap().unwrap();
+        let links = f
+            .budget
+            .charge(Class::Links, f.budget.free(Class::Links))
+            .unwrap();
+        let held = (!control).then(|| {
+            f.budget
+                .charge(Class::Control, f.budget.free(Class::Control))
+                .unwrap()
+        });
+        let packet = Pump::seal(
+            f.pump.crypto.as_mut().unwrap(),
+            f.pump.env.as_mut().unwrap(),
+            NOW,
+            item.peer,
+            Some(item),
+            path,
+        )
+        .unwrap();
+        let len = packet.wire.len();
+        let idle = f.budget.used(Class::Control);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut send = Box::pin(f.pump.enqueue(packet));
+        let first = send.as_mut().poll(&mut cx);
+        if control {
+            assert!(first.is_pending());
+            assert_eq!(f.budget.used(Class::Control), idle + len);
+            drop(links);
+            send.await.unwrap();
+            assert_eq!(f.budget.used(Class::Control), idle);
+            assert!(matches!(f.port.out.try_recv(), Ok(Out::Packet(..))));
+        } else {
+            assert!(matches!(first, std::task::Poll::Ready(Ok(()))));
+            drop(send);
+            assert_eq!(f.budget.used(Class::Control), idle);
+            assert!(f.port.out.try_recv().is_err());
+            drop((links, held));
+        }
     }
 }
 
@@ -1313,4 +1420,108 @@ fn waiting_lookups_take_turns_across_callers() {
     while turns.pop().is_some() {}
     assert!(turns.queues.capacity() <= 16, "{}", turns.queues.capacity());
     assert!(turns.order.capacity() <= 16, "{}", turns.order.capacity());
+}
+
+impl Backlog for VecDeque<(DestHash, Opened)> {
+    fn waiting(&self) -> bool {
+        !self.is_empty()
+    }
+
+    fn take(&mut self) -> Option<(DestHash, Opened)> {
+        self.pop_front()
+    }
+}
+
+fn waiting(n: u8) -> VecDeque<(DestHash, Opened)> {
+    (0..n)
+        .map(|i| {
+            let (stream, _) = tokio::io::duplex(8);
+            let opened = Opened {
+                stream: Box::new(stream),
+                read_mark: Default::default(),
+            };
+            (DestHash::new([i; 32]), opened)
+        })
+        .collect()
+}
+
+fn handoff() -> (Handoff, mpsc::UnboundedReceiver<(DestHash, Opened)>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let out = Handoff {
+        tx,
+        handed: Arc::default(),
+        charge: Default::default(),
+    };
+    (out, rx)
+}
+
+// Half the share goes out; the rest stay in the backlog, and only what is
+// out is charged.
+#[test]
+fn a_listener_is_handed_its_share_and_the_rest_wait_in_the_backlog() {
+    let budget = Budget::new(64).unwrap();
+    let base = budget.used(Class::Streams);
+    let (mut out, mut rx) = handoff();
+    let mut backlog = waiting(5);
+    out.run(&budget, 2, &mut backlog);
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(backlog.len(), 3);
+    assert_eq!(out.handed.count(), 2);
+    assert_eq!(budget.used(Class::Streams), base + 2 * HANDED_BYTES);
+    // The peer's hash, the boxed stream and its read mark.
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(HANDED_BYTES, 56);
+    assert_eq!(rx.try_recv().unwrap().0, DestHash::new([0; 32]));
+    assert_eq!(rx.try_recv().unwrap().0, DestHash::new([1; 32]));
+    assert!(rx.try_recv().is_err());
+}
+
+// What the listener took is given back at the next turn, and all of it
+// when the listener goes, with the streams it had not taken.
+#[test]
+fn handed_bytes_are_given_back_as_the_listener_takes_them() {
+    let budget = Budget::new(64).unwrap();
+    let base = budget.used(Class::Streams);
+    let (mut out, mut rx) = handoff();
+    let mut backlog = waiting(3);
+    out.run(&budget, 2, &mut backlog);
+    rx.try_recv().unwrap();
+    out.handed.taken();
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(out.handed.count(), 2);
+    assert!(backlog.is_empty());
+    rx.try_recv().unwrap();
+    out.handed.taken();
+    rx.try_recv().unwrap();
+    out.handed.taken();
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(budget.used(Class::Streams), base);
+    let mut backlog = waiting(2);
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(budget.used(Class::Streams), base + 2 * HANDED_BYTES);
+    drop(rx);
+    out.run(&budget, 2, &mut backlog);
+    drop(out);
+    assert_eq!(budget.used(Class::Streams), base);
+}
+
+// With no room in Streams for its place, a stream stays in the backlog
+// uncounted, and goes once the room is back.
+#[test]
+fn a_stream_whose_place_is_refused_waits_in_the_backlog() {
+    let budget = Budget::new(64).unwrap();
+    let (mut out, mut rx) = handoff();
+    let mut backlog = waiting(1);
+    let full = budget
+        .charge(Class::Streams, budget.free(Class::Streams))
+        .unwrap();
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(backlog.len(), 1);
+    assert_eq!(out.handed.count(), 0);
+    assert!(rx.try_recv().is_err());
+    drop(full);
+    out.run(&budget, 2, &mut backlog);
+    assert!(backlog.is_empty());
+    assert_eq!(out.handed.count(), 1);
+    assert!(rx.try_recv().is_ok());
 }

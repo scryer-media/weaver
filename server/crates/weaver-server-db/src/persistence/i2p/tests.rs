@@ -121,7 +121,7 @@ async fn check_identity(s: &SqlRouterStore) {
     let mut oversized = id.clone();
     oversized.keys.push(1);
     let refused = s.commit_identity(&oversized).await.unwrap_err();
-    assert_eq!(StoreFault::of(&refused), Some(StoreFault::Invalid));
+    assert_eq!(refused, StoreFault::Invalid);
     assert_eq!(refused.to_string(), "the I2P router state is invalid");
     assert!(s.load_identity().await.unwrap().as_ref() == Some(&id));
     Sql::execute(
@@ -142,13 +142,10 @@ async fn check_identity(s: &SqlRouterStore) {
         ..Delta::default()
     });
     s.reset_identity().await.unwrap();
-    assert_eq!(
-        StoreFault::of(&queued.await.unwrap_err()),
-        Some(StoreFault::Reset)
-    );
+    assert_eq!(queued.await.unwrap_err(), StoreFault::Reset);
     assert!(matches!(
         view.load_identity().await,
-        Err(IdentityError::Store(error)) if StoreFault::of(&error) == Some(StoreFault::Reset)
+        Err(IdentityError::Store(StoreFault::Reset))
     ));
     save.await.unwrap();
     assert!(s.load_identity().await.unwrap().is_none());

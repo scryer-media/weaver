@@ -3973,10 +3973,13 @@ impl TrackerProtocol for UdpTracker {
                 UdpFault::Refused(_) => Some(TrackerResult::Refused),
                 UdpFault::Unparsed => Some(TrackerResult::BadReply),
                 UdpFault::Unanswered => Some(TrackerResult::Timeout),
+                // Nothing was sent: the tracker was not slow, the session's
+                // own requests were at their bound, as with `Busy`.
                 UdpFault::Bind(_)
                 | UdpFault::Send(_)
                 | UdpFault::Closed(_)
                 | UdpFault::Busy
+                | UdpFault::NoPlace
                 | UdpFault::Random => None,
             };
         }

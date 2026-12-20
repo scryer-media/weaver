@@ -8,6 +8,7 @@ mod admission;
 mod cancels;
 mod discovery;
 mod disk_jobs;
+mod i2p_dht;
 mod i2p_links;
 mod i2p_pex;
 mod lifecycle;
@@ -315,6 +316,8 @@ impl Harness {
             sent_dht_port: AtomicBool::new(false),
             let_go_in_upload_mode: AtomicU64::new(0),
             pex_started: AtomicBool::new(false),
+            heard_i2p_dht: AtomicBool::new(false),
+            sent_i2p_dht_port: AtomicBool::new(false),
             flow_control: Mutex::new(PeerFlowControl::new(self.live.max_request_window())),
             state: self.live.clone(),
             tx,

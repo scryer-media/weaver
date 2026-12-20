@@ -55,7 +55,7 @@ impl NodeId {
         let [high, low] = port.get().to_be_bytes();
         id[4] ^= high;
         id[5] ^= low;
-        random(&mut id[6..]).map_err(|_| RandomFailed)?;
+        super::draw::fill(random, &mut id[6..])?;
         Ok(Self(id))
     }
 
@@ -135,5 +135,29 @@ impl CompactNode {
         out.extend_from_slice(&self.id.0);
         out.extend_from_slice(self.hash.as_bytes());
         out.extend_from_slice(&self.port.get().to_be_bytes());
+    }
+}
+
+/// Nodes for tests, their ids binding their destinations.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// The node holding `id` at `port`; its destination hash is the one
+    /// the id binds, the rest of it `fill`.
+    pub(crate) fn node_with_id(id: [u8; ID_LEN], port: u16, fill: u8) -> CompactNode {
+        let port = QueryPort::new(port).unwrap();
+        let mut hash = [fill; 32];
+        hash[..4].copy_from_slice(&id[..4]);
+        let [high, low] = port.get().to_be_bytes();
+        hash[4] = id[4] ^ high;
+        hash[5] = id[5] ^ low;
+        let node = CompactNode {
+            id: NodeId(id),
+            hash: DestHash::new(hash),
+            port,
+        };
+        assert!(node.id.binds(&node.hash, node.port));
+        node
     }
 }

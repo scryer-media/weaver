@@ -68,13 +68,13 @@ fn number<T: TryFrom<i64>>(row: &SqlRow, column: &str) -> io::Result<T> {
     row.i64(column)
         .map_err(storage)?
         .try_into()
-        .map_err(|_| invalid())
+        .map_err(|_| refused())
 }
 
 fn optional<T: TryFrom<i64>>(row: &SqlRow, column: &str) -> io::Result<Option<T>> {
     row.opt_i64(column)
         .map_err(storage)?
-        .map(|n| n.try_into().map_err(|_| invalid()))
+        .map(|n| n.try_into().map_err(|_| refused()))
         .transpose()
 }
 
@@ -82,7 +82,7 @@ fn flag(row: &SqlRow, column: &str) -> io::Result<bool> {
     match row.i32(column).map_err(storage)? {
         0 => Ok(false),
         1 => Ok(true),
-        _ => Err(invalid()),
+        _ => Err(refused()),
     }
 }
 
@@ -101,7 +101,7 @@ impl Settings {
         };
         let mib = number(&row, "memory_mib")?;
         if !weaver_i2p_router::budget::valid_memory_mib(mib) {
-            return Err(invalid());
+            return Err(refused());
         }
         Ok(I2pMemory::Manual(mib))
     }
@@ -134,11 +134,11 @@ impl Settings {
             // A dormant value from a wider host must fit the stored range.
             // Validate the active budget on a copy so unrelated edits keep it.
             if !(64..=4096).contains(&router.memory_mib) {
-                return Err(invalid());
+                return Err(refused());
             }
             router.memory_mib = I2pAllowance::default().memory_mib;
         }
-        router.validate().map_err(|_| invalid())?;
+        router.validate().map_err(|_| refused())?;
         if self.listen_port.is_some_and(|port| port < 1024)
             || self.public_endpoint.is_some_and(|(_, addr)| {
                 addr.port() < 1024
@@ -157,7 +157,7 @@ impl Settings {
                 .relay
                 .is_some_and(|r| !r.stop_after.subsec_nanos().is_multiple_of(1_000_000))
         {
-            return Err(invalid());
+            return Err(refused());
         }
         Ok(())
     }
@@ -168,7 +168,7 @@ impl Settings {
                 family: match row.i64("relay_family").map_err(storage)? {
                     4 => Family::V4,
                     6 => Family::V6,
-                    _ => return Err(invalid()),
+                    _ => return Err(refused()),
                 },
                 share_percent: number(&row, "relay_share_percent")?,
                 max_tunnels: number(&row, "relay_max_tunnels")?,
@@ -205,7 +205,7 @@ impl Settings {
                 0 => Reachability::Auto,
                 1 => Reachability::Published,
                 2 => Reachability::Firewalled,
-                _ => return Err(invalid()),
+                _ => return Err(refused()),
             },
             listen_port: optional(&row, "listen_port")?,
             public_endpoint: match (
@@ -214,10 +214,10 @@ impl Settings {
             ) {
                 (None, None) => None,
                 (Some(route), Some(address)) => Some((
-                    RouteKey(route.try_into().map_err(|_| invalid())?),
-                    address.parse().map_err(|_| invalid())?,
+                    RouteKey(route.try_into().map_err(|_| refused())?),
+                    address.parse().map_err(|_| refused())?,
                 )),
-                _ => return Err(invalid()),
+                _ => return Err(refused()),
             },
             dns_profile_id: optional(&row, "dns_profile_id")?,
         };

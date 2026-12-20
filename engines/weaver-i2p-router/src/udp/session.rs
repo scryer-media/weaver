@@ -2,7 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::{record::Endpoint, *};
-use crate::{RouterHash, directory::Verified, worker::Workers};
+use crate::{
+    RouterHash,
+    budget::{Shrink, Storage},
+    directory::Verified,
+    worker::Workers,
+};
 use bytes::Bytes;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -111,7 +116,7 @@ impl Link {
         priority: crate::relay::Priority,
         reserved: Option<&mut Charge>,
     ) -> Result<()> {
-        self.shared.route.check().map_err(|_| Error::Route)?;
+        self.shared.route.check()?;
         self.data
             .queue_frame(bytes, priority, env.now(), wall(env)?, reserved)?;
         Ok(())
@@ -322,6 +327,11 @@ pub struct Hub {
     inbox: VecDeque<Wire>,
     jobs: HashMap<SocketAddr, establish::Job>,
     _charge: Charge,
+    // What the admission tables, held tokens and queues hold, settled
+    // each turn.
+    storage: Storage,
+    // When the next held token stops being usable.
+    held_until: Option<Instant>,
 }
 
 struct Core {
@@ -345,6 +355,9 @@ struct Core {
     held: tokens::Held,
     accept: bool,
     probes: bool,
+    // The class could not cover what the hub held at its last turn: no
+    // new handshake begins until it can.
+    short: bool,
 }
 
 impl Hub {
@@ -397,6 +410,7 @@ impl Hub {
             held: Default::default(),
             accept: false,
             probes: false,
+            short: false,
         };
         Ok(Some(Self {
             socket,
@@ -405,6 +419,8 @@ impl Hub {
             inbox: VecDeque::new(),
             jobs: HashMap::new(),
             _charge: charge,
+            storage: Storage::default(),
+            held_until: None,
         }))
     }
     pub(crate) fn family(&self) -> Family {
@@ -414,7 +430,7 @@ impl Hub {
         self.socket.generation()
     }
     pub(super) fn check_route(&self) -> Result<()> {
-        self.core.shared.route.check().map_err(|_| Error::Route)?;
+        self.core.shared.route.check()?;
         self.socket.socket.as_ref().map(|_| ()).ok_or(Error::Socket)
     }
     pub fn discarded_bytes(&self) -> u64 {
@@ -503,7 +519,51 @@ impl Hub {
             .map(|x| x.0)
             .into_iter()
             .chain(self.core.retry.first().map(|x| x.0))
+            .chain(self.core.admission.next_expiry())
+            .chain(self.held_until)
             .min()
+    }
+
+    /// Heap bytes the admission tables, held tokens and queues hold. The
+    /// link and flight indices are charged with each slot.
+    fn held_bytes(&self) -> usize {
+        let payloads = self.inbox.iter().map(|(_, wire)| wire.len()).sum::<usize>()
+            + self.core.out.iter().map(|d| d.bytes.len()).sum::<usize>();
+        self.core.admission.bytes()
+            + self.core.held.bytes()
+            + self.inbox.capacity() * size_of::<Wire>()
+            + self.core.out.capacity() * size_of::<Datagram>()
+            + self.core.events.capacity() * size_of::<Event>()
+            + payloads
+    }
+
+    /// Forgets what expired, gives spare room back to the host, and
+    /// settles the hub's charge to what it holds. While the class cannot
+    /// cover it, no new handshake begins.
+    fn upkeep(&mut self, env: &impl Env, now: Instant) {
+        let core = &mut self.core;
+        core.admission.expire(now);
+        match establish::seconds(env) {
+            Ok(sec) => {
+                core.held.expire(sec);
+                self.held_until = core
+                    .held
+                    .next_expiry()
+                    .map(|until| now + Duration::from_secs(u64::from(until.saturating_sub(sec))));
+            }
+            Err(_) => self.held_until = None,
+        }
+        core.links.shrink();
+        core.peers.shrink();
+        core.flights.shrink();
+        core.pending.shrink();
+        core.out.shrink();
+        core.events.shrink();
+        self.inbox.shrink();
+        self.jobs.shrink();
+        let want = self.held_bytes();
+        let budget = &self.core.shared.budget;
+        self.core.short = self.storage.settle(budget, Class::Control, want).is_err();
     }
 
     pub fn id(&self, peer: RouterHash) -> Option<u64> {
@@ -613,6 +673,7 @@ impl Hub {
             self.check_route()?;
             let now = env.now();
             self.core.admission.minter.rotate(env, now);
+            self.upkeep(env, now);
             for _ in 0..4 {
                 if !self.core.events.is_empty() {
                     break;
@@ -762,7 +823,8 @@ fn admit(
     if !gates.open(lane) || (shared && !core.admission.handshakes.room(addr.ip(), now)) {
         return None;
     }
-    let fresh = !core.flights.contains_key(&addr)
+    let fresh = !core.short
+        && !core.flights.contains_key(&addr)
         && (core.accept || core.probes || core.admission.granted(addr, now))
         && ((core.probes
             && id >> 32 == u64::from(id as u32)

@@ -35,7 +35,8 @@ use weaver_server_core::proxies::{
 };
 use weaver_server_db::persistence::i2p as store;
 
-fn unavailable(_: io::Error) -> async_graphql::Error {
+// A store fault or a list's I/O error: either way the storage did not answer.
+fn unavailable<E>(_: E) -> async_graphql::Error {
     graphql_error("I2P_STORAGE", "I2P router storage is unavailable.")
 }
 

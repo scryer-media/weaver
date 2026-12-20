@@ -18,6 +18,7 @@ pub use sources::{
     Bootstrap, CheckedName, ListChange, ListNameChange, Name, NameOrigin, NameRefusal, NameTarget,
     Signer, SignerFields, SignerView, Source, SourceKind, canonical,
 };
+pub use weaver_i2p_router::StoreFault;
 
 use super::{
     StateError,
@@ -52,53 +53,8 @@ struct Writer {
     revision: AtomicU64,
 }
 
-/// Why the router store failed, by cause. The router's port takes an I/O
-/// error: this rides inside one, so no cause travels as text. What it says
-/// names no SQL value, URL or key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum StoreFault {
-    /// The identity was reset after this view of the store was made.
-    #[error("the I2P identity was reset")]
-    Reset,
-    /// The instance has no persistent key: none, or one that lives only for
-    /// this run.
-    #[error("the I2P router needs a persistent instance key")]
-    EphemeralKey,
-    /// A value to save, or a saved row, is not valid router state.
-    #[error("the I2P router state is invalid")]
-    Invalid,
-    /// The database did not answer or refused the statement.
-    #[error("the I2P router storage is unavailable")]
-    Unavailable,
-    /// The identity's keys could not be sealed with the instance key.
-    #[error("the I2P identity could not be sealed")]
-    Seal,
-}
-
-impl StoreFault {
-    /// The fault an I/O error from this store carries, if any.
-    pub fn of(error: &io::Error) -> Option<Self> {
-        error.get_ref()?.downcast_ref::<Self>().copied()
-    }
-
-    fn kind(self) -> io::ErrorKind {
-        match self {
-            Self::Invalid => io::ErrorKind::InvalidData,
-            Self::Reset | Self::EphemeralKey | Self::Unavailable | Self::Seal => {
-                io::ErrorKind::Other
-            }
-        }
-    }
-}
-
-impl From<StoreFault> for io::Error {
-    fn from(fault: StoreFault) -> Self {
-        io::Error::new(fault.kind(), fault)
-    }
-}
-
-fn invalid() -> io::Error {
-    StoreFault::Invalid.into()
+fn invalid() -> StoreFault {
+    StoreFault::Invalid
 }
 
 // A database error may include SQL values or a rejected URL: none of it is
@@ -107,19 +63,25 @@ fn unavailable(_: StateError) -> StoreFault {
     StoreFault::Unavailable
 }
 
-fn storage(error: StateError) -> io::Error {
-    unavailable(error).into()
+// The lists, names and settings answer with an I/O error by kind alone; no
+// cause rides in it.
+fn refused() -> io::Error {
+    io::ErrorKind::InvalidData.into()
 }
 
-fn seconds(time: UnixSeconds) -> io::Result<i64> {
+fn storage(_: StateError) -> io::Error {
+    io::ErrorKind::Other.into()
+}
+
+fn seconds(time: UnixSeconds) -> Result<i64, StoreFault> {
     time.0.try_into().map_err(|_| invalid())
 }
 
 fn page_size(limit: usize) -> io::Result<usize> {
-    bounded_page_size(limit, 64)
+    bounded_page_size(limit, 64).map_err(|_| refused())
 }
 
-fn bounded_page_size(limit: usize, maximum: usize) -> io::Result<usize> {
+fn bounded_page_size(limit: usize, maximum: usize) -> Result<usize, StoreFault> {
     if limit == 0 {
         return Err(invalid());
     }
@@ -182,18 +144,21 @@ impl RouterStore for SqlRouterStore {
             // A view created during reset must wait for the durable delete.
             let _guard = self.writer.gate.lock().await;
             if !self.current(generation) {
-                return Err(io::Error::from(StoreFault::Reset).into());
+                return Err(StoreFault::Reset.into());
             }
             self.read_identity().await
         })
     }
 
-    fn commit_identity<'a>(&'a self, identity: &'a Identity) -> BoxFuture<'a, io::Result<()>> {
+    fn commit_identity<'a>(
+        &'a self,
+        identity: &'a Identity,
+    ) -> BoxFuture<'a, Result<(), StoreFault>> {
         let generation = self.generation();
         Box::pin(async move {
             let _guard = self.writer.gate.lock().await;
             if !self.current(generation) {
-                return Err(StoreFault::Reset.into());
+                return Err(StoreFault::Reset);
             }
             self.write_identity(identity).await
         })
@@ -203,11 +168,14 @@ impl RouterStore for SqlRouterStore {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>> {
+    ) -> BoxFuture<'_, Result<Page<StoredRouter>, StoreFault>> {
         Box::pin(self.read_routers(after, limit))
     }
 
-    fn load_router(&self, hash: RouterHash) -> BoxFuture<'_, io::Result<Option<StoredRouter>>> {
+    fn load_router(
+        &self,
+        hash: RouterHash,
+    ) -> BoxFuture<'_, Result<Option<StoredRouter>, StoreFault>> {
         Box::pin(self.read_router(hash))
     }
 
@@ -215,11 +183,11 @@ impl RouterStore for SqlRouterStore {
         &self,
         after: Option<RouterHash>,
         limit: usize,
-    ) -> BoxFuture<'_, io::Result<Page<StoredHistory>>> {
+    ) -> BoxFuture<'_, Result<Page<StoredHistory>, StoreFault>> {
         Box::pin(self.read_history(after, limit))
     }
 
-    fn save(&self, delta: Delta) -> BoxFuture<'_, io::Result<()>> {
+    fn save(&self, delta: Delta) -> BoxFuture<'_, Result<(), StoreFault>> {
         // Capture before polling: even a future queued behind a reset
         // must not reintroduce the state that was just cleared.
         let generation = self.generation();
@@ -237,7 +205,7 @@ impl RouterStore for SqlRouterStore {
         })
     }
 
-    fn prune(&self, prune: Prune) -> BoxFuture<'_, io::Result<bool>> {
+    fn prune(&self, prune: Prune) -> BoxFuture<'_, Result<bool, StoreFault>> {
         let generation = self.generation();
         Box::pin(async move {
             let _guard = self.writer.gate.lock().await;

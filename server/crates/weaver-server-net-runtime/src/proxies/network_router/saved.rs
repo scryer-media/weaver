@@ -294,7 +294,9 @@ impl Sockets {
                 return Err(down());
             }
         }
-        sockets.check()?;
+        // The caller keeps no cause: a route that cannot carry the saved
+        // policy is no transport.
+        sockets.check().map_err(|_| down())?;
         if matches!(underlay.kind, Kind::WireGuard { .. } | Kind::Socks5(_)) {
             sockets.prepare_tunnel().await?;
         }
@@ -321,7 +323,10 @@ impl Sockets {
                 continue;
             };
             let port = caps.inbound.map_or(0, |(addr, _)| addr.port());
-            let charge = self.account.take_many(1 + self.socks_hops)?;
+            let charge = self
+                .account
+                .take_many(1 + self.socks_hops)
+                .map_err(|_| down())?;
             let bound = if self.socks_hops != 0 {
                 let Some(carrier) = self.leg.clone().datagrams() else {
                     continue;
@@ -446,7 +451,26 @@ fn host_accept(error: AcceptError) -> TunnelError {
             open: 0,
             freed: Default::default(),
         },
-        AcceptError::Final(_) | AcceptError::Again(_) => refused(),
+        AcceptError::Route(RouteFault::Ledger | RouteFault::Capacity) => TunnelError::AtCapacity {
+            open: 0,
+            freed: Default::default(),
+        },
+        AcceptError::Final(_)
+        | AcceptError::Again(_)
+        | AcceptError::Route(
+            RouteFault::Down
+            | RouteFault::Refused
+            | RouteFault::NoPath
+            | RouteFault::Egress
+            | RouteFault::Proxy
+            | RouteFault::ProxyRefused
+            | RouteFault::PeerRefused
+            | RouteFault::PeerUnreachable
+            | RouteFault::TimedOut
+            | RouteFault::InUse
+            | RouteFault::Inbound
+            | RouteFault::Unbound,
+        ) => refused(),
     }
 }
 
@@ -547,10 +571,13 @@ async fn a_failed_arrival_is_retried_and_only_exhaustion_or_a_dead_socket_is_rep
     assert!(matches!(full, TunnelError::AtCapacity { .. }));
     assert!(matches!(
         super::inner_accept(full),
-        AcceptError::Transient(_)
+        AcceptError::Route(RouteFault::Capacity)
     ));
     let dead = listener.accept().await.err().unwrap();
-    assert!(matches!(super::inner_accept(dead), AcceptError::Final(_)));
+    assert!(matches!(
+        super::inner_accept(dead),
+        AcceptError::Route(RouteFault::Proxy)
+    ));
     #[cfg(unix)]
     assert!(matches!(
         host_accept(AcceptError::classify(io::Error::from_raw_os_error(24))),

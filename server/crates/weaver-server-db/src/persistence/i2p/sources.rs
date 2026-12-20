@@ -47,9 +47,9 @@ pub struct Signer {
 impl Signer {
     pub fn trusted(&self) -> io::Result<bootstrap::Signer> {
         if self.name.len() > 255 {
-            return Err(invalid());
+            return Err(refused());
         }
-        bootstrap::Signer::new(self.name.clone(), self.modulus).map_err(|_| invalid())
+        bootstrap::Signer::new(self.name.clone(), self.modulus).map_err(|_| refused())
     }
 }
 
@@ -146,7 +146,7 @@ impl NameOrigin {
             1 => Self::Edited,
             2 => Self::Operator,
             3 => Self::Removed,
-            _ => return Err(invalid()),
+            _ => return Err(refused()),
         })
     }
 }
@@ -196,13 +196,13 @@ impl Source {
                     || operator.chars().any(char::is_control)
             })
         {
-            return Err(invalid());
+            return Err(refused());
         }
         match self.kind {
             SourceKind::Https => {
-                let url = Url::parse(raw).map_err(|_| invalid())?;
-                let (_, suffix) = raw.split_once("://").ok_or_else(invalid)?;
-                let authority = suffix.split('/').next().ok_or_else(invalid)?;
+                let url = Url::parse(raw).map_err(|_| refused())?;
+                let (_, suffix) = raw.split_once("://").ok_or_else(refused)?;
+                let authority = suffix.split('/').next().ok_or_else(refused)?;
                 if url.scheme() != "https"
                     || !url.has_host()
                     || url.port() == Some(0)
@@ -214,12 +214,12 @@ impl Source {
                     || url.query().is_some()
                     || url.fragment().is_some()
                 {
-                    return Err(invalid());
+                    return Err(refused());
                 }
             }
             SourceKind::Upload => {
                 if self.id != SourceId(0) || !upload_digest(raw) {
-                    return Err(invalid());
+                    return Err(refused());
                 }
             }
             SourceKind::File => {
@@ -228,7 +228,7 @@ impl Source {
                         .strip_prefix(['/', '\\'])
                         .is_some_and(|rest| rest.starts_with(['/', '\\']))
                 {
-                    return Err(invalid());
+                    return Err(refused());
                 }
             }
         }
@@ -252,24 +252,24 @@ fn upload_digest(raw: &str) -> bool {
 
 async fn verify_upload(bytes: Vec<u8>, digest: &str) -> io::Result<Vec<u8>> {
     if !(1..=512 * 1024).contains(&bytes.len()) || !upload_digest(digest) {
-        return Err(invalid());
+        return Err(refused());
     }
     let digest = digest.to_owned();
     tokio::task::spawn_blocking(move || {
         if sha256(&bytes) != digest {
-            return Err(invalid());
+            return Err(refused());
         }
         Ok(bytes)
     })
     .await
-    .map_err(|_| invalid())?
+    .map_err(|_| refused())?
 }
 
 // Compare the one bounded file by primary key. The replacement was
 // hashed before taking the writer gate. A repair does not re-accept keys.
 async fn same_upload(tx: &mut SqlTx<'_>, file: &[Arg; 1]) -> SqlResult<bool> {
     let [Arg::Bytes(expected)] = file else {
-        return Err(invalid().into());
+        return Err(refused().into());
     };
     let stored = tx
         .fetch_optional(
@@ -352,7 +352,7 @@ async fn write_names(
                 .await?
             {
                 let key = row.text("name")?;
-                let target = *targets.get(&key).ok_or_else(invalid)?;
+                let target = *targets.get(&key).ok_or_else(refused)?;
                 edits.push((key, Some(target)));
             }
         }
@@ -366,10 +366,10 @@ async fn write_names(
             &[],
         )
         .await?
-        .ok_or_else(invalid)?
+        .ok_or_else(refused)?
         .i64("held")?;
     if held > names::MAX_NAMES as i64 {
-        return Err(invalid().into());
+        return Err(refused().into());
     }
     Ok(if restart {
         ListChange::Bootstrap
@@ -438,7 +438,7 @@ impl Bootstrap {
 
     pub fn validate(&self) -> io::Result<()> {
         if self.sources.len() > MAX_ENTRIES || self.signers.len() > MAX_ENTRIES {
-            return Err(invalid());
+            return Err(refused());
         }
         let mut ids = HashSet::new();
         let mut locations = HashSet::new();
@@ -446,14 +446,14 @@ impl Bootstrap {
         for source in &self.sources {
             source.validate()?;
             if !ids.insert(source.id) || !locations.insert(&source.location) {
-                return Err(invalid());
+                return Err(refused());
             }
         }
         for signer in &self.signers {
             signer.trusted()?;
-            seconds(signer.added_at)?;
+            seconds(signer.added_at).map_err(|_| refused())?;
             if !keys.insert(&signer.name) {
-                return Err(invalid());
+                return Err(refused());
             }
         }
         Ok(())
@@ -517,7 +517,7 @@ impl SqlRouterStore {
             .await
             .map_err(storage)?;
         if sources.len() > MAX_ENTRIES || signers.len() > MAX_ENTRIES {
-            return Err(invalid());
+            return Err(refused());
         }
         Ok((sources, signers))
     }
@@ -553,7 +553,7 @@ impl SqlRouterStore {
             {
                 urls.push(location);
             } else {
-                return Err(invalid());
+                return Err(refused());
             }
         }
         let fields = keys.unwrap_or_default();
@@ -570,14 +570,14 @@ impl SqlRouterStore {
                         row.bytes("certificate")
                             .map_err(storage)?
                             .try_into()
-                            .map_err(|_| invalid())?,
+                            .map_err(|_| refused())?,
                     )
                 } else {
                     None
                 };
                 let added_at = if fields.added_at {
                     let seconds = row.i64("added_at").map_err(storage)?;
-                    Some(UnixSeconds(seconds.try_into().map_err(|_| invalid())?))
+                    Some(UnixSeconds(seconds.try_into().map_err(|_| refused())?))
                 } else {
                     None
                 };
@@ -638,13 +638,13 @@ impl SqlRouterStore {
                         row.i64("source_id")
                             .map_err(storage)?
                             .try_into()
-                            .map_err(|_| invalid())?,
+                            .map_err(|_| refused())?,
                     ),
                     kind: match row.text("kind").map_err(storage)?.as_str() {
                         "https" => SourceKind::Https,
                         "file" if upload_digest(&location) => SourceKind::Upload,
                         "file" => SourceKind::File,
-                        _ => return Err(invalid()),
+                        _ => return Err(refused()),
                     },
                     location,
                     operator: row.opt_text("operator").map_err(storage)?,
@@ -660,12 +660,12 @@ impl SqlRouterStore {
                         .bytes("certificate")
                         .map_err(storage)?
                         .try_into()
-                        .map_err(|_| invalid())?,
+                        .map_err(|_| refused())?,
                     added_at: UnixSeconds(
                         row.i64("added_at")
                             .map_err(storage)?
                             .try_into()
-                            .map_err(|_| invalid())?,
+                            .map_err(|_| refused())?,
                     ),
                 })
             })
@@ -678,7 +678,7 @@ impl SqlRouterStore {
     /// A stale route cannot read a file accepted for a later generation.
     pub async fn uploaded_su3(&self, digest: &str) -> io::Result<Vec<u8>> {
         if !upload_digest(digest) {
-            return Err(invalid());
+            return Err(refused());
         }
         let bytes = Sql::fetch_optional(
             self.db.read_exec(),
@@ -689,7 +689,7 @@ impl SqlRouterStore {
         )
         .await
         .map_err(storage)?
-        .ok_or_else(invalid)?
+        .ok_or_else(refused)?
         .bytes("su3")
         .map_err(storage)?;
         verify_upload(bytes, digest).await
@@ -717,10 +717,10 @@ impl SqlRouterStore {
         let file = match upload {
             Some(bytes) => {
                 let [source] = accepted.sources.as_slice() else {
-                    return Err(invalid());
+                    return Err(refused());
                 };
                 if source.kind != SourceKind::Upload || accepted.signers.is_empty() {
-                    return Err(invalid());
+                    return Err(refused());
                 }
                 Some([Arg::Bytes(verify_upload(bytes, &source.location).await?)])
             }
@@ -729,12 +729,12 @@ impl SqlRouterStore {
                 .iter()
                 .any(|s| s.kind == SourceKind::Upload) =>
             {
-                return Err(invalid());
+                return Err(refused());
             }
             None => None,
         };
         if entries.len() > names::MAX_NAMES {
-            return Err(invalid());
+            return Err(refused());
         }
         let (names, targets) = if entries.is_empty() {
             (Vec::new(), HashMap::new())
@@ -743,9 +743,9 @@ impl SqlRouterStore {
                 let mut keys = HashMap::with_capacity(entries.len());
                 let mut args = Vec::with_capacity(entries.len() * 3);
                 for entry in entries {
-                    let CheckedName { entry, hash } = entry.check().map_err(|_| invalid())?;
+                    let CheckedName { entry, hash } = entry.check().map_err(|_| refused())?;
                     if keys.insert(entry.name.clone(), hash).is_some() {
-                        return Err(invalid());
+                        return Err(refused());
                     }
                     args.push(Arg::Text(entry.name));
                     args.extend(name_storage::encode(&entry.address, hash));
@@ -771,7 +771,7 @@ impl SqlRouterStore {
             signers.extend([
                 Arg::Text(signer.name.clone()),
                 Arg::Bytes(signer.modulus.to_vec()),
-                Arg::I64(seconds(signer.added_at)?),
+                Arg::I64(seconds(signer.added_at).map_err(|_| refused())?),
             ]);
         }
         let data = Arc::new((sources, signers, names, targets, file, accepted.clone()));
@@ -831,7 +831,7 @@ impl SqlRouterStore {
         })
         .await
         .map_err(|e| match e {
-            StateError::Io(error) if error.kind() == io::ErrorKind::InvalidData => invalid(),
+            StateError::Io(error) if error.kind() == io::ErrorKind::InvalidData => refused(),
             other => storage(other),
         })
     }
@@ -851,7 +851,7 @@ impl SqlRouterStore {
         after
             .map(names::normalize)
             .transpose()
-            .map_err(|_| invalid())
+            .map_err(|_| refused())
             .map(Option::unwrap_or_default)
     }
 
@@ -957,7 +957,7 @@ impl SqlRouterStore {
         let CheckedName {
             entry: Name { name, address },
             hash: target,
-        } = entry.clone().check().map_err(|_| invalid())?;
+        } = entry.clone().check().map_err(|_| refused())?;
         let [destination, hash] = name_storage::encode(&address, target);
         let args = Arc::new((
             [Arg::Text(name.clone()), destination, hash],
@@ -982,7 +982,7 @@ impl SqlRouterStore {
     /// back; one only the operator set is deleted. At most `MAX_NAMES`
     /// removed names are kept.
     pub async fn remove_name(&self, name: &str) -> io::Result<ListChange> {
-        let key = Arc::new(names::normalize(name).map_err(|_| invalid())?);
+        let key = Arc::new(names::normalize(name).map_err(|_| refused())?);
         let removed = Sql::run_in_transaction(&self.db, "i2p_remove_name", move |tx| {
             let key = Arc::clone(&key);
             Box::pin(async move {
@@ -1001,10 +1001,10 @@ impl SqlRouterStore {
                             &[],
                         )
                         .await?
-                        .ok_or_else(invalid)?
+                        .ok_or_else(refused)?
                         .i64("held")?;
                     if held > names::MAX_NAMES as i64 {
-                        return Err(invalid().into());
+                        return Err(refused().into());
                     }
                     return Ok(Some(key.as_ref().clone()));
                 }
@@ -1032,7 +1032,7 @@ impl SqlRouterStore {
     /// `Name::check`, so every error here is storage.
     pub async fn list_changes(&self, entries: &[CheckedName]) -> io::Result<Vec<ListNameChange>> {
         if entries.len() > names::MAX_NAMES {
-            return Err(invalid());
+            return Err(refused());
         }
         if entries.is_empty() {
             return Ok(Vec::new());
