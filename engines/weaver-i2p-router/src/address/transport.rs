@@ -1157,7 +1157,6 @@ impl Transport {
             {
                 return Err(Dropped::new(Discard::Reply));
             }
-            self.port.published().because(Discard::Reply)?;
             let publication = self.published.take().unwrap();
             self.acknowledged = true;
             if let Out::Store(revision, Some(record)) = publication.attempt.item {

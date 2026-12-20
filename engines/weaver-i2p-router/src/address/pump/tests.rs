@@ -36,38 +36,13 @@ impl Fixture {
     }
 
     async fn with_budget(budget: Budget) -> Self {
-        let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
-        let (_caps, rx) = watch::channel(Capabilities {
-            generation: Generation(3),
-            route: Some(RouteKey([1; 32])),
-            ipv4: None,
-            ipv6: None,
-        });
-        let (router, mut opens) = RouterHandle::bind(budget.clone(), rx, Generation(3), 1).unwrap();
-        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
-        let mut opening = Box::pin(router.open_address(Options::default()));
-        assert!(
-            opening
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
-        let (mut pump, port) = Pump::start(
-            opens.recv().await.unwrap(),
-            sim.env(83),
-            &router,
-            workers,
-            Arc::default(),
-        )
-        .await
-        .unwrap();
+        let (mut pump, port, sim, _caps, opening) = Self::opening(budget.clone()).await;
         pump.crypto
             .as_mut()
             .unwrap()
             .publish(&lease(NOW + 600), NOW)
             .unwrap();
-        port.published().unwrap();
-        pump.apply_leases().await.unwrap();
+        pump.opened().unwrap();
         let _handle = opening.await.unwrap();
         Self {
             pump,
@@ -77,6 +52,46 @@ impl Fixture {
             _caps,
             _handle,
         }
+    }
+
+    /// A started pump whose open has not been answered.
+    async fn opening(
+        budget: Budget,
+    ) -> (
+        Pump<SimEnv>,
+        Port,
+        Simulation,
+        watch::Sender<Capabilities>,
+        Pin<Box<dyn Future<Output = Result<AddressHandle>>>>,
+    ) {
+        let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
+        let (_caps, rx) = watch::channel(Capabilities {
+            generation: Generation(3),
+            route: Some(RouteKey([1; 32])),
+            ipv4: None,
+            ipv6: None,
+        });
+        let (router, mut opens) = RouterHandle::bind(budget.clone(), rx, Generation(3), 1).unwrap();
+        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
+        let opener = router.clone();
+        let mut opening: Pin<Box<dyn Future<Output = Result<AddressHandle>>>> =
+            Box::pin(async move { opener.open_address(Options::default()).await });
+        assert!(
+            opening
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let (pump, port) = Pump::start(
+            opens.recv().await.unwrap(),
+            sim.env(83),
+            &router,
+            workers,
+            Arc::default(),
+        )
+        .await
+        .unwrap();
+        (pump, port, sim, _caps, opening)
     }
     async fn dial(&mut self, peer: DestHash) -> Caller {
         let (reply, rx) = oneshot::channel();
@@ -169,6 +184,33 @@ async fn unreadable_packets_never_count_as_stream_traffic() {
     assert_eq!(f.pump.counts.streams.read().received, 0);
     assert_eq!(f.port.received_bytes(), 0);
     assert_eq!(f.pump.counts.directory.read().received, 0);
+}
+
+#[tokio::test]
+async fn an_open_is_answered_once_its_first_signed_store_is_sent_and_never_before() {
+    let budget = Budget::new(64).unwrap();
+    let (mut pump, mut port, _sim, _caps, mut opening) = Fixture::opening(budget).await;
+    let mut cx = Context::from_waker(Waker::noop());
+    // No lease set yet: nothing to answer with.
+    pump.apply_leases().await.unwrap();
+    assert!(opening.as_mut().poll(&mut cx).is_pending());
+    // A set that cannot be signed stores nothing, so the open still waits.
+    port.renew(Vec::new()).unwrap();
+    pump.apply_leases().await.unwrap();
+    assert!(matches!(port.out.try_recv(), Ok(Out::Store(1, None))));
+    assert!(opening.as_mut().poll(&mut cx).is_pending());
+    assert!(pump.reply.is_some());
+    // The first signed store goes to the transport and the open is
+    // answered with it: no floodfill has acknowledged anything.
+    port.renew(lease(NOW + 600).to_vec()).unwrap();
+    pump.apply_leases().await.unwrap();
+    assert!(matches!(port.out.try_recv(), Ok(Out::Store(2, Some(_)))));
+    assert!(pump.reply.is_none());
+    let handle = opening.await.unwrap();
+    assert_eq!(
+        handle.local().unwrap().0,
+        &pump.crypto.as_ref().unwrap().keys.destination[..]
+    );
 }
 
 #[tokio::test]

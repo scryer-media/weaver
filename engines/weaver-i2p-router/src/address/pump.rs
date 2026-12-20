@@ -49,7 +49,6 @@ pub(super) enum Input {
 enum LeaseState {
     Idle,
     Renew(u64, Vec<Lease>),
-    Published,
 }
 
 // A pressure update can hide a path without changing its authenticated
@@ -91,12 +90,6 @@ impl Port {
 
     pub(super) fn revision(&self) -> u64 {
         self.revision
-    }
-
-    pub(super) fn published(&self) -> Result<()> {
-        self.leases
-            .send(LeaseState::Published)
-            .map_err(|_| Error::Down)
     }
 }
 
@@ -1106,26 +1099,38 @@ impl<E: Env + Sync> Pump<E> {
                     // catches up, even if several sets arrived in the meantime.
                     self.renewal = Some(requested + Duration::from_secs(1));
                 } else if !self.leases.has_changed().map_err(|_| Error::Down)? {
+                    let signed = result.is_ok();
                     // Never substitute the previous signed record on failure.
                     self.output
                         .send(Out::Store(revision, result.ok()))
                         .await
                         .map_err(|_| Error::Down)?;
-                }
-            }
-            LeaseState::Published => {
-                if let Some(reply) = self.reply.take() {
-                    let crypto = self.crypto.as_ref().unwrap();
-                    if crypto.local.is_empty() {
-                        return Err(Error::Down);
+                    if signed {
+                        self.opened()?;
                     }
-                    reply
-                        .send(Ok(crypto.keys.destination.clone()))
-                        .map_err(|_| Error::Down)?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// The open is answered once a lease set exists and its first signed
+    /// store has gone to the transport, as Java's client returns once it
+    /// has signed and handed over its first lease set
+    /// (`I2PSessionImpl.connect`) and i2pd's destination is ready once it
+    /// holds one (`LeaseSetDestination::IsReady`). Neither waits for a
+    /// floodfill to acknowledge the store.
+    fn opened(&mut self) -> Result<()> {
+        let Some(reply) = self.reply.take() else {
+            return Ok(());
+        };
+        let crypto = self.crypto.as_ref().unwrap();
+        if crypto.local.is_empty() {
+            return Err(Error::Down);
+        }
+        reply
+            .send(Ok(crypto.keys.destination.clone()))
+            .map_err(|_| Error::Down)
     }
 
     async fn event(&mut self, event: Input) -> Result<()> {
