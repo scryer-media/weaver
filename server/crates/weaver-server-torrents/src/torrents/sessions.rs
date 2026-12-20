@@ -28,6 +28,9 @@ use weaver_torrent::{
 };
 use weaver_tunnel::pipe::{Dialer, NamesSlot};
 
+use crate::torrents::i2p_dht_nodes::{self, SqlI2pDhtNodes};
+use weaver_torrent::I2pDhtNodeStore;
+
 use crate::StateError;
 use crate::bandwidth::ClassRates;
 use crate::persistence::Database;
@@ -1172,6 +1175,9 @@ pub struct Sessions {
     applied: Arc<tokio::sync::watch::Sender<u64>>,
     // Held while the stored port slots are read and written.
     port_slots: Arc<Mutex<()>>,
+    // The routes whose I2P DHT tables were last swept: the sweep runs again
+    // only when they change.
+    i2p_dht_swept: Mutex<Option<BTreeSet<RouteKey>>>,
     // The torrents' download rate, laid over every open session.
     rates: SessionRates,
     // The sessions closing off the open path, each until it has stopped.
@@ -1205,6 +1211,7 @@ impl Sessions {
             loading: Arc::default(),
             applied: Arc::new(tokio::sync::watch::Sender::new(0)),
             port_slots: Arc::default(),
+            i2p_dht_swept: Mutex::default(),
             rates,
             closing: Closing::default(),
             revoked: Arc::default(),
@@ -1372,9 +1379,10 @@ impl Sessions {
     /// keeps its port while it exists, open or idle.
     pub async fn forget_routes(&self, existing: BTreeSet<RouteKey>) {
         let (db, table) = (self.db.clone(), Arc::clone(&self.port_slots));
+        let kept = existing.clone();
         let released = tokio::task::spawn_blocking(move || {
             let _table = table.lock().unwrap_or_else(PoisonError::into_inner);
-            release_slots(&db, gone_routes(&existing))
+            release_slots(&db, gone_routes(&kept))
         })
         .await;
         match released {
@@ -1384,6 +1392,48 @@ impl Sessions {
             }
             Err(error) => {
                 tracing::warn!(error = %error, "could not release torrent port slots");
+            }
+        }
+        self.forget_i2p_dht_routes(existing).await;
+    }
+
+    // Drops the I2P DHT tables of routes not in `existing`, once per change
+    // of the routes. A failed sweep is tried again on the next call.
+    async fn forget_i2p_dht_routes(&self, existing: BTreeSet<RouteKey>) {
+        let swept = || {
+            self.i2p_dht_swept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if swept().as_ref() == Some(&existing) {
+            return;
+        }
+        match i2p_dht_nodes::forget_routes(&self.db.datastore(), &existing).await {
+            Ok(()) => *swept() = Some(existing),
+            Err(error) => {
+                tracing::warn!(error = %error, "could not drop gone routes' I2P DHT nodes");
+            }
+        }
+    }
+
+    // The kept I2P DHT table of a route whose leg carries I2P. A route that
+    // opens without it drops its table: its nodes were learned over I2P.
+    async fn i2p_dht_nodes(
+        &self,
+        leg: &OpenLeg,
+        route: &RouteKey,
+    ) -> Option<Arc<dyn I2pDhtNodeStore>> {
+        if leg.factory.i2p().is_none() {
+            if let Err(error) = i2p_dht_nodes::forget_route(&self.db.datastore(), route).await {
+                tracing::warn!(error = %error, "could not drop a route's I2P DHT nodes");
+            }
+            return None;
+        }
+        match SqlI2pDhtNodes::new(&self.db, route.clone()) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(reason) => {
+                tracing::info!(?reason, "a route's I2P DHT nodes are not kept");
+                None
             }
         }
     }
@@ -1805,6 +1855,7 @@ impl Sessions {
         // on the route has written it.
         self.closing.table_released(plan).await;
         let mut options = session_options(&leg, port, &dir, peers, &torrent, ip_filter, opener);
+        options.i2p_dht_nodes = self.i2p_dht_nodes(&leg, &plan.key).await;
         options.port_map_events = Some(mappings.follow());
         options.trackers_changed = Some(self.trackers_changed.clone());
         options.shared_limits = Some(

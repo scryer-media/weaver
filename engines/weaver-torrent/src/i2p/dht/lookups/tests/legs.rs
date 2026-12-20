@@ -15,6 +15,7 @@ use weaver_tunnel::i2p::fixture::BuiltInNetwork;
 use super::*;
 use crate::i2p::I2pTransport;
 use crate::i2p::dht::counters::Method;
+use crate::i2p::dht::saved::{I2pDhtNodeStore, Loaded, NodeStoreFault, NodesDelta, SavedNode};
 use crate::listen::Accept;
 use crate::peer_book::{Endpoint, PEER_BOOK_LIMIT, PeerBook};
 use crate::stream_connect::{PeerTransport, SingleStatAtomic, Tally};
@@ -96,5 +97,92 @@ async fn two_nodes_over_built_in_legs_find_and_dial_each_other() {
     let mut got = [0; 5];
     taken.read.read_exact(&mut got).await.unwrap();
     assert_eq!(&got, b"hello");
+    held.abort();
+}
+
+/// A store that holds the rows its deltas leave, as the server's table does.
+#[derive(Default)]
+struct Rows(Mutex<std::collections::HashMap<[u8; 20], SavedNode>>);
+
+impl I2pDhtNodeStore for Rows {
+    fn load(&self) -> futures::future::BoxFuture<'_, Result<Loaded, NodeStoreFault>> {
+        let nodes = self.0.lock().values().copied().collect();
+        Box::pin(async move {
+            Ok(Loaded {
+                nodes,
+                ..Loaded::default()
+            })
+        })
+    }
+
+    fn save(
+        &self,
+        delta: NodesDelta,
+    ) -> futures::future::BoxFuture<'_, Result<(), NodeStoreFault>> {
+        let mut rows = self.0.lock();
+        for id in delta.remove {
+            rows.remove(&id.0);
+        }
+        for node in delta.upsert {
+            rows.insert(node.id, node);
+        }
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A session's transport whose node keeps its table in `store`, stopped
+/// with `swarm`.
+async fn kept(
+    network: &BuiltInNetwork,
+    store: &Arc<Rows>,
+) -> (Arc<I2pTransport>, CancellationToken, TaskTracker) {
+    let (swarm, tasks) = (CancellationToken::new(), TaskTracker::new());
+    let leg: Arc<dyn I2pLeg> = Arc::new(network.leg().await);
+    let store: Arc<dyn I2pDhtNodeStore> = store.clone();
+    let transport = Arc::new(I2pTransport::new(
+        leg,
+        Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
+        Some(KeepOn {
+            store,
+            swarm: swarm.clone(),
+            tasks: tasks.clone(),
+        }),
+    ));
+    let _ = transport.local.clone().wait_for(Option::is_some).await;
+    (transport, swarm, tasks)
+}
+
+// A node learns a node over its leg and stops, writing its table; started
+// again on a new leg, it pings the node it kept, which answers, and its
+// first lookup asks that node.
+#[tokio::test]
+async fn a_restarted_node_looks_up_through_the_nodes_it_kept() {
+    let network = BuiltInNetwork::new();
+    let store = Arc::new(Rows::default());
+    let seeder = transport(&network).await;
+    let seeder_hash = hash_of(&seeder);
+    let seeding = seeder.dht().node().await.unwrap().unwrap();
+
+    // The seeder's ping enters it in the first node's table.
+    let (first, swarm, tasks) = kept(&network, &store).await;
+    let node = first.dht().node().await.unwrap().unwrap();
+    seeding.ping(hash_of(&first), node.port());
+    seeding.until(|s| s.answered(Method::Ping) == 1).await;
+    node.until(|s| s.asked(Method::Ping) == 1).await;
+    swarm.cancel();
+    tasks.close();
+    tasks.wait().await;
+    let rows: Vec<SavedNode> = store.0.lock().values().copied().collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(DestHash::new(rows[0].destination), seeder_hash);
+    drop((node, first));
+
+    let (again, _swarm, _tasks) = kept(&network, &store).await;
+    let node = again.dht().node().await.unwrap().unwrap();
+    node.until(|s| s.answered(Method::Ping) == 1).await;
+    assert_eq!(seeding.stats().asked(Method::Ping), 1);
+    let mut looking = again.dht().peers(info_hash(), false, None);
+    let held = tokio::spawn(async move { while looking.next().await.is_some() {} });
+    seeding.until(|s| s.asked(Method::GetPeers) == 1).await;
     held.abort();
 }
