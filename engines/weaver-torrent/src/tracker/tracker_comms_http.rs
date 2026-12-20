@@ -11,6 +11,7 @@ use crate::core::net::{
     ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, NoI2p, Opened, Resolved, Resolver,
     is_i2p_name, is_idna, is_public,
 };
+use crate::i2p::http::{HttpFault, I2pGetEnd, Progress};
 use crate::reply::Reply;
 use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms::{NotPublic, Reachable, Unanswered, only_reachable};
@@ -690,7 +691,7 @@ pub(crate) async fn get(
     let on_i2p = |url: &url::Url| url.host_str().is_some_and(is_i2p_name);
     // The client is kept until the body is read: what it rides may end with
     // it, and a response does not hold its client.
-    let (_client, response, connecting, opened) = loop {
+    let (_client, response, connecting, opened, progress) = loop {
         let began = Instant::now();
         // Every hop, before its name is looked up (libtorrent
         // `http_tracker_connection::on_filter_hostname`, which
@@ -699,25 +700,34 @@ pub(crate) async fn get(
             anyhow::bail!("blocked by IDNA: the tracker's host has an internationalized name");
         }
         let headers_set = shape.headers(&url, host.as_deref(), user_agent)?;
-        let (client, addrs, response, connecting, opened) = if on_i2p(&url) {
+        let (client, addrs, response, connecting, opened, progress) = if on_i2p(&url) {
             // On I2P the router finds the tracker: nothing is looked up,
             // and the stream it opens is the connection.
             let leg = clients.i2p().ok_or(NoI2p)?;
             let connecting = phases.connecting(began, Instant::now());
-            let opened = Opened::default();
-            let reply = headers(phases, connecting, &opened, async {
+            let progress = Progress::default();
+            let reply = headers(phases, connecting, progress.opened(), async {
                 Ok(crate::i2p::http::get(
                     &*leg,
                     &url,
                     headers_set,
                     shape.title_case,
-                    Some(&opened),
+                    Some(&progress),
                     caller,
                 )
                 .await?)
             })
-            .await?;
-            (None, Vec::new(), Reply::I2p(reply), connecting, opened)
+            .await
+            .map_err(|e| ended_on_i2p(e, &progress, tracker))?;
+            let opened = progress.opened().clone();
+            (
+                None,
+                Vec::new(),
+                Reply::I2p(reply),
+                connecting,
+                opened,
+                Some(progress),
+            )
         } else {
             let (client, addrs) = by(
                 || phases.found(began),
@@ -737,10 +747,11 @@ pub(crate) async fn get(
                 Reply::Routed(response),
                 connecting,
                 opened,
+                None,
             )
         };
         if !response.status().is_redirection() || redirects == MAX_REDIRECTS {
-            break (client, response, connecting, opened.at());
+            break (client, response, connecting, opened.at(), progress);
         }
         let location = response
             .headers()
@@ -763,16 +774,48 @@ pub(crate) async fn get(
         redirects += 1;
     };
     if !response.status().is_success() {
-        anyhow::bail!("tracker responded with {:?}", response.status());
+        return Err(HttpStatus(response.status()).into());
     }
     let from = response.remote_addr().map(|addr| addr.ip());
     let chunks = futures::stream::try_unfold(response, |mut response| async move {
         Ok(response.chunk().await?.map(|chunk| (chunk, response)))
     });
-    Ok(Answer {
-        body: read_body(timed(phases, connecting, opened, chunks)).await?,
-        from,
-    })
+    let body = read_body(timed(phases, connecting, opened, chunks)).await;
+    let body = match &progress {
+        Some(progress) => body.map_err(|e| ended_on_i2p(e, progress, tracker))?,
+        None => body?,
+    };
+    Ok(Answer { body, from })
+}
+
+/// A tracker that answered with a status that is not a success.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("tracker responded with {0:?}")]
+pub(crate) struct HttpStatus(pub(crate) reqwest::StatusCode);
+
+/// `e`, the GET to `tracker` that `progress` follows having ended short of
+/// its answer, with the part it ended in and why ([`I2pGetEnd`]) when the
+/// router was asked: logged with the tracker's scheme, host and port.
+fn ended_on_i2p(e: anyhow::Error, progress: &Progress, tracker: &url::Url) -> anyhow::Error {
+    let end = e.chain().find_map(|cause| {
+        if cause.is::<Unanswered>() {
+            Some(I2pGetEnd::ran_out(progress))
+        } else {
+            cause
+                .downcast_ref::<HttpFault>()
+                .and_then(|fault| I2pGetEnd::of(progress, fault))
+        }
+    });
+    let Some(end) = end else {
+        return e;
+    };
+    tracing::debug!(
+        tracker = %crate::tracker::redacted_tracker_url(tracker.as_str()),
+        phase = ?end.phase,
+        cause = ?end.cause,
+        "a GET to a tracker on I2P ended short of its answer"
+    );
+    e.context(end)
 }
 
 /// How long a tracker on I2P may take to be looked up, connected to and

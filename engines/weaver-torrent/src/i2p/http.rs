@@ -11,7 +11,10 @@
 //! the client reads when the caller names none and asks for no range,
 //! then `host` when the caller sets none. An answer in one of those
 //! encodings is read decoded. The answer's head is bounded before it is
-//! parsed: [`HEAD_CAP`] bytes and [`HEADERS`] headers.
+//! parsed: [`HEAD_CAP`] bytes and [`HEADERS`] headers. How far a GET got
+//! is kept in its [`Progress`], so one that ends short of its answer, by a
+//! fault or by its caller's bound, is told by the part it ended in
+//! ([`I2pGetEnd`]).
 
 use std::future::poll_fn;
 use std::io;
@@ -26,11 +29,11 @@ use hyper::client::conn::http1;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Request, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use url::Url;
 use weaver_tunnel::i2p::session::{Caller, Fault};
 use weaver_tunnel::i2p::{I2pLeg, Peer};
-use weaver_tunnel::pipe::DialError;
+use weaver_tunnel::pipe::{DialError, DialedStream};
 
 use crate::core::net::Opened;
 
@@ -138,6 +141,196 @@ pub enum Redirected {
     TooMany,
 }
 
+/// The part of a GET on I2P under way when it ended short of its answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum I2pPhase {
+    /// The router's open, not yet answered: it looks the host's lease set
+    /// up and opens the stream in one call, and does not say which of the
+    /// two is under way.
+    #[default]
+    Opening,
+    /// The lookup of the host's lease set, as the router answered.
+    Lookup,
+    /// The stream's open, the lease set found, as the router answered.
+    Open,
+    /// The request's write, the stream open.
+    Send,
+    /// The answer's head, the request sent.
+    Head,
+    /// The answer's body, its head read.
+    Body(Framed),
+}
+
+impl I2pPhase {
+    /// The part of an open the router's `fault` ended it in.
+    const fn of_router(fault: Fault) -> Self {
+        use weaver_tunnel::i2p::session::Unreached;
+        match fault {
+            Fault::Unreached(
+                Unreached::NotFound
+                | Unreached::NoReply
+                | Unreached::Refused(_)
+                | Unreached::NoTunnels
+                | Unreached::Recently(_),
+            )
+            | Fault::Name(_) => Self::Lookup,
+            Fault::Unreached(Unreached::Unanswered | Unreached::Session) => Self::Open,
+            Fault::NotReady
+            | Fault::NoSession(_)
+            | Fault::Lost(_)
+            | Fault::Busy(_)
+            | Fault::Settings
+            | Fault::Random
+            | Fault::Unsupported(_)
+            | Fault::DatagramTooLarge { .. }
+            | Fault::Router(_) => Self::Opening,
+        }
+    }
+}
+
+impl std::fmt::Display for I2pPhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Opening => f.write_str("the stream's open"),
+            Self::Lookup => f.write_str("the lookup"),
+            Self::Open => f.write_str("the stream's open, the host found"),
+            Self::Send => f.write_str("the request's write"),
+            Self::Head => f.write_str("the answer's head"),
+            Self::Body(framed) => write!(
+                f,
+                "the answer's body, after a {} head with {}",
+                framed.status, framed.framing
+            ),
+        }
+    }
+}
+
+/// What an answer's head said of its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Framed {
+    /// The status code it gave.
+    pub status: u16,
+    pub framing: Framing,
+}
+
+/// How an answer's head says its body ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framing {
+    /// At the length its `Content-Length` gives.
+    Length,
+    /// At its last chunk: a `Transfer-Encoding` that ends in `chunked`.
+    Chunked,
+    /// When the stream closes: it names neither.
+    Close,
+}
+
+impl Framing {
+    /// How `headers` frame the body, as RFC 9112 6.3 reads them: a
+    /// transfer coding that ends in `chunked` ahead of any length.
+    fn of(headers: &HeaderMap) -> Self {
+        let chunked = headers
+            .get_all(header::TRANSFER_ENCODING)
+            .iter()
+            .next_back()
+            .and_then(|coding| coding.to_str().ok())
+            .and_then(|coding| coding.rsplit(',').next())
+            .is_some_and(|last| last.trim().eq_ignore_ascii_case("chunked"));
+        if chunked {
+            Self::Chunked
+        } else if headers.contains_key(header::CONTENT_LENGTH) {
+            Self::Length
+        } else {
+            Self::Close
+        }
+    }
+}
+
+impl std::fmt::Display for Framing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Length => "a length",
+            Self::Chunked => "chunks",
+            Self::Close => "no length",
+        })
+    }
+}
+
+/// Why a GET on I2P ended short of its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum I2pEndCause {
+    /// The bound its caller gave the part ran out.
+    RanOut,
+    /// The router opened no stream, for this cause.
+    Router(Fault),
+    /// The route below the router opened no stream.
+    Route,
+    /// The answer, or the stream it came on, failed.
+    Answer(Answer),
+}
+
+/// A GET on I2P that ended short of its answer: the part under way, and
+/// why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the GET on I2P ended in {phase}")]
+pub struct I2pGetEnd {
+    pub phase: I2pPhase,
+    pub cause: I2pEndCause,
+}
+
+impl I2pGetEnd {
+    /// The end `fault` made of the GET `progress` follows; None for a fault
+    /// that came before the router was asked.
+    pub(crate) fn of(progress: &Progress, fault: &HttpFault) -> Option<Self> {
+        let (phase, cause) = match fault {
+            HttpFault::Open(DialError::I2p(fault)) => {
+                (I2pPhase::of_router(*fault), I2pEndCause::Router(*fault))
+            }
+            HttpFault::Open(_) => (I2pPhase::Opening, I2pEndCause::Route),
+            HttpFault::Answer(answer) => (progress.phase(), I2pEndCause::Answer(*answer)),
+            HttpFault::Https
+            | HttpFault::Scheme
+            | HttpFault::NoHost
+            | HttpFault::OffI2p
+            | HttpFault::Request
+            | HttpFault::Redirect(_) => return None,
+        };
+        Some(Self { phase, cause })
+    }
+
+    /// The end of the GET `progress` follows once its caller's bound ran
+    /// out.
+    pub(crate) fn ran_out(progress: &Progress) -> Self {
+        Self {
+            phase: progress.phase(),
+            cause: I2pEndCause::RanOut,
+        }
+    }
+}
+
+/// How far a GET on I2P has got, shared with its caller, which bounds it:
+/// when the stream opened, and the part under way.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Progress {
+    opened: Opened,
+    phase: Arc<parking_lot::Mutex<I2pPhase>>,
+}
+
+impl Progress {
+    /// When the stream opened.
+    pub(crate) fn opened(&self) -> &Opened {
+        &self.opened
+    }
+
+    /// The part under way.
+    pub(crate) fn phase(&self) -> I2pPhase {
+        *self.phase.lock()
+    }
+
+    fn enter(&self, phase: I2pPhase) {
+        *self.phase.lock() = phase;
+    }
+}
+
 /// The far end a URL on I2P names: the hash a `.b32.i2p` name spells, or
 /// the name for the router to look up. None off I2P.
 pub(crate) fn peer_of(url: &Url) -> Result<Peer<'_>, HttpFault> {
@@ -158,14 +351,14 @@ pub(crate) fn peer_of(url: &Url) -> Result<Peer<'_>, HttpFault> {
 
 /// A GET of `url` on `leg` for `caller`, with `headers` in their order;
 /// `title_case` writes each header name with its words capitalised.
-/// `opened` is stamped
-/// when the stream is open. The answer once its head is read.
+/// `progress` follows it, its stream stamped open when it is. The answer
+/// once its head is read.
 pub(crate) async fn get(
     leg: &dyn I2pLeg,
     url: &Url,
     mut headers: HeaderMap,
     title_case: bool,
-    opened: Option<&Opened>,
+    progress: Option<&Progress>,
     caller: Caller,
 ) -> Result<I2pReply, HttpFault> {
     let peer = peer_of(url)?;
@@ -178,14 +371,20 @@ pub(crate) async fn get(
     let decode = headers.get(header::ACCEPT_ENCODING) == Some(&HeaderValue::from_static(ENCODINGS));
     // A stream to a host on I2P names no port: 0 is the router's default.
     let dialed = leg.open(peer, 0, caller).await.map_err(HttpFault::Open)?;
-    if let Some(opened) = opened {
-        opened.stamp();
+    if let Some(progress) = progress {
+        progress.opened.stamp();
+        progress.enter(I2pPhase::Send);
     }
+    let stream = Sending {
+        stream: dialed.stream,
+        progress: progress.cloned(),
+        wrote: false,
+    };
     let (mut send, connection) = http1::Builder::new()
         .title_case_headers(title_case)
         .max_buf_size(HEAD_CAP)
         .max_headers(HEADERS)
-        .handshake::<_, NoBody>(TokioIo::new(dialed.stream))
+        .handshake::<_, NoBody>(TokioIo::new(stream))
         .await
         .map_err(|error| HttpFault::Answer(Answer::of(&error)))?;
     let driver = Arc::new(Abort(tokio::spawn(async move {
@@ -200,6 +399,12 @@ pub(crate) async fn get(
         .await
         .map_err(|error| HttpFault::Answer(Answer::of(&error)))?;
     let (mut head, body) = response.into_parts();
+    if let Some(progress) = progress {
+        progress.enter(I2pPhase::Body(Framed {
+            status: head.status.as_u16(),
+            framing: Framing::of(&head.headers),
+        }));
+    }
     let encoding = decode
         .then(|| Encoding::of(head.headers.get(header::CONTENT_ENCODING)))
         .flatten();
@@ -220,6 +425,65 @@ pub(crate) async fn get(
         body,
         _driver: driver,
     })
+}
+
+// A GET's stream, which moves its progress on to the answer's head once
+// the request written on it is flushed: hyper flushes once the request is
+// all written.
+struct Sending {
+    stream: DialedStream,
+    progress: Option<Progress>,
+    wrote: bool,
+}
+
+impl AsyncRead for Sending {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Sending {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.stream).poll_write(cx, buf);
+        self.wrote |= matches!(written, Poll::Ready(Ok(n)) if n > 0);
+        written
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
+        self.wrote |= matches!(written, Poll::Ready(Ok(n)) if n > 0);
+        written
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let flushed = Pin::new(&mut self.stream).poll_flush(cx);
+        if matches!(flushed, Poll::Ready(Ok(()))) && self.wrote {
+            if let Some(progress) = self.progress.take() {
+                progress.enter(I2pPhase::Head);
+            }
+        }
+        flushed
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }
 
 // The headers the route's client adds to the caller's, in its order.

@@ -25,7 +25,9 @@ use crate::network::{DestHash, I2pLeg};
 use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 
 type Halves = (BoxAsyncReadVectored, BoxAsyncWrite);
-type Incoming = (tokio::io::DuplexStream, DestHash);
+// A stream opened to an endpoint: its far end, whom it is from, and the
+// port it was opened to.
+type Incoming = (tokio::io::DuplexStream, DestHash, u16);
 type Replies = Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Received>>>;
 
 /// The fake network endpoints reach each other on.
@@ -251,11 +253,11 @@ impl I2pLeg for FakeEndpoint {
     async fn open(
         &self,
         peer: Peer<'_>,
-        _: u16,
+        port: u16,
         caller: weaver_tunnel::i2p::session::Caller,
     ) -> Result<Dialed, DialError> {
         self.callers.lock().push(caller);
-        self.stream_to(hash_of(peer)?).await.map(dialed)
+        self.stream_to(hash_of(peer)?, port).await.map(dialed)
     }
 
     async fn bind_datagrams(&self, port: u16) -> Result<Box<dyn I2pDatagrams>, DialError> {
@@ -332,19 +334,31 @@ impl I2pDatagrams for FakePort {
 impl FakeEndpoint {
     /// A stream to `to`, as the peer at this endpoint opens one.
     pub async fn connect(&self, to: DestHash) -> Result<Halves, DialError> {
-        self.stream_to(to)
+        self.stream_to(to, 0)
             .await
             .map(crate::peer_info_reader::tests::halves)
     }
 
     /// The next stream a peer opened to this endpoint, with its hash.
     pub async fn accept(&self) -> Option<(Halves, DestHash)> {
-        let (stream, from) = self.incoming.lock().await.recv().await?;
+        let (stream, from, _) = self.incoming.lock().await.recv().await?;
         self.accepted.fetch_add(1, Ordering::Relaxed);
         Some((crate::peer_info_reader::tests::halves(stream), from))
     }
 
-    async fn stream_to(&self, to: DestHash) -> Result<tokio::io::DuplexStream, DialError> {
+    /// The next stream opened to this endpoint, whole, with the port it
+    /// was opened to.
+    pub async fn accept_at(&self) -> Option<(tokio::io::DuplexStream, u16)> {
+        let (stream, _, port) = self.incoming.lock().await.recv().await?;
+        self.accepted.fetch_add(1, Ordering::Relaxed);
+        Some((stream, port))
+    }
+
+    async fn stream_to(
+        &self,
+        to: DestHash,
+        port: u16,
+    ) -> Result<tokio::io::DuplexStream, DialError> {
         self.connects.fetch_add(1, Ordering::Relaxed);
         let mut gate = self.gate.subscribe();
         if *gate.borrow_and_update() {
@@ -373,7 +387,7 @@ impl FakeEndpoint {
         };
         let (ours, their_end) = tokio::io::duplex(1 << 16);
         theirs
-            .send((their_end, from))
+            .send((their_end, from, port))
             .map_err(|_| DialError::I2p(Fault::Unreached(Unreached::Unanswered)))?;
         Ok(ours)
     }
@@ -396,7 +410,7 @@ impl InboundListener for FakeListener {
     }
 
     async fn accept_identified(&self) -> Result<(Dialed, Option<PeerIdentity>), TunnelError> {
-        let (stream, from) = self
+        let (stream, from, _) = self
             .incoming
             .lock()
             .await

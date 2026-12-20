@@ -1450,6 +1450,11 @@ pub enum AnnounceErrorKind {
     /// The tracker is on I2P, and the route's router opened no stream to
     /// it, for this cause.
     I2p(weaver_tunnel::i2p::session::Fault),
+    /// The tracker is on I2P, and its GET ended short of its answer in
+    /// this part, for this cause: a bound ran out, the route below the
+    /// router failed, or the answer or its stream did. What the router
+    /// answered is [`Self::I2p`].
+    I2pGet(crate::i2p::http::I2pGetEnd),
 }
 
 /// An announce that was not accepted.
@@ -1483,6 +1488,13 @@ impl From<&anyhow::Error> for AnnounceError {
         if let Some(fault) = http.and_then(crate::i2p::http::HttpFault::router).or(udp) {
             return Self {
                 kind: AnnounceErrorKind::I2p(fault),
+                message: format!("{e:#}"),
+            };
+        }
+        // The end is context on the fault: read off the error, not its chain.
+        if let Some(end) = e.downcast_ref::<crate::i2p::http::I2pGetEnd>() {
+            return Self {
+                kind: AnnounceErrorKind::I2pGet(*end),
                 message: format!("{e:#}"),
             };
         }

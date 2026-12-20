@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use weaver_tunnel::i2p::B32Host;
 use weaver_tunnel::i2p::session::Caller;
 
 use super::protocol::{AnnounceAsk, TrackerProtocol};
@@ -1556,7 +1557,13 @@ async fn a_silent_i2p_tracker_is_given_up_at_the_header_timeout() {
         .result
         .unwrap_err();
     assert!(error.message.contains("did not answer"), "{error}");
-    assert_eq!(error.kind, AnnounceErrorKind::Failed);
+    assert_eq!(
+        error.kind,
+        AnnounceErrorKind::I2pGet(crate::i2p::http::I2pGetEnd {
+            phase: crate::i2p::http::I2pPhase::Head,
+            cause: crate::i2p::http::I2pEndCause::RanOut,
+        })
+    );
     peers.stop().await;
     stopped.wait_idle().await;
     token.cancel();
@@ -1760,7 +1767,13 @@ async fn an_i2p_trackers_open_is_timed_as_its_connect() {
                 .result
                 .unwrap_err();
             assert!(error.message.contains("did not answer"), "{error}");
-            assert_eq!(error.kind, AnnounceErrorKind::Failed);
+            assert_eq!(
+                error.kind,
+                AnnounceErrorKind::I2pGet(crate::i2p::http::I2pGetEnd {
+                    phase: crate::i2p::http::I2pPhase::Opening,
+                    cause: crate::i2p::http::I2pEndCause::RanOut,
+                })
+            );
         }
         drop(tracker);
         route.leg.hold.send_replace(false);
@@ -1768,4 +1781,220 @@ async fn an_i2p_trackers_open_is_timed_as_its_connect() {
         stopped.wait_idle().await;
         token.cancel();
     }
+}
+
+/// A route that exits on I2P through a fake endpoint, and builds no
+/// client.
+struct FakeRoute(Arc<FakeEndpoint>);
+
+impl HttpClients for FakeRoute {
+    fn client(
+        &self,
+        _: Option<HttpTarget<'_>>,
+        _: &ClientShape,
+    ) -> anyhow::Result<reqwest::Client> {
+        anyhow::bail!("the route reaches I2P alone, through its leg")
+    }
+
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        Some(Arc::clone(&self.0) as Arc<dyn I2pLeg>)
+    }
+}
+
+/// A GET of `tracker` from `ours` under `shape`, while a tracker at
+/// `theirs` takes the stream, reads the request's head and answers with
+/// `answer`, then holds the stream open, or drops it when `hang_up`. The
+/// GET's outcome, and the head and to-port the tracker received.
+async fn get_on_fake(
+    ours: &Arc<FakeEndpoint>,
+    theirs: &Arc<FakeEndpoint>,
+    tracker: &Url,
+    shape: &crate::tracker::AnnounceShape,
+    answer: &[u8],
+    hang_up: bool,
+) -> (
+    anyhow::Result<crate::tracker::tracker_comms_http::Answer>,
+    Option<(String, u16)>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let route = FakeRoute(Arc::clone(ours));
+    let (resolver, reach) = (Counting::default(), reach_all());
+    let get = crate::tracker::tracker_comms_http::get(
+        &route,
+        &resolver,
+        &reach,
+        tracker,
+        None,
+        crate::core::net::NamedBy::Torrent,
+        None,
+        "info_hash=%01",
+        "Test/1.0",
+        shape,
+        false,
+        super::COMPLETION_TIMEOUT,
+        Caller::SHARED,
+    );
+    let mut held = None;
+    let serve = async {
+        let (mut stream, port) = theirs.accept_at().await?;
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.ok()?);
+        }
+        stream.write_all(answer).await.ok()?;
+        if !hang_up {
+            held = Some(stream);
+        }
+        Some((String::from_utf8(head).unwrap(), port))
+    };
+    let (got, heard) = tokio::join!(get, serve);
+    drop(held);
+    (got, heard)
+}
+
+/// The end a GET on I2P that ended short of its answer was given.
+fn end_of(e: &anyhow::Error) -> crate::i2p::http::I2pGetEnd {
+    *e.downcast_ref::<crate::i2p::http::I2pGetEnd>()
+        .unwrap_or_else(|| panic!("no end: {e:#}"))
+}
+
+// A GET to a tracker on I2P that ends short of its answer is told by the
+// part it ended in and why, typed, to the tracker's row: a stream never
+// opened, a request sent and never answered, a head with no length, with
+// chunks or with a length and a body that stalls, each at its bound, and
+// a stream closed before its head.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_get_that_ends_short_is_told_by_the_part_it_ended_in() {
+    use crate::i2p::http::{Answer, Framed, Framing, I2pEndCause, I2pGetEnd, I2pPhase};
+    use crate::tracker::tracker_comms_http::{I2P_HEADER_TIMEOUT, I2P_INACTIVITY_TIMEOUT};
+    let net = FakeI2p::default();
+    let (ours, theirs) = (net.endpoint(7), net.endpoint(9));
+    let tracker: Url = format!("http://{}/announce", theirs.hash().unwrap().b32_host())
+        .parse()
+        .unwrap();
+    let body = |framing| {
+        I2pPhase::Body(Framed {
+            status: 200,
+            framing,
+        })
+    };
+    let cases: [(&[u8], bool, I2pPhase, I2pEndCause, Option<Duration>); 5] = [
+        (
+            b"",
+            false,
+            I2pPhase::Head,
+            I2pEndCause::RanOut,
+            Some(I2P_HEADER_TIMEOUT),
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\n\r\nd8:",
+            false,
+            body(Framing::Close),
+            I2pEndCause::RanOut,
+            Some(I2P_INACTIVITY_TIMEOUT),
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nd8:\r\n",
+            false,
+            body(Framing::Chunked),
+            I2pEndCause::RanOut,
+            Some(I2P_INACTIVITY_TIMEOUT),
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\nd8:",
+            false,
+            body(Framing::Length),
+            I2pEndCause::RanOut,
+            Some(I2P_INACTIVITY_TIMEOUT),
+        ),
+        (
+            b"",
+            true,
+            I2pPhase::Head,
+            I2pEndCause::Answer(Answer::Incomplete),
+            None,
+        ),
+    ];
+    for (answer, hang_up, phase, cause, bound) in cases {
+        let shape = &crate::tracker::AnnounceShape::WEAVER;
+        let (got, heard) = get_on_fake(&ours, &theirs, &tracker, shape, answer, hang_up).await;
+        let e = got.err().expect("the GET ended short");
+        assert!(heard.is_some(), "{phase:?}");
+        let end = I2pGetEnd { phase, cause };
+        assert_eq!(end_of(&e), end, "{e:#}");
+        assert_eq!(
+            super::AnnounceError::from(&e).kind,
+            AnnounceErrorKind::I2pGet(end)
+        );
+        // A part that ran out ran out at its own bound: the head's from the
+        // open, the body's from its last bytes.
+        let ran_out = e
+            .chain()
+            .find_map(|c| c.downcast_ref::<super::Unanswered>());
+        assert_eq!(ran_out.map(|u| u.0), bound, "{e:#}");
+    }
+
+    // An open the router never answers runs out at the header bound, its
+    // part not told apart.
+    ours.hold_connects();
+    let route = FakeRoute(Arc::clone(&ours));
+    let e = crate::tracker::tracker_comms_http::get(
+        &route,
+        &Counting::default(),
+        &reach_all(),
+        &tracker,
+        None,
+        crate::core::net::NamedBy::Torrent,
+        None,
+        "info_hash=%01",
+        "Test/1.0",
+        &crate::tracker::AnnounceShape::WEAVER,
+        false,
+        super::COMPLETION_TIMEOUT,
+        Caller::SHARED,
+    )
+    .await
+    .err()
+    .expect("the open is never answered");
+    let end = I2pGetEnd {
+        phase: I2pPhase::Opening,
+        cause: I2pEndCause::RanOut,
+    };
+    assert_eq!(end_of(&e), end, "{e:#}");
+    assert_eq!(
+        super::AnnounceError::from(&e).kind,
+        AnnounceErrorKind::I2pGet(end)
+    );
+    ours.release_connects();
+}
+
+// The line a GET on I2P that ended short logs names the tracker by its
+// scheme, host and port alone, and the part it ended in.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_get_that_ends_short_logs_the_tracker_without_its_passkey() {
+    let lines = crate::tests::test_util::LogLines::default();
+    let _capture = lines.capture_at("weaver_torrent=debug");
+    let net = FakeI2p::default();
+    let (ours, theirs) = (net.endpoint(7), net.endpoint(9));
+    let host = theirs.hash().unwrap().b32_host();
+    let tracker: Url = format!("http://{host}/0123passkey/announce?pk=s3cret")
+        .parse()
+        .unwrap();
+    let shape = &crate::tracker::AnnounceShape::WEAVER;
+    let (got, _) = get_on_fake(&ours, &theirs, &tracker, shape, b"", false).await;
+    assert!(got.is_err());
+    let text = lines.text();
+    let line = text
+        .lines()
+        .find(|line| line.contains("ended short of its answer"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains(&format!("http://{host}:80/…")), "{line}");
+    assert!(
+        line.contains("phase=Head") && line.contains("cause=RanOut"),
+        "{line}"
+    );
+    assert!(
+        !line.contains("passkey") && !line.contains("s3cret"),
+        "{line}"
+    );
 }

@@ -5,6 +5,7 @@ use super::model::{TorrentCounters, TorrentTracker, TrackerEntry, TrackerI2pCaus
 use std::collections::HashMap;
 use weaver_server_net::proxies::ResolvedBy;
 use weaver_server_settings::settings::model::{Seeding, SeedingGoalMode};
+use weaver_torrent::tracker::{I2pAnswer, I2pEndCause, I2pGetEnd};
 use weaver_torrent::{AnnounceError, AnnounceErrorKind, NamedBy, TrackerAnnounce};
 use weaver_tunnel::i2p::session::{
     Blocked, Fault, Lost, Missed, NameFault, NoSessionCause, Refusal, RouterDownCause, RouterFault,
@@ -240,7 +241,9 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                     | Fault::DatagramTooLarge { .. }
                     | Fault::Router(_) => TrackerStatus::NotWorking,
                 },
-                AnnounceErrorKind::Failed => TrackerStatus::NotWorking,
+                AnnounceErrorKind::Failed | AnnounceErrorKind::I2pGet(_) => {
+                    TrackerStatus::NotWorking
+                }
             },
         },
         updating: announce.in_flight,
@@ -261,6 +264,10 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                 kind: AnnounceErrorKind::I2p(fault),
                 ..
             }) => Some(i2p_cause(fault)),
+            Err(AnnounceError {
+                kind: AnnounceErrorKind::I2pGet(end),
+                ..
+            }) => i2p_get_cause(end),
             Ok(_)
             | Err(AnnounceError {
                 kind:
@@ -341,6 +348,22 @@ pub const fn i2p_cause(fault: Fault) -> TrackerI2pCause {
         Fault::Unsupported(Unsupported::Datagrams(_)) => TrackerI2pCause::UdpUnsupported,
         Fault::Unsupported(Unsupported::Https) => TrackerI2pCause::HttpsUnsupported,
         Fault::DatagramTooLarge { .. } => TrackerI2pCause::DatagramTooLarge,
+    }
+}
+
+/// The cause an operator acts on, of a GET to a tracker on I2P that ended
+/// short of its answer, whatever part it ended in: a tracker that did not
+/// answer in time, or whose stream ended or broke first, is one not
+/// reached. None for one that answered in a form not read, and for a
+/// route below the router that opened no stream.
+pub const fn i2p_get_cause(end: I2pGetEnd) -> Option<TrackerI2pCause> {
+    match end.cause {
+        I2pEndCause::RanOut
+        | I2pEndCause::Answer(I2pAnswer::Closed | I2pAnswer::Incomplete | I2pAnswer::Broken) => {
+            Some(TrackerI2pCause::TrackerUnreached)
+        }
+        I2pEndCause::Router(fault) => Some(i2p_cause(fault)),
+        I2pEndCause::Answer(I2pAnswer::Head | I2pAnswer::Encoding) | I2pEndCause::Route => None,
     }
 }
 
@@ -1100,6 +1123,53 @@ mod tests {
             Some(Err(refused(AnnounceErrorKind::NoI2p))),
         ] {
             assert_eq!(tracker_view(0, &announce(false, result)).i2p_cause, None);
+        }
+    }
+
+    // A GET on I2P that ended short of its answer reads as not working, in
+    // whatever part it ended; a tracker that did not answer in time, or
+    // whose stream ended or broke first, is not reached, and one that
+    // answered in a form not read names no cause.
+    #[test]
+    fn an_i2p_get_that_ended_short_names_the_cause_the_operator_acts_on() {
+        use weaver_torrent::tracker::{Framed, Framing, I2pPhase};
+        let body = I2pPhase::Body(Framed {
+            status: 200,
+            framing: Framing::Close,
+        });
+        let unreached = Some(TrackerI2pCause::TrackerUnreached);
+        for (phase, cause, named) in [
+            (I2pPhase::Opening, I2pEndCause::RanOut, unreached),
+            (I2pPhase::Send, I2pEndCause::RanOut, unreached),
+            (I2pPhase::Head, I2pEndCause::RanOut, unreached),
+            (body, I2pEndCause::RanOut, unreached),
+            (
+                I2pPhase::Head,
+                I2pEndCause::Answer(I2pAnswer::Closed),
+                unreached,
+            ),
+            (body, I2pEndCause::Answer(I2pAnswer::Incomplete), unreached),
+            (
+                I2pPhase::Send,
+                I2pEndCause::Answer(I2pAnswer::Broken),
+                unreached,
+            ),
+            (I2pPhase::Head, I2pEndCause::Answer(I2pAnswer::Head), None),
+            (body, I2pEndCause::Answer(I2pAnswer::Encoding), None),
+            (I2pPhase::Opening, I2pEndCause::Route, None),
+            (
+                I2pPhase::Lookup,
+                I2pEndCause::Router(Fault::Unreached(Unreached::NoTunnels)),
+                Some(TrackerI2pCause::NoTunnels),
+            ),
+        ] {
+            let end = I2pGetEnd { phase, cause };
+            let failed = tracker_view(
+                0,
+                &announce(false, Some(Err(refused(AnnounceErrorKind::I2pGet(end))))),
+            );
+            assert_eq!(failed.status, TrackerStatus::NotWorking, "{end:?}");
+            assert_eq!(failed.i2p_cause, named, "{end:?}");
         }
     }
 
