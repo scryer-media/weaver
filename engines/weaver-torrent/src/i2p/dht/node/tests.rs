@@ -911,25 +911,25 @@ async fn a_lookup_reads_what_its_torrent_holds_as_its_walk_begins() {
     drop(walking);
 }
 
-// The sizing: every one of 10,000 torrents begins its walk within its
-// 19-minute interval, and the caps never hold back a start the pace
+// The sizing: every one of 10,000 torrents begins its walk within the
+// least of its intervals, 880 s, and the caps never hold back a start the pace
 // allows, so a walk always finds a query place.
 #[test]
 fn the_pace_begins_ten_thousand_walks_within_the_interval() {
-    assert_eq!(START_EVERY, Duration::from_millis(114));
+    assert_eq!(START_EVERY, Duration::from_millis(88));
     assert!(START_EVERY * TORRENTS <= AGAIN);
     // Walks begun within a walk's longest, 325 s.
     assert_eq!(WALK_LONGEST, Duration::from_secs(325));
-    assert_eq!(WALKS, 16 + 2851);
+    assert_eq!(WALKS, 16 + 3694);
     assert!(START_EVERY * u32::try_from(WALKS).unwrap() >= WALK_LONGEST);
     // Announces of walks ended within an announce's 75 s wait.
-    assert_eq!(ANNOUNCES, 4 * (16 + 3509));
+    assert_eq!(ANNOUNCES, 4 * (16 + 4546));
     assert_eq!(PENDING, WALKS + 1 + PINGS + ANNOUNCES);
     // A torrent waiting holds one queue entry, whatever the pace.
     assert_eq!(std::mem::size_of::<(u64, Lookup)>(), 56);
 }
 
-// Walks begin 16 at once, then one each 114 ms: the 17th and 18th torrent
+// Walks begin 16 at once, then one each 88 ms: the 17th and 18th torrent
 // ask their first node a pace apart, and none sooner.
 #[tokio::test(start_paused = true)]
 async fn walks_past_the_burst_begin_one_each_start_every() {

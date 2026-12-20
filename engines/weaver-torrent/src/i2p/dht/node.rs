@@ -26,7 +26,7 @@
 //!
 //! Asking:
 //! - Torrents' walks begin [`BURST`] at once, then one each [`START_EVERY`]
-//!   (114 ms): [`TORRENTS`] (10,000) begin within [`AGAIN`] (19 minutes),
+//!   (88 ms): [`TORRENTS`] (10,000) begin within [`AGAIN`] (880 s),
 //!   so each torrent is looked up within its interval with all of them
 //!   waiting. Neither reference caps its walks: each torrent walks on its
 //!   own timer, i2psnark every 5 to 7 minutes (TrackerClient.java:470-490),
@@ -103,7 +103,7 @@ pub(crate) const TORRENTS: u32 = 10_000;
 pub(crate) const BURST: u32 = 16;
 
 /// After [`BURST`], one walk begins each of these at most: [`AGAIN`]
-/// shared by [`TORRENTS`], 1140 s / 10,000 = 114 ms. In any span `t` at
+/// shared by [`TORRENTS`], 880 s / 10,000 = 88 ms. In any span `t` at
 /// most `BURST + t / START_EVERY` walks begin.
 pub(crate) const START_EVERY: Duration = AGAIN.checked_div(TORRENTS).unwrap();
 
@@ -112,13 +112,13 @@ pub(crate) const START_EVERY: Duration = AGAIN.checked_div(TORRENTS).unwrap();
 const WALK_LONGEST: Duration = GET_PEERS_TIME.saturating_add(GET_PEERS_WAIT);
 
 /// The most torrent walks at once: those begun within a walk's longest,
-/// `BURST + 325 s / 114 ms` = 16 + 2851 = 2867. The pace, not this cap,
+/// `BURST + 325 s / 88 ms` = 16 + 3694 = 3710. The pace, not this cap,
 /// sets when a walk begins; the cap bounds the walks' memory.
 pub(crate) const WALKS: usize = BURST as usize + spans(WALK_LONGEST);
 
 /// The most announces waiting for a pong: 4 for each walk ended within an
 /// announce's wait, those begun within a walk's longest and that wait,
-/// `4 * (16 + 400 s / 114 ms)` = 4 * 3525 = 14,100.
+/// `4 * (16 + 400 s / 88 ms)` = 4 * 4562 = 18,248.
 const ANNOUNCES: usize =
     ANNOUNCE_TO * (BURST as usize + spans(WALK_LONGEST.saturating_add(QUERY_WAIT)));
 

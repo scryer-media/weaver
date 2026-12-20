@@ -16,11 +16,15 @@
 //!   the waits below run from when its walk ended.
 //! - A torrent looks up its peers at once (i2psnark's first pass,
 //!   TrackerClient.java:436-452; i2pd at add, TorrentsTunnel.cpp:463), then
-//!   19 minutes after a lookup some node answered (i2psnark
-//!   `MIN_DHT_ANNOUNCE_INTERVAL`, TrackerClient.java:89; i2pd 880 to 1010
-//!   s, Torrents.h:71-72), or 100 to 140 s after one none did (i2pd
-//!   `DHT_TORRENT_INITIAL_UPDATE_INTERVAL`, Torrents.h:73-74; i2psnark's
-//!   next pass, 90 s, TrackerClient.java:85,481-485).
+//!   880 s and up to 130 s more after a lookup some node answered (i2pd
+//!   `DHT_TORRENT_UPDATE_INTERVAL` and its variance, Torrents.h:71-72,
+//!   drawn per torrent at TorrentsTunnel.cpp:1115-1116), or 100 to 140 s
+//!   after one none did (i2pd `DHT_TORRENT_INITIAL_UPDATE_INTERVAL`,
+//!   Torrents.h:73-74; i2psnark's next pass, 90 s,
+//!   TrackerClient.java:85,481-485). A busy i2psnark node keeps a peer it
+//!   was told of for as little as 15 minutes (DHTTracker.java:39-41,
+//!   :191-196), so the announce comes again within it, and the spread
+//!   keeps a session's torrents from announcing together.
 //! - A draw the system's random source cannot give (the port, the node's
 //!   id, the wait, a walk's transaction id) ends the torrent's lookups:
 //!   nothing falls back to a fixed value.
@@ -59,8 +63,15 @@ const PORTS: std::ops::RangeInclusive<u16> = 6891..=65524;
 /// How many ports [`PORTS`] holds.
 const PORT_COUNT: NonZeroU32 = NonZeroU32::new((*PORTS.end() - *PORTS.start()) as u32 + 1).unwrap();
 
-/// The wait after a lookup some node answered.
-pub(crate) const AGAIN: Duration = Duration::from_secs(19 * 60);
+/// The least wait after a lookup some node answered, and the seconds it
+/// may be longer by, less a millisecond.
+pub(crate) const AGAIN: Duration = Duration::from_secs(880);
+pub(crate) const AGAIN_SPREAD: u32 = 130;
+
+/// How many whole milliseconds the spread after an answer is drawn from:
+/// 0 to just under [`AGAIN_SPREAD`] seconds, so the torrents of a session
+/// rarely share a millisecond.
+const AGAIN_SPREAD_MILLIS: NonZeroU32 = NonZeroU32::new(AGAIN_SPREAD * 1000).unwrap();
 
 /// The least wait after a lookup no node answered, and how much longer it
 /// may be.
@@ -318,15 +329,17 @@ impl Looking {
                 outcome: Outcome::RandomFailed,
             },
         };
-        self.next = match found.outcome {
-            Outcome::Answered => Next::After(AGAIN),
-            Outcome::Unanswered | Outcome::Unsent => {
-                match draw::below(&self.dht.random, SPREAD_SECONDS) {
-                    Ok(spread) => Next::After(RETRY + Duration::from_secs(u64::from(spread))),
-                    Err(RandomFailed) => Next::Never,
-                }
-            }
-            Outcome::RandomFailed => Next::Never,
+        let random = &self.dht.random;
+        let wait = match found.outcome {
+            Outcome::Answered => draw::below(random, AGAIN_SPREAD_MILLIS)
+                .map(|spread| AGAIN + Duration::from_millis(u64::from(spread))),
+            Outcome::Unanswered | Outcome::Unsent => draw::below(random, SPREAD_SECONDS)
+                .map(|spread| RETRY + Duration::from_secs(u64::from(spread))),
+            Outcome::RandomFailed => Err(RandomFailed),
+        };
+        self.next = match wait {
+            Ok(wait) => Next::After(wait),
+            Err(RandomFailed) => Next::Never,
         };
         if self.next == Next::Never {
             tracing::warn!(

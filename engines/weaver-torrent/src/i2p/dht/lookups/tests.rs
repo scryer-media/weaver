@@ -130,8 +130,8 @@ fn get_peers(sent: &SentDht, noseed: bool) {
 // The first lookup runs at once. With no node answering, the next runs 100
 // to 140 s later (i2pd Torrents.h:73-74, 100 s plus up to 30 s; i2psnark's
 // next pass at 90 s, TrackerClient.java:85,481-485, the wait of both
-// raised to the longer). Once one answers, the next runs 19 minutes after
-// (i2psnark TrackerClient.java:89; i2pd 880 to 1010 s, Torrents.h:71-72).
+// raised to the longer). Once one answers, the next runs 880 s and up to
+// 130 s more after (i2pd Torrents.h:71-72, TorrentsTunnel.cpp:1115-1116).
 // The announce goes raw to the port after the token holder's query port,
 // as a leecher.
 #[tokio::test(start_paused = true)]
@@ -169,10 +169,68 @@ async fn lookups_run_at_once_then_on_the_wait_their_answer_sets() {
     get_peers(&again, false);
     let waited = answered.elapsed();
     assert!(
-        waited >= AGAIN && waited <= AGAIN + Duration::from_millis(1),
+        waited >= AGAIN && waited < AGAIN + Duration::from_secs(u64::from(AGAIN_SPREAD)),
         "{waited:?}"
     );
     running.task.abort();
+}
+
+/// Each draw a different four bytes, spread over a `u32`'s range.
+fn spread() -> Random {
+    let next = Arc::new(AtomicU64::new(1));
+    Arc::new(move |bytes: &mut [u8]| {
+        for chunk in bytes.chunks_mut(4) {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            let n = u32::try_from(n).unwrap().wrapping_mul(0x9e37_79b9);
+            chunk.copy_from_slice(&n.to_be_bytes()[..chunk.len()]);
+        }
+        Ok(())
+    })
+}
+
+// Each torrent draws its own wait after an answered lookup: both fall in
+// i2pd's spread (Torrents.h:71-72), and the two torrents' next lookups do
+// not begin together.
+#[tokio::test(start_paused = true)]
+async fn two_torrents_look_again_inside_the_spread_at_their_own_instants() {
+    let mut rig = rig_with(true, spread());
+    let other = Id20::new([0x3c; 20]);
+    let mut peers = futures::stream::select(
+        rig.dht.peers(info_hash(), true, None),
+        rig.dht.peers(other, true, None),
+    );
+    let task = tokio::spawn(async move { while peers.next().await.is_some() {} });
+    let node = rig.node().await;
+    rig.enter(&node).await;
+
+    // Each torrent's first lookup found no node; its second is answered.
+    let mut answered = Vec::new();
+    while answered.len() < 2 {
+        let ask = rig.next_ask().await;
+        if let Query::GetPeers { info_hash, .. } = query(&ask) {
+            rig.answer_peers(&ask, &[]);
+            answered.push((info_hash, Instant::now()));
+        }
+    }
+    let mut again = Vec::new();
+    while again.len() < 2 {
+        let ask = rig.next_ask().await;
+        if let Query::GetPeers { info_hash, .. } = query(&ask) {
+            let (_, at) = answered
+                .iter()
+                .find(|(answered, _)| *answered == info_hash)
+                .unwrap();
+            let waited = at.elapsed();
+            assert!(
+                waited >= AGAIN && waited < AGAIN + Duration::from_secs(u64::from(AGAIN_SPREAD)),
+                "{waited:?}"
+            );
+            rig.answer_peers(&ask, &[]);
+            again.push(Instant::now());
+        }
+    }
+    assert_ne!(again[0], again[1]);
+    task.abort();
 }
 
 // What the torrent holds is read at each lookup: a torrent that wants no
