@@ -53,3 +53,42 @@ fn each_carry_travels_as_its_own_kind() {
     assert_eq!(Carry::of(DatagramKind::Datagram2), None);
     assert_eq!(Carry::of(DatagramKind::Datagram3), None);
 }
+
+// A read dropped while it waits on both ports takes nothing off either: a
+// datagram that arrives meanwhile is read by the next one. Of two that
+// arrive together, the one whose port lost the race is read next.
+#[tokio::test]
+async fn a_dropped_read_loses_no_datagram() {
+    let endpoint = crate::i2p::fake::FakeI2p::default().endpoint(1);
+    let far = endpoint.dht();
+    let ports = LegDht::new(Arc::clone(&endpoint) as Arc<dyn I2pLeg>)
+        .bind(QueryPort::new(6881).unwrap())
+        .await
+        .unwrap();
+    let from = DestHash::new([7; 32]);
+    let read = |inbound: Inbound| (inbound.carry, inbound.payload);
+    for carry in [Carry::Repliable, Carry::Raw] {
+        let mut waiting = ports.recv();
+        assert!(futures::poll!(&mut waiting).is_pending());
+        far.deliver(from, 9, carry, b"kept");
+        drop(waiting);
+        assert_eq!(
+            read(ports.recv().await.unwrap()),
+            (carry, Bytes::from_static(b"kept"))
+        );
+    }
+    far.deliver(from, 9, Carry::Repliable, b"query");
+    far.deliver(from, 9, Carry::Raw, b"reply");
+    let mut both = [
+        read(ports.recv().await.unwrap()),
+        read(ports.recv().await.unwrap()),
+    ];
+    both.sort_by_key(|(carry, _)| *carry == Carry::Raw);
+    assert_eq!(
+        both,
+        [
+            (Carry::Repliable, Bytes::from_static(b"query")),
+            (Carry::Raw, Bytes::from_static(b"reply")),
+        ]
+    );
+}
